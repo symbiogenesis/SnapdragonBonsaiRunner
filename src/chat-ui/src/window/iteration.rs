@@ -62,10 +62,38 @@ pub(super) struct AcceptComparisonReplacement {
     pub(super) target: ComparisonAcceptanceTarget,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct DiffJobCacheKey {
+    generation: u64,
+    text_color: egui::Color32,
+    error_fg_color: egui::Color32,
+    faint_bg_color: egui::Color32,
+    selection_bg: egui::Color32,
+    selection_fg: egui::Color32,
+    font_size_bits: u32,
+}
+
+impl DiffJobCacheKey {
+    fn from_ui(generation: u64, ui: &egui::Ui) -> Self {
+        let visuals = ui.visuals();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        Self {
+            generation,
+            text_color: visuals.text_color(),
+            error_fg_color: visuals.error_fg_color,
+            faint_bg_color: visuals.faint_bg_color,
+            selection_bg: visuals.selection.bg_fill,
+            selection_fg: visuals.selection.stroke.color,
+            font_size_bits: font.size.to_bits(),
+        }
+    }
+}
+
 pub(super) struct BranchComparison {
     pub(super) job: BranchDiffJob,
     pub(super) target: ComparisonAcceptanceTarget,
     announced_ready: bool,
+    cached_preview: Option<(DiffJobCacheKey, egui::text::LayoutJob, bool)>,
 }
 
 impl BranchComparison {
@@ -393,13 +421,12 @@ impl State {
         }
     }
 
-    pub(super) fn poll_branch_comparison(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_branch_comparison(&mut self, _ctx: &egui::Context) {
         let Some(comparison) = self.branch_comparison.as_mut() else {
             return;
         };
         if comparison.job.poll().is_some() && !comparison.announced_ready {
             comparison.announced_ready = true;
-            ctx.request_repaint();
         }
     }
 
@@ -424,6 +451,7 @@ impl State {
                     job,
                     target,
                     announced_ready: false,
+                    cached_preview: None,
                 });
                 if let Some(ctx) = ctx {
                     ctx.request_repaint();
@@ -621,15 +649,19 @@ impl State {
             .map(|conversation| conversation.id);
         let enabled = edit.source_conversation == self.active_conversation
             && self.message_options(edit.message).edit;
-        let modal = egui::Modal::new(egui::Id::unique("edit-and-resend")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 560.0));
-            ui.heading("Edit and resend");
-            ui.label("Creates a new conversation from this prompt. The original conversation and its draft stay unchanged.");
-            ui.add_space(8.0);
-            let label = ui.label("Edited message");
-            egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 240.0).max(100.0))
-                .show(ui, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("edit-and-resend"))
+            .frame(super::controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 560.0));
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.heading("Edit and resend");
+                ui.label("Creates a new conversation from this prompt. The original conversation and its draft stay unchanged.");
+                ui.add_space(8.0);
+                let label = ui.label("Edited message");
+                egui::ScrollArea::vertical()
+                    .id_salt("edit-and-resend-scroll")
+                    .max_height((ctx.content_rect().height() - 240.0).max(100.0))
+                    .show(ui, |ui| {
                     let id = ui.make_persistent_id("edited-message");
                     let mut buffer = super::draft_buffer::Buffer::new(
                         &mut edit.text, ui.ctx(), id, INPUT_LIMIT,
@@ -766,6 +798,7 @@ impl State {
             self.edit_message = Some(edit);
         } else {
             self.focus_composer = true;
+            ctx.request_repaint();
         }
     }
 
@@ -776,127 +809,153 @@ impl State {
         let mut dismiss = false;
         let mut accepted: Option<AcceptComparisonReplacement> = None;
         let generation = comparison.generation();
-        let target = comparison.target;
-        let left_title = comparison.job.left_source().title.clone();
-        let right_title = comparison.job.right_source().title.clone();
-        let outcome = comparison.job.poll().cloned();
+        let can_accept_branch_workspace = self.model.workspace_available();
+        let active_conversation = self.active_conversation;
+        let committed_len = self.committed.len();
+        let BranchComparison {
+            job,
+            target,
+            cached_preview,
+            ..
+        } = &mut comparison;
+        let target = *target;
+        let (left_title, right_title, result) = job.poll_view();
 
-        let modal = egui::Modal::new(egui::Id::unique("branch-diff-comparison")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 640.0));
-            ui.heading("Compare branch and draft");
-            ui.label(
-                super::RichText::new(format!("Left: {left_title}  ·  Right: {right_title}"))
-                    .small()
-                    .weak(),
-            );
-            ui.add_space(8.0);
+        let modal = egui::Modal::new(egui::Id::unique("branch-diff-comparison"))
+            .frame(super::controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 640.0));
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.heading("Compare branch and draft");
+                ui.label(
+                    super::RichText::new(format!("Left: {left_title}  ·  Right: {right_title}"))
+                        .small()
+                        .weak(),
+                );
+                ui.add_space(8.0);
 
-            match outcome.as_ref().map(|item| &item.result) {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Comparing Unicode text off-thread…");
-                    });
-                    ui.add_space(12.0);
-                    if ui.button("Cancel comparison").clicked() {
-                        dismiss = true;
-                    }
-                }
-                Some(Err(error)) => {
-                    ui.label(
-                        super::RichText::new(error.to_string())
-                            .color(ui.visuals().error_fg_color),
-                    );
-                    ui.add_space(12.0);
-                    if ui.button("Close").clicked() {
-                        dismiss = true;
-                    }
-                }
-                Some(Ok(diff)) => {
-                    let summary = if diff.has_changes() {
-                        format!(
-                            "{} unchanged · +{} inserted · -{} deleted",
-                            diff.equal_tokens, diff.inserted_tokens, diff.deleted_tokens
-                        )
-                    } else {
-                        "No text differences found.".to_owned()
-                    };
-                    ui.label(super::RichText::new(summary).small().weak());
-                    ui.add_space(6.0);
-                    let preview_height = (ctx.content_rect().height() - 280.0).clamp(100.0, 340.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("branch-diff-preview")
-                        .max_height(preview_height)
-                        .show(ui, |ui| {
-                            let (job, truncated) = build_diff_layout_job(diff, ui);
-                            ui.add(egui::Label::new(job).wrap());
-                            if truncated {
-                                ui.add_space(6.0);
-                                ui.label(
-                                    super::RichText::new(
-                                        "Diff preview truncated for responsiveness; full text applies on acceptance.",
-                                    )
-                                    .small()
-                                    .weak(),
-                                );
-                            }
+                match result {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.add(super::controls::ThrottledSpinner::new());
+                            ui.label("Comparing Unicode text off-thread…");
                         });
-                    ui.add_space(12.0);
-                    let (left_label, right_label, can_accept) = match target {
-                        ComparisonAcceptanceTarget::ActiveDraft { conversation_id } => (
-                            "Use left in draft",
-                            "Use right in draft",
-                            self.active_conversation == conversation_id,
-                        ),
-                        ComparisonAcceptanceTarget::NewBranchDraft {
-                            source_conversation,
-                            history_prefix,
-                        } => (
-                            "Branch with left draft",
-                            "Branch with right draft",
-                            self.active_conversation == source_conversation
-                                && self.model.workspace_available()
-                                && history_prefix <= self.committed.len()
-                                && history_prefix.is_multiple_of(2),
-                        ),
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(can_accept, egui::Button::new(left_label))
-                            .clicked()
-                        {
-                            accepted = Some(AcceptComparisonReplacement {
-                                generation,
-                                side: ComparisonSide::Left,
-                                target,
-                            });
-                        }
-                        if ui
-                            .add_enabled(can_accept, egui::Button::new(right_label))
-                            .clicked()
-                        {
-                            accepted = Some(AcceptComparisonReplacement {
-                                generation,
-                                side: ComparisonSide::Right,
-                                target,
-                            });
-                        }
-                        if ui.button("Dismiss comparison").clicked() {
+                        ui.add_space(12.0);
+                        if ui.button("Cancel comparison").clicked() {
                             dismiss = true;
                         }
-                    });
+                    }
+                    Some(Err(error)) => {
+                        ui.label(
+                            super::RichText::new(error.to_string())
+                                .color(ui.visuals().error_fg_color),
+                        );
+                        ui.add_space(12.0);
+                        if ui.button("Close").clicked() {
+                            dismiss = true;
+                        }
+                    }
+                    Some(Ok(diff)) => {
+                        let summary: std::borrow::Cow<'static, str> = if diff.has_changes() {
+                            std::borrow::Cow::Owned(format!(
+                                "{} unchanged · +{} inserted · -{} deleted",
+                                diff.equal_tokens, diff.inserted_tokens, diff.deleted_tokens
+                            ))
+                        } else {
+                            std::borrow::Cow::Borrowed("No text differences found.")
+                        };
+                        ui.label(super::RichText::new(summary.as_ref()).small().weak());
+                        ui.add_space(6.0);
+                        let preview_height =
+                            (ctx.content_rect().height() - 280.0).clamp(100.0, 340.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("branch-diff-preview", generation))
+                            .max_height(preview_height)
+                            .show(ui, |ui| {
+                                let cache_key = DiffJobCacheKey::from_ui(generation, ui);
+                                if cached_preview
+                                    .as_ref()
+                                    .is_none_or(|(key, _, _)| *key != cache_key)
+                                {
+                                    let (job, truncated) = build_diff_layout_job(diff, ui);
+                                    *cached_preview = Some((cache_key, job, truncated));
+                                }
+                                if let Some((_, job, truncated)) = cached_preview.as_ref() {
+                                    ui.add(egui::Label::new(job.clone()).wrap());
+                                    if *truncated {
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            super::RichText::new(
+                                                "Diff preview truncated for responsiveness; full text applies on acceptance.",
+                                            )
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+                                }
+                            });
+                        ui.add_space(12.0);
+                        let (left_label, right_label, can_accept) = match target {
+                            ComparisonAcceptanceTarget::ActiveDraft { conversation_id } => (
+                                "Use left in draft",
+                                "Use right in draft",
+                                active_conversation == conversation_id,
+                            ),
+                            ComparisonAcceptanceTarget::NewBranchDraft {
+                                source_conversation,
+                                history_prefix,
+                            } => (
+                                "Branch with left draft",
+                                "Branch with right draft",
+                                active_conversation == source_conversation
+                                    && can_accept_branch_workspace
+                                    && history_prefix <= committed_len
+                                    && history_prefix.is_multiple_of(2),
+                            ),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(can_accept, egui::Button::new(left_label))
+                                .clicked()
+                            {
+                                accepted = Some(AcceptComparisonReplacement {
+                                    generation,
+                                    side: ComparisonSide::Left,
+                                    target,
+                                });
+                            }
+                            if ui
+                                .add_enabled(can_accept, egui::Button::new(right_label))
+                                .clicked()
+                            {
+                                accepted = Some(AcceptComparisonReplacement {
+                                    generation,
+                                    side: ComparisonSide::Right,
+                                    target,
+                                });
+                            }
+                            if ui.button("Dismiss comparison").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            });
 
         if dismiss || modal.should_close() {
             comparison.job.cancel();
-            self.focus_composer = true;
+            if let Some(edit) = &mut self.edit_message {
+                edit.focus = true;
+            } else {
+                self.focus_composer = true;
+            }
+            ctx.request_repaint();
         } else if let Some(acceptance) = accepted {
             self.branch_comparison = Some(comparison);
             if !self.accept_comparison_replacement(acceptance) {
                 self.focus_composer = true;
             }
+            ctx.request_repaint();
         } else {
             self.branch_comparison = Some(comparison);
         }

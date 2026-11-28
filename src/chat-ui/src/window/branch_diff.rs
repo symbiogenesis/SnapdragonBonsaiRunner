@@ -224,18 +224,6 @@ impl BranchDiffJob {
         self.generation
     }
 
-    /// Returns the immutable left-hand source provenance and snapshot.
-    #[must_use]
-    pub(super) const fn left_source(&self) -> &BranchDiffSource {
-        &self.left_source
-    }
-
-    /// Returns the immutable right-hand source provenance and snapshot.
-    #[must_use]
-    pub(super) const fn right_source(&self) -> &BranchDiffSource {
-        &self.right_source
-    }
-
     /// Signals cooperative cancellation to the worker thread without blocking the caller.
     pub(super) fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
@@ -251,6 +239,16 @@ impl BranchDiffJob {
     #[must_use]
     pub(super) fn is_running(&self) -> bool {
         self.completed.is_none() && !self.is_cancelled()
+    }
+
+    /// Non-blocking poll returning borrowed source titles and any completed result.
+    pub(super) fn poll_view(&mut self) -> (&str, &str, Option<&Result<UnicodeDiff, DiffError>>) {
+        let _ = self.poll();
+        (
+            self.left_source.title.as_str(),
+            self.right_source.title.as_str(),
+            self.completed.as_ref().map(|item| &item.result),
+        )
     }
 
     /// Non-blocking poll for completion, reaping the joined worker once done.
@@ -349,12 +347,18 @@ const fn is_cjk_or_kana(ch: char) -> bool {
 
 /// Splits `text` into contiguous `char_indices`-aligned Unicode word, horizontal
 /// whitespace, newline (keeping `\r\n` atomic), and symbol/CJK tokens.
-fn tokenize_unicode_spans(text: &str) -> Vec<&str> {
+fn tokenize_unicode_spans<'a>(
+    text: &'a str,
+    cancel: &AtomicBool,
+) -> Result<Vec<&'a str>, DiffError> {
     let mut tokens = Vec::new();
     let mut pos = 0_usize;
     let bytes_len = text.len();
 
     while pos < bytes_len {
+        if tokens.len().is_multiple_of(1_024) && cancel.load(Ordering::Relaxed) {
+            return Err(DiffError::Cancelled);
+        }
         let rest = &text[pos..];
         if rest.starts_with("\r\n") {
             tokens.push(&text[pos..pos + 2]);
@@ -418,7 +422,7 @@ fn tokenize_unicode_spans(text: &str) -> Vec<&str> {
         pos = end;
     }
 
-    tokens
+    Ok(tokens)
 }
 
 #[derive(Clone, Copy)]
@@ -625,7 +629,7 @@ fn diff_unicode_spans_inner(
         let mut equal_tokens = 0_usize;
         let mut spans = Vec::new();
         if !left.is_empty() {
-            equal_tokens = tokenize_unicode_spans(left).len();
+            equal_tokens = tokenize_unicode_spans(left, cancel)?.len();
             spans.push(DiffSpan {
                 op: DiffOp::Equal,
                 text: left.to_owned(),
@@ -639,8 +643,8 @@ fn diff_unicode_spans_inner(
         });
     }
 
-    let left_tokens = tokenize_unicode_spans(left);
-    let right_tokens = tokenize_unicode_spans(right);
+    let left_tokens = tokenize_unicode_spans(left, cancel)?;
+    let right_tokens = tokenize_unicode_spans(right, cancel)?;
 
     let mut prefix = 0_usize;
     let min_len = left_tokens.len().min(right_tokens.len());
@@ -792,9 +796,10 @@ mod tests {
     };
 
     #[test]
-    fn tokenizer_never_splits_crlf_utf8_emoji_zwj_or_combining_marks() {
+    fn tokenizer_never_splits_crlf_utf8_emoji_zwj_or_combining_marks() -> Result<(), DiffError> {
         let sample = "Hello\r\n日本語テスト\r\nمرحبا بِكُمْ\r\ne\u{0301} 👨‍👩‍👧‍👦 🌱!";
-        let tokens = tokenize_unicode_spans(sample);
+        let cancel = AtomicBool::new(false);
+        let tokens = tokenize_unicode_spans(sample, &cancel)?;
         assert_eq!(tokens.concat(), sample);
         assert_eq!(tokens.iter().filter(|&&tok| tok == "\r\n").count(), 3);
         assert!(!tokens.contains(&"\r"));
@@ -802,6 +807,12 @@ mod tests {
         assert!(tokens.contains(&"👨‍👩‍👧‍👦"));
         assert!(tokens.contains(&"e\u{0301}"));
         assert!(tokens.contains(&"بِكُمْ"));
+        let precancel = AtomicBool::new(true);
+        assert_eq!(
+            tokenize_unicode_spans(sample, &precancel),
+            Err(DiffError::Cancelled)
+        );
+        Ok(())
     }
 
     #[test]
