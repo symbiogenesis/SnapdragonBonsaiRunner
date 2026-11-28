@@ -456,8 +456,8 @@ fn finalize_capture_cleanup_retains_nonblank_on_failure_and_preserves_error() ->
         assert!(finalize_capture_cleanup(true, &stdout, &stderr, &log).is_err());
         drop(lock_opt);
         finalize_capture_cleanup(true, &stdout, &stderr, &log)?;
+        assert!(!stderr.exists() && !log.exists());
     }
-    assert!(!stderr.exists() && !log.exists());
 
     // 4. `combine_capture_result` preserves primary errors even when cleanup also fails.
     assert_eq!(combine_capture_result(Ok((0_u32, ())), Ok(())), Ok(0));
