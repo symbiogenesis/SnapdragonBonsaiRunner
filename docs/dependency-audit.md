@@ -50,18 +50,18 @@ not evidence of a browser frontend.
 | `serde`, `serde_json`, `tokio` | Retain: [JSON](#json-selection)/[runtime](#runtime-screening) screens did not qualify replacements. Tokio explicitly enables io-util/net/rt/signal/sync/time; test-util is dev-only, while MXC broadens features. |
 | `http`, `httparse` | Complementary typed policy and bounded wire parsing; no general web framework needed. |
 | `subtle` | Constant-time bearer comparison; preserve disabled release debug assertions. |
-| `sha2`, `zip` | Artifact verification and minimal deflate extraction at ZIP 9.5.1; custom extraction policy remains necessary. |
+| `sha2`, `zip` | Artifact verification and minimal deflate extraction at ZIP 9.9.0; custom extraction policy remains necessary. |
 | `windows-sys` | Selected process/credential APIs in `bonsai-windows-process` and `bonsai-windows-credentials`. Broker pre-bind options use Tokio's `TcpSocket` and the native exclusive-address helper; `socket2` is transitive through Tokio. |
 | `windows`, `windows-future` | Win32, COM, and WinRT APIs in `bonsai-chat` (consolidated off `windows-sys`), including microphone permission/capture, clipboard/shell dialogs, contrast palette, and window placement. Retain `windows-future` 0.3.2 with `windows` 0.62.2; 0.100 is incompatible. |
 | `eframe`, `wgpu` | Native UI, accessibility, clipboard, fallback/system fonts and all three explicit Windows backends. |
-| `markdown-syntax` | Exact `=0.7.2`, default features disabled: dependency-free Markdown AST parsing for native response rendering. No HTML renderer or web frontend. See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
+| `markdown-syntax` | Exact `=0.8.0`, default features disabled: dependency-free Markdown AST parsing for native response rendering. No HTML renderer or web frontend. See [Markdown parsing](#native-markdown-parsing) for the reviewed scope and limits. |
 | `resvg` | Exact `=0.50.0`, defaults disabled, `text` feature only (no `svgz`, `raster-images`, `system-fonts` or `memmap-fonts`): dual MIT/Apache-2.0 pure Rust SVG rasterization inside the offline `--markdown-worker` container, using bundled `epaint_default_fonts` with external/data `href` resolvers disabled. |
 | `png` | Exact `=0.18.1`, `default-features = false`: dual MIT/Apache-2.0 pure Rust PNG encoder already in `Cargo.lock`, used in `bonsai-chat` for user-initiated `IFileSaveDialog` PNG export of rasterized generated SVGs. |
 | `egui_kittest`, `egui_system_font_provider` | Test harness/font checks; capture-only splitting offers little while production needs graphics. |
 | `toml` | CI-only manifest parsing with parse/serde/std features. |
 | `ureq` | Synchronous HTTPS for native provisioning, updates and CI. Reuse the workspace pin with defaults, automatic compression and cookies disabled; Windows selects Schannel and system trust through native-tls-no-default and PlatformVerifier, portable checks select Rustls. No new async runtime is required. |
 | `transcribe-cpp` | Static CPU ASR, defaults disabled; reviewed CMake script downloads no source and explicitly enables MSVC optimization. |
-| `fearless_simd` | Pinned safe SIMD (`=1.2.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
+| `fearless_simd` | Pinned safe SIMD (`=1.3.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
 | `bonsai-gguf` | Exact published `crates.io` pin (`=0.1.12`, `default-features = false`): dependency-free bounded cancellable `Read + Seek` GGUF v2/v3 stream index reader (`read_index`, `read_index_cancellable`, `stock_tensor_layout`, `scalar_width`) consumed by `bonsai-speech-asr` and `bonsai-speech-tts`. |
 | `bonsai-native-hash` | Exact published `crates.io` pin (`=0.1.9`): shared Windows CNG / portable SHA-256 streaming boundary consumed directly by `bonsai-windows-credentials`, `bonsai-artifacts`, `bonsai-tools`, `bonsai-speech-asr`, `bonsai-speech-tts`, and `bonsai-ci`, avoiding duplicated CNG FFI handles and reducing direct `sha2` edges to independent dev-test verification. |
 | `bonsai-neon-dot` | Exact published `crates.io` pin (`=0.1.12`): dependency-free shared ARM64 `SDOT`/`I8MM`/`FCVTL`/`FCVTN` capability and `kquants` (`quantize_row_q8_0`, `quantize_row_q8_k`, row/4-row/repacked dot and GEMM) boundary consumed by `bonsai-windows-process`, `bonsai-speech-tts`, and `bonsai-speech-asr` (`widen_f16_four`, `widen_f16_eight`, `widen_f16_slice`, `narrow_f32_to_f16_slice`, `dot_q8_0_block`, `smmla_q8_0_4x2`, `has_dotprod`, `has_i8mm`). Retires direct workspace `half` usage alongside `bonsai-ternary` (`half` remains transitive-only in `Cargo.lock` via graphics/image crates). |
@@ -101,7 +101,7 @@ and device qualification.
 
 ### Native Markdown parsing
 
-The pure Rust `bonsai-markdown` library pins `markdown-syntax = "=0.7.2"` with
+The pure Rust `bonsai-markdown` library pins `markdown-syntax = "=0.8.0"` with
 `default-features = false`. It has no dependency on `egui`, `eframe`, `winit`,
 `wgpu`, or native presentation crates, emitting pure-Rust `BMD1`/`BMD2` wire packets. Production
 parsing runs in a separate offline invocation of the configured headless

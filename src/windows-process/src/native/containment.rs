@@ -1,6 +1,6 @@
 //! Exact-version MXC PSEC composition with the runner's atomic Windows Job.
 //!
-//! MXC 1.0.1's supported spawn facade cannot accept our Job or resource limits.
+//! MXC 1.1.0's supported spawn facade cannot accept our Job or resource limits.
 //! These explicitly pinned doc-hidden compatibility exports are intentionally
 //! confined here. Review this boundary and its fixed `FlatBuffer` policy whenever
 //! either dependency changes; never use SDK dispatch, audit or fallback tiers.
@@ -141,7 +141,7 @@ fn minimal_environment_from(policy: &SandboxPolicy, windows: &Path) -> io::Resul
     // No inherited entry is consulted, including entries with unknown secret
     // names. Runtime paths come from Windows rather than caller-controlled
     // SystemRoot/windir values. PSEC requires LOCALAPPDATA to be present even
-    // for an offline worker (mxc-sdk 1.0.1 launch_diagnostics.rs). Bind that
+    // for an offline worker (mxc-sdk 1.1.0 launch_diagnostics.rs). Bind that
     // presence-only requirement to private scratch, never the caller's profile.
     // The ordinary worker environment is unchanged.
     let entries = [
