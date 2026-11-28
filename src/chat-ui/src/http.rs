@@ -799,6 +799,9 @@ pub(crate) fn read_head_bytes<E>(
         }
         let size = buffer.len().min(MAX_HEAD - received.len());
         let count = read(&mut buffer[..size])?;
+        if count == 0 {
+            return Err(Error::Transport(TransportError::ResponseClosed));
+        }
         received.extend_from_slice(&buffer[..count]);
     };
     Ok((received, end))
@@ -1143,5 +1146,16 @@ mod tests {
         );
         assert_eq!(int_sleeps, vec![std::time::Duration::from_millis(5)]);
         Ok(())
+    }
+
+    #[test]
+    fn read_head_bytes_rejects_zero_byte_eof() {
+        let result: Result<_, super::Error<()>> = super::read_head_bytes(|_| Ok(0));
+        assert_eq!(
+            result.err(),
+            Some(super::Error::Transport(
+                super::TransportError::ResponseClosed
+            ))
+        );
     }
 }

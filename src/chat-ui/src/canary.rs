@@ -35,6 +35,7 @@ const IO_POLL: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const IO_POLL: Duration = Duration::from_millis(25);
 const CONNECT_POLL: Duration = Duration::from_millis(50);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const READY_LIMIT: Duration = Duration::from_secs(5);
 const TRANSCRIBE_LIMIT: Duration = Duration::from_mins(2);
 
@@ -312,7 +313,7 @@ impl Client {
         let Some(buffers) = buffers.get_mut(..body.len() + 1) else {
             return Err(map_error(crate::http::TransportError::UploadSize));
         };
-        let timeout = IO_POLL.min(call.until.saturating_duration_since(Instant::now()));
+        let timeout = CONNECT_TIMEOUT.min(call.until.saturating_duration_since(Instant::now()));
         let mut stream = crate::http::connect_loopback(
             self.port,
             timeout,

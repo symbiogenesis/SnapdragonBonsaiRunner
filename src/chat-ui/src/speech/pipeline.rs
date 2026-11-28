@@ -1246,12 +1246,13 @@ impl Output for WasapiOutput {
     }
 
     fn start(&mut self) -> Result<(), tts::Failure> {
-        self.started = true;
         self.run_with_reopen(|stream, staging, last_padding| {
             *last_padding = stream.flush(staging)?;
             stream.start()?;
             Ok(())
-        })
+        })?;
+        self.started = true;
+        Ok(())
     }
 
     fn push(&mut self, pcm: Vec<u8>) -> Result<(), tts::Failure> {

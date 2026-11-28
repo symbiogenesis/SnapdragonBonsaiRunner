@@ -589,13 +589,14 @@ fn close_dialog(dialog: AgileReference<IFileDialog>, showing: &AtomicBool) {
     let Ok(_apartment) = Apartment::mta() else {
         return;
     };
-    while showing.load(Ordering::Acquire) {
+    let deadline = Instant::now() + DROP_JOIN_TIMEOUT;
+    while showing.load(Ordering::Acquire) && Instant::now() < deadline {
         if let Ok(resolved) = dialog.resolve() {
             // SAFETY: Marshaled IFileDialog proxy on an MTA worker; Close is
             // documented by Microsoft for cross-thread modal dismissal.
             let _closed = unsafe { resolved.Close(PICKER_CANCELLED) };
         }
-        if showing.load(Ordering::Acquire) {
+        if showing.load(Ordering::Acquire) && Instant::now() < deadline {
             thread::sleep(POLL);
         }
     }

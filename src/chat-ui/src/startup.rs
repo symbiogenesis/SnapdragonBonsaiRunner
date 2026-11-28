@@ -446,15 +446,32 @@ impl Session {
             .name("swift-chat-prepare".into())
             .spawn(move || {
                 let attempt = (|| {
+                    static STARTUP_SEQUENCE: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
                     let nonce = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(io::Error::other)?
+                        .unwrap_or_default()
                         .as_nanos();
-                    request.working = request
-                        .working
-                        .join(format!("setup-{}-{nonce}", std::process::id()));
-                    bonsai_windows_credentials::validate_external_path(&request.working)?;
-                    fs::create_dir(&request.working)
+                    let base = request.working.clone();
+                    let mut attempts = 0_usize;
+                    loop {
+                        let seq = STARTUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                        let candidate =
+                            base.join(format!("setup-{}-{nonce}-{seq}", std::process::id()));
+                        bonsai_windows_credentials::validate_external_path(&candidate)?;
+                        match fs::create_dir(&candidate) {
+                            Ok(()) => {
+                                request.working = candidate;
+                                break Ok(());
+                            }
+                            Err(error)
+                                if error.kind() == io::ErrorKind::AlreadyExists && attempts < 3 =>
+                            {
+                                attempts += 1;
+                            }
+                            Err(error) => break Err(error),
+                        }
+                    }
                 })();
                 if let Err(error) = attempt {
                     let _sent = outgoing.send(Err(error));
