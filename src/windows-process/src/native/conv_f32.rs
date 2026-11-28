@@ -620,12 +620,15 @@ fn step_16oc_lane<const F: usize, const LANE: i32>(
 }
 
 #[cfg(target_arch = "aarch64")]
+const STRIDED_IC_TILE: usize = 64;
+
+#[cfg(target_arch = "aarch64")]
 #[expect(
     clippy::inline_always,
     reason = "Single-pass outer-product FMA accumulation must inline into caller to keep accumulators in NEON registers."
 )]
 #[inline(always)]
-fn accum_16oc_strided<const F: usize>(
+fn accum_16oc_strided<const F: usize, const PREFETCH_W: bool>(
     a: &mut [[float32x4_t; 4]; F],
     w_ic_16: &[f32],
     x_base: &[f32],
@@ -642,7 +645,7 @@ fn accum_16oc_strided<const F: usize>(
     });
 
     for (idx, w_64) in w_quad_ics.iter().enumerate() {
-        if idx + 2 < quad_len {
+        if PREFETCH_W && idx + 2 < quad_len {
             let next_w = &w_quad_ics[idx + 2];
             prefetch_l1(next_w[0..].as_ptr().cast::<u8>());
             prefetch_l1(next_w[16..].as_ptr().cast::<u8>());
@@ -706,7 +709,7 @@ fn store_acc_16oc<const F: usize>(a: &[[float32x4_t; 4]; F], acc: &mut [[f32; 16
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn gemm_f32_fma_16oc_strided_chunk<const F: usize>(
+fn gemm_f32_fma_16oc_strided_chunk<const F: usize, const PREFETCH_W: bool>(
     w_used: &[f32],
     x_base: &[f32],
     x_frame_stride: usize,
@@ -714,13 +717,109 @@ fn gemm_f32_fma_16oc_strided_chunk<const F: usize>(
     acc: &mut [[f32; 16]; F],
 ) {
     let mut a = load_acc_16oc(acc);
-    accum_16oc_strided::<F>(&mut a, w_used, x_base, x_frame_stride, in_c);
+    accum_16oc_strided::<F, PREFETCH_W>(&mut a, w_used, x_base, x_frame_stride, in_c);
     store_acc_16oc(&a, acc);
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn conv1d_f32_fma_16oc_strided_chunk<const F: usize>(
+fn gemm_f32_fma_16oc_strided_chunk_dispatch<const F: usize>(
+    prefetch_w: bool,
+    w_used: &[f32],
+    x_base: &[f32],
+    x_frame_stride: usize,
+    in_c: usize,
+    acc: &mut [[f32; 16]; F],
+) {
+    if prefetch_w {
+        gemm_f32_fma_16oc_strided_chunk::<F, true>(w_used, x_base, x_frame_stride, in_c, acc);
+    } else {
+        gemm_f32_fma_16oc_strided_chunk::<F, false>(w_used, x_base, x_frame_stride, in_c, acc);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn gemm_f32_fma_16oc_strided_pass(
+    w_sub: &[f32],
+    x_sub: &[f32],
+    x_frame_stride: usize,
+    ic_len: usize,
+    acc_used: &mut [[f32; 16]],
+) {
+    let (acc_chunks6, acc_rem6) = acc_used.as_chunks_mut::<6>();
+    for (chunk_idx, acc6) in acc_chunks6.iter_mut().enumerate() {
+        let f_off = chunk_idx * 6 * x_frame_stride;
+        gemm_f32_fma_16oc_strided_chunk_dispatch::<6>(
+            chunk_idx == 0,
+            w_sub,
+            &x_sub[f_off..],
+            x_frame_stride,
+            ic_len,
+            acc6,
+        );
+    }
+
+    let f_rem6 = acc_chunks6.len() * 6;
+    let prefetch_tail = acc_chunks6.is_empty();
+    let (acc_chunks4, acc_rem4) = acc_rem6.as_chunks_mut::<4>();
+    if let Some(acc4) = acc_chunks4.first_mut() {
+        gemm_f32_fma_16oc_strided_chunk_dispatch::<4>(
+            prefetch_tail,
+            w_sub,
+            &x_sub[f_rem6 * x_frame_stride..],
+            x_frame_stride,
+            ic_len,
+            acc4,
+        );
+    }
+
+    let f_rem4 = f_rem6 + acc_chunks4.len() * 4;
+    let prefetch_rem4 = prefetch_tail && acc_chunks4.is_empty();
+    match acc_rem4.len() {
+        3 => {
+            if let Some(acc3) = acc_rem4.first_chunk_mut::<3>() {
+                gemm_f32_fma_16oc_strided_chunk_dispatch::<3>(
+                    prefetch_rem4,
+                    w_sub,
+                    &x_sub[f_rem4 * x_frame_stride..],
+                    x_frame_stride,
+                    ic_len,
+                    acc3,
+                );
+            }
+        }
+        2 => {
+            if let Some(acc2) = acc_rem4.first_chunk_mut::<2>() {
+                gemm_f32_fma_16oc_strided_chunk_dispatch::<2>(
+                    prefetch_rem4,
+                    w_sub,
+                    &x_sub[f_rem4 * x_frame_stride..],
+                    x_frame_stride,
+                    ic_len,
+                    acc2,
+                );
+            }
+        }
+        1 => {
+            if let Some(acc1) = acc_rem4.first_chunk_mut::<1>() {
+                gemm_f32_fma_16oc_strided_chunk_dispatch::<1>(
+                    prefetch_rem4,
+                    w_sub,
+                    &x_sub[f_rem4 * x_frame_stride..],
+                    x_frame_stride,
+                    ic_len,
+                    acc1,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn conv1d_f32_fma_16oc_strided_chunk<const F: usize, const PREFETCH_W: bool>(
     w_used: &[f32],
     ext: &[f32],
     in_c: usize,
@@ -735,9 +834,36 @@ fn conv1d_f32_fma_16oc_strided_chunk<const F: usize>(
     for k in 0..kernel {
         let w_k = &w_used[k * w_k_stride..(k + 1) * w_k_stride];
         let ext_k = &ext[k * dilation * in_c..];
-        accum_16oc_strided::<F>(&mut a, w_k, ext_k, x_frame_stride, in_c);
+        accum_16oc_strided::<F, PREFETCH_W>(&mut a, w_k, ext_k, x_frame_stride, in_c);
     }
     store_acc_16oc(&a, acc);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal dispatch helper forwards strided 1D convolution chunk arguments."
+)]
+#[inline]
+fn conv1d_f32_fma_16oc_strided_chunk_dispatch<const F: usize>(
+    prefetch_w: bool,
+    w_used: &[f32],
+    ext: &[f32],
+    in_c: usize,
+    kernel: usize,
+    stride: usize,
+    dilation: usize,
+    acc: &mut [[f32; 16]; F],
+) {
+    if prefetch_w {
+        conv1d_f32_fma_16oc_strided_chunk::<F, true>(
+            w_used, ext, in_c, kernel, stride, dilation, acc,
+        );
+    } else {
+        conv1d_f32_fma_16oc_strided_chunk::<F, false>(
+            w_used, ext, in_c, kernel, stride, dilation, acc,
+        );
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -768,60 +894,21 @@ pub(crate) fn gemm_f32_fma_16oc_strided(
 
     let w_used = &w_ic_16[..expected_w];
     let acc_used = &mut acc_tile[..frames];
-    let (acc_chunks6, acc_rem6) = acc_used.as_chunks_mut::<6>();
-    for (chunk_idx, acc6) in acc_chunks6.iter_mut().enumerate() {
-        let f_off = chunk_idx * 6 * x_frame_stride;
-        gemm_f32_fma_16oc_strided_chunk::<6>(w_used, &x_base[f_off..], x_frame_stride, in_c, acc6);
-    }
-
-    let f_rem6 = acc_chunks6.len() * 6;
-    let (acc_chunks4, acc_rem4) = acc_rem6.as_chunks_mut::<4>();
-    if let Some(acc4) = acc_chunks4.first_mut() {
-        gemm_f32_fma_16oc_strided_chunk::<4>(
-            w_used,
-            &x_base[f_rem6 * x_frame_stride..],
-            x_frame_stride,
-            in_c,
-            acc4,
-        );
-    }
-
-    let f_rem4 = f_rem6 + acc_chunks4.len() * 4;
-    match acc_rem4.len() {
-        3 => {
-            if let Some(acc3) = acc_rem4.first_chunk_mut::<3>() {
-                gemm_f32_fma_16oc_strided_chunk::<3>(
-                    w_used,
-                    &x_base[f_rem4 * x_frame_stride..],
-                    x_frame_stride,
-                    in_c,
-                    acc3,
-                );
-            }
+    if frames > 6 && in_c > STRIDED_IC_TILE {
+        for ic_base in (0..in_c).step_by(STRIDED_IC_TILE) {
+            let ic_end = (ic_base + STRIDED_IC_TILE).min(in_c);
+            let ic_len = ic_end - ic_base;
+            let w_sub = &w_used[ic_base * 16..ic_end * 16];
+            gemm_f32_fma_16oc_strided_pass(
+                w_sub,
+                &x_base[ic_base..],
+                x_frame_stride,
+                ic_len,
+                acc_used,
+            );
         }
-        2 => {
-            if let Some(acc2) = acc_rem4.first_chunk_mut::<2>() {
-                gemm_f32_fma_16oc_strided_chunk::<2>(
-                    w_used,
-                    &x_base[f_rem4 * x_frame_stride..],
-                    x_frame_stride,
-                    in_c,
-                    acc2,
-                );
-            }
-        }
-        1 => {
-            if let Some(acc1) = acc_rem4.first_chunk_mut::<1>() {
-                gemm_f32_fma_16oc_strided_chunk::<1>(
-                    w_used,
-                    &x_base[f_rem4 * x_frame_stride..],
-                    x_frame_stride,
-                    in_c,
-                    acc1,
-                );
-            }
-        }
-        _ => {}
+    } else {
+        gemm_f32_fma_16oc_strided_pass(w_used, x_base, x_frame_stride, in_c, acc_used);
     }
 }
 
@@ -878,10 +965,27 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
     let w_used = &w_blk[..expected_w];
     let acc_used = &mut acc_tile[..frames];
     let frame_step = stride * in_c;
+    if frames > 6 && k_in_c > STRIDED_IC_TILE {
+        let w_k_stride = in_c * 16;
+        for k in 0..kernel {
+            let w_k = &w_used[k * w_k_stride..(k + 1) * w_k_stride];
+            let ext_k_base = k * dilation * in_c;
+            for ic_base in (0..in_c).step_by(STRIDED_IC_TILE) {
+                let ic_end = (ic_base + STRIDED_IC_TILE).min(in_c);
+                let ic_len = ic_end - ic_base;
+                let w_sub = &w_k[ic_base * 16..ic_end * 16];
+                let ext_k_ic = &ext[ext_k_base + ic_base..];
+                gemm_f32_fma_16oc_strided_pass(w_sub, ext_k_ic, frame_step, ic_len, acc_used);
+            }
+        }
+        return;
+    }
+
     let (acc_chunks6, acc_rem6) = acc_used.as_chunks_mut::<6>();
     for (chunk_idx, acc6) in acc_chunks6.iter_mut().enumerate() {
         let ext_off = chunk_idx * 6 * frame_step;
-        conv1d_f32_fma_16oc_strided_chunk::<6>(
+        conv1d_f32_fma_16oc_strided_chunk_dispatch::<6>(
+            chunk_idx == 0,
             w_used,
             &ext[ext_off..],
             in_c,
@@ -893,9 +997,11 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
     }
 
     let f_rem6 = acc_chunks6.len() * 6;
+    let prefetch_tail = acc_chunks6.is_empty();
     let (acc_chunks4, acc_rem4) = acc_rem6.as_chunks_mut::<4>();
     if let Some(acc4) = acc_chunks4.first_mut() {
-        conv1d_f32_fma_16oc_strided_chunk::<4>(
+        conv1d_f32_fma_16oc_strided_chunk_dispatch::<4>(
+            prefetch_tail,
             w_used,
             &ext[f_rem6 * frame_step..],
             in_c,
@@ -907,10 +1013,12 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
     }
 
     let f_rem4 = f_rem6 + acc_chunks4.len() * 4;
+    let prefetch_rem4 = prefetch_tail && acc_chunks4.is_empty();
     match acc_rem4.len() {
         3 => {
             if let Some(acc3) = acc_rem4.first_chunk_mut::<3>() {
-                conv1d_f32_fma_16oc_strided_chunk::<3>(
+                conv1d_f32_fma_16oc_strided_chunk_dispatch::<3>(
+                    prefetch_rem4,
                     w_used,
                     &ext[f_rem4 * frame_step..],
                     in_c,
@@ -923,7 +1031,8 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
         }
         2 => {
             if let Some(acc2) = acc_rem4.first_chunk_mut::<2>() {
-                conv1d_f32_fma_16oc_strided_chunk::<2>(
+                conv1d_f32_fma_16oc_strided_chunk_dispatch::<2>(
+                    prefetch_rem4,
                     w_used,
                     &ext[f_rem4 * frame_step..],
                     in_c,
@@ -936,7 +1045,8 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
         }
         1 => {
             if let Some(acc1) = acc_rem4.first_chunk_mut::<1>() {
-                conv1d_f32_fma_16oc_strided_chunk::<1>(
+                conv1d_f32_fma_16oc_strided_chunk_dispatch::<1>(
+                    prefetch_rem4,
                     w_used,
                     &ext[f_rem4 * frame_step..],
                     in_c,

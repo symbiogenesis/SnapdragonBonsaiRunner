@@ -544,4 +544,102 @@ mod tests {
             [[(-1.75_f32).to_bits(); 16]; 4]
         );
     }
+
+    #[test]
+    fn strided_l1_kblock_gt64_matches_portable_scalar_fma_bit_exact() {
+        const IN_CS: [usize; 5] = [64, 65, 130, 192, 768];
+        const FRAMES: [usize; 6] = [1, 6, 7, 13, 60, 120];
+        const KERNELS: [usize; 3] = [1, 3, 7];
+        const STRIDES: [usize; 2] = [1, 2];
+        const DILATIONS: [usize; 2] = [1, 3];
+
+        for (c_idx, &in_c) in IN_CS.iter().enumerate() {
+            for (f_idx, &frames) in FRAMES.iter().enumerate() {
+                let x_frame_stride = if (c_idx + f_idx) % 2 == 0 {
+                    in_c
+                } else {
+                    in_c + 7
+                };
+                let seed = c_idx * 131 + f_idx * 29 + 11;
+                let w = make_edge_f32(in_c * 16, seed + 1);
+                let x_len = (frames - 1) * x_frame_stride + in_c;
+                let x_base = make_edge_f32(x_len, seed + 17);
+                let init: Vec<[f32; 16]> = (0..frames)
+                    .map(|f| {
+                        let v = make_edge_f32(16, seed + 200 + f);
+                        std::array::from_fn(|oc| v[oc])
+                    })
+                    .collect();
+                let mut acc_nat = init.clone();
+                let mut acc_prt = init;
+                gemm_f32_fma_16oc_strided(&w, &x_base, x_frame_stride, in_c, frames, &mut acc_nat);
+                gemm_f32_fma_16oc_strided_portable(
+                    &w,
+                    &x_base,
+                    x_frame_stride,
+                    in_c,
+                    frames,
+                    &mut acc_prt,
+                );
+                for f in 0..frames {
+                    assert_eq!(
+                        acc_nat[f].map(f32::to_bits),
+                        acc_prt[f].map(f32::to_bits),
+                        "gemm_strided kblock 0-ULP mismatch in_c={in_c} stride={x_frame_stride} frames={frames} f={f}"
+                    );
+                }
+            }
+        }
+
+        for (c_idx, &in_c) in IN_CS.iter().enumerate() {
+            for &frames in &FRAMES {
+                for &kernel in &KERNELS {
+                    for &stride in &STRIDES {
+                        for &dilation in &DILATIONS {
+                            let seed =
+                                c_idx * 173 + frames * 19 + kernel * 7 + stride * 3 + dilation;
+                            let w = make_edge_f32(kernel * in_c * 16, seed + 2);
+                            let ext_frames = (frames - 1) * stride + (kernel - 1) * dilation + 1;
+                            let ext = make_edge_f32(ext_frames * in_c, seed + 31);
+                            let init: Vec<[f32; 16]> = (0..frames)
+                                .map(|f| {
+                                    let v = make_edge_f32(16, seed + 600 + f);
+                                    std::array::from_fn(|oc| v[oc])
+                                })
+                                .collect();
+                            let mut acc_nat = init.clone();
+                            let mut acc_prt = init;
+                            conv1d_f32_fma_16oc_strided(
+                                &w,
+                                &ext,
+                                in_c,
+                                kernel,
+                                stride,
+                                dilation,
+                                frames,
+                                &mut acc_nat,
+                            );
+                            conv1d_f32_fma_16oc_strided_portable(
+                                &w,
+                                &ext,
+                                in_c,
+                                kernel,
+                                stride,
+                                dilation,
+                                frames,
+                                &mut acc_prt,
+                            );
+                            for f in 0..frames {
+                                assert_eq!(
+                                    acc_nat[f].map(f32::to_bits),
+                                    acc_prt[f].map(f32::to_bits),
+                                    "conv1d_strided kblock 0-ULP mismatch in_c={in_c} k={kernel} s={stride} d={dilation} frames={frames} f={f}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

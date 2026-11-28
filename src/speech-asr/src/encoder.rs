@@ -823,7 +823,7 @@ fn add_chunk_sinusoids_parallel(
 }
 
 const CONV_TILE_PATCHES: usize = 360;
-const CONV_SUB_FRAMES: usize = 60;
+const CONV_SUB_FRAMES: usize = 120;
 
 #[inline]
 fn gemm_16oc_strided_dispatch(
