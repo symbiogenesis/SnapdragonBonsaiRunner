@@ -8,16 +8,31 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{Read as _, Seek as _, SeekFrom},
     path::{Component, Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use crate::identity::Hasher;
 use bonsai_artifacts::{is_redirect, validate_external_path};
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn lock_file(path: &Path) -> crate::Result<File> {
+const BUSY_CACHE_ERROR: &str = "Another process is preparing this startup cache.";
+
+fn is_lock_busy(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return true;
+    }
+    false
+}
+
+fn try_lock_file(path: &Path) -> crate::Result<Option<File>> {
     validate_external_path(path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -28,17 +43,50 @@ pub(crate) fn lock_file(path: &Path) -> crate::Result<File> {
         // itself so a replacement after path validation cannot redirect the lock.
         options.share_mode(0).custom_flags(0x0020_0000);
     }
-    let guard = options
-        .open(path)
-        .map_err(|_| "Another process is preparing this startup cache.")?;
+    let guard = match options.open(path) {
+        Ok(guard) => guard,
+        Err(error) if is_lock_busy(&error) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
     let metadata = guard.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() || is_redirect(&metadata) {
         return Err("Startup cache locks must be ordinary files.".into());
     }
-    guard
-        .try_lock()
-        .map_err(|_| "Another process is preparing this startup cache.")?;
-    Ok(guard)
+    match guard.try_lock() {
+        Ok(()) => Ok(Some(guard)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) if is_lock_busy(&error) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.to_string()),
+    }
+}
+
+pub(crate) fn lock_file(path: &Path) -> crate::Result<File> {
+    try_lock_file(path)?.ok_or_else(|| BUSY_CACHE_ERROR.into())
+}
+
+pub(crate) fn lock_file_waiting(path: &Path, timeout: Duration) -> crate::Result<File> {
+    let deadline = Instant::now() + timeout;
+    let mut attempt = 0_usize;
+    loop {
+        crate::startup_cancel::checkpoint()?;
+        if let Some(guard) = try_lock_file(path)? {
+            return Ok(guard);
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(BUSY_CACHE_ERROR.into());
+        };
+        if remaining.is_zero() {
+            return Err(BUSY_CACHE_ERROR.into());
+        }
+        let delay_ms = match attempt {
+            0 => 5,
+            1 => 10,
+            2 => 20,
+            _ => 40,
+        };
+        attempt = attempt.saturating_add(1);
+        thread::sleep(Duration::from_millis(delay_ms).min(remaining));
+    }
 }
 
 fn source_file(path: &Path) -> crate::Result<File> {
@@ -1085,6 +1133,48 @@ mod tests {
         assert!(lock_file(&path).is_err());
         drop(guard);
         assert!(path.is_file());
+        fs::remove_dir_all(&scratch).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn lock_file_waiting_acquires_after_release_and_honors_timeout_and_cancellation()
+    -> crate::Result<()> {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let (scratch, _) = fixture()?;
+        let path = scratch.join("wait.lock");
+        let guard = lock_file(&path)?;
+        let timed_out = lock_file_waiting(&path, Duration::from_millis(20))
+            .err()
+            .ok_or("Accepted a busy cache lock before timeout.")?;
+        assert_eq!(timed_out, BUSY_CACHE_ERROR);
+
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let cancel_error = crate::startup_cancel::with_peer_cancellation(&cancelled, || {
+            lock_file_waiting(&path, Duration::from_secs(5))
+        })
+        .err()
+        .ok_or("Accepted a peer-cancelled cache lock.")?;
+        assert_eq!(
+            cancel_error,
+            "Startup operation cancelled after a peer failed."
+        );
+
+        let waiter_path = path.clone();
+        let acquired = thread::scope(|scope| {
+            let handle = thread::Builder::new()
+                .name("wait-lock-test".into())
+                .spawn_scoped(scope, move || {
+                    lock_file_waiting(&waiter_path, Duration::from_secs(2))
+                })
+                .map_err(|error| error.to_string())?;
+            thread::sleep(Duration::from_millis(25));
+            drop(guard);
+            handle
+                .join()
+                .map_err(|_| "Lock waiter thread panicked.".to_owned())?
+        })?;
+        drop(acquired);
         fs::remove_dir_all(&scratch).map_err(|error| error.to_string())
     }
 

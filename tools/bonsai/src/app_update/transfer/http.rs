@@ -2,9 +2,10 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, File},
     io::Read as _,
     path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -16,6 +17,31 @@ use super::{MAX_METADATA, external};
 
 const MAX_HEADERS: u64 = 64 * 1024;
 const API_VERSION: &str = "2022-11-28";
+const CACHE_LOCK_WAIT: Duration = Duration::from_secs(5);
+static HTTP_CACHE_MUTEX: Mutex<()> = Mutex::new(());
+
+struct CacheLock {
+    // Drop the OS file lock before releasing the in-process mutex so the next
+    // local waiter does not observe the closing handle still held.
+    _file: File,
+    _in_process: MutexGuard<'static, ()>,
+}
+
+fn acquire_cache_lock_with_wait(root: &Path, wait: Duration) -> crate::Result<CacheLock> {
+    crate::startup_cancel::checkpoint()?;
+    let in_process = HTTP_CACHE_MUTEX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let file = crate::startup_cache::lock_file_waiting(&root.join("cache.lock"), wait)?;
+    Ok(CacheLock {
+        _file: file,
+        _in_process: in_process,
+    })
+}
+
+fn acquire_cache_lock(root: &Path) -> crate::Result<CacheLock> {
+    acquire_cache_lock_with_wait(root, CACHE_LOCK_WAIT)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -441,7 +467,7 @@ pub(in super::super) fn metadata_with_policy(
     external(&root)?;
 
     let cached = {
-        let _lock = crate::startup_cache::lock_file(&root.join("cache.lock"))?;
+        let _lock = acquire_cache_lock(&root)?;
         // User-writable cache is only an efficiency hint for read-only discovery.
         // Every mutating gate requires new unconditional HTTPS publication bytes.
         let cached = discovery_cache(&root, slot, url, policy.conditional);
@@ -468,28 +494,30 @@ pub(in super::super) fn metadata_with_policy(
     let response = match result {
         Ok(response) => response,
         Err(error) => {
-            let _lock = crate::startup_cache::lock_file(&root.join("cache.lock"))?;
-            let latest_cooldown = load_cooldown(&root);
-            record_failure(
-                &root,
-                &BTreeMap::new(),
-                &latest_cooldown,
-                crate::https_transfer::is_offline_message(&error),
-            )?;
+            if crate::startup_cancel::checkpoint().is_ok() {
+                let _lock = acquire_cache_lock(&root)?;
+                let latest_cooldown = load_cooldown(&root);
+                record_failure(
+                    &root,
+                    &BTreeMap::new(),
+                    &latest_cooldown,
+                    crate::https_transfer::is_offline_message(&error),
+                )?;
+            }
             return Err(error);
         }
     };
     let body = match response_body(&response, cached.as_ref()) {
         Ok(body) => body,
         Err(error) => {
-            let _lock = crate::startup_cache::lock_file(&root.join("cache.lock"))?;
+            let _lock = acquire_cache_lock(&root)?;
             let latest_cooldown = load_cooldown(&root);
             record_failure(&root, &response.headers, &latest_cooldown, false)?;
             return Err(error);
         }
     };
 
-    let _lock = crate::startup_cache::lock_file(&root.join("cache.lock"))?;
+    let _lock = acquire_cache_lock(&root)?;
     let latest_cooldown = load_cooldown(&root);
     if response.status == 304 {
         if latest_cooldown.failures != 0 || latest_cooldown.until != 0 {
@@ -758,5 +786,87 @@ mod tests {
         );
         assert!(hour_msg.contains("for about 1 hour"));
         Ok(())
+    }
+
+    #[test]
+    fn concurrent_http_cache_lock_serializes_threads_and_waits_for_external_holder()
+    -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Http-Cache-Concurrent-{}",
+            crate::startup_process::unique()
+        ));
+        external(&root)?;
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+
+        thread::scope(|scope| -> crate::Result<()> {
+            let mut handles = Vec::with_capacity(4);
+            for worker in 0..4_usize {
+                let root_ref = &root;
+                let handle = thread::Builder::new()
+                    .name(format!("http-cache-worker-{worker}"))
+                    .spawn_scoped(scope, move || -> crate::Result<()> {
+                        for step in 0..5_usize {
+                            let _guard = acquire_cache_lock(root_ref)?;
+                            let slot = match worker % 3 {
+                                0 => "manifest",
+                                1 => "checksums",
+                                _ => "source",
+                            };
+                            let body = format!("worker-{worker}-step-{step}");
+                            super::super::write_current(
+                                &root_ref.join(format!("{slot}.body")),
+                                body.as_bytes(),
+                            )?;
+                            let descriptor = Cached {
+                                url: format!("https://example.invalid/{slot}"),
+                                sha256: crate::identity::sha256(body.as_bytes()),
+                                etag: None,
+                                modified: None,
+                            };
+                            super::super::write_current(
+                                &root_ref.join(format!("{slot}.json")),
+                                &serde_json::to_vec(&descriptor)
+                                    .map_err(|error| error.to_string())?,
+                            )?;
+                            store_cooldown(
+                                root_ref,
+                                &Cooldown {
+                                    until: 0,
+                                    failures: 0,
+                                    offline: false,
+                                },
+                            )?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error| error.to_string())?;
+                handles.push(handle);
+            }
+            for handle in handles {
+                handle
+                    .join()
+                    .map_err(|_| "HTTP cache test worker panicked.".to_owned())??;
+            }
+            Ok(())
+        })?;
+
+        let external_lock = crate::startup_cache::lock_file(&root.join("cache.lock"))?;
+        thread::scope(|scope| -> crate::Result<()> {
+            let root_ref = &root;
+            let handle = thread::Builder::new()
+                .name("http-cache-external-waiter".into())
+                .spawn_scoped(scope, move || {
+                    acquire_cache_lock_with_wait(root_ref, Duration::from_secs(2)).map(drop)
+                })
+                .map_err(|error| error.to_string())?;
+            thread::sleep(Duration::from_millis(25));
+            drop(external_lock);
+            handle
+                .join()
+                .map_err(|_| "External cache waiter panicked.".to_owned())??;
+            Ok(())
+        })?;
+
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
     }
 }
