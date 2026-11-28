@@ -44,11 +44,24 @@ impl Store {
         if voice.chars().count() > VOICE_LIMIT {
             return Err(io::Error::other("Voice profile exceeds its size limit."));
         }
-        self.0.queue_by(
+        let _ = self.0.queue_by(
             voice,
             |latest, candidate| latest == candidate,
             str::to_owned,
-        )
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self, voice: &str) -> io::Result<()> {
+        if voice.chars().count() > VOICE_LIMIT {
+            return Err(io::Error::other("Voice profile exceeds its size limit."));
+        }
+        let _ = self.0.flush_by(
+            voice,
+            |latest, candidate| latest == candidate,
+            str::to_owned,
+        )?;
+        Ok(())
     }
 }
 

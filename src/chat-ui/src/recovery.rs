@@ -464,15 +464,76 @@ fn save_with_rotation_with_sleep(
         .map_err(|error| Failure::at("checking the storage path", &error))?;
     let sealed = bonsai_windows_credentials::protect_private_data(bytes)
         .map_err(|error| Failure::at("encrypting the workspace", &error))?;
-    if let Ok(Some(existing)) = crate::bounded_file::read_regular_optional(path, MAX_SEALED)
+    if quarantine_existing {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Failure::at(
+                    "preserving the previous encrypted snapshot",
+                    &error,
+                ));
+            }
+            Ok(metadata) => {
+                if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+                    return Err(Failure::at(
+                        "preserving the previous encrypted snapshot",
+                        &io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Previous encrypted snapshot is not an ordinary file.",
+                        ),
+                    ));
+                }
+                if metadata.len() > 0 {
+                    if metadata.len() <= MAX_SEALED {
+                        let existing = crate::bounded_file::read_regular_optional(path, MAX_SEALED)
+                            .and_then(|opt| {
+                                opt.ok_or_else(|| {
+                                    io::Error::other("Could not read previous encrypted snapshot.")
+                                })
+                            })
+                            .map_err(|error| {
+                                Failure::at("preserving the previous encrypted snapshot", &error)
+                            })?;
+                        crate::window::atomic_file::replace(preserved_path, &existing).map_err(
+                            |error| {
+                                Failure::at("preserving the previous encrypted snapshot", &error)
+                            },
+                        )?;
+                    } else {
+                        bonsai_windows_credentials::validate_external_path(preserved_path)
+                            .map_err(|error| {
+                                Failure::at("preserving the previous encrypted snapshot", &error)
+                            })?;
+                        let mut attempt = 0_usize;
+                        let backoff_ms = [10_u64, 25, 50];
+                        loop {
+                            match fs::rename(path, preserved_path) {
+                                Ok(()) => break,
+                                Err(error)
+                                    if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                                        && attempt < backoff_ms.len() =>
+                                {
+                                    retry_sleep(std::time::Duration::from_millis(
+                                        backoff_ms[attempt],
+                                    ));
+                                    attempt += 1;
+                                }
+                                Err(error) => {
+                                    return Err(Failure::at(
+                                        "preserving the previous encrypted snapshot",
+                                        &error,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Ok(Some(existing)) = crate::bounded_file::read_regular_optional(path, MAX_SEALED)
         && !existing.is_empty()
     {
-        let destination = if quarantine_existing {
-            preserved_path
-        } else {
-            backup_path
-        };
-        let _rotated = crate::window::atomic_file::replace(destination, &existing);
+        let _rotated = crate::window::atomic_file::replace(backup_path, &existing);
     }
     // A unique create-new sibling receives ciphertext only; atomic replacement
     // preserves the prior snapshot on any write/sync/revalidation failure.
@@ -885,6 +946,37 @@ mod tests {
         assert!(!preserved.exists());
         drop(opened.store);
         fs::remove_file(directory.join("chat-recovery.lock"))?;
+        fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn quarantine_failure_preserves_damaged_primary_snapshot() -> io::Result<()> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("Bonsai-recovery-quarantine-fail-{stamp}"));
+        fs::create_dir(&directory)?;
+        let path = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+        let preserved = directory.join("chat-recovery.preserved.dpapi");
+        fs::write(&path, b"corrupt-primary-bytes")?;
+        // Block preserved_path with a directory so atomic replace cannot overwrite it.
+        fs::create_dir(&preserved)?;
+
+        let result = save_with_rotation_with_sleep(
+            &path,
+            &backup,
+            &preserved,
+            true,
+            b"Replacement snapshot",
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path)?, b"corrupt-primary-bytes");
+        fs::remove_dir(&preserved)?;
+        fs::remove_file(&path)?;
         fs::remove_dir(directory)
     }
 }

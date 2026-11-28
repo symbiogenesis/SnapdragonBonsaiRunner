@@ -55,6 +55,7 @@ impl State {
         ) {
             Ok(session) => {
                 self.attachment_import = Some(session);
+                self.attachment_import_owner = Some(self.active_conversation);
                 self.attachment_notice = None;
             }
             Err(_) => {
@@ -77,6 +78,11 @@ impl State {
             return;
         };
         self.attachment_import = None;
+        let owner = self.attachment_import_owner.take();
+        if owner.is_some_and(|conversation_id| conversation_id != self.active_conversation) {
+            ctx.request_repaint();
+            return;
+        }
         match outcome {
             Outcome::Cancelled => {}
             Outcome::Failed(message) => {
@@ -117,9 +123,15 @@ impl State {
                     .map(Attachment::image_count)
                     .fold(0, usize::saturating_add),
             );
+        let mut used_text: usize = self
+            .draft_attachments
+            .iter()
+            .map(Attachment::text_bytes)
+            .fold(0, usize::saturating_add);
         let mut added = false;
         let mut skipped_for_slots = 0_usize;
         let mut skipped_for_images = 0_usize;
+        let mut skipped_for_text = 0_usize;
 
         for attachment in attachments {
             if self.draft_attachments.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
@@ -131,7 +143,15 @@ impl State {
                 skipped_for_images += 1;
                 continue;
             }
+            let text_cost = attachment.text_bytes();
+            if text_cost > 0
+                && used_text.saturating_add(text_cost) > MAX_TOTAL_TEXT_ATTACHMENT_BYTES
+            {
+                skipped_for_text += 1;
+                continue;
+            }
             used_images = used_images.saturating_add(image_cost);
+            used_text = used_text.saturating_add(text_cost);
             self.draft_attachments.push(attachment);
             added = true;
         }
@@ -144,6 +164,10 @@ impl State {
         if skipped_for_images > 0 {
             Some(format!(
                 "Skipped {skipped_for_images} media attachment(s): each conversation request supports up to {MAX_REQUEST_IMAGES} images total."
+            ))
+        } else if skipped_for_text > 0 {
+            Some(format!(
+                "Skipped {skipped_for_text} text attachment(s): each message supports up to 512 KiB of text attachments."
             ))
         } else if skipped_for_slots > 0 {
             Some(format!(
@@ -555,5 +579,57 @@ mod tests {
                 "{label} ({enabled}): expected 16pt icon + 8pt gap width increase, got {icon_width} vs {baseline_width}"
             );
         }
+    }
+
+    #[test]
+    fn append_draft_attachments_enforces_text_limit_and_validates_workspace() {
+        let (commands, _incoming) = std::sync::mpsc::channel();
+        let (_events, incoming) = crate::client::event_channel();
+        let mut state = State::create(commands, incoming, None, None);
+        let half = MAX_TOTAL_TEXT_ATTACHMENT_BYTES / 2;
+        let part_a = Attachment::Text {
+            name: "a.txt".to_owned(),
+            text: "a".repeat(half + 100),
+        };
+        let part_b = Attachment::Text {
+            name: "b.txt".to_owned(),
+            text: "b".repeat(half + 100),
+        };
+        assert_eq!(state.append_draft_attachments(vec![part_a]), None);
+        let notice = state.append_draft_attachments(vec![part_b]);
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains("512 KiB"))
+        );
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert!(super::super::transcript::valid_attachments(
+            &state.draft_attachments
+        ));
+    }
+
+    #[test]
+    fn poll_attachment_import_discards_results_after_conversation_switch() -> std::io::Result<()> {
+        let (commands, _incoming) = std::sync::mpsc::channel();
+        let (_events, incoming) = crate::client::event_channel();
+        let mut state = State::create(commands, incoming, None, None);
+        let owner = state.active_conversation;
+        let session = Session::fixture_imported(vec![Attachment::Text {
+            name: "note.txt".to_owned(),
+            text: "hello".to_owned(),
+        }])?;
+        state.attachment_import = Some(session);
+        state.attachment_import_owner = Some(owner);
+        state.active_conversation = owner.saturating_add(1);
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while state.attachment_import.is_some() && std::time::Instant::now() < deadline {
+            state.poll_attachment_import(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(state.attachment_import.is_none());
+        assert!(state.attachment_import_owner.is_none());
+        assert!(state.draft_attachments.is_empty());
+        Ok(())
     }
 }

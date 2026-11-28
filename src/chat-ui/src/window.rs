@@ -273,6 +273,7 @@ struct State {
     audio_file_input: bool,
     audio_import: Option<crate::audio_import::Session>,
     attachment_import: Option<crate::attachment_import::Session>,
+    attachment_import_owner: Option<u64>,
     attachment_notice: Option<(String, bool)>,
     audio_file_generation: u64,
     audio_file_active: bool,
@@ -460,6 +461,7 @@ impl State {
             audio_file_input: false,
             audio_import: None,
             attachment_import: None,
+            attachment_import_owner: None,
             attachment_notice: None,
             audio_file_generation: 0,
             audio_file_active: false,
@@ -1237,6 +1239,7 @@ impl State {
         self.update_worker_conversation(Command::NewChat);
         self.sidebar_open = false;
         self.stop_speech();
+        self.cancel_attachment_import();
         self.save_conversation();
         self.conversation_notice = None;
         self.clear_conversation_search();
@@ -2433,11 +2436,11 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         if let Some(store) = &mut self.profile_store {
-            let _queued = store.queue(&self.voice_profile);
+            let _queued = store.flush(&self.voice_profile);
         }
         self.profile_store.take();
         if let Some(store) = &mut self.appearance_store {
-            let _queued = store.queue(self.appearance);
+            let _queued = store.flush(self.appearance);
         }
         self.appearance_store.take();
         self.audio_paste.take();

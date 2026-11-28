@@ -334,6 +334,7 @@ impl State {
             self.daisyrose_scale,
         );
         self.stop_speech();
+        self.cancel_attachment_import();
         self.save_conversation();
         self.clear_conversation();
         self.active_conversation = self.next_conversation;

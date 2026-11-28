@@ -271,15 +271,26 @@ impl Store {
     }
 
     pub(super) fn needs_queue(&self, preferences: Preferences) -> bool {
-        self.last_queued != Some(preferences)
+        self.last_queued != Some(preferences) || self.inner.has_pending_retry()
     }
 
     pub(super) fn queue(&mut self, preferences: Preferences) -> io::Result<()> {
         if !preferences.valid() {
             return Err(io::Error::other("Invalid appearance preferences."));
         }
-        self.inner.queue(preferences)?;
-        self.last_queued = Some(preferences);
+        if self.inner.queue(preferences)? {
+            self.last_queued = Some(preferences);
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self, preferences: Preferences) -> io::Result<()> {
+        if !preferences.valid() {
+            return Err(io::Error::other("Invalid appearance preferences."));
+        }
+        if self.inner.flush(preferences)? {
+            self.last_queued = Some(preferences);
+        }
         Ok(())
     }
 
@@ -405,5 +416,59 @@ mod tests {
         }
         fs::remove_file(path)?;
         fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn appearance_store_retries_after_cooldown_and_flushes_on_drop() -> io::Result<()> {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved_values = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let attempts_worker = std::sync::Arc::clone(&attempts);
+        let fail_worker = std::sync::Arc::clone(&fail_first);
+        let saved_worker = std::sync::Arc::clone(&saved_values);
+        let cooldown = Duration::from_millis(40);
+        let inner = CoalescingStore::spawn(
+            "swift-chat-appearance-test",
+            "Appearance saving worker stopped.",
+            Some(Preferences::default()),
+            Some(cooldown),
+            move |prefs| {
+                attempts_worker.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if fail_worker.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    return Err(io::Error::from_raw_os_error(32));
+                }
+                if let Ok(mut guard) = saved_worker.lock() {
+                    guard.push(prefs);
+                }
+                Ok(())
+            },
+        )?;
+        let mut store = Store {
+            inner,
+            last_queued: Some(Preferences::default()),
+        };
+        let target = Preferences {
+            theme: Theme::Dark,
+            text_size: 20,
+            ..Preferences::default()
+        };
+        store.queue(target)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !store.take_error() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(store.needs_queue(target));
+        // Within cooldown: queue does not mark clean or drop retry tracking.
+        store.queue(target)?;
+        assert!(store.needs_queue(target));
+        std::thread::sleep(cooldown + Duration::from_millis(10));
+        store.queue(target)?;
+        // Second failure then immediate flush bypassing cooldown.
+        drop(store);
+        let recorded = saved_values
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
+        assert_eq!(recorded.as_slice(), &[target]);
+        Ok(())
     }
 }

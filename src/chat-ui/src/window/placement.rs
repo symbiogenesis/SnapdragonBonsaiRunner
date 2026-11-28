@@ -150,7 +150,7 @@ impl Placement {
     }
 
     fn queue(&mut self, saved: Saved) -> io::Result<()> {
-        self.store.queue(saved)
+        self.store.queue(saved).map(|_| ())
     }
 }
 

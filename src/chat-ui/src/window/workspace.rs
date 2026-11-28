@@ -451,6 +451,7 @@ impl State {
         };
         self.update_worker_conversation(Command::RestoreChat(saved.committed.clone()));
         self.stop_speech();
+        self.cancel_attachment_import();
         self.save_conversation();
         self.conversation_notice = None;
         if let Some(snapshot) = self.conversations[index].saved.take() {
@@ -488,6 +489,7 @@ impl State {
             } else {
                 self.update_worker_conversation(Command::NewChat);
                 self.stop_speech();
+                self.cancel_attachment_import();
                 self.save_conversation();
                 self.clear_conversation();
                 self.active_conversation = self.next_conversation;

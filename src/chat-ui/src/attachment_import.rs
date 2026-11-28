@@ -400,6 +400,22 @@ impl Session {
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_imported(attachments: Vec<Attachment>) -> io::Result<Self> {
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let _ = tx.try_send(Outcome::Imported {
+            attachments,
+            notice: None,
+        });
+        Ok(Self {
+            shared,
+            receiver: rx,
+            worker: None,
+            complete: false,
+        })
+    }
+
     pub(crate) fn poll(&mut self) -> Option<Outcome> {
         if self.complete {
             return None;

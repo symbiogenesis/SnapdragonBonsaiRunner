@@ -73,12 +73,29 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
         self.latest = latest;
     }
 
+    /// Returns whether the previous background save failed and still needs a retry.
+    pub(super) fn has_pending_retry(&self) -> bool {
+        self.retry.load(Ordering::Acquire)
+    }
+
     /// Queues `value` only when it differs from the latest state or the retry cooldown elapsed.
-    pub(super) fn queue(&mut self, value: T) -> io::Result<()>
+    pub(super) fn queue(&mut self, value: T) -> io::Result<bool>
     where
         T: PartialEq,
     {
         self.queue_by(
+            &value,
+            |latest, candidate| latest == candidate,
+            Clone::clone,
+        )
+    }
+
+    /// Immediately flushes `value` if changed or awaiting retry, bypassing any retry cooldown.
+    pub(super) fn flush(&mut self, value: T) -> io::Result<bool>
+    where
+        T: PartialEq,
+    {
+        self.flush_by(
             &value,
             |latest, candidate| latest == candidate,
             Clone::clone,
@@ -91,17 +108,41 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
         query: &Q,
         same: impl FnOnce(&T, &Q) -> bool,
         to_owned: impl FnOnce(&Q) -> T,
-    ) -> io::Result<()> {
-        let retry_due = self.retry_cooldown.is_some_and(|cooldown| {
-            self.retry.load(Ordering::Acquire) && self.last_attempt.elapsed() >= cooldown
-        });
+    ) -> io::Result<bool> {
+        self.queue_inner(query, same, to_owned, false)
+    }
+
+    /// Coalesced flush bypassing `retry_cooldown` when a prior write failed.
+    pub(super) fn flush_by<Q: ?Sized>(
+        &mut self,
+        query: &Q,
+        same: impl FnOnce(&T, &Q) -> bool,
+        to_owned: impl FnOnce(&Q) -> T,
+    ) -> io::Result<bool> {
+        self.queue_inner(query, same, to_owned, true)
+    }
+
+    fn queue_inner<Q: ?Sized>(
+        &mut self,
+        query: &Q,
+        same: impl FnOnce(&T, &Q) -> bool,
+        to_owned: impl FnOnce(&Q) -> T,
+        force_retry: bool,
+    ) -> io::Result<bool> {
+        let retry_due = if force_retry {
+            self.retry.load(Ordering::Acquire)
+        } else {
+            self.retry_cooldown.is_some_and(|cooldown| {
+                self.retry.load(Ordering::Acquire) && self.last_attempt.elapsed() >= cooldown
+            })
+        };
         if self
             .latest
             .as_ref()
             .is_some_and(|latest| same(latest, query))
             && !retry_due
         {
-            return Ok(());
+            return Ok(false);
         }
         let owned = to_owned(query);
         let latest = owned.clone();
@@ -120,7 +161,7 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
         }
         self.latest = Some(latest);
         self.last_attempt = Instant::now();
-        Ok(())
+        Ok(true)
     }
 
     /// Returns whether the background writer failed since the previous check, clearing the flag.
