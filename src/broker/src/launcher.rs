@@ -1606,6 +1606,7 @@ impl LaunchConfig {
         } else {
             1
         };
+        let mut frontend_reservation: Option<tokio::net::TcpSocket> = None;
 
         for attempt in 0..max_attempts {
             if attempt > 0 {
@@ -1625,7 +1626,7 @@ impl LaunchConfig {
                 Some(bound_loopback_socket(self.backend_port).map_err(|_| LaunchError::Port)?)
             };
             if attempt == 0 {
-                preflight_frontend_port(self.frontend_port)?;
+                frontend_reservation = reserve_frontend_port(self.frontend_port)?;
             }
             let mut active_mmproj = mmproj_artifact.clone();
             fn try_with_retry_margin<T>(
@@ -1761,23 +1762,38 @@ impl LaunchConfig {
             if attempt == 0 {
                 startup_timing.phase(StartupPhase::AuthenticatedReadiness);
             }
-            let readiness = if let Some((child_stdin, child_stdout, attestations)) = pipe_handles {
-                match crate::pipe_transport::PipeBackend::connect_stdio_with_sections(
-                    child_stdin,
-                    child_stdout,
-                    credentials.backend_key(),
-                    &attestations,
-                ) {
-                    Ok(pipe_backend) => wait_ready_models_pipe(
-                        process_guard,
-                        &pipe_backend,
+            let mut active_pipe_backend =
+                if let Some((child_stdin, child_stdout, attestations)) = pipe_handles {
+                    match crate::pipe_transport::PipeBackend::connect_stdio_with_sections(
+                        child_stdin,
+                        child_stdout,
                         credentials.backend_key(),
-                        shutdown.as_mut(),
-                    )
-                    .await
-                    .map(|models| (Some(pipe_backend), models)),
-                    Err(_) => Err(LaunchError::Backend),
-                }
+                        &attestations,
+                    ) {
+                        Ok(pipe_backend) => Some(pipe_backend),
+                        Err(_) => {
+                            handle_startup_attempt_error(
+                                &process,
+                                LaunchError::Backend,
+                                &specification.stderr,
+                                attempt,
+                                max_attempts,
+                                true,
+                            )?;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+            let models_result = if let Some(pipe_backend) = active_pipe_backend.as_ref() {
+                wait_ready_models_pipe(
+                    process_guard,
+                    pipe_backend,
+                    credentials.backend_key(),
+                    shutdown.as_mut(),
+                )
+                .await
             } else {
                 wait_ready_models(
                     process_guard,
@@ -1786,22 +1802,24 @@ impl LaunchConfig {
                     shutdown.as_mut(),
                 )
                 .await
-                .map(|models| (None, models))
             };
-            let (pipe_backend, models) = match readiness {
-                Ok(ready) => ready,
+            let models = match models_result {
+                Ok(models) => models,
                 Err(error) => {
-                    handle_startup_attempt_error(
+                    let result = handle_startup_attempt_error(
                         &process,
                         error,
                         &specification.stderr,
                         attempt,
                         max_attempts,
                         true,
-                    )?;
+                    );
+                    drop(active_pipe_backend.take());
+                    result?;
                     continue;
                 }
             };
+            let pipe_backend = active_pipe_backend.take();
             if self.native_engine {
                 startup_timing.phase(StartupPhase::NativeIdentity);
                 self.confirm_native_identity(
@@ -1822,6 +1840,7 @@ impl LaunchConfig {
                 .bind_frontend(
                     &process,
                     &credentials,
+                    frontend_reservation.take(),
                     pipe_backend,
                     daisyrose_default_scale_tenths,
                     context_tokens,
@@ -1831,8 +1850,8 @@ impl LaunchConfig {
                 .await?;
             startup_timing.finish();
             return Ok(LaunchedService {
-                service,
                 process,
+                service,
                 credentials,
                 _artifacts: artifacts,
                 _daisyrose: if daisyrose_admitted {
@@ -1852,37 +1871,49 @@ impl LaunchConfig {
         Err(LaunchError::Memory)
     }
 
+    #[expect(
+        clippy::unused_async,
+        reason = "Keep async signature aligned with startup progression."
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Passes reserved frontend socket, optional pipe backend, and launch capabilities directly."
+    )]
     async fn bind_frontend(
         &self,
         process: &OwnedProcess,
         credentials: &PrivateCredentials,
+        reserved_socket: Option<tokio::net::TcpSocket>,
         pipe_backend: Option<crate::pipe_transport::PipeBackend>,
         daisyrose_default_scale_tenths: Option<u8>,
         context_tokens: usize,
         vision_enabled: bool,
         cognitive_controls: bool,
     ) -> Result<LocalChatService, LaunchError> {
-        let bound = if let Some(pipe_backend) = pipe_backend {
-            LocalChatService::bind_pipe(
+        let mut bound = Some(if let Some(pipe_backend) = pipe_backend {
+            LocalChatService::bind_pipe_with_socket(
                 self.frontend_port,
+                reserved_socket,
                 credentials.frontend_key(),
                 credentials.backend_key(),
                 pipe_backend,
                 self.max_waiting,
             )
-            .await
         } else {
-            LocalChatService::bind(
+            LocalChatService::bind_with_socket(
                 self.frontend_port,
+                reserved_socket,
                 credentials.frontend_key(),
                 self.backend_port,
                 credentials.backend_key(),
                 self.max_waiting,
             )
-            .await
-        };
-        let configure = || -> Result<LocalChatService, LaunchError> {
-            let Ok(mut service) = bound else {
+        });
+        let mut configure = || -> Result<LocalChatService, LaunchError> {
+            let Ok(mut service) = bound
+                .take()
+                .unwrap_or(Err(crate::service::ServiceError::Io))
+            else {
                 return Err(LaunchError::Service);
             };
             if service.select_context_tokens(context_tokens).is_err() {
@@ -1908,7 +1939,10 @@ impl LaunchConfig {
         match configure() {
             Ok(service) => Ok(service),
             Err(error) => {
-                process.stop(STOP_TIMEOUT).map_err(|_| LaunchError::Stop)?;
+                // Stop the backend before dropping any PipeBackend/LocalChatService.
+                let stop_res = process.stop(STOP_TIMEOUT);
+                drop(bound);
+                stop_res.map_err(|_| LaunchError::Stop)?;
                 Err(error)
             }
         }
@@ -1975,11 +2009,19 @@ fn paths_match(a: &std::path::Path, b: &std::path::Path) -> bool {
     false
 }
 
-fn preflight_frontend_port(port: u16) -> Result<(), LaunchError> {
-    if port != 0 {
-        drop(bound_loopback_socket(port).map_err(|_| LaunchError::Service)?);
+fn reserve_frontend_port(port: u16) -> Result<Option<tokio::net::TcpSocket>, LaunchError> {
+    if port == 0 {
+        Ok(None)
+    } else {
+        bound_loopback_socket(port)
+            .map(Some)
+            .map_err(|_| LaunchError::Service)
     }
-    Ok(())
+}
+
+#[cfg(test)]
+fn preflight_frontend_port(port: u16) -> Result<(), LaunchError> {
+    reserve_frontend_port(port).map(|_| ())
 }
 
 const fn classify_initial_guard_error(
@@ -2106,44 +2148,95 @@ fn wait_briefly_for_exit(process: &OwnedProcess, error: LaunchError) -> io::Resu
     status
 }
 
+const MAX_WORKER_CLEANUP_DEPTH: usize = 32;
+
+fn is_transient_remove_error(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn retry_transient_remove(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    const DELAYS_MS: [u64; 4] = if cfg!(test) {
+        [1, 1, 1, 1]
+    } else {
+        [10, 20, 40, 80]
+    };
+    for delay_ms in DELAYS_MS {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if is_transient_remove_error(&error) => {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    match op() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn reset_worker_attempt_files(credentials_directory: &std::path::Path) -> Result<(), LaunchError> {
     validate_external_path(credentials_directory).map_err(|_| LaunchError::Path)?;
     for file in ["backend.stdout", "backend.stderr"] {
         let path = credentials_directory.join(file);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(LaunchError::Path),
-        }
+        retry_transient_remove(|| std::fs::remove_file(&path)).map_err(|_| LaunchError::Path)?;
     }
     remove_worker_directory(&credentials_directory.join("worker"))
 }
 
-fn remove_worker_directory(path: &std::path::Path) -> Result<(), LaunchError> {
-    validate_external_path(path).map_err(|_| LaunchError::Path)?;
-    let metadata = match std::fs::symlink_metadata(path) {
+fn remove_worker_directory(root: &std::path::Path) -> Result<(), LaunchError> {
+    validate_external_path(root).map_err(|_| LaunchError::Path)?;
+    let root_meta = match std::fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(LaunchError::Path),
     };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if bonsai_artifacts::is_redirect(&root_meta) || !root_meta.is_dir() {
         return Err(LaunchError::Path);
     }
-    for entry in std::fs::read_dir(path).map_err(|_| LaunchError::Path)? {
-        let entry = entry.map_err(|_| LaunchError::Path)?;
-        let child = entry.path();
-        validate_external_path(&child).map_err(|_| LaunchError::Path)?;
-        let child_meta = std::fs::symlink_metadata(&child).map_err(|_| LaunchError::Path)?;
-        if child_meta.file_type().is_symlink() {
+
+    let mut stack: Vec<(PathBuf, usize, bool)> = vec![(root.to_path_buf(), 0, false)];
+    while let Some((dir, depth, expanded)) = stack.pop() {
+        if expanded {
+            retry_transient_remove(|| std::fs::remove_dir(&dir)).map_err(|_| LaunchError::Path)?;
+            continue;
+        }
+        if depth >= MAX_WORKER_CLEANUP_DEPTH {
             return Err(LaunchError::Path);
         }
-        if child_meta.is_dir() {
-            remove_worker_directory(&child)?;
-        } else {
-            std::fs::remove_file(&child).map_err(|_| LaunchError::Path)?;
+        stack.push((dir.clone(), depth, true));
+        for entry in std::fs::read_dir(&dir).map_err(|_| LaunchError::Path)? {
+            let entry = entry.map_err(|_| LaunchError::Path)?;
+            let child = entry.path();
+            validate_external_path(&child).map_err(|_| LaunchError::Path)?;
+            let child_meta = std::fs::symlink_metadata(&child).map_err(|_| LaunchError::Path)?;
+            if bonsai_artifacts::is_redirect(&child_meta) {
+                return Err(LaunchError::Path);
+            }
+            if child_meta.is_dir() {
+                if depth + 1 > MAX_WORKER_CLEANUP_DEPTH {
+                    return Err(LaunchError::Path);
+                }
+                stack.push((child, depth + 1, false));
+            } else {
+                retry_transient_remove(|| std::fs::remove_file(&child))
+                    .map_err(|_| LaunchError::Path)?;
+            }
         }
     }
-    std::fs::remove_dir(path).map_err(|_| LaunchError::Path)
+    Ok(())
 }
 
 fn note_startup_failure(stage: StartupStage, error: LaunchError, process: &OwnedProcess) {
@@ -2198,8 +2291,10 @@ fn write_sandbox_failure(output: &mut impl io::Write, error: &io::Error) -> io::
 
 /// One ready development backend with retained artifact and credential handles.
 pub struct LaunchedService {
-    service: LocalChatService,
+    // Keep `process` before `service` so dropping without `run()` stops the backend
+    // before `PipeBackend` and frontend listener teardown runs.
     process: OwnedProcess,
+    service: LocalChatService,
     credentials: PrivateCredentials,
     _artifacts: VerifiedArtifacts,
     _daisyrose: Option<bonsai_artifacts::VerifiedMultiRankAdapter>,
@@ -2814,6 +2909,14 @@ async fn pipe_exchange(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Broker-pipe readiness timed out."))?
 }
 
+struct ScrubBytes(Vec<u8>);
+
+impl Drop for ScrubBytes {
+    fn drop(&mut self) {
+        crate::scrub_bytes(&mut self.0);
+    }
+}
+
 async fn exchange_http<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut stream: S,
     port: u16,
@@ -2834,9 +2937,9 @@ async fn exchange_http<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         request.push_str("\r\n");
     }
     request.push_str("Connection: close\r\n\r\n");
-    let mut request = request.into_bytes();
-    let write_result = stream.write_all(&request).await;
-    crate::scrub_bytes(&mut request);
+    let request = ScrubBytes(request.into_bytes());
+    let write_result = stream.write_all(&request.0).await;
+    drop(request);
     write_result?;
     stream.flush().await?;
     let mut bytes = Vec::with_capacity(1024);
@@ -6041,5 +6144,48 @@ mod tests {
                 Ok(Some(42))
             ));
         });
+    }
+
+    #[test]
+    fn remove_worker_directory_removes_nested_dirs_and_rejects_excess_depth() -> std::io::Result<()>
+    {
+        let root = std::env::temp_dir().join(format!(
+            "BonsaiWorkerCleanup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root)?;
+        let worker = root.join("worker");
+        let nested = worker.join("a").join("b").join("c");
+        std::fs::create_dir_all(&nested)?;
+        std::fs::write(nested.join("temp.bin"), b"data")?;
+        super::remove_worker_directory(&worker)
+            .map_err(|_| std::io::Error::other("cleanup failed"))?;
+        assert!(!worker.exists());
+
+        let mut deep = worker.clone();
+        for idx in 0..=super::MAX_WORKER_CLEANUP_DEPTH {
+            deep = deep.join(format!("d{idx}"));
+        }
+        std::fs::create_dir_all(&deep)?;
+        assert_eq!(
+            super::remove_worker_directory(&worker),
+            Err(LaunchError::Path)
+        );
+
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn scrub_bytes_zeroes_secret_on_drop() {
+        let secret = b"Authorization: Bearer 0123456789abcdef\r\n".to_vec();
+        let mut guard = super::ScrubBytes(secret);
+        guard.0[0] = b'A';
+        drop(guard);
+        let mut buf = b"secret-key-bytes".to_vec();
+        crate::scrub_bytes(&mut buf);
+        assert!(buf.iter().all(|&b| b == 0));
     }
 }

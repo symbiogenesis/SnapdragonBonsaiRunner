@@ -357,6 +357,21 @@ impl Drop for ExitGuard {
     }
 }
 
+struct WorkerPanicGuard<'a> {
+    tx: &'a Arc<TxShared>,
+    rx_state: &'a Arc<Mutex<RxState>>,
+    ready_tx: &'a watch::Sender<ReadyState>,
+    pool: &'a BufferPool,
+}
+
+impl Drop for WorkerPanicGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            fail_transport(self.tx, self.rx_state, self.ready_tx, self.pool);
+        }
+    }
+}
+
 struct PipeThreads {
     tx_handle: Option<std::thread::JoinHandle<()>>,
     tx_done: Arc<ThreadCompletion>,
@@ -366,7 +381,6 @@ struct PipeThreads {
 
 struct TxCloser {
     tx: Arc<TxShared>,
-    rx_state: Arc<Mutex<RxState>>,
     threads: Mutex<PipeThreads>,
 }
 
@@ -394,12 +408,8 @@ impl Drop for TxCloser {
         {
             let _ = handle.join();
         }
-        let rx_stopping = {
-            let rx = lock_unpoisoned(&self.rx_state);
-            rx.closed || rx.failed
-        };
         if let Some(handle) = rx_handle
-            && (handle.is_finished() || (rx_stopping && rx_done.wait_exited(TEARDOWN_JOIN_WAIT)))
+            && (handle.is_finished() || rx_done.wait_exited(TEARDOWN_JOIN_WAIT))
         {
             let _ = handle.join();
         }
@@ -561,7 +571,6 @@ impl PipeBackend {
         let rx_done = ThreadCompletion::new();
         let closer = Arc::new(TxCloser {
             tx: Arc::clone(&tx),
-            rx_state: Arc::clone(&rx_state),
             threads: Mutex::new(PipeThreads {
                 tx_handle: None,
                 tx_done: Arc::clone(&tx_done),
@@ -580,6 +589,12 @@ impl PipeBackend {
             .name("broker-pipe-client-tx".to_owned())
             .spawn(move || {
                 let _exit_guard = ExitGuard(tx_done);
+                let _panic_guard = WorkerPanicGuard {
+                    tx: &tx_worker,
+                    rx_state: &rx_fail,
+                    ready_tx: &ready_tx_fail,
+                    pool: &tx_pool,
+                };
                 run_writer(
                     writer,
                     handshake_key,
@@ -600,6 +615,12 @@ impl PipeBackend {
             .name("broker-pipe-client-rx".to_owned())
             .spawn(move || {
                 let _exit_guard = ExitGuard(rx_done);
+                let _panic_guard = WorkerPanicGuard {
+                    tx: &rx_tx,
+                    rx_state: &rx_worker,
+                    ready_tx: &ready_tx,
+                    pool: &rx_pool,
+                };
                 run_reader(reader, &rx_tx, &rx_worker, &ready_tx, &rx_pool);
             })
             .map_err(|_| BackendError::Io)?;
@@ -725,15 +746,20 @@ impl Drop for PipeStream {
                 self.pool.recycle(chunk);
             }
         }
-        if !self.eof_sent {
+        let rx_done = self.rx_status.eof_received.load(Ordering::Acquire);
+        let frame_kind = if !rx_done {
+            Some(KIND_RESET)
+        } else if !self.eof_sent {
+            Some(KIND_EOF)
+        } else {
+            None
+        };
+        if let Some(kind) = frame_kind {
             let mut state = lock_unpoisoned(&self.tx.state);
             if !state.closed && !state.failed && !state.is_reset(self.stream_id) {
-                let kind = if self.rx_status.eof_received.load(Ordering::Acquire) {
-                    KIND_EOF
-                } else {
+                if kind == KIND_RESET {
                     state.record_reset(self.stream_id, &self.pool);
-                    KIND_RESET
-                };
+                }
                 state.push_frame(self.stream_id, kind, Vec::new());
                 drop(state);
                 self.tx.writer_ready.notify_one();
@@ -2195,5 +2221,73 @@ mod tests {
         started.wait();
         assert!(completion.wait_exited(Duration::from_secs(2)));
         let _ = handle.join();
+    }
+
+    #[test]
+    fn shutdown_followed_by_early_drop_still_emits_reset() -> io::Result<()> {
+        run_async(async {
+            let (backend, mut p_to_c_r, c_to_p_w) = ready_memory_backend().await?;
+            let mut stream = backend
+                .connect(Instant::now() + Duration::from_secs(1))
+                .await
+                .map_err(|_| io::Error::other("connect failed"))?;
+            stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await?;
+            stream.shutdown().await?;
+            assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_OPEN, Vec::new()));
+            assert_eq!(
+                read_frame(&mut p_to_c_r)?,
+                (1, KIND_DATA, b"GET / HTTP/1.1\r\n\r\n".to_vec())
+            );
+            assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_EOF, Vec::new()));
+            drop(stream);
+            assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_RESET, Vec::new()));
+            drop(c_to_p_w);
+            drop(backend);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn worker_panic_marks_transport_failed_and_unblocks_wait_server_ready() -> io::Result<()> {
+        struct PanickingReader;
+        impl Read for PanickingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                std::panic::resume_unwind(Box::new("simulated reader panic"));
+            }
+        }
+        struct PanickingWriter;
+        impl Write for PanickingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                std::panic::resume_unwind(Box::new("simulated writer panic"));
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        run_async(async {
+            let (p_to_c_w, _p_to_c_r) = memory_channel();
+            let backend_rx_panic = PipeBackend::from_io(PanickingReader, p_to_c_w, VALID_KEY)
+                .map_err(|_| io::Error::other("from_io rx panic failed"))?;
+            let err = backend_rx_panic
+                .wait_server_ready(Instant::now() + Duration::from_secs(2))
+                .await
+                .err()
+                .ok_or_else(|| io::Error::other("expected wait_server_ready failure"))?;
+            assert!(matches!(err, BackendError::Io));
+            drop(backend_rx_panic);
+
+            let (_c_to_p_w, c_to_p_r) = memory_channel();
+            let backend_tx_panic = PipeBackend::from_io(c_to_p_r, PanickingWriter, VALID_KEY)
+                .map_err(|_| io::Error::other("from_io tx panic failed"))?;
+            let err = backend_tx_panic
+                .wait_server_ready(Instant::now() + Duration::from_secs(2))
+                .await
+                .err()
+                .ok_or_else(|| io::Error::other("expected wait_server_ready failure"))?;
+            assert!(matches!(err, BackendError::Io));
+            drop(backend_tx_panic);
+            Ok(())
+        })
     }
 }

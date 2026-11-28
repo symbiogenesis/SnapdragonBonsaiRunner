@@ -199,10 +199,29 @@ impl LocalChatService {
         backend_key: &str,
         max_waiting: usize,
     ) -> Result<Self, ServiceError> {
+        Self::bind_with_socket(
+            port,
+            None,
+            frontend_key,
+            backend_port,
+            backend_key,
+            max_waiting,
+        )
+    }
+
+    pub(crate) fn bind_with_socket(
+        port: u16,
+        reserved_socket: Option<TcpSocket>,
+        frontend_key: &str,
+        backend_port: u16,
+        backend_key: &str,
+        max_waiting: usize,
+    ) -> Result<Self, ServiceError> {
         let backend = LoopbackBackend::new(backend_port, backend_key)
             .map_err(|_| ServiceError::Configuration)?;
         Self::bind_endpoint(
             port,
+            reserved_socket,
             frontend_key,
             Some(backend_port),
             backend_key,
@@ -231,10 +250,23 @@ impl LocalChatService {
         backend: crate::pipe_transport::PipeBackend,
         max_waiting: usize,
     ) -> Result<Self, ServiceError> {
+        Self::bind_pipe_with_socket(port, None, frontend_key, backend_key, backend, max_waiting)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn bind_pipe_with_socket(
+        port: u16,
+        reserved_socket: Option<TcpSocket>,
+        frontend_key: &str,
+        backend_key: &str,
+        backend: crate::pipe_transport::PipeBackend,
+        max_waiting: usize,
+    ) -> Result<Self, ServiceError> {
         LoopbackBackend::new(crate::pipe_transport::BROKER_PIPE_HOST_PORT, backend_key)
             .map_err(|_| ServiceError::Configuration)?;
         Self::bind_endpoint(
             port,
+            reserved_socket,
             frontend_key,
             None,
             backend_key,
@@ -245,6 +277,7 @@ impl LocalChatService {
 
     fn bind_endpoint(
         port: u16,
+        reserved_socket: Option<TcpSocket>,
         frontend_key: &str,
         forbidden_port: Option<u16>,
         backend_key: &str,
@@ -260,9 +293,11 @@ impl LocalChatService {
         // Validate every non-I/O input before binding a socket.
         RequestPolicy::new(1024, frontend_key).map_err(|_| ServiceError::Configuration)?;
         let gate = RequestGate::new(max_waiting).map_err(ServiceError::Gate)?;
-        let listener = bound_loopback_socket(port)
-            .and_then(|socket| socket.listen(1024))
-            .map_err(|_| ServiceError::Io)?;
+        let socket = match reserved_socket {
+            Some(socket) => socket,
+            None => bound_loopback_socket(port).map_err(|_| ServiceError::Io)?,
+        };
+        let listener = socket.listen(1024).map_err(|_| ServiceError::Io)?;
         let port = listener.local_addr().map_err(|_| ServiceError::Io)?.port();
         if port < 1024 || forbidden_port == Some(port) {
             return Err(ServiceError::Configuration);
