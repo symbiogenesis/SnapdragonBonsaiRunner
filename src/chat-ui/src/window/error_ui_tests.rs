@@ -763,3 +763,21 @@ fn deleted_conversation_notice_undo_restores_conversation_and_clears_notice() {
     assert_eq!(chat.state().app.active_conversation, original_id);
     assert_eq!(chat.state().app.input, "Recoverable draft");
 }
+
+#[test]
+fn alert_copy_button_updates_source_identity_when_error_changes() {
+    let mut chat = harness([640.0, 480.0], 16.0);
+    chat.state_mut().app.set_status("First error", true);
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Copy error")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().copied.as_deref(), Some("First error"));
+
+    chat.state_mut().app.set_status("Second error", true);
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Button, "Copy error")
+        .click();
+    chat.run();
+    assert_eq!(chat.state().copied.as_deref(), Some("Second error"));
+}

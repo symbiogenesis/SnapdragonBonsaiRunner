@@ -49,8 +49,9 @@ impl Row<'_> {
                 .ui(ui, |ui| {
                     action = self.menu(ui);
                 });
-                let label = format!("Actions for {}", self.conversation.title);
-                response.accessible_name(&label).on_hover_text(label);
+                response
+                    .accessible_name(format!("Actions for {}", self.conversation.title))
+                    .on_hover_text("Conversation actions");
                 let title = RichText::new(&self.conversation.title).color(if self.active {
                     ui.visuals().selection.stroke.color
                 } else {
@@ -95,25 +96,29 @@ impl Row<'_> {
 
     fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
         ui.set_min_width(156.0);
-        let action = if ui
+        let mut action = None;
+        if ui
             .add_enabled(self.availability.rename, egui::Button::new("Rename"))
             .clicked()
         {
-            Some(Action::Rename(self.conversation.id))
-        } else if ui
+            action = Some(Action::Rename(self.conversation.id));
+        }
+        if ui
             .add_enabled(self.copy_available, egui::Button::new("Copy conversation"))
             .clicked()
         {
-            Some(Action::Copy(self.conversation.id))
-        } else {
-            ui.separator();
-            ui.add_enabled(
+            action = Some(Action::Copy(self.conversation.id));
+        }
+        ui.separator();
+        if ui
+            .add_enabled(
                 self.availability.delete,
                 egui::Button::new(RichText::new("Delete").color(ui.visuals().error_fg_color)),
             )
             .clicked()
-            .then_some(Action::Delete(self.conversation.id))
-        };
+        {
+            action = Some(Action::Delete(self.conversation.id));
+        }
         if action.is_some() {
             ui.close();
         }

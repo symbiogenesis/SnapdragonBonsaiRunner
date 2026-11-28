@@ -38,8 +38,9 @@ pub(super) fn summary(ui: &mut egui::Ui, message: &str) {
 
 pub(super) fn copy_button(ui: &mut egui::Ui, label: &str, message: &str) {
     let id = ui.make_persistent_id(("error-copy", label));
+    let hash = super::fnv1a64(message.as_bytes());
     super::controls::CopyButton::new(label, id)
-        .source(egui::Id::unique("alert-copy"))
+        .source(egui::Id::unique(("alert-copy", hash, message.len())))
         .show(ui, || message.to_owned())
         .on_hover_text("Copy the complete message, including details beyond the preview.");
 }
@@ -133,6 +134,21 @@ fn needs_windows_update(summary: &str, detail: &str) -> bool {
     matches_update(summary) || matches_update(detail)
 }
 
+struct ActiveAlerts {
+    items: [AlertKind; 7],
+    len: usize,
+}
+
+impl ActiveAlerts {
+    fn as_slice(&self) -> &[AlertKind] {
+        &self.items[..self.len]
+    }
+
+    fn contains(&self, kind: AlertKind) -> bool {
+        self.as_slice().contains(&kind)
+    }
+}
+
 impl State {
     fn prune_dismissed_alerts(&mut self) {
         let preparing =
@@ -151,7 +167,7 @@ impl State {
         }
     }
 
-    pub(super) fn active_alerts(&self) -> Vec<AlertKind> {
+    fn active_alert_list(&self) -> ActiveAlerts {
         let preparing =
             self.worker.is_none() && (self.startup_request.is_some() || self.startup.is_some());
         let sources = [
@@ -197,10 +213,20 @@ impl State {
                     .is_some_and(|updates| updates.error_notice().is_some()),
             ),
         ];
-        sources
-            .into_iter()
-            .filter_map(|(kind, active)| active.then_some(kind))
-            .collect()
+        let mut items = [AlertKind::Setup; 7];
+        let mut len = 0;
+        for (kind, active) in sources {
+            if active {
+                items[len] = kind;
+                len += 1;
+            }
+        }
+        ActiveAlerts { items, len }
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_alerts(&self) -> Vec<AlertKind> {
+        self.active_alert_list().as_slice().to_vec()
     }
 
     pub(super) fn dismiss_alert(&mut self, kind: AlertKind) {
@@ -272,7 +298,8 @@ impl State {
 
     pub(super) fn alert_panel(&mut self, ui: &mut egui::Ui) {
         self.prune_dismissed_alerts();
-        let alerts = self.active_alerts();
+        let active = self.active_alert_list();
+        let alerts = active.as_slice();
         let Some(first) = alerts.first().copied() else {
             self.alerts.selection = None;
             return;
@@ -307,13 +334,13 @@ impl State {
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    let count = if alerts.len() == 1 {
-                                        "1 alert".to_owned()
+                                    let count: std::borrow::Cow<'static, str> = if alerts.len() == 1 {
+                                        std::borrow::Cow::Borrowed("1 alert")
                                     } else {
-                                        format!("{} alerts", alerts.len())
+                                        std::borrow::Cow::Owned(format!("{} alerts", alerts.len()))
                                     };
                                     ui.label(
-                                        RichText::new(count)
+                                        RichText::new(count.as_ref())
                                             .small()
                                             .color(ui.visuals().warn_fg_color),
                                     );
@@ -335,7 +362,7 @@ impl State {
                                             .show_ui(ui, |ui| {
                                                 ui.style_mut().wrap_mode =
                                                     Some(egui::TextWrapMode::Wrap);
-                                                for kind in &alerts {
+                                                for kind in alerts {
                                                     if ui
                                                         .add_sized(
                                                             [ui.available_width(), 0.0],
@@ -434,9 +461,10 @@ impl State {
         let Some(kind) = self.alerts.details else {
             return;
         };
-        if !self.active_alerts().contains(&kind) {
+        if !self.active_alert_list().contains(kind) {
             self.alerts.details = None;
             self.focus_composer = true;
+            ctx.request_repaint();
             return;
         }
         let (_, error) = self.alert_text(kind);
@@ -459,6 +487,7 @@ impl State {
         if modal.inner || modal.should_close() {
             self.alerts.details = None;
             self.focus_composer = true;
+            ctx.request_repaint();
         }
     }
 }

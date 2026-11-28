@@ -29,8 +29,13 @@ impl State {
                     self.touch_conversation(id);
                     self.recovery_flush_now = true;
                 }
+                self.focus_composer = true;
+                ctx.request_repaint();
             }
-            Decision::Cancel => {}
+            Decision::Cancel => {
+                self.focus_composer = true;
+                ctx.request_repaint();
+            }
             Decision::Pending => self.rename_conversation = Some((id, title)),
         }
     }
@@ -46,9 +51,19 @@ impl State {
         match delete_prompt(ctx, &conversation.title, self.can_remove_conversation(id)) {
             Decision::Confirm => {
                 self.remove_conversation(id);
+                crate::window::draft_buffer::evict_state(
+                    ctx,
+                    egui::Id::unique(("composer-text", id)),
+                );
                 self.delete_conversation = None;
+                self.focus_composer = true;
+                ctx.request_repaint();
             }
-            Decision::Cancel => self.delete_conversation = None,
+            Decision::Cancel => {
+                self.delete_conversation = None;
+                self.focus_composer = true;
+                ctx.request_repaint();
+            }
             Decision::Pending => {}
         }
     }
@@ -56,31 +71,42 @@ impl State {
 
 fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
     let mut decision = Decision::Pending;
-    let modal = egui::Modal::new(egui::Id::unique("rename-conversation")).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.heading("Rename conversation");
-        ui.add_space(12.0);
-        let label = ui.label("Conversation name");
-        ui.add(
-            egui::TextEdit::singleline(title)
-                .id(egui::Id::unique("conversation-name"))
-                .char_limit(64)
-                .desired_width(f32::INFINITY),
-        )
-        .labelled_by(label.id);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!title.trim().is_empty(), egui::Button::new("Save name"))
-                .clicked()
+    let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 340.0);
+    let modal = egui::Modal::new(egui::Id::unique("rename-conversation"))
+        .frame(crate::window::controls::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.heading("Rename conversation");
+            ui.add_space(12.0);
+            let label = ui.label("Conversation name");
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(title)
+                        .id(egui::Id::unique("conversation-name"))
+                        .char_limit(64)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+            if field.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && !title.trim().is_empty()
             {
                 decision = Decision::Confirm;
             }
-            if ui.button("Cancel").clicked() {
-                decision = Decision::Cancel;
-            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!title.trim().is_empty(), egui::Button::new("Save name"))
+                    .clicked()
+                {
+                    decision = Decision::Confirm;
+                }
+                if ui.button("Cancel").clicked() {
+                    decision = Decision::Cancel;
+                }
+            });
         });
-    });
     if matches!(decision, Decision::Pending) && modal.should_close() {
         Decision::Cancel
     } else {
@@ -90,33 +116,72 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
 
 fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision {
     let mut decision = Decision::Pending;
-    let modal = egui::Modal::new(egui::Id::unique("delete-conversation")).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.heading("Delete conversation?");
-        ui.add_space(12.0);
-        ui.label(RichText::new(title).strong());
-        ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if ui.button("Keep conversation").clicked() {
-                decision = Decision::Cancel;
-            }
-            if ui
-                .add_enabled(
-                    can_remove,
-                    egui::Button::new(
-                        RichText::new("Delete conversation").color(ui.visuals().error_fg_color),
-                    ),
-                )
-                .clicked()
-            {
-                decision = Decision::Confirm;
-            }
+    let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 340.0);
+    let modal = egui::Modal::new(egui::Id::unique("delete-conversation"))
+        .frame(crate::window::controls::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.heading("Delete conversation?");
+            ui.add_space(12.0);
+            ui.label(RichText::new(title).strong());
+            ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.button("Keep conversation").clicked() {
+                    decision = Decision::Cancel;
+                }
+                if ui
+                    .add_enabled(
+                        can_remove,
+                        egui::Button::new(
+                            RichText::new("Delete conversation").color(ui.visuals().error_fg_color),
+                        ),
+                    )
+                    .clicked()
+                {
+                    decision = Decision::Confirm;
+                }
+            });
         });
-    });
     if matches!(decision, Decision::Pending) && modal.should_close() {
         Decision::Cancel
     } else {
         decision
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{client, window::mpsc};
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    #[test]
+    fn rename_dialog_confirms_on_enter_and_restores_composer_focus() {
+        let (commands, _incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut app = State::create(commands, incoming_events, None, None);
+        let id = app.active_conversation;
+        app.rename_conversation = Some((id, "Updated title".to_owned()));
+
+        let mut harness = Harness::builder()
+            .with_size([640.0, 480.0])
+            .with_context_setup(crate::window::configure)
+            .build_ui_state(
+                |ui, state: &mut State| state.conversation_dialogs(ui.ctx()),
+                app,
+            );
+        harness.step();
+        harness
+            .get_by_role_and_label(egui::Role::TextInput, "Conversation name")
+            .focus();
+        harness.step();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+
+        assert!(harness.state().rename_conversation.is_none());
+        assert_eq!(harness.state().conversations[0].title, "Updated title");
+        assert!(harness.state().focus_composer);
     }
 }
