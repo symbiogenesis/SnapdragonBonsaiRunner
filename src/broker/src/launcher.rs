@@ -1939,11 +1939,7 @@ impl LaunchConfig {
         match configure() {
             Ok(service) => Ok(service),
             Err(error) => {
-                // Stop the backend before dropping any PipeBackend/LocalChatService.
-                let stop_res = process.stop(STOP_TIMEOUT);
-                drop(bound);
-                stop_res.map_err(|_| LaunchError::Stop)?;
-                Err(error)
+                finalize_bind_frontend_error(|| process.stop(STOP_TIMEOUT), &mut bound, error)
             }
         }
     }
@@ -2017,6 +2013,18 @@ fn reserve_frontend_port(port: u16) -> Result<Option<tokio::net::TcpSocket>, Lau
             .map(Some)
             .map_err(|_| LaunchError::Service)
     }
+}
+
+fn finalize_bind_frontend_error<S>(
+    stop_op: impl FnOnce() -> io::Result<()>,
+    bound: &mut Option<S>,
+    error: LaunchError,
+) -> Result<LocalChatService, LaunchError> {
+    // Stop the backend before dropping any PipeBackend/LocalChatService.
+    let stop_res = stop_op();
+    drop(bound.take());
+    stop_res.map_err(|_| LaunchError::Stop)?;
+    Err(error)
 }
 
 #[cfg(test)]
@@ -2911,9 +2919,18 @@ async fn pipe_exchange(
 
 struct ScrubBytes(Vec<u8>);
 
+#[cfg(test)]
+std::thread_local! {
+    static LAST_SCRUB_ALL_ZERO: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
 impl Drop for ScrubBytes {
     fn drop(&mut self) {
         crate::scrub_bytes(&mut self.0);
+        #[cfg(test)]
+        LAST_SCRUB_ALL_ZERO.with(|cell| {
+            cell.set(Some(self.0.iter().all(|&byte| byte == 0)));
+        });
     }
 }
 
@@ -6187,5 +6204,197 @@ mod tests {
         let mut buf = b"secret-key-bytes".to_vec();
         crate::scrub_bytes(&mut buf);
         assert!(buf.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn bind_frontend_error_stops_process_before_dropping_service() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct RecordDrop(Rc<RefCell<Vec<&'static str>>>);
+        impl Drop for RecordDrop {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("drop-service");
+            }
+        }
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut bound = Some(RecordDrop(Rc::clone(&events)));
+        let err = super::finalize_bind_frontend_error(
+            || {
+                events.borrow_mut().push("stop");
+                Ok(())
+            },
+            &mut bound,
+            LaunchError::Service,
+        )
+        .err();
+        assert_eq!(err, Some(LaunchError::Service));
+        assert_eq!(*events.borrow(), vec!["stop", "drop-service"]);
+
+        let mut bound_fail = Some(RecordDrop(Rc::clone(&events)));
+        let stop_err = super::finalize_bind_frontend_error(
+            || Err(std::io::Error::other("stop failed")),
+            &mut bound_fail,
+            LaunchError::Service,
+        )
+        .err();
+        assert_eq!(stop_err, Some(LaunchError::Stop));
+    }
+
+    #[test]
+    fn reserve_frontend_port_holds_port_exclusively_and_allows_ephemeral_zero()
+    -> std::io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            assert!(super::reserve_frontend_port(0).is_ok_and(|sock| sock.is_none()));
+            let probe = crate::service::bound_loopback_socket(0)?;
+            let free_port = probe.local_addr()?.port();
+            drop(probe);
+
+            let reserved = super::reserve_frontend_port(free_port)
+                .map_err(|_| std::io::Error::other("reserve failed"))?
+                .ok_or_else(|| std::io::Error::other("expected reserved socket"))?;
+            assert_eq!(reserved.local_addr()?.port(), free_port);
+            assert_eq!(
+                super::reserve_frontend_port(free_port).err(),
+                Some(LaunchError::Service)
+            );
+            drop(reserved);
+
+            let reacquired = super::reserve_frontend_port(free_port)
+                .map_err(|_| std::io::Error::other("re-reserve failed"))?;
+            assert!(reacquired.is_some());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn retry_transient_remove_retries_transient_codes_and_accepts_not_found() -> std::io::Result<()>
+    {
+        for code in [5_i32, 32, 33, 145] {
+            let mut attempts = 0_usize;
+            super::retry_transient_remove(|| {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::from_raw_os_error(code))
+                } else {
+                    Ok(())
+                }
+            })?;
+            assert_eq!(attempts, 3);
+        }
+
+        let mut not_found_attempts = 0_usize;
+        super::retry_transient_remove(|| {
+            not_found_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })?;
+        assert_eq!(not_found_attempts, 1);
+
+        let mut permanent_attempts = 0_usize;
+        let err = super::retry_transient_remove(|| {
+            permanent_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        })
+        .err()
+        .ok_or_else(|| std::io::Error::other("expected permanent failure"))?;
+        assert_eq!(permanent_attempts, 1);
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_worker_directory_rejects_directory_junction_without_deleting_target()
+    -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "BonsaiWorkerJunction-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)?
+                .as_nanos()
+        ));
+        let worker = root.join("worker");
+        let target = root.join("outside-target");
+        let sentinel = target.join("sentinel.txt");
+        std::fs::create_dir_all(&worker)?;
+        std::fs::create_dir_all(&target)?;
+        std::fs::write(&sentinel, b"must-survive")?;
+
+        let junction = worker.join("redirect");
+        let output = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .output()?;
+        assert!(output.status.success(), "mklink /J failed");
+
+        let remove_res = super::remove_worker_directory(&worker);
+        assert_eq!(remove_res, Err(LaunchError::Path));
+        assert!(sentinel.is_file(), "junction target file must survive");
+
+        let _ = std::fs::remove_dir(&junction);
+        std::fs::remove_dir_all(&root)
+    }
+
+    #[test]
+    fn exchange_http_cancellation_drops_scrubbed_request_cleanly() -> std::io::Result<()> {
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+
+        struct PendingWriteStream;
+        impl tokio::io::AsyncRead for PendingWriteStream {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl tokio::io::AsyncWrite for PendingWriteStream {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Pending
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+
+        super::LAST_SCRUB_ALL_ZERO.with(|cell| cell.set(None));
+        let mut fut = Box::pin(super::exchange_http(
+            PendingWriteStream,
+            8080,
+            "/health",
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(super::LAST_SCRUB_ALL_ZERO.with(|cell| cell.get()), None);
+        drop(fut);
+        assert_eq!(
+            super::LAST_SCRUB_ALL_ZERO.with(|cell| cell.get()),
+            Some(true)
+        );
+        Ok(())
     }
 }

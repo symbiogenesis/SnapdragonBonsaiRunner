@@ -1017,4 +1017,67 @@ mod tests {
             Ok::<(), io::Error>(())
         })
     }
+
+    #[test]
+    fn bind_with_socket_uses_reserved_loopback_port_exclusively() -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let backend_listener = bound_loopback_socket(0)?.listen(4)?;
+            let backend_port = backend_listener.local_addr()?.port();
+            let reserved = bound_loopback_socket(0)?;
+            let reserved_port = reserved.local_addr()?.port();
+            assert!(
+                std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, reserved_port)).is_err(),
+                "reserved socket must hold port exclusively before listen"
+            );
+
+            let service = LocalChatService::bind_with_socket(
+                reserved_port,
+                Some(reserved),
+                FRONTEND_KEY,
+                backend_port,
+                BACKEND_KEY,
+                1,
+            )
+            .map_err(|error| io::Error::other(format!("bind_with_socket failed: {error:?}")))?;
+            assert_eq!(service.port(), reserved_port);
+            let client = TcpStream::connect((Ipv4Addr::LOCALHOST, reserved_port)).await?;
+            drop(client);
+            drop(service);
+            Ok::<(), io::Error>(())
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bind_pipe_with_socket_uses_reserved_loopback_port() -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let reserved = bound_loopback_socket(0)?;
+            let reserved_port = reserved.local_addr()?.port();
+            let pipe_backend =
+                crate::pipe_transport::PipeBackend::from_io(io::empty(), io::sink(), BACKEND_KEY)
+                    .map_err(|_| io::Error::other("PipeBackend::from_io failed"))?;
+            let service = LocalChatService::bind_pipe_with_socket(
+                reserved_port,
+                Some(reserved),
+                FRONTEND_KEY,
+                BACKEND_KEY,
+                pipe_backend,
+                1,
+            )
+            .map_err(|error| {
+                io::Error::other(format!("bind_pipe_with_socket failed: {error:?}"))
+            })?;
+            assert_eq!(service.port(), reserved_port);
+            let client = TcpStream::connect((Ipv4Addr::LOCALHOST, reserved_port)).await?;
+            drop(client);
+            drop(service);
+            Ok::<(), io::Error>(())
+        })
+    }
 }

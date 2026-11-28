@@ -2290,4 +2290,55 @@ mod tests {
             Ok(())
         })
     }
+
+    #[test]
+    fn tx_closer_waits_and_joins_rx_thread_even_when_rx_not_yet_closed() -> io::Result<()> {
+        struct DelayCloseWriter(Option<std::sync::mpsc::Sender<()>>);
+        impl Write for DelayCloseWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Drop for DelayCloseWriter {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+
+        struct DelayedEofReader {
+            tx_dropped: std::sync::mpsc::Receiver<()>,
+            rx_exited: Arc<AtomicBool>,
+        }
+        impl Read for DelayedEofReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                // Wait until TxCloser::drop closes the writer while `rx.closed` is still false.
+                let _ = self.tx_dropped.recv_timeout(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(20));
+                self.rx_exited.store(true, Ordering::Release);
+                Ok(0)
+            }
+        }
+
+        let (tx_dropped_tx, tx_dropped_rx) = std::sync::mpsc::channel();
+        let rx_exited = Arc::new(AtomicBool::new(false));
+        let reader = DelayedEofReader {
+            tx_dropped: tx_dropped_rx,
+            rx_exited: Arc::clone(&rx_exited),
+        };
+        let writer = DelayCloseWriter(Some(tx_dropped_tx));
+        let backend = PipeBackend::from_io(reader, writer, VALID_KEY)
+            .map_err(|_| io::Error::other("from_io failed"))?;
+        assert!(!rx_exited.load(Ordering::Acquire));
+        drop(backend);
+        assert!(
+            rx_exited.load(Ordering::Acquire),
+            "TxCloser::drop must wait for rx_done and join rx_handle even when rx.closed was false"
+        );
+        Ok(())
+    }
 }
