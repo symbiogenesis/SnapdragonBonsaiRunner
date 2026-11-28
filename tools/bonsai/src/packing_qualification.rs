@@ -231,6 +231,7 @@ fn stage_runtime(data: &Path, runtime: &Value, archive_path: &Path) -> crate::Re
     external(&stage)?;
     fs::create_dir_all(stage.parent().ok_or("Runtime has no parent.")?)
         .map_err(|error| error.to_string())?;
+    let mut stage_guard = crate::fs_guard::TempDirGuard::new(stage.clone());
     fs::create_dir(&stage).map_err(|error| error.to_string())?;
     let mut seen = BTreeSet::new();
     for index in 0..archive.len() {
@@ -263,7 +264,9 @@ fn stage_runtime(data: &Path, runtime: &Value, archive_path: &Path) -> crate::Re
         file.sync_all().map_err(|error| error.to_string())?;
     }
     retained_runtime(&stage, runtime)?;
-    fs::rename(stage, destination).map_err(|error| error.to_string())
+    crate::fs_guard::rename_with_retry(&stage, &destination).map_err(|error| error.to_string())?;
+    stage_guard.disarm();
+    Ok(())
 }
 
 fn download(data: &Path, artifact: Artifact) -> crate::Result<Value> {

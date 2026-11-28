@@ -592,17 +592,32 @@ fn fetch_https_spans(
     let slot_results: Vec<std::sync::Mutex<Option<Vec<u8>>>> = (0..spans.len())
         .map(|_| std::sync::Mutex::new(None))
         .collect();
-    let results: Vec<crate::Result<()>> = std::thread::scope(|scope| {
+    enum SpanOutcome {
+        Ok,
+        PeerCancelled,
+        Err(String),
+    }
+    struct UnwindCancel<'a>(&'a AtomicBool);
+    impl Drop for UnwindCancel<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    let results: Vec<SpanOutcome> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
+                let _unwind_cancel = UnwindCancel(&cancel);
                 loop {
                     if cancel.load(Ordering::Acquire) {
-                        return Err("Cancelled by sibling HTTPS span error.".into());
+                        return SpanOutcome::PeerCancelled;
                     }
                     let idx = next_idx.fetch_add(1, Ordering::AcqRel);
                     let Some(span) = spans.get(idx) else {
-                        return Ok(());
+                        return SpanOutcome::Ok;
                     };
                     match fetch_single_https_span(
                         uri,
@@ -613,14 +628,18 @@ fn fetch_https_spans(
                         &cancel,
                     ) {
                         Ok(bytes) => {
-                            let mut guard = slot_results[idx]
-                                .lock()
-                                .map_err(|_| "HTTPS span slot mutex poisoned.")?;
+                            let Ok(mut guard) = slot_results[idx].lock() else {
+                                cancel.store(true, Ordering::Release);
+                                return SpanOutcome::Err("HTTPS span slot mutex poisoned.".into());
+                            };
                             *guard = Some(bytes);
                         }
                         Err(err) => {
+                            if err == "Cancelled by sibling HTTPS transfer failure." {
+                                return SpanOutcome::PeerCancelled;
+                            }
                             cancel.store(true, Ordering::Release);
-                            return Err(err);
+                            return SpanOutcome::Err(err);
                         }
                     }
                 }
@@ -630,12 +649,20 @@ fn fetch_https_spans(
             .into_iter()
             .map(|h| {
                 h.join()
-                    .unwrap_or_else(|_| Err("PEFT HTTPS worker panicked.".into()))
+                    .unwrap_or_else(|_| SpanOutcome::Err("PEFT HTTPS worker panicked.".into()))
             })
             .collect()
     });
+    let mut peer_cancelled = false;
     for r in results {
-        r?;
+        match r {
+            SpanOutcome::Ok => {}
+            SpanOutcome::PeerCancelled => peer_cancelled = true,
+            SpanOutcome::Err(err) => return Err(err),
+        }
+    }
+    if peer_cancelled {
+        return Err("Cancelled by sibling HTTPS span error.".into());
     }
     slot_results
         .into_iter()

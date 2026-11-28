@@ -60,8 +60,7 @@ fn package(path: Option<&Path>) -> Result<Value> {
     if !root.is_dir() {
         return Err("Select an existing runtime package directory.".into());
     }
-    let mut files = Vec::new();
-    let mut total = 0_u64;
+    let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)
         .map_err(|error| error.to_string())?
         .enumerate()
@@ -69,7 +68,12 @@ fn package(path: Option<&Path>) -> Result<Value> {
         if index >= 128 {
             return Err("Package inventory exceeds 128 top-level entries.".into());
         }
-        let path = entry.map_err(|error| error.to_string())?.path();
+        paths.push(entry.map_err(|error| error.to_string())?.path());
+    }
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let mut files = Vec::new();
+    let mut total = 0_u64;
+    for path in paths {
         let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         if is_redirect(&metadata) {
             return Err("Package inventory contains a redirect.".into());

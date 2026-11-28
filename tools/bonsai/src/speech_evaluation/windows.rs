@@ -8,8 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::Write as _,
+    fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -60,16 +59,7 @@ impl Observation {
 
 fn save(path: &Path, receipt: &Value) -> crate::Result<()> {
     let bytes = serde_json::to_vec_pretty(receipt).map_err(|error| error.to_string())?;
-    let pending = path.with_extension("pending");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&pending)
-        .map_err(|error| error.to_string())?;
-    file.write_all(&bytes).map_err(|error| error.to_string())?;
-    file.sync_all().map_err(|error| error.to_string())?;
-    drop(file);
-    fs::rename(pending, path).map_err(|error| error.to_string())
+    crate::fs_guard::write_atomic_bytes(path, &bytes).map_err(|error| error.to_string())
 }
 
 fn validate(request: &Request) -> crate::Result<()> {

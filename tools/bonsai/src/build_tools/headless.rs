@@ -519,10 +519,18 @@ pub(super) fn build(repository: &Path, output: &Path) -> crate::Result<Value> {
         ] {
             fs::remove_file(output.join("logs").join(name)).map_err(|error| error.to_string())?;
         }
+        let mut paths = fs::read_dir(&bundle)
+            .map_err(|error| error.to_string())?
+            .map(|entry| {
+                entry
+                    .map(|item| item.path())
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<crate::Result<Vec<_>>>()?;
+        paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
         let mut files = Vec::new();
         let mut artifacts = Vec::new();
-        for entry in fs::read_dir(&bundle).map_err(|error| error.to_string())? {
-            let path = entry.map_err(|error| error.to_string())?.path();
+        for path in paths {
             let pin = image(&path)?;
             artifacts.push(json!({"path":path,"bytes":pin["Bytes"],"sha256":pin["Sha256"]}));
             files.push(pin);

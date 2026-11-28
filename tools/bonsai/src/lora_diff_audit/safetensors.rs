@@ -700,18 +700,33 @@ impl ShardSource {
                 let cancel_ref = &cancel;
                 let transferred_ref = &self.transferred_bytes;
 
-                let results: Vec<crate::Result<()>> = std::thread::scope(|scope| {
+                enum ChunkOutcome {
+                    Ok,
+                    PeerCancelled,
+                    Err(String),
+                }
+                struct UnwindCancel<'a>(&'a AtomicBool);
+                impl Drop for UnwindCancel<'_> {
+                    fn drop(&mut self) {
+                        if std::thread::panicking() {
+                            self.0.store(true, Ordering::Release);
+                        }
+                    }
+                }
+
+                let results: Vec<ChunkOutcome> = std::thread::scope(|scope| {
                     let mut handles = Vec::with_capacity(workers);
                     for _ in 0..workers {
                         handles.push(scope.spawn(move || {
+                            let _unwind_cancel = UnwindCancel(cancel_ref);
                             loop {
                                 if cancel_ref.load(Ordering::Acquire) {
-                                    return Err("Sibling chunk failed or cancelled.".into());
+                                    return ChunkOutcome::PeerCancelled;
                                 }
                                 let idx = next_ref.fetch_add(1, Ordering::AcqRel);
                                 let idx_usize = match usize::try_from(idx) {
                                     Ok(v) if v < slots_ref.len() => v,
-                                    _ => return Ok(()),
+                                    _ => return ChunkOutcome::Ok,
                                 };
                                 let offset = idx * chunk_bytes;
                                 let take = (byte_len - offset).min(chunk_bytes);
@@ -732,17 +747,27 @@ impl ShardSource {
                                 );
                                 match fetch {
                                     Ok((bytes, _)) => {
-                                        let mut guard = slots_ref[idx_usize]
-                                            .lock()
-                                            .map_err(|_| "Chunk output slot poisoned.")?;
-                                        let slot =
-                                            guard.take().ok_or("Chunk slot consumed twice.")?;
+                                        let Ok(mut guard) = slots_ref[idx_usize].lock() else {
+                                            cancel_ref.store(true, Ordering::Release);
+                                            return ChunkOutcome::Err(
+                                                "Chunk output slot poisoned.".into(),
+                                            );
+                                        };
+                                        let Some(slot) = guard.take() else {
+                                            cancel_ref.store(true, Ordering::Release);
+                                            return ChunkOutcome::Err(
+                                                "Chunk slot consumed twice.".into(),
+                                            );
+                                        };
                                         slot.copy_from_slice(&bytes);
                                         transferred_ref.fetch_add(take, Ordering::AcqRel);
                                     }
                                     Err(err) => {
+                                        if err == "Cancelled by peer chunk error." {
+                                            return ChunkOutcome::PeerCancelled;
+                                        }
                                         cancel_ref.store(true, Ordering::Release);
-                                        return Err(err);
+                                        return ChunkOutcome::Err(err);
                                     }
                                 }
                             }
@@ -751,13 +776,22 @@ impl ShardSource {
                     handles
                         .into_iter()
                         .map(|h| {
-                            h.join()
-                                .unwrap_or_else(|_| Err("HTTPS chunk worker panicked.".into()))
+                            h.join().unwrap_or_else(|_| {
+                                ChunkOutcome::Err("HTTPS chunk worker panicked.".into())
+                            })
                         })
                         .collect()
                 });
+                let mut peer_cancelled = false;
                 for r in results {
-                    r?;
+                    match r {
+                        ChunkOutcome::Ok => {}
+                        ChunkOutcome::PeerCancelled => peer_cancelled = true,
+                        ChunkOutcome::Err(err) => return Err(err),
+                    }
+                }
+                if peer_cancelled {
+                    return Err("Cancelled by peer chunk error.".into());
                 }
                 Ok(out)
             }

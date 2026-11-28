@@ -309,11 +309,8 @@ mod windows {
         if bytes.len() > 64 * 1024 {
             return Err("OpenCL progress exceeds its fixed bound.".into());
         }
-        let stage = directory.join("progress-next.json");
-        publish(&stage, &bytes)?;
-        // Same-directory rename replaces the previous complete checkpoint
-        // atomically. A killed or failed publication leaves its prior snapshot.
-        fs::rename(&stage, directory.join("progress.json")).map_err(|error| error.to_string())
+        crate::fs_guard::write_atomic_bytes(&directory.join("progress.json"), &bytes)
+            .map_err(|error| error.to_string())
     }
 
     fn recover_power(directory: &Path, report: &mut Value) -> crate::Result<bool> {

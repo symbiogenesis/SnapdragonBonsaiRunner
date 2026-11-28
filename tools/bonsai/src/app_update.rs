@@ -756,6 +756,49 @@ fn queue(root: &Path, version: &str, handoff: &Path) -> crate::Result<Value> {
     Ok(json!({"Status": "queued", "Version": version}))
 }
 
+fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
+    let lock_path = path.join(lock_name);
+    let Ok(lock) = crate::startup_cache::lock_file(&lock_path) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if entry.file_name().to_str() == Some(lock_name) {
+            continue;
+        }
+        let child = entry.path();
+        if external(&child).is_err() {
+            return false;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&child) else {
+            return false;
+        };
+        if bonsai_artifacts::is_redirect(&metadata) {
+            return false;
+        }
+        let removed = if metadata.is_dir() {
+            crate::fs_guard::remove_dir_all_with_retry(&child)
+        } else {
+            crate::fs_guard::remove_file_with_retry(&child)
+        };
+        if removed.is_err() {
+            return false;
+        }
+    }
+    drop(lock);
+    // Remove the lockfile and directory non-recursively so a concurrent opener
+    // that acquires the lock immediately after `drop(lock)` blocks deletion.
+    if fs::remove_file(&lock_path).is_err() {
+        return false;
+    }
+    fs::remove_dir(path).is_ok()
+}
+
 fn prune_obsolete_updates_in(
     updates_root: &Path,
     current_version: Version,
@@ -788,11 +831,7 @@ fn prune_obsolete_updates_in(
         if version > current_version {
             continue;
         }
-        let Ok(lock) = crate::startup_cache::lock_file(&path.join("update.lock")) else {
-            continue;
-        };
-        drop(lock);
-        if crate::fs_guard::remove_dir_all_with_retry(&path).is_ok() {
+        if prune_locked_directory(&path, "update.lock") {
             removed += 1;
         }
     }
@@ -822,11 +861,7 @@ fn prune_obsolete_bundles_in(bundles_root: &Path, keep_prefixes: &[&str]) -> cra
         if !crate::identity::is_lower_hex(name, 24) || keep_prefixes.contains(&name) {
             continue;
         }
-        let Ok(lock) = crate::startup_cache::lock_file(&path.join("package.lock")) else {
-            continue;
-        };
-        drop(lock);
-        if crate::fs_guard::remove_dir_all_with_retry(&path).is_ok() {
+        if prune_locked_directory(&path, "package.lock") {
             removed += 1;
         }
     }

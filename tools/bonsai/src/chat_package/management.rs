@@ -214,21 +214,27 @@ fn write_selection(root: &Path, selection: &Selection) -> crate::Result<()> {
         "selection-{}.json",
         crate::startup_process::unique()
     ));
+    let mut guard = crate::fs_guard::TempFileGuard::new(temporary.clone());
     let bytes = serde_json::to_vec(selection).map_err(|error| error.to_string())?;
-    let result = write_new(&temporary, &bytes)
-        .and_then(|()| fs::rename(&temporary, &pointer).map_err(|error| error.to_string()));
-    // A failed publication preserves active.json; remove only our own temporary.
-    if external(&temporary).is_ok() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    write_new(&temporary, &bytes)?;
+    crate::fs_guard::rename_with_retry(&temporary, &pointer).map_err(|error| error.to_string())?;
+    guard.disarm();
+    Ok(())
 }
 
 pub(super) fn activate(root: &Path, source: Option<(&Path, &str)>) -> crate::Result<Value> {
     external(root)?;
     fs::create_dir_all(root).map_err(|error| error.to_string())?;
-    let _guard = crate::startup_cache::lock_file(&root.join("package.lock"))
-        .map_err(|error| format!("Cannot own package installation: {error}"))?;
+    let _guard = crate::startup_cache::lock_file_waiting(
+        &root.join("package.lock"),
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| format!("Cannot own package installation: {error}"))?;
+    activate_locked(root, source)
+}
+
+pub(super) fn activate_locked(root: &Path, source: Option<(&Path, &str)>) -> crate::Result<Value> {
+    external(root)?;
     let pointer = root.join("active.json");
     external(&pointer)?;
     let old = if fs::exists(&pointer).map_err(|error| error.to_string())? {

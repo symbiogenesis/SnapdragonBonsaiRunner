@@ -1146,7 +1146,7 @@ fn publish_repaired_runtime(
     validate_external_path(destination).map_err(|error| error.to_string())?;
     let (files, directories) = repair_inventory(expected);
     if !destination.exists() {
-        fs::rename(staging, destination).map_err(|error| {
+        crate::fs_guard::rename_with_retry(staging, destination).map_err(|error| {
             format!(
                 "Cannot publish verified runtime at {}: {error}",
                 destination.display()
@@ -1168,11 +1168,11 @@ fn publish_repaired_runtime(
     ));
     validate_external_path(&previous).map_err(|error| error.to_string())?;
     crate::startup_cancel::checkpoint()?;
-    fs::rename(destination, &previous).map_err(|error| format!("Cannot retain the previous runtime at {}: {error}. Close other apps using Swift and select Retry setup.", previous.display()))?;
+    crate::fs_guard::rename_with_retry(destination, &previous).map_err(|error| format!("Cannot retain the previous runtime at {}: {error}. Close other apps using Swift and select Retry setup.", previous.display()))?;
     // Do not observe cancellation between these two renames: either a verified
     // installation is published or the original directory is restored first.
-    if let Err(error) = fs::rename(staging, destination) {
-        return match fs::rename(&previous, destination) {
+    if let Err(error) = crate::fs_guard::rename_with_retry(staging, destination) {
+        return match crate::fs_guard::rename_with_retry(&previous, destination) {
             Ok(()) => Err(format!(
                 "Runtime publication failed and the previous installation was restored: {error}"
             )),

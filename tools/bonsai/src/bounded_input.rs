@@ -211,23 +211,16 @@ pub(super) fn write_pretty_json_atomic(
     write_atomic_synced(path, &pretty_json_bytes(value)?)
 }
 
-struct TemporaryFile(PathBuf);
-
-impl Drop for TemporaryFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub(super) fn write_atomic_synced(path: &Path, bytes: &[u8]) -> crate::Result<()> {
     let name = path
         .file_name()
         .ok_or("Output path requires a file name.")?;
-    let temporary = TemporaryFile(path.with_file_name(format!(
+    let temporary = path.with_file_name(format!(
         "{}.{}.tmp",
         name.to_string_lossy(),
         crate::startup_process::unique()
-    )));
+    ));
+    let mut guard = crate::fs_guard::TempFileGuard::new(temporary.clone());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -236,13 +229,15 @@ pub(super) fn write_atomic_synced(path: &Path, bytes: &[u8]) -> crate::Result<()
         options.share_mode(0).custom_flags(0x0020_0000);
     }
     let mut file = options
-        .open(&temporary.0)
+        .open(&temporary)
         .map_err(|error| error.to_string())?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| error.to_string())?;
     drop(file);
-    fs::rename(&temporary.0, path).map_err(|error| error.to_string())
+    crate::fs_guard::rename_with_retry(&temporary, path).map_err(|error| error.to_string())?;
+    guard.disarm();
+    Ok(())
 }
 
 #[cfg(test)]

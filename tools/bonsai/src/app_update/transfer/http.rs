@@ -223,6 +223,8 @@ fn http_date(value: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
+const MAX_COOLDOWN_SECONDS: u64 = 86_400;
+
 fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -> u64 {
     let retry = headers.get("retry-after").and_then(|value| {
         value
@@ -238,9 +240,13 @@ fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -
                 .and_then(|value| value.parse::<u64>().ok())
         })
         .flatten();
-    // No immediate retries. Repeated failures grow from 15 minutes to six hours.
+    // No immediate retries. Repeated failures grow from 15 minutes to six hours,
+    // and server-supplied horizons remain capped to 24 hours.
     let default = now.saturating_add(900_u64.saturating_mul(1_u64 << failures.min(5)).min(21_600));
-    default.max(retry.unwrap_or(0)).max(reset.unwrap_or(0))
+    default
+        .max(retry.unwrap_or(0))
+        .max(reset.unwrap_or(0))
+        .min(now.saturating_add(MAX_COOLDOWN_SECONDS))
 }
 
 fn load_cooldown(root: &Path) -> Cooldown {
@@ -309,7 +315,8 @@ fn format_wait_duration(seconds: u64) -> String {
 }
 
 fn cooldown_blocked(cooldown: &Cooldown, now_secs: u64, bypass_offline: bool) -> bool {
-    cooldown.until > now_secs && !(bypass_offline && cooldown.offline)
+    let remaining = cooldown.until.saturating_sub(now_secs);
+    remaining > 0 && remaining <= MAX_COOLDOWN_SECONDS && !(bypass_offline && cooldown.offline)
 }
 
 fn cooldown_error_at(cooldown: &Cooldown, now_secs: u64) -> String {
@@ -494,15 +501,16 @@ pub(in super::super) fn metadata_with_policy(
     let response = match result {
         Ok(response) => response,
         Err(error) => {
-            if crate::startup_cancel::checkpoint().is_ok() {
-                let _lock = acquire_cache_lock(&root)?;
+            if crate::startup_cancel::checkpoint().is_ok()
+                && let Ok(_lock) = acquire_cache_lock(&root)
+            {
                 let latest_cooldown = load_cooldown(&root);
-                record_failure(
+                let _ = record_failure(
                     &root,
                     &BTreeMap::new(),
                     &latest_cooldown,
                     crate::https_transfer::is_offline_message(&error),
-                )?;
+                );
             }
             return Err(error);
         }
@@ -510,9 +518,10 @@ pub(in super::super) fn metadata_with_policy(
     let body = match response_body(&response, cached.as_ref()) {
         Ok(body) => body,
         Err(error) => {
-            let _lock = acquire_cache_lock(&root)?;
-            let latest_cooldown = load_cooldown(&root);
-            record_failure(&root, &response.headers, &latest_cooldown, false)?;
+            if let Ok(_lock) = acquire_cache_lock(&root) {
+                let latest_cooldown = load_cooldown(&root);
+                let _ = record_failure(&root, &response.headers, &latest_cooldown, false);
+            }
             return Err(error);
         }
     };
@@ -868,5 +877,30 @@ mod tests {
         })?;
 
         crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn cooldown_delay_is_capped_and_clock_rollback_does_not_block() {
+        let now = 1_700_000_000_u64;
+        let headers = BTreeMap::from([
+            ("retry-after".to_owned(), "999999999".to_owned()),
+            ("x-ratelimit-remaining".to_owned(), "0".to_owned()),
+            ("x-ratelimit-reset".to_owned(), "9999999999".to_owned()),
+        ]);
+        let capped = cooldown_delay(&headers, now, 0);
+        assert_eq!(capped, now + MAX_COOLDOWN_SECONDS);
+
+        let cooldown = Cooldown {
+            until: now + 3_600,
+            failures: 1,
+            offline: false,
+        };
+        assert!(cooldown_blocked(&cooldown, now, false));
+        // Clock jumped backward by >24h: do not permanently lock out checks.
+        assert!(!cooldown_blocked(
+            &cooldown,
+            now - MAX_COOLDOWN_SECONDS,
+            false
+        ));
     }
 }

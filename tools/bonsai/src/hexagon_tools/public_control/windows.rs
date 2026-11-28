@@ -278,10 +278,15 @@ fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf>
         copy(&control.source(name), &retained.join(format!("{name}.txt")))?;
     }
     report["inputs"] = json!(entries);
+    let mut local_source_paths = fs::read_dir(&retained)
+        .map_err(|e| e.to_string())?
+        .map(|entry| entry.map(|item| item.path()).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    local_source_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     report["localSources"] = json!(
-        fs::read_dir(&retained)
-            .map_err(|e| e.to_string())?
-            .map(|entry| identity(&entry.map_err(|e| e.to_string())?.path()))
+        local_source_paths
+            .iter()
+            .map(|path| identity(path))
             .collect::<Result<Vec<_>>>()?
     );
     Ok(inputs)

@@ -66,10 +66,15 @@ fn verify(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn write_exclusive(path: &Path, bytes: &[u8]) -> crate::Result<()> {
-    external(path)?;
+    write_exclusive_io(path, bytes).map_err(|error| error.to_string())
+}
+
+fn write_exclusive_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    external(path).map_err(std::io::Error::other)?;
     let temporary = path.with_extension(format!("{}.partial", crate::startup_process::unique()));
-    external(&temporary)?;
+    external(&temporary).map_err(std::io::Error::other)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -77,30 +82,30 @@ pub(super) fn write_exclusive(path: &Path, bytes: &[u8]) -> crate::Result<()> {
         use std::os::windows::fs::OpenOptionsExt as _;
         options.share_mode(0).custom_flags(0x0020_0000);
     }
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| error.to_string())?;
+    let mut file = options.open(&temporary)?;
     let temporary = TemporaryBody(temporary);
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| error.to_string());
+    file.write_all(bytes)?;
+    file.sync_all()?;
     drop(file);
-    written?;
-    external(path)?;
+    external(path).map_err(std::io::Error::other)?;
     // Publish complete, durable bytes without replacing an existing handoff or
     // receipt. A short write must never leave a corrupt final cache identity.
-    fs::hard_link(&temporary.0, path).map_err(|error| error.to_string())
+    fs::hard_link(&temporary.0, path)
 }
 
 pub(super) fn write_new_or_identical(path: &Path, bytes: &[u8]) -> crate::Result<()> {
-    if fs::exists(path).map_err(|error| error.to_string())? {
-        if read_bounded(path, MAX_METADATA)? != bytes {
-            return Err("A different update already uses this version's staging directory.".into());
+    match write_exclusive_io(path, bytes) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if read_bounded(path, MAX_METADATA)? != bytes {
+                return Err(
+                    "A different update already uses this version's staging directory.".into(),
+                );
+            }
+            Ok(())
         }
-        return Ok(());
+        Err(error) => Err(error.to_string()),
     }
-    write_exclusive(path, bytes)
 }
 
 /// Publishes newly verified metadata or a freshly confirmed handoff. Existing

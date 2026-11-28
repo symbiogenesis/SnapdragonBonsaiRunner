@@ -230,6 +230,13 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
 }
 
 fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
+    bonsai_artifacts::validate_external_path(installation).map_err(|error| error.to_string())?;
+    fs::create_dir_all(installation).map_err(|error| error.to_string())?;
+    let _guard = crate::startup_cache::lock_file_waiting(
+        &installation.join("package.lock"),
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|error| format!("Cannot own package installation: {error}"))?;
     let (archive, digest) = archive(executable)?;
     if fs::exists(installation.join("active.json")).map_err(|error| error.to_string())? {
         let mut receipt = super::installed(installation)?;
@@ -247,7 +254,7 @@ fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
     let digest = package["ManifestSha256"]
         .as_str()
         .ok_or("Missing package digest.")?;
-    let mut receipt = super::management::activate(installation, Some((&stage.0, digest)))?;
+    let mut receipt = super::management::activate_locked(installation, Some((&stage.0, digest)))?;
     receipt["InstallationDirectory"] = json!(installation);
     Ok(receipt)
 }

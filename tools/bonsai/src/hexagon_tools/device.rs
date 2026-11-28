@@ -90,9 +90,9 @@ fn validate(request: &Probe) -> Result<()> {
 }
 
 fn save(path: &Path, value: &Value) -> Result<()> {
-    let temporary = path.with_extension(format!("{}.tmp", startup_process::unique()));
-    write_json(&temporary, value)?;
-    fs::rename(&temporary, path).map_err(|error| error.to_string())
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    crate::fs_guard::write_atomic_bytes(path, &bytes).map_err(|error| error.to_string())
 }
 
 fn bounded_text(path: &Path, maximum: u64) -> Result<String> {
