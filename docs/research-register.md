@@ -332,29 +332,40 @@ fixed):
     `allow_skip` / unrotated-LoRA consumers; unit and structural SPIR-V checks
     passed locally while live `adreno_live` / `batched_graph_parity` hardware
     tests remain ignored pending physical Adreno X1/X2 runs.
-  - `#485` + `#501` (`5e13f2c`): backend 4D `ne[3]`-broadcast Hadamard
-    `mul_mat` hint test (`tests/backend/ops.rs`) and executor construction-time
-    `validate_state_and_scratch_isolation` guard in `bonsai-adreno-vulkan`
-    rejecting aliased KV, GDN, and scratch buffer IDs.
+  - `#485` + `#501` (`5e13f2c`, `clippy` cleanup `3efaec2`): backend 4D
+    `ne[3]`-broadcast Hadamard `mul_mat` hint test (`tests/backend/ops.rs`)
+    and executor construction-time `validate_state_and_scratch_isolation`
+    guard in `bonsai-adreno-vulkan` rejecting aliased KV, GDN, and scratch
+    buffer IDs.
+  - `#441` (`ac3b578`): honor explicit `tokenizer.ggml.eog_token_ids` overrides
+    and `tokenizer.ggml.normalizer.nfc` Unicode NFC normalization in BPE/session
+    tokenizers.
+  - `#232` (`3d43e24`): looser newline framing around XML `parameter_closer`
+    markers in `src/peg_tools.rs` so multi-parameter XML tool calls parse cleanly.
+  - `#208` (`a4753f9`): per-request `speculative.n_max` override (`0` opt-out,
+    `1..=8` draft cap) across `SwiftSession` and `prism-inference-server`
+    native `/chat` and `/v1/chat/completions` paths.
+  - `#488` + `#310` (`1f6b4c9`): Adreno Vulkan fused
+    `ffn_gate + ffn_up + SwiGLU` kernels for `PQ2_0` and `PTQ1_0` (`tokens == 1..=4`,
+    expanding prepared pipelines `86 -> 98` in `bonsai-adreno-vulkan`); unit and
+    36-variant SPIR-V structural checks passed locally while live
+    `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity` remains ignored
+    pending physical Adreno X1/X2 runs.
 - **Held at conformance or broker boundary / non-target numerics:** `#234`
   (`{}` -> `value` schema change breaks pinned `b87ca722`
   `tests/upstream_prism/json-schema-cases.json`, which asserts `{}` ->
-  `object`), `#232` (`</parameter>` XML fallback is unused because Runner's
-  broker rejects tools and grammars), `#472` (Gemma post-norm outside Qwen3.5),
-  and `#492` (FP16 subnormal guard; unsuitable for ARM64 SDOT and left out).
+  `object`), `#472` (Gemma post-norm outside Qwen3.5), and `#492` (FP16
+  subnormal guard; unsuitable for ARM64 SDOT and left out).
 - **Already covered locally:** `#470` (packed `u64` `MergeTable` in
   `src/bpe.rs`), `#207` & `#276` (in-place GDN updates), `#494`
   (`conv1d_silu_batched_inplace_tap_major_k4_f32` and `pinned_convolution.rs`),
   `#469` (`deinterleave_q_gate_rms_norm_rope` and `rms_norm_rope_kv_append_f16`),
-  `#249` (single-thread `src1` quantization in `parallel_rows.rs`), `#310`, and
-  `#488`.
-- **Deferred watch items / out of scope:** deferred items `#208` (per-request
-  speculation/snapshot budget and honest rollback refusal), `#441`
-  (`tokenizer.ggml.eog_token_ids`), `#442` (`qwen35moe` embedded correction
-  graphs), `#450` (perplexity KLD sharding), `#375`, `#498`, and `#451`;
-  non-Snapdragon hardware/OS PRs (`#500`, `#251`, `#319`, `#480`, `#243`,
-  `#116`, `#344`, `#497`, `#328`, `#327`, `#94`, `#493`, `#468`, `#297`, `#280`,
-  `#275`, `#281`) excluded per target-hardware scope.
+  and `#249` (single-thread `src1` quantization in `parallel_rows.rs`).
+- **Deferred watch items / out of scope:** deferred items `#442`
+  (`qwen35moe` embedded correction graphs), `#450` (perplexity KLD sharding),
+  `#375`, `#498`, and `#451`; non-Snapdragon hardware/OS PRs (`#500`, `#251`,
+  `#319`, `#480`, `#243`, `#116`, `#344`, `#497`, `#328`, `#327`, `#94`, `#493`,
+  `#468`, `#297`, `#280`, `#275`, `#281`) excluded per target-hardware scope.
 
 ### Unsloth calibration, sensitivity and evaluation principles
 

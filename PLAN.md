@@ -1780,9 +1780,10 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   on `bonsai-adreno-vulkan` private intra-doc links, `x86_64` dead-code lints, and
   `tests/graph/verification.rs`; local Runner checks ran scoped Clippy and
   external-target suites; subsequent `prism-inference` `main` commits `bd0b247`,
-  `79fc737`, `2e0ba2e`, and `5e13f2c` adopting upstream Prism open PRs `#438`,
-  `#439`, `#495`, `#485`, and `#501` await repin beyond `0.1.35`, hosted CI, and
-  X1/X2 device qualification).
+  `79fc737`, `2e0ba2e`, `5e13f2c`, `ac3b578`, `3d43e24`, `a4753f9`, `1f6b4c9`,
+  and `3efaec2` adopting upstream Prism open PRs `#438`, `#439`, `#495`, `#485`,
+  `#501`, `#441`, `#232`, `#208`, `#488`, and `#310` await repin beyond `0.1.35`,
+  hosted CI, and X1/X2 device qualification).
 - [ ] Qualify landed controls on actual weights and X1/X2 hardware within
   predeclared 5-to-15-minute AC/battery-logged allowances:
   - [ ] `#8`: Exercise live long-prefill HTTP Stop/disconnect,
@@ -1924,11 +1925,13 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   1.3 core `OpSDot` and portable fallback; `0 ULP` on `PQ2 x Q8_K fused=false`,
   `PQ2 x Q8_0`, `PTQ1 x Q8_0`, `PTQ1 x Q8_K`, `Qwen35` decode/checkpoint/rollback, and
   `CompositeProjectionExecutor`; documented `<= 1 ULP` Adreno `mad.f32` behavior for
-  `fused=true` `GLSL_FMA`; `prism-inference` `main` commits `2e0ba2e` and `5e13f2c`
-  added fused `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
-  decode kernels for `tokens <= 4` and `validate_state_and_scratch_isolation`,
-  passing offline unit/SPIR-V checks while live hardware parity tests remain
-  ignored locally); Runner `graphics-probe-worker` and extended Vulkan capability
+  `fused=true` `GLSL_FMA`; `prism-inference` `main` commits `2e0ba2e`, `5e13f2c`,
+  and `1f6b4c9` added fused `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
+  decode kernels (`tokens <= 4`), `validate_state_and_scratch_isolation`, and fused
+  `PQ2_0`/`PTQ1_0` `ffn_gate + ffn_up + SwiGLU` decode/`4tok` kernels (`tokens <= 4`),
+  passing offline unit/SPIR-V checks while live hardware parity tests including
+  `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity` remain ignored
+  locally); Runner `graphics-probe-worker` and extended Vulkan capability
   queries verified on X2E94100. Hosted CI, physical X1-85, pinned lock promotion, and
   production multi-thread NEON complete-request comparisons remain open under
   [Adreno](docs/adreno.md).
