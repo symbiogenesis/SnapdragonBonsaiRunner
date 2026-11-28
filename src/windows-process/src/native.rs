@@ -1482,7 +1482,8 @@ fn terminate_failed_start(
         (unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0).then(io::Error::last_os_error);
     // SAFETY: This is the exact newly created root, retained against PID reuse.
     // Terminate it directly as well in case PSEC brokered creation outside JOB_LIST.
-    let terminated = unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    let terminate_error = (unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0)
+        .then(io::Error::last_os_error);
     let remaining = Duration::from_secs(10).saturating_sub(started.elapsed());
     let milliseconds = u32::try_from(remaining.as_millis())
         .map_err(|_| invalid("failed-start wait interval exceeds the native bound"))?;
@@ -1495,11 +1496,9 @@ fn terminate_failed_start(
                 "failed worker startup did not terminate",
             ));
         }
-        _ if terminated == 0 => return Err(io::Error::last_os_error()),
         _ => {
-            return Err(io::Error::other(
-                "failed worker startup exit could not be confirmed",
-            ));
+            let wait_error = io::Error::last_os_error();
+            return Err(terminate_error.unwrap_or(wait_error));
         }
     }
     // Closing the parent's child endpoints precedes this call. Captures then

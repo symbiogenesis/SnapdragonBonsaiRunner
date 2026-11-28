@@ -241,6 +241,7 @@ pub(crate) fn file_lock_holders(path: &Path) -> io::Result<Vec<ProcessIdentity>>
     let mut needed = 0_u32;
     let mut count = 16_u32;
     let mut list = Vec::new();
+    let mut succeeded = false;
     for _ in 0..MAX_RM_RETRIES {
         let capacity = usize::try_from(count)
             .map_err(|_| invalid("Restart Manager buffer count overflow."))?
@@ -264,6 +265,7 @@ pub(crate) fn file_lock_holders(path: &Path) -> io::Result<Vec<ProcessIdentity>>
                 .map_err(|_| invalid("Restart Manager count overflow."))?
                 .min(list.len());
             list.truncate(returned);
+            succeeded = true;
             break;
         }
         if status == ERROR_MORE_DATA {
@@ -274,6 +276,11 @@ pub(crate) fn file_lock_holders(path: &Path) -> io::Result<Vec<ProcessIdentity>>
             continue;
         }
         return Err(win32_error(status, "Restart Manager query failed."));
+    }
+    if !succeeded {
+        return Err(io::Error::other(
+            "Restart Manager lock-holder list changed repeatedly.",
+        ));
     }
 
     let mut holders = Vec::new();
@@ -598,23 +605,47 @@ pub(crate) fn terminate_process_tree(
         }
     }
 
+    let mut first_error: Option<io::Error> = None;
     for descendant in survivors {
         if process_exited(&descendant.handle)? {
             continue;
         }
-        if let Some(term_handle) = open_terminate(descendant.pid)?
-            && creation_file_time(&term_handle)? == descendant.creation_file_time
-        {
-            terminate_verified(&term_handle, &descendant.handle)?;
+        match open_terminate(descendant.pid) {
+            Ok(Some(term_handle)) => match creation_file_time(&term_handle) {
+                Ok(creation) if creation == descendant.creation_file_time => {
+                    if let Err(error) = terminate_verified(&term_handle, &descendant.handle)
+                        && !process_exited(&descendant.handle)?
+                    {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                        continue;
+                    }
+                }
+                Ok(_) => continue,
+                Err(error) => {
+                    if !process_exited(&descendant.handle)? && first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    continue;
+                }
+            },
+            Ok(None) => continue,
+            Err(error) => {
+                if !process_exited(&descendant.handle)? && first_error.is_none() {
+                    first_error = Some(error);
+                }
+                continue;
+            }
         }
-        if !wait_for_handle(&descendant.handle, deadline)? {
-            return Err(io::Error::new(
+        if !wait_for_handle(&descendant.handle, deadline)? && first_error.is_none() {
+            first_error = Some(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Timed out waiting for older process descendants to exit.",
             ));
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
