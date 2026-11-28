@@ -119,9 +119,12 @@ notices from the exact [speech pins](../config/native-speech.lock.json),
 [ASR lock](../src/speech-asr/model.lock.json) and `src/speech-tts/LICENSE.*` files.
 These code terms are separate from the speech model terms below.
 
-Additional surveyed upstream speech and ARM64 CPU kernel implementations with
-permissive Apache-2.0-compatible terms (requiring exact revision pinning, notice
-retention, and change attribution on incorporation):
+Because Runner and Prism share Apache-2.0 with Apache-2.0 and permissive MIT
+upstream sources, clean-room reimplementation is not required for compatible
+upstreams: direct porting or derivation is permitted provided exact revisions are
+pinned, upstream license/attribution notices are preserved, and modifications are
+identified as required. Additional surveyed upstream speech and ARM64 CPU kernel
+implementations with permissive Apache-2.0-compatible terms:
 
 | Source | Surveyed revision | Declared terms | Notes |
 | --- | --- | --- | --- |

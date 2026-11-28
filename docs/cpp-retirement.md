@@ -114,7 +114,7 @@ remain pending. Separate independent Rust providers for `threadpool.hpp` (`test-
 additionally pass their focused `reference_*` unit tests and Release ARM64
 Clippy, removing those ten C++ headers and leaving 25 checked-in C++ files (plus
 2 C ABI files = 27 total native files; 28 cross-repo including Runner's 1 C
-file). Independent clean-room Rust providers for `public_c_abi.c`/`.h`
+file). Independent Rust reference providers for `public_c_abi.c`/`.h`
 (`test-c` via `reference_public_c_abi.rs`), `dspark.hpp` (`test-dspark-logsnr-meta`
 via `reference_dspark_logsnr.rs`), `arg_parser.hpp` (`test-arg-parser` via
 `reference_arg_parser.rs`), `optimizer.hpp` (`test-opt` via
