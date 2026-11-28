@@ -309,6 +309,53 @@ closed audits, deferred research leads and compiled/device acceptance gates:
 - **Already covered or surpassed locally:** sparse `O(|history|)` top-k penalties (`38e87bc9b8`, surpassed by `SwiftSampler::build_sparse_adjusted_logits`), hoisted `sum(q)` and zero-spill NEON PQ2 kernels (`802b53737a`/`3f0a42e855`), per-128-block PTQ1 scaling (`872dab5ef6`), fused FWHT+Q8 (`28b9655b13`), GQA=6 FlashAttention prefill tiling (`3aed882793`), bounded scratch-free suffix drafting (`05ca9c41cc`/`7f86390bac`), and non-destructive prompt-cache restore (`856b1529e6`).
 - **Tracked for future evaluation / outside active codecs:** `PQ1_0` (`144`, 1-bit group-64 binary weight codec, `5cb699ee56`), `PQ2_0M` (`145`, 2-bit range-scale KV-cache codec with head-size block-alignment checks, `d12ca13bb9`/`aef067e06b`), graph-based K-rotation detection for `kv-mean-center` (`09bd58268b`, under deferred `#21`), and Qwen3-Coder `</think>` closure before JSON `response_format` (`660022d4b3`).
 
+### November 28, 2026 upstream Prism open-PR screening
+
+All 43 open PRs in upstream `PrismML-Eng/llama.cpp` were screened on `2026-11-28`
+against sibling `..\prism-inference` and this repository (native Windows ARM64
+Snapdragon X1/X2 scope, keeping `prism-inference` conformance commit `b87ca722`
+fixed):
+
+- **Adopted into sibling `..\prism-inference` `main` (pending Runner repin beyond
+  `0.1.35`, hosted CI, and physical X1/X2 device gates):**
+  - `#438` (`bd0b247`): inward page-aligned `VirtualUnlock` working-set
+    retirement (`MappingOwner::retire_range`, `MappedSlice::retire_working_set`,
+    `TensorBytes::release_mapped`) to release interior cold-mapped weight pages
+    under `#18` without breaking adjacent shared boundary pages.
+  - `#439` (`79fc737`): honor `GGML_PREC_F32` (`10`) in
+    `CpuBackend::attention_values` plus `ggml_prec_set_acc` F32 cancellation
+    regression coverage, leaving default F16 accumulation unchanged.
+  - `#495` (`2e0ba2e`): single-dispatch Adreno Vulkan
+    `ADD + RMS_NORM + [optional norm_out] + MulSign + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
+    kernels (`81 -> 86` prepared pipelines in `bonsai-adreno-vulkan`) for
+    `tokens <= 4`, guarded against split `Ptq1`+`Q8_0` / cross-basis aliasing and
+    `allow_skip` / unrotated-LoRA consumers; unit and structural SPIR-V checks
+    passed locally while live `adreno_live` / `batched_graph_parity` hardware
+    tests remain ignored pending physical Adreno X1/X2 runs.
+  - `#485` + `#501` (`5e13f2c`): backend 4D `ne[3]`-broadcast Hadamard
+    `mul_mat` hint test (`tests/backend/ops.rs`) and executor construction-time
+    `validate_state_and_scratch_isolation` guard in `bonsai-adreno-vulkan`
+    rejecting aliased KV, GDN, and scratch buffer IDs.
+- **Held at conformance or broker boundary / non-target numerics:** `#234`
+  (`{}` -> `value` schema change breaks pinned `b87ca722`
+  `tests/upstream_prism/json-schema-cases.json`, which asserts `{}` ->
+  `object`), `#232` (`</parameter>` XML fallback is unused because Runner's
+  broker rejects tools and grammars), `#472` (Gemma post-norm outside Qwen3.5),
+  and `#492` (FP16 subnormal guard; unsuitable for ARM64 SDOT and left out).
+- **Already covered locally:** `#470` (packed `u64` `MergeTable` in
+  `src/bpe.rs`), `#207` & `#276` (in-place GDN updates), `#494`
+  (`conv1d_silu_batched_inplace_tap_major_k4_f32` and `pinned_convolution.rs`),
+  `#469` (`deinterleave_q_gate_rms_norm_rope` and `rms_norm_rope_kv_append_f16`),
+  `#249` (single-thread `src1` quantization in `parallel_rows.rs`), `#310`, and
+  `#488`.
+- **Deferred watch items / out of scope:** deferred items `#208` (per-request
+  speculation/snapshot budget and honest rollback refusal), `#441`
+  (`tokenizer.ggml.eog_token_ids`), `#442` (`qwen35moe` embedded correction
+  graphs), `#450` (perplexity KLD sharding), `#375`, `#498`, and `#451`;
+  non-Snapdragon hardware/OS PRs (`#500`, `#251`, `#319`, `#480`, `#243`,
+  `#116`, `#344`, `#497`, `#328`, `#327`, `#94`, `#493`, `#468`, `#297`, `#280`,
+  `#275`, `#281`) excluded per target-hardware scope.
+
 ### Unsloth calibration, sensitivity and evaluation principles
 
 The [Dynamic 4-bit analysis](https://unsloth.ai/blog/dynamic-4bit),

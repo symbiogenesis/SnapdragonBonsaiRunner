@@ -1779,7 +1779,10 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   [`45546690940`], after `a5630e2` fixed the `v0.1.34` full-`Foundation` blockers
   on `bonsai-adreno-vulkan` private intra-doc links, `x86_64` dead-code lints, and
   `tests/graph/verification.rs`; local Runner checks ran scoped Clippy and
-  external-target suites).
+  external-target suites; subsequent `prism-inference` `main` commits `bd0b247`,
+  `79fc737`, `2e0ba2e`, and `5e13f2c` adopting upstream Prism open PRs `#438`,
+  `#439`, `#495`, `#485`, and `#501` await repin beyond `0.1.35`, hosted CI, and
+  X1/X2 device qualification).
 - [ ] Qualify landed controls on actual weights and X1/X2 hardware within
   predeclared 5-to-15-minute AC/battery-logged allowances:
   - [ ] `#8`: Exercise live long-prefill HTTP Stop/disconnect,
@@ -1821,7 +1824,9 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 - [ ] **#18 — Owned tensor-range mapping, Job-commit credit and host/NPU
   deduplication.** Whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
   tensor views and `Qwen35::release_executor_resident_host_weights` /
-  `TensorBytes::release_mapped` in `prism-inference` `main`) plus `bonsai-cpu-policy`
+  `TensorBytes::release_mapped` in `prism-inference` `main`, with `bd0b247`
+  adding inward page-aligned `VirtualUnlock` working-set retirement via
+  `MappedSlice::retire_working_set`) plus `bonsai-cpu-policy`
   `SwiftWeightPacking`, `evictable_mapped_weight_bytes`,
   `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
   `private_job_commit_with_mapped_credit`, opt-in `SwiftExecutionShape` /
@@ -1919,7 +1924,11 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   1.3 core `OpSDot` and portable fallback; `0 ULP` on `PQ2 x Q8_K fused=false`,
   `PQ2 x Q8_0`, `PTQ1 x Q8_0`, `PTQ1 x Q8_K`, `Qwen35` decode/checkpoint/rollback, and
   `CompositeProjectionExecutor`; documented `<= 1 ULP` Adreno `mad.f32` behavior for
-  `fused=true` `GLSL_FMA`); Runner `graphics-probe-worker` and extended Vulkan capability
+  `fused=true` `GLSL_FMA`; `prism-inference` `main` commits `2e0ba2e` and `5e13f2c`
+  added fused `ADD + RMS_NORM + Hadamard(1024) + Quant(Q8K_4plane|Q8_0)`
+  decode kernels for `tokens <= 4` and `validate_state_and_scratch_isolation`,
+  passing offline unit/SPIR-V checks while live hardware parity tests remain
+  ignored locally); Runner `graphics-probe-worker` and extended Vulkan capability
   queries verified on X2E94100. Hosted CI, physical X1-85, pinned lock promotion, and
   production multi-thread NEON complete-request comparisons remain open under
   [Adreno](docs/adreno.md).
