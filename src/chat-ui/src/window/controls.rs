@@ -65,33 +65,67 @@ impl<'a> CopyButton<'a> {
         contents: impl FnOnce() -> String,
     ) -> egui::Response {
         let now = ui.input(|input| input.time);
-        let until = ui.ctx().data_mut(|data| {
-            let feedback = data.get_temp::<CopyFeedback>(self.feedback)?;
-            if feedback.source == self.source && now < feedback.until {
+        let feedback = ui
+            .ctx()
+            .data(|data| data.get_temp::<CopyFeedback>(self.feedback));
+        let until = match feedback {
+            Some(feedback) if feedback.source == self.source && now < feedback.until => {
                 Some(feedback.until)
-            } else {
-                data.remove::<CopyFeedback>(self.feedback);
+            }
+            Some(_) => {
+                ui.ctx().data_mut(|data| {
+                    data.remove::<CopyFeedback>(self.feedback);
+                });
                 None
             }
-        });
+            None => None,
+        };
         let copied = until.is_some();
         // Match egui's Body-font button theme in both measurement and paint.
         let font = egui::TextStyle::Body.resolve(ui.style());
+        let text_color = ui.visuals().text_color();
+        let font_size_bits = font.size.to_bits();
+        let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+        let label_hash = super::fnv1a64(self.label.as_bytes());
         let text_width = ui
-            .painter()
-            .layout_no_wrap(
-                self.label.to_owned(),
-                font.clone(),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x;
-        let confirmation_width = ui
-            .painter()
-            .layout_no_wrap("Copied".to_owned(), font.clone(), ui.visuals().text_color())
-            .size()
-            .x;
-        let text_width = text_width.max(confirmation_width);
+            .ctx()
+            .data(|data| data.get_temp::<CopyWidthCache>(self.feedback))
+            .filter(|cached| {
+                cached.font_size_bits == font_size_bits
+                    && cached.ppp_bits == ppp_bits
+                    && cached.label_hash == label_hash
+            })
+            .map(|cached| cached.width)
+            .unwrap_or_else(|| {
+                let measured = ui.fonts_mut(|fonts| {
+                    let label_w = fonts
+                        .layout(
+                            self.label.to_owned(),
+                            font.clone(),
+                            text_color,
+                            f32::INFINITY,
+                        )
+                        .size()
+                        .x;
+                    let copied_w = fonts
+                        .layout("Copied".to_owned(), font.clone(), text_color, f32::INFINITY)
+                        .size()
+                        .x;
+                    label_w.max(copied_w)
+                });
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        self.feedback,
+                        CopyWidthCache {
+                            font_size_bits,
+                            ppp_bits,
+                            label_hash,
+                            width: measured,
+                        },
+                    );
+                });
+                measured
+            });
         let width = ui.spacing().button_padding.x.mul_add(2.0, text_width);
         let mut text = RichText::new(if copied { "Copied" } else { self.label }).font(font);
         if self.primary {
@@ -133,6 +167,81 @@ impl<'a> CopyButton<'a> {
 struct CopyFeedback {
     source: egui::Id,
     until: f64,
+}
+
+/// Cached measured button label width keyed by font size, scale, and label hash.
+#[derive(Clone, Copy)]
+struct CopyWidthCache {
+    font_size_bits: u32,
+    ppp_bits: u32,
+    label_hash: u64,
+    width: f32,
+}
+
+/// Progress spinner throttled to ~12.5 Hz so idle/background waits never drive 60+ Hz redraws.
+#[must_use]
+pub(super) struct ThrottledSpinner {
+    size: Option<f32>,
+    color: Option<egui::Color32>,
+}
+
+impl ThrottledSpinner {
+    pub(super) const fn new() -> Self {
+        Self {
+            size: None,
+            color: None,
+        }
+    }
+
+    pub(super) const fn size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub(super) const fn color(mut self, color: egui::Color32) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub(super) fn paint_at(&self, ui: &egui::Ui, rect: egui::Rect) {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(80));
+        let color = self
+            .color
+            .unwrap_or_else(|| ui.visuals().strong_text_color());
+        let radius = (rect.height().min(rect.width()) * 0.5 - 2.0).max(2.0);
+        let center = rect.center();
+        let time = ui.input(|input| input.time);
+        let start = time * std::f64::consts::TAU;
+        let sweep = (time * 1.3).sin().mul_add(0.95, 1.45);
+        let mut points = Vec::with_capacity(17);
+        for step in 0..=16_u8 {
+            let angle = start + sweep * (f64::from(step) / 16.0);
+            let (sin, cos) = angle.sin_cos();
+            #[expect(
+                clippy::as_conversions,
+                clippy::cast_possible_truncation,
+                reason = "Bounded unit-circle coordinates convert from f64 time angle to f32."
+            )]
+            let offset = egui::vec2(cos as f32, sin as f32) * radius;
+            points.push(center + offset);
+        }
+        ui.painter()
+            .add(egui::Shape::line(points, egui::Stroke::new(2.5, color)));
+    }
+}
+
+impl egui::Widget for ThrottledSpinner {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let size = self.size.unwrap_or(ui.spacing().interact_size.y);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+        self.paint_at(ui, rect);
+        response
+    }
 }
 
 /// A standard-sized secondary action, with its label and behavior at the call site.
@@ -354,6 +463,54 @@ mod tests {
                 .ctx
                 .data(egui::util::IdTypeMap::count::<CopyFeedback>),
             0
+        );
+        assert_eq!(
+            control
+                .ctx
+                .data(egui::util::IdTypeMap::count::<CopyWidthCache>),
+            1
+        );
+    }
+
+    #[test]
+    fn throttled_spinner_schedules_delayed_repaint_and_announces_progress_role() {
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&delays);
+        let mut harness = Harness::builder()
+            .with_size([120.0, 80.0])
+            .with_context_setup(move |ctx| {
+                super::super::configure(ctx);
+                let recorded = std::sync::Arc::clone(&recorded);
+                ctx.set_request_repaint_callback(move |info| {
+                    if let Ok(mut list) = recorded.lock() {
+                        list.push(info.delay);
+                    }
+                });
+            })
+            .build_ui(|ui| {
+                ui.add(ThrottledSpinner::new().size(16.0));
+            });
+        if let Ok(mut list) = delays.lock() {
+            list.clear();
+        }
+        harness.step();
+        assert!(
+            harness
+                .query_by_role(egui::Role::ProgressIndicator)
+                .is_some()
+        );
+        let recorded_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+        assert!(
+            recorded_delays
+                .iter()
+                .any(|delay| *delay >= Duration::from_millis(50)),
+            "expected throttled spinner repaint delay, got {recorded_delays:?}"
+        );
+        assert!(
+            recorded_delays
+                .iter()
+                .all(|delay| *delay >= Duration::from_millis(50)),
+            "spinner must not request immediate 0ms repaints: {recorded_delays:?}"
         );
     }
 }
