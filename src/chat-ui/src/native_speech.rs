@@ -870,6 +870,98 @@ fn main() -> std::io::Result<()> {
     }
 
     #[test]
+    fn speech_storage_monitor_enforces_periodic_checks_and_memory_precedence() -> io::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-StorageCadence-{stamp}"));
+        fs::create_dir(&directory)?;
+        let executable = resource_guard_executable(&directory)?;
+        let start = |name: &str| {
+            let process = OwnedProcess::start(&ProcessSpec {
+                executable: executable.clone(),
+                arguments: Vec::new(),
+                working_directory: directory.clone(),
+                stdout: directory.join(format!("{name}.stdout")),
+                stderr: directory.join(format!("{name}.stderr")),
+                memory_limit_bytes: 512 * 1024 * 1024,
+                active_process_limit: 1,
+            })?;
+            await_resource_ready(&process, &directory, name)?;
+            Ok::<_, io::Error>(process)
+        };
+
+        // Case 1: first tick passes; periodic wrap-around after STORAGE_CHECK_EVERY ticks catches failure.
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_checker = Arc::clone(&calls);
+        let delayed = Service::monitored_with_storage(
+            Arc::new(start("delayed-storage")?),
+            || Ok(RUNNING_RESERVE),
+            move |_| {
+                if calls_checker.fetch_add(1, Ordering::AcqRel) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "delayed storage limit",
+                    ))
+                }
+            },
+        )
+        .map_err(|_| io::Error::other("Could not start delayed storage monitor"))?;
+        assert!(delayed.check().is_ok());
+        assert!(
+            delayed
+                .process
+                .wait_for_exit(Duration::from_secs(5))?
+                .is_some(),
+            "Delayed storage limit failure did not stop the owned child:\n{}",
+            resource_evidence(&directory, "delayed-storage")
+        );
+        assert!(calls.load(Ordering::Acquire) >= 2);
+        assert!(
+            matches!(delayed.check(), Err(Failure::Message(message)) if message.contains("private storage"))
+        );
+        drop(delayed);
+
+        // Case 2: low-memory failure takes precedence and skips the storage budget check.
+        let storage_calls = Arc::new(AtomicU32::new(0));
+        let storage_calls_checker = Arc::clone(&storage_calls);
+        let memory_first = Service::monitored_with_storage(
+            Arc::new(start("memory-precedence")?),
+            || Ok(RUNNING_RESERVE - 1),
+            move |_| {
+                storage_calls_checker.fetch_add(1, Ordering::AcqRel);
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "storage should not run",
+                ))
+            },
+        )
+        .map_err(|_| io::Error::other("Could not start memory precedence monitor"))?;
+        assert!(
+            memory_first
+                .process
+                .wait_for_exit(Duration::from_secs(5))?
+                .is_some(),
+            "Low memory check did not stop the owned child:\n{}",
+            resource_evidence(&directory, "memory-precedence")
+        );
+        assert!(
+            matches!(memory_first.check(), Err(Failure::Message(message)) if message.contains("memory") && !message.contains("private storage"))
+        );
+        assert_eq!(storage_calls.load(Ordering::Acquire), 0);
+        drop(memory_first);
+        let _ = fs::remove_dir_all(&directory);
+        Ok(())
+    }
+
+    #[test]
     fn asr_launch_allows_bounded_threads_and_rejects_quantization_or_invalid_threads()
     -> io::Result<()> {
         let stamp = SystemTime::now()
