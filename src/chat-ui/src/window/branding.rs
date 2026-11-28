@@ -1,23 +1,69 @@
 //! Compact sidebar identity with the README-inspired native vector seedling.
 use super::egui;
-use egui::{Color32, Pos2, Stroke, epaint::CubicBezierShape};
+use egui::{Color32, Pos2, Stroke, Vec2, epaint::CubicBezierShape};
+use std::sync::{Arc, LazyLock};
 
 const BRAND_NAME: &str = "Snapdragon Bonsai";
 const BRAND_TAGLINE: &str = "Your private, local AI companion";
+
+#[derive(Clone)]
+struct BrandingGalleys {
+    text_color: Color32,
+    weak_color: Color32,
+    pixels_per_point_bits: u32,
+    inline: Arc<egui::Galley>,
+    stacked: Arc<egui::Galley>,
+}
+
+fn cached_galleys(ui: &egui::Ui) -> BrandingGalleys {
+    let text_color = ui.visuals().text_color();
+    let weak_color = ui.visuals().weak_text_color();
+    let pixels_per_point_bits = ui.ctx().pixels_per_point().to_bits();
+    let cache_id = egui::Id::unique("branding-logo-galleys");
+    if let Some(cached) = ui
+        .ctx()
+        .data(|data| data.get_temp::<BrandingGalleys>(cache_id))
+        && cached.text_color == text_color
+        && cached.weak_color == weak_color
+        && cached.pixels_per_point_bits == pixels_per_point_bits
+    {
+        return cached;
+    }
+    let inline_job = wording(ui, " - ");
+    let stacked_job = wording(ui, "\n");
+    let (inline, stacked) =
+        ui.fonts_mut(|fonts| (fonts.layout_job(inline_job), fonts.layout_job(stacked_job)));
+    let created = BrandingGalleys {
+        text_color,
+        weak_color,
+        pixels_per_point_bits,
+        inline,
+        stacked,
+    };
+    let result = created.clone();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(cache_id, created));
+    result
+}
 
 pub(super) fn logo(ui: &mut egui::Ui) {
     super::navigation::bounded_width(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             mark(ui);
-            let mut text = wording(ui, " - ");
-            let inline_width = ui.fonts_mut(|fonts| fonts.layout_job(text.clone()).size().x);
-            if inline_width > ui.available_width() {
-                text = wording(ui, "\n");
-            }
+            let galleys = cached_galleys(ui);
+            let galley = if galleys.inline.size().x <= ui.available_width() {
+                galleys.inline
+            } else {
+                galleys.stacked
+            };
             // Keep both lines beside the seedling, using text line spacing only.
-            ui.add(egui::Label::new(text).extend())
-                .on_hover_text(format!("{BRAND_NAME} - {BRAND_TAGLINE}"));
+            ui.add(egui::Label::new(galley).extend())
+                .on_hover_text(concat!(
+                    "Snapdragon Bonsai",
+                    " - ",
+                    "Your private, local AI companion"
+                ));
         });
     });
 }
@@ -40,8 +86,41 @@ fn wording(ui: &egui::Ui, separator: &str) -> egui::text::LayoutJob {
     text
 }
 
+static UNIT_LEAVES: LazyLock<[Vec<Vec2>; 2]> = LazyLock::new(|| {
+    let flatten = |points: [(f32, f32); 6]| {
+        let [base, first, second, tip, third, fourth] = points.map(|(x, y)| Pos2::new(x, y));
+        let curve = |segment| {
+            CubicBezierShape::from_points_stroke(segment, false, Color32::TRANSPARENT, Stroke::NONE)
+                .flatten(Some(0.1))
+        };
+        let mut outline = curve([base, first, second, tip]);
+        outline.extend(curve([tip, third, fourth, base]).into_iter().skip(1));
+        // The polygon closes itself; duplicate endpoints interrupt edge feathering.
+        let _closing_point = outline.pop();
+        outline.into_iter().map(|pos| pos.to_vec2()).collect()
+    };
+    [
+        flatten([
+            (11.8, 13.5),
+            (6.5, 14.0),
+            (3.0, 11.5),
+            (2.5, 6.0),
+            (8.0, 5.5),
+            (11.8, 8.0),
+        ]),
+        flatten([
+            (12.0, 12.0),
+            (11.5, 6.5),
+            (15.5, 2.5),
+            (21.5, 2.5),
+            (22.0, 8.5),
+            (18.0, 12.5),
+        ]),
+    ]
+});
+
 fn mark(ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), BRAND_NAME));
     if !ui.is_rect_visible(rect) {
@@ -51,7 +130,8 @@ fn mark(ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     // Theme ink keeps the small silhouette crisp, including Windows contrast themes.
     let ink = ui.visuals().text_color();
-    let point = |x, y| rect.min + egui::vec2(x, y) * (rect.width() / 24.0);
+    let scale = rect.width() / 24.0;
+    let point = |x, y| rect.min + egui::vec2(x, y) * scale;
     painter.add(CubicBezierShape::from_points_stroke(
         [
             point(12.0, 21.0),
@@ -63,43 +143,13 @@ fn mark(ui: &mut egui::Ui) {
         Color32::TRANSPARENT,
         Stroke::new(1.8, ink),
     ));
-    leaf(
-        &painter,
-        [
-            point(11.8, 13.5),
-            point(6.5, 14.0),
-            point(3.0, 11.5),
-            point(2.5, 6.0),
-            point(8.0, 5.5),
-            point(11.8, 8.0),
-        ],
-        ink,
-    );
-    leaf(
-        &painter,
-        [
-            point(12.0, 12.0),
-            point(11.5, 6.5),
-            point(15.5, 2.5),
-            point(21.5, 2.5),
-            point(22.0, 8.5),
-            point(18.0, 12.5),
-        ],
-        ink,
-    );
-}
-
-fn leaf(painter: &egui::Painter, points: [Pos2; 6], ink: Color32) {
-    let [base, first, second, tip, third, fourth] = points;
-    let curve = |points| {
-        CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::NONE)
-            .flatten(Some(0.1))
-    };
-    let mut outline = curve([base, first, second, tip]);
-    outline.extend(curve([tip, third, fourth, base]).into_iter().skip(1));
-    // The polygon closes itself; duplicate endpoints interrupt edge feathering.
-    let _closing_point = outline.pop();
-    painter.add(egui::Shape::convex_polygon(outline, ink, Stroke::NONE));
+    for unit_outline in UNIT_LEAVES.iter() {
+        let outline: Vec<Pos2> = unit_outline
+            .iter()
+            .map(|offset| rect.min + *offset * scale)
+            .collect();
+        painter.add(egui::Shape::convex_polygon(outline, ink, Stroke::NONE));
+    }
 }
 
 #[cfg(test)]

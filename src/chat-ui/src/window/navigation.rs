@@ -18,7 +18,7 @@ pub(super) fn bounded_width(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::
     content.shrink_clip_rect(rect);
     contents(&mut content);
     let used = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), content.min_size().y));
-    ui.allocate_rect(used, egui::Sense::hover());
+    ui.allocate_rect(used, egui::Sense::empty());
 }
 
 impl State {
@@ -49,8 +49,9 @@ impl State {
             return;
         };
         let failed = store.take_error();
-        let queue_failed =
-            !ctx.input(|input| input.pointer.any_down()) && store.queue(self.appearance).is_err();
+        let queue_failed = store.needs_queue(self.appearance)
+            && !ctx.input(|input| input.pointer.any_down())
+            && store.queue(self.appearance).is_err();
         if failed || queue_failed {
             self.record(
                 "Could not save appearance preferences. Your conversations are saved separately.",
@@ -63,12 +64,12 @@ impl State {
             self.sidebar_open = !self.sidebar_open;
             self.sidebar_focus = self.sidebar_open;
             self.focus_composer = !self.sidebar_open;
+            ctx.request_repaint();
         } else {
             self.sidebar_open = false;
             self.appearance.sidebar_visible = !self.appearance.sidebar_visible;
             self.appearance_changed(ctx);
         }
-        ctx.request_repaint();
     }
 
     pub(super) fn navigation_button(&mut self, ui: &mut egui::Ui, narrow: bool) {
@@ -128,11 +129,14 @@ impl State {
             return;
         }
         let content = ctx.content_rect();
-        let width = (self.appearance.sidebar_width + 24.0).min(content.width() - 56.0);
-        let visuals = ctx.global_style().visuals.clone();
+        let width = (self.appearance.sidebar_width + 24.0).min((content.width() - 56.0).max(200.0));
+        let (window_fill, window_stroke) = {
+            let visuals = &ctx.global_style().visuals;
+            (visuals.window_fill, visuals.window_stroke)
+        };
         let frame = egui::Frame::new()
-            .fill(visuals.window_fill)
-            .stroke(visuals.window_stroke)
+            .fill(window_fill)
+            .stroke(window_stroke)
             .inner_margin(SIDEBAR_MARGIN)
             .corner_radius(egui::CornerRadius {
                 nw: 0,
@@ -140,7 +144,7 @@ impl State {
                 sw: 0,
                 se: 16,
             });
-        let vertical_margin = frame.total_margin().sum().y;
+        let total_margin = frame.total_margin().sum();
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("conversation-drawer"))
             .area(
@@ -154,8 +158,8 @@ impl State {
             .frame(frame)
             .backdrop_color(egui::Color32::from_black_alpha(100))
             .show(ctx, |ui| {
-                ui.set_width(width - 32.0);
-                ui.set_height((content.height() - vertical_margin).max(200.0));
+                ui.set_width((width - total_margin.x).max(160.0));
+                ui.set_height((content.height() - total_margin.y).max(200.0));
                 let response = controls::drawer_header(ui);
                 if self.sidebar_focus {
                     response.request_focus();
@@ -163,11 +167,12 @@ impl State {
                 }
                 close = response.clicked();
                 ui.add_space(8.0);
-                self.sidebar(ui);
+                bounded_width(ui, |ui| self.sidebar(ui));
             });
         if close || modal.should_close() {
             self.sidebar_open = false;
             self.focus_composer = true;
+            ctx.request_repaint();
         }
         if self.rename_conversation.is_some() || self.delete_conversation.is_some() {
             self.sidebar_open = false;

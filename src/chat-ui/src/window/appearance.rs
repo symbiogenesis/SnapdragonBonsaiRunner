@@ -94,29 +94,36 @@ impl Preferences {
 
     pub(super) fn apply(self, ctx: &egui::Context) {
         let cache_id = egui::Id::unique("applied-appearance");
-        let previous = ctx.data(|data| data.get_temp::<AppliedAppearance>(cache_id));
-        let theme_pref_changed = previous
-            .as_ref()
-            .is_none_or(|prev| prev.theme != self.theme);
+        let theme_pref_changed = ctx.data(|data| {
+            data.get_temp::<AppliedAppearance>(cache_id)
+                .is_none_or(|prev| prev.theme != self.theme)
+        });
         if theme_pref_changed {
             ctx.set_theme(self.theme.preference());
         }
         let resolved_theme = ctx.theme();
         let high_contrast = platform::high_contrast_visuals();
-        if let Some(prev) = &previous
-            && prev.theme == self.theme
-            && prev.text_size == self.text_size
-            && prev.resolved_theme == resolved_theme
-            && prev.high_contrast == high_contrast
-        {
-            return;
-        }
-        let visuals_changed = previous.as_ref().is_none_or(|prev| {
-            prev.resolved_theme != resolved_theme || prev.high_contrast != high_contrast
+        let changes = ctx.data(|data| {
+            let previous = data.get_temp::<AppliedAppearance>(cache_id);
+            match previous {
+                Some(ref prev)
+                    if prev.theme == self.theme
+                        && prev.text_size == self.text_size
+                        && prev.resolved_theme == resolved_theme
+                        && prev.high_contrast == high_contrast =>
+                {
+                    None
+                }
+                Some(ref prev) => Some((
+                    prev.resolved_theme != resolved_theme || prev.high_contrast != high_contrast,
+                    prev.text_size != self.text_size,
+                )),
+                None => Some((true, true)),
+            }
         });
-        let size_changed = previous
-            .as_ref()
-            .is_none_or(|prev| prev.text_size != self.text_size);
+        let Some((visuals_changed, size_changed)) = changes else {
+            return;
+        };
         if visuals_changed {
             ctx.set_visuals(
                 high_contrast
@@ -237,7 +244,10 @@ struct Saved {
     preferences: Preferences,
 }
 
-pub(super) struct Store(CoalescingStore<Preferences>);
+pub(super) struct Store {
+    inner: CoalescingStore<Preferences>,
+    last_queued: Option<Preferences>,
+}
 
 impl Store {
     pub(super) fn open(data: &Path) -> io::Result<(Self, Preferences)> {
@@ -251,18 +261,35 @@ impl Store {
             Some(Duration::from_secs(3)),
             move |preferences| save(&path, preferences),
         )?;
-        Ok((Self(store), preferences))
+        Ok((
+            Self {
+                inner: store,
+                last_queued: Some(preferences),
+            },
+            preferences,
+        ))
+    }
+
+    pub(super) fn needs_queue(&self, preferences: Preferences) -> bool {
+        self.last_queued != Some(preferences)
     }
 
     pub(super) fn queue(&mut self, preferences: Preferences) -> io::Result<()> {
         if !preferences.valid() {
             return Err(io::Error::other("Invalid appearance preferences."));
         }
-        self.0.queue(preferences)
+        self.inner.queue(preferences)?;
+        self.last_queued = Some(preferences);
+        Ok(())
     }
 
-    pub(super) fn take_error(&self) -> bool {
-        self.0.take_error()
+    pub(super) fn take_error(&mut self) -> bool {
+        if self.inner.take_error() {
+            self.last_queued = None;
+            true
+        } else {
+            false
+        }
     }
 }
 

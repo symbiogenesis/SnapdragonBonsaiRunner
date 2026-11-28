@@ -1369,8 +1369,19 @@ impl State {
         self.has_overlay() || self.has_conversation_dialog() || egui::Popup::is_any_open(ctx)
     }
 
+    pub(super) fn has_blocking_overlay(&self, ctx: &egui::Context) -> bool {
+        self.has_dialog_or_popup(ctx)
+            || self.update_confirmation_visible()
+            || self.help.is_some()
+            || (self.sidebar_open && ctx.content_rect().width() < navigation::DOCK_THRESHOLD)
+    }
+
     fn handle_input_shortcuts(&mut self, ctx: &egui::Context) {
-        ctx.input(|input| {
+        let allow_shortcuts = !self.update_confirmation_visible() && !self.has_dialog_or_popup(ctx);
+        let (new_chat, focus_find, toggle_nav) = ctx.input_mut(|input| {
+            if input.events.is_empty() {
+                return (false, false, false);
+            }
             for event in &input.events {
                 match event {
                     egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
@@ -1380,29 +1391,32 @@ impl State {
                     _ => {}
                 }
             }
-        });
-        if self.update_confirmation_visible() {
-            return;
-        }
-        if !self.has_dialog_or_popup(ctx) {
-            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::N)) {
-                self.new_chat();
+            if !allow_shortcuts {
+                return (false, false, false);
             }
+            let new_chat = input.consume_key(egui::Modifiers::CTRL, egui::Key::N);
             // Run before the sidebar and composer text editors consume Ctrl+F.
-            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
-                self.sidebar_open = false;
-                self.sidebar_focus = false;
-                self.focus_composer = false;
-                self.transcript.focus_find();
-                ctx.request_repaint();
-            }
-            if ctx.input_mut(|input| {
-                input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::B)
-            }) {
-                self.toggle_navigation(ctx);
-            }
+            let focus_find = input.consume_key(egui::Modifiers::CTRL, egui::Key::F);
+            let toggle_nav =
+                input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::B);
+            (new_chat, focus_find, toggle_nav)
+        });
+        if new_chat {
+            self.new_chat();
         }
-        self.handle_escape(ctx);
+        if focus_find {
+            self.sidebar_open = false;
+            self.sidebar_focus = false;
+            self.focus_composer = false;
+            self.transcript.focus_find();
+            ctx.request_repaint();
+        }
+        if toggle_nav {
+            self.toggle_navigation(ctx);
+        }
+        if !self.update_confirmation_visible() {
+            self.handle_escape(ctx);
+        }
     }
 
     fn retain_draft(&mut self) {
@@ -2324,6 +2338,9 @@ impl State {
     }
 
     fn flush_voice_transcript(&mut self, ctx: &egui::Context) {
+        if self.pending_voice_transcript.is_none() {
+            return;
+        }
         // A press can become a Cancel or conversation switch on release. Leave
         // the transcript staged until the native widgets have handled that click.
         if ctx.input(|input| input.pointer.any_down()) {
@@ -3228,7 +3245,7 @@ fn horizontal_inset<R>(
     let result = add_contents(&mut child);
     let used = child.min_rect();
     if used.height() > 0.0 {
-        ui.allocate_rect(used, egui::Sense::hover());
+        ui.allocate_rect(used, egui::Sense::empty());
     }
     result
 }

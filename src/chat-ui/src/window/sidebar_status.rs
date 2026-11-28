@@ -129,6 +129,9 @@ impl State {
 fn history_indicator(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     let (calendar, response) =
         ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+    if !ui.is_rect_visible(calendar) {
+        return response;
+    }
     let point = |x, y| calendar.min + egui::vec2(x, y);
     let stroke = egui::Stroke::new(1.1, ui.visuals().weak_text_color());
     let painter = ui.painter_at(calendar);
@@ -157,6 +160,9 @@ fn history_indicator(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
 
 fn privacy_icon(ui: &mut egui::Ui) -> egui::Response {
     let (lock, response) = ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
+    if !ui.is_rect_visible(lock) {
+        return response;
+    }
     let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
     ui.painter().rect_stroke(
         egui::Rect::from_min_max(
