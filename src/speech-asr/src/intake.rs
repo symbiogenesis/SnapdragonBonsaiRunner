@@ -187,6 +187,121 @@ fn assert_zero_range(
     Ok(())
 }
 
+fn gguf_scalar_width(kind: u32) -> Option<u64> {
+    match kind {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4 | 5 | 6 => Some(4),
+        10 | 11 | 12 => Some(8),
+        _ => None,
+    }
+}
+
+struct HeaderCursor<'a, R: Read + Seek> {
+    reader: io::BufReader<&'a mut R>,
+    pos: u64,
+    limit: u64,
+}
+
+impl<R: Read + Seek> HeaderCursor<'_, R> {
+    fn read_u32(&mut self) -> io::Result<u32> {
+        let next = self.pos.checked_add(4).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let mut buf = [0_u8; 4];
+        self.reader.read_exact(&mut buf)?;
+        self.pos = next;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn read_u64(&mut self) -> io::Result<u64> {
+        let next = self.pos.checked_add(8).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let mut buf = [0_u8; 8];
+        self.reader.read_exact(&mut buf)?;
+        self.pos = next;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn skip_bytes(&mut self, len: u64) -> io::Result<()> {
+        let next = self.pos.checked_add(len).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let delta = i64::try_from(len).map_err(|_| invalid())?;
+        self.reader.seek_relative(delta)?;
+        self.pos = next;
+        Ok(())
+    }
+
+    fn skip_str(&mut self) -> io::Result<()> {
+        let len = self.read_u64()?;
+        self.skip_bytes(len)
+    }
+}
+
+fn gguf_descriptors_end(
+    source: &mut (impl Read + Seek),
+    data_offset: u64,
+    alignment: u64,
+    cancel: &mut impl FnMut() -> bool,
+) -> io::Result<u64> {
+    check_cancel(cancel)?;
+    source.seek(SeekFrom::Start(0))?;
+    let mut cursor = HeaderCursor {
+        reader: io::BufReader::new(source),
+        pos: 0,
+        limit: data_offset,
+    };
+    cursor.skip_bytes(8)?;
+    let tensor_count = cursor.read_u64()?;
+    let kv_count = cursor.read_u64()?;
+    for _ in 0..kv_count {
+        check_cancel(cancel)?;
+        cursor.skip_str()?;
+        let kind = cursor.read_u32()?;
+        match kind {
+            8 => cursor.skip_str()?,
+            9 => {
+                let elem = cursor.read_u32()?;
+                let count = cursor.read_u64()?;
+                if elem == 8 {
+                    for _ in 0..count {
+                        check_cancel(cancel)?;
+                        cursor.skip_str()?;
+                    }
+                } else {
+                    let width = gguf_scalar_width(elem).ok_or_else(invalid)?;
+                    let bytes = count.checked_mul(width).ok_or_else(invalid)?;
+                    cursor.skip_bytes(bytes)?;
+                }
+            }
+            other => {
+                let width = gguf_scalar_width(other).ok_or_else(invalid)?;
+                cursor.skip_bytes(width)?;
+            }
+        }
+    }
+    for _ in 0..tensor_count {
+        check_cancel(cancel)?;
+        cursor.skip_str()?;
+        let n_dims = u64::from(cursor.read_u32()?);
+        let tail = n_dims
+            .checked_mul(8)
+            .and_then(|d| d.checked_add(12))
+            .ok_or_else(invalid)?;
+        cursor.skip_bytes(tail)?;
+    }
+    let pos = cursor.pos;
+    if align_up(pos, alignment)? != data_offset {
+        return Err(invalid());
+    }
+    Ok(pos)
+}
+
 fn validate_tight_gguf_layout(
     source: &mut (impl Read + Seek),
     file_bytes: u64,
@@ -205,6 +320,14 @@ fn validate_tight_gguf_layout(
             cancel,
         );
     }
+    let descriptors_end =
+        gguf_descriptors_end(source, parsed.data_offset, parsed.alignment, cancel)?;
+    assert_zero_range(
+        source,
+        descriptors_end,
+        parsed.data_offset - descriptors_end,
+        cancel,
+    )?;
     let mut ranges: Vec<(u64, u64)> = parsed
         .tensors
         .values()

@@ -283,6 +283,116 @@ fn assert_zero_range(
     Ok(())
 }
 
+fn gguf_scalar_width(kind: u32) -> Option<u64> {
+    match kind {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4 | 5 | 6 => Some(4),
+        10 | 11 | 12 => Some(8),
+        _ => None,
+    }
+}
+
+struct HeaderCursor<'a, R: Read + Seek> {
+    reader: io::BufReader<&'a mut R>,
+    pos: u64,
+    limit: u64,
+}
+
+impl<R: Read + Seek> HeaderCursor<'_, R> {
+    fn read_u32(&mut self) -> io::Result<u32> {
+        let next = self.pos.checked_add(4).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let mut buf = [0_u8; 4];
+        self.reader.read_exact(&mut buf)?;
+        self.pos = next;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn read_u64(&mut self) -> io::Result<u64> {
+        let next = self.pos.checked_add(8).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let mut buf = [0_u8; 8];
+        self.reader.read_exact(&mut buf)?;
+        self.pos = next;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn skip_bytes(&mut self, len: u64) -> io::Result<()> {
+        let next = self.pos.checked_add(len).ok_or_else(invalid)?;
+        if next > self.limit {
+            return Err(invalid());
+        }
+        let delta = i64::try_from(len).map_err(|_| invalid())?;
+        self.reader.seek_relative(delta)?;
+        self.pos = next;
+        Ok(())
+    }
+
+    fn skip_str(&mut self) -> io::Result<()> {
+        let len = self.read_u64()?;
+        self.skip_bytes(len)
+    }
+}
+
+fn gguf_descriptors_end(
+    source: &mut (impl Read + Seek),
+    data_offset: u64,
+    alignment: u64,
+) -> io::Result<u64> {
+    source.seek(SeekFrom::Start(0))?;
+    let mut cursor = HeaderCursor {
+        reader: io::BufReader::new(source),
+        pos: 0,
+        limit: data_offset,
+    };
+    cursor.skip_bytes(8)?;
+    let tensor_count = cursor.read_u64()?;
+    let kv_count = cursor.read_u64()?;
+    for _ in 0..kv_count {
+        cursor.skip_str()?;
+        let kind = cursor.read_u32()?;
+        match kind {
+            8 => cursor.skip_str()?,
+            9 => {
+                let elem = cursor.read_u32()?;
+                let count = cursor.read_u64()?;
+                if elem == 8 {
+                    for _ in 0..count {
+                        cursor.skip_str()?;
+                    }
+                } else {
+                    let width = gguf_scalar_width(elem).ok_or_else(invalid)?;
+                    let bytes = count.checked_mul(width).ok_or_else(invalid)?;
+                    cursor.skip_bytes(bytes)?;
+                }
+            }
+            other => {
+                let width = gguf_scalar_width(other).ok_or_else(invalid)?;
+                cursor.skip_bytes(width)?;
+            }
+        }
+    }
+    for _ in 0..tensor_count {
+        cursor.skip_str()?;
+        let n_dims = u64::from(cursor.read_u32()?);
+        let tail = n_dims
+            .checked_mul(8)
+            .and_then(|d| d.checked_add(12))
+            .ok_or_else(invalid)?;
+        cursor.skip_bytes(tail)?;
+    }
+    let pos = cursor.pos;
+    if align_up(pos, alignment)? != data_offset {
+        return Err(invalid());
+    }
+    Ok(pos)
+}
+
 fn validate_tight_gguf_layout(
     source: &mut (impl Read + Seek),
     file_bytes: u64,
@@ -295,6 +405,12 @@ fn validate_tight_gguf_layout(
         }
         return assert_zero_range(source, parsed.data_offset, file_bytes - parsed.data_offset);
     }
+    let descriptors_end = gguf_descriptors_end(source, parsed.data_offset, parsed.alignment)?;
+    assert_zero_range(
+        source,
+        descriptors_end,
+        parsed.data_offset - descriptors_end,
+    )?;
     let mut ranges: Vec<(u64, u64)> = parsed
         .tensors
         .values()
@@ -1774,6 +1890,74 @@ mod tests {
         assert!(parse_gguf_bytes(&build_two(32, false)?).is_ok());
         assert!(parse_gguf_bytes(&build_two(32, true)?).is_err());
         assert!(parse_gguf_bytes(&build_two(64, false)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tight_gguf_layout_covers_zero_tensors_header_pad_and_multichunk_zeros() -> io::Result<()> {
+        // Direct tests of align_up helper.
+        assert_eq!(align_up(0, 32)?, 0);
+        assert_eq!(align_up(33, 32)?, 64);
+        assert!(align_up(u64::MAX, 32).is_err());
+
+        // Direct tests of assert_zero_range across multiple 4096-byte chunks.
+        let mut chunked = vec![0_u8; 5000];
+        assert_zero_range(&mut io::Cursor::new(&chunked), 0, 0)?;
+        assert_zero_range(&mut io::Cursor::new(&chunked), 0, 5000)?;
+        chunked[4500] = 0x01;
+        assert!(assert_zero_range(&mut io::Cursor::new(&chunked), 0, 5000).is_err());
+
+        // Zero-tensor GGUF (24-byte header): exact and aligned zero tail pass; dirty/trailing fail.
+        let empty_exact = gguf_header(0);
+        assert_eq!(empty_exact.len(), 24);
+        assert!(
+            parse_index(
+                &mut io::Cursor::new(&empty_exact),
+                24,
+                true,
+                MAX_METADATA_BYTES
+            )
+            .is_ok()
+        );
+        let mut empty_padded = empty_exact;
+        empty_padded.resize(32, 0);
+        assert!(
+            parse_index(
+                &mut io::Cursor::new(&empty_padded),
+                32,
+                true,
+                MAX_METADATA_BYTES
+            )
+            .is_ok()
+        );
+        let mut empty_dirty = empty_padded.clone();
+        empty_dirty[31] = 0x11;
+        assert!(
+            parse_index(
+                &mut io::Cursor::new(&empty_dirty),
+                32,
+                true,
+                MAX_METADATA_BYTES
+            )
+            .is_err()
+        );
+        let mut empty_trailing = empty_padded;
+        empty_trailing.push(0);
+        assert!(
+            parse_index(
+                &mut io::Cursor::new(&empty_trailing),
+                33,
+                true,
+                MAX_METADATA_BYTES
+            )
+            .is_err()
+        );
+
+        // Non-zero byte in header-to-data_offset padding is rejected.
+        let mut dirty_header_pad = single_tensor_gguf_bytes(&[], 32, 0)?;
+        let header_pad_pos = dirty_header_pad.len() - 4 - 1;
+        dirty_header_pad[header_pad_pos] = 0x7E;
+        assert!(parse_gguf_bytes(&dirty_header_pad).is_err());
         Ok(())
     }
 
