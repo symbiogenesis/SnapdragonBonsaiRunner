@@ -356,6 +356,7 @@ impl RustRecognizer {
             pending_pcm: Vec::new(),
             total_samples: 0,
             prefilled_audio_rows: 0,
+            failed: false,
         })
     }
 }
@@ -366,6 +367,7 @@ pub struct LiveCapture<'a> {
     pending_pcm: Vec<f32>,
     total_samples: usize,
     prefilled_audio_rows: usize,
+    failed: bool,
 }
 
 impl LiveCapture<'_> {
@@ -379,6 +381,9 @@ impl LiveCapture<'_> {
         samples: &[f32],
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<usize> {
+        if self.failed {
+            return Err(invalid());
+        }
         check(cancel)?;
         let max_samples = SAMPLE_RATE * MAX_CLIP_SECONDS;
         let next_total = self
@@ -401,6 +406,7 @@ impl LiveCapture<'_> {
             self.pending_pcm.extend_from_slice(samples);
             self.total_samples = next_total;
         }
+        self.failed = true;
         let mut added_rows = 0_usize;
         while self.pending_pcm.len() >= LIVE_CHUNK_SAMPLES + MIN_TAIL_SAMPLES {
             let mel = self.recognizer.frontend.compute_with_scratch(
@@ -427,6 +433,7 @@ impl LiveCapture<'_> {
             added_rows += rows;
             self.pending_pcm.drain(..LIVE_CHUNK_SAMPLES);
         }
+        self.failed = false;
         Ok(added_rows)
     }
 
@@ -435,6 +442,9 @@ impl LiveCapture<'_> {
     /// # Errors
     /// Rejects clips under `201` tail samples, decoding faults, repetition, or cancellation.
     pub fn finish(self, cancel: &mut impl FnMut() -> bool) -> io::Result<String> {
+        if self.failed {
+            return Err(invalid());
+        }
         check(cancel)?;
         if self.pending_pcm.len() < MIN_TAIL_SAMPLES {
             return Err(invalid());

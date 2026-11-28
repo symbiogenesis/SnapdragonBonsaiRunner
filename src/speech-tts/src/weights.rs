@@ -121,24 +121,36 @@ pub(crate) fn parallel_build<T: Send>(
     let slots: Vec<Mutex<Option<io::Result<T>>>> = (0..count).map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
-    let run_worker = || loop {
-        if abort.load(Ordering::Acquire) {
-            break;
+    struct UnwindAbort<'a>(&'a AtomicBool);
+    impl Drop for UnwindAbort<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Release);
+            }
         }
-        let index = next.fetch_add(1, Ordering::Relaxed);
-        if index >= count {
-            break;
-        }
-        let result = build(index);
-        if result.is_err() {
-            abort.store(true, Ordering::Release);
-        }
-        if let Some(slot) = slots.get(index)
-            && let Ok(mut guard) = slot.lock()
-        {
-            *guard = Some(result);
+    }
+    let run_worker = || {
+        let _unwind_abort = UnwindAbort(&abort);
+        loop {
+            if abort.load(Ordering::Acquire) {
+                break;
+            }
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                break;
+            }
+            let result = build(index);
+            if result.is_err() {
+                abort.store(true, Ordering::Release);
+            }
+            if let Some(slot) = slots.get(index)
+                && let Ok(mut guard) = slot.lock()
+            {
+                *guard = Some(result);
+            }
         }
     };
+    let mut panicked = false;
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers - 1);
         for _ in 0..workers - 1 {
@@ -146,9 +158,14 @@ pub(crate) fn parallel_build<T: Send>(
         }
         run_worker();
         for handle in handles {
-            let _ = handle.join();
+            if handle.join().is_err() {
+                panicked = true;
+            }
         }
     });
+    if panicked {
+        return Err(io::Error::other("Speech GGUF weight worker panicked."));
+    }
     let mut output = Vec::with_capacity(count);
     for slot in slots {
         let item = slot
@@ -1758,5 +1775,21 @@ mod tests {
         assert!(parse_gguf_bytes(&build_two(32, true)?).is_err());
         assert!(parse_gguf_bytes(&build_two(64, false)?).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn parallel_build_aborts_peers_and_reports_worker_panic() {
+        let result = parallel_build(8, 4, |index| -> io::Result<usize> {
+            if index == 2 {
+                std::panic::resume_unwind(Box::new("simulated weight worker panic"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            Ok(index)
+        });
+        let err = result.err();
+        assert_eq!(
+            err.as_ref().map(io::Error::kind),
+            Some(io::ErrorKind::Other)
+        );
     }
 }

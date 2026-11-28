@@ -1999,6 +1999,10 @@ fn convnext_dw_layernorm_row_simd<S: Simd>(
         var_sum = diff.mul_add(diff, var_sum);
     }
     let inv_std = 1.0_f32 / var_sum.mul_add(inv_c, 1e-6_f32).sqrt();
+    if !mean.is_finite() || !var_sum.is_finite() || !inv_std.is_finite() {
+        norm_row.fill(f32::NAN);
+        return;
+    }
     let inv_std_v = f32x4::splat(simd, inv_std);
     let (y_quads, y_rem) = norm_row.as_chunks_mut::<4>();
     let (weight_quads, weight_rem) = norm_w.as_chunks::<4>();
@@ -6751,5 +6755,30 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn convnext_dw_layernorm_overflow_emits_nan_instead_of_zeroing() {
+        let level = fearless_simd::Level::new();
+        let mut norm_row = [1.0e20_f32; 8];
+        let ext = [0.0_f32; 16];
+        let dw_w = [0.0_f32; 8];
+        let nw = [1.0_f32; 8];
+        let nb = [0.5_f32; 8];
+        // Direct kernel overflow case on norm_row via alternating huge dw_b.
+        let huge_b = [
+            1.0e20_f32, -1.0e20, 1.0e20, -1.0e20, 1.0e20, -1.0e20, 1.0e20, -1.0e20,
+        ];
+        super::dispatch!(level, simd => {
+            super::convnext_dw_layernorm_row_simd(
+                simd,
+                &ext,
+                0,
+                (8, 1, 1.0_f32 / 8.0_f32),
+                (&dw_w, &huge_b, &nw, &nb),
+                &mut norm_row,
+            );
+        });
+        assert!(norm_row.iter().all(|v| v.is_nan()));
     }
 }

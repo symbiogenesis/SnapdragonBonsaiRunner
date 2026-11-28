@@ -321,7 +321,7 @@ impl DerivedReferenceCache {
 struct CachedModelDigest {
     path: PathBuf,
     len: u64,
-    modified: Option<SystemTime>,
+    modified: SystemTime,
     sha256: [u8; 32],
 }
 
@@ -336,7 +336,7 @@ impl ModelDigestCache {
         }
     }
 
-    fn get(&mut self, path: &Path, len: u64, modified: Option<SystemTime>) -> Option<[u8; 32]> {
+    fn get(&mut self, path: &Path, len: u64, modified: SystemTime) -> Option<[u8; 32]> {
         let index = self.entries.iter().position(|entry| {
             entry.len == len && entry.modified == modified && entry.path == path
         })?;
@@ -346,7 +346,7 @@ impl ModelDigestCache {
         Some(sha256)
     }
 
-    fn insert(&mut self, path: &Path, len: u64, modified: Option<SystemTime>, sha256: [u8; 32]) {
+    fn insert(&mut self, path: &Path, len: u64, modified: SystemTime, sha256: [u8; 32]) {
         if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
             let _removed = self.entries.remove(index);
         } else {
@@ -392,7 +392,8 @@ fn file_sha256(path: &Path, cancel: &mut impl FnMut() -> io::Result<()>) -> io::
     }
     let len = metadata.len();
     let modified = metadata.modified().ok();
-    if len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
+    if let Some(modified) = modified
+        && len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
         && let Ok(mut cache) = MODEL_DIGEST_CACHE.lock()
         && let Some(digest) = cache.get(path, len, modified)
     {
@@ -410,7 +411,8 @@ fn file_sha256(path: &Path, cancel: &mut impl FnMut() -> io::Result<()>) -> io::
         }
     }
     let digest = hasher.finish().map_err(io::Error::other)?;
-    if len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
+    if let Some(modified) = modified
+        && len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
         && let Ok(mut cache) = MODEL_DIGEST_CACHE.lock()
     {
         cache.insert(path, len, modified, digest);

@@ -331,6 +331,7 @@ fn read_with_deadline<R: Read>(
     loop {
         let remaining = until
             .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
             .ok_or(Error::new(408, "intake_timeout"))?;
         set_timeout(reader, remaining).map_err(|_| Error::bad("read_failed"))?;
         match reader.read(buffer) {
@@ -560,6 +561,7 @@ fn write_before_with_deadline<W: Write>(
     while !remaining.is_empty() {
         let timeout = until
             .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Speech response deadline"))?;
         set_timeout(writer, timeout)?;
         let count = match writer.write(remaining) {
@@ -989,6 +991,41 @@ mod pcm_tests {
         .err()
         .ok_or_else(|| io::Error::other("expected timeout error"))?;
         assert_eq!(write_err.kind(), io::ErrorKind::TimedOut);
+
+        let zero_deadline = Instant::now();
+        let mut reject_zero = |_: &mut InterruptedReader, timeout: Duration| {
+            if timeout.is_zero() {
+                Err(io::Error::from(io::ErrorKind::InvalidInput))
+            } else {
+                Ok(())
+            }
+        };
+        let zero_read_err = super::read_with_deadline(
+            &mut expired_reader,
+            &mut reject_zero,
+            &mut buf,
+            zero_deadline,
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected timeout on zero duration"))?;
+        assert_eq!(zero_read_err.status, 408);
+
+        let mut reject_zero_write = |_: &mut InterruptedWriter, timeout: Duration| {
+            if timeout.is_zero() {
+                Err(io::Error::from(io::ErrorKind::InvalidInput))
+            } else {
+                Ok(())
+            }
+        };
+        let zero_write_err = super::write_before_with_deadline(
+            &mut expired_writer,
+            &mut reject_zero_write,
+            b"x",
+            zero_deadline,
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected timeout on zero write duration"))?;
+        assert_eq!(zero_write_err.kind(), io::ErrorKind::TimedOut);
 
         // Additional error branches for read_with_deadline and write_before_with_deadline.
         struct ScriptedIo {

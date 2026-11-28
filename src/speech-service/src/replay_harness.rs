@@ -313,8 +313,9 @@ pub fn bounded_bytes(path: &Path, maximum: u64) -> io::Result<Vec<u8>> {
     if file.metadata()?.len() > maximum {
         return Err(invalid());
     }
+    let probe = maximum.checked_add(1).ok_or_else(invalid)?;
     let mut bytes = Vec::new();
-    file.take(maximum + 1).read_to_end(&mut bytes)?;
+    file.take(probe).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).map_err(|_| invalid())? > maximum {
         return Err(invalid());
     }
@@ -556,6 +557,15 @@ mod tests {
         validate_provider_pair(&reference.parse()?, &candidate.parse()?, "rust-cand")?;
         assert!(
             validate_provider_pair(&candidate.parse()?, &candidate.parse()?, "rust-cand").is_err()
+        );
+        let dir = std::env::temp_dir();
+        let probe = dir.join(format!("bonsai-replay-max-{}", std::process::id()));
+        std::fs::write(&probe, b"ok")?;
+        let max_err = super::bounded_bytes(&probe, u64::MAX).err();
+        let _ = std::fs::remove_file(&probe);
+        assert_eq!(
+            max_err.as_ref().map(io::Error::kind),
+            Some(io::ErrorKind::InvalidData)
         );
         Ok(())
     }

@@ -101,54 +101,105 @@ pub(super) fn load_mapped_blocks<T: Send>(
         }
         blocks
     } else {
+        enum WorkerOutcome<U> {
+            Ok(Vec<(usize, U)>),
+            Cancelled,
+            PeerAborted,
+            LayerError(usize, io::Error),
+            Panicked,
+        }
+
+        struct UnwindAbort<'a>(&'a AtomicBool);
+        impl Drop for UnwindAbort<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+        }
+
         let next = AtomicUsize::new(0);
         let abort = AtomicBool::new(false);
         let cancelled = AtomicBool::new(false);
-        let run_worker =
-            |mut poll: Option<&mut dyn FnMut() -> bool>| -> io::Result<Vec<(usize, T)>> {
-                let mut items = Vec::new();
-                loop {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err(io::Error::from(io::ErrorKind::Interrupted));
-                    }
-                    if let Some(poll_cancel) = poll.as_deref_mut()
-                        && poll_cancel()
-                    {
-                        cancelled.store(true, Ordering::Release);
-                        return Err(io::Error::from(io::ErrorKind::Interrupted));
-                    }
-                    if abort.load(Ordering::Acquire) {
-                        return Err(invalid());
-                    }
-                    let layer = next.fetch_add(1, Ordering::Relaxed);
-                    if layer >= count {
-                        return Ok(items);
-                    }
-                    match load_layer(layer) {
-                        Ok(item) => items.push((layer, item)),
-                        Err(error) => {
-                            abort.store(true, Ordering::Release);
-                            return Err(error);
-                        }
+        let run_worker = |mut poll: Option<&mut dyn FnMut() -> bool>| -> WorkerOutcome<T> {
+            let _unwind_abort = UnwindAbort(&abort);
+            let mut items = Vec::new();
+            loop {
+                if cancelled.load(Ordering::Acquire) {
+                    return WorkerOutcome::Cancelled;
+                }
+                if let Some(poll_cancel) = poll.as_deref_mut()
+                    && poll_cancel()
+                {
+                    cancelled.store(true, Ordering::Release);
+                    return WorkerOutcome::Cancelled;
+                }
+                if abort.load(Ordering::Acquire) {
+                    return WorkerOutcome::PeerAborted;
+                }
+                let layer = next.fetch_add(1, Ordering::Relaxed);
+                if layer >= count {
+                    return WorkerOutcome::Ok(items);
+                }
+                match load_layer(layer) {
+                    Ok(item) => items.push((layer, item)),
+                    Err(error) => {
+                        abort.store(true, Ordering::Release);
+                        return WorkerOutcome::LayerError(layer, error);
                     }
                 }
-            };
-        let mut pairs = std::thread::scope(|scope| -> io::Result<Vec<(usize, T)>> {
+            }
+        };
+        let outcomes = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers - 1);
             for _ in 1..workers {
                 handles.push(scope.spawn(|| run_worker(None)));
             }
-            let mut result = run_worker(Some(cancel));
+            let mut outcomes = Vec::with_capacity(workers);
+            outcomes.push(run_worker(Some(cancel)));
             for handle in handles {
-                let worker_items = handle.join().unwrap_or_else(|_| {
-                    Err(io::Error::other("ASR decoder block worker panicked."))
-                })?;
-                if let Ok(all) = &mut result {
-                    all.extend(worker_items);
-                }
+                outcomes.push(handle.join().unwrap_or(WorkerOutcome::Panicked));
             }
-            result
-        })?;
+            outcomes
+        });
+        if cancelled.load(Ordering::Acquire)
+            || outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, WorkerOutcome::Cancelled))
+        {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let mut best_layer_err: Option<(usize, io::Error)> = None;
+        let mut panicked = false;
+        let mut peer_aborted = false;
+        let mut pairs = Vec::with_capacity(count);
+        for outcome in outcomes {
+            match outcome {
+                WorkerOutcome::Ok(items) => pairs.extend(items),
+                WorkerOutcome::Cancelled => {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                WorkerOutcome::LayerError(layer, err) => {
+                    if best_layer_err
+                        .as_ref()
+                        .is_none_or(|(best_layer, _)| layer < *best_layer)
+                    {
+                        best_layer_err = Some((layer, err));
+                    }
+                }
+                WorkerOutcome::Panicked => panicked = true,
+                WorkerOutcome::PeerAborted => peer_aborted = true,
+            }
+        }
+        if let Some((_, err)) = best_layer_err {
+            return Err(err);
+        }
+        if panicked {
+            return Err(io::Error::other("ASR decoder block worker panicked."));
+        }
+        if peer_aborted {
+            return Err(invalid());
+        }
         if pairs.len() != count {
             return Err(invalid());
         }
@@ -951,5 +1002,28 @@ mod tests {
             broadcast_err.map(|e| e.kind()),
             Some(io::ErrorKind::Interrupted)
         );
+
+        // Root-cause OutOfMemory on a higher layer is not masked by peer-abort InvalidData,
+        // and worker panics convert to io::Error without escaping thread::scope.
+        let oom_err = super::load_mapped_blocks(8, &mut || false, |layer| {
+            if layer == 7 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Err(io::Error::from(io::ErrorKind::OutOfMemory))
+            } else {
+                Ok(layer)
+            }
+        })
+        .err();
+        assert_eq!(oom_err.map(|e| e.kind()), Some(io::ErrorKind::OutOfMemory));
+
+        let panic_err = super::load_mapped_blocks(8, &mut || false, |layer| {
+            if layer == 3 {
+                std::panic::resume_unwind(Box::new("simulated decoder worker panic"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            Ok(layer)
+        })
+        .err();
+        assert_eq!(panic_err.map(|e| e.kind()), Some(io::ErrorKind::Other));
     }
 }

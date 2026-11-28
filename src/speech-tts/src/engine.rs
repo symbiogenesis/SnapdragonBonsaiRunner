@@ -20,7 +20,11 @@
     reason = "Internal tensor, quantization, and layer shape checks return io::ErrorKind::InvalidInput or InvalidData."
 )]
 
-use std::{collections::HashMap, io};
+use std::{
+    collections::HashMap,
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*};
 
@@ -3333,11 +3337,18 @@ fn rms_norm_to_slice_with_level(
     weight: &[f32],
     eps: f32,
     out: &mut [f32],
-) {
+) -> io::Result<()> {
     let inv_n = 1.0_f32 / usize_to_f32(input.len());
     let mean_sq = input.iter().map(|&v| v * v).sum::<f32>() * inv_n;
     let scale = 1.0_f32 / (mean_sq + eps).sqrt();
+    if !mean_sq.is_finite() || !scale.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "RMSNorm overflow or non-finite state.",
+        ));
+    }
     dispatch!(level, simd => rms_norm_scale_simd(simd, input, weight, scale, out));
+    Ok(())
 }
 
 pub(crate) fn rms_norm_into(
@@ -3346,15 +3357,14 @@ pub(crate) fn rms_norm_into(
     eps: f32,
     out: &mut Vec<f32>,
 ) -> io::Result<()> {
-    if input.is_empty() || input.len() != weight.len() {
+    if input.is_empty() || input.len() != weight.len() || !eps.is_finite() || eps <= 0.0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "RMSNorm dimension mismatch.",
+            "RMSNorm dimension or epsilon mismatch.",
         ));
     }
     decoder_workspace::resize(out, input.len())?;
-    rms_norm_to_slice_with_level(Level::new(), input, weight, eps, out);
-    Ok(())
+    rms_norm_to_slice_with_level(Level::new(), input, weight, eps, out)
 }
 
 fn rms_norm_batch_into(
@@ -3366,10 +3376,10 @@ fn rms_norm_batch_into(
     out: &mut Vec<f32>,
 ) -> io::Result<()> {
     let hidden = weight.len();
-    if hidden == 0 || inputs.len() != seq_len * hidden {
+    if hidden == 0 || inputs.len() != seq_len * hidden || !eps.is_finite() || eps <= 0.0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "RMSNorm batch dimension mismatch.",
+            "RMSNorm batch dimension or epsilon mismatch.",
         ));
     }
     if seq_len == 0 {
@@ -3379,20 +3389,30 @@ fn rms_norm_batch_into(
     decoder_workspace::resize(out, inputs.len())?;
     let level = Level::new();
     if seq_len > 1 && workers > 1 && seq_len.saturating_mul(hidden) >= 16_384 {
+        let failed = AtomicBool::new(false);
         row_workers::run_aligned(out, workers, hidden, &|elem_off, dst_chunk| {
             for (row_in, row_out) in inputs[elem_off..elem_off + dst_chunk.len()]
                 .chunks_exact(hidden)
                 .zip(dst_chunk.chunks_exact_mut(hidden))
             {
-                rms_norm_to_slice_with_level(level, row_in, weight, eps, row_out);
+                if rms_norm_to_slice_with_level(level, row_in, weight, eps, row_out).is_err() {
+                    failed.store(true, Ordering::Release);
+                    return;
+                }
             }
         });
+        if failed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "RMSNorm overflow or non-finite state.",
+            ));
+        }
     } else {
         for (row_in, row_out) in inputs
             .chunks_exact(hidden)
             .zip(out.chunks_exact_mut(hidden))
         {
-            rms_norm_to_slice_with_level(level, row_in, weight, eps, row_out);
+            rms_norm_to_slice_with_level(level, row_in, weight, eps, row_out)?;
         }
     }
     Ok(())
@@ -3400,15 +3420,21 @@ fn rms_norm_batch_into(
 
 /// In-place RMS normalization (`data[i] = (data[i] * scale) * weight[i]`), avoiding per-head heap allocations.
 pub fn rms_norm_in_place(data: &mut [f32], weight: &[f32], eps: f32) -> io::Result<()> {
-    if data.is_empty() || data.len() != weight.len() {
+    if data.is_empty() || data.len() != weight.len() || !eps.is_finite() || eps <= 0.0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "RMSNorm dimension mismatch.",
+            "RMSNorm dimension or epsilon mismatch.",
         ));
     }
     let inv_n = 1.0_f32 / usize_to_f32(data.len());
     let mean_sq = data.iter().map(|&v| v * v).sum::<f32>() * inv_n;
     let scale = 1.0_f32 / (mean_sq + eps).sqrt();
+    if !mean_sq.is_finite() || !scale.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "RMSNorm overflow or non-finite state.",
+        ));
+    }
     let level = Level::new();
     dispatch!(level, simd => rms_norm_in_place_simd(simd, data, weight, scale));
     Ok(())
@@ -3740,15 +3766,33 @@ fn normalize_heads_in_place_level(
     head_dim: usize,
     weight: &[f32],
     eps: f32,
-) {
+) -> io::Result<()> {
+    if !eps.is_finite() || eps <= 0.0 || head_dim == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Head RMSNorm dimension or epsilon mismatch.",
+        ));
+    }
     let inv_n = 1.0_f32 / usize_to_f32(head_dim);
+    let mut nonfinite = false;
     dispatch!(level, simd => {
         for head in buf.chunks_exact_mut(head_dim).take(num_heads) {
             let mean_sq = head.iter().map(|&v| v * v).sum::<f32>() * inv_n;
             let scale = 1.0_f32 / (mean_sq + eps).sqrt();
+            if !mean_sq.is_finite() || !scale.is_finite() {
+                nonfinite = true;
+                break;
+            }
             rms_norm_in_place_simd(simd, head, weight, scale);
         }
     });
+    if nonfinite {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Head RMSNorm overflow or non-finite state.",
+        ));
+    }
+    Ok(())
 }
 
 fn apply_rope_neox_with_tables_level(
@@ -3811,27 +3855,34 @@ fn normalize_and_rope_qk_batch(
                         .chunks_exact_mut(query_width)
                         .zip(k_all.chunks_exact_mut(kv_width)),
                 );
+                let norm_failed = AtomicBool::new(false);
                 row_workers::run_slice_aligned(&mut pairs, workers, 1, &|t_start, pair_chunk| {
                     for (local_t, (q_tok, k_tok)) in pair_chunk.iter_mut().enumerate() {
                         let t = t_start + local_t;
                         let cos = &cos_all[t * half..(t + 1) * half];
                         let sin = &sin_all[t * half..(t + 1) * half];
-                        normalize_heads_in_place_level(
+                        if normalize_heads_in_place_level(
                             level,
                             q_tok,
                             num_q_heads,
                             head_dim,
                             q_norm_w,
                             rms_eps,
-                        );
-                        normalize_heads_in_place_level(
-                            level,
-                            k_tok,
-                            num_kv_heads,
-                            head_dim,
-                            k_norm_w,
-                            rms_eps,
-                        );
+                        )
+                        .is_err()
+                            || normalize_heads_in_place_level(
+                                level,
+                                k_tok,
+                                num_kv_heads,
+                                head_dim,
+                                k_norm_w,
+                                rms_eps,
+                            )
+                            .is_err()
+                        {
+                            norm_failed.store(true, Ordering::Release);
+                            return;
+                        }
                         apply_rope_neox_with_tables_level(
                             level,
                             q_tok,
@@ -3850,6 +3901,12 @@ fn normalize_and_rope_qk_batch(
                         );
                     }
                 });
+                if norm_failed.load(Ordering::Acquire) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Head RMSNorm overflow or non-finite state.",
+                    ));
+                }
                 Ok(())
             },
         )
@@ -4349,8 +4406,8 @@ impl QwenDecoderLayer {
         }
 
         let level = Level::new();
-        normalize_heads_in_place_level(level, q, num_q_heads, head_dim, &self.q_norm_w, rms_eps);
-        normalize_heads_in_place_level(level, k, num_kv_heads, head_dim, &self.k_norm_w, rms_eps);
+        normalize_heads_in_place_level(level, q, num_q_heads, head_dim, &self.q_norm_w, rms_eps)?;
+        normalize_heads_in_place_level(level, k, num_kv_heads, head_dim, &self.k_norm_w, rms_eps)?;
 
         let pos = kv.seq_len;
         with_rope_step_tables(head_dim, pos, rope_theta, |cos_table, sin_table| {
@@ -4745,7 +4802,11 @@ fn softmax_row_simd<S: Simd>(simd: S, scores: &mut [f32], max_score: f32) -> f32
         *s = (*s - max_score).exp();
         sum_exp += *s;
     }
-    1.0_f32 / sum_exp.max(1e-12_f32)
+    if sum_exp.is_finite() {
+        1.0_f32 / sum_exp.max(1e-12_f32)
+    } else {
+        f32::NAN
+    }
 }
 
 #[expect(
@@ -7877,5 +7938,16 @@ mod tests {
                 assert_eq!(super::batch_worker_budget(16, 2048), 16);
             });
         });
+    }
+
+    #[test]
+    fn rms_norm_rejects_invalid_eps_and_sum_sq_overflow() {
+        let w = [1.0_f32; 4];
+        assert!(super::rms_norm(&[1.0_f32; 4], &w, 0.0).is_err());
+        assert!(super::rms_norm(&[1.0_f32; 4], &w, -1.0).is_err());
+        assert!(super::rms_norm(&[1.0_f32; 4], &w, f32::NAN).is_err());
+        assert!(super::rms_norm(&[1.0e20_f32; 4], &w, 1e-6).is_err());
+        let mut buf = [1.0e20_f32; 4];
+        assert!(super::rms_norm_in_place(&mut buf, &w, 1e-6).is_err());
     }
 }

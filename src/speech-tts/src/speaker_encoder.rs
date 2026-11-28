@@ -38,8 +38,21 @@ const fn coefficient(value: f64) -> f32 {
 
 #[expect(
     clippy::inline_always,
+    reason = "Scalar ReLU tail helper inlined into SIMD dispatch kernels."
+)]
+#[inline(always)]
+fn relu_f32(value: f32) -> f32 {
+    if value <= 0.0_f32 { 0.0_f32 } else { value }
+}
+
+#[expect(
+    clippy::inline_always,
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
+#[inline(always)]
+fn relu_f32x4<S: Simd>(v: f32x4<S>, zero_v: f32x4<S>) -> f32x4<S> {
+    v.simd_le(zero_v).select(zero_v, v)
+}
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
@@ -118,22 +131,22 @@ fn tdnn_4oc_row_simd<S: Simd>(
             }
         }
         if apply_relu {
-            a00 = a00.max(zero_v);
-            a01 = a01.max(zero_v);
-            a02 = a02.max(zero_v);
-            a03 = a03.max(zero_v);
-            a10 = a10.max(zero_v);
-            a11 = a11.max(zero_v);
-            a12 = a12.max(zero_v);
-            a13 = a13.max(zero_v);
-            a20 = a20.max(zero_v);
-            a21 = a21.max(zero_v);
-            a22 = a22.max(zero_v);
-            a23 = a23.max(zero_v);
-            a30 = a30.max(zero_v);
-            a31 = a31.max(zero_v);
-            a32 = a32.max(zero_v);
-            a33 = a33.max(zero_v);
+            a00 = relu_f32x4(a00, zero_v);
+            a01 = relu_f32x4(a01, zero_v);
+            a02 = relu_f32x4(a02, zero_v);
+            a03 = relu_f32x4(a03, zero_v);
+            a10 = relu_f32x4(a10, zero_v);
+            a11 = relu_f32x4(a11, zero_v);
+            a12 = relu_f32x4(a12, zero_v);
+            a13 = relu_f32x4(a13, zero_v);
+            a20 = relu_f32x4(a20, zero_v);
+            a21 = relu_f32x4(a21, zero_v);
+            a22 = relu_f32x4(a22, zero_v);
+            a23 = relu_f32x4(a23, zero_v);
+            a30 = relu_f32x4(a30, zero_v);
+            a31 = relu_f32x4(a31, zero_v);
+            a32 = relu_f32x4(a32, zero_v);
+            a33 = relu_f32x4(a33, zero_v);
         }
         a00.store_slice(&mut r0[f..f + 4]);
         a01.store_slice(&mut r0[f + 4..f + 8]);
@@ -171,10 +184,10 @@ fn tdnn_4oc_row_simd<S: Simd>(
             }
         }
         if apply_relu {
-            a0 = a0.max(zero_v);
-            a1 = a1.max(zero_v);
-            a2 = a2.max(zero_v);
-            a3 = a3.max(zero_v);
+            a0 = relu_f32x4(a0, zero_v);
+            a1 = relu_f32x4(a1, zero_v);
+            a2 = relu_f32x4(a2, zero_v);
+            a3 = relu_f32x4(a3, zero_v);
         }
         a0.store_slice(&mut r0[f..f + 4]);
         a1.store_slice(&mut r1[f..f + 4]);
@@ -199,10 +212,10 @@ fn tdnn_4oc_row_simd<S: Simd>(
             }
         }
         if apply_relu {
-            a0 = a0.max(0.0_f32);
-            a1 = a1.max(0.0_f32);
-            a2 = a2.max(0.0_f32);
-            a3 = a3.max(0.0_f32);
+            a0 = relu_f32(a0);
+            a1 = relu_f32(a1);
+            a2 = relu_f32(a2);
+            a3 = relu_f32(a3);
         }
         r0[f] = a0;
         r1[f] = a1;
@@ -254,10 +267,10 @@ fn tdnn_1oc_row_simd<S: Simd>(
             }
         }
         if apply_relu {
-            a0 = a0.max(zero_v);
-            a1 = a1.max(zero_v);
-            a2 = a2.max(zero_v);
-            a3 = a3.max(zero_v);
+            a0 = relu_f32x4(a0, zero_v);
+            a1 = relu_f32x4(a1, zero_v);
+            a2 = relu_f32x4(a2, zero_v);
+            a3 = relu_f32x4(a3, zero_v);
         }
         a0.store_slice(&mut out_row[f..f + 4]);
         a1.store_slice(&mut out_row[f + 4..f + 8]);
@@ -276,7 +289,7 @@ fn tdnn_1oc_row_simd<S: Simd>(
             }
         }
         if apply_relu {
-            acc = acc.max(zero_v);
+            acc = relu_f32x4(acc, zero_v);
         }
         acc.store_slice(&mut out_row[f..f + 4]);
         f += 4;
@@ -290,7 +303,7 @@ fn tdnn_1oc_row_simd<S: Simd>(
                     weight_row[ic * kernel + k].mul_add(padded[ic * padded_frames + tap_off], acc);
             }
         }
-        out_row[f] = if apply_relu { acc.max(0.0_f32) } else { acc };
+        out_row[f] = if apply_relu { relu_f32(acc) } else { acc };
         f += 1;
     }
 }
@@ -1166,12 +1179,18 @@ impl AttentiveStatPool {
         };
         let pool_channel = |c: usize, s_row: &[f32], w_row: &mut [f32]| -> (f32, f32) {
             let x_row = &input[c * frames..(c + 1) * frames];
+            if s_row.iter().any(|v| !v.is_finite()) {
+                return (f32::NAN, f32::NAN);
+            }
             let max_s = s_row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut w_sum = 0.0_f32;
             for (dst, &s) in w_row.iter_mut().zip(s_row) {
                 let w = (s - max_s).exp();
                 *dst = w;
                 w_sum += w;
+            }
+            if !w_sum.is_finite() {
+                return (f32::NAN, f32::NAN);
             }
             let inv_w = 1.0_f32 / w_sum.max(1e-12_f32);
             for w in &mut *w_row {
@@ -1626,5 +1645,26 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn tdnn_relu_preserves_nan_without_clamping_to_zero() {
+        assert!(super::relu_f32(f32::NAN).is_nan());
+        assert_eq!(super::relu_f32(-3.0_f32).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(super::relu_f32(-0.0_f32).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(super::relu_f32(2.5_f32).to_bits(), 2.5_f32.to_bits());
+
+        let level = fearless_simd::Level::new();
+        let mut out = [0.0_f32; 4];
+        super::dispatch!(level, simd => {
+            use fearless_simd::SimdBase as _;
+            let zero = fearless_simd::f32x4::splat(simd, 0.0_f32);
+            let v = fearless_simd::f32x4::from_slice(simd, &[-2.0_f32, f32::NAN, -0.0_f32, 3.5_f32]);
+            super::relu_f32x4(v, zero).store_slice(&mut out);
+        });
+        assert_eq!(out[0].to_bits(), 0.0_f32.to_bits());
+        assert!(out[1].is_nan());
+        assert_eq!(out[2].to_bits(), 0.0_f32.to_bits());
+        assert_eq!(out[3].to_bits(), 3.5_f32.to_bits());
     }
 }
