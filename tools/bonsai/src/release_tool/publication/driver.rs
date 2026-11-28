@@ -156,7 +156,7 @@ impl Publication {
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         working: &Path,
     ) -> Result<Value> {
-        let body = json!({"tag_name":self.tag()?,"target_commitish":self.revision()?,"name":format!("Swift Bonsai 2 Runner {}",self.tag()?),"body":self.policy["notes"],"draft":true,"prerelease":self.policy["prerelease"]});
+        let body = json!({"tag_name":self.tag()?,"target_commitish":self.revision()?,"name":format!("Snapdragon Bonsai Runner {}",self.tag()?),"body":self.policy["notes"],"draft":true,"prerelease":self.policy["prerelease"]});
         let input = working.join("release-create.json");
         write_json(&input, &body)?;
         let created = transport(
@@ -413,7 +413,7 @@ mod tests {
             repository_root: root,
             policy: json!({"repository":"example/repo","tag":"v0.3.2","sourceRevision":revision,"notes":"reviewed notes","prerelease":true,"assets":{}}),
         };
-        let draft = json!({"id":445_527_014,"url":"https://api.github.com/repos/example/repo/releases/445527014","html_url":"https://github.com/example/repo/releases/tag/untagged-0123456789abcdef0123","tag_name":"v0.3.2","target_commitish":revision,"name":"Swift Bonsai 2 Runner v0.3.2","body":"reviewed notes","draft":true,"prerelease":true,"assets":[]});
+        let draft = json!({"id":445_527_014,"url":"https://api.github.com/repos/example/repo/releases/445527014","html_url":"https://github.com/example/repo/releases/tag/untagged-0123456789abcdef0123","tag_name":"v0.3.2","target_commitish":revision,"name":"Snapdragon Bonsai Runner v0.3.2","body":"reviewed notes","draft":true,"prerelease":true,"assets":[]});
         Ok((publication, draft))
     }
 
@@ -558,7 +558,7 @@ mod tests {
             let endpoint=if method=="GET" { &args[1] } else { &args[3] };
             if method!="GET" {
                 mutations.push(method.to_owned());
-                if endpoint.ends_with("/releases") { release=json!({"id":1,"tag_name":"v1.0.0","target_commitish":revision,"name":"Swift Bonsai 2 Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"reviewed notes","draft":true,"prerelease":true,"assets":[]}); }
+                if endpoint.ends_with("/releases") { release=json!({"id":1,"tag_name":"v1.0.0","target_commitish":revision,"name":"Snapdragon Bonsai Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"reviewed notes","draft":true,"prerelease":true,"assets":[]}); }
                 else if method=="POST" { release["assets"]=json!([asset.clone()]); }
                 else { release["draft"]=false.into(); }
                 return Err("Lost mutation response".into());
@@ -610,7 +610,7 @@ mod tests {
         let release = if stage == "create" {
             Value::Null
         } else {
-            json!({"id":1,"tag_name":"v1.0.0","target_commitish":revision,"name":"Swift Bonsai 2 Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"reviewed notes","draft":true,"prerelease":true,"assets":if ["publish","advance"].contains(&stage) { vec![asset] } else { vec![] }})
+            json!({"id":1,"tag_name":"v1.0.0","target_commitish":revision,"name":"Snapdragon Bonsai Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"reviewed notes","draft":true,"prerelease":true,"assets":if ["publish","advance"].contains(&stage) { vec![asset] } else { vec![] }})
         };
         let mut mutations = Vec::new();
         let mut unreadable = false;

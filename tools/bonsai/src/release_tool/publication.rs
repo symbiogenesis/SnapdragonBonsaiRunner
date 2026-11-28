@@ -145,7 +145,7 @@ pub(super) fn validate(value: &Value) -> Result<()> {
         .is_some_and(|id| id > 0 && id != expected)
         || release["tag_name"] != tag
         || release["target_commitish"] != revision
-        || release["name"] != format!("Swift Bonsai 2 Runner {tag}")
+        || release["name"] != format!("Snapdragon Bonsai Runner {tag}")
         || !release_url_matches(text(release, "html_url")?, repository, tag, expected_draft)
         || text(release, "body")?.replace("\r\n", "\n")
             != text(value, "notes")?.replace("\r\n", "\n")
@@ -191,7 +191,7 @@ mod tests {
 
     fn url_request(url: &str, draft: bool) -> Value {
         json!({"repository":"symbiogenesis/SnapdragonBonsaiRunner","tag":"v0.3.1","sourceRevision":"a".repeat(40),"notes":"notes","prerelease":true,"expectedDraft":draft,"complete":true,"expectedId":445_527_014,
-            "assets":{},"release":{"id":445_527_014,"tag_name":"v0.3.1","target_commitish":"a".repeat(40),"name":"Swift Bonsai 2 Runner v0.3.1","html_url":url,"body":"notes","draft":draft,"prerelease":true,"assets":[]}})
+            "assets":{},"release":{"id":445_527_014,"tag_name":"v0.3.1","target_commitish":"a".repeat(40),"name":"Snapdragon Bonsai Runner v0.3.1","html_url":url,"body":"notes","draft":draft,"prerelease":true,"assets":[]}})
     }
 
     #[test]
@@ -255,7 +255,7 @@ mod tests {
     {
         let asset = json!({"id":2,"name":"application.exe","state":"uploaded","size":5,"digest":format!("sha256:{}","b".repeat(64))});
         let request = json!({"repository":"example/repo","tag":"v1.0.0","sourceRevision":"a".repeat(40),"notes":"notes","prerelease":true,"expectedDraft":true,"complete":true,"expectedId":1,
-            "assets":{"application.exe":{"Bytes":5,"Sha256":"b".repeat(64)}},"release":{"id":1,"tag_name":"v1.0.0","target_commitish":"a".repeat(40),"name":"Swift Bonsai 2 Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"notes","draft":true,"prerelease":true,"assets":[asset]}});
+            "assets":{"application.exe":{"Bytes":5,"Sha256":"b".repeat(64)}},"release":{"id":1,"tag_name":"v1.0.0","target_commitish":"a".repeat(40),"name":"Snapdragon Bonsai Runner v1.0.0","html_url":"https://github.com/example/repo/releases/tag/v1.0.0","body":"notes","draft":true,"prerelease":true,"assets":[asset]}});
         validate(&request)?;
         for (field, changed) in [
             ("id", json!(2)),

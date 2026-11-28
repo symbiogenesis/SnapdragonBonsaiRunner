@@ -302,7 +302,7 @@ pub(super) fn notices(repository: &Path, output: &Path) -> Result<Value> {
         &json!({"operation":"notice-sources","metadata":metadata,"repositoryRoot":repository}),
     )?;
     let mut text = String::from(
-        "Swift Bonsai 2 Runner - third-party copyright and license material\nGenerated from the locked Windows ARM64 dependency sources. Includes build/development dependencies conservatively; inclusion does not imply runtime use.\nUbuntu Light font: Copyright 2011 Canonical Ltd.\n",
+        "Snapdragon Bonsai Runner - third-party copyright and license material\nGenerated from the locked Windows ARM64 dependency sources. Includes build/development dependencies conservatively; inclusion does not imply runtime use.\nUbuntu Light font: Copyright 2011 Canonical Ltd.\n",
     );
     let mut cache = BTreeMap::new();
     for section in sections.as_array().ok_or("Missing notice sections.")? {

@@ -1,4 +1,4 @@
-# Swift Bonsai 2 Runner TODO
+# Snapdragon Bonsai Runner TODO
 
 This is the single backlog. [Technical docs](docs/README.md) own behavior,
 contracts, commands and required evidence. Delete completed items and their
