@@ -2572,4 +2572,85 @@ mod tests {
         Work::remove_entry(&j_root)?;
         Ok(())
     }
+
+    #[test]
+    fn sync_commit_prunes_stale_files_when_cache_empty_and_replaces_nonfile_targets() -> Result<()>
+    {
+        let temporary = super::super::canonical_path(std::env::temp_dir())?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let root = temporary.join(format!(
+            "bonsai-push-sync-commit-{}-{nonce}",
+            std::process::id()
+        ));
+        let repo = root.join("repo");
+        let work_dir = root.join("work");
+        let target_dir = root.join("target");
+        let stable_source = target_dir.join("src");
+        fs::create_dir_all(&repo).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&stable_source).map_err(|e| e.to_string())?;
+
+        let git = |args: &[&str]| -> Result<String> {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!(
+                    "git {args:?} failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        };
+        let _ = git(&["init"])?;
+        let _ = git(&["config", "user.email", "test@example.com"])?;
+        let _ = git(&["config", "user.name", "Test"])?;
+        fs::write(repo.join("a.txt"), b"alpha-v1").map_err(|e| e.to_string())?;
+        fs::write(repo.join("b.txt"), b"beta-v1").map_err(|e| e.to_string())?;
+        let _ = git(&["add", "."])?;
+        let _ = git(&["commit", "-m", "v1"])?;
+        let commit1 = git(&["rev-parse", "HEAD"])?;
+
+        // 1. Pre-populate stale file in `stable_source` without `.bonsai-source-blobs.json`.
+        // Even with <= 64 files, `stable_exists && cached.is_empty()` triggers full sync and prunes `stale.txt`.
+        fs::write(stable_source.join("stale.txt"), b"stale").map_err(|e| e.to_string())?;
+        let mut work = Work {
+            directory: work_dir,
+            started: Instant::now(),
+            sequence: 0,
+            pruned_target_cache: false,
+        };
+        work.sync_commit(&repo, &commit1, 1, &target_dir, &stable_source)?;
+        assert!(!stable_source.join("stale.txt").exists());
+        assert_eq!(
+            fs::read(stable_source.join("a.txt")).map_err(|e| e.to_string())?,
+            b"alpha-v1"
+        );
+        assert_eq!(
+            fs::read(stable_source.join("b.txt")).map_err(|e| e.to_string())?,
+            b"beta-v1"
+        );
+        assert!(target_dir.join(".bonsai-source-blobs.json").is_file());
+
+        // 2. Replace `a.txt` destination with a directory before incremental dirty <= 64 checkout.
+        fs::write(repo.join("a.txt"), b"alpha-v2").map_err(|e| e.to_string())?;
+        let _ = git(&["add", "a.txt"])?;
+        let _ = git(&["commit", "-m", "v2"])?;
+        let commit2 = git(&["rev-parse", "HEAD"])?;
+        let dst_a = stable_source.join("a.txt");
+        fs::remove_file(&dst_a).map_err(|e| e.to_string())?;
+        fs::create_dir(&dst_a).map_err(|e| e.to_string())?;
+
+        work.sync_commit(&repo, &commit2, 2, &target_dir, &stable_source)?;
+        assert!(dst_a.is_file());
+        assert_eq!(fs::read(&dst_a).map_err(|e| e.to_string())?, b"alpha-v2");
+
+        drop(work);
+        Work::remove_entry(&root)
+    }
 }

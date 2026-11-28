@@ -316,6 +316,68 @@ fn retry_with_backoff<T, E>(
 }
 
 #[cfg(feature = "github-api")]
+enum GithubFetchError {
+    Request(ureq::Error),
+    Body { transient: bool },
+}
+
+#[cfg(feature = "github-api")]
+fn read_bounded_github_body<R: std::io::Read>(
+    reader: R,
+    max_bytes: u64,
+) -> std::result::Result<Vec<u8>, GithubFetchError> {
+    let mut raw = Vec::new();
+    let max_usize =
+        usize::try_from(max_bytes).map_err(|_| GithubFetchError::Body { transient: false })?;
+    let probe = max_bytes
+        .checked_add(1)
+        .ok_or(GithubFetchError::Body { transient: false })?;
+    let read_res = std::io::Read::read_to_end(&mut std::io::Read::take(reader, probe), &mut raw);
+    match read_res {
+        Ok(_) if raw.len() > max_usize => Err(GithubFetchError::Body { transient: false }),
+        Ok(_) => Ok(raw),
+        Err(error) => {
+            let transient = matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::Interrupted
+            );
+            Err(GithubFetchError::Body { transient })
+        }
+    }
+}
+
+#[cfg(feature = "github-api")]
+fn github_get_json_with(
+    mut fetch_once: impl FnMut() -> std::result::Result<Vec<u8>, GithubFetchError>,
+    sleep: impl FnMut(std::time::Duration),
+    api_error: &str,
+    response_error: &str,
+    malformed_error: &str,
+) -> Result<Value> {
+    let bytes = retry_with_backoff(
+        GITHUB_GET_MAX_ATTEMPTS,
+        GITHUB_GET_BASE_DELAY,
+        || fetch_once(),
+        |error| match error {
+            GithubFetchError::Request(err) => is_transient_github_error(err),
+            GithubFetchError::Body { transient } => *transient,
+        },
+        sleep,
+    )
+    .map_err(|error| match error {
+        GithubFetchError::Request(err) => {
+            format!("{api_error} ({})", sanitize_github_error(&err))
+        }
+        GithubFetchError::Body { .. } => response_error.to_owned(),
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| malformed_error.into())
+}
+
+#[cfg(feature = "github-api")]
 fn github_get_json(
     agent: &ureq::Agent,
     url: &str,
@@ -325,14 +387,7 @@ fn github_get_json(
     response_error: &str,
     malformed_error: &str,
 ) -> Result<Value> {
-    enum GithubFetchError {
-        Request(ureq::Error),
-        Body { transient: bool },
-    }
-
-    let bytes = retry_with_backoff(
-        GITHUB_GET_MAX_ATTEMPTS,
-        GITHUB_GET_BASE_DELAY,
+    github_get_json_with(
         || {
             let mut response = agent
                 .get(url)
@@ -341,45 +396,13 @@ fn github_get_json(
                 .header("User-Agent", user_agent)
                 .call()
                 .map_err(GithubFetchError::Request)?;
-            let mut raw = Vec::new();
-            let max_bytes = usize::try_from(MAX_GITHUB_RESPONSE_BYTES)
-                .map_err(|_| GithubFetchError::Body { transient: false })?;
-            let probe = MAX_GITHUB_RESPONSE_BYTES
-                .checked_add(1)
-                .ok_or(GithubFetchError::Body { transient: false })?;
-            let read_res = std::io::Read::read_to_end(
-                &mut std::io::Read::take(response.body_mut().as_reader(), probe),
-                &mut raw,
-            );
-            match read_res {
-                Ok(_) if raw.len() > max_bytes => Err(GithubFetchError::Body { transient: false }),
-                Ok(_) => Ok(raw),
-                Err(error) => {
-                    let transient = matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionReset
-                            | std::io::ErrorKind::ConnectionAborted
-                            | std::io::ErrorKind::TimedOut
-                            | std::io::ErrorKind::UnexpectedEof
-                            | std::io::ErrorKind::Interrupted
-                    );
-                    Err(GithubFetchError::Body { transient })
-                }
-            }
-        },
-        |error| match error {
-            GithubFetchError::Request(err) => is_transient_github_error(err),
-            GithubFetchError::Body { transient } => *transient,
+            read_bounded_github_body(response.body_mut().as_reader(), MAX_GITHUB_RESPONSE_BYTES)
         },
         std::thread::sleep,
+        api_error,
+        response_error,
+        malformed_error,
     )
-    .map_err(|error| match error {
-        GithubFetchError::Request(err) => {
-            format!("{api_error} ({})", sanitize_github_error(&err))
-        }
-        GithubFetchError::Body { .. } => response_error.to_owned(),
-    })?;
-    serde_json::from_slice(&bytes).map_err(|_| malformed_error.into())
 }
 
 fn native_operation(arguments: &[OsString]) -> Option<Result<String>> {
@@ -765,5 +788,134 @@ mod tests {
             assert_eq!(super::is_transient_github_error(&err), transient);
             assert_eq!(super::sanitize_github_error(&err), expected);
         }
+    }
+
+    #[test]
+    fn github_get_json_retries_transient_body_io_and_rejects_oversized_without_retry()
+    -> crate::Result<()> {
+        struct FailReader(std::io::ErrorKind);
+        impl std::io::Read for FailReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(self.0))
+            }
+        }
+
+        // Transient body I/O errors retry and recover on final attempt.
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::TimedOut,
+            std::io::ErrorKind::UnexpectedEof,
+        ] {
+            let mut attempts = 0_usize;
+            let val = super::github_get_json_with(
+                || {
+                    attempts += 1;
+                    if attempts == 1 {
+                        super::read_bounded_github_body(FailReader(kind), 1024)
+                    } else {
+                        super::read_bounded_github_body(std::io::Cursor::new(b"{\"ok\":1}"), 1024)
+                    }
+                },
+                |_| {},
+                "api",
+                "resp",
+                "malformed",
+            )?;
+            assert_eq!(attempts, 2);
+            assert_eq!(val["ok"], 1);
+        }
+
+        // `read_to_end` retries `ErrorKind::Interrupted` internally within one attempt.
+        struct InterruptOnceReader {
+            interrupted: bool,
+            payload: &'static [u8],
+            pos: usize,
+        }
+        impl std::io::Read for InterruptOnceReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                let remaining = &self.payload[self.pos..];
+                let count = buf.len().min(remaining.len());
+                buf[..count].copy_from_slice(&remaining[..count]);
+                self.pos += count;
+                Ok(count)
+            }
+        }
+        let mut interrupted_attempts = 0_usize;
+        let interrupted_val = super::github_get_json_with(
+            || {
+                interrupted_attempts += 1;
+                super::read_bounded_github_body(
+                    InterruptOnceReader {
+                        interrupted: false,
+                        payload: br#"{"ok":2}"#,
+                        pos: 0,
+                    },
+                    1024,
+                )
+            },
+            |_| {},
+            "api",
+            "resp",
+            "malformed",
+        )?;
+        assert_eq!(interrupted_attempts, 1);
+        assert_eq!(interrupted_val["ok"], 2);
+
+        // Oversized body fails after 1 attempt without retrying.
+        let mut oversized_attempts = 0_usize;
+        let err = super::github_get_json_with(
+            || {
+                oversized_attempts += 1;
+                super::read_bounded_github_body(std::io::Cursor::new(b"12345"), 4)
+            },
+            |_| {},
+            "api",
+            "resp-too-big",
+            "malformed",
+        )
+        .err()
+        .ok_or("expected oversized error")?;
+        assert_eq!(oversized_attempts, 1);
+        assert_eq!(err, "resp-too-big");
+
+        // Non-transient body I/O error fails after 1 attempt without retrying.
+        let mut perm_attempts = 0_usize;
+        let err = super::github_get_json_with(
+            || {
+                perm_attempts += 1;
+                super::read_bounded_github_body(FailReader(std::io::ErrorKind::InvalidData), 1024)
+            },
+            |_| {},
+            "api",
+            "resp-io",
+            "malformed",
+        )
+        .err()
+        .ok_or("expected non-transient body error")?;
+        assert_eq!(perm_attempts, 1);
+        assert_eq!(err, "resp-io");
+
+        // Malformed JSON rejects after 1 attempt without retrying.
+        let mut json_attempts = 0_usize;
+        let err = super::github_get_json_with(
+            || {
+                json_attempts += 1;
+                super::read_bounded_github_body(std::io::Cursor::new(b"{"), 1024)
+            },
+            |_| {},
+            "api",
+            "resp",
+            "malformed-json",
+        )
+        .err()
+        .ok_or("expected malformed json error")?;
+        assert_eq!(json_attempts, 1);
+        assert_eq!(err, "malformed-json");
+        Ok(())
     }
 }

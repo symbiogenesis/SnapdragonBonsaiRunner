@@ -231,39 +231,49 @@ fn execute(image: &Path, arguments: &[OsString], milliseconds: u64) -> Result<St
         }
         String::from_utf8(stdout).map_err(|error| error.to_string())
     })();
-    let directory_cleanup = if directory.parent() != Some(temporary.as_path()) {
-        Err("Native Rustfmt cleanup escaped temporary storage.".to_owned())
-    } else {
-        // Drop remaining OwnedProcess/Job handles before directory removal so any
-        // unstopped workers terminate and release log handles on Windows.
-        drop(jobs);
-        let mut dir_res = Ok(());
-        for delay_ms in [10_u64, 25, 50, 100] {
-            match fs::remove_dir_all(&directory) {
-                Ok(()) => {
-                    dir_res = Ok(());
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    dir_res = Ok(());
-                    break;
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) =>
-                {
-                    dir_res = Err(error);
-                    std::thread::sleep(Duration::from_millis(delay_ms));
-                }
-                Err(error) => {
-                    dir_res = Err(error);
-                    break;
-                }
+    let directory_cleanup = cleanup_temp_directory(&temporary, &directory, jobs);
+    combine_format_result(output, directory_cleanup)
+}
+
+fn retry_remove_dir_with(
+    delays_ms: &[u64],
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    for &delay_ms in delays_ms {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
+            Err(error) => return Err(error),
         }
-        dir_res.map_err(|error| format!("Native Rustfmt cleanup failed: {error}"))
-    };
-    match (output, directory_cleanup) {
+    }
+    match remove() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn cleanup_temp_directory<J>(temporary: &Path, directory: &Path, jobs: J) -> Result<()> {
+    if directory.parent() != Some(temporary) {
+        return Err("Native Rustfmt cleanup escaped temporary storage.".to_owned());
+    }
+    // Drop remaining OwnedProcess/Job handles before directory removal so any
+    // unstopped workers terminate and release log handles on Windows.
+    drop(jobs);
+    retry_remove_dir_with(&[10_u64, 25, 50, 100], || {
+        std::fs::remove_dir_all(directory)
+    })
+    .map_err(|error| format!("Native Rustfmt cleanup failed: {error}"))
+}
+
+fn combine_format_result(output: Result<String>, cleanup: Result<()>) -> Result<String> {
+    match (output, cleanup) {
         (Ok(text), Ok(())) => Ok(text),
         (Err(primary), Ok(())) => Err(primary),
         (Ok(_), Err(cleanup_err)) => Err(cleanup_err),
@@ -344,5 +354,66 @@ mod tests {
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn cleanup_temp_directory_rejects_escape_and_retries_transient_errors() -> Result<()> {
+        let err = cleanup_temp_directory(Path::new("C:/temp/a"), Path::new("C:/temp/b/c"), ())
+            .err()
+            .ok_or("expected escape error")?;
+        assert!(err.contains("escaped temporary storage"));
+
+        for code in [5_i32, 32, 33, 145] {
+            let mut attempts = 0_usize;
+            retry_remove_dir_with(&[1, 1], || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(std::io::Error::from_raw_os_error(code))
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            assert_eq!(attempts, 3);
+        }
+
+        let mut nf_attempts = 0_usize;
+        retry_remove_dir_with(&[1], || {
+            nf_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .map_err(|e| e.to_string())?;
+        assert_eq!(nf_attempts, 1);
+
+        let mut perm_attempts = 0_usize;
+        assert!(
+            retry_remove_dir_with(&[1, 1], || {
+                perm_attempts += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+            })
+            .is_err()
+        );
+        assert_eq!(perm_attempts, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn combine_format_result_preserves_primary_error_across_cleanup_failure() {
+        assert_eq!(
+            combine_format_result(Ok("formatted".into()), Ok(())),
+            Ok("formatted".into())
+        );
+        assert_eq!(
+            combine_format_result(Err("primary".into()), Ok(())),
+            Err("primary".into())
+        );
+        assert_eq!(
+            combine_format_result(Ok("formatted".into()), Err("cleanup".into())),
+            Err("cleanup".into())
+        );
+        assert_eq!(
+            combine_format_result(Err("primary".into()), Err("cleanup".into())),
+            Err("primary; cleanup".into())
+        );
     }
 }

@@ -398,3 +398,80 @@ fn native_source_capture_observed_invalid_retention_cannot_keep_success() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn is_blank_capture_handles_empty_whitespace_text_and_oversized_files() -> TestResult {
+    let scratch = Scratch::new()?;
+    let empty = scratch.0.join("empty.log");
+    let spaces = scratch.0.join("spaces.log");
+    let text = scratch.0.join("text.log");
+    let huge = scratch.0.join("huge.log");
+    fs::write(&empty, b"")?;
+    fs::write(&spaces, b" \r\n\t ")?;
+    fs::write(&text, b"  error: boom\n")?;
+    {
+        let f = fs::File::create(&huge)?;
+        f.set_len(16 * 1024 * 1024 + 1)?;
+    }
+    assert!(is_blank_capture(&empty)?);
+    assert!(is_blank_capture(&spaces)?);
+    assert!(!is_blank_capture(&text)?);
+    assert!(!is_blank_capture(&huge)?);
+    Ok(())
+}
+
+#[test]
+fn finalize_capture_cleanup_retains_nonblank_on_failure_and_preserves_error() -> TestResult {
+    let scratch = Scratch::new()?;
+    let stdout = scratch.0.join("out.txt");
+    let stderr = scratch.0.join("err.txt");
+    let log = scratch.0.join("run.log");
+
+    // 1. Passing run removes stdout, stderr, and log.
+    fs::write(&stdout, b"chatter")?;
+    fs::write(&stderr, b"warn")?;
+    fs::write(&log, b"trace")?;
+    finalize_capture_cleanup(true, &stdout, &stderr, &log)?;
+    assert!(!stdout.exists() && !stderr.exists() && !log.exists());
+
+    // 2. Failing run removes blank stdout and log, retains non-blank stderr.
+    fs::write(&stdout, b"  \n")?;
+    fs::write(&stderr, b"fatal diagnostic")?;
+    fs::write(&log, b"trace")?;
+    finalize_capture_cleanup(false, &stdout, &stderr, &log)?;
+    assert!(!stdout.exists());
+    assert!(stderr.is_file());
+    assert!(!log.exists());
+
+    // 3. Exclusive handle locking `log` on Windows causes finalize_capture_cleanup to return Err instead of swallowing it.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let lock_opt = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(&log)?;
+        assert!(finalize_capture_cleanup(true, &stdout, &stderr, &log).is_err());
+        drop(lock_opt);
+        finalize_capture_cleanup(true, &stdout, &stderr, &log)?;
+    }
+    assert!(!stderr.exists() && !log.exists());
+
+    // 4. `combine_capture_result` preserves primary errors even when cleanup also fails.
+    assert_eq!(combine_capture_result(Ok((0_u32, ())), Ok(())), Ok(0));
+    assert_eq!(
+        combine_capture_result(Ok((0_u32, ())), Err("cleanup".into())),
+        Err("cleanup".into())
+    );
+    assert_eq!(
+        combine_capture_result::<u32, ()>(Err("compile failed".into()), Ok(())),
+        Err("compile failed".into())
+    );
+    assert_eq!(
+        combine_capture_result::<u32, ()>(Err("compile failed".into()), Err("locked".into())),
+        Err("compile failed; cleanup also failed: locked".into())
+    );
+    Ok(())
+}
