@@ -216,7 +216,7 @@ impl State {
                             self.setup.pausing = true;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Spinner::new().size(16.0));
+                            ui.add(super::controls::ThrottledSpinner::new().size(16.0));
                             ui.add(egui::Label::new(RichText::new(preparation_title(
                                 self.setup.progress.as_ref(), self.setup.pausing,
                             )).strong()).wrap());
@@ -241,7 +241,9 @@ impl State {
                     Some(SetupKind::Existing) => "Saved model found",
                     None => "Setup details",
                 };
-                ui.collapsing(details, |ui| {
+                egui::CollapsingHeader::new(details)
+                    .id_salt("setup-preparation-details")
+                    .show(ui, |ui| {
                     ui.label("You can keep drafting while Swift prepares.");
                     match self.setup.progress.as_ref().and_then(|progress| progress.kind) {
                         Some(SetupKind::FirstRun) => {
@@ -287,11 +289,6 @@ impl State {
 
     pub(super) fn speech_setup_current_error_actions(&mut self, ui: &mut egui::Ui) {
         let retry = self.can_retry_speech_setup();
-        self.speech_setup_retry_button(ui, retry);
-    }
-
-    pub(super) fn speech_setup_error_actions(&mut self, ui: &mut egui::Ui, error: &str) {
-        let retry = self.can_retry_speech_setup() && cleanup_known(error);
         self.speech_setup_retry_button(ui, retry);
     }
 }

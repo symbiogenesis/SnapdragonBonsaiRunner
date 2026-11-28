@@ -127,13 +127,20 @@ impl State {
         // Reserve the outer inset and footer; the page subtracts its actual
         // heading, scope and (when narrow) wrapping navigation before scrolling.
         let page_height = f32::from(margin).mul_add(-2.0, content.height()) - 88.0;
-        let visuals = ctx.global_style().visuals.clone();
+        let (window_fill, window_stroke, window_shadow) = {
+            let visuals = &ctx.global_style().visuals;
+            (
+                visuals.window_fill,
+                visuals.window_stroke,
+                visuals.window_shadow,
+            )
+        };
         let frame = egui::Frame::new()
-            .fill(visuals.window_fill)
-            .stroke(visuals.window_stroke)
+            .fill(window_fill)
+            .stroke(window_stroke)
             .corner_radius(20)
             .inner_margin(margin)
-            .shadow(visuals.window_shadow);
+            .shadow(window_shadow);
         let mut done = false;
         let modal = egui::Modal::new(egui::Id::unique("settings-modal"))
             .frame(frame)

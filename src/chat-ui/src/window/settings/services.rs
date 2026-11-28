@@ -31,16 +31,22 @@ impl State {
                 ui.label(self.read_aloud_help());
             }
         });
-        if let Some(error) = self.setup.speech_error.clone() {
+        if self.setup.speech_error.is_some() {
             ui.add_space(8.0);
             settings_card(ui, |ui| {
                 ui.label(RichText::new("Speech setup needs attention").strong());
-                super::super::error_ui::summary(ui, &error);
+                if let Some(error) = self.setup.speech_error.as_deref() {
+                    super::super::error_ui::summary(ui, error);
+                }
                 ui.horizontal_wrapped(|ui| {
-                    super::super::error_ui::copy_button(ui, "Copy error", &error);
-                    self.speech_setup_error_actions(ui, &error);
+                    if let Some(error) = self.setup.speech_error.as_deref() {
+                        super::super::error_ui::copy_button(ui, "Copy error", error);
+                    }
+                    self.speech_setup_current_error_actions(ui);
                 });
-                ui.collapsing("Details", |ui| super::super::error_ui::details(ui, &error));
+                if let Some(error) = self.setup.speech_error.as_deref() {
+                    ui.collapsing("Details", |ui| super::super::error_ui::details(ui, error));
+                }
             });
         }
     }
@@ -66,7 +72,10 @@ impl State {
         );
         let copied = ui.make_persistent_id("diagnostics-copy");
         super::super::controls::CopyButton::new("Copy diagnostics", copied)
-            .source(egui::Id::unique(self.diagnostics_revision))
+            .source(egui::Id::unique((
+                "diagnostics-copy-source",
+                self.diagnostics_revision,
+            )))
             .show(ui, || {
                 self.diagnostics
                     .iter()

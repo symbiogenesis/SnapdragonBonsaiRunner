@@ -88,8 +88,6 @@ impl State {
                         &mut self.auto_continue,
                         !self.model.busy(),
                     );
-                    ui.add_space(12.0);
-                    ui.separator();
                     let daisyrose_changed = daisyrose_preferences(
                         ui,
                         self.daisyrose_available,
@@ -243,25 +241,26 @@ fn daisyrose_preferences(
             .changed()
         })
         .inner;
-    let help = if !available {
-        "Unavailable for this launch (not configured, opted out with --no-daisyrose-lora, or omitted under memory limits)."
-            .to_owned()
+    let help: std::borrow::Cow<'static, str> = if !available {
+        std::borrow::Cow::Borrowed(
+            "Unavailable for this launch (not configured, opted out with --no-daisyrose-lora, or omitted under memory limits).",
+        )
     } else if *enabled {
-        format!(
+        std::borrow::Cow::Owned(format!(
             "0 disables contribution. Default: {}.{}. Applies to your next response.",
             default_scale_tenths / 10,
             default_scale_tenths % 10
-        )
+        ))
     } else if default_scale_tenths > 0 {
-        format!(
+        std::borrow::Cow::Owned(format!(
             "Disabled for this conversation. New conversations default to {}.{}. Enable DaisyRose above to adjust its scale.",
             default_scale_tenths / 10,
             default_scale_tenths % 10
-        )
+        ))
     } else {
-        "Enable DaisyRose above to adjust its scale.".to_owned()
+        std::borrow::Cow::Borrowed("Enable DaisyRose above to adjust its scale.")
     };
-    ui.label(RichText::new(help).small().weak());
+    ui.label(RichText::new(help.as_ref()).small().weak());
     if available && let Some(summary) = loaded_daisyrose_summary(max_rank, sha256_prefix) {
         ui.label(RichText::new(summary).small().weak());
     }

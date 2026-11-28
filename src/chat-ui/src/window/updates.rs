@@ -619,7 +619,9 @@ impl Updates {
     }
 
     pub(super) fn set_repaint_ctx(&mut self, ctx: &egui::Context) {
-        self.repaint_ctx = Some(ctx.clone());
+        if self.repaint_ctx.is_none() {
+            self.repaint_ctx = Some(ctx.clone());
+        }
     }
 
     pub(super) fn available(&self) -> bool {
@@ -1114,7 +1116,7 @@ impl Updates {
                 ),
             };
             ui.horizontal_top(|ui| {
-                ui.spinner();
+                ui.add(super::controls::ThrottledSpinner::new());
                 super::error_ui::summary(ui, &phase_text);
             });
             if let Some(progress) = progress
@@ -1158,7 +1160,7 @@ impl Updates {
             };
             ui.horizontal_top(|ui| {
                 if self.task.is_some() || self.installing() {
-                    ui.spinner();
+                    ui.add(super::controls::ThrottledSpinner::new());
                 }
                 super::error_ui::summary(ui, &status_text);
             });
@@ -1257,9 +1259,7 @@ fn offline_alert(ui: &mut egui::Ui, message: &str) {
 }
 
 fn update_header(ui: &mut egui::Ui) {
-    ui.label(
-        egui::RichText::new(format!("Swift · Version {}", env!("CARGO_PKG_VERSION"))).strong(),
-    );
+    ui.label(egui::RichText::new(concat!("Swift · Version ", env!("CARGO_PKG_VERSION"))).strong());
     ui.add_space(4.0);
 }
 
