@@ -57,10 +57,11 @@ Intentionally empty fixtures or schema-required files are allowed when their
 purpose is explicit. Apply selection to retained artifacts without breaking
 collector-required intermediate files or receipt formats.
 
-# Parallel work and commits
+# Worktrees and commits
 
-Each worker in a parallel fan-out must use its own individual Git worktree.
-Within each worktree, place each logical change in its own individual commit.
+Each agent must use its own individual Git worktree(s), including workers in a
+parallel fan-out. Within each worktree, place each logical change in its own
+individual commit as soon as it is ready.
 
 # GitHub tooling
 
@@ -100,8 +101,9 @@ compiling them inside its allowance.
 Push Runner commits and tags when requested by the user. Keep the primary
 checkout on `main`, and review and integrate completed Runner changes there
 before publication.
-Do not create Runner pull requests as the routine delivery workflow. Parallel
-workers must still use individual Git worktrees and one commit per logical change.
+Do not create Runner pull requests as the routine delivery workflow. Each agent
+must still use its own Git worktree(s) and put each logical change into its own
+individual commit as soon as it is ready.
 
 Every push must pass the tracked `.githooks/pre-push` source sanity check for
 each outgoing branch/tag tip. Keep `core.hooksPath` set to `.githooks` in this
@@ -114,8 +116,9 @@ See [the push guard](tools/ci/README.md#local-push-guard) for scope and limits.
 
 Push commits and tags in the sibling `..\prism-inference` clone when requested by
 the user. Do not create Prism pull requests as the routine delivery
-workflow. Keep parallel changes in individual worktrees and commits; review them
-before integrating into Prism `main` and publishing.
+workflow. Each agent must use its own Git worktree(s) and commit each logical
+change individually as soon as it is ready; review changes before integrating
+into Prism `main` and publishing.
 
 # CI ownership and completion
 
