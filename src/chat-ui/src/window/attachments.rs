@@ -632,4 +632,58 @@ mod tests {
         assert!(state.draft_attachments.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn conversation_transitions_cancel_active_attachment_import() -> std::io::Result<()> {
+        let (commands, _incoming) = std::sync::mpsc::channel();
+        let (_events, incoming) = crate::client::event_channel();
+        let mut state = State::create(commands, incoming, None, None);
+        state.model = super::super::ModelLifecycle::Ready;
+        let ctx = egui::Context::default();
+
+        let attach_pending = |state: &mut State| -> std::io::Result<()> {
+            let (session, _shared) = Session::fixture_pending()?;
+            state.attachment_import = Some(session);
+            state.attachment_import_owner = Some(state.active_conversation);
+            Ok(())
+        };
+        let await_cancelled = |state: &mut State| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while state.attachment_import.is_some() && std::time::Instant::now() < deadline {
+                state.poll_attachment_import(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(state.attachment_import.is_none());
+            assert!(state.attachment_import_owner.is_none());
+        };
+
+        // 1. new_chat cancels active attachment import.
+        let first_id = state.active_conversation;
+        attach_pending(&mut state)?;
+        state.new_chat();
+        await_cancelled(&mut state);
+        let second_id = state.active_conversation;
+        assert_ne!(first_id, second_id);
+
+        // 2. switch_conversation cancels active attachment import.
+        attach_pending(&mut state)?;
+        state.switch_conversation(first_id);
+        await_cancelled(&mut state);
+        assert_eq!(state.active_conversation, first_id);
+
+        // 3. branch_history cancels active attachment import.
+        attach_pending(&mut state)?;
+        assert!(state.branch_history(0, "edit"));
+        await_cancelled(&mut state);
+
+        // 4. remove_conversation (sole active conversation reset) cancels active attachment import.
+        state
+            .conversations
+            .retain(|conv| conv.id == state.active_conversation);
+        let sole_id = state.active_conversation;
+        attach_pending(&mut state)?;
+        state.remove_conversation(sole_id);
+        await_cancelled(&mut state);
+        Ok(())
+    }
 }

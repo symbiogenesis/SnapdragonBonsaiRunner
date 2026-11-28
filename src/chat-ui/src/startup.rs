@@ -434,6 +434,26 @@ impl Session {
         Self::start_mode(request, Some(broker))
     }
 
+    fn create_unique_working_dir(
+        base: &Path,
+        nonce: u128,
+        sequence: &std::sync::atomic::AtomicU64,
+    ) -> io::Result<PathBuf> {
+        let mut attempts = 0_usize;
+        loop {
+            let seq = sequence.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("setup-{}-{nonce}-{seq}", std::process::id()));
+            bonsai_windows_credentials::validate_external_path(&candidate)?;
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 3 => {
+                    attempts += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn start_mode(mut request: Request, broker: Option<PathBuf>) -> io::Result<Self> {
         // Exactly two results can be produced. Neither send can block teardown
         // when the window closes before consuming the model handoff.
@@ -452,26 +472,12 @@ impl Session {
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_nanos();
-                    let base = request.working.clone();
-                    let mut attempts = 0_usize;
-                    loop {
-                        let seq = STARTUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                        let candidate =
-                            base.join(format!("setup-{}-{nonce}-{seq}", std::process::id()));
-                        bonsai_windows_credentials::validate_external_path(&candidate)?;
-                        match fs::create_dir(&candidate) {
-                            Ok(()) => {
-                                request.working = candidate;
-                                break Ok(());
-                            }
-                            Err(error)
-                                if error.kind() == io::ErrorKind::AlreadyExists && attempts < 3 =>
-                            {
-                                attempts += 1;
-                            }
-                            Err(error) => break Err(error),
-                        }
-                    }
+                    request.working = Self::create_unique_working_dir(
+                        &request.working,
+                        nonce,
+                        &STARTUP_SEQUENCE,
+                    )?;
+                    Ok(())
                 })();
                 if let Err(error) = attempt {
                     let _sent = outgoing.send(Err(error));
@@ -960,5 +966,34 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[test]
+    fn create_unique_working_dir_handles_same_nonce_and_retries_collisions() -> io::Result<()> {
+        let root = scratch("unique-workdir")?;
+        let seq = std::sync::atomic::AtomicU64::new(0);
+        let first = Session::create_unique_working_dir(&root, 42, &seq)?;
+        let second = Session::create_unique_working_dir(&root, 42, &seq)?;
+        assert_ne!(first, second);
+        assert!(first.is_dir());
+        assert!(second.is_dir());
+
+        // Pre-create collisions for sequences 2 and 3; attempt 3 (seq 4) succeeds.
+        for collided in 2_u64..=3 {
+            fs::create_dir(root.join(format!("setup-{}-42-{collided}", std::process::id())))?;
+        }
+        let recovered = Session::create_unique_working_dir(&root, 42, &seq)?;
+        assert!(recovered.ends_with(format!("setup-{}-42-4", std::process::id())));
+
+        // Pre-create collisions for all 4 retry attempts (5..=8) -> fails closed.
+        for collided in 5_u64..=8 {
+            fs::create_dir(root.join(format!("setup-{}-42-{collided}", std::process::id())))?;
+        }
+        let err = Session::create_unique_working_dir(&root, 42, &seq)
+            .err()
+            .ok_or_else(|| io::Error::other("expected AlreadyExists exhaustion"))?;
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+        fs::remove_dir_all(&root)
     }
 }

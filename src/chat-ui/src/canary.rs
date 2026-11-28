@@ -87,6 +87,10 @@ impl Media {
 
 type Result<T> = std::result::Result<T, Failure>;
 
+fn connect_timeout(now: Instant, until: Instant) -> Duration {
+    CONNECT_TIMEOUT.min(until.saturating_duration_since(now))
+}
+
 impl Client {
     /// Read an existing external token file without creating or modifying it.
     pub(crate) fn new(config: &Config) -> std::result::Result<Self, &'static str> {
@@ -313,7 +317,7 @@ impl Client {
         let Some(buffers) = buffers.get_mut(..body.len() + 1) else {
             return Err(map_error(crate::http::TransportError::UploadSize));
         };
-        let timeout = CONNECT_TIMEOUT.min(call.until.saturating_duration_since(Instant::now()));
+        let timeout = connect_timeout(Instant::now(), call.until);
         let mut stream = crate::http::connect_loopback(
             self.port,
             timeout,
@@ -1661,6 +1665,24 @@ mod tests {
                 Media::Json
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn connect_timeout_uses_connect_budget_clamped_by_deadline() {
+        let now = Instant::now();
+        assert_eq!(
+            super::connect_timeout(now, now + Duration::from_secs(10)),
+            super::CONNECT_TIMEOUT
+        );
+        assert!(super::connect_timeout(now, now + Duration::from_secs(10)) > super::IO_POLL);
+        assert_eq!(
+            super::connect_timeout(now, now + Duration::from_millis(250)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            super::connect_timeout(now, now - Duration::from_millis(10)),
+            Duration::ZERO
         );
     }
 }

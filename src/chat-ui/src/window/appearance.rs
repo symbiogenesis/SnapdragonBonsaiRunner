@@ -471,4 +471,50 @@ mod tests {
         assert_eq!(recorded.as_slice(), &[target]);
         Ok(())
     }
+
+    #[test]
+    fn appearance_store_flush_bypasses_retry_cooldown() -> io::Result<()> {
+        let fail_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved_values = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fail_worker = std::sync::Arc::clone(&fail_first);
+        let saved_worker = std::sync::Arc::clone(&saved_values);
+        let inner = CoalescingStore::spawn(
+            "swift-chat-appearance-flush-test",
+            "Appearance saving worker stopped.",
+            Some(Preferences::default()),
+            Some(Duration::from_secs(60)),
+            move |prefs| {
+                if fail_worker.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    return Err(io::Error::from_raw_os_error(32));
+                }
+                if let Ok(mut guard) = saved_worker.lock() {
+                    guard.push(prefs);
+                }
+                Ok(())
+            },
+        )?;
+        let mut store = Store {
+            inner,
+            last_queued: Some(Preferences::default()),
+        };
+        let target = Preferences {
+            theme: Theme::Dark,
+            text_size: 22,
+            ..Preferences::default()
+        };
+        store.queue(target)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !store.take_error() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(store.needs_queue(target));
+        store.flush(target)?;
+        assert!(!store.inner.has_pending_retry());
+        drop(store);
+        let recorded = saved_values
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
+        assert_eq!(recorded.as_slice(), &[target]);
+        Ok(())
+    }
 }

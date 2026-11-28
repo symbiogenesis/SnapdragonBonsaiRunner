@@ -1160,39 +1160,49 @@ impl Drop for WasapiStream {
     }
 }
 
-// Keep `_apartment` last so `WasapiStream` drops all COM interfaces before `CoUninitialize`.
-struct WasapiOutput {
-    stream: Option<WasapiStream>,
+trait OutputStream: Sized {
+    fn open(sample_rate: u32) -> Result<Self, tts::Failure>;
+    fn padding_frames(&self) -> Result<u32, StreamError>;
+    fn start(&self) -> Result<(), StreamError>;
+    fn stop(&self) -> Result<(), StreamError>;
+    fn flush(&self, staging: &mut RenderStaging) -> Result<u32, StreamError>;
+}
+
+impl OutputStream for WasapiStream {
+    fn open(sample_rate: u32) -> Result<Self, tts::Failure> {
+        Self::open(sample_rate)
+    }
+
+    fn padding_frames(&self) -> Result<u32, StreamError> {
+        Self::padding_frames(self)
+    }
+
+    fn start(&self) -> Result<(), StreamError> {
+        Self::start(self)
+    }
+
+    fn stop(&self) -> Result<(), StreamError> {
+        Self::stop(self)
+    }
+
+    fn flush(&self, staging: &mut RenderStaging) -> Result<u32, StreamError> {
+        Self::flush(self, staging)
+    }
+}
+
+struct ManagedOutput<S> {
+    stream: Option<S>,
     staging: RenderStaging,
     sample_rate: u32,
     started: bool,
     last_padding_frames: u32,
-    _apartment: crate::com_dialog::Apartment,
 }
 
-impl WasapiOutput {
-    fn open_with_rate(
-        recycle: SyncSender<Vec<u8>>,
-        sample_rate: u32,
-    ) -> Result<Self, tts::Failure> {
-        let rate = normalize_sample_rate(sample_rate);
-        let apartment =
-            crate::com_dialog::Apartment::com_mta_or_existing().map_err(|_| AUDIO_FAILURE)?;
-        let stream = WasapiStream::open(rate)?;
-        Ok(Self {
-            stream: Some(stream),
-            staging: RenderStaging::new(recycle, rate)?,
-            sample_rate: rate,
-            started: false,
-            last_padding_frames: 0,
-            _apartment: apartment,
-        })
-    }
-
+impl<S: OutputStream> ManagedOutput<S> {
     fn reopen_stream(&mut self) -> Result<(), tts::Failure> {
         self.stream = None;
         self.last_padding_frames = 0;
-        let stream = WasapiStream::open(self.sample_rate)?;
+        let stream = S::open(self.sample_rate)?;
         let padding = stream.flush(&mut self.staging).map_err(|_| AUDIO_FAILURE)?;
         self.last_padding_frames = padding;
         if self.started && stream.start().is_err() {
@@ -1204,7 +1214,7 @@ impl WasapiOutput {
 
     fn run_with_reopen(
         &mut self,
-        mut op: impl FnMut(&WasapiStream, &mut RenderStaging, &mut u32) -> Result<(), StreamError>,
+        mut op: impl FnMut(&S, &mut RenderStaging, &mut u32) -> Result<(), StreamError>,
     ) -> Result<(), tts::Failure> {
         let first = if let Some(stream) = &self.stream {
             op(stream, &mut self.staging, &mut self.last_padding_frames)
@@ -1224,9 +1234,7 @@ impl WasapiOutput {
             }
         }
     }
-}
 
-impl Output for WasapiOutput {
     fn queued(&self) -> usize {
         let padding = self
             .stream
@@ -1269,10 +1277,60 @@ impl Output for WasapiOutput {
             Ok(())
         })
     }
+}
+
+// Keep `_apartment` last so `WasapiStream` drops all COM interfaces before `CoUninitialize`.
+struct WasapiOutput {
+    inner: ManagedOutput<WasapiStream>,
+    _apartment: crate::com_dialog::Apartment,
+}
+
+impl WasapiOutput {
+    fn open_with_rate(
+        recycle: SyncSender<Vec<u8>>,
+        sample_rate: u32,
+    ) -> Result<Self, tts::Failure> {
+        let rate = normalize_sample_rate(sample_rate);
+        let apartment =
+            crate::com_dialog::Apartment::com_mta_or_existing().map_err(|_| AUDIO_FAILURE)?;
+        let stream = WasapiStream::open(rate)?;
+        Ok(Self {
+            inner: ManagedOutput {
+                stream: Some(stream),
+                staging: RenderStaging::new(recycle, rate)?,
+                sample_rate: rate,
+                started: false,
+                last_padding_frames: 0,
+            },
+            _apartment: apartment,
+        })
+    }
+}
+
+impl Output for WasapiOutput {
+    fn queued(&self) -> usize {
+        self.inner.queued()
+    }
+
+    fn pause(&mut self) -> Result<(), tts::Failure> {
+        self.inner.pause()
+    }
+
+    fn start(&mut self) -> Result<(), tts::Failure> {
+        self.inner.start()
+    }
+
+    fn push(&mut self, pcm: Vec<u8>) -> Result<(), tts::Failure> {
+        self.inner.push(pcm)
+    }
+
+    fn reap(&mut self) -> Result<(), tts::Failure> {
+        self.inner.reap()
+    }
 
     fn wait(&mut self, timeout: Duration) {
-        if self.started
-            && let Some(stream) = &self.stream
+        if self.inner.started
+            && let Some(stream) = &self.inner.stream
         {
             let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
             let _signaled = stream.event.wait(timeout_ms);
@@ -2530,6 +2588,130 @@ mod tests {
         }
         assert!(buffered.released);
         assert_eq!(buffered.ready.len(), PREROLL_PACKETS);
+        Ok(())
+    }
+
+    #[test]
+    fn wasapi_start_reopen_starts_reopened_stream_once_and_keeps_started_false_on_failure()
+    -> Result<(), Failure> {
+        use std::sync::atomic::AtomicUsize;
+
+        struct MockBehavior {
+            fail_start: Option<super::StreamError>,
+            fail_flush: Option<super::StreamError>,
+            start_calls: AtomicUsize,
+        }
+
+        struct MockStream(Arc<MockBehavior>);
+
+        std::thread_local! {
+            static NEXT_OPEN_STREAM: std::cell::RefCell<Option<Arc<MockBehavior>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        impl super::OutputStream for MockStream {
+            fn open(_sample_rate: u32) -> Result<Self, Failure> {
+                NEXT_OPEN_STREAM
+                    .with(|slot| slot.borrow_mut().take())
+                    .map(MockStream)
+                    .ok_or(super::AUDIO_FAILURE)
+            }
+
+            fn padding_frames(&self) -> Result<u32, super::StreamError> {
+                Ok(0)
+            }
+
+            fn start(&self) -> Result<(), super::StreamError> {
+                self.0.start_calls.fetch_add(1, Ordering::AcqRel);
+                match self.0.fail_start {
+                    Some(super::StreamError::Invalidated) => Err(super::StreamError::Invalidated),
+                    Some(super::StreamError::Failed) => Err(super::StreamError::Failed),
+                    None => Ok(()),
+                }
+            }
+
+            fn stop(&self) -> Result<(), super::StreamError> {
+                Ok(())
+            }
+
+            fn flush(
+                &self,
+                _staging: &mut super::RenderStaging,
+            ) -> Result<u32, super::StreamError> {
+                match self.0.fail_flush {
+                    Some(super::StreamError::Invalidated) => Err(super::StreamError::Invalidated),
+                    Some(super::StreamError::Failed) => Err(super::StreamError::Failed),
+                    None => Ok(0),
+                }
+            }
+        }
+
+        // Case A: start() hits Invalidated, reopens once, and calls start() on reopened stream ONCE.
+        let (recycle_tx, _recycle_rx) = mpsc::sync_channel(8);
+        let initial = Arc::new(MockBehavior {
+            fail_start: Some(super::StreamError::Invalidated),
+            fail_flush: None,
+            start_calls: AtomicUsize::new(0),
+        });
+        let reopened = Arc::new(MockBehavior {
+            fail_start: None,
+            fail_flush: None,
+            start_calls: AtomicUsize::new(0),
+        });
+        NEXT_OPEN_STREAM.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&reopened)));
+        let mut output = super::ManagedOutput {
+            stream: Some(MockStream(Arc::clone(&initial))),
+            staging: super::RenderStaging::new(recycle_tx.clone(), SAMPLE_RATE)?,
+            sample_rate: SAMPLE_RATE,
+            started: false,
+            last_padding_frames: 0,
+        };
+        output.start()?;
+        assert!(output.started);
+        assert_eq!(initial.start_calls.load(Ordering::Acquire), 1);
+        assert_eq!(
+            reopened.start_calls.load(Ordering::Acquire),
+            1,
+            "reopened stream must not be started twice"
+        );
+
+        // Case B: push() when already started encountering Invalidated reopens and calls start() once.
+        let push_reopened = Arc::new(MockBehavior {
+            fail_start: None,
+            fail_flush: None,
+            start_calls: AtomicUsize::new(0),
+        });
+        NEXT_OPEN_STREAM.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&push_reopened)));
+        let failing_stream = Arc::new(MockBehavior {
+            fail_start: None,
+            fail_flush: Some(super::StreamError::Invalidated),
+            start_calls: AtomicUsize::new(0),
+        });
+        output.stream = Some(MockStream(failing_stream));
+        output.push(vec![0_u8; PACKET_BYTES])?;
+        assert_eq!(push_reopened.start_calls.load(Ordering::Acquire), 1);
+
+        // Case C: failed reopened start keeps output.started == false.
+        let fail_init = Arc::new(MockBehavior {
+            fail_start: Some(super::StreamError::Invalidated),
+            fail_flush: None,
+            start_calls: AtomicUsize::new(0),
+        });
+        let fail_reopened = Arc::new(MockBehavior {
+            fail_start: Some(super::StreamError::Failed),
+            fail_flush: None,
+            start_calls: AtomicUsize::new(0),
+        });
+        NEXT_OPEN_STREAM.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&fail_reopened)));
+        let mut failed_output = super::ManagedOutput {
+            stream: Some(MockStream(fail_init)),
+            staging: super::RenderStaging::new(recycle_tx, SAMPLE_RATE)?,
+            sample_rate: SAMPLE_RATE,
+            started: false,
+            last_padding_frames: 0,
+        };
+        assert_eq!(failed_output.start(), Err(super::AUDIO_FAILURE));
+        assert!(!failed_output.started);
         Ok(())
     }
 }

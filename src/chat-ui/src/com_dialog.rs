@@ -585,21 +585,35 @@ fn encode_wide_nul(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn poll_close_dialog(
+    showing: &AtomicBool,
+    timeout: Duration,
+    poll: Duration,
+    mut close_once: impl FnMut(),
+) -> usize {
+    let deadline = Instant::now() + timeout;
+    let mut attempts = 0_usize;
+    while showing.load(Ordering::Acquire) && Instant::now() < deadline {
+        attempts += 1;
+        close_once();
+        if showing.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(poll);
+        }
+    }
+    attempts
+}
+
 fn close_dialog(dialog: AgileReference<IFileDialog>, showing: &AtomicBool) {
     let Ok(_apartment) = Apartment::mta() else {
         return;
     };
-    let deadline = Instant::now() + DROP_JOIN_TIMEOUT;
-    while showing.load(Ordering::Acquire) && Instant::now() < deadline {
+    let _ = poll_close_dialog(showing, DROP_JOIN_TIMEOUT, POLL, || {
         if let Ok(resolved) = dialog.resolve() {
             // SAFETY: Marshaled IFileDialog proxy on an MTA worker; Close is
             // documented by Microsoft for cross-thread modal dismissal.
             let _closed = unsafe { resolved.Close(PICKER_CANCELLED) };
         }
-        if showing.load(Ordering::Acquire) && Instant::now() < deadline {
-            thread::sleep(POLL);
-        }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -696,5 +710,35 @@ mod tests {
         assert!(!timed_out.join_bounded(Duration::from_millis(20)));
         let _released = stuck_tx.send(());
         Ok(())
+    }
+
+    #[test]
+    fn poll_close_dialog_stops_at_deadline_and_exits_early_when_hidden() {
+        let stuck = AtomicBool::new(true);
+        let started = Instant::now();
+        let calls = poll_close_dialog(
+            &stuck,
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+            || {},
+        );
+        assert!(calls >= 1);
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let dismiss = AtomicBool::new(true);
+        let mut seen = 0_usize;
+        let attempts = poll_close_dialog(
+            &dismiss,
+            Duration::from_secs(1),
+            Duration::from_millis(5),
+            || {
+                seen += 1;
+                if seen == 2 {
+                    dismiss.store(false, Ordering::Release);
+                }
+            },
+        );
+        assert_eq!(attempts, 2);
+        assert!(!dismiss.load(Ordering::Acquire));
     }
 }

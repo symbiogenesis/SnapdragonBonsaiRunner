@@ -454,6 +454,26 @@ fn save_with_rotation_with_sleep(
     bytes: &[u8],
     retry_sleep: fn(std::time::Duration),
 ) -> Result<(), Failure> {
+    save_with_rotation_limits(
+        path,
+        backup_path,
+        preserved_path,
+        quarantine_existing,
+        bytes,
+        MAX_SEALED,
+        retry_sleep,
+    )
+}
+
+fn save_with_rotation_limits(
+    path: &Path,
+    backup_path: &Path,
+    preserved_path: &Path,
+    quarantine_existing: bool,
+    bytes: &[u8],
+    max_sealed: u64,
+    retry_sleep: fn(std::time::Duration),
+) -> Result<(), Failure> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Failure::at(
             "checking the saved-state limit",
@@ -484,8 +504,8 @@ fn save_with_rotation_with_sleep(
                     ));
                 }
                 if metadata.len() > 0 {
-                    if metadata.len() <= MAX_SEALED {
-                        let existing = crate::bounded_file::read_regular_optional(path, MAX_SEALED)
+                    if metadata.len() <= max_sealed {
+                        let existing = crate::bounded_file::read_regular_optional(path, max_sealed)
                             .and_then(|opt| {
                                 opt.ok_or_else(|| {
                                     io::Error::other("Could not read previous encrypted snapshot.")
@@ -530,7 +550,7 @@ fn save_with_rotation_with_sleep(
                 }
             }
         }
-    } else if let Ok(Some(existing)) = crate::bounded_file::read_regular_optional(path, MAX_SEALED)
+    } else if let Ok(Some(existing)) = crate::bounded_file::read_regular_optional(path, max_sealed)
         && !existing.is_empty()
     {
         let _rotated = crate::window::atomic_file::replace(backup_path, &existing);
@@ -976,6 +996,55 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&path)?, b"corrupt-primary-bytes");
         fs::remove_dir(&preserved)?;
+        fs::remove_file(&path)?;
+        fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn oversized_primary_quarantine_renames_and_fails_closed() -> io::Result<()> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-oversized-{stamp}"));
+        fs::create_dir(&directory)?;
+        let path = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+        let preserved = directory.join("chat-recovery.preserved.dpapi");
+        let oversized = vec![0x5A_u8; 64];
+
+        // Case A: Blocked preserved_path fails closed and leaves oversized primary intact.
+        fs::write(&path, &oversized)?;
+        fs::create_dir(&preserved)?;
+        let fail_res = save_with_rotation_limits(
+            &path,
+            &backup,
+            &preserved,
+            true,
+            b"Replacement snapshot",
+            32,
+            |_| {},
+        );
+        assert!(fail_res.is_err());
+        assert_eq!(fs::read(&path)?, oversized);
+        fs::remove_dir(&preserved)?;
+
+        // Case B: Unblocked preserved_path receives exact oversized bytes via rename, and path gets new sealed bytes.
+        save_with_rotation_limits(
+            &path,
+            &backup,
+            &preserved,
+            true,
+            b"Replacement snapshot",
+            32,
+            |_| {},
+        )
+        .map_err(|failure| io::Error::other(failure.notice()))?;
+        assert_eq!(fs::read(&preserved)?, oversized);
+        let decrypted = bonsai_windows_credentials::unprotect_private_data(&fs::read(&path)?)?;
+        assert_eq!(decrypted, b"Replacement snapshot");
+
+        fs::remove_file(&preserved)?;
         fs::remove_file(&path)?;
         fs::remove_dir(directory)
     }

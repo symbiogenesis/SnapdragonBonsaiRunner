@@ -302,7 +302,7 @@ impl State {
         });
     }
 
-    fn branch_history(&mut self, end: usize, label: &str) -> bool {
+    pub(super) fn branch_history(&mut self, end: usize, label: &str) -> bool {
         if !self.model.workspace_available() || end > self.committed.len() || !end.is_multiple_of(2)
         {
             return false;

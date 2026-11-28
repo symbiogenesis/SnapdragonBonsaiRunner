@@ -178,3 +178,58 @@ impl<T> Drop for CoalescingStore<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn coalescing_store_flush_and_flush_by_bypass_retry_cooldown() -> io::Result<()> {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let fail_first = Arc::new(AtomicBool::new(true));
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let attempts_worker = Arc::clone(&attempts);
+        let fail_worker = Arc::clone(&fail_first);
+        let saved_worker = Arc::clone(&saved);
+
+        let mut store = CoalescingStore::spawn(
+            "swift-chat-coalescing-test",
+            "Coalescing store worker stopped.",
+            Some("init".to_owned()),
+            Some(Duration::from_secs(60)),
+            move |value| {
+                attempts_worker.fetch_add(1, Ordering::AcqRel);
+                if fail_worker.swap(false, Ordering::AcqRel) {
+                    return Err(io::Error::from_raw_os_error(32));
+                }
+                if let Ok(mut guard) = saved_worker.lock() {
+                    guard.push(value);
+                }
+                Ok(())
+            },
+        )?;
+
+        assert!(store.queue("next".to_owned())?);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !store.take_error() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(store.has_pending_retry());
+        // Within the 60s cooldown, regular `queue` does not retry or clear pending retry.
+        assert!(!store.queue("next".to_owned())?);
+        assert!(store.has_pending_retry());
+        // `flush` / `flush_by` bypasses the cooldown immediately.
+        assert!(store.flush_by(
+            "next",
+            |latest, candidate| latest == candidate,
+            str::to_owned
+        )?);
+        assert!(!store.has_pending_retry());
+        drop(store);
+
+        let recorded = saved.lock().map_err(|_| io::Error::other("poisoned"))?;
+        assert_eq!(recorded.as_slice(), &["next".to_owned()]);
+        Ok(())
+    }
+}

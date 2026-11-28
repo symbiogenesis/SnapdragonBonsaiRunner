@@ -253,4 +253,48 @@ mod tests {
         fs::remove_file(path)?;
         fs::remove_dir(directory)
     }
+
+    #[test]
+    fn profile_store_flush_bypasses_cooldown_and_enforces_limit() -> io::Result<()> {
+        let fail_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved_values = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fail_worker = std::sync::Arc::clone(&fail_first);
+        let saved_worker = std::sync::Arc::clone(&saved_values);
+        let inner = CoalescingStore::spawn(
+            "swift-chat-profile-flush-test",
+            "Profile saving worker stopped.",
+            None,
+            Some(Duration::from_secs(60)),
+            move |voice| {
+                if fail_worker.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    return Err(io::Error::from_raw_os_error(32));
+                }
+                if let Ok(mut guard) = saved_worker.lock() {
+                    guard.push(voice);
+                }
+                Ok(())
+            },
+        )?;
+        let mut store = Store(inner);
+        let oversized = "x".repeat(VOICE_LIMIT + 1);
+        assert!(store.flush(&oversized).is_err());
+
+        store.queue("Calm narrator")?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !store.0.take_error() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(store.0.has_pending_retry());
+        // Within the 60s cooldown, queue does not clear pending retry; flush bypasses cooldown.
+        store.queue("Calm narrator")?;
+        assert!(store.0.has_pending_retry());
+        store.flush("Calm narrator")?;
+        assert!(!store.0.has_pending_retry());
+        drop(store);
+        let recorded = saved_values
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
+        assert_eq!(recorded.as_slice(), &["Calm narrator".to_owned()]);
+        Ok(())
+    }
 }
