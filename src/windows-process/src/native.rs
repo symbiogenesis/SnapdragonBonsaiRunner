@@ -589,13 +589,33 @@ impl NativeProcess {
         command: Vec<u16>,
         policy: &SandboxPolicy,
     ) -> io::Result<Self> {
+        let environment = containment::child_environment(policy)?;
+        Self::start_sandboxed_with_environment(spec, command, policy, &environment)
+    }
+
+    #[cfg(feature = "containment")]
+    pub(super) fn start_sandboxed_minimal(
+        spec: &ProcessSpec,
+        command: Vec<u16>,
+        policy: &SandboxPolicy,
+    ) -> io::Result<Self> {
+        let environment = containment::minimal_child_environment(policy)?;
+        Self::start_sandboxed_with_environment(spec, command, policy, &environment)
+    }
+
+    #[cfg(feature = "containment")]
+    fn start_sandboxed_with_environment(
+        spec: &ProcessSpec,
+        command: Vec<u16>,
+        policy: &SandboxPolicy,
+        environment: &[u16],
+    ) -> io::Result<Self> {
         let containment =
             containment::Environment::create(spec, policy, SandboxNetwork::HostLoopback)?;
-        let environment = containment::child_environment(policy)?;
         Self::launch(
             &LaunchSpec::from_process(spec, MitigationProfile::Headless),
             command,
-            Some(&environment),
+            Some(environment),
             Some(containment),
             PipeMode::None,
             Some(policy.writable_directory.clone()),

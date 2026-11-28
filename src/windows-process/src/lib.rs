@@ -1328,6 +1328,23 @@ impl OwnedProcess {
         native::NativeProcess::start_sandboxed(spec, command, policy).map(Self)
     }
 
+    /// Starts a natively contained host-loopback worker without inheriting caller environment entries.
+    ///
+    /// Preserves the native PSEC host-loopback containment, Job, mitigation, and bounded-capture
+    /// contracts of [`Self::start_sandboxed`], while supplying only the minimal six-variable Windows
+    /// environment (`SystemRoot`, `windir`, `SystemDrive`, `LOCALAPPDATA`, `TEMP`, `TMP`) and
+    /// resolving the OS AppContainer folder for private-storage accounting.
+    ///
+    /// # Errors
+    /// Returns invalid launch/grant paths, reparse paths, overlapping read/write
+    /// grants, unavailable native PSEC support, or failed native creation.
+    #[cfg(feature = "containment")]
+    pub fn start_sandboxed_minimal(spec: &ProcessSpec, policy: &SandboxPolicy) -> io::Result<Self> {
+        Self::validate_sandboxed(spec, std::iter::empty())?;
+        let command = command_line(&spec.executable, &spec.arguments)?;
+        native::NativeProcess::start_sandboxed_minimal(spec, command, policy).map(Self)
+    }
+
     /// Starts a contained worker with bounded anonymous-pipe standard streams.
     ///
     /// Returns the owner, parent stdin writer and parent stdout reader. Only the

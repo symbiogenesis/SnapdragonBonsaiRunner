@@ -8,8 +8,8 @@
 use crate::canary::{Call, Failure};
 use bonsai_windows_credentials::PrivateDirectory;
 use bonsai_windows_process::{
-    OwnedProcess, ProcessSpec, SandboxPolicy, available_memory_bytes, listener_process_id,
-    validate_sandbox_environment,
+    MAX_WORKER_PRIVATE_STORAGE_BYTES, MAX_WORKER_PRIVATE_STORAGE_ENTRIES, OwnedProcess,
+    ProcessSpec, SandboxPolicy, available_memory_bytes, listener_process_id,
 };
 use std::{
     ffi::OsString,
@@ -32,6 +32,8 @@ const RESOURCE_POLL: Duration = Duration::from_millis(25);
 const RESOURCE_STOP: Duration = Duration::from_secs(5);
 const LOW_MEMORY: u8 = 1;
 const MEMORY_UNAVAILABLE: u8 = 2;
+const STORAGE_LIMIT: u8 = 3;
+const STORAGE_CHECK_EVERY: u32 = 40;
 
 fn sandbox_support_failure_for(kind: io::ErrorKind, reboot_pending: bool) -> Failure {
     if kind == io::ErrorKind::InvalidInput {
@@ -258,15 +260,6 @@ impl Service {
     ) -> Result<Self, Failure> {
         let call = Call::new(generation, current, Duration::from_mins(15));
         call.check()?;
-        // Reject ambient credentials before provisioning. The real worker launch
-        // admits its complete PSEC policy; do not create/discard an empty PSEC
-        // environment first or cache a prior admission result.
-        validate_sandbox_environment().map_err(|error| {
-            sandbox_support_failure_for(
-                error.kind(),
-                bonsai_windows_process::windows_reboot_pending(),
-            )
-        })?;
         if listener_process_id(port)
             .map_err(|_| Failure::Message("Could not check the local speech port."))?
             .is_some()
@@ -282,11 +275,23 @@ impl Service {
         if let Some(record) = &diagnostic_sink {
             record(service_diagnostic(&evidence_directory, None));
         }
-        let process = OwnedProcess::start_sandboxed(&specification, &policy).map_err(|error| {
-            sandbox_start_failure_for(&error, bonsai_windows_process::windows_reboot_pending())
-        })?;
-        let mut service =
-            Self::monitored_in(Arc::new(process), available_memory_bytes, Some(directory))?;
+        let process =
+            OwnedProcess::start_sandboxed_minimal(&specification, &policy).map_err(|error| {
+                sandbox_start_failure_for(&error, bonsai_windows_process::windows_reboot_pending())
+            })?;
+        let mut service = Self::monitored_in(
+            Arc::new(process),
+            available_memory_bytes,
+            |process| {
+                process
+                    .check_private_storage_budget(
+                        MAX_WORKER_PRIVATE_STORAGE_BYTES,
+                        MAX_WORKER_PRIVATE_STORAGE_ENTRIES,
+                    )
+                    .map(|_| ())
+            },
+            Some(directory),
+        )?;
         service.diagnostic_sink = diagnostic_sink;
         service.evidence_directory = Some(evidence_directory);
         loop {
@@ -314,12 +319,22 @@ impl Service {
         process: Arc<OwnedProcess>,
         available: impl FnMut() -> io::Result<u64> + Send + 'static,
     ) -> Result<Self, Failure> {
-        Self::monitored_in(process, available, None)
+        Self::monitored_in(process, available, |_| Ok(()), None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn monitored_with_storage(
+        process: Arc<OwnedProcess>,
+        available: impl FnMut() -> io::Result<u64> + Send + 'static,
+        check_storage: impl FnMut(&OwnedProcess) -> io::Result<()> + Send + 'static,
+    ) -> Result<Self, Failure> {
+        Self::monitored_in(process, available, check_storage, None)
     }
 
     fn monitored_in(
         process: Arc<OwnedProcess>,
         available: impl FnMut() -> io::Result<u64> + Send + 'static,
+        check_storage: impl FnMut(&OwnedProcess) -> io::Result<()> + Send + 'static,
         directory: Option<PrivateDirectory>,
     ) -> Result<Self, Failure> {
         let resource_status = Arc::new(AtomicU8::new(0));
@@ -328,7 +343,15 @@ impl Service {
         let status = Arc::clone(&resource_status);
         let monitor = thread::Builder::new()
             .name("bonsai-speech-memory".to_owned())
-            .spawn(move || monitor_resources(&monitored_process, &status, &stopped, available))
+            .spawn(move || {
+                monitor_resources(
+                    &monitored_process,
+                    &status,
+                    &stopped,
+                    available,
+                    check_storage,
+                )
+            })
             .map_err(|_| {
                 let _stopped = process.stop(RESOURCE_STOP);
                 Failure::Message(
@@ -369,6 +392,11 @@ impl Service {
                     "Speech stopped because available memory could not be checked. Text chat remains available.",
                 ));
             }
+            STORAGE_LIMIT => {
+                return Err(Failure::Message(
+                    "Speech stopped after exceeding its private storage limit. Text chat and completed answers remain available.",
+                ));
+            }
             _ => {}
         }
         if let Some(exit_code) = self
@@ -404,18 +432,24 @@ fn monitor_resources(
     status: &AtomicU8,
     stopped: &Receiver<()>,
     mut available: impl FnMut() -> io::Result<u64>,
+    mut check_storage: impl FnMut(&OwnedProcess) -> io::Result<()>,
 ) {
+    let mut storage_tick = 0_u32;
     loop {
-        let failure = match available() {
+        let mut failure = match available() {
             Ok(bytes) if bytes >= RUNNING_RESERVE => 0,
             Ok(_) => LOW_MEMORY,
             Err(_) => MEMORY_UNAVAILABLE,
         };
+        if failure == 0 && storage_tick == 0 && check_storage(process).is_err() {
+            failure = STORAGE_LIMIT;
+        }
         if failure != 0 {
             status.store(failure, Ordering::Release);
             let _stopped = process.stop(RESOURCE_STOP);
             return;
         }
+        storage_tick = (storage_tick + 1) % STORAGE_CHECK_EVERY;
         match stopped.recv_timeout(RESOURCE_POLL) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
@@ -777,6 +811,57 @@ fn main() -> std::io::Result<()> {
         assert!(
             independent_exit.is_none(),
             "Ready independent Job exited with {independent_exit:?} after speech pressure:\n{}",
+            resource_evidence(&directory, "independent-chat-sentinel")
+        );
+        drop(speech);
+        unrelated.stop(Duration::from_secs(5))?;
+        Ok(())
+    }
+
+    #[test]
+    fn speech_storage_monitor_stops_only_its_owned_service() -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-Storage-{stamp}"));
+        fs::create_dir(&directory)?;
+        let executable = resource_guard_executable(&directory)?;
+        let start = |name: &str| {
+            let process = OwnedProcess::start(&ProcessSpec {
+                executable: executable.clone(),
+                arguments: Vec::new(),
+                working_directory: directory.clone(),
+                stdout: directory.join(format!("{name}.stdout")),
+                stderr: directory.join(format!("{name}.stderr")),
+                memory_limit_bytes: 512 * 1024 * 1024,
+                active_process_limit: 1,
+            })?;
+            await_resource_ready(&process, &directory, name)?;
+            Ok::<_, io::Error>(process)
+        };
+        let unrelated = start("independent-chat-sentinel")?;
+        let speech = Service::monitored_with_storage(
+            std::sync::Arc::new(start("speech")?),
+            || Ok(RUNNING_RESERVE),
+            |_| Err(io::Error::new(io::ErrorKind::InvalidData, "storage limit")),
+        )
+        .map_err(|_| io::Error::other("Could not start the test storage monitor"))?;
+        assert!(
+            speech
+                .process
+                .wait_for_exit(Duration::from_secs(5))?
+                .is_some(),
+            "Speech storage budget failure did not stop the ready owned child:\n{}",
+            resource_evidence(&directory, "speech")
+        );
+        assert!(
+            matches!(speech.check(), Err(Failure::Message(message)) if message.contains("private storage"))
+        );
+        let independent_exit = unrelated.try_wait()?;
+        assert!(
+            independent_exit.is_none(),
+            "Ready independent Job exited with {independent_exit:?} after speech storage limit:\n{}",
             resource_evidence(&directory, "independent-chat-sentinel")
         );
         drop(speech);
