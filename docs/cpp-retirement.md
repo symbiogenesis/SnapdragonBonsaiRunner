@@ -149,13 +149,18 @@ via `reference_backend_ops*`, and `bridge.cpp` + `backend_sampler.hpp`/
 via in-process `reference_model_runtime*` and `model_session.rs`) across Prism
 commits `c25ad1f`..`2215167fca93d67a86df7caccee28532c8fcce3b`, leaving **0 checked-in
 C++ files across both Prism and Runner** and only Runner's single retained C
-control [`tools/hexagon/windows_queue_abi.c`](../tools/hexagon/windows_queue_abi.c);
-complete Prism suite execution, native GGML `bridge/` compilation and owning
+control [`tools/hexagon/windows_queue_abi.c`](../tools/hexagon/windows_queue_abi.c).
+Subsequent Prism commits (`973067a` and `9ba3d66f45ba89f780ed62f6bff414c8d9432e3a`)
+retired the remaining GGML `PQ2`/`PTQ1` CMake bridge (`reference_ggml.rs`),
+orphaned patch/grammar helpers, and the legacy `tools/prism` C++ LoRA overlay
+(`Build-PrismEngine.ps1`, `Apply-Overlay.ps1`, `engine-loader`/`native-tests`,
+`cbindgen`, and the `native-overlay` CI job), leaving **0 CMake files** and
+**0 checked-in C/C++ files** in Prism; complete Prism suite execution and owning
 hosted acceptance remain pending.
 
 The [checked-in boundary verifier](../tools/ci/README.md#checked-in-native-retirement-boundary)
 now binds Runner's remaining C file (`31` edges, `6` families) and the reviewed
-Prism snapshot's `0` checked-in C/C++ files (`"files": []`, `143` edges across
+Prism snapshot's `0` checked-in C/C++ files (`"files": []`, `135` edges across
 `44` families). Exact per-file families and declared
 compiler/provider/contracts identities preserve the green-ID baseline and both
 original ordered geometry schedules. Five `native_boundary_` controls, strict
@@ -174,11 +179,13 @@ bytes, not Git revision provenance, external archives or compiled/link closure.
 | Hexagon | Pure Rust model/codec execution and signed `hexagon-native-rpc` replace GGML host engines. Review vendor FastRPC separately: DriverStore `libcdsprpc.dll` (`qcnspmcdm`), `remote_handle64_*`, `rpcmem_*`, `dspqueue_*` and signed `libggml-htp-v73.so` / `libggml-htp-v81.so` DSP skels. |
 
 Expand external families to exact pinned source files before porting. Prism's
-remaining external boundary is the Rust `PQ2`/`PTQ1` `bridge/` CMake adapter built
-at runtime against the pinned external upstream archive (`tools/prism/upstream/CMakeLists.txt`
-and `RustBridge.cmake`), packaging and caches; `--common-bridge`, `llama-export-lora`,
-and external `LLAMA_LLGUIDANCE` C++ builds are retired. Preserve assertions when
-removing remaining build paths. TTS's Rust build and scalar,
+upstream GGML `PQ2`/`PTQ1` `bridge/` CMake adapter (`tools/prism/upstream/CMakeLists.txt`
+and `RustBridge.cmake`), `--common-bridge`, `llama-export-lora`, external
+`LLAMA_LLGUIDANCE` C++ builds, and the legacy `tools/prism` C++ LoRA overlay
+(`Build-PrismEngine.ps1`, `Apply-Overlay.ps1`, `engine-loader`/`native-tests`,
+`cbindgen`) are all retired in Prism source (0 CMake files remaining), with
+complete suite execution and owning hosted CI acceptance pending. Preserve
+assertions when removing remaining build paths. TTS's Rust build and scalar,
 tokenizer and graph-lifetime fixtures have no live source-overlay generator or
 native Qwen/GGML registration dependency.
 

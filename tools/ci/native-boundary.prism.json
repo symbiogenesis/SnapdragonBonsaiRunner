@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "prism",
-  "sourceRevision": "2215167fca93d67a86df7caccee28532c8fcce3b",
+  "sourceRevision": "9ba3d66f45ba89f780ed62f6bff414c8d9432e3a",
   "exclusions": [
     {
       "path": ".git",
@@ -316,7 +316,7 @@
     {
       "id": "native-build",
       "obligations": [
-        "Preserve CMake/native adapter/source patch/compiler/link/cache/packaging routes until independent providers and no-project-C++ hosted acceptance pass."
+        "Prism CMake/GGML bridge (tools/prism/upstream/CMakeLists.txt, RustBridge.cmake, bridge/) and legacy tools/prism C++ LoRA overlay (Apply-Overlay.ps1, Build-PrismEngine.ps1, engine-loader, native-tests, cbindgen) are retired in source (0 CMake files and 0 checked-in C/C++ files); preserve safe Rust policies, release bundling, and owning hosted CI acceptance separately."
       ],
       "retirementQualified": false
     },
@@ -332,33 +332,21 @@
   "edges": [
     {
       "path": "Cargo.lock",
-      "bytes": 55551,
-      "sha256": "2f27fef1eb8557a73873ab42d8c1490b7e3fbc9f9938b7be2b3d719778610ad6",
+      "bytes": 28510,
+      "sha256": "f04b046a6fd8db9dd0022a290c6ddae55ce810ab1348db0c582fd8521696ea5d",
       "family": "external-native"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 6144,
-      "sha256": "c932cf359923af0bf5063b441b1b7dc73cb967ab5f0027b10e3e35d83d21e8f8",
+      "bytes": 6642,
+      "sha256": "1477e26f9b306d75b3fc4f86b3023521027299e96b76ac9a4d23f832fda3184b",
       "family": "external-native"
     },
     {
       "path": "scripts/Bonsai.Native.psm1",
-      "bytes": 3967,
-      "sha256": "2d085b83039898315ed87233a50170ed9747375d98750ea0d243e9a231cfd605",
+      "bytes": 4559,
+      "sha256": "a80612836f99eb0696dbbb6b4ede425d9a89ab1e2214e476eb56b4e64cbf8050",
       "family": "external-native"
-    },
-    {
-      "path": "scripts/Bonsai.PrismNativeCache.psm1",
-      "bytes": 7808,
-      "sha256": "86efcde9bdf1903bff6420966ca994d5ccdcb23942bc0995fb4c93764b69959a",
-      "family": "native-build"
-    },
-    {
-      "path": "scripts/Build-PrismEngine.ps1",
-      "bytes": 14485,
-      "sha256": "5be6d37f40ff701d7e7e3aa50c4da4b798de484cfba9d7aa16ff270712185e4b",
-      "family": "native-build"
     },
     {
       "path": "scripts/New-ReleaseBundle.ps1",
@@ -368,8 +356,8 @@
     },
     {
       "path": "tests/Test-PrismUpstream.ps1",
-      "bytes": 33950,
-      "sha256": "b7d3705da46d8e01979c075937b0c49ecdf0fb5e300539069aac2a3b43eead31",
+      "bytes": 27162,
+      "sha256": "f02e6efd393bbac77a19b635a7cc805ea4ba860edf44565b76a51db19fe4dd05",
       "family": "upstream-contracts"
     },
     {
@@ -398,8 +386,8 @@
     },
     {
       "path": "tests/upstream_prism/backend_ops/pipe.rs",
-      "bytes": 32539,
-      "sha256": "010e4121fff0e1f4a1f5c458cb8691eb4a6eae768c43b2abf17781d8482263dd",
+      "bytes": 33379,
+      "sha256": "2ed9e93586dd86e209d93fe149190d3ec1f60c6be11690395c8469c3b6fd2e2f",
       "family": "common-backend-session"
     },
     {
@@ -464,32 +452,32 @@
     },
     {
       "path": "tests/upstream_prism/chat_peg.rs",
-      "bytes": 36437,
-      "sha256": "43c97dec97f32b37c3a6994ee970c8339a76e4a4e3a61904db7229e8a31f549d",
+      "bytes": 37400,
+      "sha256": "6df9380554e77768bc0a216d2fcf78e4eb986b3ba440cc6dfc3fc45851bc203d",
       "family": "common-chat-parser"
     },
     {
       "path": "tests/upstream_prism/chat_template.rs",
-      "bytes": 12340,
-      "sha256": "d70d3ef6b0adf2a07980a105456e835fb67f0960a5fa155c78f706bead9bca31",
+      "bytes": 12638,
+      "sha256": "f8b93c5f45c689bc173f233a1c71e31e00698dbc3d154f3c5fc20419c7099731",
       "family": "common-chat-templates"
     },
     {
       "path": "tests/upstream_prism/codec_assertions.rs",
-      "bytes": 41081,
-      "sha256": "096efcec42478f4d1b7ad66d663ba03c29b1bc5f7e6c4d3c5f9fbc9d7bdeab09",
+      "bytes": 42218,
+      "sha256": "1ee3056173f0794cc130f20816e8e7591ed91debfb5017bef1a1b6287fde7786",
       "family": "common-codec"
     },
     {
       "path": "tests/upstream_prism/common.rs",
-      "bytes": 7307,
-      "sha256": "fe744c8b6769877ea7f4ce9d1bde41a2d9213e87a0c524795f19c59cd5b2f03e",
+      "bytes": 7506,
+      "sha256": "6729c5afa54dfc342f2db7736fe855f3272cb41ab6eca93807d43c0fcc26b26f",
       "family": "upstream-contracts"
     },
     {
       "path": "tests/upstream_prism/dspark_inputs.rs",
-      "bytes": 8717,
-      "sha256": "9d59e0271698df2eef38bf658d8dc3ad58f798f98ae6007e34d5448e5de307b5",
+      "bytes": 8743,
+      "sha256": "479979362baefc0ce600bb7abc6842faff4c1df4453bfa41913cae274f23a1da",
       "family": "common-dspark"
     },
     {
@@ -500,8 +488,8 @@
     },
     {
       "path": "tests/upstream_prism/engine.rs",
-      "bytes": 20242,
-      "sha256": "bcd270aab279e9bf5fcf898803f32d0e9f77524f387276d15c0061695d840760",
+      "bytes": 12169,
+      "sha256": "e812e9208897cea93fc27ba7b460f03daa80615076d3f5739a9c7269c4321e89",
       "family": "upstream-contracts"
     },
     {
@@ -536,8 +524,8 @@
     },
     {
       "path": "tests/upstream_prism/harness.rs",
-      "bytes": 30332,
-      "sha256": "b33b7363aba06c4eccb6fb1a2761e08ba4f5eb0631c2c481cf2a975b75d177bd",
+      "bytes": 27864,
+      "sha256": "e126e20fb0a37f1ffc966da36441a697eeca76719affd508962636e60d6f0a2e",
       "family": "upstream-contracts"
     },
     {
@@ -548,8 +536,8 @@
     },
     {
       "path": "tests/upstream_prism/jinja.rs",
-      "bytes": 39230,
-      "sha256": "6736b7a9310119feb62ab3a957f25e7623518270e2e079c9afbd5097dbdb018c",
+      "bytes": 40337,
+      "sha256": "2713885525cb1f7541008cc663d47a7bd5af9b542734344bc126411be8f02c85",
       "family": "common-jinja"
     },
     {
@@ -698,8 +686,8 @@
     },
     {
       "path": "tests/upstream_prism/quant_selection.rs",
-      "bytes": 30637,
-      "sha256": "0570cc0e0e6c683db94d9c3f84f94c6939719558d2e338cfad344532fe362684",
+      "bytes": 30706,
+      "sha256": "bbf96e35b7292addd5e40dc0cbeede1185cddc5f21c4772b60d836c03e42cfee",
       "family": "common-quantization"
     },
     {
@@ -734,56 +722,56 @@
     },
     {
       "path": "tests/upstream_prism/reference_arena_graph.rs",
-      "bytes": 34299,
-      "sha256": "733d245b2a4857c66bbbba0541fb784b517d7de1bd4d83eaa46ccf908926ef9a",
+      "bytes": 34293,
+      "sha256": "896193f93964776ff4173a9ba137f9f63b4c7f4b19ff24e0d1448e48a06f412a",
       "family": "common-arena-graph"
     },
     {
       "path": "tests/upstream_prism/reference_arg_parser.rs",
-      "bytes": 54387,
-      "sha256": "a10f7aad66c528deb99ae79f120a18e2695a4c279ee36e1412571dfd797424fb",
+      "bytes": 54381,
+      "sha256": "d595b37d29a9192d5cdaf0d3748281cba2eeac1925f94b1b9b64e755eea070de",
       "family": "common-arg-parser"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops.rs",
-      "bytes": 13540,
-      "sha256": "71f6d9769e0ae82237670d8e14abfe776af0cc0d38032a54ab531dc970d6f307",
+      "bytes": 13881,
+      "sha256": "321cb8fdd7b8f704c16eea0757114af3e80842b5894ab70b53c61d5584295b8d",
       "family": "common-backend-ops"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/eval_ops.rs",
-      "bytes": 46799,
-      "sha256": "35eb8a3b14e544d494f73213eac5d06a443532ad7b7cb8672695db223f6c87ef",
+      "bytes": 47896,
+      "sha256": "30319d7b78e38486f00e1006ec8ad6e5f967b308e49f8bde5c2b864216a4f8b0",
       "family": "common-backend-ops"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/eval_ops_extra.rs",
-      "bytes": 30292,
-      "sha256": "3561597c23bbd1f631bf808e4e83975433b702972167b427b83557ab854b566a",
+      "bytes": 31100,
+      "sha256": "a31ff84e6853240a10f00d9b61c76229d5161ffeb33df1f599850f30f86f0411",
       "family": "common-backend-ops"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/ops_builders.rs",
-      "bytes": 78329,
-      "sha256": "0a59e94eb60fafa28071be57260aeaf1fd04e00f0670e36b41721d2f454f963d",
+      "bytes": 80847,
+      "sha256": "25737fd4336ae26895f72c0e275bae461632901dc81263698795974c25474c3c",
       "family": "common-backend-ops"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/quants.rs",
-      "bytes": 26857,
-      "sha256": "713a1547ab675f49e072d1387be9c6413288417aab1ac3a85fec8277f3c83337",
+      "bytes": 27629,
+      "sha256": "e6c39ba05d57c14eadabf48b8ac635c3ec5e3c37d91a91242f1c6e3c65af72f6",
       "family": "common-backend-ops"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/state.rs",
-      "bytes": 42483,
-      "sha256": "e43ca9be78b9abb185179f9ba4b8fc48189c0d7128f6c9e39b535ef837e090ef",
+      "bytes": 43664,
+      "sha256": "337df04de5809960f7d29f46fa9640673e5905cfbd5d427c04c8af838d02a485",
       "family": "common-backend-session"
     },
     {
       "path": "tests/upstream_prism/reference_backend_ops/types.rs",
-      "bytes": 27251,
-      "sha256": "9d06490bac55e1f40787ad87ad452fe8ea4a3da6ca102c139f30badfb616e681",
+      "bytes": 28104,
+      "sha256": "b9e8a460cdd934f63fbdde3b8492320ec62d0748553f8ff81a7458d86ff7653c",
       "family": "common-action-file"
     },
     {
@@ -794,218 +782,224 @@
     },
     {
       "path": "tests/upstream_prism/reference_chat.rs",
-      "bytes": 286307,
-      "sha256": "4114bca11d397b8d6056c47f512804447be2ec9fb7dbdde16ab696170148e670",
+      "bytes": 286033,
+      "sha256": "0e8b198de8c2dda65a70abbe0383ed3a15124243e53a8dea6d4e8c64e7daea8d",
       "family": "common-chat"
     },
     {
       "path": "tests/upstream_prism/reference_chat_analysis.rs",
-      "bytes": 35824,
-      "sha256": "d32019313455c523644ed86a618934e0cf10b690f4b359bda3a55a593c72fd00",
+      "bytes": 36741,
+      "sha256": "01bcd3e4010acadb08a21cdcd52c8e738bfd05da6a2ad5b8beebe084d0ef7e46",
       "family": "common-chat-analysis"
     },
     {
       "path": "tests/upstream_prism/reference_chat_auto.rs",
-      "bytes": 120660,
-      "sha256": "47771545d999a0b6fe2346ad0451220e8ae0ef2730528d6edbbb42ffa021f4a4",
+      "bytes": 120654,
+      "sha256": "0c2d8dcfef2694a99a9d2d22b4d1e6d906974f58cbe7630be9d67dca642a0f10",
       "family": "common-chat-auto"
     },
     {
       "path": "tests/upstream_prism/reference_chat_parser.rs",
-      "bytes": 105097,
-      "sha256": "04af371cdb4d400464843263f0fd0b873ade754a5aa370758bc58181a525077a",
+      "bytes": 105365,
+      "sha256": "9ea9556677e2d6b25694c626f259125dab70d5251f08e7023232e4625b7ea659",
       "family": "common-chat-parser"
     },
     {
       "path": "tests/upstream_prism/reference_chat_templates.rs",
-      "bytes": 67160,
-      "sha256": "4c364706c8e916c5349a0765e4a47152c0f1e4ea5ce9af1f6fa0b3284817b019",
+      "bytes": 67154,
+      "sha256": "b4548c173376903730d1dcab912794e90ea4b9df695a308e1df1551ec21d3e8c",
       "family": "common-chat-templates"
     },
     {
       "path": "tests/upstream_prism/reference_codec.rs",
-      "bytes": 239538,
-      "sha256": "e77d9228a788d3a00d0a7e551074aa4a7f66a9ae6ce905690277f25c376d3377",
+      "bytes": 239445,
+      "sha256": "63524df09b3cbc02320938ae79f204459917ad6580f78b9516338edfe493ccf8",
       "family": "common-codec"
     },
     {
       "path": "tests/upstream_prism/reference_codec_buffers.rs",
-      "bytes": 81254,
-      "sha256": "633ba3f19bb683db486df2b9fd30e6befdf7bb5b29df638c298a7cfe40b29d41",
+      "bytes": 81207,
+      "sha256": "e4428c24316f8f78eb94a68046ab519a3dcd87666303d10914f1eb04ed1ec31a",
       "family": "common-codec-buffers"
     },
     {
       "path": "tests/upstream_prism/reference_dspark_logsnr.rs",
-      "bytes": 40123,
-      "sha256": "692c5f57e95f3490015a3d691ba565b204ec13dd4ff90ae40a371056e1afcc0b",
+      "bytes": 40117,
+      "sha256": "d1ec6e8d6b4c06ed0c4a313e9cc2b995dca564a7cba014ece51f2cd7e15d05cf",
       "family": "common-dspark"
     },
     {
+      "path": "tests/upstream_prism/reference_ggml.rs",
+      "bytes": 10278,
+      "sha256": "d21a53ce79ff71b520d06d3f073c2b3665479e06d592450d8a32c61377e9fafd",
+      "family": "upstream-contracts"
+    },
+    {
       "path": "tests/upstream_prism/reference_gguf.rs",
-      "bytes": 41223,
-      "sha256": "f565404757b32113b40884e3c61472de8ce873cd50eee8f48636b47fe17a9bff",
+      "bytes": 41217,
+      "sha256": "bd61abb3ffad9ea5c04519fe63db7c0740137a7f7f05afd63f6144a9e7e6d14b",
       "family": "common-gguf"
     },
     {
       "path": "tests/upstream_prism/reference_grammar.rs",
-      "bytes": 46134,
-      "sha256": "4f313cdc388c4c082740ed166e757fbcf5cee9fed821fc6e94e8cef97543f2d3",
+      "bytes": 46128,
+      "sha256": "7830d07584d07b7bb4ada1b562e78e6f2810861cfd5d01d912018554c29c4150",
       "family": "common-grammar"
     },
     {
       "path": "tests/upstream_prism/reference_grammar_parser.rs",
-      "bytes": 24215,
-      "sha256": "8141986943db41738aa92c9f9797c79a73ecbb107626a9345c13d7a9e31d3407",
+      "bytes": 24209,
+      "sha256": "f836b80a7ea9e5f2b7fd431954cc34078d85d4b33d597cba943bcf6873887f6d",
       "family": "common-grammar-parser"
     },
     {
       "path": "tests/upstream_prism/reference_jinja.rs",
-      "bytes": 197647,
-      "sha256": "4207b42321951faddabbdb841a144c702c5782d8954851bc65531171b308177d",
+      "bytes": 197641,
+      "sha256": "e63bb05786ccb79fb2b07327426f2f5ff881a499e669440d8f558930d2036474",
       "family": "common-jinja"
     },
     {
       "path": "tests/upstream_prism/reference_json_schema.rs",
-      "bytes": 84278,
-      "sha256": "f8caf8e55d90c73e3d76d8fb28c81fccdd7e105ae32d5ac505306f05dfbe73f6",
+      "bytes": 84289,
+      "sha256": "f499e4bfbe5e88abbb72f16b1a6ab68ff557365b85e1d5a833dd1eceef73280c",
       "family": "common-json-schema"
     },
     {
       "path": "tests/upstream_prism/reference_llguidance.rs",
-      "bytes": 36578,
-      "sha256": "410f8341456e9a49ed525c5ae86532e967ee3182b02dba1172bc7369fa8c2e73",
+      "bytes": 37509,
+      "sha256": "2f084ed599fefa8fff39d5a49e6451791297f5db0ee193f444467d8d0f8e2b97",
       "family": "common-llguidance"
     },
     {
       "path": "tests/upstream_prism/reference_llguidance/candidates.rs",
-      "bytes": 10339,
-      "sha256": "a1c05155500b3fa4aaa43191e70e9ebd773c2103a1daa17eee14d1c46338dae8",
+      "bytes": 10637,
+      "sha256": "22aafbc4bda682bd3a64400679734effa048a8b673fd34f89f008e1991971820",
       "family": "common-llguidance"
     },
     {
       "path": "tests/upstream_prism/reference_llguidance/grammar.rs",
-      "bytes": 38240,
-      "sha256": "8cd190991e29956b42a25b2970fd1dfc2a229e6fe543b15035bd414d590a8921",
+      "bytes": 39415,
+      "sha256": "b9e55444b883c8a45f080c51b6ee92f2f1b444b673082fe9465e49fb370cae88",
       "family": "common-llguidance"
     },
     {
       "path": "tests/upstream_prism/reference_llguidance/grammar_schema.rs",
-      "bytes": 33219,
-      "sha256": "200bee8b81316d99420c2d4a332c851d563bc084a05bf2b4396f3d0f2547f2db",
+      "bytes": 34205,
+      "sha256": "a074fc10072298c27029e6a3317bc2e6a1438cf7e08bd0ac40c270d508294694",
       "family": "common-llguidance"
     },
     {
       "path": "tests/upstream_prism/reference_llguidance/json_ast.rs",
-      "bytes": 14785,
-      "sha256": "29bded29474ee6e27ae58232674b646d74d84ebb72b3d02c1eeb5fb9f4f34643",
+      "bytes": 15279,
+      "sha256": "ae9252f5fcff6f7ca67256f8adefe8dacda46d0d760541592449554d86da26d3",
       "family": "common-llguidance"
     },
     {
       "path": "tests/upstream_prism/reference_logging.rs",
-      "bytes": 12373,
-      "sha256": "b4a925d6b43397c2eab73693c1eefa7372877bb8b5ea34a3cd8502b700a8d46a",
+      "bytes": 12367,
+      "sha256": "d42319132ad6558f1f733a698686389801cfa351b51ea7b6bfd800fe89d49b6f",
       "family": "common-concurrency"
     },
     {
       "path": "tests/upstream_prism/reference_model_resolution.rs",
-      "bytes": 112942,
-      "sha256": "26535c8f0ee6c294acefc7a1343c4891827621fdeda1c3804a1e51b7bf6dff82",
+      "bytes": 112940,
+      "sha256": "ce6ecb30318bc8082cce49b90c293a5593f46b09de3a4f864bdd55729b84cc8e",
       "family": "common-model-resolution"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime.rs",
-      "bytes": 4491,
-      "sha256": "a7917b64e5d417dbc8fea74b5d718b5d0ee87924adfba6e3ef596c2006ef38ab",
+      "bytes": 4628,
+      "sha256": "8318c83fd7808a7558406fa3c7f040c481f1c77635af1c75392cd04a8cd79f82",
       "family": "common-model-runtime"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/architectures.rs",
-      "bytes": 5732,
-      "sha256": "7af45c533001111e7b4c3085e7188a32d116c3532b7b5ff99f22896e107e6793",
+      "bytes": 5897,
+      "sha256": "aef4c29b6ce659b3297d6ee10ad100769ec2795d8747c20af44efd862a6266d7",
       "family": "common-generated-model"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/dspark.rs",
-      "bytes": 33305,
-      "sha256": "33c914bfed7df48f489d293b411587c82060b0813a77214ebb35ab89c580cba2",
+      "bytes": 34282,
+      "sha256": "4fdebbeffdbe6eb18fe165d6787f02190f9c2e242911b80bb963c063d72442b6",
       "family": "common-dspark-runtime"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/forward.rs",
-      "bytes": 50172,
-      "sha256": "3dd873774e0d79f0262aa5e14148fcb86e1677581f6d804df3c9eedc8e056196",
+      "bytes": 51627,
+      "sha256": "822c014aff2cf71faa8fa5a86823a60291cc269bb59cb9ea461109f65a7de5fe",
       "family": "common-context-graph"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/gguf_model.rs",
-      "bytes": 37526,
-      "sha256": "2831a96ca0ea43bd7be97932a9b2be699a4da1215accdb40f4af8be5346dd537",
+      "bytes": 38636,
+      "sha256": "1a529983c95d5c850869bbf1ed0e02771ca5266007f9bd6cd573acedeb7605b2",
       "family": "common-generated-model"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/llg_vocab.rs",
-      "bytes": 11987,
-      "sha256": "2866e28b4ee5a6f5792685889cb70547f42629198ffa853aa2d32a175f5a388b",
+      "bytes": 12314,
+      "sha256": "441715296f0e895df901ea9bffd8912c9987ca74e13a8d114fe4e4d067449d61",
       "family": "common-vocab-session"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/lora_merge.rs",
-      "bytes": 4291,
-      "sha256": "ef0175955e70175d364e1f24bacf4d2414d909a2338c39a9d494d38aa1634cfc",
+      "bytes": 4405,
+      "sha256": "3341fbf84b3942b53876f16c5cc6098670c0cc65ab7127da4a0b33cc67fea30c",
       "family": "common-model-runtime"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/params.rs",
-      "bytes": 9434,
-      "sha256": "71da7d7bda9cabdf1b4e7269a5ffac4f91193a19ae651026cd3f4f52745b4e51",
+      "bytes": 9716,
+      "sha256": "476ba237e0adba1190c46c96d23c9904d4772fecaa63fd8c3e07412dda8e35bd",
       "family": "common-model-runtime"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/sampler.rs",
-      "bytes": 32523,
-      "sha256": "1e9d5b67c9537e626e4bf79818c8c87a29108a8ca579b9fcf3b856962fe9c09f",
+      "bytes": 33588,
+      "sha256": "3e21453221f9e63aeda71cd96c35ea16a7460acc1ae445bf559432a34b7a4bfd",
       "family": "common-backend-sampler"
     },
     {
       "path": "tests/upstream_prism/reference_model_runtime/session.rs",
-      "bytes": 46916,
-      "sha256": "fd8656d414056e8b03f0f5c1970ad82ed8838789d3834d405ef2a113a64a16e5",
+      "bytes": 48230,
+      "sha256": "3ef10c39edfc3ca6a390ad7e9216ba03c0d1cec2cc42b522235a07bdddd1c9a5",
       "family": "common-model-runtime"
     },
     {
       "path": "tests/upstream_prism/reference_mtmd.rs",
-      "bytes": 13401,
-      "sha256": "d4af35055726b97e8307b01159dfaaf6c20d3f200579db24d2514da72d66beb8",
+      "bytes": 13395,
+      "sha256": "b302a08c125f00d54bb16375cfe2f1b11eff56fa882f32e633b749922f359d9f",
       "family": "common-mtmd"
     },
     {
       "path": "tests/upstream_prism/reference_mtmd_chunks.rs",
-      "bytes": 24608,
-      "sha256": "11c5bc62a3b28436f925374cf2be295cd926b3234987fc79cd4e4a29e9cd47b7",
+      "bytes": 24602,
+      "sha256": "18bb6aa7a1ff547ad069be2068fab019bbc81eafcbd7ef8493053c922410f065",
       "family": "common-mtmd-chunks"
     },
     {
       "path": "tests/upstream_prism/reference_optimizer.rs",
-      "bytes": 94476,
-      "sha256": "804286af5476ba3ef23bf7450a124daa8461580c21c1fd0fabd7ebbe2f356caa",
+      "bytes": 94470,
+      "sha256": "63da6eb36e79c16813b168cb420b3680c605ff9416544877e022cc81fe657769",
       "family": "common-optimizer"
     },
     {
       "path": "tests/upstream_prism/reference_peg.rs",
-      "bytes": 136274,
-      "sha256": "c116dc334057fed1d7a6e29772b690e67f84e6003818a888d04b4d255eba033f",
+      "bytes": 136392,
+      "sha256": "16dbc8f06c89410de18339c6cea41a279fa2a6b2eaaa00b6ea703fe02f8b8fa3",
       "family": "common-peg"
     },
     {
       "path": "tests/upstream_prism/reference_provider.rs",
-      "bytes": 18645,
-      "sha256": "1598bb6d4c200e828c52b4df37b896231fbd8f9610cbfd00de66a8c81721da84",
+      "bytes": 18911,
+      "sha256": "2841271fac8b93a5386aca7b8e0d30246cedaa37605625d43bcb365ee5c8e9f2",
       "family": "upstream-contracts"
     },
     {
       "path": "tests/upstream_prism/reference_public_c_abi.rs",
-      "bytes": 8916,
-      "sha256": "64617491f1ea45d1d8acacd30521d3d499a454551ad960a18b3ccfe42f0b63f0",
+      "bytes": 8898,
+      "sha256": "68b74ecd5a84066fa62224359d9ca7d4bb3911c5aeb6edb4aa039e036ed0060c",
       "family": "common-public-c-abi"
     },
     {
@@ -1016,20 +1010,20 @@
     },
     {
       "path": "tests/upstream_prism/reference_reasoning.rs",
-      "bytes": 17837,
-      "sha256": "11eb2d6efa010e0e854e15c72f1f90ec5b41f24445cfad8b41edd0e1b58cda9c",
+      "bytes": 17819,
+      "sha256": "d43648ec784ae7717422d265e8a0dfaa867c555a28f008e9edc712879ddf1db7",
       "family": "common-reasoning-budget"
     },
     {
       "path": "tests/upstream_prism/reference_sampling.rs",
-      "bytes": 47821,
-      "sha256": "a4eacd00e1c026ab45b0d48dc2b7cbb60e66fa267cde91274bcc8155a9376c25",
+      "bytes": 47815,
+      "sha256": "7eaec1ff962b750406d229b6b5cbb90871e9163f2a0590ca36f7128365880bc6",
       "family": "common-sampling"
     },
     {
       "path": "tests/upstream_prism/reference_tensor_graph.rs",
-      "bytes": 70773,
-      "sha256": "aafee586f2c5ed9ae0df838bf380b960942bb296d593cf35a3b0070431e18c20",
+      "bytes": 70767,
+      "sha256": "53e5397e220e4a2a14827973760c5c7e950c95b097ff45da8485e86f89cf747a",
       "family": "common-tensor-graph"
     },
     {
@@ -1046,26 +1040,26 @@
     },
     {
       "path": "tests/upstream_prism/reference_vocab.rs",
-      "bytes": 23427,
-      "sha256": "f2f45ed1bc602346a2b8e7259f3059afeef91056faf029114d5e1ae2053c802e",
+      "bytes": 24049,
+      "sha256": "32097c7581df136ef49872233c179c420a2f8957d7b5479f5f373858d627f6f5",
       "family": "common-vocab"
     },
     {
       "path": "tests/upstream_prism/reference_vocab/algorithms.rs",
-      "bytes": 41681,
-      "sha256": "348056ae9ca70cf74ef53393e3d04108e4d7fe6c3b61bf0eeeea003efc045d43",
+      "bytes": 44161,
+      "sha256": "78c2a8b88675a2572995642b9b454a8fe0a2ceacebcb3b2582d9bc546d842be8",
       "family": "common-vocab"
     },
     {
       "path": "tests/upstream_prism/reference_vocab/gguf.rs",
-      "bytes": 9984,
-      "sha256": "b208271eb9e7055ad683a9e11a21aa2ee7788ddc89e5c193ed583b1035bae9d2",
+      "bytes": 10297,
+      "sha256": "a93958ecbb16bd8ce3c21d24ad4cd82c878bc2d934fdaa3f4f154b4b0301be71",
       "family": "common-vocab"
     },
     {
       "path": "tests/upstream_prism/reference_vocab/pretokenizer.rs",
-      "bytes": 5441,
-      "sha256": "072b013ea7bb399f3342fbecdb628830d258e103d0387e8c72d65a9ade994841",
+      "bytes": 5589,
+      "sha256": "1face721f03629ae413f0d0bdf5d5568d4d1bf40a67276937df7fa4a45fea498",
       "family": "common-vocab"
     },
     {
@@ -1094,8 +1088,8 @@
     },
     {
       "path": "tools/codec-probe/Cargo.toml",
-      "bytes": 880,
-      "sha256": "606e296ddef9ad73e6341eb2f993d10c0f1e214d896b0354d26303728b927439",
+      "bytes": 921,
+      "sha256": "2ddadfb6cf9dfa53fde8e4939ee8e123cc71a5489e79c0ca93bbdda7c2e4ade0",
       "family": "external-native"
     },
     {
@@ -1105,39 +1099,9 @@
       "family": "external-native"
     },
     {
-      "path": "tools/prism/CMakeLists.txt",
-      "bytes": 1202,
-      "sha256": "ea3c31dcbd3c8655cef36ae7abd7273fa121ac2b7dabc21a973146393e207a6f",
-      "family": "native-build"
-    },
-    {
       "path": "tools/prism/Cargo.toml",
-      "bytes": 790,
-      "sha256": "fcc48d2b81e927db845369af327eb53b18fff8fdbde45cc40da545c93f33130f",
-      "family": "native-build"
-    },
-    {
-      "path": "tools/prism/build.rs",
-      "bytes": 4285,
-      "sha256": "13ae0d33f3177538c41856fa41382ee1e388c5eed67d16f32105f0a97fe9b11b",
-      "family": "native-build"
-    },
-    {
-      "path": "tools/prism/src/loader.rs",
-      "bytes": 16929,
-      "sha256": "cc47295174dec551e51b0983cc46e94995b8d946542e097b5a9fa0ca93782f20",
-      "family": "native-build"
-    },
-    {
-      "path": "tools/prism/upstream/Apply-ReferencePatch.cmake",
-      "bytes": 1556,
-      "sha256": "1c50647d8334c59aaf1bdc004f790ef0c68766d274e1bb24f69dec2f25aa5b31",
-      "family": "native-build"
-    },
-    {
-      "path": "tools/prism/upstream/CMakeLists.txt",
-      "bytes": 1132,
-      "sha256": "eebaec09de0c2ad53cb0bd107dbb9121eeae8a1b2d167d80ab62dca1bf9c9412",
+      "bytes": 429,
+      "sha256": "a2227f2bede2e7d07f203c3c7b55b295e2190a454f53694cd171433a0688c225",
       "family": "native-build"
     },
     {
@@ -1147,22 +1111,10 @@
       "family": "external-native"
     },
     {
-      "path": "tools/prism/upstream/RustBridge.cmake",
-      "bytes": 3794,
-      "sha256": "0c52498ee58c75d99630bb2097da4b2c896d388b1df3b637cdd058b153e936d8",
-      "family": "native-build"
-    },
-    {
       "path": "tools/prism/upstream/baseline.json",
       "bytes": 7240,
       "sha256": "d8c75c5207a2cde0d250db32262be32d124d70bbbca54f254a67b9b5be6d1779",
       "family": "upstream-contracts"
-    },
-    {
-      "path": "tools/prism/upstream/bridge/native.rs",
-      "bytes": 7205,
-      "sha256": "6df2f8016b891ab19945a8bf5b0ef37cb83fcbc79151584177fbc2f7c51995d0",
-      "family": "native-build"
     },
     {
       "path": "tools/prism/upstream/catalog.json",
@@ -1178,8 +1130,8 @@
     },
     {
       "path": "tools/prism/upstream/migration.json",
-      "bytes": 47951,
-      "sha256": "c217438e6b3e0694c89a080286615eeddf4eaee97bfe29044c6d3a8df3fc69c3",
+      "bytes": 48056,
+      "sha256": "bfb353964b5b35739254ade465f1c614ce7d04bb79b5df005106beada39105c2",
       "family": "upstream-contracts"
     },
     {
