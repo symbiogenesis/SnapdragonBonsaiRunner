@@ -196,6 +196,47 @@ fn open_query_sync(pid: u32) -> io::Result<Option<OwnedHandle>> {
     owned(raw).map(Some)
 }
 
+fn query_rm_list_with_retry<T>(
+    make_zero: impl Fn() -> T,
+    mut query: impl FnMut(&mut Vec<T>, &mut u32, &mut u32) -> u32,
+) -> io::Result<Vec<T>> {
+    let mut needed = 0_u32;
+    let mut count = 16_u32;
+    let mut list = Vec::new();
+    let mut succeeded = false;
+    for _ in 0..MAX_RM_RETRIES {
+        let capacity = usize::try_from(count)
+            .map_err(|_| invalid("Restart Manager buffer count overflow."))?
+            .min(MAX_LOCK_HOLDERS);
+        list.resize_with(capacity, &make_zero);
+        let mut requested = u32::try_from(list.len())
+            .map_err(|_| invalid("Restart Manager buffer count overflow."))?;
+        let status = query(&mut list, &mut needed, &mut requested);
+        if status == 0 {
+            let returned = usize::try_from(requested)
+                .map_err(|_| invalid("Restart Manager count overflow."))?
+                .min(list.len());
+            list.truncate(returned);
+            succeeded = true;
+            break;
+        }
+        if status == ERROR_MORE_DATA {
+            if usize::try_from(needed).is_ok_and(|n| n > MAX_LOCK_HOLDERS) {
+                return Err(invalid("Lock holder inventory exceeds its fixed bound."));
+            }
+            count = needed.max(1);
+            continue;
+        }
+        return Err(win32_error(status, "Restart Manager query failed."));
+    }
+    if !succeeded {
+        return Err(io::Error::other(
+            "Restart Manager lock-holder list changed repeatedly.",
+        ));
+    }
+    Ok(list)
+}
+
 pub(crate) fn file_lock_holders(path: &Path) -> io::Result<Vec<ProcessIdentity>> {
     let path_wide = validated_wide(path, "Lock path contains an interior NUL.")?;
     let library =
@@ -238,50 +279,19 @@ pub(crate) fn file_lock_holders(path: &Path) -> io::Result<Vec<ProcessIdentity>>
         ));
     }
 
-    let mut needed = 0_u32;
-    let mut count = 16_u32;
-    let mut list = Vec::new();
-    let mut succeeded = false;
-    for _ in 0..MAX_RM_RETRIES {
-        let capacity = usize::try_from(count)
-            .map_err(|_| invalid("Restart Manager buffer count overflow."))?
-            .min(MAX_LOCK_HOLDERS);
-        list.resize_with(capacity, RmProcessInfo::default);
-        let mut requested = u32::try_from(list.len())
-            .map_err(|_| invalid("Restart Manager buffer count overflow."))?;
+    let list = query_rm_list_with_retry(RmProcessInfo::default, |list, needed, requested| {
         let mut reboot_reasons = 0_u32;
         // SAFETY: `list` holds `requested` writable `RmProcessInfo` entries and `needed`/`reboot_reasons` are live.
-        let status = unsafe {
+        unsafe {
             get_list(
                 session.handle,
-                &raw mut needed,
-                &raw mut requested,
+                &raw mut *needed,
+                &raw mut *requested,
                 list.as_mut_ptr(),
                 &raw mut reboot_reasons,
             )
-        };
-        if status == 0 {
-            let returned = usize::try_from(requested)
-                .map_err(|_| invalid("Restart Manager count overflow."))?
-                .min(list.len());
-            list.truncate(returned);
-            succeeded = true;
-            break;
         }
-        if status == ERROR_MORE_DATA {
-            if usize::try_from(needed).is_ok_and(|n| n > MAX_LOCK_HOLDERS) {
-                return Err(invalid("Lock holder inventory exceeds its fixed bound."));
-            }
-            count = needed.max(1);
-            continue;
-        }
-        return Err(win32_error(status, "Restart Manager query failed."));
-    }
-    if !succeeded {
-        return Err(io::Error::other(
-            "Restart Manager lock-holder list changed repeatedly.",
-        ));
-    }
+    })?;
 
     let mut holders = Vec::new();
     let mut seen = BTreeSet::new();
@@ -556,6 +566,91 @@ fn terminate_verified(handle: &OwnedHandle, sync_handle: &OwnedHandle) -> io::Re
     Ok(())
 }
 
+trait SurvivorOps<H, T> {
+    fn process_exited(&mut self, handle: &H) -> io::Result<bool>;
+    fn open_terminate(&mut self, pid: u32) -> io::Result<Option<T>>;
+    fn creation_file_time(&mut self, term_handle: &T) -> io::Result<u64>;
+    fn terminate_verified(&mut self, term_handle: &T, sync_handle: &H) -> io::Result<()>;
+    fn wait_for_handle(&mut self, handle: &H) -> io::Result<bool>;
+}
+
+struct NativeSurvivorOps {
+    deadline: Instant,
+}
+
+impl SurvivorOps<OwnedHandle, OwnedHandle> for NativeSurvivorOps {
+    fn process_exited(&mut self, handle: &OwnedHandle) -> io::Result<bool> {
+        process_exited(handle)
+    }
+
+    fn open_terminate(&mut self, pid: u32) -> io::Result<Option<OwnedHandle>> {
+        open_terminate(pid)
+    }
+
+    fn creation_file_time(&mut self, term_handle: &OwnedHandle) -> io::Result<u64> {
+        creation_file_time(term_handle)
+    }
+
+    fn terminate_verified(
+        &mut self,
+        term_handle: &OwnedHandle,
+        sync_handle: &OwnedHandle,
+    ) -> io::Result<()> {
+        terminate_verified(term_handle, sync_handle)
+    }
+
+    fn wait_for_handle(&mut self, handle: &OwnedHandle) -> io::Result<bool> {
+        wait_for_handle(handle, self.deadline)
+    }
+}
+
+fn terminate_survivors_with<H, T>(
+    survivors: Vec<(u32, u64, H)>,
+    ops: &mut impl SurvivorOps<H, T>,
+) -> io::Result<()> {
+    let mut first_error: Option<io::Error> = None;
+    for (pid, expected_creation, sync_handle) in survivors {
+        if ops.process_exited(&sync_handle)? {
+            continue;
+        }
+        match ops.open_terminate(pid) {
+            Ok(Some(term_handle)) => match ops.creation_file_time(&term_handle) {
+                Ok(creation) if creation == expected_creation => {
+                    if let Err(error) = ops.terminate_verified(&term_handle, &sync_handle)
+                        && !ops.process_exited(&sync_handle)?
+                    {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                        continue;
+                    }
+                }
+                Ok(_) => continue,
+                Err(error) => {
+                    if !ops.process_exited(&sync_handle)? && first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    continue;
+                }
+            },
+            Ok(None) => continue,
+            Err(error) => {
+                if !ops.process_exited(&sync_handle)? && first_error.is_none() {
+                    first_error = Some(error);
+                }
+                continue;
+            }
+        }
+        if !ops.wait_for_handle(&sync_handle)? && first_error.is_none() {
+            first_error = Some(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Timed out waiting for older process descendants to exit.",
+            ));
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 pub(crate) fn terminate_process_tree(
     pid: u32,
     expected_creation_file_time: u64,
@@ -601,51 +696,16 @@ pub(crate) fn terminate_process_tree(
     let mut survivors = Vec::new();
     for descendant in descendants {
         if !wait_for_handle(&descendant.handle, grace_deadline)? {
-            survivors.push(descendant);
-        }
-    }
-
-    let mut first_error: Option<io::Error> = None;
-    for descendant in survivors {
-        if process_exited(&descendant.handle)? {
-            continue;
-        }
-        match open_terminate(descendant.pid) {
-            Ok(Some(term_handle)) => match creation_file_time(&term_handle) {
-                Ok(creation) if creation == descendant.creation_file_time => {
-                    if let Err(error) = terminate_verified(&term_handle, &descendant.handle)
-                        && !process_exited(&descendant.handle)?
-                    {
-                        if first_error.is_none() {
-                            first_error = Some(error);
-                        }
-                        continue;
-                    }
-                }
-                Ok(_) => continue,
-                Err(error) => {
-                    if !process_exited(&descendant.handle)? && first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                    continue;
-                }
-            },
-            Ok(None) => continue,
-            Err(error) => {
-                if !process_exited(&descendant.handle)? && first_error.is_none() {
-                    first_error = Some(error);
-                }
-                continue;
-            }
-        }
-        if !wait_for_handle(&descendant.handle, deadline)? && first_error.is_none() {
-            first_error = Some(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Timed out waiting for older process descendants to exit.",
+            survivors.push((
+                descendant.pid,
+                descendant.creation_file_time,
+                descendant.handle,
             ));
         }
     }
-    first_error.map_or(Ok(()), Err)
+
+    let mut ops = NativeSurvivorOps { deadline };
+    terminate_survivors_with(survivors, &mut ops)
 }
 
 #[cfg(test)]
@@ -776,6 +836,139 @@ mod tests {
             assert!(process_exited(&descendant.handle)?);
         }
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn rm_get_list_retries_more_data_truncates_and_fails_closed_on_exhaustion() -> io::Result<()> {
+        // Growth on ERROR_MORE_DATA then truncation on status 0.
+        let mut calls = 0_usize;
+        let result = query_rm_list_with_retry(
+            || 0_u32,
+            |list, needed, requested| {
+                calls += 1;
+                if calls == 1 {
+                    *needed = 24;
+                    ERROR_MORE_DATA
+                } else {
+                    assert!(list.len() >= 24);
+                    for (idx, slot) in list.iter_mut().take(3).enumerate() {
+                        *slot = u32::try_from(idx + 1).unwrap_or(0);
+                    }
+                    *requested = 3;
+                    0
+                }
+            },
+        )?;
+        assert_eq!(calls, 2);
+        assert_eq!(result, [1, 2, 3]);
+
+        // Persistent ERROR_MORE_DATA across all MAX_RM_RETRIES fails closed.
+        let mut exhaust_calls = 0_usize;
+        let exhausted = query_rm_list_with_retry(
+            || 0_u32,
+            |_, needed, _| {
+                exhaust_calls += 1;
+                *needed = 16;
+                ERROR_MORE_DATA
+            },
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected Retry exhaustion error"))?;
+        assert_eq!(exhaust_calls, MAX_RM_RETRIES);
+        assert_eq!(exhausted.kind(), io::ErrorKind::Other);
+
+        // Non-retryable status returns immediately.
+        let mut fail_calls = 0_usize;
+        let failed = query_rm_list_with_retry(
+            || 0_u32,
+            |_, _, _| {
+                fail_calls += 1;
+                5
+            },
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected immediate error"))?;
+        assert_eq!(fail_calls, 1);
+        assert!(failed.raw_os_error().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn terminate_survivors_ignores_exited_errors_continues_and_returns_first_error()
+    -> io::Result<()> {
+        #[derive(Default)]
+        struct FakeOps {
+            exited_after_open: BTreeSet<u32>,
+            still_running: BTreeSet<u32>,
+            reused_pids: std::collections::BTreeMap<u32, u64>,
+            open_err_pids: BTreeSet<u32>,
+            terminate_err_pids: BTreeSet<u32>,
+            wait_timeout_pids: BTreeSet<u32>,
+            terminated: Vec<u32>,
+        }
+        impl SurvivorOps<u32, u32> for FakeOps {
+            fn process_exited(&mut self, pid: &u32) -> io::Result<bool> {
+                Ok(!self.still_running.contains(pid))
+            }
+            fn open_terminate(&mut self, pid: u32) -> io::Result<Option<u32>> {
+                if self.exited_after_open.remove(&pid) {
+                    self.still_running.remove(&pid);
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                if self.open_err_pids.contains(&pid) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("open blocked for {pid}"),
+                    ));
+                }
+                Ok(Some(pid))
+            }
+            fn creation_file_time(&mut self, pid: &u32) -> io::Result<u64> {
+                Ok(self.reused_pids.get(pid).copied().unwrap_or(100))
+            }
+            fn terminate_verified(&mut self, pid: &u32, _sync: &u32) -> io::Result<()> {
+                self.terminated.push(*pid);
+                if self.terminate_err_pids.contains(pid) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Other,
+                        format!("terminate blocked for {pid}"),
+                    ));
+                }
+                Ok(())
+            }
+            fn wait_for_handle(&mut self, pid: &u32) -> io::Result<bool> {
+                Ok(!self.wait_timeout_pids.contains(pid))
+            }
+        }
+
+        // Case A: exited-during-open PermissionDenied is ignored and PID reuse skips termination.
+        let mut ops = FakeOps::default();
+        ops.still_running.extend([10, 20, 30]);
+        ops.exited_after_open.insert(10);
+        ops.reused_pids.insert(20, 999);
+        terminate_survivors_with(vec![(10, 100, 10), (20, 100, 20), (30, 100, 30)], &mut ops)?;
+        assert_eq!(ops.terminated, [30]);
+
+        // Case B: first survivor open fails, second survivor STILL gets terminated, first error returned.
+        let mut ops = FakeOps::default();
+        ops.still_running.extend([11, 22]);
+        ops.open_err_pids.insert(11);
+        let err = terminate_survivors_with(vec![(11, 100, 11), (22, 100, 22)], &mut ops)
+            .err()
+            .ok_or_else(|| io::Error::other("expected error from survivor 11"))?;
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(ops.terminated, [22]);
+
+        // Case C: wait timeout on survivor 1 does not skip survivor 2 and returns TimedOut.
+        let mut ops = FakeOps::default();
+        ops.still_running.extend([31, 32]);
+        ops.wait_timeout_pids.insert(31);
+        let err = terminate_survivors_with(vec![(31, 100, 31), (32, 100, 32)], &mut ops)
+            .err()
+            .ok_or_else(|| io::Error::other("expected TimedOut error"))?;
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(ops.terminated, [31, 32]);
         Ok(())
     }
 }

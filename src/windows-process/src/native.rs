@@ -1470,6 +1470,21 @@ fn resume_owned(
     }
 }
 
+fn classify_failed_start_wait(
+    wait_status: u32,
+    terminate_error: Option<io::Error>,
+    wait_error: impl FnOnce() -> io::Error,
+) -> io::Result<()> {
+    match wait_status {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "failed worker startup did not terminate",
+        )),
+        _ => Err(terminate_error.unwrap_or_else(wait_error)),
+    }
+}
+
 fn terminate_failed_start(
     process: &OwnedHandle,
     job: &OwnedHandle,
@@ -1488,19 +1503,8 @@ fn terminate_failed_start(
     let milliseconds = u32::try_from(remaining.as_millis())
         .map_err(|_| invalid("failed-start wait interval exceeds the native bound"))?;
     // SAFETY: Wait only on the same live root handle, with a bounded timeout.
-    match unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) } {
-        WAIT_OBJECT_0 => (),
-        WAIT_TIMEOUT => {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "failed worker startup did not terminate",
-            ));
-        }
-        _ => {
-            let wait_error = io::Error::last_os_error();
-            return Err(terminate_error.unwrap_or(wait_error));
-        }
-    }
+    let wait_status = unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) };
+    classify_failed_start_wait(wait_status, terminate_error, io::Error::last_os_error)?;
     // Closing the parent's child endpoints precedes this call. Captures then
     // drain through EOF and join using the remainder of the same allowance.
     #[cfg(feature = "containment")]
@@ -2281,6 +2285,47 @@ mod section_tests {
         drop(empty);
         drop(file);
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod failed_start_tests {
+    use super::*;
+
+    #[test]
+    fn failed_start_wait_preserves_terminate_and_wait_errors() -> io::Result<()> {
+        classify_failed_start_wait(WAIT_OBJECT_0, None, || io::Error::other("unused"))?;
+        classify_failed_start_wait(
+            WAIT_OBJECT_0,
+            Some(io::Error::from(io::ErrorKind::PermissionDenied)),
+            || io::Error::other("unused"),
+        )?;
+
+        let timeout_err =
+            classify_failed_start_wait(WAIT_TIMEOUT, None, || io::Error::other("unused"))
+                .err()
+                .ok_or_else(|| io::Error::other("expected timeout error"))?;
+        assert_eq!(timeout_err.kind(), io::ErrorKind::TimedOut);
+
+        let term_priority_err = classify_failed_start_wait(
+            u32::MAX,
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "terminate failed",
+            )),
+            || io::Error::new(io::ErrorKind::InvalidInput, "wait failed"),
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("expected terminate error"))?;
+        assert_eq!(term_priority_err.kind(), io::ErrorKind::PermissionDenied);
+
+        let wait_fallback_err = classify_failed_start_wait(u32::MAX, None, || {
+            io::Error::new(io::ErrorKind::InvalidInput, "wait failed")
+        })
+        .err()
+        .ok_or_else(|| io::Error::other("expected wait error"))?;
+        assert_eq!(wait_fallback_err.kind(), io::ErrorKind::InvalidInput);
         Ok(())
     }
 }
