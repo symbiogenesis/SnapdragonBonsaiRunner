@@ -239,6 +239,71 @@ struct ParsedWeightsIndex {
     remaining_budget: usize,
 }
 
+fn align_up(position: u64, alignment: u64) -> io::Result<u64> {
+    position
+        .checked_next_multiple_of(alignment)
+        .ok_or_else(invalid)
+}
+
+fn assert_zero_range(
+    source: &mut (impl Read + Seek),
+    start: u64,
+    mut length: u64,
+) -> io::Result<()> {
+    if length == 0 {
+        return Ok(());
+    }
+    source.seek(SeekFrom::Start(start))?;
+    let mut buf = [0_u8; 4096];
+    while length > 0 {
+        let take = usize::try_from(length.min(4096)).map_err(|_| invalid())?;
+        source.read_exact(&mut buf[..take])?;
+        if buf[..take].iter().any(|&byte| byte != 0) {
+            return Err(invalid());
+        }
+        length -= u64::try_from(take).map_err(|_| invalid())?;
+    }
+    Ok(())
+}
+
+fn validate_tight_gguf_layout(
+    source: &mut (impl Read + Seek),
+    file_bytes: u64,
+    parsed: &bonsai_gguf::ParsedIndex,
+) -> io::Result<()> {
+    if parsed.tensors.is_empty() {
+        let aligned = align_up(parsed.data_offset, parsed.alignment)?;
+        if file_bytes < parsed.data_offset || file_bytes > aligned {
+            return Err(invalid());
+        }
+        return assert_zero_range(source, parsed.data_offset, file_bytes - parsed.data_offset);
+    }
+    let mut ranges: Vec<(u64, u64)> = parsed
+        .tensors
+        .values()
+        .map(|tensor| (tensor.offset, tensor.bytes))
+        .collect();
+    ranges.sort_unstable_by_key(|&(offset, _)| offset);
+    if ranges[0].0 != parsed.data_offset {
+        return Err(invalid());
+    }
+    for pair in ranges.windows(2) {
+        let prev_end = pair[0].0.checked_add(pair[0].1).ok_or_else(invalid)?;
+        let expected_next = align_up(prev_end, parsed.alignment)?;
+        if pair[1].0 != expected_next {
+            return Err(invalid());
+        }
+        assert_zero_range(source, prev_end, expected_next - prev_end)?;
+    }
+    let last = ranges.last().ok_or_else(invalid)?;
+    let last_end = last.0.checked_add(last.1).ok_or_else(invalid)?;
+    let aligned_end = align_up(last_end, parsed.alignment)?;
+    if file_bytes < last_end || file_bytes > aligned_end {
+        return Err(invalid());
+    }
+    assert_zero_range(source, last_end, file_bytes - last_end)
+}
+
 fn parse_index(
     source: &mut (impl Read + Seek),
     length: u64,
@@ -257,6 +322,7 @@ fn parse_index(
             err
         }
     })?;
+    validate_tight_gguf_layout(source, length, &parsed)?;
     let metadata = parsed
         .metadata
         .into_iter()
@@ -1637,6 +1703,60 @@ mod tests {
             .retain_mapped_view()
             .ok_or_else(|| io::Error::other("expected mapped view"))?;
         assert_eq!(retained.tensor_f32_mapped("half_vec", &[18])?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn tight_gguf_layout_rejects_trailing_bytes_gaps_and_dirty_padding() -> io::Result<()> {
+        let base = single_tensor_gguf_bytes(&[], 32, 0)?;
+        assert!(parse_gguf_bytes(&base).is_ok());
+
+        // Zero-padded to alignment tail is accepted.
+        let mut padded_tail = base.clone();
+        padded_tail.resize(base.len() - 4 + 32, 0);
+        assert!(parse_gguf_bytes(&padded_tail).is_ok());
+
+        // Non-zero byte inside < alignment tail padding is rejected.
+        let mut dirty_tail = padded_tail.clone();
+        let last = dirty_tail.len() - 1;
+        dirty_tail[last] = 0x5A;
+        assert!(parse_gguf_bytes(&dirty_tail).is_err());
+
+        // Appended payload past alignment boundary is rejected.
+        let mut appended = padded_tail;
+        appended.extend_from_slice(b"MZ_TRAILING_RAT");
+        assert!(parse_gguf_bytes(&appended).is_err());
+
+        // Nonzero gap before first tensor is rejected.
+        let shifted = single_tensor_gguf_bytes(&[], 32, 32)?;
+        assert!(parse_gguf_bytes(&shifted).is_err());
+
+        // Two tensors: valid zero-padded alignment passes, non-zero mid padding or gap fails.
+        let build_two = |second_offset: u64, dirty_mid: bool| -> io::Result<Vec<u8>> {
+            let mut out = b"GGUF".to_vec();
+            out.extend(3_u32.to_le_bytes());
+            out.extend(2_u64.to_le_bytes());
+            out.extend(0_u64.to_le_bytes());
+            for (name, off) in [(b"a", 0_u64), (b"b", second_offset)] {
+                push_kv_str(&mut out, name)?;
+                out.extend(1_u32.to_le_bytes());
+                out.extend(1_u64.to_le_bytes());
+                out.extend(0_u32.to_le_bytes());
+                out.extend(off.to_le_bytes());
+            }
+            let data_start = out.len().next_multiple_of(32);
+            out.resize(
+                data_start + usize::try_from(second_offset).map_err(|_| invalid())? + 4,
+                0,
+            );
+            if dirty_mid {
+                out[data_start + 15] = 0xFF;
+            }
+            Ok(out)
+        };
+        assert!(parse_gguf_bytes(&build_two(32, false)?).is_ok());
+        assert!(parse_gguf_bytes(&build_two(32, true)?).is_err());
+        assert!(parse_gguf_bytes(&build_two(64, false)?).is_err());
         Ok(())
     }
 }

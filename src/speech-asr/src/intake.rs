@@ -10,7 +10,7 @@
 
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, SeekFrom},
 };
 
 #[path = "intake_decoder.rs"]
@@ -157,6 +157,80 @@ fn read_index(
     read_index_with_budget(source, length, MAX_METADATA, cancel)
 }
 
+fn align_up(position: u64, alignment: u64) -> io::Result<u64> {
+    position
+        .checked_next_multiple_of(alignment)
+        .ok_or_else(invalid)
+}
+
+fn assert_zero_range(
+    source: &mut (impl Read + Seek),
+    start: u64,
+    mut length: u64,
+    cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    if length == 0 {
+        return Ok(());
+    }
+    check_cancel(cancel)?;
+    source.seek(SeekFrom::Start(start))?;
+    let mut buf = [0_u8; 4096];
+    while length > 0 {
+        check_cancel(cancel)?;
+        let take = usize::try_from(length.min(4096)).map_err(|_| invalid())?;
+        source.read_exact(&mut buf[..take])?;
+        if buf[..take].iter().any(|&byte| byte != 0) {
+            return Err(invalid());
+        }
+        length -= u64::try_from(take).map_err(|_| invalid())?;
+    }
+    Ok(())
+}
+
+fn validate_tight_gguf_layout(
+    source: &mut (impl Read + Seek),
+    file_bytes: u64,
+    parsed: &bonsai_gguf::ParsedIndex,
+    cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    if parsed.tensors.is_empty() {
+        let aligned = align_up(parsed.data_offset, parsed.alignment)?;
+        if file_bytes < parsed.data_offset || file_bytes > aligned {
+            return Err(invalid());
+        }
+        return assert_zero_range(
+            source,
+            parsed.data_offset,
+            file_bytes - parsed.data_offset,
+            cancel,
+        );
+    }
+    let mut ranges: Vec<(u64, u64)> = parsed
+        .tensors
+        .values()
+        .map(|tensor| (tensor.offset, tensor.bytes))
+        .collect();
+    ranges.sort_unstable_by_key(|&(offset, _)| offset);
+    if ranges[0].0 != parsed.data_offset {
+        return Err(invalid());
+    }
+    for pair in ranges.windows(2) {
+        let prev_end = pair[0].0.checked_add(pair[0].1).ok_or_else(invalid)?;
+        let expected_next = align_up(prev_end, parsed.alignment)?;
+        if pair[1].0 != expected_next {
+            return Err(invalid());
+        }
+        assert_zero_range(source, prev_end, expected_next - prev_end, cancel)?;
+    }
+    let last = ranges.last().ok_or_else(invalid)?;
+    let last_end = last.0.checked_add(last.1).ok_or_else(invalid)?;
+    let aligned_end = align_up(last_end, parsed.alignment)?;
+    if file_bytes < last_end || file_bytes > aligned_end {
+        return Err(invalid());
+    }
+    assert_zero_range(source, last_end, file_bytes - last_end, cancel)
+}
+
 fn read_index_with_budget(
     source: &mut (impl Read + Seek),
     length: u64,
@@ -172,6 +246,7 @@ fn read_index_with_budget(
                     err
                 }
             })?;
+    validate_tight_gguf_layout(source, length, &parsed, cancel)?;
     let metadata = parsed
         .metadata
         .into_iter()

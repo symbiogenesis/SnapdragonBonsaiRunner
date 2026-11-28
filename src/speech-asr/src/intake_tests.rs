@@ -643,3 +643,48 @@ fn rust_asr_intake_pinned_model_index() -> io::Result<()> {
     // complete SHA-256/file guard can establish artifact authenticity.
     validate(&mut file, metadata.len())
 }
+
+#[test]
+fn rust_asr_intake_rejects_trailing_bytes_gaps_and_dirty_padding() -> io::Result<()> {
+    // Exact unpadded end passes.
+    let exact = wire(&[("key", uint(1))], &[("weight", &[1], 0, 0)], 4);
+    assert!(parse(exact.clone()).is_ok());
+
+    // Zero-padded to alignment tail passes.
+    let padded_tail = wire(&[("key", uint(1))], &[("weight", &[1], 0, 0)], 32);
+    assert!(parse(padded_tail.clone()).is_ok());
+
+    // Non-zero byte in < alignment tail padding is rejected.
+    let mut dirty_tail = padded_tail;
+    let last = dirty_tail.len() - 1;
+    dirty_tail[last] = 0xCC;
+    assert!(parse(dirty_tail).is_err());
+
+    // Appended payload past alignment boundary is rejected.
+    let mut appended = exact;
+    appended.extend_from_slice(&[0_u8; 32]);
+    appended.extend_from_slice(b"MZ_TRAILING");
+    assert!(parse(appended).is_err());
+
+    // Unreferenced inter-tensor gap (second tensor at 64 instead of 32) is rejected.
+    assert!(
+        parse(wire(
+            &[("key", uint(1))],
+            &[("a", &[1], 0, 0), ("b", &[1], 0, 64)],
+            68
+        ))
+        .is_err()
+    );
+
+    // Non-zero byte in inter-tensor alignment padding is rejected.
+    let mut dirty_mid = wire(
+        &[("key", uint(1))],
+        &[("a", &[1], 0, 0), ("b", &[1], 0, 32)],
+        36,
+    );
+    assert!(parse(dirty_mid.clone()).is_ok());
+    let mid_pad = dirty_mid.len() - 36 + 15;
+    dirty_mid[mid_pad] = 0x42;
+    assert!(parse(dirty_mid).is_err());
+    Ok(())
+}
