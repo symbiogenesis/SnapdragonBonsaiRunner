@@ -574,9 +574,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-gguf"
-version = "0.1.12"
+version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80b6cf2226becf4b8959d8782fa7046a6c743ca744393b53ae22fd65f70d4f3c"
+checksum = "98bfe25bc888783a5a87b922f8a071a30da3a5733f8226ded01ebe11f9c36faf"
 dependencies = [
  "bonsai-native-hash",
  "hex",
@@ -593,9 +593,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-native-hash"
-version = "0.1.9"
+version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b08d2a66d2d0d8f305cb7740a65280f5590d2b05ccc19a17886943d630842be1"
+checksum = "fc50bcbd031e3fcc4ec0a8c07f79159239efbbd625534877e9019ced3727a920"
 dependencies = [
  "sha2",
  "windows-sys 0.61.2",
@@ -603,9 +603,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-neon-dot"
-version = "0.1.12"
+version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d322fd3f24201a225e53758c08e51140e02245e6e1a148702ba9c03eea8c261"
+checksum = "261137138e06757a051e7da1d6799acb15eaeaa5540aaa4886ba781b6f3e4ed9"
 dependencies = [
  "bonsai-ternary",
 ]
@@ -667,9 +667,9 @@ dependencies = [
 
 [[package]]
 name = "bonsai-ternary"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "911deb7f067ed129decbfd5a64745c6b403365fa52c1b8b8c53f28830fbaa65e"
+checksum = "42033361c0a92743d59b9b668044fc4c4196bf30a37f734b0df371cc294f8a64"
 
 [[package]]
 name = "bonsai-tools"
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-windows-credentials"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bonsai-native-hash",
  "hex",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-windows-process"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "ash",
  "bonsai-neon-dot",
@@ -3486,9 +3486,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
 dependencies = [
  "cfg-if",
  "cpufeatures",
