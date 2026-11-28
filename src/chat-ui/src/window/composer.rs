@@ -1,5 +1,5 @@
 //! Composer layout, draft editing and action dispatch.
-use super::{INPUT_LIMIT, RichText, State, appearance, controls, draft_buffer, egui, error_ui};
+use super::{INPUT_LIMIT, RichText, State, controls, draft_buffer, egui, error_ui};
 
 mod microphone;
 mod queue;
@@ -54,12 +54,9 @@ impl State {
                         ));
                     })
                 } else if has_content && !vision_ok {
-                    response.on_disabled_hover_ui(|ui| {
-                        ui.set_max_width(ui.spacing().tooltip_width);
-                        ui.label(
-                            "Images and videos require the vision projector (mmproj). Remove media attachments or relaunch without --no-mmproj.",
-                        );
-                    })
+                    response.on_disabled_hover_text(
+                        "Images and videos require the vision projector (mmproj). Remove media attachments or relaunch without --no-mmproj.",
+                    )
                 } else {
                     response
                 };
@@ -80,12 +77,9 @@ impl State {
                     .on_hover_text("Send message · Enter");
                 let response =
                     if self.model == super::ModelLifecycle::Ready && has_content && !vision_ok {
-                        response.on_disabled_hover_ui(|ui| {
-                            ui.set_max_width(ui.spacing().tooltip_width);
-                            ui.label(
-                                "Images and videos require the vision projector (mmproj). Remove media attachments or relaunch without --no-mmproj.",
-                            );
-                        })
+                        response.on_disabled_hover_text(
+                            "Images and videos require the vision projector (mmproj). Remove media attachments or relaunch without --no-mmproj.",
+                        )
                     } else {
                         response
                     };
@@ -168,7 +162,7 @@ impl State {
             .id_salt(("composer-scroll", self.active_conversation))
             .max_height((ui.ctx().content_rect().height() * 0.24).clamp(64.0, 160.0))
             .show(ui, |ui| {
-                let output = ui.scope(|ui| self.composer_text_edit(ui)).inner;
+                let output = self.composer_text_edit(ui);
                 self.track_composer_editor(ui, output, label)
             });
         #[cfg(test)]
@@ -187,10 +181,12 @@ impl State {
 
     fn composer_text_edit(&mut self, ui: &mut egui::Ui) -> egui::text_edit::TextEditOutput {
         let hint = self.composer_hint();
-        let id = ui.make_persistent_id("composer");
+        let id = egui::Id::unique(("composer-text", self.active_conversation));
         let mut buffer = draft_buffer::Buffer::new(&mut self.input, ui.ctx(), id, INPUT_LIMIT);
         let mut output = egui::TextEdit::multiline(&mut buffer)
-            .font(egui::FontId::proportional(appearance::text_size(ui.ctx())))
+            .font(egui::FontId::proportional(f32::from(
+                self.appearance.text_size,
+            )))
             .id(id)
             .hint_text(hint)
             .desired_rows(3)
@@ -233,7 +229,7 @@ impl State {
     fn track_composer_editor(
         &mut self,
         ui: &egui::Ui,
-        output: egui::text_edit::TextEditOutput,
+        mut output: egui::text_edit::TextEditOutput,
         label: egui::Id,
     ) -> (egui::Response, Option<egui::Rect>) {
         let response = output.response.response.labelled_by(label);
@@ -244,18 +240,13 @@ impl State {
         let pending_cursor = self.pending_cursor.take();
         let cursor = pending_cursor.or(output.cursor_range);
         if let Some(cursor) = pending_cursor {
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
-                state.cursor.set_char_range(Some(cursor));
-                state.store(ui.ctx(), response.id);
-                ui.ctx().request_repaint();
-            }
+            output.state.cursor.set_char_range(Some(cursor));
+            output.state.store(ui.ctx(), response.id);
+            ui.ctx().request_repaint();
         } else {
             self.composer_cursor = output.cursor_range;
         }
-        let focus_requested = self.focus_composer
-            && !self.show_settings
-            && !self.show_audio_transcript
-            && self.alerts.details.is_none();
+        let focus_requested = self.focus_composer && !self.has_blocking_overlay(ui.ctx());
         if focus_requested {
             response.request_focus();
             self.focus_composer = false;
@@ -283,25 +274,38 @@ impl State {
     }
 
     fn composer_enter(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        let ime_event = ui.input(|input| {
-            input
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::Ime(_)))
-        });
-        if !self.has_conversation_dialog()
-            && !egui::Popup::is_any_open(ui.ctx())
-            && !self.show_settings
-            && !self.show_audio_transcript
-            && self.alerts.details.is_none()
+        if !self.has_blocking_overlay(ui.ctx())
             && ui.is_enabled()
             && response.has_focus()
             && !self.composing
-            && !ime_event
-            && super::plain_key_pressed(ui.ctx(), egui::Key::Enter)
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         {
-            self.submit();
+            let submit = ui.input_mut(|input| {
+                if input.events.is_empty() {
+                    return false;
+                }
+                let has_ime = input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)));
+                if has_ime {
+                    return false;
+                }
+                let plain_enter = input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if *modifiers == egui::Modifiers::NONE
+                    )
+                });
+                plain_enter && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+            if submit {
+                self.submit();
+            }
         }
     }
 

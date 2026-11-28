@@ -263,95 +263,125 @@ impl State {
     }
 
     pub(super) fn audio_file_status(&mut self, ui: &mut egui::Ui) {
-        let Some(message) = self.audio_file_notice.clone() else {
-            return;
-        };
         if self.audio_file_error {
             return;
         }
+        let Some(message) = self.audio_file_notice.as_deref() else {
+            return;
+        };
+        enum StatusAction {
+            None,
+            ViewTranscript,
+            Cancel,
+            Dismiss,
+        }
+        let mut status_action = StatusAction::None;
         notice_frame(ui).show(ui, |ui| {
-                // Frame margins belong inside the available composer column.
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if self.audio_file_active {
-                        ui.spinner();
-                    }
-                    let title = if self.audio_file_active {
-                        egui::RichText::new("Audio transcription in progress")
-                    } else {
-                        egui::RichText::new("Audio transcription")
-                    };
-                    ui.label(title.strong());
-                });
-                if self.audio_file_active
-                    && let Some(progress) = self.audio_file_progress
-                {
-                    let range = format!(
-                        "Processing {}-{}",
-                        audio_time(progress.start),
-                        audio_time(progress.end),
-                    );
-                    if !progress.total.is_zero() && progress.end <= progress.total {
-                        ui.label(egui::RichText::new(format!(
+            // Frame margins belong inside the available composer column.
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.audio_file_active {
+                    ui.add(super::controls::ThrottledSpinner::new());
+                }
+                let title = if self.audio_file_active {
+                    egui::RichText::new("Audio transcription in progress")
+                } else {
+                    egui::RichText::new("Audio transcription")
+                };
+                ui.label(title.strong());
+            });
+            if self.audio_file_active
+                && let Some(progress) = self.audio_file_progress
+            {
+                let range = format!(
+                    "Processing {}-{}",
+                    audio_time(progress.start),
+                    audio_time(progress.end),
+                );
+                if !progress.total.is_zero() && progress.end <= progress.total {
+                    ui.label(
+                        egui::RichText::new(format!(
                             "{range} · estimated length {}",
                             audio_time(progress.total),
-                        )).small().weak());
-                        // Only earlier segments have completed. Container duration
-                        // is an estimate, so never present a percentage or an ETA.
-                        ui.add(
-                            egui::ProgressBar::new(
-                                progress.start.as_secs_f32() / progress.total.as_secs_f32(),
-                            )
-                            .desired_height(6.0)
-                            .animate(false),
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                    // Only earlier segments have completed. Container duration
+                    // is an estimate, so never present a percentage or an ETA.
+                    ui.add(
+                        egui::ProgressBar::new(
+                            progress.start.as_secs_f32() / progress.total.as_secs_f32(),
                         )
-                        .on_hover_text("Completed audio before the current segment. The recording length is estimated from file metadata.");
-                    } else {
-                        ui.label(egui::RichText::new(format!("{range} · recording length unknown")).small().weak());
-                    }
+                        .desired_height(6.0)
+                        .animate(false),
+                    )
+                    .on_hover_text(
+                        "Completed audio before the current segment. The recording length is estimated from file metadata.",
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(format!("{range} · recording length unknown"))
+                            .small()
+                            .weak(),
+                    );
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("audio-status-message")
-                    .max_height(64.0)
-                    .show(ui, |ui| {
-                        ui.add(egui::Label::new(message).wrap());
-                    });
-                let has_transcript = !self.audio_file_transcript.is_empty();
-                if has_transcript && self.audio_import.is_some() {
-                    ui.weak("Your previous transcript is kept until another file is accepted.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if has_transcript {
-                        if ui.add(action_button("View transcript")).clicked() {
-                            self.show_audio_transcript = true;
-                            self.focus_composer = false;
-                        }
-                        self.copy_audio_transcript(ui, "Copy transcript", false);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("audio-status-message")
+                .max_height(64.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(message).wrap());
+                });
+            let has_transcript = !self.audio_file_transcript.is_empty();
+            if has_transcript && self.audio_import.is_some() {
+                ui.weak("Your previous transcript is kept until another file is accepted.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if has_transcript {
+                    if ui.add(action_button("View transcript")).clicked() {
+                        status_action = StatusAction::ViewTranscript;
                     }
-                    if self.audio_file_active {
-                        if ui.add(action_button("Cancel"))
-                            .accessible_name("Cancel transcription")
-                            .on_hover_text("Cancel transcription · Escape")
-                            .clicked()
-                        {
-                            self.cancel_audio_file();
-                        }
-                    } else if ui.add(action_button("Dismiss").frame_when_inactive(false))
-                        .accessible_name("Dismiss audio status")
+                    self.copy_audio_transcript(ui, "Copy transcript", false);
+                }
+                if self.audio_file_active {
+                    if ui
+                        .add(action_button("Cancel"))
+                        .accessible_name("Cancel transcription")
+                        .on_hover_text("Cancel transcription · Escape")
                         .clicked()
                     {
-                        self.clear_audio_file_status();
+                        status_action = StatusAction::Cancel;
                     }
-                });
+                } else if ui
+                    .add(action_button("Dismiss").frame_when_inactive(false))
+                    .accessible_name("Dismiss audio status")
+                    .clicked()
+                {
+                    status_action = StatusAction::Dismiss;
+                }
             });
+        });
         ui.add_space(8.0);
+        match status_action {
+            StatusAction::None => {}
+            StatusAction::ViewTranscript => {
+                self.show_audio_transcript = true;
+                self.focus_composer = false;
+            }
+            StatusAction::Cancel => self.cancel_audio_file(),
+            StatusAction::Dismiss => self.clear_audio_file_status(),
+        }
     }
 
     fn copy_audio_transcript(&self, ui: &mut egui::Ui, label: &str, primary: bool) {
         let id = ui.make_persistent_id(("audio-transcript-copied", label));
         super::controls::CopyButton::new(label, id)
-            .source(egui::Id::unique(self.audio_file_generation))
+            .source(egui::Id::unique((
+                "audio-transcript-copy",
+                self.audio_file_generation,
+            )))
             .min_size(egui::vec2(0.0, 36.0))
             .corner_radius(8)
             .primary(primary)
@@ -377,6 +407,12 @@ impl State {
         if modal.inner || modal.should_close() {
             self.show_audio_transcript = false;
             self.focus_composer = true;
+            ctx.data_mut(|data| {
+                data.remove::<egui::text_edit::TextEditState>(egui::Id::unique(
+                    "audio-transcript-text",
+                ));
+            });
+            ctx.request_repaint();
         }
     }
 
@@ -445,13 +481,28 @@ impl State {
                     .min_scrolled_height(height)
                     .max_height(height)
                     .show(ui, |ui| {
+                        let text_id = egui::Id::unique("audio-transcript-text");
+                        if ui
+                            .ctx()
+                            .data(|data| data.get_temp::<egui::text_edit::TextEditState>(text_id))
+                            .is_none()
+                        {
+                            let mut state = egui::text_edit::TextEditState::default();
+                            state.set_undoer(egui::util::undoer::Undoer::with_settings(
+                                egui::util::undoer::Settings {
+                                    max_undos: 0,
+                                    ..Default::default()
+                                },
+                            ));
+                            state.store(ui.ctx(), text_id);
+                        }
                         // Borrowed &str keeps selection/copy without editing.
                         ui.add(
                             egui::TextEdit::multiline(&mut self.audio_file_transcript.as_str())
-                                .id_salt("audio-transcript-text")
+                                .id(text_id)
                                 .frame(egui::Frame::NONE)
-                                .font(egui::FontId::proportional(super::appearance::text_size(
-                                    ui.ctx(),
+                                .font(egui::FontId::proportional(f32::from(
+                                    self.appearance.text_size,
                                 )))
                                 .hint_text("Recognized speech will appear here.")
                                 .desired_width(ui.available_width())

@@ -1,8 +1,6 @@
 //! Composer attachment `+` popup menu, background import lifecycle and draft chips.
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
-
 use super::{State, controls, egui, error_ui, lightbox, transcript::paint_fitted_texture};
 use crate::{
     attachment_import::{
@@ -188,15 +186,10 @@ impl State {
             .as_ref()
             .is_some_and(super::updates::Updates::installing);
         let enabled = !updates_installing && self.audio_import.is_none();
-        let icon_color = if enabled {
-            ui.visuals().text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
         let plus_icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
             let c = args.rect.center();
             let half = 6.0;
-            let stroke = egui::Stroke::new(1.75, icon_color);
+            let stroke = egui::Stroke::new(1.75, args.fallback_text_color);
             ui.painter().line_segment(
                 [c - egui::vec2(half, 0.0), c + egui::vec2(half, 0.0)],
                 stroke,
@@ -264,9 +257,8 @@ impl State {
                     }
                     if !asr_ready {
                         if asr_loading {
-                            ui.add(egui::Spinner::new().size(14.0));
+                            ui.add(controls::ThrottledSpinner::new().size(14.0));
                             ui.label(RichText::new("Loading ASR…").small().weak());
-                            ui.ctx().request_repaint_after(Duration::from_millis(50));
                         } else {
                             ui.label(RichText::new("ASR unavailable").small().weak());
                         }
@@ -300,22 +292,26 @@ impl State {
     pub(super) fn composer_attachments(&mut self, ui: &mut egui::Ui) {
         if self.attachment_import.is_some() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(controls::ThrottledSpinner::new().size(14.0));
                 ui.label(RichText::new("Importing attachment…").small().weak());
             });
             ui.add_space(4.0);
         }
-        if let Some((message, is_error)) = self.attachment_notice.clone() {
+        if let Some((message, is_error)) = &self.attachment_notice {
+            let mut dismiss = false;
             ui.horizontal_wrapped(|ui| {
-                if is_error {
-                    error_ui::summary(ui, &message);
+                if *is_error {
+                    error_ui::summary(ui, message);
                 } else {
-                    ui.label(RichText::new(&message).small().weak());
+                    ui.label(RichText::new(message).small().weak());
                 }
                 if ui.small_button("Dismiss").clicked() {
-                    self.attachment_notice = None;
+                    dismiss = true;
                 }
             });
+            if dismiss {
+                self.attachment_notice = None;
+            }
             ui.add_space(4.0);
         }
         if self.draft_attachments.is_empty() {
@@ -325,54 +321,54 @@ impl State {
         let mut inspect_index = None;
         ui.horizontal_wrapped(|ui| {
             for (index, attachment) in self.draft_attachments.iter().enumerate() {
-                let chip_frame = egui::Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(8, 5));
-                chip_frame.show(ui, |ui| {
-                    ui.set_max_width(220.0);
-                    ui.horizontal(|ui| {
-                        if let Some(png) = attachment.thumbnail_png()
-                            && let Some(tex) = self.image_cache.png_texture(ui.ctx(), png)
-                        {
-                            let (_, thumb_rect) = ui.allocate_space(egui::vec2(28.0, 28.0));
-                            paint_fitted_texture(ui, thumb_rect, &tex);
-                        } else {
-                            let badge = if attachment.is_media() { "IMG" } else { "TXT" };
-                            ui.label(RichText::new(badge).small().strong().weak());
-                        }
-                        let summary = attachment_summary(attachment);
-                        ui.vertical(|ui| {
-                            let name_button = controls::quiet_button(
-                                RichText::new(truncate_name(attachment.name(), 22)).small(),
-                            );
-                            if attachment.is_media() {
-                                if ui
-                                    .add(name_button)
-                                    .accessible_name(format!("Inspect {}", attachment.name()))
-                                    .clicked()
-                                {
-                                    inspect_index = Some(index);
-                                }
+                ui.push_id(("draft-attachment", index, attachment.name()), |ui| {
+                    let chip_frame = egui::Frame::new()
+                        .fill(ui.visuals().extreme_bg_color)
+                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(8, 5));
+                    chip_frame.show(ui, |ui| {
+                        ui.set_max_width(220.0);
+                        ui.horizontal(|ui| {
+                            if let Some(png) = attachment.thumbnail_png()
+                                && let Some(tex) = self.image_cache.png_texture(ui.ctx(), png)
+                            {
+                                let (_, thumb_rect) = ui.allocate_space(egui::vec2(28.0, 28.0));
+                                paint_fitted_texture(ui, thumb_rect, &tex);
                             } else {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(truncate_name(attachment.name(), 22)).small(),
-                                    )
-                                    .truncate(),
-                                );
+                                let badge = if attachment.is_media() { "IMG" } else { "TXT" };
+                                ui.label(RichText::new(badge).small().strong().weak());
                             }
-                            ui.label(RichText::new(summary).small().weak());
+                            let summary = attachment_summary(attachment);
+                            let display_name = truncate_name(attachment.name(), 22);
+                            ui.vertical(|ui| {
+                                if attachment.is_media() {
+                                    let name_button =
+                                        controls::quiet_button(RichText::new(display_name).small());
+                                    if ui
+                                        .add(name_button)
+                                        .accessible_name(format!("Inspect {}", attachment.name()))
+                                        .clicked()
+                                    {
+                                        inspect_index = Some(index);
+                                    }
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(display_name).small())
+                                            .truncate(),
+                                    );
+                                }
+                                ui.label(RichText::new(summary).small().weak());
+                            });
+                            if ui
+                                .add(controls::quiet_button("×"))
+                                .accessible_name(format!("Remove {}", attachment.name()))
+                                .on_hover_text("Remove attachment")
+                                .clicked()
+                            {
+                                remove_index = Some(index);
+                            }
                         });
-                        if ui
-                            .add(controls::quiet_button("×"))
-                            .accessible_name(format!("Remove {}", attachment.name()))
-                            .on_hover_text("Remove attachment")
-                            .clicked()
-                        {
-                            remove_index = Some(index);
-                        }
                     });
                 });
             }

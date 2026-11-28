@@ -434,13 +434,16 @@ impl<'a> Buffer<'a> {
             state.clone().store(ctx, id);
             state
         });
-        let history = ctx.data_mut(|data| {
-            Arc::clone(
-                data.get_temp_mut_or_insert_with(id.with("draft_history"), || {
-                    Arc::new(Mutex::new(DraftHistory::default()))
-                }),
-            )
-        });
+        let history_id = id.with("draft_history");
+        let history = ctx
+            .data(|data| data.get_temp::<Arc<Mutex<DraftHistory>>>(history_id))
+            .unwrap_or_else(|| {
+                ctx.data_mut(|data| {
+                    Arc::clone(data.get_temp_mut_or_insert_with(history_id, || {
+                        Arc::new(Mutex::new(DraftHistory::default()))
+                    }))
+                })
+            });
 
         let (history_empty, char_count) = if let Ok(mut guard) = history.lock() {
             let chars = match &guard.fingerprint {
@@ -507,6 +510,10 @@ impl<'a> Buffer<'a> {
                 .store(&output.response.response.ctx, output.response.response.id);
             output.response.response.ctx.request_repaint();
             return true;
+        }
+
+        if self.history_applied {
+            output.response.response.mark_changed();
         }
 
         if !self.was_mutated()
@@ -718,6 +725,17 @@ impl<'a> Buffer<'a> {
             self.previous.cursor.set_char_range(Some(cursor));
             self.previous.clone().store(ctx, id);
         }
+        ctx.input_mut(|input| {
+            if is_redo {
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                input.consume_key(
+                    egui::Modifiers::SHIFT | egui::Modifiers::COMMAND,
+                    egui::Key::Z,
+                );
+            } else {
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z);
+            }
+        });
     }
 
     fn byte_index(&self, char_idx: usize) -> usize {
@@ -859,6 +877,13 @@ fn inspect_frame_events(
         }
         (has_mutating, input.time, mode, history_action)
     })
+}
+
+pub(super) fn evict_state(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| {
+        data.remove::<TextEditState>(id);
+        data.remove::<Arc<Mutex<DraftHistory>>>(id.with("draft_history"));
+    });
 }
 
 pub(super) fn fits(text: &str) -> bool {
@@ -1480,5 +1505,60 @@ mod tests {
             Some(13.0),
         );
         assert_eq!(text, "Switched draft ");
+    }
+
+    #[test]
+    fn undo_marks_response_changed_and_evict_clears_retained_state() {
+        use egui_kittest::Harness;
+
+        struct Fixture {
+            text: String,
+            changed: bool,
+        }
+
+        let id = egui::Id::unique("undo-marks-changed");
+        let mut harness = Harness::builder().with_size([320.0, 120.0]).build_ui_state(
+            move |ui, fixture: &mut Fixture| {
+                let mut buffer = Buffer::new(&mut fixture.text, ui.ctx(), id, 256);
+                let mut output = egui::TextEdit::multiline(&mut buffer)
+                    .id(id)
+                    .desired_width(f32::INFINITY)
+                    .show(ui);
+                output.response.response.clone().accessible_name("Draft");
+                let _ = buffer.finish(&mut output);
+                fixture.changed |= output.response.response.changed();
+            },
+            Fixture {
+                text: String::new(),
+                changed: false,
+            },
+        );
+        harness.ctx.memory_mut(|mem| mem.request_focus(id));
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Paste("Hello".to_owned()));
+        harness.step();
+        assert_eq!(harness.state().text, "Hello");
+        assert!(harness.state().changed);
+
+        harness.state_mut().changed = false;
+        harness.input_mut().time = Some(2.0);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.step();
+        assert_eq!(harness.state().text, "");
+        assert!(
+            harness.state().changed,
+            "undo via DraftHistory must mark TextEdit response changed"
+        );
+
+        evict_state(&harness.ctx, id);
+        assert!(TextEditState::load(&harness.ctx, id).is_none());
+        assert!(
+            harness
+                .ctx
+                .data(|d| d.get_temp::<Arc<Mutex<DraftHistory>>>(id.with("draft_history")))
+                .is_none()
+        );
     }
 }

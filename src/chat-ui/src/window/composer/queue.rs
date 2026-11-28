@@ -73,8 +73,23 @@ pub(super) fn panel(
                     for (index, item) in items.iter().enumerate() {
                         let position = index + 1;
                         ui.push_id(("queued-message", item.id), |ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            let summary = item_summary(item, 160);
+                            egui::Sides::new().shrink_left().truncate().show(
+                                ui,
+                                |ui| {
+                                    let label = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("{position}. {summary}")).small(),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if !summary.is_empty() {
+                                        label.on_hover_ui(|ui| {
+                                            ui.set_max_width(ui.spacing().tooltip_width);
+                                            ui.label(item_summary(item, 280));
+                                        });
+                                    }
+                                },
                                 |ui| {
                                     if ui
                                         .add(controls::quiet_button("×"))
@@ -96,18 +111,6 @@ pub(super) fn panel(
                                     if edit.clicked() {
                                         action = Some(Action::Edit(item.id));
                                     }
-                                    let summary = item_summary(item);
-                                    let preview = format!("{position}. {summary}");
-                                    let label = ui.add_sized(
-                                        [ui.available_width().max(40.0), 20.0],
-                                        egui::Label::new(RichText::new(&preview).small()).truncate(),
-                                    );
-                                    if !summary.is_empty() {
-                                        label.on_hover_ui(|ui| {
-                                            ui.set_max_width(ui.spacing().tooltip_width);
-                                            ui.label(truncate_tooltip(&summary, 280));
-                                        });
-                                    }
                                 },
                             );
                         });
@@ -118,14 +121,14 @@ pub(super) fn panel(
     action
 }
 
-fn item_summary(item: &ItemView<'_>) -> String {
+fn item_summary(item: &ItemView<'_>, max_chars: usize) -> String {
     let attachment_note = match (item.attachment_count, item.first_attachment_name) {
         (0, _) => String::new(),
         (1, Some(name)) => format!("[{name}]"),
         (count, Some(name)) => format!("[{name} +{more}]", more = count - 1),
         (count, None) => format!("[{count} attachments]"),
     };
-    let text = collapse_whitespace(item.text, 160);
+    let text = collapse_whitespace(item.text, max_chars);
     match (text.is_empty(), attachment_note.is_empty()) {
         (false, false) => format!("{attachment_note} {text}"),
         (false, true) => text,
@@ -163,14 +166,4 @@ fn collapse_whitespace(text: &str, max_chars: usize) -> String {
         out.pop();
     }
     out
-}
-
-fn truncate_tooltip(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
 }

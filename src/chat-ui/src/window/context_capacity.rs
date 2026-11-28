@@ -79,14 +79,13 @@ fn committed_tail_hash(committed: &[crate::client::Message]) -> u64 {
 }
 
 impl State {
-    fn cached_memory_tokens(&mut self) -> usize {
+    fn cached_memory_tokens(&mut self, input_sig: InputSignature) -> usize {
         if self.memory.is_default_empty() {
             return 0;
         }
         let committed_len = self.committed.len();
         let tail_hash = committed_tail_hash(&self.committed);
         let memory_revision = self.memory_revision;
-        let input_sig = InputSignature::compute(self.input_revision, &self.input);
         let cache = &self.context_draft.memory;
         if cache.valid
             && cache.committed_len == committed_len
@@ -112,12 +111,12 @@ impl State {
     }
 
     pub(super) fn context_estimate(&mut self) -> Estimate {
-        let memory = self.cached_memory_tokens();
+        let input_sig = InputSignature::compute(self.input_revision, &self.input);
+        let memory = self.cached_memory_tokens(input_sig);
         let history = *self
             .context_history
             .get_or_insert_with(|| context::history_tokens(&self.committed));
         let output = self.selected_output_cap();
-        let input_sig = InputSignature::compute(self.input_revision, &self.input);
         let attachments_empty = self.draft_attachments.is_empty();
         let draft_matches = if attachments_empty {
             !self.context_draft.has_attachments && self.context_draft.input_sig == input_sig
@@ -426,9 +425,6 @@ fn context_button(ui: &mut egui::Ui, estimate: Estimate, pending: bool) -> egui:
         let percent = estimate.total.saturating_mul(100) / estimate.capacity.unwrap_or(1);
         format!("About {percent}% of context reserved, including the next reply. Open for details.")
     };
-    let _ = response.ctx.accesskit_node_builder(response.id, |node| {
-        node.set_description(description.clone());
-    });
     response.on_hover_text(description)
 }
 
@@ -460,10 +456,15 @@ fn context_ring(
         ui.visuals().warn_fg_color
     };
     if fraction > 0.0 {
-        let points = (0..=48_u16)
+        let steps = (1_u16..=36)
+            .find(|&step| f32::from(step) >= fraction * 36.0)
+            .unwrap_or(36)
+            .max(4);
+        let denom = f32::from(steps);
+        let points = (0..=steps)
             .map(|step| {
                 let angle = std::f32::consts::TAU.mul_add(
-                    fraction * f32::from(step) / 48.0,
+                    fraction * f32::from(step) / denom,
                     -std::f32::consts::FRAC_PI_2,
                 );
                 let (sin, cos) = angle.sin_cos();
@@ -477,7 +478,10 @@ fn context_ring(
 
 fn capacity_meter(ui: &mut egui::Ui, estimate: Estimate) {
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::empty());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     ui.painter()
         .rect_filled(rect, 3.0, ui.visuals().faint_bg_color);
     let Some(capacity) = estimate.capacity else {
