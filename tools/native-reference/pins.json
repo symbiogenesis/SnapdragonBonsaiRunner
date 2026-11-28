@@ -8,9 +8,9 @@
     "headerSha256": "50d9375b080df279b9a5d93df9e489f18785b0b9fa98a51045a7c637433e0d9c"
   },
   "rustSource": {
-    "commit": "466cf85ceb662b53bc6740e4690bed8d97d837a6",
-    "url": "https://github.com/symbiogenesis/prism-inference/archive/466cf85ceb662b53bc6740e4690bed8d97d837a6.zip",
-    "bytes": 6561413,
-    "sha256": "d998e62fc4efac0b3252d56d64a9831b31b9dd4d55d08a59a8a9f91d1c13ed2c"
+    "commit": "63ff25ea637b2e9b335bb87795130feb274f752e",
+    "url": "https://github.com/symbiogenesis/prism-inference/archive/63ff25ea637b2e9b335bb87795130feb274f752e.zip",
+    "bytes": 6533779,
+    "sha256": "ddccffd72bbe247e2c1dbca1de8d3288366b0ee8215c0215dc3e2a52cedcdd80"
   }
 }
