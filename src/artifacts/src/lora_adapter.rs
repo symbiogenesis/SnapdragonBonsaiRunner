@@ -1511,4 +1511,347 @@ mod tests {
 
         Ok(())
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_malformed_metadata_values_nested_arrays_array_cap_and_empty_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::create("meta-hardening")?;
+        let base_tensors = || {
+            vec![
+                TensorBuildSpec {
+                    name: "blk.0.ffn_down.weight.lora_a",
+                    dims: [2, 2],
+                    gguf_type: 1,
+                    data: f16_bytes(&[0x3c00; 4]),
+                },
+                TensorBuildSpec {
+                    name: "blk.0.ffn_down.weight.lora_b",
+                    dims: [2, 2],
+                    gguf_type: 1,
+                    data: f16_bytes(&[0x3800; 4]),
+                },
+            ]
+        };
+        let build_custom = |extra_kvs: &[(&str, &[u8])], first_tensor_offset: u64| {
+            let tensors = base_tensors();
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GGUF");
+            out.extend_from_slice(&3_u32.to_le_bytes());
+            out.extend_from_slice(&(u64::try_from(tensors.len()).unwrap_or(0)).to_le_bytes());
+            let kv_count = 4_u64 + u64::try_from(extra_kvs.len()).unwrap_or(0);
+            out.extend_from_slice(&kv_count.to_le_bytes());
+            push_kv_str(&mut out, "general.type", "adapter");
+            push_kv_str(&mut out, "adapter.type", "lora");
+            push_kv_f32(&mut out, "adapter.lora.alpha", 8.0);
+            push_kv_u32(&mut out, "general.alignment", 32);
+            for &(key, encoded_val) in extra_kvs {
+                push_str(&mut out, key);
+                out.extend_from_slice(encoded_val);
+            }
+            let mut offset = usize::try_from(first_tensor_offset).unwrap_or(0);
+            for t in &tensors {
+                push_str(&mut out, t.name);
+                out.extend_from_slice(&2_u32.to_le_bytes());
+                out.extend_from_slice(&t.dims[0].to_le_bytes());
+                out.extend_from_slice(&t.dims[1].to_le_bytes());
+                out.extend_from_slice(&t.gguf_type.to_le_bytes());
+                out.extend_from_slice(&(u64::try_from(offset).unwrap_or(0)).to_le_bytes());
+                offset += t.data.len().next_multiple_of(32);
+            }
+            let data_start = out.len().next_multiple_of(32);
+            out.resize(
+                data_start + usize::try_from(first_tensor_offset).unwrap_or(0),
+                0,
+            );
+            for t in &tensors {
+                out.extend_from_slice(&t.data);
+                let padded = t.data.len().next_multiple_of(32);
+                out.resize(out.len() + (padded - t.data.len()), 0);
+            }
+            out
+        };
+        let verify_bytes = |name: &str, bytes: &[u8]| -> Result<(), ArtifactError> {
+            let path = dir.0.join(name);
+            fs::write(&path, bytes).map_err(|_| ArtifactError::Identity)?;
+            verify_multi_rank_lora_gguf(&path, 16, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)
+                .map(|_| ())
+        };
+
+        let mut nul_str_val = 8_u32.to_le_bytes().to_vec();
+        push_str(&mut nul_str_val, "val\0tail");
+        let mut ok_u32 = 4_u32.to_le_bytes().to_vec();
+        ok_u32.extend_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(
+            verify_bytes(
+                "nul-key-scalar.gguf",
+                &build_custom(&[("custom.\0key", &ok_u32)], 0)
+            )
+            .err(),
+            Some(ArtifactError::Identity)
+        );
+        assert_eq!(
+            verify_bytes(
+                "nul-str-val.gguf",
+                &build_custom(&[("custom.str", &nul_str_val)], 0)
+            )
+            .err(),
+            Some(ArtifactError::Identity)
+        );
+
+        // Bool scalar: 0 and 1 pass, 2 and 255 fail.
+        for (idx, valid_byte) in [(0_u8, true), (1, true), (2, false), (255, false)] {
+            let val = [7_u32.to_le_bytes().as_slice(), &[idx]].concat();
+            let res = verify_bytes(
+                &format!("bool-{idx}.gguf"),
+                &build_custom(&[("custom.flag", &val)], 0),
+            );
+            assert_eq!(res.is_ok(), valid_byte, "bool byte {idx}");
+        }
+
+        // f32 and f64 scalars: finite passes, NaN/Inf fail.
+        for (label, val, expect_ok) in [
+            (
+                "f32-ok",
+                [6_u32.to_le_bytes().as_slice(), &1.25_f32.to_le_bytes()].concat(),
+                true,
+            ),
+            (
+                "f32-nan",
+                [6_u32.to_le_bytes().as_slice(), &f32::NAN.to_le_bytes()].concat(),
+                false,
+            ),
+            (
+                "f32-inf",
+                [6_u32.to_le_bytes().as_slice(), &f32::INFINITY.to_le_bytes()].concat(),
+                false,
+            ),
+            (
+                "f32-ninf",
+                [
+                    6_u32.to_le_bytes().as_slice(),
+                    &f32::NEG_INFINITY.to_le_bytes(),
+                ]
+                .concat(),
+                false,
+            ),
+            (
+                "f64-ok",
+                [12_u32.to_le_bytes().as_slice(), &2.5_f64.to_le_bytes()].concat(),
+                true,
+            ),
+            (
+                "f64-nan",
+                [12_u32.to_le_bytes().as_slice(), &f64::NAN.to_le_bytes()].concat(),
+                false,
+            ),
+            (
+                "f64-inf",
+                [
+                    12_u32.to_le_bytes().as_slice(),
+                    &f64::INFINITY.to_le_bytes(),
+                ]
+                .concat(),
+                false,
+            ),
+        ] {
+            let res = verify_bytes(
+                &format!("{label}.gguf"),
+                &build_custom(&[("custom.num", &val)], 0),
+            );
+            assert_eq!(res.is_ok(), expect_ok, "{label}");
+        }
+
+        // Nested array (kind 9, elem_kind 9) rejected.
+        let mut nested_array = [9_u32.to_le_bytes(), 9_u32.to_le_bytes()].concat();
+        nested_array.extend_from_slice(&0_u64.to_le_bytes());
+        assert_eq!(
+            verify_bytes(
+                "nested-array.gguf",
+                &build_custom(&[("custom.nested", &nested_array)], 0)
+            )
+            .err(),
+            Some(ArtifactError::Identity)
+        );
+
+        // Cumulative skipped array element cap: 4 * 60_000 (240_000) passes; 5 * 60_000 (300_000) fails.
+        let mut large_u8_array = [9_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat();
+        large_u8_array.extend_from_slice(&60_000_u64.to_le_bytes());
+        large_u8_array.resize(large_u8_array.len() + 60_000, 0);
+        let four_arrays = [
+            ("custom.a0", large_u8_array.as_slice()),
+            ("custom.a1", large_u8_array.as_slice()),
+            ("custom.a2", large_u8_array.as_slice()),
+            ("custom.a3", large_u8_array.as_slice()),
+        ];
+        assert!(verify_bytes("arr-cap-ok.gguf", &build_custom(&four_arrays, 0)).is_ok());
+        let five_arrays = [
+            ("custom.a0", large_u8_array.as_slice()),
+            ("custom.a1", large_u8_array.as_slice()),
+            ("custom.a2", large_u8_array.as_slice()),
+            ("custom.a3", large_u8_array.as_slice()),
+            ("custom.a4", large_u8_array.as_slice()),
+        ];
+        assert_eq!(
+            verify_bytes("arr-cap-err.gguf", &build_custom(&five_arrays, 0)).err(),
+            Some(ArtifactError::Identity)
+        );
+
+        // Empty metadata key rejected; tokenizer.* rejected; non-tokenizer. key allowed.
+        assert_eq!(
+            verify_bytes("empty-key.gguf", &build_custom(&[("", &ok_u32)], 0)).err(),
+            Some(ArtifactError::Identity)
+        );
+        assert_eq!(
+            verify_bytes(
+                "tokenizer-model.gguf",
+                &build_custom(&[("tokenizer.ggml.model", &ok_u32)], 0)
+            )
+            .err(),
+            Some(ArtifactError::Identity)
+        );
+        assert!(
+            verify_bytes(
+                "tokenizer-note-ok.gguf",
+                &build_custom(&[("tokenizer_note", &ok_u32)], 0)
+            )
+            .is_ok()
+        );
+
+        // Non-zero first tensor offset rejected.
+        assert_eq!(
+            verify_bytes("nonzero-first-offset.gguf", &build_custom(&[], 32)).err(),
+            Some(ArtifactError::Identity)
+        );
+
+        // Empty tensor name rejected.
+        let bad_tensor = build_gguf(
+            8.0,
+            None,
+            32,
+            vec![
+                TensorBuildSpec {
+                    name: "",
+                    dims: [2, 2],
+                    gguf_type: 1,
+                    data: f16_bytes(&[0x3c00; 4]),
+                },
+                TensorBuildSpec {
+                    name: "blk.0.ffn_down.weight.lora_b",
+                    dims: [2, 2],
+                    gguf_type: 1,
+                    data: f16_bytes(&[0x3800; 4]),
+                },
+            ],
+        );
+        assert_eq!(
+            verify_bytes("empty-tensor-name.gguf", &bad_tensor).err(),
+            Some(ArtifactError::Identity)
+        );
+
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verify_padding_zeros_covers_mapped_and_stream_paths_and_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::create("pad-paths")?;
+
+        // Direct checks of verify_mapped_padding_zeros.
+        let clean = vec![0_u8; 64];
+        super::verify_mapped_padding_zeros(&clean, &[])?;
+        super::verify_mapped_padding_zeros(&clean, &[(0, 16), (32, 32)])?;
+        assert_eq!(
+            super::verify_mapped_padding_zeros(&clean, &[(32, 64)]).err(),
+            Some(ArtifactError::Identity)
+        );
+        let mut dirty = clean;
+        dirty[40] = 0x01;
+        assert_eq!(
+            super::verify_mapped_padding_zeros(&dirty, &[(32, 32)]).err(),
+            Some(ArtifactError::Identity)
+        );
+
+        // Direct checks of verify_stream_padding_zeros across multiple chunks.
+        let stream_path = dir.0.join("stream-pad.bin");
+        let mut stream_bytes = vec![0_u8; 100];
+        fs::write(&stream_path, &stream_bytes)?;
+        let mut file = fs::File::open(&stream_path)?;
+        assert_eq!(
+            super::verify_stream_padding_zeros(&mut file, &[(0, 10)], &mut []).err(),
+            Some(ArtifactError::Identity)
+        );
+        let mut scan_buf = [0_u8; 32];
+        super::verify_stream_padding_zeros(&mut file, &[(0, 100)], &mut scan_buf)?;
+        assert_eq!(
+            super::verify_stream_padding_zeros(&mut file, &[(80, 32)], &mut scan_buf).err(),
+            Some(ArtifactError::Identity)
+        );
+        drop(file);
+        stream_bytes[70] = 0x99; // inside third 32-byte chunk
+        fs::write(&stream_path, &stream_bytes)?;
+        let mut dirty_file = fs::File::open(&stream_path)?;
+        assert_eq!(
+            super::verify_stream_padding_zeros(&mut dirty_file, &[(0, 100)], &mut scan_buf).err(),
+            Some(ArtifactError::Identity)
+        );
+        drop(dirty_file);
+
+        // End-to-end >= MIN_MAPPED_HASH_BYTES mapped path rejects dirty inter-tensor alignment padding.
+        let f16_elems = 2_100_005_usize;
+        let f16_data = f16_bytes(&vec![0x3c00_u16; f16_elems]);
+        let mut mapped_gguf = build_gguf(
+            16.0,
+            None,
+            32,
+            vec![
+                TensorBuildSpec {
+                    name: "blk.0.ffn_down.weight.lora_a",
+                    dims: [u64::try_from(f16_elems)?, 1],
+                    gguf_type: 1,
+                    data: f16_data.clone(),
+                },
+                TensorBuildSpec {
+                    name: "blk.0.ffn_down.weight.lora_b",
+                    dims: [1, 4],
+                    gguf_type: 1,
+                    data: f16_bytes(&[0x3800; 4]),
+                },
+            ],
+        );
+        assert!(
+            u64::try_from(mapped_gguf.len())? >= bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES
+        );
+        let mapped_path = dir.0.join("mapped-dirty-mid.gguf");
+        fs::write(&mapped_path, &mapped_gguf)?;
+        assert!(
+            verify_multi_rank_lora_gguf(
+                &mapped_path,
+                16,
+                64 * 1024 * 1024,
+                MultiRankEnvelope::NpuFriendly
+            )
+            .is_ok()
+        );
+        // Flip one byte in the inter-tensor padding after the first large f16 tensor.
+        let pad_len = f16_data.len().next_multiple_of(32) - f16_data.len();
+        assert!(pad_len > 0);
+        let second_tensor_padded = 8_usize.next_multiple_of(32);
+        let first_pad_byte = mapped_gguf.len() - second_tensor_padded - 1;
+        mapped_gguf[first_pad_byte] = 0x55;
+        fs::write(&mapped_path, &mapped_gguf)?;
+        assert_eq!(
+            verify_multi_rank_lora_gguf(
+                &mapped_path,
+                16,
+                64 * 1024 * 1024,
+                MultiRankEnvelope::NpuFriendly
+            )
+            .err(),
+            Some(ArtifactError::Identity)
+        );
+
+        Ok(())
+    }
 }
