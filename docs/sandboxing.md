@@ -218,7 +218,15 @@ clean preflight cannot authorize subsequently introduced credential variables.
 This is a conservative guard, not proof that every arbitrarily named inherited
 value is non-secret. Run from an appropriately scoped parent environment.
 
-Existing artifact verification and retained handles remain in force. Jobs still
+Existing artifact verification and retained handles remain in force. GGUF model
+and unpinned multi-rank LoRA intake rejects trailing bytes beyond a single
+zero-filled alignment pad, overlapping tensors, unreferenced inter-tensor gaps,
+non-zero alignment padding, and `tokenizer.*` metadata inside LoRA adapters.
+Owned speech workers (`bonsai-speech-asr`, `bonsai-speech-tts`) launch via
+`OwnedProcess::start_sandboxed_minimal` with the same 6-entry minimal child
+environment (`SystemRoot`, `windir`, `SystemDrive`, `LOCALAPPDATA`, `TEMP`, `TMP`)
+and enforce the `64 MiB` / `1_024`-entry private storage ceiling across
+`writable_directory` and OS-managed AppContainer storage. Jobs still
 enforce process count and committed memory; the physical-RAM watchdog remains
 necessary for mapped weights. The hard parent-owned log bound does not quota
 application scratch or Windows-managed private temporary storage. Same-user
