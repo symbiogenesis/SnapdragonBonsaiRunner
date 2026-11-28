@@ -7950,4 +7950,83 @@ mod tests {
         let mut buf = [1.0e20_f32; 4];
         assert!(super::rms_norm_in_place(&mut buf, &w, 1e-6).is_err());
     }
+
+    #[test]
+    fn rms_norm_batch_and_head_norm_reject_invalid_eps_and_overflow() -> super::io::Result<()> {
+        let w4 = [1.0_f32; 4];
+        let mut out = Vec::new();
+        assert_eq!(
+            super::rms_norm_batch_into(&[1.0_f32; 8], 2, &w4, 0.0, 1, &mut out)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(
+            super::rms_norm_batch_into(&[1.0_f32; 8], 2, &w4, f32::NAN, 1, &mut out)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidInput)
+        );
+        // Sequential overflow row
+        let mut seq_in = [1.0_f32; 8];
+        seq_in[4..8].fill(1.0e20_f32);
+        assert_eq!(
+            super::rms_norm_batch_into(&seq_in, 2, &w4, 1e-6, 1, &mut out)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidData)
+        );
+        // Parallel >= 16_384 overflow row
+        let hidden = 64_usize;
+        let seq_len = 256_usize;
+        let w64 = [1.0_f32; 64];
+        let mut par_in = vec![1.0_f32; seq_len * hidden];
+        par_in[hidden * 200..hidden * 201].fill(1.0e20_f32);
+        assert_eq!(
+            super::rms_norm_batch_into(&par_in, seq_len, &w64, 1e-6, 2, &mut out)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidData)
+        );
+
+        // normalize_heads_in_place_level invalid eps / head_dim / overflow
+        let level = fearless_simd::Level::new();
+        let mut head_buf = [1.0_f32; 8];
+        assert_eq!(
+            super::normalize_heads_in_place_level(level, &mut head_buf, 2, 4, &w4, 0.0)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(
+            super::normalize_heads_in_place_level(level, &mut head_buf, 2, 0, &w4, 1e-6)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidInput)
+        );
+        head_buf[4..8].fill(1.0e20_f32);
+        assert_eq!(
+            super::normalize_heads_in_place_level(level, &mut head_buf, 2, 4, &w4, 1e-6)
+                .err()
+                .map(|e| e.kind()),
+            Some(super::io::ErrorKind::InvalidData)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn softmax_row_simd_returns_nan_on_nonfinite_sum_exp() {
+        let level = fearless_simd::Level::new();
+        super::dispatch!(level, simd => {
+            let mut finite = [0.0_f32; 4];
+            let inv = super::softmax_row_simd(simd, &mut finite, 0.0_f32);
+            assert!((inv - 0.25_f32).abs() < 1e-5);
+
+            let mut with_nan = [0.0_f32, f32::NAN, 0.0, 0.0, 0.0];
+            assert!(super::softmax_row_simd(simd, &mut with_nan, 0.0_f32).is_nan());
+
+            let mut inf_scores = [0.0_f32; 5];
+            assert!(super::softmax_row_simd(simd, &mut inf_scores, f32::NEG_INFINITY).is_nan());
+        });
+    }
 }

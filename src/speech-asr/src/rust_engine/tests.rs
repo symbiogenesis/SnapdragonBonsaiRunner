@@ -568,3 +568,37 @@ fn rust_asr_live_capture_eight_second_chunk_prefill_and_options() -> io::Result<
 fn recognizer_with_eos(eos: u32) -> io::Result<RustRecognizer> {
     recognizer(eos)
 }
+
+#[test]
+fn live_capture_becomes_sticky_failed_after_chunk_error() -> io::Result<()> {
+    let mut rec = recognizer(0)?;
+    let mut capture = rec.begin_live_capture(&mut || false)?;
+    let total_samples = super::LIVE_CHUNK_SAMPLES + super::MIN_TAIL_SAMPLES;
+    let pcm = vec![0.0_f32; total_samples];
+    // Compute how many `check(cancel)` calls happen before entering chunk processing
+    // (1 at start of `push_pcm` + `ceil(total_samples / 4096)` during PCM range validation).
+    let validation_checks = 1 + total_samples.div_ceil(4096);
+    let mut calls = 0_usize;
+    let first_err = capture
+        .push_pcm(&pcm, &mut || {
+            calls += 1;
+            calls > validation_checks
+        })
+        .err()
+        .ok_or_else(|| io::Error::other("expected chunk cancellation inside push_pcm"))?;
+    assert_eq!(first_err.kind(), io::ErrorKind::Interrupted);
+
+    // Sticky `failed` flag must reject both subsequent `push_pcm` and `finish`.
+    let sticky_push = capture
+        .push_pcm(&[0.0_f32; 16], &mut || false)
+        .err()
+        .ok_or_else(|| io::Error::other("expected sticky failure on push_pcm"))?;
+    assert_eq!(sticky_push.kind(), io::ErrorKind::InvalidData);
+
+    let sticky_finish = capture
+        .finish(&mut || false)
+        .err()
+        .ok_or_else(|| io::Error::other("expected sticky failure on finish"))?;
+    assert_eq!(sticky_finish.kind(), io::ErrorKind::InvalidData);
+    Ok(())
+}

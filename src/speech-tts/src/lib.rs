@@ -1595,4 +1595,29 @@ mod tests {
         assert_eq!(decimated.len(), codec::TOKENIZER_HOP_24K);
         assert!(decimated.iter().all(|sample| sample.is_finite()));
     }
+
+    #[test]
+    fn model_digest_cache_requires_mtime_and_evicts_lru() {
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t1 = t0 + std::time::Duration::from_secs(1);
+        let mut cache = super::ModelDigestCache::new();
+        let path_a = super::PathBuf::from(r"C:\models\a.gguf");
+        let digest_a = [0xAA_u8; 32];
+        cache.insert(&path_a, 100, t0, digest_a);
+        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
+        assert_eq!(cache.get(&path_a, 100, t1), None);
+        assert_eq!(cache.get(&path_a, 101, t0), None);
+
+        // Insert MAX_MODEL_DIGESTS distinct paths; `path_b` becomes oldest untouched,
+        // while touching `path_a` beforehand keeps `path_a` retained when capacity fills.
+        let path_b = super::PathBuf::from(r"C:\models\b.gguf");
+        cache.insert(&path_b, 200, t0, [0xBB_u8; 32]);
+        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
+        for idx in 2..=super::MAX_MODEL_DIGESTS {
+            let p = super::PathBuf::from(format!(r"C:\models\extra_{idx}.gguf"));
+            cache.insert(&p, 300, t0, [u8::try_from(idx).unwrap_or(0); 32]);
+        }
+        assert_eq!(cache.get(&path_b, 200, t0), None);
+        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
+    }
 }

@@ -1667,4 +1667,58 @@ mod tests {
         assert_eq!(out[2].to_bits(), 0.0_f32.to_bits());
         assert_eq!(out[3].to_bits(), 3.5_f32.to_bits());
     }
+
+    #[test]
+    fn attentive_stat_pool_propagates_nan_on_nonfinite_scores() -> std::io::Result<()> {
+        let channels = 2_usize;
+        let frames = 4_usize;
+        let tdnn = TdnnConv1d {
+            out_c: 1,
+            in_c: channels * 3,
+            kernel: 1,
+            dilation: 1,
+            weight: vec![0.0_f32; channels * 3],
+            bias: vec![0.0_f32],
+        };
+        let conv = TdnnConv1d {
+            out_c: channels,
+            in_c: 1,
+            kernel: 1,
+            dilation: 1,
+            weight: vec![0.0_f32; channels],
+            bias: vec![f32::NAN, 0.0_f32],
+        };
+        let pool = AttentiveStatPool { tdnn, conv };
+        let input = [1.0_f32; 8];
+        let stats = pool.forward_parallel(&input, channels, frames, 1)?;
+        assert_eq!(stats.len(), channels * 2);
+        assert!(stats[0].is_nan());
+        assert!(stats[channels].is_nan());
+        assert!(stats[1].is_finite());
+        assert!(stats[channels + 1].is_finite());
+
+        // Non-finite inputs must not saturate to 0 / Inf without propagating NaN.
+        let finite_pool = AttentiveStatPool {
+            tdnn: TdnnConv1d {
+                out_c: 1,
+                in_c: channels * 3,
+                kernel: 1,
+                dilation: 1,
+                weight: vec![0.5_f32; channels * 3],
+                bias: vec![0.0_f32],
+            },
+            conv: TdnnConv1d {
+                out_c: channels,
+                in_c: 1,
+                kernel: 1,
+                dilation: 1,
+                weight: vec![f32::INFINITY, 1.0_f32],
+                bias: vec![0.0_f32; channels],
+            },
+        };
+        let inf_stats = finite_pool.forward_parallel(&[1.0_f32; 8], channels, frames, 1)?;
+        assert!(inf_stats[0].is_nan());
+        assert!(inf_stats[channels].is_nan());
+        Ok(())
+    }
 }
