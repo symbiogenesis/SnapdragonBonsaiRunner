@@ -2307,6 +2307,102 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "containment")]
+    #[test]
+    fn start_sandboxed_minimal_rejects_invalid_specs_and_policies_before_creating_evidence()
+    -> io::Result<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-MinimalSandbox-{}-{nonce}",
+            std::process::id()
+        ));
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch)?;
+        let exe = root.join("worker.exe");
+        std::fs::write(&exe, b"stub")?;
+        let make_spec =
+            |executable: PathBuf, arguments: Vec<OsString>, active_process_limit: u32| {
+                ProcessSpec {
+                    executable,
+                    arguments,
+                    working_directory: scratch.clone(),
+                    stdout: root.join("stdout.log"),
+                    stderr: root.join("stderr.log"),
+                    memory_limit_bytes: 256 * 1024 * 1024,
+                    active_process_limit,
+                }
+            };
+        let base_spec = make_spec(exe.clone(), vec![OsString::from("--serve")], 1);
+        let valid_policy = SandboxPolicy {
+            readonly_paths: vec![exe.clone()],
+            writable_directory: scratch.clone(),
+        };
+
+        OwnedProcess::validate_sandboxed(&base_spec, std::iter::empty())?;
+        let poisoned =
+            OwnedProcess::validate_sandboxed(&base_spec, [OsString::from("OPENAI_API_KEY")])
+                .err()
+                .ok_or_else(|| io::Error::other("poisoned env admitted"))?;
+        assert_eq!(poisoned.kind(), io::ErrorKind::InvalidInput);
+
+        // Non-single-process policy, relative executable, and NUL argument are rejected cleanly.
+        let multi_proc = make_spec(exe.clone(), vec![OsString::from("--serve")], 2);
+        let err = OwnedProcess::start_sandboxed_minimal(&multi_proc, &valid_policy)
+            .err()
+            .ok_or_else(|| io::Error::other("multi-process minimal sandbox accepted"))?;
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("single-process"));
+
+        let rel_exe = make_spec(
+            PathBuf::from("relative-worker.exe"),
+            vec![OsString::from("--serve")],
+            1,
+        );
+        let err = OwnedProcess::start_sandboxed_minimal(&rel_exe, &valid_policy)
+            .err()
+            .ok_or_else(|| io::Error::other("relative executable accepted"))?;
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let nul_arg = make_spec(exe.clone(), vec![OsString::from("bad\0arg")], 1);
+        let err = OwnedProcess::start_sandboxed_minimal(&nul_arg, &valid_policy)
+            .err()
+            .ok_or_else(|| io::Error::other("NUL argument accepted"))?;
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Invalid sandbox policies are rejected before creating stdout/stderr evidence files.
+        for bad_policy in [
+            SandboxPolicy {
+                readonly_paths: Vec::new(),
+                writable_directory: scratch.clone(),
+            },
+            SandboxPolicy {
+                readonly_paths: vec![exe.clone(), PathBuf::from("relative-model.gguf")],
+                writable_directory: scratch.clone(),
+            },
+            SandboxPolicy {
+                readonly_paths: vec![exe.clone()],
+                writable_directory: PathBuf::from("relative-scratch"),
+            },
+            SandboxPolicy {
+                readonly_paths: vec![exe, scratch.clone()],
+                writable_directory: scratch,
+            },
+        ] {
+            let err = OwnedProcess::start_sandboxed_minimal(&base_spec, &bad_policy)
+                .err()
+                .ok_or_else(|| io::Error::other("invalid policy accepted for minimal sandbox"))?;
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(!base_spec.stdout.exists());
+            assert!(!base_spec.stderr.exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
     #[test]
     fn windows_argument_quoting() -> io::Result<()> {
         for (input, expected) in [

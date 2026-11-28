@@ -144,6 +144,13 @@ fn sandbox_rejects_invalid_grants_before_creating_evidence() -> io::Result<()> {
             assert!(!spec.stdout.exists());
             assert!(!spec.stderr.exists());
         }
+        let error = OwnedProcess::start_sandboxed_minimal(&spec, &policy)
+            .err()
+            .ok_or_else(|| io::Error::other("invalid sandbox policy launched minimal worker"))?;
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!spec.stdout.exists());
+        assert!(!spec.stderr.exists());
         let error = OwnedProcess::start_sandboxed_broker_pipe(&spec, &policy)
             .err()
             .ok_or_else(|| {
@@ -178,6 +185,13 @@ fn piped_sandbox_rejects_process_count_before_creating_streams() -> io::Result<(
         assert!(!spec.stdout.exists());
         assert!(!spec.stderr.exists());
     }
+    let error = OwnedProcess::start_sandboxed_minimal(&spec, &policy)
+        .err()
+        .ok_or_else(|| io::Error::other("multi-process minimal sandbox policy was accepted"))?;
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("single-process"));
+    assert!(!spec.stdout.exists());
+    assert!(!spec.stderr.exists());
     let error = OwnedProcess::start_sandboxed_broker_pipe(&spec, &policy)
         .err()
         .ok_or_else(|| io::Error::other("multi-process broker-pipe sandbox policy was accepted"))?;
