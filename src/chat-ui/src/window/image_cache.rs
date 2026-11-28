@@ -13,7 +13,6 @@ const MAX_PNG_DIMENSION: u32 = 2_048;
 const MAX_PNG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 8;
 const QUANTUM_PX: u16 = 64;
-const REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Immutable SVG source string paired with its precomputed FNV-1a hash.
 #[derive(Clone, Debug)]
@@ -152,7 +151,6 @@ impl ImageCache {
         let Some(service) = Service::get_or_init(&mut self.service, ctx) else {
             return;
         };
-        let mut any_pending = false;
         let mut any_changed = false;
         let mut clock = self.clock;
         for entry in &mut self.entries {
@@ -160,9 +158,7 @@ impl ImageCache {
                 continue;
             };
             match service.poll(ticket) {
-                Status::Pending => {
-                    any_pending = true;
-                }
+                Status::Pending => {}
                 Status::Ready(bytes) => {
                     service.release(ticket);
                     clock = clock.wrapping_add(1);
@@ -185,9 +181,6 @@ impl ImageCache {
         self.clock = clock;
         if any_changed {
             self.evict_finished();
-            ctx.request_repaint();
-        } else if any_pending {
-            ctx.request_repaint_after(REPAINT_INTERVAL);
         }
     }
 
@@ -248,10 +241,15 @@ impl ImageCache {
         }
 
         let fallback = self.best_fallback(svg);
+        let max_side = ctx
+            .input(|input| u32::try_from(input.max_texture_side).unwrap_or(u32::MAX))
+            .max(u32::from(QUANTUM_PX));
+        let request_width = max_width.min(max_side);
+        let request_height = max_height.min(max_side);
         let Some(service) = Service::get_or_init(&mut self.service, ctx) else {
             #[cfg(test)]
             {
-                let packet = bonsai_markdown::rasterize(svg, max_width, max_height);
+                let packet = bonsai_markdown::rasterize(svg, request_width, request_height);
                 let state = match markdown_service::decode_raster(&packet) {
                     Ok(Some(decoded)) => {
                         create_texture(ctx, &decoded).map_or(SlotState::Failed, SlotState::Ready)
@@ -285,11 +283,10 @@ impl ImageCache {
             .filter(|entry| matches!(entry.state, SlotState::Pending(_)))
             .count();
         if in_flight >= MAX_IN_FLIGHT {
-            ctx.request_repaint_after(REPAINT_INTERVAL);
             return RasterSlot::Loading { fallback };
         }
 
-        match service.request_raster(Arc::clone(&svg.svg), max_width, max_height) {
+        match service.request_raster(Arc::clone(&svg.svg), request_width, request_height) {
             Admission::Admitted(ticket) => {
                 self.entries.push(Entry {
                     key,
@@ -298,7 +295,6 @@ impl ImageCache {
                     bytes: 0,
                     state: SlotState::Pending(ticket),
                 });
-                ctx.request_repaint_after(REPAINT_INTERVAL);
                 RasterSlot::Loading { fallback }
             }
             Admission::InvalidInput => {
@@ -365,14 +361,25 @@ impl ImageCache {
     }
 
     /// Returns a GPU texture decoded from a `data:image/png;base64,...` payload.
+    #[cfg(test)]
     pub(super) fn data_url_texture(
         &mut self,
         ctx: &egui::Context,
         data_url: &str,
     ) -> Option<egui::TextureHandle> {
+        self.prehashed_data_url_texture(ctx, data_url, fnv1a64(data_url.as_bytes()))
+    }
+
+    /// Returns a GPU texture decoded from a pre-hashed `data:image/png;base64,...` payload.
+    pub(super) fn prehashed_data_url_texture(
+        &mut self,
+        ctx: &egui::Context,
+        data_url: &str,
+        hash: u64,
+    ) -> Option<egui::TextureHandle> {
         let key = PngKey {
             domain: PngDomain::DataUrl,
-            hash: fnv1a64(data_url.as_bytes()),
+            hash,
             len: data_url.len(),
         };
         self.cached_png(key, || {
@@ -612,11 +619,7 @@ fn decode_png_texture(ctx: &egui::Context, bytes: &[u8]) -> Option<egui::Texture
             if frame.len() != pixel_count {
                 return None;
             }
-            let mut rgba = Vec::with_capacity(pixel_count.checked_mul(4)?);
-            for &gray in frame {
-                rgba.extend_from_slice(&[gray, gray, gray, 255]);
-            }
-            egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
+            egui::ColorImage::from_gray([width, height], frame)
         }
         png::ColorType::GrayscaleAlpha => {
             if frame.len() != pixel_count.checked_mul(2)? {

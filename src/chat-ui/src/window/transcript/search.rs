@@ -79,6 +79,7 @@ pub(super) struct Search {
     pub(super) query_revision: u64,
     cached_messages: BTreeMap<u64, CachedMatches>,
     cache_epoch: bool,
+    ime_composing: bool,
     #[cfg(test)]
     scanned_messages: usize,
     #[cfg(test)]
@@ -345,27 +346,26 @@ impl Search {
     }
 
     pub(super) fn bar(&mut self, ui: &mut egui::Ui, messages: &[Message]) -> bool {
-        let accepts_input =
-            ui.is_enabled() && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
         if self.visibility == Visibility::Closed {
             return false;
         }
+        let accepts_input =
+            ui.is_enabled() && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
         ui.horizontal_wrapped(|ui| {
             let field_id = ui.make_persistent_id("find-query");
             if accepts_input {
                 self.navigate_on_enter(ui.ctx(), field_id);
             }
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(field_id)
-                    .return_key(None)
-                    .hint_text("Find in conversation")
-                    .desired_width(190.0)
-                    .char_limit(256),
-            );
-            input.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find in conversation")
-            });
+            let input = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(field_id)
+                        .return_key(None)
+                        .hint_text("Find in conversation")
+                        .desired_width(190.0)
+                        .char_limit(256),
+                )
+                .accessible_name("Find in conversation");
             if accepts_input && self.visibility == Visibility::Focus {
                 input.request_focus();
                 self.visibility = Visibility::Open;
@@ -391,19 +391,25 @@ impl Search {
             ui.label(label.as_ref());
             let previous = ui.add_enabled(count > 0, egui::Button::new("Previous match"));
             let next = ui.add_enabled(count > 0, egui::Button::new("Next match"));
-            if previous.clicked()
-                || (accepts_input
-                    && ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::SHIFT, egui::Key::F3)
-                    }))
-            {
-                self.navigate(true);
-            } else if next.clicked()
-                || (accepts_input
-                    && ui
-                        .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F3)))
-            {
-                self.navigate(false);
+            let nav = if previous.clicked() {
+                Some(true)
+            } else if next.clicked() {
+                Some(false)
+            } else if accepts_input {
+                ui.input_mut(|input| {
+                    if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
+                        Some(true)
+                    } else if input.consume_key(egui::Modifiers::NONE, egui::Key::F3) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            if let Some(backwards) = nav {
+                self.navigate(backwards);
             }
             let close = ui
                 .small_button("×")

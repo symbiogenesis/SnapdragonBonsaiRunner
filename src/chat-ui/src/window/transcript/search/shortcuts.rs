@@ -14,42 +14,40 @@ impl Search {
 
     pub(super) fn close(&mut self) {
         self.visibility = Visibility::Closed;
+        self.ime_composing = false;
         self.query.clear();
         self.target = None;
         self.invalidate();
     }
 
     pub(super) fn navigate_on_enter(&mut self, ctx: &egui::Context, field_id: egui::Id) {
-        let composing_id = field_id.with("find-ime-composing");
         if self.visibility == Visibility::Closed || !ctx.memory(|memory| memory.has_focus(field_id))
         {
-            ctx.data_mut(|data| data.remove::<bool>(composing_id));
+            self.ime_composing = false;
             return;
         }
-        let mut composing = ctx.data(|data| data.get_temp::<bool>(composing_id).unwrap_or(false));
-        let ime_event = ctx.input(|input| {
+        let backwards = ctx.input_mut(|input| {
+            if input.events.is_empty() {
+                return None;
+            }
             let mut ime_event = false;
             for event in &input.events {
                 match event {
                     egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                        composing = !text.is_empty();
+                        self.ime_composing = !text.is_empty();
                         ime_event = true;
                     }
                     egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
-                        composing = false;
+                        self.ime_composing = false;
                         ime_event = true;
                     }
                     egui::Event::Ime(_) => ime_event = true,
                     _ => {}
                 }
             }
-            ime_event
-        });
-        ctx.data_mut(|data| data.insert_temp(composing_id, composing));
-        if composing || ime_event {
-            return;
-        }
-        let backwards = ctx.input_mut(|input| {
+            if self.ime_composing || ime_event {
+                return None;
+            }
             let modifiers = input.events.iter().find_map(|event| match event {
                 egui::Event::Key {
                     key: egui::Key::Enter,

@@ -752,11 +752,7 @@ impl Transcript {
             size,
         );
         let response = ui
-            .scope(|ui| {
-                ui.spacing_mut().button_padding = Vec2::ZERO;
-                ui.place(rect, egui::Button::new(()).min_size(size).corner_radius(18))
-            })
-            .inner
+            .place(rect, egui::Button::new(()).min_size(size).corner_radius(18))
             .accessible_name("Latest")
             .on_hover_text("Jump to the latest message");
         let center = response.rect.center();
@@ -766,14 +762,17 @@ impl Transcript {
             [center - egui::vec2(0.0, 7.0), center + egui::vec2(0.0, 7.0)],
             stroke,
         );
-        painter.add(egui::Shape::line(
-            vec![
+        painter.line_segment(
+            [
                 center + egui::vec2(-6.0, 1.0),
                 center + egui::vec2(0.0, 7.0),
-                center + egui::vec2(6.0, 1.0),
             ],
             stroke,
-        ));
+        );
+        painter.line_segment(
+            [center + egui::vec2(0.0, 7.0), center + egui::vec2(6.0, 1.0)],
+            stroke,
+        );
         if response.clicked() {
             self.search.latest = true;
             self.search.target = None;
@@ -834,10 +833,14 @@ impl Transcript {
         let width = width.max(120.0);
         let mut rows = std::mem::take(&mut self.viewport.rows);
         let correction = self.prepare_layout(ui, width, viewport, controls.as_ref(), &mut rows);
+        let mut card_style = (**ui.style()).clone();
+        card_style.spacing.item_spacing = Vec2::splat(MESSAGE_CONTENT_GAP);
+        card_style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        card_style.spacing.interact_size.y = MESSAGE_ACTION_SIZE;
+        let card_style = Arc::new(card_style);
         let mut presentation_pending = false;
         for (message, row) in self.messages.iter_mut().zip(rows.iter()) {
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(width, row.height), egui::Sense::hover());
+            let (_, rect) = ui.allocate_space(Vec2::new(width, row.height));
             // Compensate painting and hit testing in this pass too; the scroll
             // adjustment below makes the same correction persistent next frame.
             let rect = rect.translate(egui::vec2(0.0, -correction));
@@ -862,6 +865,7 @@ impl Transcript {
                 let (found_rect, message_action) = message.show(
                     ui,
                     rect,
+                    &card_style,
                     target.filter(|_| row.ready).map(|found| found.range.start),
                     controls.as_ref(),
                     speaking_message,
@@ -959,29 +963,28 @@ impl Message {
         } else {
             "Read this response aloud"
         };
-        let response = ui.add_enabled(
-            playing || (speech_enabled && self.can_speak()),
-            super::controls::quiet_button("")
-                .min_size(Vec2::splat(MESSAGE_ACTION_SIZE))
-                .selected(playing),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), label)
-        });
-        let response = response.on_hover_text(if loading && playing {
-            "Preparing speech. Select to cancel."
-        } else if loading {
-            "Preparing speech automatically."
-        } else if self.pending && !playing {
-            "Available when this response finishes"
-        } else {
-            label
-        });
+        let response = ui
+            .add_enabled(
+                playing || (speech_enabled && self.can_speak()),
+                super::controls::quiet_button("")
+                    .min_size(Vec2::splat(MESSAGE_ACTION_SIZE))
+                    .selected(playing),
+            )
+            .accessible_name(label)
+            .on_hover_text(if loading && playing {
+                "Preparing speech. Select to cancel."
+            } else if loading {
+                "Preparing speech automatically."
+            } else if self.pending && !playing {
+                "Available when this response finishes"
+            } else {
+                label
+            });
         let painter = ui.painter_at(response.rect);
         let color = ui.style().interact(&response).fg_stroke.color;
         let center = response.rect.center();
         if loading {
-            egui::Spinner::new()
+            super::controls::ThrottledSpinner::new()
                 .color(color)
                 .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(20.0)));
         } else if playing {
@@ -991,6 +994,13 @@ impl Message {
                 color,
             );
         } else {
+            const SPEAKER_ARC_DIRS: [(f32, f32); 5] = [
+                (0.696_706_7, -0.717_356_1),
+                (0.921_061, -0.389_418_34),
+                (1.0, 0.0),
+                (0.921_061, 0.389_418_34),
+                (0.696_706_7, 0.717_356_1),
+            ];
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     center + egui::vec2(-8.0, -3.0),
@@ -1007,9 +1017,8 @@ impl Message {
                 egui::Stroke::NONE,
             ));
             for radius in [5.0_f32, 9.0] {
-                let points = [-0.8_f32, -0.4, 0.0, 0.4, 0.8].map(|angle| {
-                    center + egui::vec2(radius.mul_add(angle.cos(), 1.0), radius * angle.sin())
-                });
+                let points = SPEAKER_ARC_DIRS
+                    .map(|(cos, sin)| center + egui::vec2(radius.mul_add(cos, 1.0), radius * sin));
                 painter.add(egui::Shape::line(
                     points.to_vec(),
                     egui::Stroke::new(1.5, color),
@@ -1257,20 +1266,22 @@ impl Message {
         };
         let (ranges, settled_bytes) = reasoning_paragraph_ranges(&self.reasoning, start);
         let font_id = FontId::proportional(text_size * 0.875);
-        for (chunk_start, chunk_end) in ranges {
-            #[cfg(test)]
-            {
-                self.reasoning_galleys_shaped += 1;
-            }
-            let galley = ui.fonts_mut(|fonts| {
-                fonts.layout(
-                    self.reasoning[chunk_start..chunk_end].to_owned(),
+        let reasoning = &self.reasoning;
+        #[cfg(test)]
+        let shaped_count = ranges.len();
+        ui.fonts_mut(|fonts| {
+            for (chunk_start, chunk_end) in ranges {
+                galleys.push(fonts.layout(
+                    reasoning[chunk_start..chunk_end].to_owned(),
                     font_id.clone(),
                     reasoning_color,
                     width,
-                )
-            });
-            galleys.push(galley);
+                ));
+            }
+        });
+        #[cfg(test)]
+        {
+            self.reasoning_galleys_shaped += shaped_count;
         }
         (galleys, settled_bytes)
     }
@@ -1532,12 +1543,13 @@ impl Message {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Message presentation needs row rect, Find target, action controls, speech state and optional image cache."
+        reason = "Message presentation needs row rect, shared card style, Find target, action controls, speech state and optional image cache."
     )]
     fn show(
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
+        card_style: &Arc<egui::Style>,
         target: Option<usize>,
         controls: Option<&MessageControls<'_>>,
         speaking_message: Option<u64>,
@@ -1555,12 +1567,10 @@ impl Message {
             egui::UiBuilder::new()
                 .id_salt(("message", self.id))
                 .max_rect(rect.shrink2(MESSAGE_INSET))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .style(Arc::clone(card_style)),
         );
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        child.spacing_mut().item_spacing = Vec2::splat(MESSAGE_CONTENT_GAP);
-        child.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-        child.spacing_mut().interact_size.y = MESSAGE_ACTION_SIZE;
         let mut action = self.header(&mut child, controls, speaking_message, speech_enabled);
         let export_busy = controls.is_some_and(|c| c.export_busy);
         if let Some(cache) = &self.cache {
@@ -1700,7 +1710,15 @@ fn render_attachments_grid(
     let cols_f = f32::from(u16::try_from(cols).unwrap_or(1));
     let gaps_f = f32::from(u16::try_from(cols.saturating_sub(1)).unwrap_or(0));
     let card_width = ((grid_rect.width() - gaps_f * ATTACHMENT_CARD_GAP) / cols_f).max(64.0);
-    let visuals = ui.visuals().clone();
+    let (extreme_bg, bg_stroke, faint_bg, weak_text) = {
+        let visuals = ui.visuals();
+        (
+            visuals.extreme_bg_color,
+            visuals.widgets.noninteractive.bg_stroke,
+            visuals.faint_bg_color,
+            visuals.weak_text_color(),
+        )
+    };
     let mut action = None;
 
     for (index, attachment) in attachments.iter().enumerate() {
@@ -1718,15 +1736,14 @@ fn render_attachments_grid(
         ui.painter().rect(
             card_rect,
             8.0,
-            visuals.extreme_bg_color,
-            visuals.widgets.noninteractive.bg_stroke,
+            extreme_bg,
+            bg_stroke,
             egui::StrokeKind::Inside,
         );
 
         let thumb_rect =
             egui::Rect::from_min_size(card_rect.min + egui::vec2(8.0, 8.0), egui::vec2(40.0, 40.0));
-        ui.painter()
-            .rect_filled(thumb_rect, 6.0, visuals.faint_bg_color);
+        ui.painter().rect_filled(thumb_rect, 6.0, faint_bg);
         if let Some(png) = attachment.thumbnail_png()
             && let Some(cache) = image_cache.as_deref_mut()
             && let Some(tex) = cache.png_texture(ui.ctx(), png)
@@ -1739,7 +1756,7 @@ fn render_attachments_grid(
                 egui::Align2::CENTER_CENTER,
                 badge,
                 FontId::proportional(11.0),
-                visuals.weak_text_color(),
+                weak_text,
             );
         }
 
@@ -1756,7 +1773,7 @@ fn render_attachments_grid(
                 .max_rect(text_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        text_ui.set_clip_rect(text_rect);
+        text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
         text_ui.label(
             RichText::new(super::attachments::truncate_name(attachment.name(), 28))
                 .small()
@@ -1770,10 +1787,7 @@ fn render_attachments_grid(
 
         if attachment.is_media() {
             let card_id = ui.make_persistent_id(("transcript-attachment-open", message_id, index));
-            let response = ui
-                .interact(card_rect, card_id, egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::ZoomIn)
-                .on_hover_text("Click to inspect attachment");
+            let response = ui.interact(card_rect, card_id, egui::Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
@@ -1781,6 +1795,9 @@ fn render_attachments_grid(
                     format!("Inspect {}", attachment.name()),
                 )
             });
+            let response = response
+                .on_hover_cursor(egui::CursorIcon::ZoomIn)
+                .on_hover_text("Click to inspect attachment");
             if response.clicked() {
                 action = Some(TranscriptAction::InspectAttachment { message_id, index });
             }
@@ -1829,7 +1846,10 @@ fn render_text_segment(
     }
     target.map(|offset| {
         let display = text.source_map.offset(offset);
-        let characters = text.body.job.text[..display].chars().count();
+        let characters = text.body.job.text.get(..display).map_or_else(
+            || text.body.job.text.chars().count(),
+            |prefix| prefix.chars().count(),
+        );
         text.body
             .pos_from_cursor(egui::text::CCursor::new(characters))
             .translate(response.rect.min.to_vec2())
@@ -1868,19 +1888,26 @@ fn render_image_card(
     else {
         return None;
     };
-    let (card_rect, _) = ui.allocate_exact_size(*card_size, egui::Sense::hover());
-    let visuals = ui.visuals().clone();
+    let (_, card_rect) = ui.allocate_space(*card_size);
+    let (faint_bg, bg_stroke, extreme_bg, weak_text) = {
+        let visuals = ui.visuals();
+        (
+            visuals.faint_bg_color,
+            visuals.widgets.noninteractive.bg_stroke,
+            visuals.extreme_bg_color,
+            visuals.weak_text_color(),
+        )
+    };
     ui.painter().rect(
         card_rect,
         10.0,
-        visuals.faint_bg_color,
-        visuals.widgets.noninteractive.bg_stroke,
+        faint_bg,
+        bg_stroke,
         egui::StrokeKind::Inside,
     );
     let preview_rect =
         egui::Rect::from_min_size(card_rect.min + egui::vec2(8.0, 8.0), *preview_size);
-    ui.painter()
-        .rect_filled(preview_rect, 6.0, visuals.extreme_bg_color);
+    ui.painter().rect_filled(preview_rect, 6.0, extreme_bg);
 
     let slot = image_cache.map(|cache| cache.get_or_request(ui.ctx(), svg, *preview_size));
     let is_fallback = matches!(slot, Some(super::image_cache::RasterSlot::FallbackSource));
@@ -1892,7 +1919,7 @@ fn render_image_card(
             },
         ) => paint_fitted_texture(ui, preview_rect, &tex),
         Some(super::image_cache::RasterSlot::Loading { fallback: None }) | None => {
-            egui::Spinner::new().paint_at(
+            super::controls::ThrottledSpinner::new().paint_at(
                 ui,
                 egui::Rect::from_center_size(preview_rect.center(), Vec2::splat(24.0)),
             );
@@ -1901,30 +1928,23 @@ fn render_image_card(
             let text_rect = preview_rect.shrink(8.0);
             let mut preview_ui = ui.new_child(
                 egui::UiBuilder::new()
+                    .id_salt(("svg-fallback", message_id, *index))
                     .max_rect(text_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            preview_ui.set_clip_rect(text_rect);
+            preview_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
             preview_ui.label(
                 RichText::new("SVG preview unavailable — source:")
                     .small()
                     .weak(),
             );
-            preview_ui.label(
-                RichText::new(&**svg)
-                    .monospace()
-                    .small()
-                    .color(visuals.weak_text_color()),
-            );
+            preview_ui.label(RichText::new(&**svg).monospace().small().color(weak_text));
         }
     }
 
     let mut action = None;
     let preview_id = ui.make_persistent_id(("svg-preview", message_id, *index));
-    let preview_response = ui
-        .interact(preview_rect, preview_id, egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::ZoomIn)
-        .on_hover_text("Double-click to view larger");
+    let preview_response = ui.interact(preview_rect, preview_id, egui::Sense::click());
     preview_response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Image,
@@ -1932,6 +1952,9 @@ fn render_image_card(
             "Generated image. Double-click to expand.",
         )
     });
+    let preview_response = preview_response
+        .on_hover_cursor(egui::CursorIcon::ZoomIn)
+        .on_hover_text("Double-click to view larger");
     if preview_response.double_clicked() {
         action = Some(TranscriptAction::OpenLightbox {
             svg: svg.clone(),
@@ -1959,10 +1982,13 @@ fn render_image_card(
             save_enabled,
             super::controls::quiet_button("Save…").min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
         )
-        .on_hover_text("Save image as PNG or SVG");
-    save_button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, save_enabled, "Save generated image")
-    });
+        .accessible_name("Save generated image")
+        .on_hover_text("Save image as PNG or SVG")
+        .on_disabled_hover_text(if export_busy {
+            "Image export is currently in progress."
+        } else {
+            "SVG preview is unavailable for export."
+        });
     if save_button.clicked() {
         action = Some(TranscriptAction::SaveImage {
             svg: svg.clone(),
@@ -1972,10 +1998,8 @@ fn render_image_card(
 
     let expand_button = footer
         .add(super::controls::quiet_button("Expand").min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)))
+        .accessible_name("Expand generated image")
         .on_hover_text("Open image in full-window view");
-    expand_button.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Expand generated image")
-    });
     if expand_button.clicked() {
         action = Some(TranscriptAction::OpenLightbox {
             svg: svg.clone(),
@@ -2002,13 +2026,19 @@ pub(super) fn paint_fitted_texture(
 }
 
 fn render_generating_card(ui: &mut egui::Ui, card_size: Vec2) {
-    let (card_rect, _) = ui.allocate_exact_size(card_size, egui::Sense::hover());
-    let visuals = ui.visuals().clone();
+    let (_, card_rect) = ui.allocate_space(card_size);
+    let (faint_bg, bg_stroke) = {
+        let visuals = ui.visuals();
+        (
+            visuals.faint_bg_color,
+            visuals.widgets.noninteractive.bg_stroke,
+        )
+    };
     ui.painter().rect(
         card_rect,
         10.0,
-        visuals.faint_bg_color,
-        visuals.widgets.noninteractive.bg_stroke,
+        faint_bg,
+        bg_stroke,
         egui::StrokeKind::Inside,
     );
     let mut inner = ui.new_child(
@@ -2016,7 +2046,7 @@ fn render_generating_card(ui: &mut egui::Ui, card_size: Vec2) {
             .max_rect(card_rect.shrink(12.0))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    inner.add(egui::Spinner::new());
+    inner.add(super::controls::ThrottledSpinner::new());
     inner.add_space(6.0);
     inner.label(RichText::new("Generating image…").weak());
 }

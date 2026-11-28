@@ -1,8 +1,13 @@
 //! Native reading typography, independent of the offline parser's style hints.
 use super::egui;
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 pub(super) const CODE_BLOCK: &str = "Bonsai Code Block";
+static CODE_BLOCK_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(CODE_BLOCK));
+static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Strong"));
 
 fn block_code(format: &egui::TextFormat) -> bool {
     matches!(&format.font_id.family, egui::FontFamily::Name(name) if name.as_ref() == CODE_BLOCK)
@@ -70,11 +75,11 @@ pub(super) fn text_format(
     let code = code_block || span.is_code();
     let font_size = f32::from(span.size()) * (size / 16.0);
     let family = if code_block {
-        egui::FontFamily::Name(CODE_BLOCK.into())
+        egui::FontFamily::Name(Arc::clone(&CODE_BLOCK_FAMILY))
     } else if code {
         egui::FontFamily::Monospace
     } else if strong {
-        egui::FontFamily::Name("Bonsai Strong".into())
+        egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY))
     } else {
         egui::FontFamily::Proportional
     };
@@ -119,13 +124,14 @@ pub(super) fn append(
         job.append(text, 0.0, format);
         return;
     }
-    let gap = gap_format(&format, size);
+    let mut gap: Option<egui::TextFormat> = None;
     visit_runs(text, job.text.ends_with('\n'), &format, |sub, is_gap| {
-        job.append(
-            &text[sub],
-            0.0,
-            if is_gap { gap.clone() } else { format.clone() },
-        );
+        let sub_format = if is_gap {
+            gap.get_or_insert_with(|| gap_format(&format, size)).clone()
+        } else {
+            format.clone()
+        };
+        job.append(&text[sub], 0.0, sub_format);
         true
     });
 }

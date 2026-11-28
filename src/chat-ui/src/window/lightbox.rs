@@ -22,7 +22,7 @@ enum Content {
     },
     Media {
         title: String,
-        frames: Vec<(String, Arc<str>)>,
+        frames: Vec<(String, Arc<str>, u64)>,
         current: usize,
     },
 }
@@ -69,11 +69,12 @@ impl Lightbox {
                 ..
             } => {
                 let url = urls.into_iter().next()?;
+                let hash = super::fnv1a64(url.as_bytes());
                 Some(Self {
                     intrinsic_size: dimension_vec(*width, *height),
                     content: Content::Media {
                         title: name.clone(),
-                        frames: vec![(String::new(), url)],
+                        frames: vec![(String::new(), url, hash)],
                         current: 0,
                     },
                 })
@@ -85,7 +86,7 @@ impl Lightbox {
                 frames,
                 ..
             } => {
-                let entries: Vec<(String, Arc<str>)> = frames
+                let entries: Vec<(String, Arc<str>, u64)> = frames
                     .iter()
                     .zip(urls)
                     .enumerate()
@@ -97,7 +98,8 @@ impl Lightbox {
                             frame.timestamp_ms / 1000,
                             (frame.timestamp_ms % 1000) / 100
                         );
-                        (label, url)
+                        let hash = super::fnv1a64(url.as_bytes());
+                        (label, url, hash)
                     })
                     .collect();
                 if entries.is_empty() {
@@ -130,67 +132,45 @@ impl Lightbox {
             (viewport.width() * 0.94).clamp(viewport.width().min(280.0), viewport.width());
         let modal_height =
             (viewport.height() * 0.92).clamp(viewport.height().min(240.0), viewport.height());
-        let modal_rect =
-            egui::Rect::from_center_size(viewport.center(), egui::vec2(modal_width, modal_height));
+        let inner_width = (modal_width - 2.0 * MODAL_PADDING).max(16.0);
+        let inner_height = (modal_height - 2.0 * MODAL_PADDING).max(16.0);
+        let (panel_fill, border_stroke, extreme_bg_color, weak_text_color) = {
+            let visuals = &ctx.global_style().visuals;
+            (
+                visuals.panel_fill,
+                visuals.widgets.noninteractive.bg_stroke,
+                visuals.extreme_bg_color,
+                visuals.weak_text_color(),
+            )
+        };
+        let frame = egui::Frame::new()
+            .fill(panel_fill)
+            .stroke(border_stroke)
+            .corner_radius(12)
+            .inner_margin(MODAL_PADDING);
+        let dialog_label = match &self.content {
+            Content::Svg { .. } => "Expanded generated image",
+            Content::Media { .. } => "Attachment preview",
+        };
         let mut action = None;
 
-        egui::Area::new(egui::Id::unique("image-lightbox"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(viewport.min)
-            .show(ctx, |ui| {
-                let scrim = ui.allocate_rect(viewport, egui::Sense::click());
-                ui.painter()
-                    .rect_filled(viewport, 0.0, Color32::from_black_alpha(196));
-                if scrim.clicked()
-                    && scrim
-                        .interact_pointer_pos()
-                        .is_some_and(|pos| !modal_rect.contains(pos))
-                {
-                    action = Some(LightboxAction::Close);
-                }
+        let modal = egui::Modal::new(egui::Id::unique("image-lightbox"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(196))
+            .show(ctx, |modal_ui| {
+                let inner_size = egui::vec2(inner_width, inner_height);
+                modal_ui.set_min_size(inner_size);
+                modal_ui.set_max_size(inner_size);
 
-                let visuals = ui.visuals().clone();
-                ui.painter().rect(
-                    modal_rect,
-                    12.0,
-                    visuals.panel_fill,
-                    visuals.widgets.noninteractive.bg_stroke,
-                    egui::StrokeKind::Inside,
-                );
-                let modal_response = ui.interact(
-                    modal_rect,
-                    egui::Id::unique("image-lightbox-dialog"),
-                    egui::Sense::click(),
-                );
-                let dialog_label = match &self.content {
-                    Content::Svg { .. } => "Expanded generated image",
-                    Content::Media { .. } => "Attachment preview",
-                };
-                modal_response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Dialog, true, dialog_label)
-                });
-
-                let inner_rect = modal_rect.shrink(MODAL_PADDING);
-                if !inner_rect.is_positive() {
-                    return;
-                }
-                let mut modal_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("image-lightbox-body")
-                        .max_rect(inner_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                modal_ui.set_clip_rect(inner_rect);
-
-                self.header(&mut modal_ui, image_cache, export_busy, &mut action);
+                self.header(modal_ui, image_cache, export_busy, &mut action);
                 modal_ui.separator();
                 modal_ui.add_space(CANVAS_PADDING);
 
                 let canvas_rect = modal_ui.available_rect_before_wrap();
-                let _allocated = modal_ui.allocate_rect(canvas_rect, egui::Sense::hover());
+                let (_, canvas_rect) = modal_ui.allocate_space(canvas_rect.size());
                 modal_ui
                     .painter()
-                    .rect_filled(canvas_rect, 8.0, visuals.extreme_bg_color);
+                    .rect_filled(canvas_rect, 8.0, extreme_bg_color);
                 if canvas_rect.width() <= 16.0 || canvas_rect.height() <= 16.0 {
                     return;
                 }
@@ -201,8 +181,8 @@ impl Lightbox {
                     Content::Svg { svg, .. } => {
                         show_svg_canvas(
                             ctx,
-                            &mut modal_ui,
-                            &visuals,
+                            modal_ui,
+                            weak_text_color,
                             image_cache,
                             svg,
                             target_rect,
@@ -213,10 +193,11 @@ impl Lightbox {
                     Content::Media {
                         frames, current, ..
                     } => {
-                        if let Some((_, url)) = frames.get(*current)
-                            && let Some(tex) = image_cache.data_url_texture(ctx, url)
+                        if let Some((_, url, hash)) = frames.get(*current)
+                            && let Some(tex) =
+                                image_cache.prehashed_data_url_texture(ctx, url, *hash)
                         {
-                            paint_fitted_texture(&modal_ui, bounds, &tex);
+                            paint_fitted_texture(modal_ui, bounds, &tex);
                         } else {
                             let mut unavailable_ui =
                                 modal_ui.new_child(egui::UiBuilder::new().max_rect(bounds).layout(
@@ -231,6 +212,12 @@ impl Lightbox {
                     }
                 }
             });
+        modal
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, dialog_label));
+        if action.is_none() && modal.should_close() {
+            action = Some(LightboxAction::Close);
+        }
 
         action
     }
@@ -242,71 +229,82 @@ impl Lightbox {
         export_busy: bool,
         action: &mut Option<LightboxAction>,
     ) {
-        modal_ui.allocate_ui_with_layout(
-            egui::vec2(modal_ui.available_width(), HEADER_HEIGHT),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |header| {
-                match &self.content {
+        let mut frame_step: isize = 0;
+        egui::Sides::new()
+            .height(HEADER_HEIGHT)
+            .shrink_left()
+            .truncate()
+            .show(
+                modal_ui,
+                |left| match &self.content {
                     Content::Svg { .. } => {
-                        header.heading("Generated image");
+                        left.heading("Generated image");
                     }
                     Content::Media {
                         title,
                         frames,
                         current,
                     } => {
-                        header.heading(title);
-                        if let Some((frame_label, _)) = frames.get(*current)
+                        left.add(egui::Label::new(RichText::new(title).heading()).truncate());
+                        if let Some((frame_label, _, _)) = frames.get(*current)
                             && !frame_label.is_empty()
                         {
-                            header.label(RichText::new(frame_label).small().weak());
+                            left.label(RichText::new(frame_label).small().weak());
                         }
                     }
-                }
-                header.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |buttons| {
-                        if buttons.add(controls::action_button("Close")).clicked() {
-                            *action = Some(LightboxAction::Close);
-                        }
-                        match &mut self.content {
-                            Content::Svg {
-                                svg,
-                                suggested_stem,
-                            } => {
-                                let save_enabled = !export_busy && !image_cache.is_rejected(svg);
-                                let save = buttons
-                                    .add_enabled(
-                                        save_enabled,
-                                        controls::quiet_button("Save image…"),
-                                    )
-                                    .on_hover_text("Save image as PNG or SVG");
-                                if save.clicked() {
-                                    *action = Some(LightboxAction::Save {
-                                        svg: svg.clone(),
-                                        suggested_stem: suggested_stem.clone(),
-                                    });
-                                }
+                },
+                |buttons| {
+                    if buttons.add(controls::action_button("Close")).clicked() {
+                        *action = Some(LightboxAction::Close);
+                    }
+                    match &self.content {
+                        Content::Svg {
+                            svg,
+                            suggested_stem,
+                        } => {
+                            let save_enabled = !export_busy && !image_cache.is_rejected(svg);
+                            let save = buttons
+                                .add_enabled(save_enabled, controls::quiet_button("Save image…"))
+                                .on_hover_text("Save image as PNG or SVG")
+                                .on_disabled_hover_text(if export_busy {
+                                    "Image export is currently in progress."
+                                } else {
+                                    "SVG preview is unavailable for export."
+                                });
+                            if save.clicked() {
+                                *action = Some(LightboxAction::Save {
+                                    svg: svg.clone(),
+                                    suggested_stem: suggested_stem.clone(),
+                                });
                             }
-                            Content::Media {
-                                frames, current, ..
-                            } if frames.len() > 1 => {
-                                if buttons.add(controls::quiet_button("Next frame")).clicked() {
-                                    *current = (*current + 1) % frames.len();
-                                }
-                                if buttons
-                                    .add(controls::quiet_button("Previous frame"))
-                                    .clicked()
-                                {
-                                    *current = current.checked_sub(1).unwrap_or(frames.len() - 1);
-                                }
-                            }
-                            Content::Media { .. } => {}
                         }
-                    },
-                );
-            },
-        );
+                        Content::Media { frames, .. } if frames.len() > 1 => {
+                            if buttons.add(controls::quiet_button("Next frame")).clicked() {
+                                frame_step = 1;
+                            }
+                            if buttons
+                                .add(controls::quiet_button("Previous frame"))
+                                .clicked()
+                            {
+                                frame_step = -1;
+                            }
+                        }
+                        Content::Media { .. } => {}
+                    }
+                },
+            );
+        if frame_step != 0
+            && let Content::Media {
+                frames, current, ..
+            } = &mut self.content
+            && !frames.is_empty()
+        {
+            *current = if frame_step > 0 {
+                (*current + 1) % frames.len()
+            } else {
+                current.checked_sub(1).unwrap_or(frames.len() - 1)
+            };
+        }
     }
 }
 
@@ -323,7 +321,7 @@ fn dimension_vec(width: u32, height: u32) -> Vec2 {
 fn show_svg_canvas(
     ctx: &egui::Context,
     modal_ui: &mut egui::Ui,
-    visuals: &egui::Visuals,
+    weak_text_color: Color32,
     image_cache: &mut ImageCache,
     svg: &PrehashedSvg,
     target_rect: egui::Rect,
@@ -340,10 +338,10 @@ fn show_svg_canvas(
                 canvas_rect.max - egui::vec2(28.0, 28.0),
                 Vec2::splat(20.0),
             );
-            egui::Spinner::new().paint_at(modal_ui, badge);
+            controls::ThrottledSpinner::new().paint_at(modal_ui, badge);
         }
         RasterSlot::Loading { fallback: None } => {
-            egui::Spinner::new().paint_at(
+            controls::ThrottledSpinner::new().paint_at(
                 modal_ui,
                 egui::Rect::from_center_size(canvas_rect.center(), Vec2::splat(28.0)),
             );
@@ -355,7 +353,7 @@ fn show_svg_canvas(
                     .max_rect(text_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            fallback_ui.set_clip_rect(text_rect);
+            fallback_ui.set_clip_rect(text_rect.intersect(modal_ui.clip_rect()));
             fallback_ui.label(
                 RichText::new("SVG preview unavailable — source:")
                     .small()
@@ -370,7 +368,7 @@ fn show_svg_canvas(
                             RichText::new(&**svg)
                                 .monospace()
                                 .small()
-                                .color(visuals.weak_text_color()),
+                                .color(weak_text_color),
                         )
                         .selectable(true)
                         .wrap(),
