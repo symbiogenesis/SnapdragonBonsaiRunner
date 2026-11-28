@@ -54,20 +54,46 @@ fn recording_preparation_requires_the_current_successful_capture_start() -> io::
 #[test]
 fn updater_install_admission_requires_idle_or_confirmed_stopped_model() {
     let (mut state, _commands, _events) = state();
+    state.model = ModelLifecycle::Unavailable;
+    assert!(!state.can_install_update());
+    assert_eq!(
+        state.update_install_readiness(),
+        updates::InstallReadiness::Blocked
+    );
     for phase in [
-        ModelLifecycle::Unavailable,
         ModelLifecycle::Preparing,
         ModelLifecycle::Restarting,
         ModelLifecycle::Generating,
         ModelLifecycle::AwaitingTeardown,
         ModelLifecycle::Stopping,
+        ModelLifecycle::StoppingModel,
     ] {
         state.model = phase;
         assert!(!state.can_install_update());
+        assert_eq!(
+            state.update_install_readiness(),
+            updates::InstallReadiness::Waiting
+        );
     }
-    for phase in [ModelLifecycle::Ready, ModelLifecycle::Retryable] {
+    for phase in [
+        ModelLifecycle::Ready,
+        ModelLifecycle::Stopped,
+        ModelLifecycle::Retryable,
+    ] {
         state.model = phase;
         assert!(state.can_install_update());
+        assert_eq!(
+            state.update_install_readiness(),
+            updates::InstallReadiness::Ready
+        );
+        let (session, _progress) = crate::startup::Session::fixture();
+        state.startup = Some(session);
+        assert!(!state.can_install_update());
+        assert_eq!(
+            state.update_install_readiness(),
+            updates::InstallReadiness::Waiting
+        );
+        state.startup.take();
     }
     assert!(state.updates.is_none());
 }

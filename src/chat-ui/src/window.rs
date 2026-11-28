@@ -2659,14 +2659,25 @@ impl State {
             ) || self.setup_stopped_for_update())
     }
 
+    fn update_install_readiness(&self) -> updates::InstallReadiness {
+        if self.can_install_update() {
+            return updates::InstallReadiness::Ready;
+        }
+        if self.model == ModelLifecycle::Unavailable {
+            updates::InstallReadiness::Blocked
+        } else {
+            updates::InstallReadiness::Waiting
+        }
+    }
+
     fn update_controls(&mut self, ui: &mut egui::Ui) {
-        let can_install = self.can_install_update();
+        let readiness = self.update_install_readiness();
         let setup_stopped = self.setup_stopped_for_update();
         let Some(updates) = &mut self.updates else {
             updates::manual_controls(ui);
             return;
         };
-        updates.controls(ui, can_install);
+        updates.controls(ui, readiness);
         if self.model == ModelLifecycle::Unavailable && !setup_stopped {
             ui.label("If model preparation failed, close Swift before updating the application.");
         }
@@ -3039,11 +3050,11 @@ impl State {
         self.setup_controls(ui);
         self.conversation_notices(ui);
         self.alert_panel(ui);
-        let can_install = self.can_install_update();
+        let readiness = self.update_install_readiness();
         if !self.show_settings
             && let Some(updates) = &mut self.updates
         {
-            updates.nudge(ui, can_install);
+            updates.nudge(ui, readiness);
         }
     }
 
@@ -3147,11 +3158,11 @@ impl State {
         );
         let ctx = ui.ctx().clone();
         if update_confirmation {
-            let can_install = self.can_install_update();
+            let readiness = self.update_install_readiness();
             if self
                 .updates
                 .as_mut()
-                .is_some_and(|updates| updates.confirmation(&ctx, can_install))
+                .is_some_and(|updates| updates.confirmation(&ctx, readiness))
             {
                 self.begin_update();
             } else if !self.update_confirmation_visible() {

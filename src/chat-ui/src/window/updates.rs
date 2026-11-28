@@ -562,6 +562,26 @@ impl Drop for Task {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InstallReadiness {
+    /// Ready to initiate update installation now.
+    Ready,
+    /// Temporarily waiting for background setup, model loading/teardown, or active generation.
+    Waiting,
+    /// Blocked until Swift is closed (for example, after an unrecoverable model or cleanup failure).
+    Blocked,
+}
+
+impl InstallReadiness {
+    pub(super) const fn can_install(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    pub(super) const fn is_waiting(self) -> bool {
+        matches!(self, Self::Waiting)
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Downloaded bytes, confirmation, model teardown and the queued installer retain separate state."
@@ -926,7 +946,7 @@ impl Updates {
     }
 
     /// Background availability never opens a modal or takes keyboard focus.
-    pub(super) fn nudge(&mut self, ui: &mut egui::Ui, can_install: bool) {
+    pub(super) fn nudge(&mut self, ui: &mut egui::Ui, readiness: InstallReadiness) {
         if self.installing() {
             super::controls::notice_frame(ui)
                 .inner_margin(egui::Margin::symmetric(12, 8))
@@ -969,17 +989,23 @@ impl Updates {
                     if let Some(version) = &self.version {
                         ui.label(egui::RichText::new(format!("v{version}")).small().weak());
                     }
+                    let hover_text = if readiness == InstallReadiness::Blocked {
+                        "Close Swift before updating the application."
+                    } else {
+                        "Finish the response and wait for setup or shutdown before restarting."
+                    };
                     if ui
-                        .add_enabled(can_install, update_button(ui, "Restart to update", true))
-                        .on_disabled_hover_text(
-                            "Finish the response and wait for setup or shutdown before restarting.",
+                        .add_enabled(
+                            readiness.can_install(),
+                            update_button(ui, "Restart to update", true, readiness.is_waiting()),
                         )
+                        .on_disabled_hover_text(hover_text)
                         .clicked()
                     {
                         self.confirming = true;
                     }
                     if ui
-                        .add(update_button(ui, "Later", false))
+                        .add(update_button(ui, "Later", false, false))
                         .on_hover_text(
                             "Install this update when you close Swift, without reopening it.",
                         )
@@ -996,7 +1022,11 @@ impl Updates {
         self.confirming
     }
 
-    pub(super) fn confirmation(&mut self, ctx: &egui::Context, can_install: bool) -> bool {
+    pub(super) fn confirmation(
+        &mut self,
+        ctx: &egui::Context,
+        readiness: InstallReadiness,
+    ) -> bool {
         let mut install = false;
         let mut cancel = false;
         let width = (ctx.content_rect().width() - 64.0).clamp(240.0, 420.0);
@@ -1013,14 +1043,24 @@ impl Updates {
             } else {
                 "Swift will close and open the Windows installer. Unsaved conversations follow your saving setting. Windows may ask for administrator approval. Reopen Swift after installation."
             });
-            if !can_install {
-                ui.label("Finish the response and wait for setup or shutdown before updating.");
+            match readiness {
+                InstallReadiness::Ready => {}
+                InstallReadiness::Waiting => {
+                    ui.label("Finish the response and wait for setup or shutdown before updating.");
+                }
+                InstallReadiness::Blocked => {
+                    ui.label("Close Swift before updating the application.");
+                }
             }
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 let label = if self.installation.portable { "Restart and update" } else { "Close and install" };
-                install = ui.add_enabled(can_install && idle && self.verified_download(), update_button(ui, label, true)).clicked();
-                cancel = ui.add(update_button(ui, "Cancel", false)).clicked();
+                let can_confirm = readiness.can_install() && idle && self.verified_download();
+                let waiting = readiness.is_waiting() && idle && self.verified_download();
+                install = ui
+                    .add_enabled(can_confirm, update_button(ui, label, true, waiting))
+                    .clicked();
+                cancel = ui.add(update_button(ui, "Cancel", false, false)).clicked();
             });
         });
         if install {
@@ -1086,7 +1126,7 @@ impl Updates {
         Ok(updates)
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, can_install: bool) {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, readiness: InstallReadiness) {
         update_header(ui);
         let idle = self.task.is_none() && !self.installing() && !self.cleanup_unconfirmed;
         let downloading = self
@@ -1181,11 +1221,16 @@ impl Updates {
         } else {
             "Check for updates"
         };
+        let enabled = !ready || readiness.can_install();
+        let waiting = ready && readiness.is_waiting();
+        let hover_text = if readiness == InstallReadiness::Blocked {
+            "Close Swift before updating the application."
+        } else {
+            "Finish the response and wait for setup or shutdown before updating."
+        };
         if ui
-            .add_enabled(!ready || can_install, update_button(ui, label, ready))
-            .on_disabled_hover_text(
-                "Finish the response and wait for setup or shutdown before updating.",
-            )
+            .add_enabled(enabled, update_button(ui, label, ready, waiting))
+            .on_disabled_hover_text(hover_text)
             .clicked()
         {
             if ready {
@@ -1263,9 +1308,19 @@ fn update_header(ui: &mut egui::Ui) {
     ui.add_space(4.0);
 }
 
-fn update_button<'a>(ui: &egui::Ui, label: &'a str, primary: bool) -> egui::Button<'a> {
+fn update_button<'a>(
+    ui: &egui::Ui,
+    label: &'a str,
+    primary: bool,
+    loading: bool,
+) -> egui::Button<'a> {
     if primary {
-        super::controls::primary_button(ui, label).min_size(egui::vec2(0.0, 36.0))
+        let button = if loading {
+            super::controls::primary_loading_button(ui, label)
+        } else {
+            super::controls::primary_button(ui, label)
+        };
+        button.min_size(egui::vec2(0.0, 36.0))
     } else {
         super::controls::action_button(label)
     }
@@ -1669,17 +1724,17 @@ mod tests {
             kittest::{NodeT as _, Queryable as _},
         };
         let mut harness = Harness::builder().with_size([640.0, 640.0]).build_ui_state(
-            |ui, state: &mut (Updates, bool, usize)| {
-                let can_install = state.1;
+            |ui, state: &mut (Updates, InstallReadiness, usize)| {
+                let readiness = state.1;
                 if state.0.confirmation_pending() {
-                    if state.0.confirmation(ui.ctx(), can_install) {
+                    if state.0.confirmation(ui.ctx(), readiness) {
                         state.2 += 1;
                     }
                 } else {
-                    state.0.controls(ui, can_install);
+                    state.0.controls(ui, readiness);
                 }
             },
-            (update_fixture()?, true, 0),
+            (update_fixture()?, InstallReadiness::Ready, 0),
         );
         harness
             .get_by_role_and_label(egui::Role::Button, "Restart to update")
@@ -1694,8 +1749,8 @@ mod tests {
                 .query_by_label("Ready to close and install?")
                 .is_none()
         );
-        harness.state_mut().1 = false;
-        harness.run();
+        harness.state_mut().1 = InstallReadiness::Waiting;
+        harness.run_steps(2);
         assert!(
             harness
                 .get_by_role_and_label(egui::Role::Button, "Restart and update")
@@ -1710,7 +1765,7 @@ mod tests {
         assert!(!harness.state().0.confirmed);
         assert!(!harness.state().0.deferred);
         assert_eq!(harness.state().2, 0);
-        harness.state_mut().1 = true;
+        harness.state_mut().1 = InstallReadiness::Ready;
         harness.run();
         harness
             .get_by_role_and_label(egui::Role::Button, "Restart to update")
@@ -2444,7 +2499,7 @@ mod tests {
         }
         updates.task = Some(task);
         let progress_harness = Harness::builder().with_size([640.0, 240.0]).build_ui_state(
-            |ui, updates: &mut Updates| updates.controls(ui, true),
+            |ui, updates: &mut Updates| updates.controls(ui, InstallReadiness::Ready),
             updates,
         );
         assert!(
@@ -2461,7 +2516,7 @@ mod tests {
         let mut deferred_updates = update_fixture()?;
         deferred_updates.defer();
         let deferred_harness = Harness::builder().with_size([640.0, 240.0]).build_ui_state(
-            |ui, updates: &mut Updates| updates.controls(ui, true),
+            |ui, updates: &mut Updates| updates.controls(ui, InstallReadiness::Ready),
             deferred_updates,
         );
         assert!(
@@ -2476,7 +2531,7 @@ mod tests {
         installing_updates.confirmed = true;
         installing_updates.wait_for_stop();
         let strip_harness = Harness::builder().with_size([640.0, 240.0]).build_ui_state(
-            |ui, updates: &mut Updates| updates.nudge(ui, true),
+            |ui, updates: &mut Updates| updates.nudge(ui, InstallReadiness::Ready),
             installing_updates,
         );
         assert!(
@@ -2484,6 +2539,172 @@ mod tests {
                 .query_by_label(&format!("Updating to v{version}"))
                 .is_some()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn settings_restart_button_shows_loading_indicator_while_waiting_and_clears_when_ready()
+    -> io::Result<()> {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT as _, Queryable as _},
+        };
+
+        let (mut state, _commands) = update_state()?;
+        state.open_settings(super::super::settings::Page::Application);
+
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&delays);
+        let mut harness = Harness::builder()
+            .with_size([760.0, 640.0])
+            .with_context_setup(move |ctx| {
+                super::super::configure_test_context(ctx);
+                let recorded = Arc::clone(&recorded);
+                ctx.set_request_repaint_callback(move |info| {
+                    if let Ok(mut list) = recorded.lock() {
+                        list.push(info.delay);
+                    }
+                });
+            })
+            .build_ui_state(
+                |ui, state: &mut super::super::State| {
+                    state.handle_input_shortcuts(ui.ctx());
+                    state.draw(ui);
+                },
+                state,
+            );
+
+        // Baseline Ready state: enabled button without a loading indicator.
+        let ready_btn = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(!ready_btn.accesskit_node().is_disabled());
+        let ready_width = ready_btn.rect().width();
+
+        // Background startup (for example, speech preparation after model is Ready).
+        let (session, _progress) = crate::startup::Session::fixture();
+        harness.state_mut().startup = Some(session);
+        harness.run_steps(6);
+        if let Ok(mut list) = delays.lock() {
+            list.clear();
+        }
+        harness.step();
+        let waiting_btn = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(waiting_btn.accesskit_node().is_disabled());
+        assert!(waiting_btn.rect().width() > ready_width);
+        let waiting_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+        assert!(
+            waiting_delays
+                .iter()
+                .any(|delay| *delay >= Duration::from_millis(50)),
+            "expected throttled spinner repaint delay while waiting on startup, got {waiting_delays:?}"
+        );
+        assert!(
+            waiting_delays
+                .iter()
+                .all(|delay| *delay >= Duration::from_millis(50)),
+            "spinner must not request immediate 0ms repaints: {waiting_delays:?}"
+        );
+
+        // Preparing and Generating model lifecycle phases also show the loading indicator.
+        harness.state_mut().startup.take();
+        for phase in [
+            super::super::ModelLifecycle::Preparing,
+            super::super::ModelLifecycle::Generating,
+        ] {
+            harness.state_mut().model = phase;
+            harness.run_steps(6);
+            if let Ok(mut list) = delays.lock() {
+                list.clear();
+            }
+            harness.step();
+            let btn = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+            assert!(btn.accesskit_node().is_disabled());
+            assert!(btn.rect().width() > ready_width);
+            let phase_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+            assert!(
+                phase_delays
+                    .iter()
+                    .any(|delay| *delay >= Duration::from_millis(50)),
+                "expected throttled spinner repaint delay for {phase:?}, got {phase_delays:?}"
+            );
+        }
+
+        // Returning to Ready clears the loading indicator and restores enabled width.
+        harness.state_mut().model = super::super::ModelLifecycle::Ready;
+        harness.run_steps(6);
+        if let Ok(mut list) = delays.lock() {
+            list.clear();
+        }
+        harness.step();
+        let restored_btn = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(!restored_btn.accesskit_node().is_disabled());
+        assert!((restored_btn.rect().width() - ready_width).abs() < 0.5);
+        let idle_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+        assert!(
+            !idle_delays
+                .iter()
+                .any(|delay| *delay >= Duration::from_millis(50)),
+            "unexpected spinner repaint when Ready: {idle_delays:?}"
+        );
+
+        // Blocked (Unavailable without resumable setup stop) stays disabled without spinner.
+        harness.state_mut().model = super::super::ModelLifecycle::Unavailable;
+        harness.run_steps(6);
+        if let Ok(mut list) = delays.lock() {
+            list.clear();
+        }
+        harness.step();
+        let blocked_btn = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(blocked_btn.accesskit_node().is_disabled());
+        assert!((blocked_btn.rect().width() - ready_width).abs() < 0.5);
+        assert!(
+            harness
+                .query_by_label(
+                    "If model preparation failed, close Swift before updating the application."
+                )
+                .is_some()
+        );
+        let blocked_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+        assert!(
+            !blocked_delays
+                .iter()
+                .any(|delay| *delay >= Duration::from_millis(50)),
+            "unexpected spinner repaint when Blocked: {blocked_delays:?}"
+        );
+
+        // MSI mode ("Install update") also shows the loading indicator while Waiting and clears when Ready.
+        harness.state_mut().model = super::super::ModelLifecycle::Ready;
+        if let Some(updates) = harness.state_mut().updates.as_mut() {
+            updates.installation.portable = false;
+        }
+        harness.run_steps(2);
+        let msi_ready_btn = harness.get_by_role_and_label(egui::Role::Button, "Install update");
+        assert!(!msi_ready_btn.accesskit_node().is_disabled());
+        let msi_ready_width = msi_ready_btn.rect().width();
+
+        harness.state_mut().model = super::super::ModelLifecycle::Generating;
+        harness.run_steps(2);
+        let msi_waiting_btn = harness.get_by_role_and_label(egui::Role::Button, "Install update");
+        assert!(msi_waiting_btn.accesskit_node().is_disabled());
+        assert!(msi_waiting_btn.rect().width() > msi_ready_width);
+
+        // Nudge "Restart to update" shows the loading indicator while Waiting and clears when Ready.
+        harness.state_mut().show_settings = false;
+        if let Some(updates) = harness.state_mut().updates.as_mut() {
+            updates.installation.portable = true;
+        }
+        harness.state_mut().model = super::super::ModelLifecycle::Ready;
+        harness.run_steps(2);
+        let nudge_ready_btn =
+            harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(!nudge_ready_btn.accesskit_node().is_disabled());
+        let nudge_ready_width = nudge_ready_btn.rect().width();
+
+        harness.state_mut().model = super::super::ModelLifecycle::Generating;
+        harness.run_steps(2);
+        let nudge_waiting_btn =
+            harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(nudge_waiting_btn.accesskit_node().is_disabled());
+        assert!(nudge_waiting_btn.rect().width() > nudge_ready_width);
         Ok(())
     }
 }

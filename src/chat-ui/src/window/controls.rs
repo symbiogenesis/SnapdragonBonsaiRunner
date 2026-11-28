@@ -278,6 +278,18 @@ pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static>
         .corner_radius(10)
 }
 
+/// Use the current theme's paired selection colors for a primary action with a throttled loading indicator.
+pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
+    let color = ui.visuals().selection.stroke.color;
+    let spinner = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
+        ThrottledSpinner::new().color(color).paint_at(ui, args.rect);
+    });
+    egui::Button::new((spinner, RichText::new(text).color(color)))
+        .gap(8.0)
+        .fill(ui.visuals().selection.bg_fill)
+        .corner_radius(10)
+}
+
 /// A choice announces its selected state, unlike a popup opener.
 pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::Button<'static> {
     let color = if selected {
@@ -499,6 +511,50 @@ mod tests {
                 .query_by_role(egui::Role::ProgressIndicator)
                 .is_some()
         );
+        let recorded_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
+        assert!(
+            recorded_delays
+                .iter()
+                .any(|delay| *delay >= Duration::from_millis(50)),
+            "expected throttled spinner repaint delay, got {recorded_delays:?}"
+        );
+        assert!(
+            recorded_delays
+                .iter()
+                .all(|delay| *delay >= Duration::from_millis(50)),
+            "spinner must not request immediate 0ms repaints: {recorded_delays:?}"
+        );
+    }
+
+    #[test]
+    fn primary_loading_button_renders_spinner_and_schedules_throttled_repaint() {
+        use egui_kittest::kittest::NodeT as _;
+
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&delays);
+        let mut harness = Harness::builder()
+            .with_size([360.0, 120.0])
+            .with_context_setup(move |ctx| {
+                super::super::configure(ctx);
+                let recorded = std::sync::Arc::clone(&recorded);
+                ctx.set_request_repaint_callback(move |info| {
+                    if let Ok(mut list) = recorded.lock() {
+                        list.push(info.delay);
+                    }
+                });
+            })
+            .build_ui(|ui| {
+                ui.add_enabled(false, primary_loading_button(ui, "Restart to update"));
+                ui.add_enabled(false, primary_button(ui, "Plain restart"));
+            });
+        if let Ok(mut list) = delays.lock() {
+            list.clear();
+        }
+        harness.step();
+        let loading = harness.get_by_role_and_label(egui::Role::Button, "Restart to update");
+        assert!(loading.accesskit_node().is_disabled());
+        let plain = harness.get_by_role_and_label(egui::Role::Button, "Plain restart");
+        assert!(loading.rect().width() > plain.rect().width());
         let recorded_delays = delays.lock().map(|list| list.clone()).unwrap_or_default();
         assert!(
             recorded_delays
