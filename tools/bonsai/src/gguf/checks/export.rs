@@ -17,11 +17,11 @@ fn fixture(blocks: usize, file_type: u32) -> crate::Result<Fixture> {
     wire.scalar("general.file_type", file_type)?;
     wire.scalar_text("tokenizer.chat_template", "{{ unchanged }}")?;
     wire.scalar_text("prism.hadamard.transform", "unchanged-transform")?;
-    let last = (64 + 34 * blocks).div_ceil(32) * 32 + 32;
+    let last = (32 + 34 * blocks).div_ceil(32) * 32;
     for (name, elements, kind, offset) in [
         ("last.pq", 128, 142, last),
         ("first.bf16", 2, 30, 0),
-        ("large.pq", 128 * blocks, 142, 64),
+        ("large.pq", 128 * blocks, 142, 32),
     ] {
         wire.text(name)?;
         wire.u32(1);
@@ -31,13 +31,13 @@ fn fixture(blocks: usize, file_type: u32) -> crate::Result<Fixture> {
     }
     wire.align();
     let data = wire.pos();
-    wire.0.resize(data + last + 64, 0xef);
+    wire.0.resize(data + last + 64, 0);
     patch(&mut wire.0, data, &[1, 2, 3, 4]);
     let mut block = [0xaa; 34];
     block[0] = 0;
     block[1] = 0x3c;
     for index in 0..blocks {
-        patch(&mut wire.0, data + 64 + 34 * index, &block);
+        patch(&mut wire.0, data + 32 + 34 * index, &block);
     }
     block[1] = 0xbc;
     patch(&mut wire.0, data + last, &block);

@@ -48,7 +48,7 @@ fn fixture(tensors: &[Tensor<'_>]) -> crate::Result<Fixture> {
     }
     wire.align();
     let data = wire.pos();
-    wire.0.resize(data + offset, 255);
+    wire.0.resize(data + offset, 0);
     for (tensor, position) in tensors.iter().zip(&positions) {
         patch(&mut wire.0, data + position.data, &tensor.payload);
     }
