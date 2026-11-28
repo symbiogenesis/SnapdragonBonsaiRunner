@@ -325,27 +325,60 @@ fn github_get_json(
     response_error: &str,
     malformed_error: &str,
 ) -> Result<Value> {
-    let mut response = retry_with_backoff(
+    enum GithubFetchError {
+        Request(ureq::Error),
+        Body { transient: bool },
+    }
+
+    let bytes = retry_with_backoff(
         GITHUB_GET_MAX_ATTEMPTS,
         GITHUB_GET_BASE_DELAY,
         || {
-            agent
+            let mut response = agent
                 .get(url)
                 .header("Authorization", &format!("Bearer {token}"))
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", user_agent)
                 .call()
+                .map_err(GithubFetchError::Request)?;
+            let mut raw = Vec::new();
+            let max_bytes = usize::try_from(MAX_GITHUB_RESPONSE_BYTES)
+                .map_err(|_| GithubFetchError::Body { transient: false })?;
+            let probe = MAX_GITHUB_RESPONSE_BYTES
+                .checked_add(1)
+                .ok_or(GithubFetchError::Body { transient: false })?;
+            let read_res = std::io::Read::read_to_end(
+                &mut std::io::Read::take(response.body_mut().as_reader(), probe),
+                &mut raw,
+            );
+            match read_res {
+                Ok(_) if raw.len() > max_bytes => Err(GithubFetchError::Body { transient: false }),
+                Ok(_) => Ok(raw),
+                Err(error) => {
+                    let transient = matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::Interrupted
+                    );
+                    Err(GithubFetchError::Body { transient })
+                }
+            }
         },
-        is_transient_github_error,
+        |error| match error {
+            GithubFetchError::Request(err) => is_transient_github_error(err),
+            GithubFetchError::Body { transient } => *transient,
+        },
         std::thread::sleep,
     )
-    .map_err(|error| format!("{api_error} ({})", sanitize_github_error(&error)))?;
-    let bytes = impact::workspace::read_bounded_reader(
-        response.body_mut().as_reader(),
-        MAX_GITHUB_RESPONSE_BYTES,
-        response_error,
-    )
-    .map_err(|_| response_error.to_owned())?;
+    .map_err(|error| match error {
+        GithubFetchError::Request(err) => {
+            format!("{api_error} ({})", sanitize_github_error(&err))
+        }
+        GithubFetchError::Body { .. } => response_error.to_owned(),
+    })?;
     serde_json::from_slice(&bytes).map_err(|_| malformed_error.into())
 }
 

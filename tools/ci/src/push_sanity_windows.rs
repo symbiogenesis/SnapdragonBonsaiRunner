@@ -756,7 +756,7 @@ impl Work {
             .cloned()
             .collect();
 
-        if dirty.len() > 64 {
+        if dirty.len() > 64 || (stable_exists && cached.is_empty()) {
             let staged = self.snapshot(root, commit, number)?;
             Self::sync_tree(&staged, stable_source)?;
             Self::remove_entry(&staged)?;
@@ -809,7 +809,11 @@ impl Work {
                 };
                 if !unchanged {
                     if let Some(dst_meta) = existing_meta.as_ref() {
-                        Self::clear_readonly_metadata(&dst_path, dst_meta)?;
+                        if dst_meta.file_type().is_symlink() || !dst_meta.is_file() {
+                            Self::remove_entry(&dst_path)?;
+                        } else {
+                            Self::clear_readonly_metadata(&dst_path, dst_meta)?;
+                        }
                     }
                     fs::copy(&src_path, &dst_path).map_err(|error| error.to_string())?;
                 }

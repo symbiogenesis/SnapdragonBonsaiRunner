@@ -556,20 +556,61 @@ fn invoke(
     );
     // Passing compiler chatter has no replay consumer; failures retain only
     // nonblank captures. Exact original commands and statuses live in capture.json.
-    for path in [&spec.stdout, &spec.stderr] {
-        if path.is_file()
-            && (result.as_ref().is_ok_and(|(code, _)| *code == 0)
-                || read_bounded(path, 16 * 1024 * 1024)?
-                    .iter()
-                    .all(u8::is_ascii_whitespace))
-        {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
+    fn is_blank_capture(path: &Path) -> std::io::Result<bool> {
+        let mut file = fs::File::open(path)?;
+        if file.metadata()?.len() > 16 * 1024 * 1024 {
+            return Ok(false);
+        }
+        let mut buf = [0_u8; 8192];
+        loop {
+            let count = std::io::Read::read(&mut file, &mut buf)?;
+            if count == 0 {
+                return Ok(true);
+            }
+            if !buf[..count].iter().all(u8::is_ascii_whitespace) {
+                return Ok(false);
+            }
         }
     }
-    if log.is_file() {
-        fs::remove_file(&log).map_err(|error| error.to_string())?;
+
+    let mut cleanup_error: Option<String> = None;
+    let passed = result.as_ref().is_ok_and(|(code, _)| *code == 0);
+    for path in [&spec.stdout, &spec.stderr] {
+        if !path.is_file() {
+            continue;
+        }
+        let should_remove = if passed {
+            true
+        } else {
+            match is_blank_capture(path) {
+                Ok(blank) => blank,
+                Err(error) => {
+                    if cleanup_error.is_none() {
+                        cleanup_error = Some(error.to_string());
+                    }
+                    false
+                }
+            }
+        };
+        if should_remove
+            && let Err(error) = fs::remove_file(path)
+            && cleanup_error.is_none()
+        {
+            cleanup_error = Some(error.to_string());
+        }
     }
-    result.map(|(code, _)| code)
+    if log.is_file()
+        && let Err(error) = fs::remove_file(&log)
+        && cleanup_error.is_none()
+    {
+        cleanup_error = Some(error.to_string());
+    }
+    match (result, cleanup_error) {
+        (Ok((code, _)), None) => Ok(code),
+        (Ok(_), Some(cleanup)) => Err(cleanup),
+        (Err(error), None) => Err(error),
+        (Err(error), Some(cleanup)) => Err(format!("{error}; cleanup also failed: {cleanup}")),
+    }
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {

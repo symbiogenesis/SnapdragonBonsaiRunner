@@ -231,12 +231,44 @@ fn execute(image: &Path, arguments: &[OsString], milliseconds: u64) -> Result<St
         }
         String::from_utf8(stdout).map_err(|error| error.to_string())
     })();
-    if directory.parent() != Some(temporary.as_path()) {
-        return Err("Native Rustfmt cleanup escaped temporary storage.".into());
+    let directory_cleanup = if directory.parent() != Some(temporary.as_path()) {
+        Err("Native Rustfmt cleanup escaped temporary storage.".to_owned())
+    } else {
+        // Drop remaining OwnedProcess/Job handles before directory removal so any
+        // unstopped workers terminate and release log handles on Windows.
+        drop(jobs);
+        let mut dir_res = Ok(());
+        for delay_ms in [10_u64, 25, 50, 100] {
+            match fs::remove_dir_all(&directory) {
+                Ok(()) => {
+                    dir_res = Ok(());
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    dir_res = Ok(());
+                    break;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145)) =>
+                {
+                    dir_res = Err(error);
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(error) => {
+                    dir_res = Err(error);
+                    break;
+                }
+            }
+        }
+        dir_res.map_err(|error| format!("Native Rustfmt cleanup failed: {error}"))
+    };
+    match (output, directory_cleanup) {
+        (Ok(text), Ok(())) => Ok(text),
+        (Err(primary), Ok(())) => Err(primary),
+        (Ok(_), Err(cleanup_err)) => Err(cleanup_err),
+        (Err(primary), Err(cleanup_err)) => Err(format!("{primary}; {cleanup_err}")),
     }
-    fs::remove_dir_all(&directory)
-        .map_err(|error| format!("Native Rustfmt cleanup failed: {error}"))?;
-    output
 }
 
 #[cfg(windows)]
