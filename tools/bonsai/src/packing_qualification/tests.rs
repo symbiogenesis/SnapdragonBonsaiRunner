@@ -193,3 +193,52 @@ fn atomic_receipts_preserve_prior_evidence_and_bounded_partial_observations() ->
     assert_eq!(partial(&root, 3)["status"], "not-regular-or-oversized");
     fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
+
+#[test]
+fn stage_runtime_cleans_staging_dir_on_invalid_archive() -> crate::Result<()> {
+    use std::io::Write as _;
+
+    let root = std::env::temp_dir().join(format!(
+        "Bonsai-StageRuntimeCleanup-{}",
+        crate::startup_process::unique()
+    ));
+    let data = root.join("data");
+    fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+    let archive_path = root.join("runtime.zip");
+    {
+        let file = fs::File::create(&archive_path).map_err(|error| error.to_string())?;
+        let mut zip_writer = zip::ZipWriter::new(file);
+        zip_writer
+            .start_file("a.dll", zip::write::SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        zip_writer
+            .write_all(b"evil")
+            .map_err(|error| error.to_string())?;
+        zip_writer.finish().map_err(|error| error.to_string())?;
+    }
+    let archive_bytes = fs::read(&archive_path).map_err(|error| error.to_string())?;
+    let runtime = json!({
+        "directory": "test-runtime",
+        "asset": {
+            "bytes": u64::try_from(archive_bytes.len()).map_err(|error| error.to_string())?,
+            "sha256": crate::identity::sha256(&archive_bytes),
+        },
+        "files": [
+            {
+                "name": "a.dll",
+                "bytes": 4_u64,
+                "sha256": crate::identity::sha256(b"good"),
+            }
+        ],
+    });
+    assert!(stage_runtime(&data, &runtime, &archive_path).is_err());
+    assert!(
+        !fs::read_dir(&data)
+            .map_err(|error| error.to_string())?
+            .any(|entry| {
+                entry.is_ok_and(|item| item.file_name().to_string_lossy().starts_with(".staging-"))
+            }),
+        "TempDirGuard must clean up staging directory when runtime verification fails"
+    );
+    crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
+}

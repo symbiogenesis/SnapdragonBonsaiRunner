@@ -510,3 +510,53 @@ fn obsolete_cache_pruning_preserves_http_locked_newer_and_kept_bundles() -> crat
 
     crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
 }
+
+#[test]
+fn prune_locked_directory_removes_unlocked_and_skips_locked_or_redirect() -> crate::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "Bonsai-Prune-LockedDir-{}",
+        crate::startup_process::unique()
+    ));
+    external(&root)?;
+
+    // 1. Unlocked directory with nested subdir + files is pruned cleanly.
+    let unlocked = root.join("unlocked");
+    fs::create_dir_all(unlocked.join("nested")).map_err(|e| e.to_string())?;
+    fs::write(unlocked.join("nested").join("payload.bin"), b"old").map_err(|e| e.to_string())?;
+    assert!(prune_locked_directory(&unlocked, "update.lock"));
+    assert!(!unlocked.exists());
+
+    // 2. Locked directory is skipped and its files survive.
+    let locked = root.join("locked");
+    fs::create_dir_all(&locked).map_err(|e| e.to_string())?;
+    fs::write(locked.join("keep.bin"), b"keep").map_err(|e| e.to_string())?;
+    let guard = crate::startup_cache::lock_file(&locked.join("update.lock"))?;
+    assert!(!prune_locked_directory(&locked, "update.lock"));
+    assert!(locked.join("keep.bin").is_file());
+    drop(guard);
+
+    // 3. Directory containing a junction is rejected without deleting target contents.
+    let redirected = root.join("redirected");
+    let target = root.join("outside-target");
+    let sentinel = target.join("sentinel.txt");
+    fs::create_dir_all(&redirected).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    fs::write(&sentinel, b"must-survive").map_err(|e| e.to_string())?;
+    let junction = redirected.join("link");
+    let mklink = std::process::Command::new("cmd")
+        .args([
+            "/c",
+            "mklink",
+            "/J",
+            &junction.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(mklink.status.success(), "mklink /J failed");
+    assert!(!prune_locked_directory(&redirected, "update.lock"));
+    assert!(sentinel.is_file());
+    let _ = fs::remove_dir(&junction);
+
+    crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
+}

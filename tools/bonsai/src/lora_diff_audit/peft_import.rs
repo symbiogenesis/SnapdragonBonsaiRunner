@@ -561,35 +561,14 @@ fn fetch_single_https_span(
     Ok(out)
 }
 
-fn fetch_https_spans(
-    uri: &str,
-    spans: &[super::safetensors::CoalescedSpan],
-    http_concurrency: usize,
-    deadline: Instant,
-    transferred: &AtomicU64,
-) -> crate::Result<Vec<Vec<u8>>> {
-    if spans.is_empty() {
-        return Ok(Vec::new());
-    }
+fn run_parallel_spans<F>(span_count: usize, workers: usize, fetch: F) -> crate::Result<Vec<Vec<u8>>>
+where
+    F: Fn(usize, &AtomicBool) -> crate::Result<Vec<u8>> + Sync,
+{
+    let workers = workers.max(1).min(span_count.max(1));
     let cancel = AtomicBool::new(false);
-    if http_concurrency <= 1 || spans.len() == 1 {
-        let mut results = Vec::with_capacity(spans.len());
-        for span in spans {
-            results.push(fetch_single_https_span(
-                uri,
-                span.abs_begin,
-                span.abs_end,
-                deadline,
-                transferred,
-                &cancel,
-            )?);
-        }
-        return Ok(results);
-    }
-
-    let workers = http_concurrency.clamp(1, 4).min(spans.len());
     let next_idx = AtomicUsize::new(0);
-    let slot_results: Vec<std::sync::Mutex<Option<Vec<u8>>>> = (0..spans.len())
+    let slot_results: Vec<std::sync::Mutex<Option<Vec<u8>>>> = (0..span_count)
         .map(|_| std::sync::Mutex::new(None))
         .collect();
     enum SpanOutcome {
@@ -616,17 +595,10 @@ fn fetch_https_spans(
                         return SpanOutcome::PeerCancelled;
                     }
                     let idx = next_idx.fetch_add(1, Ordering::AcqRel);
-                    let Some(span) = spans.get(idx) else {
+                    if idx >= span_count {
                         return SpanOutcome::Ok;
-                    };
-                    match fetch_single_https_span(
-                        uri,
-                        span.abs_begin,
-                        span.abs_end,
-                        deadline,
-                        transferred,
-                        &cancel,
-                    ) {
+                    }
+                    match fetch(idx, &cancel) {
                         Ok(bytes) => {
                             let Ok(mut guard) = slot_results[idx].lock() else {
                                 cancel.store(true, Ordering::Release);
@@ -672,6 +644,46 @@ fn fetch_https_spans(
                 .ok_or_else(|| "Missing PEFT HTTPS span result.".to_owned())
         })
         .collect()
+}
+
+fn fetch_https_spans(
+    uri: &str,
+    spans: &[super::safetensors::CoalescedSpan],
+    http_concurrency: usize,
+    deadline: Instant,
+    transferred: &AtomicU64,
+) -> crate::Result<Vec<Vec<u8>>> {
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cancel = AtomicBool::new(false);
+    if http_concurrency <= 1 || spans.len() == 1 {
+        let mut results = Vec::with_capacity(spans.len());
+        for span in spans {
+            results.push(fetch_single_https_span(
+                uri,
+                span.abs_begin,
+                span.abs_end,
+                deadline,
+                transferred,
+                &cancel,
+            )?);
+        }
+        return Ok(results);
+    }
+
+    let workers = http_concurrency.clamp(1, 4).min(spans.len());
+    run_parallel_spans(spans.len(), workers, |idx, shared_cancel| {
+        let span = &spans[idx];
+        fetch_single_https_span(
+            uri,
+            span.abs_begin,
+            span.abs_end,
+            deadline,
+            transferred,
+            shared_cancel,
+        )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -2744,6 +2756,53 @@ mod tests {
             assert!(down.lora_b_f32[down.rank + k].abs() < 1e-4);
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn run_parallel_spans_preserves_root_cause_error_and_panic_and_orders_success()
+    -> crate::Result<()> {
+        let ordered = run_parallel_spans(6, 3, |idx, _| {
+            Ok(vec![u8::try_from(idx + 1).map_err(|e| e.to_string())?])
+        })?;
+        assert_eq!(
+            ordered,
+            vec![vec![1], vec![2], vec![3], vec![4], vec![5], vec![6]]
+        );
+
+        // Even if early worker hits PeerCancelled sentinel, root cause from sibling is returned.
+        let err = run_parallel_spans(6, 3, |idx, cancel| {
+            if idx < 2 {
+                for _ in 0..50 {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("Cancelled by sibling HTTPS transfer failure.".to_owned());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                return Ok(vec![0]);
+            }
+            std::thread::sleep(Duration::from_millis(3));
+            Err("Root HTTP 500 failure".to_owned())
+        })
+        .err()
+        .ok_or("expected root error")?;
+        assert_eq!(err, "Root HTTP 500 failure");
+
+        let panic_err = run_parallel_spans(6, 3, |idx, cancel| {
+            if idx == 1 {
+                std::panic::resume_unwind(Box::new("simulated span panic"));
+            }
+            for _ in 0..20 {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Cancelled by sibling HTTPS transfer failure.".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(vec![0])
+        })
+        .err()
+        .ok_or("expected panic error")?;
+        assert_eq!(panic_err, "PEFT HTTPS worker panicked.");
         Ok(())
     }
 }

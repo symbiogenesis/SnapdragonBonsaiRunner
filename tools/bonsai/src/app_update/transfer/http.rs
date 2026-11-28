@@ -461,6 +461,13 @@ fn fetch_metadata_resilient(
     }))
 }
 
+fn record_failure_best_effort(root: &Path, headers: &BTreeMap<String, String>, offline: bool) {
+    if let Ok(_lock) = acquire_cache_lock(root) {
+        let latest_cooldown = load_cooldown(root);
+        let _ = record_failure(root, headers, &latest_cooldown, offline);
+    }
+}
+
 pub(in super::super) fn metadata_with_policy(
     url: &str,
     _working: &Path,
@@ -501,14 +508,10 @@ pub(in super::super) fn metadata_with_policy(
     let response = match result {
         Ok(response) => response,
         Err(error) => {
-            if crate::startup_cancel::checkpoint().is_ok()
-                && let Ok(_lock) = acquire_cache_lock(&root)
-            {
-                let latest_cooldown = load_cooldown(&root);
-                let _ = record_failure(
+            if crate::startup_cancel::checkpoint().is_ok() {
+                record_failure_best_effort(
                     &root,
                     &BTreeMap::new(),
-                    &latest_cooldown,
                     crate::https_transfer::is_offline_message(&error),
                 );
             }
@@ -518,10 +521,7 @@ pub(in super::super) fn metadata_with_policy(
     let body = match response_body(&response, cached.as_ref()) {
         Ok(body) => body,
         Err(error) => {
-            if let Ok(_lock) = acquire_cache_lock(&root) {
-                let latest_cooldown = load_cooldown(&root);
-                let _ = record_failure(&root, &response.headers, &latest_cooldown, false);
-            }
+            record_failure_best_effort(&root, &response.headers, false);
             return Err(error);
         }
     };
@@ -902,5 +902,29 @@ mod tests {
             now - MAX_COOLDOWN_SECONDS,
             false
         ));
+    }
+
+    #[test]
+    fn record_failure_best_effort_does_not_fail_when_cache_lock_is_blocked_or_records_when_unlocked()
+    -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Cooldown-BestEffort-{}",
+            crate::startup_process::unique()
+        ));
+        external(&root)?;
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        // Block `cache.lock` with a directory so acquiring the lock fails.
+        fs::create_dir(root.join("cache.lock")).map_err(|error| error.to_string())?;
+        record_failure_best_effort(&root, &BTreeMap::new(), true);
+        assert!(!root.join("cooldown.json").exists());
+        fs::remove_dir(root.join("cache.lock")).map_err(|error| error.to_string())?;
+
+        // Once unblocked, failure is recorded into cooldown.json cleanly.
+        record_failure_best_effort(&root, &BTreeMap::new(), true);
+        let recorded = load_cooldown(&root);
+        assert_eq!(recorded.failures, 1);
+        assert!(recorded.offline);
+
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
     }
 }

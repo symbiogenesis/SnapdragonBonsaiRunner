@@ -455,4 +455,27 @@ mod tests {
             Err("exit observation failed".into())
         );
     }
+
+    #[test]
+    fn save_overwrites_receipt_atomically_without_temp_files() -> crate::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "Bonsai-SpeechEvalSave-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&dir).map_err(|error| error.to_string())?;
+        let path = dir.join("receipt.json");
+        save(&path, &json!({"step": "first"}))?;
+        save(&path, &json!({"step": "second"}))?;
+        let content: Value =
+            serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        assert_eq!(content["step"], "second");
+        assert_eq!(
+            fs::read_dir(&dir)
+                .map_err(|error| error.to_string())?
+                .count(),
+            1
+        );
+        crate::fs_guard::remove_dir_all_with_retry(&dir).map_err(|error| error.to_string())
+    }
 }

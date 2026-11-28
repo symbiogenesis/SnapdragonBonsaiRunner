@@ -372,4 +372,26 @@ mod tests {
         assert!(!root.exists());
         Ok(())
     }
+
+    #[test]
+    fn write_atomic_synced_replaces_existing_and_cleans_temp_on_failure() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-AtomicReplace")?;
+        let target = scratch.join("state.json");
+        write_atomic_synced(&target, b"v1")?;
+        write_atomic_synced(&target, b"v2")?;
+        assert_eq!(std::fs::read(&target).map_err(|e| e.to_string())?, b"v2");
+
+        let blocked_dir = scratch.join("blocked-dir");
+        std::fs::create_dir(&blocked_dir).map_err(|e| e.to_string())?;
+        assert!(write_atomic_synced(&blocked_dir, b"v3").is_err());
+
+        // Zero `.tmp` siblings left behind anywhere in scratch.
+        let leftover_tmp = std::fs::read_dir(scratch.path())
+            .map_err(|e| e.to_string())?
+            .any(|entry| {
+                entry.is_ok_and(|item| item.path().extension().is_some_and(|ext| ext == "tmp"))
+            });
+        assert!(!leftover_tmp);
+        Ok(())
+    }
 }

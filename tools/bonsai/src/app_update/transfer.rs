@@ -361,4 +361,42 @@ mod tests {
         assert!(!fs::exists(path).map_err(|error| error.to_string())?);
         fs::remove_dir(root).map_err(|error| error.to_string())
     }
+
+    #[test]
+    fn write_new_or_identical_handles_identical_mismatch_and_concurrency() -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Update-ConcurrentWrite-{}",
+            crate::startup_process::unique()
+        ));
+        external(&root)?;
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let path = root.join("shared-handoff.json");
+        let payload = br#"{"version":"1.0.0"}"#;
+
+        std::thread::scope(|scope| -> crate::Result<()> {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                handles.push(scope.spawn(|| write_new_or_identical(&path, payload)));
+            }
+            for handle in handles {
+                handle
+                    .join()
+                    .map_err(|_| "concurrent writer panicked".to_owned())??;
+            }
+            Ok(())
+        })?;
+        assert_eq!(read_bounded(&path, MAX_METADATA)?, payload);
+        assert!(write_new_or_identical(&path, br#"{"version":"2.0.0"}"#).is_err());
+        assert_eq!(read_bounded(&path, MAX_METADATA)?, payload);
+        assert_eq!(
+            fs::read_dir(&root)
+                .map_err(|error| error.to_string())?
+                .count(),
+            1
+        );
+
+        fs::remove_file(&path)
+            .and_then(|()| fs::remove_dir(&root))
+            .map_err(|error| error.to_string())
+    }
 }

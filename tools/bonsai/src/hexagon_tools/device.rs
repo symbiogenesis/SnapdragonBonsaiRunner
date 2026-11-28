@@ -1276,4 +1276,22 @@ mod tests {
         let _ = fs::remove_dir_all(&j_root);
         Ok(())
     }
+
+    #[test]
+    fn save_writes_pretty_json_with_newline_and_overwrites_atomically() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "bonsai-hex-device-save-{}",
+            startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let path = root.join("device.json");
+        save(&path, &json!({"first": 1}))?;
+        save(&path, &json!({"second": 2}))?;
+        let raw = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        assert!(raw.ends_with('\n'));
+        let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        assert_eq!(parsed["second"], 2);
+        assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 1);
+        fs::remove_dir_all(&root).map_err(|e| e.to_string())
+    }
 }

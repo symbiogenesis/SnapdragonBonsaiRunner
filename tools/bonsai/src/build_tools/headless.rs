@@ -258,6 +258,19 @@ impl Candidate<'_> {
     }
 }
 
+fn sorted_bundle_paths(bundle: &Path) -> crate::Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(bundle)
+        .map_err(|error| error.to_string())?
+        .map(|entry| {
+            entry
+                .map(|item| item.path())
+                .map_err(|error| error.to_string())
+        })
+        .collect::<crate::Result<Vec<_>>>()?;
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    Ok(paths)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One reviewed candidate transaction retains compiler, import, packaging and probe evidence together."
@@ -519,15 +532,7 @@ pub(super) fn build(repository: &Path, output: &Path) -> crate::Result<Value> {
         ] {
             fs::remove_file(output.join("logs").join(name)).map_err(|error| error.to_string())?;
         }
-        let mut paths = fs::read_dir(&bundle)
-            .map_err(|error| error.to_string())?
-            .map(|entry| {
-                entry
-                    .map(|item| item.path())
-                    .map_err(|error| error.to_string())
-            })
-            .collect::<crate::Result<Vec<_>>>()?;
-        paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        let paths = sorted_bundle_paths(&bundle)?;
         let mut files = Vec::new();
         let mut artifacts = Vec::new();
         for path in paths {
@@ -660,5 +665,24 @@ mod tests {
             cmake_path(Path::new("D:/LLVM/bin/clang-cl.exe")),
             "D:/LLVM/bin/clang-cl.exe"
         );
+    }
+
+    #[test]
+    fn sorted_bundle_paths_orders_files_deterministically() -> crate::Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "bonsai-headless-sort-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        for name in ["z.dll", "a.exe", "m.dll"] {
+            fs::write(dir.join(name), name.as_bytes()).map_err(|error| error.to_string())?;
+        }
+        let paths = sorted_bundle_paths(&dir)?;
+        let names: Vec<_> = paths
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+            .collect();
+        assert_eq!(names, ["a.exe", "m.dll", "z.dll"]);
+        fs::remove_dir_all(&dir).map_err(|error| error.to_string())
     }
 }

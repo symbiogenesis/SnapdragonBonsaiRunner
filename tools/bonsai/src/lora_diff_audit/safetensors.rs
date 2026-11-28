@@ -688,115 +688,133 @@ impl ShardSource {
                 }
 
                 let workers = (*http_concurrency).min(chunk_count);
-                let next_chunk = AtomicU64::new(0);
-                let cancel = AtomicBool::new(false);
-                let chunk_usize = usize::try_from(chunk_bytes).map_err(|e| e.to_string())?;
-                let mut dst_slices: Vec<&mut [u8]> = out.chunks_mut(chunk_usize).collect();
-                let chunk_slots: Vec<Mutex<Option<&mut [u8]>>> =
-                    dst_slices.drain(..).map(|s| Mutex::new(Some(s))).collect();
-                let uri_ref = &uri;
-                let slots_ref = &chunk_slots;
-                let next_ref = &next_chunk;
-                let cancel_ref = &cancel;
-                let transferred_ref = &self.transferred_bytes;
-
-                enum ChunkOutcome {
-                    Ok,
-                    PeerCancelled,
-                    Err(String),
-                }
-                struct UnwindCancel<'a>(&'a AtomicBool);
-                impl Drop for UnwindCancel<'_> {
-                    fn drop(&mut self) {
-                        if std::thread::panicking() {
-                            self.0.store(true, Ordering::Release);
-                        }
-                    }
-                }
-
-                let results: Vec<ChunkOutcome> = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for _ in 0..workers {
-                        handles.push(scope.spawn(move || {
-                            let _unwind_cancel = UnwindCancel(cancel_ref);
-                            loop {
+                run_parallel_chunks(
+                    byte_len,
+                    chunk_bytes,
+                    workers,
+                    &self.transferred_bytes,
+                    |offset, take, cancel_ref| {
+                        let start = abs_begin + offset;
+                        let end_inclusive = start + take - 1;
+                        let (bytes, _) = crate::https_transfer::fetch_range_with_retry(
+                            &uri,
+                            start,
+                            end_inclusive,
+                            chunk_bytes,
+                            deadline,
+                            &mut || {
                                 if cancel_ref.load(Ordering::Acquire) {
-                                    return ChunkOutcome::PeerCancelled;
+                                    return Err("Cancelled by peer chunk error.".into());
                                 }
-                                let idx = next_ref.fetch_add(1, Ordering::AcqRel);
-                                let idx_usize = match usize::try_from(idx) {
-                                    Ok(v) if v < slots_ref.len() => v,
-                                    _ => return ChunkOutcome::Ok,
-                                };
-                                let offset = idx * chunk_bytes;
-                                let take = (byte_len - offset).min(chunk_bytes);
-                                let start = abs_begin + offset;
-                                let end_inclusive = start + take - 1;
-                                let fetch = crate::https_transfer::fetch_range_with_retry(
-                                    uri_ref,
-                                    start,
-                                    end_inclusive,
-                                    chunk_bytes,
-                                    deadline,
-                                    &mut || {
-                                        if cancel_ref.load(Ordering::Acquire) {
-                                            return Err("Cancelled by peer chunk error.".into());
-                                        }
-                                        crate::startup_cancel::checkpoint()
-                                    },
-                                );
-                                match fetch {
-                                    Ok((bytes, _)) => {
-                                        let Ok(mut guard) = slots_ref[idx_usize].lock() else {
-                                            cancel_ref.store(true, Ordering::Release);
-                                            return ChunkOutcome::Err(
-                                                "Chunk output slot poisoned.".into(),
-                                            );
-                                        };
-                                        let Some(slot) = guard.take() else {
-                                            cancel_ref.store(true, Ordering::Release);
-                                            return ChunkOutcome::Err(
-                                                "Chunk slot consumed twice.".into(),
-                                            );
-                                        };
-                                        slot.copy_from_slice(&bytes);
-                                        transferred_ref.fetch_add(take, Ordering::AcqRel);
-                                    }
-                                    Err(err) => {
-                                        if err == "Cancelled by peer chunk error." {
-                                            return ChunkOutcome::PeerCancelled;
-                                        }
-                                        cancel_ref.store(true, Ordering::Release);
-                                        return ChunkOutcome::Err(err);
-                                    }
-                                }
-                            }
-                        }));
-                    }
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join().unwrap_or_else(|_| {
-                                ChunkOutcome::Err("HTTPS chunk worker panicked.".into())
-                            })
-                        })
-                        .collect()
-                });
-                let mut peer_cancelled = false;
-                for r in results {
-                    match r {
-                        ChunkOutcome::Ok => {}
-                        ChunkOutcome::PeerCancelled => peer_cancelled = true,
-                        ChunkOutcome::Err(err) => return Err(err),
-                    }
-                }
-                if peer_cancelled {
-                    return Err("Cancelled by peer chunk error.".into());
-                }
-                Ok(out)
+                                crate::startup_cancel::checkpoint()
+                            },
+                        )?;
+                        Ok(bytes)
+                    },
+                )
             }
         }
     }
+}
+
+fn run_parallel_chunks<F>(
+    byte_len: u64,
+    chunk_bytes: u64,
+    workers: usize,
+    transferred: &AtomicU64,
+    fetch: F,
+) -> crate::Result<Vec<u8>>
+where
+    F: Fn(u64, u64, &AtomicBool) -> crate::Result<Vec<u8>> + Sync,
+{
+    let total = usize::try_from(byte_len).map_err(|e| e.to_string())?;
+    let mut out = vec![0_u8; total];
+    let next_chunk = AtomicU64::new(0);
+    let cancel = AtomicBool::new(false);
+    let chunk_usize = usize::try_from(chunk_bytes).map_err(|e| e.to_string())?;
+    let mut dst_slices: Vec<&mut [u8]> = out.chunks_mut(chunk_usize).collect();
+    let chunk_slots: Vec<Mutex<Option<&mut [u8]>>> =
+        dst_slices.drain(..).map(|s| Mutex::new(Some(s))).collect();
+    let slots_ref = &chunk_slots;
+    let next_ref = &next_chunk;
+    let cancel_ref = &cancel;
+
+    enum ChunkOutcome {
+        Ok,
+        PeerCancelled,
+        Err(String),
+    }
+    struct UnwindCancel<'a>(&'a AtomicBool);
+    impl Drop for UnwindCancel<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    let results: Vec<ChunkOutcome> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let _unwind_cancel = UnwindCancel(cancel_ref);
+                loop {
+                    if cancel_ref.load(Ordering::Acquire) {
+                        return ChunkOutcome::PeerCancelled;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::AcqRel);
+                    let Ok(idx_usize) = usize::try_from(idx) else {
+                        return ChunkOutcome::Ok;
+                    };
+                    if idx_usize >= slots_ref.len() {
+                        return ChunkOutcome::Ok;
+                    }
+                    let offset = idx * chunk_bytes;
+                    let take = (byte_len - offset).min(chunk_bytes);
+                    match fetch(offset, take, cancel_ref) {
+                        Ok(bytes) => {
+                            let Ok(mut guard) = slots_ref[idx_usize].lock() else {
+                                cancel_ref.store(true, Ordering::Release);
+                                return ChunkOutcome::Err("Chunk output slot poisoned.".into());
+                            };
+                            let Some(slot) = guard.take() else {
+                                cancel_ref.store(true, Ordering::Release);
+                                return ChunkOutcome::Err("Chunk slot consumed twice.".into());
+                            };
+                            slot.copy_from_slice(&bytes);
+                            transferred.fetch_add(take, Ordering::AcqRel);
+                        }
+                        Err(err) => {
+                            if err == "Cancelled by peer chunk error." {
+                                return ChunkOutcome::PeerCancelled;
+                            }
+                            cancel_ref.store(true, Ordering::Release);
+                            return ChunkOutcome::Err(err);
+                        }
+                    }
+                }
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| ChunkOutcome::Err("HTTPS chunk worker panicked.".into()))
+            })
+            .collect()
+    });
+    let mut peer_cancelled = false;
+    for r in results {
+        match r {
+            ChunkOutcome::Ok => {}
+            ChunkOutcome::PeerCancelled => peer_cancelled = true,
+            ChunkOutcome::Err(err) => return Err(err),
+        }
+    }
+    if peer_cancelled {
+        return Err("Cancelled by peer chunk error.".into());
+    }
+    Ok(out)
 }
 
 /// A coalesced contiguous byte span covering one or more tensors in a shard.
@@ -846,4 +864,58 @@ pub(super) fn coalesce_small_spans(items: &[(usize, &str, u64, u64)]) -> Vec<Coa
         }
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_parallel_chunks_preserves_root_cause_error_and_panic_and_assembles_bytes()
+    -> crate::Result<()> {
+        let transferred = AtomicU64::new(0);
+        let assembled = run_parallel_chunks(10, 4, 3, &transferred, |offset, take, _| {
+            let start = u8::try_from(offset).map_err(|e| e.to_string())?;
+            let len = usize::try_from(take).map_err(|e| e.to_string())?;
+            Ok((start..start + u8::try_from(len).map_err(|e| e.to_string())?).collect())
+        })?;
+        assert_eq!(assembled, vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(transferred.load(Ordering::Acquire), 10);
+
+        let transferred_err = AtomicU64::new(0);
+        let err = run_parallel_chunks(24, 4, 3, &transferred_err, |offset, _, cancel| {
+            if offset < 8 {
+                for _ in 0..50 {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("Cancelled by peer chunk error.".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                return Ok(vec![0; 4]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            Err("Root HTTP 502 error".into())
+        })
+        .err()
+        .ok_or("expected chunk root error")?;
+        assert_eq!(err, "Root HTTP 502 error");
+
+        let transferred_panic = AtomicU64::new(0);
+        let panic_err = run_parallel_chunks(16, 4, 3, &transferred_panic, |offset, _, cancel| {
+            if offset == 4 {
+                std::panic::resume_unwind(Box::new("simulated chunk panic"));
+            }
+            for _ in 0..20 {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Cancelled by peer chunk error.".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(vec![0; 4])
+        })
+        .err()
+        .ok_or("expected chunk panic error")?;
+        assert_eq!(panic_err, "HTTPS chunk worker panicked.");
+        Ok(())
+    }
 }

@@ -286,4 +286,26 @@ mod tests {
         fs::remove_dir_all(&scratch).map_err(|error| error.to_string())?;
         Ok(())
     }
+
+    #[test]
+    fn package_inventory_sorts_files_deterministically() -> Result<()> {
+        let scratch = std::env::temp_dir().join(format!(
+            "bonsai-hexagon-sort-test-{}",
+            startup_process::unique()
+        ));
+        fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        for name in ["z.dll", "a.dll", "m.cat"] {
+            fs::write(scratch.join(name), name.as_bytes()).map_err(|error| error.to_string())?;
+        }
+        let report = package(Some(&scratch))?;
+        let names: Vec<_> = report["Files"]
+            .as_array()
+            .ok_or("Missing Files array.")?
+            .iter()
+            .filter_map(|item| item["Name"].as_str())
+            .collect();
+        assert_eq!(names, ["a.dll", "m.cat", "z.dll"]);
+        fs::remove_dir_all(&scratch).map_err(|error| error.to_string())?;
+        Ok(())
+    }
 }

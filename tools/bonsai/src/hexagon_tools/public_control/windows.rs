@@ -237,6 +237,15 @@ fn verify_staged_header_includes(inputs: &Path) -> Result<()> {
     Ok(())
 }
 
+fn sorted_dir_paths(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(directory)
+        .map_err(|e| e.to_string())?
+        .map(|entry| entry.map(|item| item.path()).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    Ok(paths)
+}
+
 fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf> {
     let public = json_file(&control.source("public-qaic.lock.json"), 1_048_576)?;
     // Check the complete retained source closure before spending network or
@@ -278,11 +287,7 @@ fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf>
         copy(&control.source(name), &retained.join(format!("{name}.txt")))?;
     }
     report["inputs"] = json!(entries);
-    let mut local_source_paths = fs::read_dir(&retained)
-        .map_err(|e| e.to_string())?
-        .map(|entry| entry.map(|item| item.path()).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>>>()?;
-    local_source_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let local_source_paths = sorted_dir_paths(&retained)?;
     report["localSources"] = json!(
         local_source_paths
             .iter()
@@ -761,5 +766,24 @@ mod tests {
         })();
         let _ = fs::remove_dir_all(&scratch);
         result
+    }
+
+    #[test]
+    fn sorted_dir_paths_returns_deterministic_filename_order() -> Result<()> {
+        let scratch =
+            std::env::temp_dir().join(format!("bonsai-pubctl-sorted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+        for name in ["z.txt", "a.txt", "m.txt"] {
+            fs::write(scratch.join(name), name.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let sorted = sorted_dir_paths(&scratch)?;
+        let names: Vec<_> = sorted
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+            .collect();
+        assert_eq!(names, ["a.txt", "m.txt", "z.txt"]);
+        let _ = fs::remove_dir_all(&scratch);
+        Ok(())
     }
 }

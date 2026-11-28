@@ -2948,4 +2948,45 @@ mod tests {
 
         fs::remove_dir_all(root).map_err(|error| error.to_string())
     }
+
+    #[test]
+    fn publish_repaired_runtime_swaps_and_restores_on_staging_rename_failure() -> crate::Result<()>
+    {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Provision-PublishRepair-{}",
+            crate::startup_process::unique()
+        ));
+        let staging = root.join("staging");
+        let destination = root.join("destination");
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
+        let rel = PathBuf::from("llama.dll");
+        fs::write(destination.join(&rel), b"old-runtime").map_err(|e| e.to_string())?;
+        fs::write(staging.join(&rel), b"new-runtime").map_err(|e| e.to_string())?;
+
+        // 1. Swapping over existing destination retains previous and publishes new runtime.
+        let expected = [rel.clone()];
+        let previous = publish_repaired_runtime(&staging, &destination, &expected)?
+            .ok_or("expected previous backup directory")?;
+        assert_eq!(
+            fs::read(destination.join(&rel)).map_err(|e| e.to_string())?,
+            b"new-runtime"
+        );
+        assert_eq!(
+            fs::read(previous.join(&rel)).map_err(|e| e.to_string())?,
+            b"old-runtime"
+        );
+
+        // 2. Missing staging during second swap restores destination from backup.
+        let err = publish_repaired_runtime(&staging, &destination, &expected)
+            .err()
+            .ok_or("expected missing staging publish failure")?;
+        assert!(err.contains("previous installation was restored"));
+        assert_eq!(
+            fs::read(destination.join(&rel)).map_err(|e| e.to_string())?,
+            b"new-runtime"
+        );
+
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|e| e.to_string())
+    }
 }

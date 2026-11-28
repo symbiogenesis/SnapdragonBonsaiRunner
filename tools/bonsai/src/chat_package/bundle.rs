@@ -480,4 +480,33 @@ mod tests {
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
+
+    #[test]
+    fn concurrent_extract_serializes_on_package_lock_and_returns_identical_receipts()
+    -> crate::Result<()> {
+        let (root, directory, digest) = fixture()?;
+        let executable = root.join("concurrent-bundle.exe");
+        create(&directory, &digest, &executable)?;
+        let installation = root.join("shared-installation");
+
+        let (r1, r2) = std::thread::scope(|scope| -> crate::Result<(Value, Value)> {
+            let h1 = scope.spawn(|| extract(&executable, &installation));
+            let h2 = scope.spawn(|| extract(&executable, &installation));
+            let r1 = h1.join().map_err(|_| "worker 1 panicked".to_owned())??;
+            let r2 = h2.join().map_err(|_| "worker 2 panicked".to_owned())??;
+            Ok((r1, r2))
+        })?;
+        assert_eq!(r1, r2);
+        let has_stage = fs::read_dir(&installation)
+            .map_err(|e| e.to_string())?
+            .any(|entry| {
+                entry.is_ok_and(|item| {
+                    item.file_name()
+                        .to_string_lossy()
+                        .starts_with("package-stage-")
+                })
+            });
+        assert!(!has_stage);
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
+    }
 }

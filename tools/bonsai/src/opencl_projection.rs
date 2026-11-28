@@ -604,6 +604,37 @@ mod windows {
                 .and_then(|()| fs::remove_dir(directory))
                 .map_err(|error| error.to_string())
         }
+
+        #[test]
+        fn checkpoint_writes_atomically_and_rejects_oversized_payload() -> crate::Result<()> {
+            let directory = std::env::temp_dir().join(format!(
+                "Bonsai-OpenClCheckpoint-{}",
+                crate::startup_process::unique()
+            ));
+            fs::create_dir(&directory).map_err(|error| error.to_string())?;
+            checkpoint(&directory, &json!({"step": 1}))?;
+            checkpoint(&directory, &json!({"step": 2}))?;
+            let progress_path = directory.join("progress.json");
+            let parsed: serde_json::Value = serde_json::from_slice(
+                &fs::read(&progress_path).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            assert_eq!(parsed["step"], 2);
+            assert!(checkpoint(&directory, &json!({"blob": "x".repeat(65 * 1024)})).is_err());
+            let parsed_after: serde_json::Value = serde_json::from_slice(
+                &fs::read(&progress_path).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            assert_eq!(parsed_after["step"], 2);
+            assert_eq!(
+                fs::read_dir(&directory)
+                    .map_err(|error| error.to_string())?
+                    .count(),
+                1
+            );
+            crate::fs_guard::remove_dir_all_with_retry(&directory)
+                .map_err(|error| error.to_string())
+        }
     }
 }
 

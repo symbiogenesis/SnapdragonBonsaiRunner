@@ -191,3 +191,69 @@ fn native_installer_retains_legacy_package_rollback() -> crate::Result<()> {
     assert_eq!(activate(&root, None)?["Id"], native["Id"]);
     Ok(())
 }
+
+#[test]
+fn write_selection_replaces_existing_and_cleans_temp_on_failure() -> crate::Result<()> {
+    let fixture = Fixture::new()?;
+    let sha_a = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    let sel_a = Selected {
+        id: format!("0.1.0-{}-{sha_a}", "1".repeat(40)),
+        manifest_sha256: sha_a,
+    };
+    let sel_b = Selected {
+        id: format!("0.2.0-{}-{sha_b}", "2".repeat(40)),
+        manifest_sha256: sha_b,
+    };
+    let first = Selection {
+        schema_version: 1,
+        active: Some(sel_a.clone()),
+        previous: None,
+    };
+    write_selection(&fixture.0, &first)?;
+    let second = Selection {
+        schema_version: 1,
+        active: Some(sel_b.clone()),
+        previous: Some(sel_a),
+    };
+    write_selection(&fixture.0, &second)?;
+    let read_back = super::super::selection(&fixture.0)?;
+    assert_eq!(
+        read_back.active.as_ref().map(|item| item.id.as_str()),
+        Some(sel_b.id.as_str())
+    );
+
+    // Block active.json with a directory so rename_with_retry fails; TempFileGuard cleans up.
+    fs::remove_file(fixture.0.join("active.json")).map_err(|e| e.to_string())?;
+    fs::create_dir(fixture.0.join("active.json")).map_err(|e| e.to_string())?;
+    assert!(write_selection(&fixture.0, &first).is_err());
+    let leftover_temp = fs::read_dir(&fixture.0)
+        .map_err(|e| e.to_string())?
+        .any(|entry| {
+            entry.is_ok_and(|item| item.file_name().to_string_lossy().starts_with("selection-"))
+        });
+    assert!(!leftover_temp);
+    Ok(())
+}
+
+#[test]
+fn activate_waits_for_held_package_lock() -> crate::Result<()> {
+    let fixture = Fixture::new()?;
+    let pkg_a = fixture.package("0.1.0")?;
+    let root = fixture.0.join("installation");
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let lock = crate::startup_cache::lock_file(&root.join("package.lock"))?;
+
+    std::thread::scope(|scope| -> crate::Result<()> {
+        let holder = scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(lock);
+        });
+        let receipt = activate_package(&root, &pkg_a)?;
+        assert_eq!(receipt["Id"], pkg_a["Id"]);
+        holder
+            .join()
+            .map_err(|_| "lock holder thread panicked".to_owned())?;
+        Ok(())
+    })
+}
