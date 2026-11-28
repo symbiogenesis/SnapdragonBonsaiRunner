@@ -524,7 +524,10 @@ fn portable_queue(
     Version::parse(version)?.newer_than_current()?;
     let selected = portable_installation()?;
     let directory = staged(version)?;
-    let _lock = crate::startup_cache::lock_file(&directory.join("update.lock"))?;
+    let _lock = crate::startup_cache::lock_file_waiting(
+        &directory.join("update.lock"),
+        Duration::from_secs(5),
+    )?;
     let candidate = published_portable_release(version, &directory)?;
     let fresh = verified_portable_release(&candidate, &directory)?;
     fresh.verify_release_identity(release_identity)?;
@@ -707,7 +710,10 @@ fn verify_asset(
 fn queue(root: &Path, version: &str, handoff: &Path) -> crate::Result<Value> {
     installation(root, true)?;
     let directory = staged(version)?;
-    let _lock = crate::startup_cache::lock_file(&directory.join("update.lock"))?;
+    let _lock = crate::startup_cache::lock_file_waiting(
+        &directory.join("update.lock"),
+        Duration::from_secs(5),
+    )?;
     let candidate = selected_release(version, &directory)?;
     let fresh = verified_release(&candidate, &directory)?;
     let _guard = verify_stage(&directory, version, &fresh)?;
@@ -966,7 +972,10 @@ pub(crate) fn apply_after_exit(handoff: &Path) -> crate::Result<Value> {
     }
     installation(&request.installation_directory, true)?;
     let directory = staged(&request.version)?;
-    let _lock = crate::startup_cache::lock_file(&directory.join("update.lock"))?;
+    let _lock = crate::startup_cache::lock_file_waiting(
+        &directory.join("update.lock"),
+        Duration::from_secs(5),
+    )?;
     // The cache is user-writable. Never let a rewritten receipt authenticate
     // replacement bytes after the UI's earlier confirmation and verification.
     let candidate = selected_release(&request.version, &directory)?;
@@ -1010,7 +1019,10 @@ fn apply_portable_after_exit(handoff: &Path, value: Value) -> crate::Result<Valu
     Version::parse(&queued.version)?.newer_than_current()?;
     portable_installation()?;
     let directory = staged(&queued.version)?;
-    let stage_lock = crate::startup_cache::lock_file(&directory.join("update.lock"))?;
+    let stage_lock = crate::startup_cache::lock_file_waiting(
+        &directory.join("update.lock"),
+        Duration::from_secs(5),
+    )?;
     let candidate = published_portable_release(&queued.version, &directory)?;
     let published = verified_portable_release(&candidate, &directory)?;
     queued.verify(&published)?;

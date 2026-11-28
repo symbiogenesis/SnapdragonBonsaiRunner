@@ -329,7 +329,10 @@ pub(super) fn replace(request: &Replacement) -> crate::Result<Value> {
     )?;
     validate_restart_arguments(request)?;
     let directory = super::staged_for_replacement(&request.version)?;
-    let _lock = crate::startup_cache::lock_file(&directory.join("update.lock"))?;
+    let _lock = crate::startup_cache::lock_file_waiting(
+        &directory.join("update.lock"),
+        Duration::from_secs(5),
+    )?;
     let candidate = super::published_portable_release(&request.version, &directory)?;
     let published = super::verified_portable_release(&candidate, &directory)?;
     let source = super::verify_portable_replacement_stage(
