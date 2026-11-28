@@ -22,6 +22,12 @@ const MAX_SEALED: u64 = 8 * 1024 * 1024 + 65_536;
 
 enum Command {
     Save(u64, crate::scrub::ScrubbingBytes, SnapshotSlot, bool),
+    SaveBg(
+        u64,
+        Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>,
+        SnapshotSlot,
+        bool,
+    ),
     Erase(u64),
     Fence(SyncSender<()>),
     Shutdown,
@@ -161,28 +167,42 @@ impl Recovery {
                 while let Ok(command) = incoming.recv() {
                     let event = match command {
                         Command::Save(operation, bytes, slot, quarantine_existing) => {
-                            let saved = save_with_rotation_with_sleep(
+                            let saved = finish_save_bytes(
                                 &path,
                                 &worker_backup,
                                 &preserved_path,
                                 quarantine_existing,
                                 &bytes,
                                 retry_sleep,
-                            )
-                            .and_then(|()| {
-                                if saving_enabled_persisted {
-                                    Ok(())
-                                } else {
-                                    set_saving_disabled(&mut lock, false)
-                                        .map(|()| {
-                                            saving_enabled_persisted = true;
-                                        })
-                                        .map_err(|error| {
-                                            Failure::at("remembering the saving preference", &error)
-                                        })
-                                }
-                            });
+                                &mut lock,
+                                &mut saving_enabled_persisted,
+                            );
                             drop(bytes);
+                            drop(slot);
+                            match saved {
+                                Ok(()) => Event::Saved(operation),
+                                Err(error) => Event::Failed(operation, error),
+                            }
+                        }
+                        Command::SaveBg(operation, encode, slot, quarantine_existing) => {
+                            let saved = match encode() {
+                                Ok(raw) => {
+                                    let bytes = crate::scrub::ScrubbingBytes::new(raw);
+                                    let result = finish_save_bytes(
+                                        &path,
+                                        &worker_backup,
+                                        &preserved_path,
+                                        quarantine_existing,
+                                        &bytes,
+                                        retry_sleep,
+                                        &mut lock,
+                                        &mut saving_enabled_persisted,
+                                    );
+                                    drop(bytes);
+                                    result
+                                }
+                                Err(error) => Err(Failure::at("encoding the workspace", &error)),
+                            };
                             drop(slot);
                             match saved {
                                 Ok(()) => Event::Saved(operation),
@@ -276,6 +296,36 @@ impl Recovery {
         }
     }
 
+    /// Reserves the single plaintext snapshot slot, prepares a lightweight `Send`
+    /// job synchronously, and runs JSON encoding on the recovery worker thread.
+    pub(crate) fn save_with_quarantine_bg<J>(
+        &self,
+        quarantine_existing: bool,
+        prepare: impl FnOnce() -> io::Result<J>,
+    ) -> io::Result<DispatchStatus>
+    where
+        J: FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
+    {
+        let Some(slot) = SnapshotSlot::reserve(&self.snapshot_occupied) else {
+            return Ok(DispatchStatus::Busy);
+        };
+        let encode = prepare()?;
+        let operation = self.operation.get().saturating_add(1);
+        match self.commands.try_send(Command::SaveBg(
+            operation,
+            Box::new(encode),
+            slot,
+            quarantine_existing,
+        )) {
+            Ok(()) => {
+                self.operation.set(operation);
+                Ok(DispatchStatus::Queued)
+            }
+            Err(TrySendError::Full(_)) => Ok(DispatchStatus::Busy),
+            Err(TrySendError::Disconnected(_)) => Ok(DispatchStatus::Disconnected),
+        }
+    }
+
     pub(crate) fn erase(&self) -> DispatchStatus {
         let operation = self.operation.get().saturating_add(1);
         match self.commands.try_send(Command::Erase(operation)) {
@@ -341,7 +391,9 @@ impl ControlledRecovery {
             .recv_timeout(std::time::Duration::from_secs(5))
             .map_err(io::Error::other)?
         {
-            Command::Save(operation, _, _slot, _) => Ok(Event::Saved(operation)),
+            Command::Save(operation, _, _slot, _) | Command::SaveBg(operation, _, _slot, _) => {
+                Ok(Event::Saved(operation))
+            }
             Command::Erase(operation) => Ok(Event::Erased(operation)),
             Command::Fence(_) => Err(io::Error::other("Unexpected recovery fence.")),
             Command::Shutdown => Err(io::Error::other("No recovery operation.")),
@@ -444,6 +496,38 @@ fn read(path: &Path) -> io::Result<Option<crate::scrub::ScrubbingBytes>> {
     bonsai_windows_credentials::unprotect_private_data(&sealed)
         .map(crate::scrub::ScrubbingBytes::new)
         .map(Some)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Worker save transaction coordinates rotation paths, retry hook, and lock preference state."
+)]
+fn finish_save_bytes(
+    path: &Path,
+    backup_path: &Path,
+    preserved_path: &Path,
+    quarantine_existing: bool,
+    bytes: &[u8],
+    retry_sleep: fn(std::time::Duration),
+    lock: &mut File,
+    saving_enabled_persisted: &mut bool,
+) -> Result<(), Failure> {
+    save_with_rotation_with_sleep(
+        path,
+        backup_path,
+        preserved_path,
+        quarantine_existing,
+        bytes,
+        retry_sleep,
+    )?;
+    if !*saving_enabled_persisted {
+        set_saving_disabled(lock, false)
+            .map(|()| {
+                *saving_enabled_persisted = true;
+            })
+            .map_err(|error| Failure::at("remembering the saving preference", &error))?;
+    }
+    Ok(())
 }
 
 fn save_with_rotation_with_sleep(
@@ -1046,6 +1130,93 @@ mod tests {
 
         fs::remove_file(&preserved)?;
         fs::remove_file(&path)?;
+        fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn background_encode_saves_scrubs_and_reports_errors_and_oversize() -> io::Result<()> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-bg-{stamp}"));
+        fs::create_dir(&directory)?;
+        let path = directory.join("chat-recovery.dpapi");
+        let store = Recovery::open_without_retry_sleep(&directory)?.store;
+
+        // 1. Valid background encode saves and frees SnapshotSlot.
+        assert_eq!(
+            store.save_with_quarantine_bg(false, || Ok(|| Ok(b"Bg encoded snapshot".to_vec())))?,
+            DispatchStatus::Queued
+        );
+        assert!(matches!(
+            store.events.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Event::Saved(_))
+        ));
+        assert_eq!(
+            read(&path)?.as_deref(),
+            Some(b"Bg encoded snapshot".as_slice())
+        );
+
+        // 2. Worker-thread encoding failure emits Event::Failed and frees SnapshotSlot.
+        assert_eq!(
+            store.save_with_quarantine_bg(false, || {
+                Ok(|| Err(io::Error::other("Worker encode failed")))
+            })?,
+            DispatchStatus::Queued
+        );
+        let event = store
+            .events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        assert!(matches!(
+            event,
+            Event::Failed(_, failure) if failure.stage == "encoding the workspace"
+        ));
+
+        // 3. Oversized and empty worker outputs emit Event::Failed and free SnapshotSlot.
+        assert_eq!(
+            store.save_with_quarantine_bg(false, || Ok(|| Ok(vec![b'x'; MAX_BYTES + 1])))?,
+            DispatchStatus::Queued
+        );
+        let oversize = store
+            .events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        assert!(matches!(
+            oversize,
+            Event::Failed(_, failure) if failure.stage == "checking the saved-state limit"
+        ));
+
+        assert_eq!(
+            store.save_with_quarantine_bg(false, || Ok(|| Ok(Vec::new())))?,
+            DispatchStatus::Queued
+        );
+        let empty = store
+            .events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        assert!(matches!(
+            empty,
+            Event::Failed(_, failure) if failure.stage == "checking the saved-state limit"
+        ));
+
+        // 4. Subsequent save succeeds after failures freed the slot.
+        assert_eq!(
+            store.save_with_quarantine_bg(false, || Ok(|| Ok(b"Recovered bg".to_vec())))?,
+            DispatchStatus::Queued
+        );
+        assert!(matches!(
+            store.events.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Event::Saved(_))
+        ));
+        assert_eq!(read(&path)?.as_deref(), Some(b"Recovered bg".as_slice()));
+
+        drop(store);
+        let _ = erase(&path);
+        let _ = erase(&directory.join("chat-recovery.backup.dpapi"));
+        let _ = erase(&directory.join("chat-recovery.preserved.dpapi"));
+        fs::remove_file(directory.join("chat-recovery.lock"))?;
         fs::remove_dir(directory)
     }
 }

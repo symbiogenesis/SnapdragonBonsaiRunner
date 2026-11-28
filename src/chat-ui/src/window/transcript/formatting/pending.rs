@@ -1,9 +1,16 @@
 //! Per-message asynchronous parser state. Production never parses in the UI.
 use super::{MAX_MARKDOWN_BYTES, egui, wire};
 use std::{
+    any::Any,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+fn decode_wire(source: &str, bytes: &[u8]) -> Option<Arc<dyn Any + Send + Sync>> {
+    let doc = wire::decode(source, bytes)?;
+    let erased: Arc<dyn Any + Send + Sync> = Arc::new(doc);
+    Some(erased)
+}
 
 const STREAM_COALESCE_MIN_WINDOW: Duration = Duration::from_millis(80);
 const STREAM_COALESCE_MEDIUM_WINDOW: Duration = Duration::from_millis(160);
@@ -175,7 +182,7 @@ impl Pending {
         if !self.asynchronous_fixture {
             return self.refresh_fixture(ui, revision, source);
         }
-        use crate::markdown_service::{Admission, Service, Status};
+        use crate::markdown_service::{Admission, DecodedStatus, Service};
         let mut changed = false;
         if let Some(service) = &self.service {
             let failed = service.cleanup_failed();
@@ -197,17 +204,13 @@ impl Pending {
         if let Some(service) = &self.service
             && let Some(ticket) = self.ticket
         {
-            match service.poll(ticket) {
-                Status::Pending => {}
-                Status::Ready(bytes) => {
+            match service.poll_decoded::<wire::Document>(ticket) {
+                DecodedStatus::Pending => {}
+                DecodedStatus::Ready(layout) => {
                     let ticket_source = self.ticket_source.take();
-                    let decoded = ticket_source
-                        .as_deref()
-                        .and_then(|parsed_src| wire::decode(parsed_src, &bytes))
-                        .map(Arc::new);
-                    if let Some(layout) = decoded {
+                    if let Some(source) = ticket_source {
                         self.parsed = Some(layout);
-                        self.parsed_source = ticket_source;
+                        self.parsed_source = Some(source);
                         self.failed = false;
                     } else {
                         self.parsed = None;
@@ -220,7 +223,7 @@ impl Pending {
                     self.ticket = None;
                     changed = true;
                 }
-                Status::Failed => {
+                DecodedStatus::Failed => {
                     self.parsed = None;
                     self.parsed_source = None;
                     self.failed = true;
@@ -251,7 +254,7 @@ impl Pending {
                 return changed;
             }
             let request_source: Arc<str> = Arc::from(source);
-            match service.request(Arc::clone(&request_source)) {
+            match service.request_decoded(Arc::clone(&request_source), decode_wire) {
                 Admission::Admitted(ticket) => {
                     self.ticket = Some(ticket);
                     self.ticket_source = Some(request_source);
@@ -605,6 +608,38 @@ mod tests {
         harness.step();
         assert!(harness.state().0.failed());
         assert!(!harness.state().0.request_dirty);
+        drop(harness);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_rejects_malformed_worker_packet_off_ui_thread() -> std::io::Result<()> {
+        let mut initial = Pending::default();
+        initial.asynchronous_fixture = true;
+        let mut harness = Harness::builder().with_size([200.0, 100.0]).build_ui_state(
+            |ui, (pending, source, stepper): &mut (Pending, String, Option<_>)| {
+                if pending.service.is_none() {
+                    let (service, step) =
+                        Service::custom_responder(ui.ctx(), |_, _| b"BAD".to_vec());
+                    pending.service = Some(service);
+                    *stepper = Some(step);
+                }
+                let _ = pending.refresh(ui, 1, source, false);
+            },
+            (initial, "**valid**".to_owned(), None),
+        );
+        harness.step();
+        let service =
+            Service::get(&harness.ctx).ok_or_else(|| std::io::Error::other("missing service"))?;
+        assert!(harness.state().0.ticket.is_some());
+        if let Some(step) = harness.state_mut().2.as_mut() {
+            let _ = step()?;
+        }
+        assert!(service.unavailable());
+        harness.step();
+        assert!(harness.state().0.failed());
+        assert!(harness.state().0.parsed.is_none());
+        assert!(harness.state().0.ticket.is_none());
         drop(harness);
         Ok(())
     }

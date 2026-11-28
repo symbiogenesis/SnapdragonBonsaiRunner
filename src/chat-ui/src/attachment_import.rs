@@ -112,23 +112,35 @@ pub(crate) struct VideoFrame {
     pub(crate) data_url: Arc<str>,
 }
 
-/// Immutable PNG thumbnail bytes paired with a once-computed FNV-1a content hash.
+/// Immutable PNG thumbnail bytes paired with a once-computed FNV-1a content hash
+/// and pre-encoded Base64 representation.
 #[derive(Clone, Debug, Eq)]
 pub(crate) struct PrehashedPng {
     bytes: Arc<[u8]>,
+    base64: Arc<str>,
     hash: u64,
 }
 
 impl PrehashedPng {
-    /// Wraps `bytes` alongside its precomputed FNV-1a content hash.
+    /// Wraps `bytes` alongside its precomputed FNV-1a content hash and Base64 text.
     pub(crate) fn new(bytes: Arc<[u8]>) -> Self {
         let hash = crate::window::fnv1a64(&bytes);
-        Self { bytes, hash }
+        let base64 = Arc::from(Base64::encode_string(&bytes));
+        Self {
+            bytes,
+            base64,
+            hash,
+        }
     }
 
     /// Returns the precomputed FNV-1a content hash of the PNG payload.
     pub(crate) const fn hash(&self) -> u64 {
         self.hash
+    }
+
+    /// Returns the precomputed Base64 encoding of the PNG payload.
+    pub(crate) fn base64(&self) -> &str {
+        &self.base64
     }
 }
 
@@ -649,7 +661,7 @@ mod base64_bytes {
         bytes: &PrehashedPng,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&Base64::encode_string(bytes.as_ref()))
+        serializer.serialize_str(bytes.base64())
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
@@ -667,6 +679,7 @@ mod tests {
         Attachment, FileCategory, MAX_TOTAL_TEXT_ATTACHMENT_BYTES, MediaKind, Outcome, PickerKind,
         PrehashedPng, Shared, VideoFrame, classify_path, format_user_turn, import_selected_paths,
     };
+    use base64ct::Encoding as _;
     use std::{fs, io, path::Path, sync::Arc};
 
     #[test]
@@ -717,6 +730,11 @@ mod tests {
         assert!(json.contains("\"iVBORw==\""));
         let decoded: Vec<Attachment> = serde_json::from_str(&json).map_err(io::Error::other)?;
         assert_eq!(decoded, sample);
+        if let Some(thumb) = decoded[1].thumbnail_png() {
+            assert_eq!(thumb.base64(), "iVBORw==");
+        }
+        let png = PrehashedPng::from([0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(png.base64(), base64ct::Base64::encode_string(png.as_ref()));
         Ok(())
     }
 

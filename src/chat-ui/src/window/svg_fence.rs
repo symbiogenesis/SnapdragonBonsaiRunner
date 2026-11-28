@@ -322,17 +322,83 @@ pub(super) fn has_spoken_text(text: &str) -> bool {
     false
 }
 
-/// If `text` currently ends inside an unclosed top-level ```` ```svg ```` / ```` ~~~svg ````
-/// block, returns `(visible_prefix, true)` where `visible_prefix` is the slice of `text`
-/// preceding the unclosed SVG fence line. Otherwise returns `(text, false)`.
-pub(super) fn split_streaming_svg(text: &str) -> (&str, bool) {
-    let bytes = text.as_bytes();
-    if memchr::memchr2(b'`', b'~', bytes).is_none() {
-        return (text, false);
-    }
-    let mut state = FenceState::Outside;
-    let mut offset = 0usize;
+/// Incremental $O(\Delta)$ cursor for [`split_streaming_svg`].
+///
+/// Tracks the byte offset right after the last complete newline and the active
+/// fence state at that boundary so repeated calls on an append-only streaming
+/// buffer scan only newly appended bytes plus any incomplete trailing line.
+#[derive(Clone, Debug)]
+pub(super) struct StreamingSvgCursor {
+    settled_offset: usize,
+    settled_state: FenceState,
+    last_revision: Option<u64>,
+    last_len: usize,
+    last_visible_len: usize,
+    last_in_svg: bool,
+}
 
+impl Default for StreamingSvgCursor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StreamingSvgCursor {
+    /// Creates a fresh cursor at offset `0` outside any fence.
+    pub(super) const fn new() -> Self {
+        Self {
+            settled_offset: 0,
+            settled_state: FenceState::Outside,
+            last_revision: None,
+            last_len: 0,
+            last_visible_len: 0,
+            last_in_svg: false,
+        }
+    }
+
+    /// Resets the cursor when the underlying message body is cleared or replaced.
+    pub(super) const fn reset(&mut self) {
+        self.settled_offset = 0;
+        self.settled_state = FenceState::Outside;
+        self.last_revision = None;
+        self.last_len = 0;
+        self.last_visible_len = 0;
+        self.last_in_svg = false;
+    }
+
+    /// Incrementally computes the same `(visible_prefix, in_svg)` tuple as
+    /// [`split_streaming_svg`], caching results by `(revision, text.len())`.
+    pub(super) fn split<'a>(&mut self, text: &'a str, revision: u64) -> (&'a str, bool) {
+        if self.last_revision.is_some_and(|prev| revision < prev)
+            || text.len() < self.last_len
+            || self.settled_offset > text.len()
+            || !text.is_char_boundary(self.settled_offset)
+            || (self.settled_offset > 0 && text.as_bytes()[self.settled_offset - 1] != b'\n')
+        {
+            self.reset();
+        }
+        if self.last_revision == Some(revision) && text.len() == self.last_len {
+            return (&text[..self.last_visible_len], self.last_in_svg);
+        }
+        let mut settled = (self.settled_offset, self.settled_state);
+        let result = scan_streaming_svg(text, settled.0, settled.1, Some(&mut settled));
+        self.settled_offset = settled.0;
+        self.settled_state = settled.1;
+        self.last_revision = Some(revision);
+        self.last_len = text.len();
+        self.last_visible_len = result.0.len();
+        self.last_in_svg = result.1;
+        result
+    }
+}
+
+fn scan_streaming_svg<'a>(
+    text: &'a str,
+    mut offset: usize,
+    mut state: FenceState,
+    mut settled: Option<&mut (usize, FenceState)>,
+) -> (&'a str, bool) {
+    let bytes = text.as_bytes();
     while offset < bytes.len() {
         let candidate = match state {
             FenceState::Outside => memchr::memchr2(b'`', b'~', &bytes[offset..]),
@@ -341,11 +407,21 @@ pub(super) fn split_streaming_svg(text: &str) -> (&str, bool) {
             }
         };
         let Some(rel) = candidate else {
+            if let Some(settled_pair) = settled.as_deref_mut()
+                && let Some(last_nl) = memchr::memrchr(b'\n', &bytes[offset..])
+            {
+                *settled_pair = (offset + last_nl + 1, state);
+            }
             break;
         };
         let hit = offset + rel;
         let line_start =
             memchr::memrchr(b'\n', &bytes[offset..hit]).map_or(offset, |nl| offset + nl + 1);
+        if line_start > offset
+            && let Some(settled_pair) = settled.as_deref_mut()
+        {
+            *settled_pair = (line_start, state);
+        }
         let line_end = memchr::memchr(b'\n', &bytes[hit..]).map_or(bytes.len(), |nl| hit + nl + 1);
         let line = &text[line_start..line_end];
         match state {
@@ -361,16 +437,16 @@ pub(super) fn split_streaming_svg(text: &str) -> (&str, bool) {
                 }
                 None => {}
             },
-            FenceState::InSvg { open, .. } => {
+            FenceState::InSvg { open, .. } | FenceState::InOther(open) => {
                 if is_closing_fence(line, open) {
                     state = FenceState::Outside;
                 }
             }
-            FenceState::InOther(open) => {
-                if is_closing_fence(line, open) {
-                    state = FenceState::Outside;
-                }
-            }
+        }
+        if line.ends_with('\n')
+            && let Some(settled_pair) = settled.as_deref_mut()
+        {
+            *settled_pair = (line_end, state);
         }
         offset = line_end;
     }
@@ -382,6 +458,14 @@ pub(super) fn split_streaming_svg(text: &str) -> (&str, bool) {
         ),
         FenceState::Outside | FenceState::InOther(_) => (text, false),
     }
+}
+
+/// If `text` currently ends inside an unclosed top-level ```` ```svg ```` / ```` ~~~svg ````
+/// block, returns `(visible_prefix, true)` where `visible_prefix` is the slice of `text`
+/// preceding the unclosed SVG fence line. Otherwise returns `(text, false)`.
+#[cfg(test)]
+pub(super) fn split_streaming_svg(text: &str) -> (&str, bool) {
+    scan_streaming_svg(text, 0, FenceState::Outside, None)
 }
 
 fn trim_line_end(line: &str) -> &str {
@@ -528,7 +612,8 @@ fn line_might_be_closer(prefix: &str, open: Fence) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FilteredDelta, StreamingSvgFilter, has_spoken_text, split_streaming_svg, strip_svg_fences,
+        FilteredDelta, StreamingSvgCursor, StreamingSvgFilter, has_spoken_text,
+        split_streaming_svg, strip_svg_fences,
     };
 
     #[test]
@@ -640,5 +725,95 @@ mod tests {
             collected,
             "Look:\n````markdown\n```svg\n<svg/>\n```\n````\nDone"
         );
+    }
+
+    #[test]
+    fn streaming_svg_cursor_matches_full_scan_across_chunks_fences_and_resets() {
+        let streams: &[&[&str]] = &[
+            &["Hello ", "world\n", "no fences ", "here."],
+            &[
+                "Intro  \n\n",
+                "`",
+                "``",
+                "sv",
+                "g",
+                "\n<svg viewBox='0 0 8 8'>",
+                "\n<rect width='8' height='8'/>\n",
+                "``",
+                "`",
+                " not-closer\n",
+                "   ```",
+                "  \t\nAfter.",
+            ],
+            &[
+                "Wait:\n",
+                "````svg",
+                "\n<svg/>\n",
+                "```\n",
+                "still in 4-backtick svg\n",
+                "````\nDone.",
+            ],
+            &[
+                "Tilde:\n",
+                "~~~",
+                "SVG title=\"x\"\n",
+                "<svg/>\n",
+                "~~",
+                "~\n",
+                "Back to prose.",
+            ],
+            &[
+                "Inline `code` and ````markdown\n",
+                "```svg\n<svg/>\n```\n",
+                "````\n",
+                "```svgx\nnot svg\n```\n",
+                "``` `not a fence\n",
+                "   ~~~svg\n<svg/>",
+            ],
+            &[
+                "CRLF\r\n",
+                "```svg\r\n",
+                "<svg/>\r\n",
+                "```\r",
+                "\nDone\r\n",
+            ],
+        ];
+
+        for chunks in streams {
+            let mut cursor = StreamingSvgCursor::new();
+            let mut body = String::new();
+            let mut rev = 0_u64;
+            for chunk in *chunks {
+                body.push_str(chunk);
+                rev += 1;
+                let (got_prefix, got_open) = cursor.split(&body, rev);
+                let (exp_prefix, exp_open) = split_streaming_svg(&body);
+                assert_eq!(
+                    (got_prefix, got_open),
+                    (exp_prefix, exp_open),
+                    "mismatch for body {body:?}"
+                );
+                // Repeated poll at the same revision/length hits O(1) cache cleanly.
+                assert_eq!(cursor.split(&body, rev), (exp_prefix, exp_open));
+            }
+        }
+
+        // Verify resets on clear, shorten, replacement, and revision reset.
+        let mut cursor = StreamingSvgCursor::new();
+        let mut body = String::from("Intro\n```svg\n<svg>");
+        assert_eq!(cursor.split(&body, 3), ("Intro", true));
+
+        // Shorten without explicit reset.
+        body.truncate(5);
+        assert_eq!(cursor.split(&body, 4), ("Intro", false));
+
+        // Explicit reset + replacement.
+        body = String::from("Plain\n~~~svg\n<svg/>");
+        cursor.reset();
+        assert_eq!(cursor.split(&body, 5), ("Plain", true));
+
+        // Revision decrease triggers reset automatically.
+        body = String::from("Replaced prose");
+        assert_eq!(cursor.split(&body, 1), ("Replaced prose", false));
     }
 }

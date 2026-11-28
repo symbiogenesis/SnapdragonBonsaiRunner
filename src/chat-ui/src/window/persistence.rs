@@ -107,14 +107,14 @@ fn attachments_empty(attachments: &[crate::attachment_import::Attachment]) -> bo
     clippy::struct_excessive_bools,
     reason = "Recovery serializes independent response choices and transcript status."
 )]
-struct ActiveView<'a> {
-    transcript: &'a Transcript,
-    committed: &'a [client::Message],
-    input: &'a str,
+struct OwnedSnapshot {
+    transcript: super::transcript::SerializedTranscript,
+    committed: Vec<client::Message>,
+    input: String,
     #[serde(skip_serializing_if = "attachments_empty")]
-    draft_attachments: &'a [crate::attachment_import::Attachment],
-    last_answer: &'a str,
-    retained_draft: &'a str,
+    draft_attachments: Vec<crate::attachment_import::Attachment>,
+    last_answer: String,
+    retained_draft: String,
     answer_complete: bool,
     extra_effort: bool,
     auto_continue: bool,
@@ -124,8 +124,123 @@ struct ActiveView<'a> {
     daisyrose_enabled: bool,
     daisyrose_scale: f32,
     cognitive: client::CognitiveOptions,
-    status: &'a str,
+    status: String,
     warning: bool,
+}
+
+impl OwnedSnapshot {
+    fn from_saved(saved: &ConversationSnapshot) -> Self {
+        Self {
+            transcript: saved.transcript.serialized_snapshot(),
+            committed: saved.committed.clone(),
+            input: saved.input.clone(),
+            draft_attachments: saved.draft_attachments.clone(),
+            last_answer: saved.last_answer.clone(),
+            retained_draft: saved.retained_draft.clone(),
+            answer_complete: saved.answer_complete,
+            extra_effort: saved.extra_effort,
+            auto_continue: saved.auto_continue,
+            enable_thinking: saved.enable_thinking,
+            streaming_read_aloud: saved.streaming_read_aloud,
+            output_budget: saved.output_budget,
+            daisyrose_enabled: saved.daisyrose_enabled,
+            daisyrose_scale: saved.daisyrose_scale,
+            cognitive: saved.cognitive,
+            status: saved.status.clone(),
+            warning: saved.warning,
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct OwnedConversation {
+    id: u64,
+    title: String,
+    renamed: bool,
+    saved: Option<OwnedSnapshot>,
+}
+
+enum SnapshotConversation {
+    Cached(std::sync::Arc<[u8]>),
+    Owned(Box<OwnedConversation>),
+}
+
+struct WorkspaceSnapshotJob {
+    initial_capacity: usize,
+    conversations: Vec<SnapshotConversation>,
+    active_conversation: u64,
+    next_conversation: u64,
+    active: OwnedSnapshot,
+    voice_profile: String,
+    memory: Option<crate::context_cards::MemoryStore>,
+}
+
+impl WorkspaceSnapshotJob {
+    fn encode(self) -> io::Result<Vec<u8>> {
+        self.serialize_workspace().map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                io::Error::other(
+                    "Conversation recovery reached its 8 MiB limit. Delete older conversations or disable saving.",
+                )
+            } else {
+                io::Error::other(error)
+            }
+        })
+    }
+
+    fn serialize_workspace(self) -> Result<Vec<u8>, serde_json::Error> {
+        const LIMIT: usize = 8 * 1024 * 1024;
+        let mut writer =
+            crate::bounded_json::BoundedWriter::with_capacity(LIMIT, self.initial_capacity)
+                .map_err(serde_json::Error::io)?;
+        writer.write_raw(br#"{"version":1,"conversations":["#)?;
+        for (index, conversation) in self.conversations.iter().enumerate() {
+            if index > 0 {
+                writer.write_raw(b",")?;
+            }
+            match conversation {
+                SnapshotConversation::Cached(bytes) => writer.write_raw(bytes)?,
+                SnapshotConversation::Owned(owned) => {
+                    if owned.saved.is_some() {
+                        let encoded = crate::bounded_json::to_vec_with_capacity(
+                            owned.as_ref(),
+                            writer.remaining(),
+                            4096,
+                        )?;
+                        writer.write_raw(&encoded)?;
+                    } else {
+                        writer.write_json(owned.as_ref())?;
+                    }
+                }
+            }
+        }
+        writer.write_raw(br#"],"active_conversation":"#)?;
+        writer.write_json(&self.active_conversation)?;
+        writer.write_raw(br#","next_conversation":"#)?;
+        writer.write_json(&self.next_conversation)?;
+        writer.write_raw(br#","active":"#)?;
+        writer.write_json(&self.active)?;
+        writer.write_raw(br#","voice_profile":"#)?;
+        writer.write_json(&self.voice_profile)?;
+        if let Some(memory) = &self.memory {
+            writer.write_raw(br#","memory":"#)?;
+            writer.write_json(memory)?;
+        }
+        writer.write_raw(b"}")?;
+        Ok(writer.into_vec())
+    }
+}
+
+fn recovery_limit_error() -> io::Error {
+    io::Error::other(
+        "Conversation recovery reached its saved-state limits. Delete older conversations or disable saving.",
+    )
+}
+
+fn recovery_size_error() -> io::Error {
+    io::Error::other(
+        "Conversation recovery reached its 8 MiB limit. Delete older conversations or disable saving.",
+    )
 }
 
 impl State {
@@ -229,6 +344,13 @@ impl State {
     }
 
     pub(super) fn workspace_bytes(&self) -> io::Result<Vec<u8>> {
+        let bytes = self.prepare_workspace_snapshot_job()?.encode()?;
+        self.last_workspace_bytes.set(bytes.len());
+        Ok(bytes)
+    }
+
+    fn prepare_workspace_snapshot_job(&self) -> io::Result<WorkspaceSnapshotJob> {
+        const LIMIT: usize = 8 * 1024 * 1024;
         if !client::valid_daisyrose_scale(self.daisyrose_scale)
             || !self.memory.valid()
             || !valid_parts(
@@ -241,38 +363,15 @@ impl State {
                 &self.retained_draft,
                 &self.committed,
             )
-            || self
-                .conversations
-                .iter()
-                .filter_map(|conversation| conversation.saved.as_ref())
-                .any(|saved| !valid_snapshot(saved))
         {
-            return Err(io::Error::other(
-                "Conversation recovery reached its saved-state limits. Delete older conversations or disable saving.",
-            ));
+            return Err(recovery_limit_error());
         }
-        self.serialize_workspace().map_err(|error| {
-            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
-                io::Error::other(
-                    "Conversation recovery reached its 8 MiB limit. Delete older conversations or disable saving.",
-                )
-            } else {
-                io::Error::other(error)
-            }
-        })
-    }
-
-    fn serialize_workspace(&self) -> Result<Vec<u8>, serde_json::Error> {
-        const LIMIT: usize = 8 * 1024 * 1024;
-        let initial_capacity = self.last_workspace_bytes.get().max(4096);
-        let mut writer = crate::bounded_json::BoundedWriter::with_capacity(LIMIT, initial_capacity)
-            .map_err(serde_json::Error::io)?;
-        writer.write_raw(br#"{"version":1,"conversations":["#)?;
-        for (index, conversation) in self.conversations.iter().enumerate() {
-            if index > 0 {
-                writer.write_raw(b",")?;
-            }
-            if conversation.id != self.active_conversation && conversation.saved.is_some() {
+        let mut conversations = Vec::with_capacity(self.conversations.len());
+        let mut estimated_bytes = 256_usize;
+        for conversation in &self.conversations {
+            if conversation.id != self.active_conversation
+                && let Some(saved) = conversation.saved.as_ref()
+            {
                 let cached = conversation.cached_json.lock().ok().and_then(|slot| {
                     slot.as_ref()
                         .filter(|entry| {
@@ -281,14 +380,21 @@ impl State {
                         })
                         .map(|entry| std::sync::Arc::clone(&entry.json))
                 });
-                if let Some(bytes) = cached {
-                    writer.write_raw(&bytes)?;
+                let arc = if let Some(bytes) = cached {
+                    bytes
                 } else {
-                    let encoded = crate::bounded_json::to_vec_with_capacity(
-                        conversation,
-                        writer.remaining(),
-                        4096,
-                    )?;
+                    if !valid_snapshot(saved) {
+                        return Err(recovery_limit_error());
+                    }
+                    let encoded =
+                        crate::bounded_json::to_vec_with_capacity(conversation, LIMIT, 4096)
+                            .map_err(|error| {
+                                if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                                    recovery_size_error()
+                                } else {
+                                    io::Error::other(error)
+                                }
+                            })?;
                     let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(encoded);
                     if let Ok(mut slot) = conversation.cached_json.lock() {
                         *slot = Some(super::workspace::CachedConversationJson {
@@ -297,46 +403,57 @@ impl State {
                             json: std::sync::Arc::clone(&arc),
                         });
                     }
-                    writer.write_raw(&arc)?;
-                }
+                    arc
+                };
+                estimated_bytes = estimated_bytes.saturating_add(arc.len() + 1);
+                conversations.push(SnapshotConversation::Cached(arc));
             } else {
-                writer.write_json(conversation)?;
+                if let Some(saved) = conversation.saved.as_ref()
+                    && !valid_snapshot(saved)
+                {
+                    return Err(recovery_limit_error());
+                }
+                conversations.push(SnapshotConversation::Owned(Box::new(OwnedConversation {
+                    id: conversation.id,
+                    title: conversation.title.clone(),
+                    renamed: conversation.renamed,
+                    saved: conversation.saved.as_ref().map(OwnedSnapshot::from_saved),
+                })));
             }
         }
-        writer.write_raw(br#"],"active_conversation":"#)?;
-        writer.write_json(&self.active_conversation)?;
-        writer.write_raw(br#","next_conversation":"#)?;
-        writer.write_json(&self.next_conversation)?;
-        writer.write_raw(br#","active":"#)?;
-        writer.write_json(&ActiveView {
-            transcript: &self.transcript,
-            committed: &self.committed,
-            input: &self.input,
-            draft_attachments: &self.draft_attachments,
-            last_answer: &self.last_answer,
-            retained_draft: &self.retained_draft,
-            answer_complete: self.answer_complete,
-            extra_effort: self.extra_effort,
-            auto_continue: self.auto_continue,
-            enable_thinking: self.enable_thinking,
-            streaming_read_aloud: self.streaming_read_aloud,
-            output_budget: self.output_budget,
-            daisyrose_enabled: self.daisyrose_enabled,
-            daisyrose_scale: self.daisyrose_scale,
-            cognitive: self.cognitive,
-            status: &self.status,
-            warning: self.warning,
-        })?;
-        writer.write_raw(br#","voice_profile":"#)?;
-        writer.write_json(&self.voice_profile)?;
-        if !self.memory.is_default_empty() {
-            writer.write_raw(br#","memory":"#)?;
-            writer.write_json(&self.memory)?;
-        }
-        writer.write_raw(b"}")?;
-        let bytes = writer.into_vec();
-        self.last_workspace_bytes.set(bytes.len());
-        Ok(bytes)
+        let active_transcript = self.transcript.serialized_snapshot();
+        let initial_capacity = self
+            .last_workspace_bytes
+            .get()
+            .max(estimated_bytes)
+            .clamp(4096, LIMIT);
+        Ok(WorkspaceSnapshotJob {
+            initial_capacity,
+            conversations,
+            active_conversation: self.active_conversation,
+            next_conversation: self.next_conversation,
+            active: OwnedSnapshot {
+                transcript: active_transcript,
+                committed: self.committed.clone(),
+                input: self.input.clone(),
+                draft_attachments: self.draft_attachments.clone(),
+                last_answer: self.last_answer.clone(),
+                retained_draft: self.retained_draft.clone(),
+                answer_complete: self.answer_complete,
+                extra_effort: self.extra_effort,
+                auto_continue: self.auto_continue,
+                enable_thinking: self.enable_thinking,
+                streaming_read_aloud: self.streaming_read_aloud,
+                output_budget: self.output_budget,
+                daisyrose_enabled: self.daisyrose_enabled,
+                daisyrose_scale: self.daisyrose_scale,
+                cognitive: self.cognitive,
+                status: self.status.clone(),
+                warning: self.warning,
+            },
+            voice_profile: self.voice_profile.clone(),
+            memory: (!self.memory.is_default_empty()).then(|| self.memory.clone()),
+        })
     }
 
     pub(super) fn restore_workspace(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -662,9 +779,10 @@ impl State {
             && self.recovery_dirty
             && let Some(recovery) = &self.recovery
         {
-            match recovery
-                .save_with_quarantine(self.recovery_quarantine_primary, || self.workspace_bytes())
-            {
+            match recovery.save_with_quarantine_bg(self.recovery_quarantine_primary, || {
+                let job = self.prepare_workspace_snapshot_job()?;
+                Ok(move || job.encode())
+            }) {
                 Ok(crate::recovery::DispatchStatus::Queued) => self.recovery_dirty = false,
                 Ok(crate::recovery::DispatchStatus::Busy) => self.recovery_dirty = true,
                 Ok(crate::recovery::DispatchStatus::Disconnected) => {
@@ -2496,5 +2614,124 @@ mod tests {
         // 3. Undo is one-shot once consumed.
         assert!(!s.undo_delete_conversation());
         Ok(())
+    }
+
+    #[test]
+    fn inactive_conversation_validates_once_into_cache_and_background_poll_saves() -> io::Result<()>
+    {
+        let directory = recovery_directory("bg-cache-validation")?;
+        let mut s = state();
+        s.attach_recovery(crate::recovery::Recovery::open(&directory));
+        s.input = "First conversation draft".to_owned();
+        s.transcript.push(Role::User, "Hello".to_owned());
+        s.new_chat();
+        s.input = "Active conversation draft".to_owned();
+
+        // First preparation validates and caches the inactive conversation once.
+        let inactive = &s.conversations[1];
+        assert!(
+            inactive
+                .cached_json
+                .lock()
+                .map_err(|_| io::Error::other("poisoned cache"))?
+                .is_none()
+        );
+        let first_job = s.prepare_workspace_snapshot_job()?;
+        let cached_ptr = {
+            let guard = s.conversations[1]
+                .cached_json
+                .lock()
+                .map_err(|_| io::Error::other("poisoned cache"))?;
+            let entry = guard
+                .as_ref()
+                .ok_or_else(|| io::Error::other("expected cached inactive conversation json"))?;
+            std::sync::Arc::as_ptr(&entry.json)
+        };
+        let encoded_first = first_job.encode()?;
+
+        // Second preparation reuses the exact cached Arc<[u8]> without re-validating.
+        let second_job = s.prepare_workspace_snapshot_job()?;
+        assert!(matches!(
+            &second_job.conversations[1],
+            SnapshotConversation::Cached(arc)
+                if std::ptr::eq(std::sync::Arc::as_ptr(arc), cached_ptr)
+        ));
+        assert_eq!(second_job.encode()?, encoded_first);
+
+        // Background poll_recovery writes via swift-chat-recovery and restores cleanly.
+        s.recovery_dirty = true;
+        s.recovery_flush_now = true;
+        s.poll_recovery();
+        assert!(!s.recovery_dirty);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            s.poll_recovery();
+            if s.recovery_notice.starts_with("Saved on this device") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(s.recovery_notice.starts_with("Saved on this device"));
+        drop(s);
+
+        let mut reopened = state();
+        reopened.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(reopened.input, "Active conversation draft");
+        assert_eq!(reopened.conversations.len(), 2);
+        drop(reopened);
+        remove_recovery_directory(&directory)
+    }
+
+    #[test]
+    fn committed_and_complete_coalesce_immediate_flush_while_preserving_error_and_stop_flushes() {
+        let (commands, _cmd_rx) = mpsc::channel();
+        let (_events, incoming) = client::event_channel();
+        let mut s = State::create(commands, incoming, None, None);
+        s.preview = false;
+        s.model = ModelLifecycle::Ready;
+        s.input = "Prompt".to_owned();
+        s.submit();
+        assert_eq!(s.model, ModelLifecycle::Generating);
+        s.recovery_flush_now = false;
+
+        let committed_history = vec![
+            client::Message {
+                role: "user",
+                content: std::sync::Arc::from("Prompt"),
+                reasoning_content: None,
+                images: std::sync::Arc::default(),
+            },
+            client::Message {
+                role: "assistant",
+                content: std::sync::Arc::from("Answer"),
+                reasoning_content: None,
+                images: std::sync::Arc::default(),
+            },
+        ];
+        // Generating turn: Committed defers immediate flush to Complete for the same turn.
+        s.model_event(client::Event::Committed(committed_history.clone()));
+        assert!(!s.recovery_flush_now);
+        assert!(s.recovery_dirty);
+        s.model_event(client::Event::Complete(client::Completion::Finished));
+        assert!(s.recovery_flush_now);
+
+        // Stopping turn: Committed flushes immediately even if Complete is ignored,
+        // and Stopped also triggers immediate flush.
+        s.input = "Second".to_owned();
+        s.submit();
+        s.model = ModelLifecycle::Stopping;
+        s.recovery_flush_now = false;
+        s.model_event(client::Event::Committed(committed_history));
+        assert!(s.recovery_flush_now);
+        s.recovery_flush_now = false;
+        s.model_event(client::Event::Stopped);
+        assert!(s.recovery_flush_now);
+
+        // Error/rejection paths preserve immediate flush.
+        s.input = "Third".to_owned();
+        s.submit();
+        s.recovery_flush_now = false;
+        s.model_event(client::Event::Failed("Synthetic failure".to_owned()));
+        assert!(s.recovery_flush_now);
     }
 }

@@ -1764,7 +1764,9 @@ impl State {
             Event::Committed(history) => {
                 self.commit_history(history);
                 self.touch_conversation(self.active_or_routed_conversation());
-                self.recovery_flush_now = true;
+                if !self.model.busy() {
+                    self.recovery_flush_now = true;
+                }
             }
             Event::Complete(completion) => {
                 self.awaiting_first_token = false;

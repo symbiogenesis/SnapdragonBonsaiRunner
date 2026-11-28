@@ -291,6 +291,8 @@ pub(super) struct Message {
     #[serde(skip)]
     markdown: formatting::Pending,
     #[serde(skip)]
+    svg_cursor: super::svg_fence::StreamingSvgCursor,
+    #[serde(skip)]
     measured_height: Option<f32>,
     #[serde(skip)]
     can_speak_cache: std::cell::Cell<Option<(u64, bool)>>,
@@ -323,6 +325,29 @@ pub(super) struct Message {
 )]
 const fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct SerializedMessage {
+    role: Role,
+    body: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<crate::attachment_import::Attachment>,
+    history_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_prefix: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_prefix: Option<usize>,
+    #[serde(skip_serializing_if = "is_false")]
+    interrupted: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    token_limit: bool,
+    reasoning: String,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct SerializedTranscript {
+    messages: Vec<SerializedMessage>,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -383,6 +408,26 @@ impl<'de> serde::Deserialize<'de> for Transcript {
 }
 
 impl Transcript {
+    pub(super) fn serialized_snapshot(&self) -> SerializedTranscript {
+        SerializedTranscript {
+            messages: self
+                .messages
+                .iter()
+                .map(|message| SerializedMessage {
+                    role: message.role,
+                    body: message.body.clone(),
+                    attachments: message.attachments.clone(),
+                    history_index: message.history_index,
+                    turn_prefix: message.turn_prefix,
+                    retry_prefix: message.retry_prefix,
+                    interrupted: message.interrupted,
+                    token_limit: message.token_limit,
+                    reasoning: message.reasoning.clone(),
+                })
+                .collect(),
+        }
+    }
+
     pub(super) fn salvage_from_json(value: &serde_json::Value) -> Self {
         #[derive(serde::Deserialize)]
         struct SalvageMessage {
@@ -443,6 +488,7 @@ impl Transcript {
                     show_reasoning: false,
                     cache: None,
                     markdown: formatting::Pending::default(),
+                    svg_cursor: super::svg_fence::StreamingSvgCursor::default(),
                     measured_height: None,
                     can_speak_cache: std::cell::Cell::new(None),
                     #[cfg(test)]
@@ -568,6 +614,7 @@ impl Transcript {
             show_reasoning: false,
             cache: None,
             markdown: formatting::Pending::default(),
+            svg_cursor: super::svg_fence::StreamingSvgCursor::default(),
             measured_height: None,
             can_speak_cache: std::cell::Cell::new(None),
             #[cfg(test)]
@@ -604,6 +651,7 @@ impl Transcript {
             self.text_bytes = self.text_bytes.saturating_sub(message.text_bytes());
             text.clone_into(&mut message.body);
             message.body_revision = message.body_revision.wrapping_add(1);
+            message.svg_cursor.reset();
             reasoning
                 .unwrap_or_default()
                 .clone_into(&mut message.reasoning);
@@ -1061,7 +1109,7 @@ impl Message {
         selected: Option<&Range<usize>>,
     ) -> &LayoutCache {
         let streaming_visible_prefix = (self.role == Role::Assistant && self.pending)
-            .then(|| super::svg_fence::split_streaming_svg(&self.body))
+            .then(|| self.svg_cursor.split(&self.body, self.body_revision))
             .and_then(|(prefix, open)| open.then_some(prefix.len()));
         let parse_source =
             streaming_visible_prefix.map_or(self.body.as_str(), |end| &self.body[..end]);

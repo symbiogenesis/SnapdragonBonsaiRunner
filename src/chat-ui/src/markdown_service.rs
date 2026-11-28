@@ -10,6 +10,7 @@
 
 use eframe::egui;
 use std::{
+    any::Any,
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
@@ -70,6 +71,27 @@ pub(crate) enum Status {
     Failed,
 }
 
+/// Parent-validated, off-UI-thread decoded Markdown result for a ticket.
+#[derive(Clone)]
+pub(crate) enum DecodedStatus<T> {
+    /// Parsing and parent validation have not completed yet.
+    Pending,
+    /// Parent-validated decoded document belonging to the requested revision.
+    Ready(Arc<T>),
+    /// Admission, transport, parent validation, worker execution, or cleanup failed.
+    Failed,
+}
+
+pub(crate) type MarkdownDecoder = fn(&str, &[u8]) -> Option<Arc<dyn Any + Send + Sync>>;
+
+#[derive(Clone)]
+enum TicketState {
+    Pending,
+    ReadyBytes(Arc<[u8]>),
+    ReadyDecoded(Arc<dyn Any + Send + Sync>),
+    Failed,
+}
+
 enum RequestKind {
     Markdown(Arc<str>),
     Rasterize {
@@ -89,7 +111,8 @@ struct State {
     next: u64,
     ready: bool,
     failed: bool,
-    results: BTreeMap<Ticket, Status>,
+    results: BTreeMap<Ticket, TicketState>,
+    decoders: BTreeMap<Ticket, MarkdownDecoder>,
 }
 
 #[derive(Default)]
@@ -133,22 +156,32 @@ impl Shared {
     fn fail(&self) {
         let mut state = self.state();
         state.failed = true;
+        state.decoders.clear();
         for status in state.results.values_mut() {
-            if matches!(status, Status::Pending) {
-                *status = Status::Failed;
+            if matches!(status, TicketState::Pending) {
+                *status = TicketState::Failed;
             }
         }
         drop(state);
         self.request_repaint();
     }
 
+    fn take_decoder(&self, ticket: Ticket) -> Option<MarkdownDecoder> {
+        self.state().decoders.remove(&ticket)
+    }
+
+    fn reject(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.fail();
+    }
+
     fn fail_ticket(&self, ticket: Ticket) {
         let mut state = self.state();
         let mut updated = false;
         if let Some(status) = state.results.get_mut(&ticket)
-            && matches!(status, Status::Pending)
+            && matches!(status, TicketState::Pending)
         {
-            *status = Status::Failed;
+            *status = TicketState::Failed;
             updated = true;
         }
         drop(state);
@@ -161,17 +194,25 @@ impl Shared {
         self.state()
             .results
             .get(&ticket)
-            .is_some_and(|status| matches!(status, Status::Pending))
+            .is_some_and(|status| matches!(status, TicketState::Pending))
     }
 
     fn complete(&self, ticket: Ticket, bytes: Vec<u8>) {
+        self.set_ticket_state(ticket, TicketState::ReadyBytes(bytes.into()));
+    }
+
+    fn complete_decoded(&self, ticket: Ticket, decoded: Arc<dyn Any + Send + Sync>) {
+        self.set_ticket_state(ticket, TicketState::ReadyDecoded(decoded));
+    }
+
+    fn set_ticket_state(&self, ticket: Ticket, next_state: TicketState) {
         let mut state = self.state();
         if state.failed || self.cancelled.load(Ordering::Acquire) {
             return;
         }
         let mut updated = false;
         if let Some(status) = state.results.get_mut(&ticket) {
-            *status = Status::Ready(bytes.into());
+            *status = next_state;
             updated = true;
         }
         drop(state);
@@ -224,7 +265,14 @@ impl Service {
             match request.kind {
                 RequestKind::Markdown(source) => {
                     let payload = reply(&source, None);
-                    responder_service.shared.complete(request.ticket, payload);
+                    let decode = responder_service.shared.take_decoder(request.ticket);
+                    complete_markdown_response(
+                        &responder_service,
+                        request.ticket,
+                        &source,
+                        decode,
+                        payload,
+                    );
                     Ok(source)
                 }
                 RequestKind::Rasterize {
@@ -251,9 +299,9 @@ impl Service {
             let request = pending.try_recv().map_err(std::io::Error::other)?;
             match request.kind {
                 RequestKind::Markdown(source) => {
-                    service
-                        .shared
-                        .complete(request.ticket, bonsai_markdown::parse(&source));
+                    let payload = bonsai_markdown::parse(&source);
+                    let decode = service.shared.take_decoder(request.ticket);
+                    complete_markdown_response(&service, request.ticket, &source, decode, payload);
                     Ok(source)
                 }
                 RequestKind::Rasterize {
@@ -349,11 +397,21 @@ impl Service {
     }
 
     /// Admits a bounded Markdown parse request without blocking the event loop.
+    #[cfg(test)]
     pub(crate) fn request(&self, source: Arc<str>) -> Admission {
         if source.len() > MAX_SOURCE_BYTES {
             return Admission::InvalidInput;
         }
-        self.admit(RequestKind::Markdown(source))
+        self.admit(RequestKind::Markdown(source), None)
+    }
+
+    /// Admits a bounded Markdown parse request whose strict parent-side decoding
+    /// runs on the supervisor worker thread before notifying the UI.
+    pub(crate) fn request_decoded(&self, source: Arc<str>, decode: MarkdownDecoder) -> Admission {
+        if source.len() > MAX_SOURCE_BYTES {
+            return Admission::InvalidInput;
+        }
+        self.admit(RequestKind::Markdown(source), Some(decode))
     }
 
     /// Admits a bounded offline SVG rasterization request without blocking the event loop.
@@ -370,14 +428,17 @@ impl Service {
         {
             return Admission::InvalidInput;
         }
-        self.admit(RequestKind::Rasterize {
-            max_width,
-            max_height,
-            svg,
-        })
+        self.admit(
+            RequestKind::Rasterize {
+                max_width,
+                max_height,
+                svg,
+            },
+            None,
+        )
     }
 
-    fn admit(&self, kind: RequestKind) -> Admission {
+    fn admit(&self, kind: RequestKind, decode: Option<MarkdownDecoder>) -> Admission {
         if self.shared.cancelled.load(Ordering::Acquire) || SLOT.is_closed() {
             return Admission::Unavailable;
         }
@@ -393,7 +454,10 @@ impl Service {
         };
         state.next = next;
         let ticket = Ticket(next);
-        state.results.insert(ticket, Status::Pending);
+        state.results.insert(ticket, TicketState::Pending);
+        if let Some(decode_fn) = decode {
+            state.decoders.insert(ticket, decode_fn);
+        }
         match self.requests.try_send(Request { ticket, kind }) {
             Ok(()) => {
                 drop(state);
@@ -401,10 +465,12 @@ impl Service {
             }
             Err(mpsc::TrySendError::Full(_)) => {
                 state.results.remove(&ticket);
+                state.decoders.remove(&ticket);
                 Admission::Busy
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 state.results.remove(&ticket);
+                state.decoders.remove(&ticket);
                 drop(state);
                 self.shared.fail();
                 Admission::Unavailable
@@ -414,23 +480,38 @@ impl Service {
 
     /// Polls a result without waiting; absent or released identities fail closed.
     pub(crate) fn poll(&self, ticket: Ticket) -> Status {
-        self.shared
-            .state()
-            .results
-            .get(&ticket)
-            .cloned()
-            .unwrap_or(Status::Failed)
+        match self.shared.state().results.get(&ticket).cloned() {
+            Some(TicketState::Pending) => Status::Pending,
+            Some(TicketState::ReadyBytes(bytes)) => Status::Ready(bytes),
+            Some(TicketState::ReadyDecoded(_) | TicketState::Failed) | None => Status::Failed,
+        }
+    }
+
+    /// Polls a parent-decoded Markdown document without running wire decoding on the UI thread.
+    pub(crate) fn poll_decoded<T: Send + Sync + 'static>(
+        &self,
+        ticket: Ticket,
+    ) -> DecodedStatus<T> {
+        match self.shared.state().results.get(&ticket).cloned() {
+            Some(TicketState::Pending) => DecodedStatus::Pending,
+            Some(TicketState::ReadyDecoded(doc)) => match Arc::downcast::<T>(doc) {
+                Ok(typed) => DecodedStatus::Ready(typed),
+                Err(_) => DecodedStatus::Failed,
+            },
+            Some(TicketState::ReadyBytes(_) | TicketState::Failed) | None => DecodedStatus::Failed,
+        }
     }
 
     /// Releases obsolete pending/results; queued obsolete sources are skipped before IPC.
     pub(crate) fn release(&self, ticket: Ticket) {
-        self.shared.state().results.remove(&ticket);
+        let mut state = self.shared.state();
+        state.results.remove(&ticket);
+        state.decoders.remove(&ticket);
     }
 
     /// Closes the parsing session after independently detecting malformed output.
     pub(crate) fn reject(&self) {
-        self.shared.cancelled.store(true, Ordering::Release);
-        self.shared.fail();
+        self.shared.reject();
     }
 
     /// Reports retained uncertain process/storage cleanup separately from a parse failure.
@@ -450,6 +531,26 @@ impl Drop for Service {
         {
             let _joined = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+fn complete_markdown_response(
+    service: &Service,
+    ticket: Ticket,
+    source: &str,
+    decode: Option<MarkdownDecoder>,
+    payload: Vec<u8>,
+) {
+    if let Some(decode_fn) = decode {
+        if let Some(doc) = decode_fn(source, &payload) {
+            service.shared.complete_decoded(ticket, doc);
+        } else {
+            service.shared.fail_ticket(ticket);
+            service.reject();
+        }
+    } else {
+        service.shared.complete(ticket, payload);
     }
 }
 
@@ -582,6 +683,10 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
             while let Some(current) = request {
                 if !shared.cancelled.load(Ordering::Acquire) && shared.pending(current.ticket) {
                     let ticket = current.ticket;
+                    let markdown_source = match &current.kind {
+                        RequestKind::Markdown(source) => Some(Arc::clone(source)),
+                        RequestKind::Rasterize { .. } => None,
+                    };
                     if let Err(error) = commands.try_send(current) {
                         let unsent = match error {
                             mpsc::TrySendError::Full(unsent)
@@ -597,7 +702,22 @@ fn supervise(shared: &Shared, requests: &Receiver<Request>, image: &Path) {
                     let deadline = Instant::now() + REQUEST_LIMIT;
                     match await_event(shared, &process, &events, deadline) {
                         Some(protocol::Event::Response(actual, bytes)) if actual == ticket => {
-                            shared.complete(ticket, bytes);
+                            if let Some(source) = markdown_source {
+                                if let Some(decode) = shared.take_decoder(ticket) {
+                                    if let Some(decoded) = decode(&source, &bytes) {
+                                        shared.complete_decoded(ticket, decoded);
+                                    } else {
+                                        protocol_error = true;
+                                        shared.fail_ticket(ticket);
+                                        shared.reject();
+                                        break;
+                                    }
+                                } else {
+                                    shared.complete(ticket, bytes);
+                                }
+                            } else {
+                                shared.complete(ticket, bytes);
+                            }
                         }
                         Some(protocol::Event::Response(_, _) | protocol::Event::Ready) => {
                             protocol_error = true;
@@ -889,6 +1009,51 @@ mod tests {
             service.request(Arc::from("overflow")),
             Admission::Unavailable
         );
+        Ok(())
+    }
+
+    #[test]
+    fn decoded_markdown_rejects_malformed_payload_off_ui_and_delivers_arc() -> io::Result<()> {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Parsed(String);
+        fn parse_test(source: &str, bytes: &[u8]) -> Option<Arc<dyn Any + Send + Sync>> {
+            let text = std::str::from_utf8(bytes).ok()?;
+            if text != source {
+                return None;
+            }
+            let erased: Arc<dyn Any + Send + Sync> = Arc::new(Parsed(text.to_owned()));
+            Some(erased)
+        }
+
+        let context = egui::Context::default();
+        let (service, mut step) =
+            Service::custom_responder(&context, |src, _| src.as_bytes().to_vec());
+        let Admission::Admitted(ok_ticket) =
+            service.request_decoded(Arc::from("hello"), parse_test)
+        else {
+            return Err(io::Error::other("Expected admitted decoded request"));
+        };
+        assert_eq!(&*step()?, "hello");
+        assert!(matches!(
+            service.poll_decoded::<Parsed>(ok_ticket),
+            DecodedStatus::Ready(doc) if *doc == Parsed("hello".to_owned())
+        ));
+        assert!(matches!(service.poll(ok_ticket), Status::Failed));
+        service.release(ok_ticket);
+
+        let (bad_service, mut bad_step) =
+            Service::custom_responder(&context, |_, _| b"corrupt".to_vec());
+        let Admission::Admitted(bad_ticket) =
+            bad_service.request_decoded(Arc::from("hello"), parse_test)
+        else {
+            return Err(io::Error::other("Expected admitted decoded request"));
+        };
+        assert_eq!(&*bad_step()?, "hello");
+        assert!(matches!(
+            bad_service.poll_decoded::<Parsed>(bad_ticket),
+            DecodedStatus::Failed
+        ));
+        assert!(bad_service.unavailable());
         Ok(())
     }
 }
