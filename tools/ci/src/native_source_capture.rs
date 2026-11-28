@@ -559,6 +559,7 @@ fn invoke(
     combine_capture_result(result, finalize)
 }
 
+#[cfg(any(windows, test))]
 fn combine_capture_result<C, T>(result: Result<(C, T)>, cleanup: Result<()>) -> Result<C> {
     match (result, cleanup) {
         (Ok((code, _)), Ok(())) => Ok(code),
@@ -568,6 +569,7 @@ fn combine_capture_result<C, T>(result: Result<(C, T)>, cleanup: Result<()>) -> 
     }
 }
 
+#[cfg(any(windows, test))]
 fn is_blank_capture(path: &Path) -> std::io::Result<bool> {
     let mut file = fs::File::open(path)?;
     if file.metadata()?.len() > 16 * 1024 * 1024 {
@@ -585,6 +587,7 @@ fn is_blank_capture(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn finalize_capture_cleanup(passed: bool, stdout: &Path, stderr: &Path, log: &Path) -> Result<()> {
     // Passing compiler chatter has no replay consumer; failures retain only
     // nonblank captures. Exact original commands and statuses live in capture.json.

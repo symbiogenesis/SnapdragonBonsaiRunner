@@ -235,6 +235,7 @@ fn execute(image: &Path, arguments: &[OsString], milliseconds: u64) -> Result<St
     combine_format_result(output, directory_cleanup)
 }
 
+#[cfg(any(windows, test))]
 fn retry_remove_dir_with(
     delays_ms: &[u64],
     mut remove: impl FnMut() -> std::io::Result<()>,
@@ -259,6 +260,7 @@ fn retry_remove_dir_with(
     }
 }
 
+#[cfg(any(windows, test))]
 fn cleanup_temp_directory<J>(temporary: &Path, directory: &Path, jobs: J) -> Result<()> {
     if directory.parent() != Some(temporary) {
         return Err("Native Rustfmt cleanup escaped temporary storage.".to_owned());
@@ -272,6 +274,7 @@ fn cleanup_temp_directory<J>(temporary: &Path, directory: &Path, jobs: J) -> Res
     .map_err(|error| format!("Native Rustfmt cleanup failed: {error}"))
 }
 
+#[cfg(any(windows, test))]
 fn combine_format_result(output: Result<String>, cleanup: Result<()>) -> Result<String> {
     match (output, cleanup) {
         (Ok(text), Ok(())) => Ok(text),
