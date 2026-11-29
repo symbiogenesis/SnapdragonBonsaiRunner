@@ -211,9 +211,13 @@ UTF-8 charset media parameters. Success requires terminal `finish_reason`,
 status; unsupported terminal reasons, error events and incomplete completion reject.
 Only bounded, fully framed HTTP 413/400/429 with their matching exact codes above
 permit recovery without restarting the model; 429 also requires singleton
-`Retry-After: 1`. These restore the
-draft, preserve the ready service and require explicit edit/wait/resend. They
-never enter committed history. Fully framed HTTP 502 responses accept only the
+`Retry-After: 1`. On an exact pre-generation size or context rejection, the
+native client can resubmit a shorter whole-turn history suffix with the same
+current prompt and reply limit. Prior context is otherwise available in the
+transcript within retention limits. If the current input cannot fit, the draft
+remains editable and the broker stays ready. Schema and rate-limit rejections
+restore the draft for explicit edit or resend. Rejected attempts never enter
+committed history. Fully framed HTTP 502 responses accept only the
 two matching stage codes and retain restart-required failure semantics. Unknown
 codes, mismatched statuses, extra/duplicate JSON fields and incomplete framing
 cannot authorize recovery. Other failures require backend teardown/retry.

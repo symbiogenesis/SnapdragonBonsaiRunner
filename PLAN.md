@@ -243,6 +243,15 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify pre-reply failure recovery with actual complex prompts: distinguish
   canonical request-size/schema rejections from counter/generation stage failures,
   preserve drafts/history and require confirmed cleanup before model retry.
+- [ ] Qualify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance)
+  on X1/X2. Cover whole-turn request windows across count, image, encoded-byte
+  and exact tokenizer limits, including a current turn that cannot fit by itself.
+  Verify Standard, Auto-continue and Extra effort, Stop during admission, preservation
+  of the current prompt and active memory, and incomplete or ambiguous disconnects
+  without automatic replay. Verify retained draft reasoning, queue ownership while
+  browsing, and branch bindings across rolling count and byte limits. Reopen large
+  encrypted workspaces, legacy snapshots and backup-only saves. Exercise tampered
+  chunks, interrupted writes and save-limit feedback through the normal UI.
 - [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
   long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
   Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt

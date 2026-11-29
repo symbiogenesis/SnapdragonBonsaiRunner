@@ -226,8 +226,9 @@ menu. Conversations are ordered by most recent update—creating or branching a
 chat, sending or receiving messages, editing a draft or confirming a rename moves
 that conversation to the top, while viewing a chat alone preserves order. Deleting
 the last chat creates an empty one. Creation and branching have no count cap; the
-encrypted workspace still has an 8 MiB saving budget and per-conversation message
-safeguards.
+encrypted workspace has a 64 MiB saving budget and per-conversation retention limits.
+When the model needs a shorter input, Swift uses recent whole turns and displays
+a notice. The current prompt, its attachments and your reply limit are preserved.
 
 Drag the sidebar's inner edge to resize it. Its toggle or **Ctrl+Shift+B** hides
 and reopens it. Narrow windows use a drawer that closes on selection, backdrop
@@ -356,11 +357,16 @@ and [storage limits](streaming-resources.md#native-chat-and-transcript).
 Chat automatically saves drafts,
 response settings, voice description, transcript and exact completed history in
 `DataDirectory/chat-recovery.dpapi`, rotating the preceding encrypted snapshot into
-`DataDirectory/chat-recovery.backup.dpapi` on each save. User-scoped DPAPI encrypts the bounded 8 MiB
-workspace; a file lock permits one writer per data folder. Structural conversation
+`DataDirectory/chat-recovery.backup.dpapi` on each save. User-scoped DPAPI encrypts
+up to 64 MiB of encoded workspace data. Snapshots up to 8 MiB use the existing
+single encrypted blob. Larger saves encrypt bounded chunks and protect their
+ordered contents with a digest. A file lock permits one writer per data folder.
+If a workspace exceeds the save limit, Swift keeps the previous save and warns
+that the latest changes are still in memory. Structural conversation
 changes (creating, switching, renaming, deleting, or undoing deletion) and prompt
 submissions/commits flush immediately instead of waiting for the idle autosave timer.
-If `chat-recovery.dpapi` cannot be decoded or fails strict schema checks on startup,
+If `chat-recovery.dpapi` is missing, recovery can open its backup. If the primary
+cannot be decoded or fails strict schema checks on startup,
 recovery automatically attempts tolerant salvage (preserving healthy conversations around
 unknown future fields or isolated corrupt entries) and falls back to
 `chat-recovery.backup.dpapi`; unreadable primary bytes are quarantined into
