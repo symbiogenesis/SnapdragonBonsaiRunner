@@ -525,39 +525,12 @@ Outstanding model/device/provenance/performance/human gates live in [PLAN.md](..
 
 ## Native acceptance admission
 
-`native-acceptance-guard --json REQUEST` is the shared typed validator used by
-both publication and owner intake in the native-runtime acceptance workflow.
-The `analyzer` operation requires the exact revision/compiler, pinned toolchain,
-all three production packages and one successful zero-exit check for each of
-Clippy and linking. String booleans, null exits, duplicate phases and incomplete
-per-phase package coverage fail.
-
-`test-output` requires a successful process and exactly one complete libtest
-summary with positive passes, zero failures and zero ignored tests. Supply
-`expectedPassed: 1` for an exact named control, or `null` for a nonempty grouped
-selection. Duplicate summaries and malformed trailing content fail. `self-check`
-runs 23 receipt and 13 output fixtures without compiling or loading a model.
-
-The owning hosted workflow parses every actual PowerShell run block in the workflow
-and shared regression action, plus the launcher, with the native PowerShell parser,
-executes both exact Rust guard regressions, and retains a `workflow-contract.json`
-bound to the revision and seven normalized LF source identities. `workflow-receipt` validates that proof
-before publishing or admitting an owner. These operations change no execution
-policy and do not execute the parsed launcher or owner workload.
-
-The hosted package schema is now version 2, with exactly five digest-bound files:
-the acceptance executable, maintenance executable, this CI executable, strict
-analyzer/link receipt and workflow-contract receipt. The package's own
-`receipt.json` is a sixth member. Old three-file/schema-1 selections and helpers
-remain stale and cannot qualify the new source. A successful contract check
-closes no actual-model, performance, quality or promotion gate.
-
-Hosted native acceptance reuses only its external `Native-Acceptance-Build` Cargo
-outputs, keyed by native compiler, runner image/OS, manifests, locks and source inputs.
-Content freshness applies to every use of the restored target. Cache hits still run
-strict analyzers, linking, selected controls and package construction; packages,
-evidence and admission receipts are never restored from this build cache. Every
-device selection still requires its own same-run source-bound package.
+The library and `native-acceptance-guard --json REQUEST` validate libtest
+results for native sandbox and regression checks. The `test-output` operation
+requires a successful process and exactly one complete summary with positive
+passes, zero failures and zero ignored tests. Supply `expectedPassed: 1` for an
+exact named control, or `null` for a nonempty grouped selection. Duplicate
+summaries and malformed trailing content fail.
 
 The [shared native regression action](../../.github/actions/native-regressions/action.yml)
 forwards one bounded request to `bonsai-ci native-regressions --request -`.
@@ -569,9 +542,8 @@ failed, ignored, duplicate or malformed results stop the selection. Passing work
 retains no build chatter; actionable failures keep a selected diagnostic.
 `planOnly: true` returns admitted arguments without executing them.
 
-Hosted preparation runs `tools/ci/test_native_regressions.ps1`, a thin adapter for
-six named Rust fixtures with inert injected command outcomes. No model or remote
-service is used. Foundation retains the separate `test_foundation_handoff.ps1`
+`tools/ci/test_native_regressions.ps1` runs six named Rust fixtures with injected
+command outcomes. Foundation has the separate `test_foundation_handoff.ps1`
 pre-bootstrap structural controls. Hosted/device acceptance remains pending.
 [Source checks](../../.github/workflows/source-checks.yml) run separate portable,
 Markdown and dependency-audit jobs on hosted Linux ARM64. Pull requests to `main`

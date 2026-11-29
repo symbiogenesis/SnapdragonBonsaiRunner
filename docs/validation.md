@@ -35,22 +35,19 @@ without proving the machine otherwise idle. [PLAN.md](../PLAN.md) owns pending a
 
 ### Actual-model application acceptance
 
-The retired main-only `native-runtime-acceptance.yml` workflow (legacy Swift Bonsai 2)
-defaults to `run_device: false`, preparing an exact-source package on hosted ARM64.
-The owner must review that package and predeclare one feasible workload before
-selecting `run_device: true`. Device dispatch builds its own same-run package;
-cached compiler outputs never supply acceptance receipts. Ignored model cases
-never run in ordinary local or Foundation checks.
+The retired main-only `native-runtime-acceptance.yml` workflow for legacy Swift
+Bonsai 2 prepared an exact-source package on hosted ARM64. Device dispatch built
+its own same-run package after the owner reviewed preparation and predeclared a
+feasible workload. Ignored model cases remain excluded from ordinary local and
+Foundation checks.
 
-Preparation requires strict Release all-target Clippy and production linking for
-`bonsai-chat`, `bonsai-broker` and `bonsai-tools`. The schema-2 package contains
-`native-model-acceptance.exe`, `bonsai-tools.exe`, `bonsai-ci.exe`,
+Preparation required strict Release all-target Clippy and production linking
+for `bonsai-chat`, `bonsai-broker` and `bonsai-tools`. The schema-2 package
+contained `native-model-acceptance.exe`, `bonsai-tools.exe`, `bonsai-ci.exe`,
 `strict-release-analyzers.json`, `workflow-contract.json` and `receipt.json`.
-The shared [admission guard](../tools/ci/README.md#native-acceptance-admission)
-validates source/compiler identities, exact inventory, successful checks and
-workflow syntax/regression receipts at publication and intake. Renderer/default/
-rollback and `owner_shutdown_`/`owned_broker_` controls run without a model;
-actual native UI Stop/Retry remains an independent device gate.
+Use the producing revision and its packaged validator to replay those receipts.
+Renderer/default/rollback and `owner_shutdown_`/`owned_broker_` controls run
+without a model. Native UI Stop/Retry remains an independent device gate.
 
 #### Budget and cleanup
 
