@@ -101,7 +101,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn next_patch(version: &str) -> Result<String, String> {
+fn version_numbers(version: &str) -> Result<[u64; 3], String> {
     let parse = |number: &str| {
         number
             .parse::<u64>()
@@ -111,13 +111,31 @@ fn next_patch(version: &str) -> Result<String, String> {
     let parts: Vec<_> = version.split('.').collect();
     if let [major, minor, patch] = parts.as_slice()
         && let (Some(major), Some(minor), Some(patch)) = (parse(major), parse(minor), parse(patch))
-        && let Some(patch) = patch.checked_add(1)
     {
-        return Ok(format!("{major}.{minor}.{patch}"));
+        return Ok([major, minor, patch]);
     }
     Err(format!(
         "A stable major.minor.patch version is required: {version}"
     ))
+}
+
+fn next_patch(version: &str) -> Result<String, String> {
+    let [major, minor, patch] = version_numbers(version)?;
+    let patch = patch
+        .checked_add(1)
+        .ok_or_else(|| format!("Patch version cannot be incremented: {version}"))?;
+    Ok(format!("{major}.{minor}.{patch}"))
+}
+
+fn validate_runner_version(version: &str) -> Result<(), String> {
+    // Match Resolve-ReleaseIdentity in scripts/release/Release-Policy.ps1.
+    let [major, minor, patch] = version_numbers(version)?;
+    if major > u64::from(u8::MAX) || minor > u64::from(u8::MAX) || patch > u64::from(u16::MAX) {
+        return Err(format!(
+            "Runner version {version} exceeds the supported application version bounds"
+        ));
+    }
+    Ok(())
 }
 
 fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateRelease>, String> {
@@ -471,6 +489,7 @@ fn runner_updates(
     metadata: &Metadata,
     plan: &ReleasePlan,
 ) -> Result<ManifestUpdates, String> {
+    validate_runner_version(&plan.runner_version)?;
     let versions = versions(plan);
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
@@ -574,5 +593,18 @@ mod tests {
         for invalid in ["0.1", "0.01.1", "0.1.2-rc1", "0.1.18446744073709551615"] {
             assert!(next_patch(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn runner_version_matches_windows_release_bounds() -> Result<(), String> {
+        validate_runner_version(&next_patch("0.3.13")?)?;
+        validate_runner_version(&next_patch("255.255.65534")?)?;
+        for base in ["256.255.65534", "255.256.65534", "255.255.65535"] {
+            assert!(
+                validate_runner_version(&next_patch(base)?).is_err(),
+                "{base}"
+            );
+        }
+        Ok(())
     }
 }
