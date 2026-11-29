@@ -1303,6 +1303,48 @@ fn native_alternate_profiles_keep_verified_launch_options() -> crate::Result<()>
         .ok_or("Missing launch arguments.")?;
     assert!(no_daisy_args.iter().any(|arg| arg == "--no-daisyrose-lora"));
     assert!(!no_daisy_args.iter().any(|arg| arg == "--daisyrose-lora"));
+
+    let mut dir_fixture = fixture("residual-dir-forwarding")?;
+    let dir_path = dir_fixture.root.join("refusal_dir_fp32.bin");
+    dir_fixture.request["NativeEngine"] = json!(true);
+    dir_fixture.request["NoSpeechModels"] = json!(true);
+    dir_fixture.request["ResidualDirection"] = json!(dir_path);
+    let mut dir_recorder = Recorder::new(dir_fixture.root.clone());
+    let dir_result = prepare_backend(
+        plan(dir_fixture.request.clone())?,
+        &mut dir_recorder,
+        &dir_fixture.working,
+    )?;
+    let dir_args = dir_result["Arguments"]
+        .as_array()
+        .ok_or("Missing launch arguments.")?;
+    assert!(
+        dir_args
+            .array_windows::<2>()
+            .any(|pair| pair[0] == "--residual-direction"
+                && pair[1] == dir_path.to_string_lossy().as_ref())
+    );
+    dir_fixture.request["NativeEngine"] = json!(false);
+    assert!(plan(dir_fixture.request.clone()).is_err());
+    dir_fixture.request["NativeEngine"] = json!(true);
+    dir_fixture.request["NoResidualDirection"] = json!(true);
+    assert!(plan(dir_fixture.request).is_err());
+
+    let mut no_dir = fixture("no-residual-dir-forwarding")?;
+    no_dir.request["NativeEngine"] = json!(true);
+    no_dir.request["NoSpeechModels"] = json!(true);
+    no_dir.request["NoResidualDirection"] = json!(true);
+    let mut no_dir_recorder = Recorder::new(no_dir.root.clone());
+    let no_dir_result = prepare_backend(
+        plan(no_dir.request.clone())?,
+        &mut no_dir_recorder,
+        &no_dir.working,
+    )?;
+    let no_dir_args = no_dir_result["Arguments"]
+        .as_array()
+        .ok_or("Missing launch arguments.")?;
+    assert!(no_dir_args.iter().any(|arg| arg == "--no-residual-direction"));
+    assert!(!no_dir_args.iter().any(|arg| arg == "--residual-direction"));
     Ok(())
 }
 

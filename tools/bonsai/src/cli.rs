@@ -139,6 +139,8 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--bonsai-2-5" => ("Bonsai25Variant", false, false),
             "--daisyrose-lora" => ("DaisyRoseLora", false, false),
             "--no-daisyrose-lora" => ("NoDaisyRoseLora", true, false),
+            "--residual-direction" => ("ResidualDirection", false, false),
+            "--no-residual-direction" => ("NoResidualDirection", true, false),
             "--no-mmproj" => ("NoMmproj", true, false),
             "--no-tts" => ("NoTts", true, false),
             "--no-speech-models" => ("NoSpeechModels", true, false),
@@ -293,6 +295,25 @@ mod tests {
         assert_eq!(request["options"]["NoMmproj"], true);
         assert_eq!(request["options"]["NoDaisyRoseLora"], true);
         assert_eq!(request["options"]["NoSpeechModels"], true);
+        assert_eq!(
+            chat_options(&["--no-residual-direction".into()])?["NoResidualDirection"],
+            true
+        );
+        assert_eq!(
+            chat_options(&[
+                "--residual-direction".into(),
+                root.join("refusal_dir_fp32.bin").into_os_string()
+            ])?["ResidualDirection"],
+            serde_json::json!(root.join("refusal_dir_fp32.bin"))
+        );
+        assert!(
+            chat_options(&[
+                "--no-residual-direction".into(),
+                "--no-residual-direction".into()
+            ])
+            .is_err()
+        );
+        assert!(chat_options(&["--residual-direction".into()]).is_err());
         for forbidden in ["--repository-root", "--chat-path", "--broker-path"] {
             let mut arguments = prefix.clone();
             arguments.extend([forbidden.into(), root.clone().into_os_string()]);

@@ -282,6 +282,11 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
             .transpose()?
             .flatten()
             .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
+    let residual_direction = (request.native_engine
+        && !request.no_residual_direction
+        && request.residual_direction.is_none())
+    .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
+    .transpose()?;
     prepare_weights_with(
         request,
         working,
@@ -290,6 +295,7 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
         kind,
         mmproj.as_ref(),
         daisyrose.as_ref(),
+        residual_direction.as_ref(),
         |url, path, bytes, hash, working| {
             let stage = if path == selected.path {
                 "model"
@@ -303,6 +309,11 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
                 .is_some_and(|artifact| artifact.path == path)
             {
                 "daisyrose-lora"
+            } else if residual_direction
+                .as_ref()
+                .is_some_and(|artifact| artifact.path == path)
+            {
+                "residual-direction"
             } else {
                 "adapter"
             };
@@ -344,6 +355,11 @@ fn prepare_weights(
             .transpose()?
             .flatten()
             .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
+    let residual_direction = (request.native_engine
+        && !request.no_residual_direction
+        && request.residual_direction.is_none())
+    .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
+    .transpose()?;
     prepare_weights_with(
         request,
         working,
@@ -352,6 +368,7 @@ fn prepare_weights(
         kind,
         mmproj.as_ref(),
         daisyrose.as_ref(),
+        residual_direction.as_ref(),
         receive,
         verify,
     )
@@ -390,6 +407,7 @@ fn prepare_weights_with(
     kind: &str,
     mmproj: Option<&bonsai_cpu_policy::SwiftMmprojArtifact>,
     daisyrose: Option<&bonsai_cpu_policy::DaisyRoseLoraArtifact>,
+    residual_direction: Option<&bonsai_cpu_policy::ResidualProjectionArtifact>,
     mut receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
     mut verify: impl FnMut(&Path, u64, &str) -> crate::Result<()>,
 ) -> crate::Result<()> {
@@ -463,6 +481,33 @@ fn prepare_weights_with(
             )
         })?;
     }
+    if let Some(direction) = residual_direction.filter(|_| {
+        request.native_engine
+            && !request.no_residual_direction
+            && request.residual_direction.is_none()
+    }) {
+        emit_checking_status_unless_cached(
+            working,
+            "residual-direction",
+            "Checking Orca direction file…",
+            kind,
+            &direction.path,
+            direction.bytes,
+        )?;
+        receive(
+            &direction.url,
+            &direction.path,
+            direction.bytes,
+            &direction.sha256,
+            working,
+        )
+        .map_err(|error| {
+            format!(
+                "Orca direction setup failed at {}: {error}. Check the internet connection, free storage and folder permissions, then select Retry setup.",
+                direction.path.display()
+            )
+        })?;
+    }
     status(
         working,
         "ready",
@@ -507,6 +552,7 @@ fn artifact_status(
         "model" => "Swift model",
         "mmproj" => "vision projector",
         "daisyrose-lora" => "DaisyRose adapter",
+        "residual-direction" => "Orca direction file",
         _ => "model adapter",
     };
     let (activity, message) = match phase {
@@ -611,7 +657,8 @@ mod tests {
                 },
                 |_, _, _| Err("Native setup must use verified download preparation.".into()),
             )?;
-            let expected_count = 1 + usize::from(!no_mmproj);
+            let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
+            let expected_count = 2 + usize::from(!no_mmproj);
             assert_eq!(received.len(), expected_count);
             assert_eq!(received[0].1, selected.path);
             assert_eq!(received[0].2, selected.bytes);
@@ -622,6 +669,13 @@ mod tests {
                 assert_eq!(received[1].2, expected.bytes);
                 assert_eq!(received[1].3, expected.sha256);
                 assert_eq!(received[1].0, expected.url);
+                assert_eq!(received[2].1, expected_dir.path);
+                assert_eq!(received[2].2, expected_dir.bytes);
+                assert_eq!(received[2].3, expected_dir.sha256);
+            } else {
+                assert_eq!(received[1].1, expected_dir.path);
+                assert_eq!(received[1].2, expected_dir.bytes);
+                assert_eq!(received[1].3, expected_dir.sha256);
             }
         }
         request.no_mmproj = false;
@@ -663,7 +717,8 @@ mod tests {
             .map_err(|error| error.to_string())?;
         fs::write(&selected.path, b"model-free placeholder").map_err(|error| error.to_string())?;
 
-        // Unpinned default downloads zero DaisyRose files.
+        // Unpinned default downloads zero DaisyRose files and provisions the pinned Orca direction unless opted out.
+        let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
         let mut default_received = Vec::new();
         prepare_weights(
             &request,
@@ -674,7 +729,24 @@ mod tests {
             },
             |_, _, _| Ok(()),
         )?;
+        assert_eq!(
+            default_received,
+            vec![selected.path.clone(), expected_dir.path.clone()]
+        );
+
+        request.no_residual_direction = true;
+        default_received.clear();
+        prepare_weights(
+            &request,
+            &working,
+            |_url, path, _bytes, _hash, _| {
+                default_received.push(path.to_owned());
+                Ok(())
+            },
+            |_, _, _| Ok(()),
+        )?;
         assert_eq!(default_received, vec![selected.path.clone()]);
+        request.no_residual_direction = false;
 
         let lock = json!({
             "schemaVersion": 1,
@@ -713,6 +785,7 @@ mod tests {
             "existing",
             None,
             Some(&promoted),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -737,6 +810,7 @@ mod tests {
             "existing",
             None,
             Some(&local_only),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -757,6 +831,7 @@ mod tests {
             "existing",
             None,
             Some(&foreign_base),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -776,6 +851,7 @@ mod tests {
             "existing",
             None,
             Some(&promoted),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -796,6 +872,7 @@ mod tests {
             "existing",
             None,
             Some(&promoted),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -814,6 +891,7 @@ mod tests {
             "existing",
             None,
             Some(&promoted),
+            None,
             |_, path, _, _, _| {
                 if path == promoted.path {
                     Err("Synthetic DaisyRose failure".into())
@@ -892,6 +970,7 @@ mod tests {
             "first-run",
             None,
             Some(&promoted),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -968,6 +1047,7 @@ mod tests {
             "first-run",
             Some(&mmproj),
             Some(&promoted),
+            None,
             |url, path, bytes, hash, _| {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
@@ -1080,6 +1160,7 @@ mod tests {
             &selected,
             true,
             "existing",
+            None,
             None,
             None,
             |_, _, _, _, _| {

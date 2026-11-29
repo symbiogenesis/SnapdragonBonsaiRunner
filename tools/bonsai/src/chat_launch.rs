@@ -194,6 +194,10 @@ struct Request {
     daisyrose_lora: Option<PathBuf>,
     #[serde(default, rename = "NoDaisyRoseLora")]
     no_daisyrose_lora: bool,
+    #[serde(default, rename = "ResidualDirection")]
+    residual_direction: Option<PathBuf>,
+    #[serde(default, rename = "NoResidualDirection")]
+    no_residual_direction: bool,
     #[serde(default)]
     no_mmproj: bool,
     #[serde(default, rename = "NariqVariant")]
@@ -554,6 +558,15 @@ impl Request {
             }
             external(path)?;
         }
+        if self.no_residual_direction && self.residual_direction.is_some() {
+            return Err("NoResidualDirection cannot be combined with ResidualDirection.".into());
+        }
+        if let Some(path) = &self.residual_direction {
+            if !self.native_engine {
+                return Err("ResidualDirection requires NativeEngine.".into());
+            }
+            external(path)?;
+        }
         if self.nariq_variant.is_some() {
             if !self.native_engine {
                 return Err("NariqVariant requires NativeEngine.".into());
@@ -783,6 +796,7 @@ fn prepare_for_host(
         &mut request.asr_path,
         &mut request.tts_path,
         &mut request.daisyrose_lora,
+        &mut request.residual_direction,
         &mut request.canary_key_file,
         &mut request.tts_key_file,
     ] {
@@ -1301,6 +1315,13 @@ fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
     if let Some(daisyrose_lora) = effective_daisyrose_lora_path(request, pinned_daisyrose.as_ref())
     {
         argument(arguments, "--daisyrose-lora", daisyrose_lora);
+    }
+    if request.no_residual_direction {
+        arguments.push("--no-residual-direction".into());
+    } else if request.native_engine
+        && let Some(residual_direction) = &request.residual_direction
+    {
+        argument(arguments, "--residual-direction", residual_direction);
     }
     if request.no_mmproj || request.nariq_variant.is_some() {
         arguments.push("--no-mmproj".into());

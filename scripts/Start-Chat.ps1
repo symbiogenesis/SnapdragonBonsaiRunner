@@ -46,6 +46,8 @@ param(
     [string]$Bonsai25,
     [string]$DaisyRoseLora,
     [switch]$NoDaisyRoseLora,
+    [string]$ResidualDirection,
+    [switch]$NoResidualDirection,
     [ValidateSet('dx12', 'vulkan', 'gl')]
     [string]$GraphicsBackend,
     [switch]$ForceBuild,
@@ -187,6 +189,8 @@ try {
     if ($Bonsai25) { $launchArguments += @('--bonsai-2-5', $Bonsai25.ToLowerInvariant()) }
     if ($DaisyRoseLora) { $launchArguments += @('--daisyrose-lora', $DaisyRoseLora) }
     if ($NoDaisyRoseLora) { $launchArguments += '--no-daisyrose-lora' }
+    if ($ResidualDirection) { $launchArguments += @('--residual-direction', $ResidualDirection) }
+    if ($NoResidualDirection) { $launchArguments += '--no-residual-direction' }
     if ($GraphicsBackend) { $launchArguments += @('--graphics-backend', $GraphicsBackend.ToLowerInvariant()) }
     $nativeActive = -not $PublisherEngine
     $suffixSpec = $SpecType -and ($SpecType.ToLowerInvariant() -eq 'suffix')

@@ -53,6 +53,7 @@ enum Operation {
     Bonsai25Model,
     Adapter,
     DaisyroseLora,
+    ResidualDirection,
     Mmproj,
     Engine,
     Inference,
@@ -475,6 +476,37 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         receipt["Release"] = json!(release);
     }
     Ok(receipt)
+}
+
+fn residual_direction(request: &Request, working: &Path) -> crate::Result<Value> {
+    if !request.verify_only && !request.data_directory.is_dir() {
+        return Err("The external DataDirectory must already exist.".into());
+    }
+    let selected = bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory)?;
+    if request.verify_only {
+        crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
+    } else {
+        crate::startup_download::receive_with_timeout(
+            &selected.url,
+            &selected.path,
+            selected.bytes,
+            &selected.sha256,
+            working,
+            std::time::Duration::from_mins(2),
+        )?;
+    }
+    Ok(json!({
+        "Status": "verified",
+        "DirectionPath": selected.path,
+        "Bytes": selected.bytes,
+        "Sha256": selected.sha256,
+        "License": selected.license,
+        "DefaultEnabled": selected.default_enabled,
+        "DefaultEnabledNariq": selected.default_enabled_nariq,
+        "DefaultScaleTenths": selected.default_scale_tenths,
+        "DefaultNormPreserving": selected.default_norm_preserving,
+        "ScaleRange": selected.scale_range,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1665,6 +1697,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
         Operation::Bonsai25Model => bonsai25_model(&request, &working),
         Operation::Adapter => adapter(&request, &working),
         Operation::DaisyroseLora => daisyrose_lora(&request, &working),
+        Operation::ResidualDirection => residual_direction(&request, &working),
         Operation::Mmproj => mmproj(&request, &working),
         Operation::Engine => engine(&request, &working),
         Operation::Inference => inference(&request, &working),
@@ -2909,6 +2942,7 @@ mod tests {
             "model",
             "nariq-model",
             "daisyrose-lora",
+            "residual-direction",
             "mmproj",
             "engine",
             "inference",
@@ -2987,6 +3021,34 @@ mod tests {
             b"new-runtime"
         );
 
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn residual_direction_provisioning_verifies_policy_and_rejects_inapplicable_options()
+    -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Provision-ResidualDir-{}",
+            crate::startup_process::unique()
+        ));
+        let data = root.join("data");
+        fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        for bad in [
+            json!({"operation": "residual-direction", "dataDirectory": data, "lockPath": root.join("x.json"), "verifyOnly": true}),
+            json!({"operation": "residual-direction", "dataDirectory": data, "includeHelp": true, "verifyOnly": true}),
+            json!({"operation": "residual-direction", "dataDirectory": data, "includeCapabilities": true, "verifyOnly": true}),
+            json!({"operation": "residual-direction", "dataDirectory": data, "nariqVariant": "2.5bpw", "verifyOnly": true}),
+            json!({"operation": "residual-direction", "dataDirectory": data, "bonsai25Variant": "pq2", "verifyOnly": true}),
+        ] {
+            assert!(run(bad).is_err());
+        }
+        let expected = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
+        assert_eq!(expected.bytes, 20_480);
+        // Missing artifact rejects verifyOnly without hitting the network.
+        assert!(
+            run(json!({"operation": "residual-direction", "dataDirectory": data, "verifyOnly": true}))
+                .is_err()
+        );
         crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|e| e.to_string())
     }
 }
