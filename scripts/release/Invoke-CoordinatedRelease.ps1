@@ -20,10 +20,17 @@ if ($Publish) { $releaseArguments += '--publish' }
 if ($RefreshRunnerSource) { $releaseArguments += '--refresh-runner-source' }
 
 Push-Location -LiteralPath $runnerRoot
+$previousPushShell = $env:BONSAI_PUSH_PWSH_PATH
 try {
+    $env:BONSAI_PUSH_PWSH_PATH = [Environment]::ProcessPath
     & cargo run --locked --package bonsai-ci --bin bonsai-ci -- @releaseArguments
     $result = $LASTEXITCODE
 } finally {
+    if ($null -eq $previousPushShell) {
+        [Environment]::SetEnvironmentVariable('BONSAI_PUSH_PWSH_PATH', [NullString]::Value)
+    } else {
+        $env:BONSAI_PUSH_PWSH_PATH = $previousPushShell
+    }
     Pop-Location
 }
 exit $result

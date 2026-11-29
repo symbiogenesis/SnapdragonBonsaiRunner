@@ -9,6 +9,11 @@ use crate::Result;
 #[path = "push_sanity_windows.rs"]
 mod windows;
 
+#[cfg(windows)]
+pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
+    windows::prepare_prism(root, revision)
+}
+
 const USAGE: &str =
     "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git pre-push updates on stdin)";
 

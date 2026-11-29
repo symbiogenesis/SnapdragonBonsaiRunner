@@ -63,7 +63,24 @@ impl Work {
         arguments: &[OsString],
         environment: BTreeMap<String, String>,
     ) -> Result<Vec<u8>> {
-        if self.started.elapsed() >= Duration::from_secs(270) {
+        self.bounded_command(
+            root,
+            program,
+            arguments,
+            environment,
+            Duration::from_secs(270),
+        )
+    }
+
+    fn bounded_command(
+        &mut self,
+        root: &Path,
+        program: &str,
+        arguments: &[OsString],
+        environment: BTreeMap<String, String>,
+        budget: Duration,
+    ) -> Result<Vec<u8>> {
+        if self.started.elapsed() >= budget {
             return Err("Push sanity aggregate allowance exhausted; push blocked.".into());
         }
         let command_started = Instant::now();
@@ -95,11 +112,12 @@ impl Work {
                 ),
             )
             .map_err(|error| error.to_string())?;
-            return self.command(
+            return self.bounded_command(
                 root,
                 "cmd.exe",
                 &["/d".into(), "/c".into(), batch.into_os_string()],
                 environment,
+                budget,
             );
         }
         let search = std::env::var_os("PATH").unwrap_or_default();
@@ -126,10 +144,9 @@ impl Work {
             environment,
         })
         .map_err(|error| format!("Cannot start {program} in {}: {error}", root.display()))?;
-        const AGGREGATE_BUDGET: Duration = Duration::from_secs(270);
         const OUTPUT_CHECK_INTERVAL: Duration = Duration::from_millis(25);
         let code = loop {
-            let wait = AGGREGATE_BUDGET
+            let wait = budget
                 .saturating_sub(self.started.elapsed())
                 .min(OUTPUT_CHECK_INTERVAL);
             if let Some(code) = child
@@ -138,7 +155,7 @@ impl Work {
             {
                 break code;
             }
-            if self.started.elapsed() >= AGGREGATE_BUDGET
+            if self.started.elapsed() >= budget
                 || [&stdout, &stderr].into_iter().any(|path| {
                     fs::metadata(path).is_ok_and(|metadata| metadata.len() > 4 * 1024 * 1024)
                 })
@@ -1550,6 +1567,56 @@ fn finalize_with_cleanup(result: Result<String>, cleanup: Result<()>) -> Result<
         (Ok(_), Err(cleanup_error)) => Err(cleanup_error),
         (Ok(summary), Ok(())) => Ok(summary),
     }
+}
+
+pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
+    // Reserve five seconds for owned process-tree teardown inside the three-minute allowance.
+    const WORK_LIMIT: Duration = Duration::from_secs(175);
+    let started = Instant::now();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let temporary = super::canonical_path(std::env::temp_dir())?;
+    let directory = temporary.join(format!(
+        "bonsai-prism-prepare-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    let mut work = Work {
+        directory,
+        started,
+        sequence: 0,
+        pruned_target_cache: false,
+    };
+    let result = (|| {
+        let source = work.bounded_command(
+            root,
+            "git.exe",
+            &[
+                "show".into(),
+                format!("{revision}:.github/ci/Check-PushSanity.ps1").into(),
+            ],
+            BTreeMap::from([("GIT_NO_REPLACE_OBJECTS".into(), "1".into())]),
+            WORK_LIMIT,
+        )?;
+        let adapter = work.directory.join("Check-PushSanity.ps1");
+        fs::write(&adapter, source).map_err(|error| error.to_string())?;
+        let arguments = [
+            "-NoLogo".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-File".into(),
+            adapter.into_os_string(),
+            "-Root".into(),
+            root.as_os_str().into(),
+            "-Prepare".into(),
+        ];
+        let output =
+            work.bounded_command(root, "pwsh.exe", &arguments, BTreeMap::new(), WORK_LIMIT)?;
+        String::from_utf8(output).map_err(|error| error.to_string())
+    })();
+    finalize_with_cleanup(result, Work::remove_entry(&work.directory))
 }
 
 pub(super) fn check(

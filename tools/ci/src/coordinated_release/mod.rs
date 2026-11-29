@@ -384,6 +384,17 @@ impl ReleaseSource<'_> {
         if head != commit {
             run(self.root, "git", &["merge", "--ff-only", commit])?;
         }
+        #[cfg(windows)]
+        if self.kind == "prism" {
+            log(
+                "Preparing the exact committed Prism push checker offline within three minutes, including native teardown.",
+            )?;
+            let output = super::push_sanity::prepare_prism(self.root, commit)?;
+            log(output.trim_end())?;
+            if revision(self.root, "HEAD")? != commit {
+                return Err("Prism main moved during push checker preparation.".into());
+            }
+        }
         let tag_ref = format!("refs/tags/{}", self.tag);
         if git(self.root, &["tag", "--list", &self.tag])?.is_empty() {
             run(self.root, "git", &["tag", "--no-sign", &self.tag, commit])?;
@@ -480,6 +491,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     cursor.finish()?;
     if !operation_name(&name) || runner == prism {
         return Err(USAGE.into());
+    }
+    if publish && !cfg!(all(windows, target_arch = "aarch64")) {
+        return Err("Coordinated publication requires native Windows ARM64.".into());
     }
     if [
         "GIT_DIR",
