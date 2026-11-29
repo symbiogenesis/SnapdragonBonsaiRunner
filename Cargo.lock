@@ -702,6 +702,7 @@ version = "0.1.11"
 dependencies = [
  "bonsai-native-hash",
  "hex",
+ "subtle",
  "windows-sys 0.61.2",
  "zeroize",
 ]

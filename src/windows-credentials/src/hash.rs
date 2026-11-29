@@ -9,6 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use subtle::{Choice, ConstantTimeEq as _};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
     PrefetchVirtualMemory, UnmapViewOfFile, WIN32_MEMORY_RANGE_ENTRY,
@@ -222,14 +223,6 @@ fn validate_chunk_bytes(chunk_bytes: usize) -> io::Result<u64> {
 
 fn cancelled_error() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Chunked hashing was cancelled.")
-}
-
-pub(crate) fn constant_time_diff<const N: usize>(lhs: &[u8; N], rhs: &[u8; N]) -> u8 {
-    let mut diff = 0_u8;
-    for (&a, &b) in lhs.iter().zip(rhs.iter()) {
-        diff |= std::hint::black_box(a ^ b);
-    }
-    diff
 }
 
 fn hash_mapped_chunk(
@@ -509,11 +502,11 @@ pub fn try_verify_locked_file_chunk_digests_mapped_with(
             "Computed chunk digest count differed from expected chunk count.",
         ));
     }
-    let mut diff = 0_u8;
+    let mut matched = Choice::from(1);
     for (actual, expected) in actual_digests.iter().zip(expected_digests.iter()) {
-        diff |= constant_time_diff(actual, expected);
+        matched &= actual.as_slice().ct_eq(expected.as_slice());
     }
-    Ok(Some(diff == 0))
+    Ok(Some(bool::from(matched)))
 }
 
 /// Verify a read-locked regular file's fixed-chunk SHA-256 manifest via a
