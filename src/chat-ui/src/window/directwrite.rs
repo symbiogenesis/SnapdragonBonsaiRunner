@@ -6,6 +6,8 @@
 )]
 mod dwrite;
 mod emoji;
+#[allow(dead_code, reason = "Consumed by Step 6 DirectWriteTextPlugin.")]
+mod gpu;
 
 use super::egui;
 
