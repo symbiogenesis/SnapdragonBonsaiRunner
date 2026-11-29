@@ -123,6 +123,12 @@ impl State {
         }
     }
 
+    fn collapsed_new_chat_button(&mut self, ui: &mut egui::Ui) {
+        if controls::new_conversation_icon_button(ui, self.model.workspace_available()).clicked() {
+            self.new_chat();
+        }
+    }
+
     fn collapsed_sidebar(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let footer_default_height = f32::from(SIDEBAR_FOOTER_MARGIN.top)
             + f32::from(SIDEBAR_FOOTER_MARGIN.bottom)
@@ -145,6 +151,8 @@ impl State {
         );
         ui.add_space(4.0);
         super::branding::logo_mark(ui);
+        ui.add_space(8.0);
+        self.collapsed_new_chat_button(ui);
     }
 
     pub(super) fn docked_navigation(&mut self, ui: &mut egui::Ui, narrow: bool) {

@@ -1,6 +1,9 @@
 //! Model-free interaction coverage for navigation and reading ergonomics.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable as _},
+};
 
 struct Fixture {
     app: State,
@@ -181,8 +184,16 @@ fn ergonomics_sidebar_resizes_collapses_and_reopens_with_the_draft_intact() {
     chat.run();
     assert!(!chat.state().app.appearance.sidebar_visible);
     assert!(
-        chat.query_by_role_and_label(egui::Role::Button, "+ New conversation")
+        chat.query_by_role_and_label(egui::Role::TextInput, "Search conversations")
             .is_none()
+    );
+    let collapsed_new_chat = chat
+        .get_by_role_and_label(egui::Role::Button, "+ New conversation")
+        .rect();
+    assert!(
+        collapsed_new_chat.left() >= 0.0
+            && collapsed_new_chat.right() <= navigation::rail_width(false) + 0.5,
+        "collapsed + New conversation outside rail: {collapsed_new_chat:?}"
     );
     chat.get_by_role_and_label(egui::Role::Button, "Show conversations")
         .click();
@@ -661,6 +672,9 @@ fn ergonomics_collapsed_sidebar_shows_logo_gear_and_model_status() {
         let logo = chat
             .get_by_role_and_label(egui::Role::Image, "Snapdragon Bonsai")
             .rect();
+        let new_chat = chat
+            .get_by_role_and_label(egui::Role::Button, "+ New conversation")
+            .rect();
         let toggle = chat
             .get_by_role_and_label(egui::Role::Button, toggle_label)
             .rect();
@@ -674,6 +688,7 @@ fn ergonomics_collapsed_sidebar_shows_logo_gear_and_model_status() {
         let rail_width = navigation::rail_width(size[0] < navigation::DOCK_THRESHOLD);
         for (name, rect) in [
             ("logo", logo),
+            ("new_chat", new_chat),
             ("toggle", toggle),
             ("settings", settings),
             ("status", status),
@@ -684,6 +699,10 @@ fn ergonomics_collapsed_sidebar_shows_logo_gear_and_model_status() {
             );
         }
         assert!(logo.top() < 60.0, "logo not at top for {size:?}: {logo:?}");
+        assert!(
+            new_chat.top() >= logo.bottom() && new_chat.bottom() < settings.top(),
+            "new_chat not below logo and above settings for {size:?}: logo={logo:?} new_chat={new_chat:?} settings={settings:?}"
+        );
         assert!(
             settings.top() > size[1] * 0.5 && settings.bottom() < toggle.top(),
             "settings not above toggle at bottom for {size:?}: settings={settings:?} toggle={toggle:?}"
@@ -737,6 +756,69 @@ fn ergonomics_collapsed_sidebar_shows_logo_gear_and_model_status() {
             chat.get_by_role_and_label(egui::Role::Label, "Model ready")
                 .rect(),
             &format!("Status on Settings hover ({size:?})"),
+        );
+
+        chat.hover_at(new_chat.center());
+        chat.run();
+        chat.run_steps(4);
+        assert_rect_stable(
+            new_chat,
+            chat.get_by_role_and_label(egui::Role::Button, "+ New conversation")
+                .rect(),
+            &format!("+ New conversation on hover ({size:?})"),
+        );
+        assert_rect_stable(
+            toggle,
+            chat.get_by_role_and_label(egui::Role::Button, toggle_label)
+                .rect(),
+            &format!("Toggle on + New conversation hover ({size:?})"),
+        );
+        assert_rect_stable(
+            settings,
+            chat.get_by_role_and_label(egui::Role::Button, "Settings")
+                .rect(),
+            &format!("Settings on + New conversation hover ({size:?})"),
+        );
+        assert_rect_stable(
+            status,
+            chat.get_by_role_and_label(egui::Role::Label, "Model ready")
+                .rect(),
+            &format!("Status on + New conversation hover ({size:?})"),
+        );
+
+        chat.state_mut().app.model = ModelLifecycle::StoppingModel;
+        chat.run();
+        assert!(
+            chat.get_by_role_and_label(egui::Role::Button, "+ New conversation")
+                .accesskit_node()
+                .is_disabled(),
+            "+ New conversation should be disabled during StoppingModel ({size:?})"
+        );
+        chat.state_mut().app.model = ModelLifecycle::Ready;
+        chat.run();
+        assert!(
+            !chat
+                .get_by_role_and_label(egui::Role::Button, "+ New conversation")
+                .accesskit_node()
+                .is_disabled(),
+            "+ New conversation should be enabled when Ready ({size:?})"
+        );
+
+        let before_conversation = chat.state().app.active_conversation;
+        let before_count = chat.state().app.conversations.len();
+        chat.get_by_role_and_label(egui::Role::Button, "+ New conversation")
+            .click();
+        chat.run();
+        assert_ne!(chat.state().app.active_conversation, before_conversation);
+        assert_eq!(chat.state().app.conversations.len(), before_count + 1);
+        if size[0] >= navigation::DOCK_THRESHOLD {
+            assert!(!chat.state().app.appearance.sidebar_visible);
+        } else {
+            assert!(!chat.state().app.sidebar_open);
+        }
+        assert!(
+            chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+                .is_focused()
         );
 
         chat.get_by_role_and_label(egui::Role::Button, "Settings")

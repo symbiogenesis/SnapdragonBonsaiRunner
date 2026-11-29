@@ -55,6 +55,24 @@ pub(super) fn settings_icon_button(ui: &mut egui::Ui, pending: bool) -> egui::Re
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub(super) fn new_conversation_icon_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let response = ui
+            .add(
+                controls::quiet_button("")
+                    .min_size(egui::Vec2::splat(NAV_BUTTON_SIZE))
+                    .corner_radius(8),
+            )
+            .accessible_name("+ New conversation")
+            .on_hover_text("New conversation · Ctrl+N")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let stroke = ui.style().interact(&response).fg_stroke;
+        crate::window::icons::paint_plus(ui, response.rect, stroke.color);
+        response
+    })
+    .inner
+}
+
 pub(super) fn drawer_header(ui: &mut egui::Ui) -> egui::Response {
     ui.horizontal(|ui| {
         ui.label(controls::strong_text(ui, "Conversations", 18.0));
