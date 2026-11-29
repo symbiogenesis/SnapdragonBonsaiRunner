@@ -88,13 +88,9 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
                     egui::FontFamily::Name(expected_family.into())
                 );
                 assert_eq!(format.color, visuals.strong_text_color());
-                assert!(
-                    format
-                        .coords
-                        .as_ref()
-                        .iter()
-                        .any(|(tag, val)| tag == &egui::epaint::text::Tag::new_checked(b"opsz").unwrap_or_default() && *val > 0.0)
-                );
+                assert!(format.coords.as_ref().iter().any(|(tag, val)| tag
+                    == &egui::epaint::text::Tag::new_checked(b"opsz").unwrap_or_default()
+                    && *val > 0.0));
             }
             assert!(
                 format_at(&layout.job, "Heading")

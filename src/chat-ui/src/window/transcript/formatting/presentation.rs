@@ -64,7 +64,8 @@ pub(super) fn visit_runs(
 }
 
 pub(super) fn body_format(size: f32, visuals: &egui::Visuals) -> egui::TextFormat {
-    let mut format = egui::TextFormat::simple(egui::FontId::proportional(size), visuals.text_color());
+    let mut format =
+        egui::TextFormat::simple(egui::FontId::proportional(size), visuals.text_color());
     format.line_height = Some(size * 1.55);
     format.coords.push(b"opsz", size.clamp(8.0, 36.0));
     format
@@ -89,7 +90,10 @@ pub(super) fn text_format(
                 false,
             )
         } else {
-            (egui::FontFamily::Name(Arc::clone(&CODE_BLOCK_FAMILY)), italic)
+            (
+                egui::FontFamily::Name(Arc::clone(&CODE_BLOCK_FAMILY)),
+                italic,
+            )
         }
     } else if code {
         if italic && native_code_italic {
