@@ -54,12 +54,10 @@ pub const COMMANDS: &[&str] = &[
     "native-qualification",
     "ptq1-packing",
     "chunk-manifest",
-    "packing-qualification",
     "host-capabilities",
     "native-acceptance-budget",
     "startup-diagnostics",
     "hexagon-policy",
-    "publisher-startup",
     "pe-closure",
     "native-link-verify",
     "release-package",
@@ -191,9 +189,6 @@ pub mod ptq1_packing;
 /// Parallel mapped CNG chunk-SHA-256 manifest generation and verification.
 pub mod chunk_manifest;
 
-/// Hosted-only complete PTQ1 reproduction, worker deadlines and evidence retention.
-pub mod packing_qualification;
-
 /// Pure host capability projection and canonical CPU observation identities.
 pub mod host_capabilities;
 
@@ -205,9 +200,6 @@ pub mod startup_diagnostics;
 
 /// Offline Hexagon plans, source bindings and native evidence validation.
 pub mod hexagon_policy;
-
-/// Fixed archived publisher startup probes and bounded original-PQ2 smoke.
-pub mod publisher_startup;
 
 /// Bounded static ARM64 PE imports and API-set dependency closure.
 pub mod pe_closure;

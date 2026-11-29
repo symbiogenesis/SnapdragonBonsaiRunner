@@ -74,7 +74,6 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "host-gpu",
         "host-opencl",
         "cpu-evaluation",
-        "publisher-startup",
         "runtime-stage",
         "runtime-verify",
         "runtime-promotion",
