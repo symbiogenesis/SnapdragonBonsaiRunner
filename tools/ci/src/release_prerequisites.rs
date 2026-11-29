@@ -45,9 +45,15 @@ impl Run {
         revision: &str,
         event: &str,
     ) -> Result<()> {
+        let path = format!(".github/workflows/{workflow}");
+        let matches_main_path = self.path == path
+            || matches!(
+                self.path.strip_prefix(&path),
+                Some("@main" | "@refs/heads/main")
+            );
         if self.id == 0
             || self.run_attempt == 0
-            || self.path != format!(".github/workflows/{workflow}")
+            || !matches_main_path
             || self.head_sha != revision
             || self.head_branch != "main"
             || self.event != event
@@ -380,6 +386,21 @@ mod tests {
         response["jobs"][1]["steps"][0]["conclusion"] = json!("skipped");
         assert!(check(response).is_err());
         assert!(check(json!({"total_count":0,"jobs":[]})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn release_prerequisites_accept_documented_main_qualified_paths() -> Result<()> {
+        let revision = "a".repeat(40);
+        for suffix in ["@main", "@refs/heads/main"] {
+            let mut response = runs("foundation.yml");
+            response["workflow_runs"][0]["path"] =
+                json!(format!(".github/workflows/foundation.yml{suffix}"));
+            latest_run(response, "foundation.yml", &revision)?;
+        }
+        let mut response = runs("foundation.yml");
+        response["workflow_runs"][0]["path"] = json!(".github/workflows/foundation.yml@unreviewed");
+        assert!(latest_run(response, "foundation.yml", &revision).is_err());
         Ok(())
     }
 
