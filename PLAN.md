@@ -664,8 +664,6 @@ adoption decisions without displacing native daily-use acceptance.
   [Recursive Self-Aggregation (RSA)](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (iterative multi-draft synthesis for open-ended prose/planning) alongside current 3-stage
   [Extra effort](docs/inference-defaults.md#experimental-extra-effort-mode).
-- [ ] Qualify the active DaisyRose PQ2 writer basis, loaded-zero/no-adapter
-  identity, nonzero effect and configured-scale behavior through DR-C1/DR-C2.
 - [ ] Qualify Q8/Q4 speech and thread choices, punctuation/live read-aloud,
   sampling/accent/reference changes and boundary smoothing. Distinguish retained
   PCM continuity from audible continuity under [speech measurement](docs/performance-expectations.md).
@@ -880,26 +878,31 @@ derivation and held-out evidence.
 
 - [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
-  blinded human review if its packet and responses verify. Preserve the losing
-  creative screen. For a new capture, bind base, adapter and runtime hashes,
-  disjoint prompts, scale `0.0`/`1.0`, loaded-zero/absent adapter identity and
-  measured resources. Score capability gain, reasoning/loop behavior, creative
-  nonregression and zero-scale identity under the
-  [DR-G2 contract](docs/daisyrose-composition.md#zero-retraining-workflow-direct-edit-fallback-and-promotion-checklist).
+  human review if the retained capture, responses, packet and key verify.
+  Reblind with a fresh private salt before sharing the packet. Preserve the
+  losing creative screen and the original runtime identity of both screens.
+  If the replay inputs cannot be recovered, plan a new bounded capture with
+  exact base, adapter and runtime hashes, disjoint prompts, scale `0.0`/`1.0`,
+  loaded-zero/absent adapter identity and measured resources. Score capability
+  gain, reasoning/loop behavior, creative nonregression and zero-scale identity.
+  Follow the [DR-G2 contract](docs/daisyrose-composition.md#zero-retraining-workflow-direct-edit-fallback-and-promotion-checklist).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
   edit to its parent factors, basis, rank, targets, gain and digest. Keep
   fit/held-out prompts disjoint, then re-verify and score the selected edit.
-- [ ] **DR-C1 — Qualify multi-rank execution on active profiles.** Verify
-  loaded-zero/absent identity, finite nonzero application, scalar/NEON/tiled
-  logits and complete rollback, identity changes, and Hexagon FFN fusion or
+- [ ] **DR-C1 — Qualify multi-rank execution on active profiles.** Bind the
+  exact active PQ2 writer basis and A-factor transforms to the 128 selected
+  targets and parent factor identities. Verify loaded-zero/absent identity,
+  finite nonzero application at the configured scale, scalar/NEON/tiled
+  logits, complete rollback, identity changes, and Hexagon FFN fusion or
   supported fallback. Qualify Adreno and composite separately and include
   adapter bytes and scheduler/scratch costs.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
   base-SHA match, local verified attachment, disable/scale, missing/corrupt
   adapter recovery, clean-install base behavior and independent X1/X2
-  throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes
-  and the clean-install lifecycle before considering automatic download.
+  throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes,
+  recovery from a corrupt downloaded cache and the clean-install lifecycle
+  before considering automatic download.
 - [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
   authenticated licensed factors, compatible writer basis and the NPU-friendly
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
