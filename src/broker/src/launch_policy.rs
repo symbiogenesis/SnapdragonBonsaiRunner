@@ -630,7 +630,7 @@ struct RuntimePinFields<'a> {
     asset_digest_source: &'a str,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimePin {
     repository: String,
@@ -656,7 +656,7 @@ impl RuntimePin {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AssetPin {
     pub(crate) filename: String,
@@ -693,7 +693,6 @@ impl<T> std::ops::Deref for super::Object<T> {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct ReviewedPins {
     pub(crate) model: ModelArtifact,
     pub(crate) runtime: super::Object<RuntimePin>,
@@ -707,7 +706,7 @@ pub(crate) struct ModelArtifact {
     pub(crate) chunk_manifest: Option<(usize, Vec<String>)>,
 }
 
-pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<ReviewedPins, PolicyError> {
+pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<&'static ReviewedPins, PolicyError> {
     static REFERENCE_CPU: LazyLock<Result<ReviewedPins, PolicyError>> = LazyLock::new(|| {
         let pins = parse_pins(LOCK_JSON)?;
         validate_profile(PROFILE_JSON)?;
@@ -718,10 +717,11 @@ pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<ReviewedPins, Poli
     });
     static SWIFT_PQ2: LazyLock<Result<ReviewedPins, PolicyError>> =
         LazyLock::new(|| parse_swift_pins(SWIFT_LOCK_JSON));
-    match profile {
-        LaunchProfile::ReferenceCpu => REFERENCE_CPU.clone(),
-        LaunchProfile::SwiftPq2Assessment => SWIFT_PQ2.clone(),
-    }
+    let pins = match profile {
+        LaunchProfile::ReferenceCpu => &REFERENCE_CPU,
+        LaunchProfile::SwiftPq2Assessment => &SWIFT_PQ2,
+    };
+    pins.as_ref().map_err(|&error| error)
 }
 
 #[derive(Deserialize)]
