@@ -1140,72 +1140,52 @@ impl Work {
         // Candidate fixture scripts are never used, so later controls can also
         // exercise historical adapters that did not yet contain those fixtures.
         let mut calls = Vec::new();
+        let mut add = |script, arguments: &[(&'static str, &str)]| {
+            let mut parameters: BTreeMap<_, _> = arguments
+                .iter()
+                .map(|&(key, value)| (key, serde_json::json!(value)))
+                .collect();
+            parameters.insert("CandidateRoot", serde_json::json!(source));
+            calls.push(ScriptCall { script, parameters });
+        };
+        let has_files = |paths: &[&str]| paths.iter().all(|path| source.join(path).is_file());
+        let cache_test = "test_tools_cache_inputs.ps1";
+        let ci_tool = ".github/actions/ci-tool/action.yml";
         for action in &plan.cache_actions {
             for case in [
                 "mixed_case_names_have_same_build_identity",
                 "environment_fixture_preserves_absent_and_empty_values",
             ] {
-                calls.push(ScriptCall {
-                    script: "test_tools_cache_inputs.ps1",
-                    parameters: BTreeMap::from([
-                        ("Case", serde_json::json!(case)),
-                        ("CandidateRoot", serde_json::json!(source)),
-                        ("EnvironmentAction", serde_json::json!(action)),
-                    ]),
-                });
+                add(cache_test, &[("Case", case), ("EnvironmentAction", action)]);
             }
         }
-        if plan.cache_closures
-            && source
-                .join(".github/actions/check-rust/action.yml")
-                .is_file()
-            && source
-                .join(".github/actions/bonsai-tools/action.yml")
-                .is_file()
-            && source.join("Cargo.lock").is_file()
-        {
-            for case in [
-                "lane_dependency_and_embedded_closures_hashed",
-                "real_dependency_embedded_closure_hashed",
-            ] {
-                calls.push(ScriptCall {
-                    script: "test_tools_cache_inputs.ps1",
-                    parameters: BTreeMap::from([
-                        ("Case", serde_json::json!(case)),
-                        ("CandidateRoot", serde_json::json!(source)),
-                    ]),
-                });
+        if plan.cache_closures && source.join("Cargo.lock").is_file() {
+            if has_files(&[
+                ".github/actions/check-rust/action.yml",
+                ".github/actions/bonsai-tools/action.yml",
+            ]) {
+                for case in [
+                    "lane_dependency_and_embedded_closures_hashed",
+                    "real_dependency_embedded_closure_hashed",
+                ] {
+                    add(cache_test, &[("Case", case)]);
+                }
             }
-        }
-        if plan.cache_closures
-            && source.join(".github/actions/ci-tool/action.yml").is_file()
-            && source.join("Cargo.lock").is_file()
-        {
-            calls.push(ScriptCall {
-                script: "test_tools_cache_inputs.ps1",
-                parameters: BTreeMap::from([
-                    (
-                        "Case",
-                        serde_json::json!("ci_tool_dependency_and_embedded_closure_hashed"),
-                    ),
-                    ("CandidateRoot", serde_json::json!(source)),
-                ]),
-            });
+            if source.join(ci_tool).is_file() {
+                add(
+                    cache_test,
+                    &[("Case", "ci_tool_dependency_and_embedded_closure_hashed")],
+                );
+            }
         }
         if plan.source_fixture {
-            calls.push(ScriptCall {
-                script: "test_source_checks.ps1",
-                parameters: BTreeMap::from([
-                    (
-                        "Case",
-                        serde_json::json!("main_push_always_records_source_verdict"),
-                    ),
-                    ("CandidateRoot", serde_json::json!(source)),
-                ]),
-            });
+            add(
+                "test_source_checks.ps1",
+                &[("Case", "main_push_always_records_source_verdict")],
+            );
         }
         if plan.foundation_handoff
-            && [
+            && has_files(&[
                 ".github/workflows/foundation.yml",
                 ".github/workflows/release.yml",
                 ".github/ci/impact.json",
@@ -1213,49 +1193,33 @@ impl Work {
                 ".github/actions/check-rust/action.yml",
                 ".github/actions/use-bonsai-tools/action.yml",
                 "tools/ci/src/checks/mod.rs",
-            ]
-            .into_iter()
-            .all(|path| source.join(path).is_file())
+            ])
         {
-            calls.push(ScriptCall {
-                script: "test_foundation_handoff.ps1",
-                parameters: BTreeMap::from([("CandidateRoot", serde_json::json!(source))]),
-            });
+            add("test_foundation_handoff.ps1", &[]);
         }
         if plan.device_concurrency
-            && [
+            && has_files(&[
                 ".github/workflows/sandbox-qualification.yml",
                 ".github/workflows/tts-evaluation.yml",
-            ]
-            .into_iter()
-            .all(|path| source.join(path).is_file())
+            ])
         {
-            calls.push(ScriptCall {
-                script: "test_device_concurrency.ps1",
-                parameters: BTreeMap::from([("CandidateRoot", serde_json::json!(source))]),
-            });
+            add("test_device_concurrency.ps1", &[]);
         }
-        if plan.ci_bootstrap_cache && source.join(".github/actions/ci-tool/action.yml").is_file() {
-            calls.push(ScriptCall {
-                script: "test_native_ci_cache.ps1",
-                parameters: BTreeMap::from([
-                    (
-                        "Case",
-                        serde_json::json!("bootstrap_codegen_overrides_stay_in_coordinator_build"),
-                    ),
-                    ("CandidateRoot", serde_json::json!(source)),
-                ]),
-            });
+        if plan.ci_bootstrap_cache && source.join(ci_tool).is_file() {
+            add(
+                "test_native_ci_cache.ps1",
+                &[(
+                    "Case",
+                    "bootstrap_codegen_overrides_stay_in_coordinator_build",
+                )],
+            );
         }
         if plan.rust_toolchain_fixture
             && source
                 .join(".github/actions/rust-toolchain/action.yml")
                 .is_file()
         {
-            calls.push(ScriptCall {
-                script: "test_rust_toolchain.ps1",
-                parameters: BTreeMap::from([("CandidateRoot", serde_json::json!(source))]),
-            });
+            add("test_rust_toolchain.ps1", &[]);
         }
         calls
     }
