@@ -20,8 +20,8 @@ use core::arch::aarch64::{
     vdivq_f32, vdotq_s32, vdup_n_s16, vdup_n_u16, vdupq_n_f32, vdupq_n_f64, vdupq_n_s8,
     vdupq_n_s32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vfmaq_f32, vfmaq_laneq_f32, vget_high_s8,
     vget_high_s16, vget_high_u16, vget_low_f16, vget_low_f32, vget_low_s8, vget_low_s16,
-    vget_low_s32, vget_low_u16, vld1_u8, vld1_u16, vld1q_f32, vld1q_f64, vld1q_s8, vld1q_s16,
-    vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16, vminvq_u32, vmlal_high_s16,
+    vget_low_s32, vget_low_u16, vld1_u8, vld1_u16, vld1q_f32, vld1q_f64, vld1q_lane_u16, vld1q_s8,
+    vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16, vminvq_u32, vmlal_high_s16,
     vmlal_laneq_s16, vmlal_s16, vmlaq_laneq_s32, vmlaq_s32, vmovl_high_s32, vmovl_s32, vmovl_u8,
     vmovl_u16, vmulq_f32, vmulq_f64, vmulq_laneq_f32, vorrq_u8, vpaddq_f32, vpaddq_s32,
     vreinterpret_f16_u16, vreinterpretq_f16_u16, vreinterpretq_f32_u64, vreinterpretq_s8_u8,
@@ -200,7 +200,7 @@ fn dot_q8_0_8rows_dotprod(rows: [&[u8]; 8], act: &[Q8_0ActBlock]) -> [f32; 8] {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,i8mm")]
-fn gemm_q8_0_8x_i8mm<const TOKENS: usize, const COL_PAIRS: usize>(
+fn gemm_q8_0_8x_i8mm<const FINITE_SCALES: bool, const TOKENS: usize, const COL_PAIRS: usize>(
     rows: [&[u8]; 8],
     acts: [&[Q8_0ActBlock]; TOKENS],
 ) -> [[f32; TOKENS]; 8] {
@@ -223,19 +223,27 @@ fn gemm_q8_0_8x_i8mm<const TOKENS: usize, const COL_PAIRS: usize>(
         let b6 = &r_chunks[6][idx];
         let b7 = &r_chunks[7][idx];
 
-        let d_bits: [u16; 8] = [
-            u16::from_le_bytes([b0[0], b0[1]]),
-            u16::from_le_bytes([b1[0], b1[1]]),
-            u16::from_le_bytes([b2[0], b2[1]]),
-            u16::from_le_bytes([b3[0], b3[1]]),
-            u16::from_le_bytes([b4[0], b4[1]]),
-            u16::from_le_bytes([b5[0], b5[1]]),
-            u16::from_le_bytes([b6[0], b6[1]]),
-            u16::from_le_bytes([b7[0], b7[1]]),
-        ];
-        let [ws_lo_arr, ws_hi_arr] = bonsai_neon_dot::widen_f16_eight(&d_bits);
-        let ws_lo = load_f32x4(&ws_lo_arr);
-        let ws_hi = load_f32x4(&ws_hi_arr);
+        let (ws_lo, ws_hi) = if FINITE_SCALES {
+            let d_half =
+                vreinterpretq_f16_u16(pack_8_f16_bytes_to_vec([b0, b1, b2, b3, b4, b5, b6, b7]));
+            (
+                vcvt_f32_f16(vget_low_f16(d_half)),
+                vcvt_high_f32_f16(d_half),
+            )
+        } else {
+            let d_bits: [u16; 8] = [
+                u16::from_le_bytes([b0[0], b0[1]]),
+                u16::from_le_bytes([b1[0], b1[1]]),
+                u16::from_le_bytes([b2[0], b2[1]]),
+                u16::from_le_bytes([b3[0], b3[1]]),
+                u16::from_le_bytes([b4[0], b4[1]]),
+                u16::from_le_bytes([b5[0], b5[1]]),
+                u16::from_le_bytes([b6[0], b6[1]]),
+                u16::from_le_bytes([b7[0], b7[1]]),
+            ];
+            let [ws_lo_arr, ws_hi_arr] = bonsai_neon_dot::widen_f16_eight(&d_bits);
+            (load_f32x4(&ws_lo_arr), load_f32x4(&ws_hi_arr))
+        };
         let d_w_pairs = [
             vzip1q_f32(ws_lo, ws_lo),
             vzip2q_f32(ws_lo, ws_lo),
@@ -330,34 +338,40 @@ pub(crate) fn dot_q8_0_8rows(
 #[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "neon")]
+fn load_u16_lane<const LANE: i32>(bytes: &[u8; 34], vec: uint16x8_t) -> uint16x8_t {
+    // SAFETY: `bytes` is a valid 34-byte slice (`>= 2` bytes) and `vld1q_lane_u16`
+    // performs an unaligned 16-bit element load directly into `LANE` (`ld1 {v.h}[lane], [xn]`).
+    unsafe { vld1q_lane_u16::<LANE>(bytes.as_ptr().cast::<u16>(), vec) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
 fn pack_8_f16_bytes_to_vec(b: [&[u8; 34]; 8]) -> uint16x8_t {
-    let lo_u64 = u64::from(u16::from_le_bytes([b[0][0], b[0][1]]))
-        | (u64::from(u16::from_le_bytes([b[1][0], b[1][1]])) << 16)
-        | (u64::from(u16::from_le_bytes([b[2][0], b[2][1]])) << 32)
-        | (u64::from(u16::from_le_bytes([b[3][0], b[3][1]])) << 48);
-    let hi_u64 = u64::from(u16::from_le_bytes([b[4][0], b[4][1]]))
-        | (u64::from(u16::from_le_bytes([b[5][0], b[5][1]])) << 16)
-        | (u64::from(u16::from_le_bytes([b[6][0], b[6][1]])) << 32)
-        | (u64::from(u16::from_le_bytes([b[7][0], b[7][1]])) << 48);
-    vcombine_u16(vcreate_u16(lo_u64), vcreate_u16(hi_u64))
+    let mut v = vdupq_n_u16(0);
+    v = load_u16_lane::<0>(b[0], v);
+    v = load_u16_lane::<1>(b[1], v);
+    v = load_u16_lane::<2>(b[2], v);
+    v = load_u16_lane::<3>(b[3], v);
+    v = load_u16_lane::<4>(b[4], v);
+    v = load_u16_lane::<5>(b[5], v);
+    v = load_u16_lane::<6>(b[6], v);
+    load_u16_lane::<7>(b[7], v)
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-fn q8_0_8rows_finite_scales_block_prod(
+fn q8_0_8rows_finite_scales_block_prod_loaded(
     b: [&[u8; 34]; 8],
-    ab: &Q8_0ActBlock,
+    a0: int8x16_t,
+    a1: int8x16_t,
+    act_scale: float32x4_t,
     zero_i32: int32x4_t,
 ) -> (float32x4_t, float32x4_t) {
     let d_half = vreinterpretq_f16_u16(pack_8_f16_bytes_to_vec(b));
     let w_scale_lo = vcvt_f32_f16(vget_low_f16(d_half));
     let w_scale_hi = vcvt_high_f32_f16(d_half);
-    let act_scale = vdupq_n_f32(ab.d);
-
-    let a_halves = ab.qs.as_chunks::<16>().0;
-    let a0 = load_s8x16(&a_halves[0]);
-    let a1 = load_s8x16(&a_halves[1]);
 
     let d0 = sdot_q8_block(b[0], a0, a1, zero_i32);
     let d1 = sdot_q8_block(b[1], a0, a1, zero_i32);
@@ -377,6 +391,21 @@ fn q8_0_8rows_finite_scales_block_prod(
     let prod_lo = vmulq_f32(w_scale_lo, vmulq_f32(act_scale, dot_f32_lo));
     let prod_hi = vmulq_f32(w_scale_hi, vmulq_f32(act_scale, dot_f32_hi));
     (prod_lo, prod_hi)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn q8_0_8rows_finite_scales_block_prod(
+    b: [&[u8; 34]; 8],
+    ab: &Q8_0ActBlock,
+    zero_i32: int32x4_t,
+) -> (float32x4_t, float32x4_t) {
+    let act_scale = vdupq_n_f32(ab.d);
+    let a_halves = ab.qs.as_chunks::<16>().0;
+    let a0 = load_s8x16(&a_halves[0]);
+    let a1 = load_s8x16(&a_halves[1]);
+    q8_0_8rows_finite_scales_block_prod_loaded(b, a0, a1, act_scale, zero_i32)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -544,6 +573,142 @@ pub(crate) fn dot_q8_0_8rows_finite_scales_strips(
         let vals = dot_q8_0_8rows(caps, rows, act);
         out[strip_idx * 8..(strip_idx + 1) * 8].copy_from_slice(&vals);
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,dotprod")]
+fn dot_q8_0_16rows_finite_scales_strips_dotprod(
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    let blocks = act.len();
+    let row_bytes = blocks * Q8_0_BLOCK_BYTES;
+    let pairs = strip_count / 2;
+    let has_tail = (strip_count & 1) != 0;
+    let zero_i32 = vdupq_n_s32(0);
+
+    for pair_idx in 0..pairs {
+        let base_row = start_row + pair_idx * 16;
+        let r_chunks: [&[[u8; 34]]; 16] = std::array::from_fn(|r| {
+            let off = (base_row + r) * row_bytes;
+            data[off..off + row_bytes].as_chunks::<34>().0
+        });
+        let next_rows = if pair_idx + 1 < pairs {
+            16
+        } else if has_tail {
+            8
+        } else {
+            0
+        };
+        let next_slice = (next_rows > 0).then(|| {
+            let off = (base_row + 16) * row_bytes;
+            &data[off..off + next_rows * row_bytes]
+        });
+
+        let mut acc0 = vdupq_n_f32(0.0_f32);
+        let mut acc1 = vdupq_n_f32(0.0_f32);
+        let mut acc2 = vdupq_n_f32(0.0_f32);
+        let mut acc3 = vdupq_n_f32(0.0_f32);
+
+        for (idx, ab) in act.iter().enumerate() {
+            if idx + 8 < blocks {
+                for r in &r_chunks {
+                    prefetch_l1(r[idx + 8].as_ptr());
+                }
+            } else if let Some(next_data) = next_slice {
+                let next_idx = if blocks < 8 { 0 } else { idx + 8 - blocks };
+                if (blocks >= 8 || idx == 0) && next_idx < blocks {
+                    let next_off = next_idx * Q8_0_BLOCK_BYTES;
+                    for r in 0..next_rows {
+                        prefetch_l1(next_data[r * row_bytes + next_off..].as_ptr());
+                    }
+                }
+            }
+
+            let a_halves = ab.qs.as_chunks::<16>().0;
+            let a0 = load_s8x16(&a_halves[0]);
+            let a1 = load_s8x16(&a_halves[1]);
+            let act_scale = vdupq_n_f32(ab.d);
+
+            let b_lo: [&[u8; 34]; 8] = std::array::from_fn(|r| &r_chunks[r][idx]);
+            let (p0, p1) =
+                q8_0_8rows_finite_scales_block_prod_loaded(b_lo, a0, a1, act_scale, zero_i32);
+            acc0 = vaddq_f32(acc0, p0);
+            acc1 = vaddq_f32(acc1, p1);
+
+            let b_hi: [&[u8; 34]; 8] = std::array::from_fn(|r| &r_chunks[r + 8][idx]);
+            let (p2, p3) =
+                q8_0_8rows_finite_scales_block_prod_loaded(b_hi, a0, a1, act_scale, zero_i32);
+            acc2 = vaddq_f32(acc2, p2);
+            acc3 = vaddq_f32(acc3, p3);
+        }
+
+        let dst = out[pair_idx * 16..(pair_idx + 1) * 16]
+            .as_chunks_mut::<4>()
+            .0;
+        store_f32x4(acc0, &mut dst[0]);
+        store_f32x4(acc1, &mut dst[1]);
+        store_f32x4(acc2, &mut dst[2]);
+        store_f32x4(acc3, &mut dst[3]);
+    }
+
+    if has_tail {
+        dot_q8_0_8rows_finite_scales_strips_dotprod(
+            data,
+            start_row + pairs * 16,
+            1,
+            act,
+            &mut out[pairs * 16..pairs * 16 + 8],
+        );
+    }
+}
+
+/// Computes `strip_count` contiguous 8-row strips (`strip_count * 8` rows starting at `start_row`)
+/// of load-validated finite-scale `Q8_0` dot products in 16-row `SDOT` pairs (falling back to
+/// 8-row for an odd trailing strip) with cross-strip prefetching (`0-ULP` vs `dot_q8_0_row`).
+pub(crate) fn dot_q8_0_16rows_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    if strip_count == 0 {
+        return;
+    }
+    let Some(total_rows) = strip_count.checked_mul(8) else {
+        return;
+    };
+    let Some(end_row) = start_row.checked_add(total_rows) else {
+        return;
+    };
+    let Some(row_bytes) = act.len().checked_mul(Q8_0_BLOCK_BYTES) else {
+        return;
+    };
+    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
+        return;
+    };
+    if out.len() < total_rows || data.len() < required_bytes {
+        return;
+    }
+    if act.is_empty() {
+        out[..total_rows].fill(0.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if caps.dotprod && bonsai_neon_dot::has_dotprod() {
+        // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
+        // and all row/byte/output bounds were validated above.
+        unsafe {
+            dot_q8_0_16rows_finite_scales_strips_dotprod(data, start_row, strip_count, act, out);
+        }
+        return;
+    }
+    dot_q8_0_8rows_finite_scales_strips(caps, data, start_row, strip_count, act, out);
 }
 
 /// Exclusive disjoint column-band view into a row-major `[batch, output]` `f32` matrix.
@@ -969,33 +1134,58 @@ fn prefetch_repacked_q8_0_8_block(block: &[u8; 272]) {
 #[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "neon,dotprod")]
-fn repacked_q8_0_8_finite_scales_block_prod(
+fn repacked_q8_0_8_finite_scales_block_prod_loaded(
     block: &[u8; 272],
-    ab: &Q8_0ActBlock,
+    a0: int8x16_t,
+    a1: int8x16_t,
+    act_scale: float32x4_t,
     zero_i32: int32x4_t,
 ) -> (float32x4_t, float32x4_t) {
     let d_half = vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
     let w_scale_lo = vcvt_f32_f16(vget_low_f16(d_half));
     let w_scale_hi = vcvt_high_f32_f16(d_half);
-    let act_scale = vdupq_n_f32(ab.d);
-
-    let a_halves = ab.qs.as_chunks::<16>().0;
-    let a0 = load_s8x16(&a_halves[0]);
-    let a1 = load_s8x16(&a_halves[1]);
 
     let qs_halves = block[16..272].as_chunks::<16>().0;
-    let mut dots = [zero_i32; 8];
-    for r in 0..8 {
+    let mut dots_lo_arr = [zero_i32; 4];
+    for r in 0..4 {
         let w0 = vreinterpretq_s8_u8(load_u8x16(&qs_halves[r * 2]));
         let w1 = vreinterpretq_s8_u8(load_u8x16(&qs_halves[r * 2 + 1]));
-        dots[r] = vdotq_s32(vdotq_s32(zero_i32, w0, a0), w1, a1);
+        dots_lo_arr[r] = vdotq_s32(vdotq_s32(zero_i32, w0, a0), w1, a1);
     }
-    let dots_lo = vpaddq_s32(vpaddq_s32(dots[0], dots[1]), vpaddq_s32(dots[2], dots[3]));
-    let dots_hi = vpaddq_s32(vpaddq_s32(dots[4], dots[5]), vpaddq_s32(dots[6], dots[7]));
+    let dots_lo = vpaddq_s32(
+        vpaddq_s32(dots_lo_arr[0], dots_lo_arr[1]),
+        vpaddq_s32(dots_lo_arr[2], dots_lo_arr[3]),
+    );
+
+    let mut dots_hi_arr = [zero_i32; 4];
+    for r in 0..4 {
+        let w0 = vreinterpretq_s8_u8(load_u8x16(&qs_halves[(r + 4) * 2]));
+        let w1 = vreinterpretq_s8_u8(load_u8x16(&qs_halves[(r + 4) * 2 + 1]));
+        dots_hi_arr[r] = vdotq_s32(vdotq_s32(zero_i32, w0, a0), w1, a1);
+    }
+    let dots_hi = vpaddq_s32(
+        vpaddq_s32(dots_hi_arr[0], dots_hi_arr[1]),
+        vpaddq_s32(dots_hi_arr[2], dots_hi_arr[3]),
+    );
 
     let prod_lo = vmulq_f32(w_scale_lo, vmulq_f32(act_scale, vcvtq_f32_s32(dots_lo)));
     let prod_hi = vmulq_f32(w_scale_hi, vmulq_f32(act_scale, vcvtq_f32_s32(dots_hi)));
     (prod_lo, prod_hi)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+fn repacked_q8_0_8_finite_scales_block_prod(
+    block: &[u8; 272],
+    ab: &Q8_0ActBlock,
+    zero_i32: int32x4_t,
+) -> (float32x4_t, float32x4_t) {
+    let act_scale = vdupq_n_f32(ab.d);
+    let a_halves = ab.qs.as_chunks::<16>().0;
+    let a0 = load_s8x16(&a_halves[0]);
+    let a1 = load_s8x16(&a_halves[1]);
+    repacked_q8_0_8_finite_scales_block_prod_loaded(block, a0, a1, act_scale, zero_i32)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1175,6 +1365,159 @@ pub(crate) fn dot_repacked_q8_0_8_finite_scales_strips(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,dotprod")]
+fn dot_repacked_q8_0_16_finite_scales_strips_dotprod(
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    let total_blocks = act.len();
+    let strip_bytes = total_blocks * REPACKED_Q8_0_8_BLOCK_BYTES;
+    let pairs = strip_count / 2;
+    let has_tail = (strip_count & 1) != 0;
+    let zero_i32 = vdupq_n_s32(0);
+
+    for pair_idx in 0..pairs {
+        let s0_off = (start_strip + pair_idx * 2) * strip_bytes;
+        let s1_off = s0_off + strip_bytes;
+        let strip0 = data[s0_off..s0_off + strip_bytes].as_chunks::<272>().0;
+        let strip1 = data[s1_off..s1_off + strip_bytes].as_chunks::<272>().0;
+        let has_next0 = pair_idx + 1 < pairs || has_tail;
+        let has_next1 = pair_idx + 1 < pairs;
+        let next0 = has_next0.then(|| {
+            data[s1_off + strip_bytes..s1_off + 2 * strip_bytes]
+                .as_chunks::<272>()
+                .0
+        });
+        let next1 = has_next1.then(|| {
+            data[s1_off + 2 * strip_bytes..s1_off + 3 * strip_bytes]
+                .as_chunks::<272>()
+                .0
+        });
+
+        let mut acc0 = vdupq_n_f32(0.0_f32);
+        let mut acc1 = vdupq_n_f32(0.0_f32);
+        let mut acc2 = vdupq_n_f32(0.0_f32);
+        let mut acc3 = vdupq_n_f32(0.0_f32);
+
+        for (idx, ab) in act.iter().enumerate() {
+            if idx + 4 < total_blocks {
+                prefetch_repacked_q8_0_8_block(&strip0[idx + 4]);
+                prefetch_repacked_q8_0_8_block(&strip1[idx + 4]);
+            } else if let Some(n0) = next0 {
+                let next_idx = if total_blocks < 4 {
+                    0
+                } else {
+                    idx + 4 - total_blocks
+                };
+                if (total_blocks >= 4 || idx == 0) && next_idx < total_blocks {
+                    prefetch_repacked_q8_0_8_block(&n0[next_idx]);
+                    if let Some(n1) = next1 {
+                        prefetch_repacked_q8_0_8_block(&n1[next_idx]);
+                    }
+                }
+            }
+
+            let a_halves = ab.qs.as_chunks::<16>().0;
+            let a0 = load_s8x16(&a_halves[0]);
+            let a1 = load_s8x16(&a_halves[1]);
+            let act_scale = vdupq_n_f32(ab.d);
+
+            let (p0, p1) = repacked_q8_0_8_finite_scales_block_prod_loaded(
+                &strip0[idx],
+                a0,
+                a1,
+                act_scale,
+                zero_i32,
+            );
+            acc0 = vaddq_f32(acc0, p0);
+            acc1 = vaddq_f32(acc1, p1);
+
+            let (p2, p3) = repacked_q8_0_8_finite_scales_block_prod_loaded(
+                &strip1[idx],
+                a0,
+                a1,
+                act_scale,
+                zero_i32,
+            );
+            acc2 = vaddq_f32(acc2, p2);
+            acc3 = vaddq_f32(acc3, p3);
+        }
+
+        let dst = out[pair_idx * 16..(pair_idx + 1) * 16]
+            .as_chunks_mut::<4>()
+            .0;
+        store_f32x4(acc0, &mut dst[0]);
+        store_f32x4(acc1, &mut dst[1]);
+        store_f32x4(acc2, &mut dst[2]);
+        store_f32x4(acc3, &mut dst[3]);
+    }
+
+    if has_tail {
+        dot_repacked_q8_0_8_finite_scales_strips_dotprod(
+            data,
+            start_strip + pairs * 2,
+            1,
+            act,
+            &mut out[pairs * 16..pairs * 16 + 8],
+        );
+    }
+}
+
+/// Computes `strip_count` contiguous 8-row repacked `Q8_0` strips starting at `start_strip`
+/// in 16-row `SDOT` pairs (reading two adjacent 8-row repacked strips per iteration and falling
+/// back to 8-row for an odd trailing strip) (`0-ULP` vs `dot_q8_0_row`).
+pub(crate) fn dot_repacked_q8_0_16_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    if strip_count == 0 {
+        return;
+    }
+    let Some(total_rows) = strip_count.checked_mul(8) else {
+        return;
+    };
+    let Some(end_strip) = start_strip.checked_add(strip_count) else {
+        return;
+    };
+    let Some(strip_bytes) = act.len().checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES) else {
+        return;
+    };
+    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
+        return;
+    };
+    if out.len() < total_rows || data.len() < required_bytes {
+        return;
+    }
+    if act.is_empty() {
+        out[..total_rows].fill(0.0);
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if caps.dotprod && bonsai_neon_dot::has_dotprod() {
+        // SAFETY: `caps.dotprod` and `bonsai_neon_dot::has_dotprod()` verified CPU support for `neon,dotprod`,
+        // and all strip/byte/output bounds were validated above.
+        unsafe {
+            dot_repacked_q8_0_16_finite_scales_strips_dotprod(
+                data,
+                start_strip,
+                strip_count,
+                act,
+                out,
+            );
+        }
+        return;
+    }
+    dot_repacked_q8_0_8_finite_scales_strips(caps, data, start_strip, strip_count, act, out);
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,i8mm")]
 fn gemm_repacked_q8_0_8_finite_scales_i8mm<const TOKENS: usize, const COL_PAIRS: usize>(
     strip: &[u8],
@@ -1303,7 +1646,7 @@ pub(crate) fn gemm_repacked_q8_0_8_8x2(
     gemm_repacked_q8_0_8_8x_dispatch::<2, 1>(caps, strip, acts)
 }
 
-fn gemm_q8_0_8x_dispatch<const TOKENS: usize, const COL_PAIRS: usize>(
+fn gemm_q8_0_8x_dispatch<const FINITE_SCALES: bool, const TOKENS: usize, const COL_PAIRS: usize>(
     caps: Arm64QuantCaps,
     rows: [&[u8]; 8],
     acts: [&[Q8_0ActBlock]; TOKENS],
@@ -1315,9 +1658,15 @@ fn gemm_q8_0_8x_dispatch<const TOKENS: usize, const COL_PAIRS: usize>(
     #[cfg(target_arch = "aarch64")]
     if caps.i8mm && bonsai_neon_dot::has_i8mm() {
         // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`.
-        return unsafe { gemm_q8_0_8x_i8mm::<TOKENS, COL_PAIRS>(rows, acts) };
+        return unsafe { gemm_q8_0_8x_i8mm::<FINITE_SCALES, TOKENS, COL_PAIRS>(rows, acts) };
     }
-    let cols: [[f32; 8]; TOKENS] = std::array::from_fn(|t| dot_q8_0_8rows(caps, rows, acts[t]));
+    let cols: [[f32; 8]; TOKENS] = std::array::from_fn(|t| {
+        if FINITE_SCALES {
+            dot_q8_0_8rows_finite_scales(caps, rows, acts[t])
+        } else {
+            dot_q8_0_8rows(caps, rows, acts[t])
+        }
+    });
     std::array::from_fn(|r| std::array::from_fn(|t| cols[t][r]))
 }
 
@@ -1327,7 +1676,7 @@ pub(crate) fn gemm_q8_0_8x8(
     rows: [&[u8]; 8],
     acts: [&[Q8_0ActBlock]; 8],
 ) -> [[f32; 8]; 8] {
-    gemm_q8_0_8x_dispatch::<8, 4>(caps, rows, acts)
+    gemm_q8_0_8x_dispatch::<false, 8, 4>(caps, rows, acts)
 }
 
 /// Computes an 8-row by 4-token `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT` fallback.
@@ -1336,7 +1685,7 @@ pub(crate) fn gemm_q8_0_8x4(
     rows: [&[u8]; 8],
     acts: [&[Q8_0ActBlock]; 4],
 ) -> [[f32; 4]; 8] {
-    gemm_q8_0_8x_dispatch::<4, 2>(caps, rows, acts)
+    gemm_q8_0_8x_dispatch::<false, 4, 2>(caps, rows, acts)
 }
 
 /// Computes an 8-row by 2-token `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT` fallback.
@@ -1345,7 +1694,34 @@ pub(crate) fn gemm_q8_0_8x2(
     rows: [&[u8]; 8],
     acts: [&[Q8_0ActBlock]; 2],
 ) -> [[f32; 2]; 8] {
-    gemm_q8_0_8x_dispatch::<2, 1>(caps, rows, acts)
+    gemm_q8_0_8x_dispatch::<false, 2, 1>(caps, rows, acts)
+}
+
+/// Computes an 8-row by 8-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT` fallback.
+pub(crate) fn gemm_q8_0_8x8_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 8],
+) -> [[f32; 8]; 8] {
+    gemm_q8_0_8x_dispatch::<true, 8, 4>(caps, rows, acts)
+}
+
+/// Computes an 8-row by 4-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT` fallback.
+pub(crate) fn gemm_q8_0_8x4_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 4],
+) -> [[f32; 4]; 8] {
+    gemm_q8_0_8x_dispatch::<true, 4, 2>(caps, rows, acts)
+}
+
+/// Computes an 8-row by 2-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT` fallback.
+pub(crate) fn gemm_q8_0_8x2_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 2],
+) -> [[f32; 2]; 8] {
+    gemm_q8_0_8x_dispatch::<true, 2, 1>(caps, rows, acts)
 }
 
 /// Pre-interleaved 8-token `Q8_0` activation panel for `I8MM` (`SMMLA`) GEMM.
@@ -5056,5 +5432,174 @@ mod tests {
             0,
             &mut finite_target,
         ));
+    }
+
+    #[test]
+    fn q8_0_16row_raw_and_repacked_sdot_match_8row_and_scalar_bit_exact() {
+        let caps = Arm64QuantCaps::detect();
+        let port = Arm64QuantCaps::portable();
+        // Edge finite binary16 scales: subnormal, -subnormal, +0.0, -0.0, 1.0, -1.0, max finite, -max finite, varied normals.
+        let edge_scales: [u16; 12] = [
+            0x0001, 0x8001, 0x0000, 0x8000, 0x3c00, 0xbc00, 0x7bff, 0xfbff, 0x3555, 0xb666, 0x4200,
+            0xc400,
+        ];
+
+        for &blocks in &[1_usize, 2, 3, 4, 5, 8, 9, 13] {
+            let max_rows = 48_usize; // 6 x 8-row strips
+            let in_dim = blocks * 32;
+            let row_bytes = blocks * Q8_0_BLOCK_BYTES;
+            let mut raw = vec![0_u8; max_rows * row_bytes];
+            for r in 0..max_rows {
+                for b in 0..blocks {
+                    let off = (r * blocks + b) * Q8_0_BLOCK_BYTES;
+                    let scale_bits = edge_scales[(r * 7 + b * 3) % edge_scales.len()];
+                    raw[off..off + 2].copy_from_slice(&scale_bits.to_le_bytes());
+                    for j in 0..32 {
+                        let rem = u8::try_from((r * 17 + b * 11 + j * 19) % 255).unwrap_or(0);
+                        let val = i8::try_from(i16::from(rem) - 127).unwrap_or(0);
+                        raw[off + 2 + j] = val.cast_unsigned();
+                    }
+                }
+            }
+            let Some(repacked) = repack_q8_0_8rows(&raw, in_dim, max_rows) else {
+                assert!(false, "repack_q8_0_8rows should accept finite scales");
+                return;
+            };
+
+            let act: Vec<Q8_0ActBlock> = (0..blocks)
+                .map(|b| {
+                    let mut qs = [0_i8; 32];
+                    for (j, slot) in qs.iter_mut().enumerate() {
+                        let rem = u8::try_from((b * 23 + j * 13) % 253).unwrap_or(0);
+                        *slot = i8::try_from(i16::from(rem) - 126).unwrap_or(0);
+                    }
+                    let b_f32 = f32::from(u8::try_from(b + 1).unwrap_or(1));
+                    Q8_0ActBlock {
+                        d: if b % 5 == 0 {
+                            -0.031_25_f32
+                        } else {
+                            0.015_625_f32 * b_f32
+                        },
+                        qs,
+                    }
+                })
+                .collect();
+
+            for &(start_strip, strip_count) in &[
+                (0_usize, 1_usize),
+                (0, 2),
+                (0, 3),
+                (0, 4),
+                (0, 5),
+                (1, 3),
+                (1, 4),
+                (2, 2),
+            ] {
+                let start_row = start_strip * 8;
+                let total_rows = strip_count * 8;
+                let mut out_raw16 = vec![f32::NAN; total_rows];
+                let mut out_raw8 = vec![f32::NAN; total_rows];
+                let mut out_rep16 = vec![f32::NAN; total_rows];
+                let mut out_rep8 = vec![f32::NAN; total_rows];
+
+                dot_q8_0_16rows_finite_scales_strips(
+                    caps,
+                    &raw,
+                    start_row,
+                    strip_count,
+                    &act,
+                    &mut out_raw16,
+                );
+                dot_q8_0_8rows_finite_scales_strips(
+                    caps,
+                    &raw,
+                    start_row,
+                    strip_count,
+                    &act,
+                    &mut out_raw8,
+                );
+                dot_repacked_q8_0_16_finite_scales_strips(
+                    caps,
+                    &repacked,
+                    start_strip,
+                    strip_count,
+                    &act,
+                    &mut out_rep16,
+                );
+                dot_repacked_q8_0_8_finite_scales_strips(
+                    caps,
+                    &repacked,
+                    start_strip,
+                    strip_count,
+                    &act,
+                    &mut out_rep8,
+                );
+
+                for r in 0..total_rows {
+                    let abs_row = start_row + r;
+                    let want = dot_q8_0_row(
+                        port,
+                        &raw[abs_row * row_bytes..(abs_row + 1) * row_bytes],
+                        &act,
+                    )
+                    .to_bits();
+                    assert_eq!(
+                        out_raw16[r].to_bits(),
+                        want,
+                        "raw16 vs scalar blocks={blocks} start={start_row} strips={strip_count} r={r}"
+                    );
+                    assert_eq!(
+                        out_raw8[r].to_bits(),
+                        want,
+                        "raw8 vs scalar blocks={blocks} start={start_row} strips={strip_count} r={r}"
+                    );
+                    assert_eq!(
+                        out_rep16[r].to_bits(),
+                        want,
+                        "rep16 vs scalar blocks={blocks} start={start_row} strips={strip_count} r={r}"
+                    );
+                    assert_eq!(
+                        out_rep8[r].to_bits(),
+                        want,
+                        "rep8 vs scalar blocks={blocks} start={start_row} strips={strip_count} r={r}"
+                    );
+                }
+            }
+
+            // Also verify gemm_q8_0_8x{8,4,2}_finite_scales bit-exact parity.
+            let rows8: [&[u8]; 8] =
+                std::array::from_fn(|r| &raw[r * row_bytes..(r + 1) * row_bytes]);
+            let acts8: Vec<Vec<Q8_0ActBlock>> = (0..8)
+                .map(|t| {
+                    let t_f32 = f32::from(u8::try_from(t).unwrap_or(0));
+                    act.iter()
+                        .enumerate()
+                        .map(|(b, ab)| Q8_0ActBlock {
+                            d: ab.d * (t_f32 * 0.25 + 0.5) * if t % 2 == 0 { 1.0 } else { -1.0 },
+                            qs: std::array::from_fn(|j| ab.qs[(j + b + t) % 32]),
+                        })
+                        .collect()
+                })
+                .collect();
+            let refs8: [&[Q8_0ActBlock]; 8] = std::array::from_fn(|t| acts8[t].as_slice());
+            let refs4: [&[Q8_0ActBlock]; 4] = std::array::from_fn(|t| acts8[t].as_slice());
+            let refs2: [&[Q8_0ActBlock]; 2] = std::array::from_fn(|t| acts8[t].as_slice());
+
+            let got8 = gemm_q8_0_8x8_finite_scales(caps, rows8, refs8);
+            let got4 = gemm_q8_0_8x4_finite_scales(caps, rows8, refs4);
+            let got2 = gemm_q8_0_8x2_finite_scales(caps, rows8, refs2);
+            for r in 0..8 {
+                for t in 0..8 {
+                    let want = dot_q8_0_row(port, rows8[r], refs8[t]).to_bits();
+                    assert_eq!(got8[r][t].to_bits(), want);
+                    if t < 4 {
+                        assert_eq!(got4[r][t].to_bits(), want);
+                    }
+                    if t < 2 {
+                        assert_eq!(got2[r][t].to_bits(), want);
+                    }
+                }
+            }
+        }
     }
 }

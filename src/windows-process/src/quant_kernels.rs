@@ -80,6 +80,28 @@ pub fn dot_q8_0_8rows_finite_scales_strips(
     );
 }
 
+/// Computes `strip_count` contiguous 8-row strips (`strip_count * 8` rows starting at `start_row`)
+/// of load-validated finite-scale `Q8_0` dot products in 16-row `SDOT` pairs (falling back to
+/// 8-row for an odd trailing strip) using direct `vld1q_lane_u16` + `vcvt_f32_f16` and
+/// cross-strip prefetching (`0-ULP` vs `dot_q8_0_row`).
+pub fn dot_q8_0_16rows_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_q8_0_16rows_finite_scales_strips(
+        caps,
+        data,
+        start_row,
+        strip_count,
+        act,
+        out,
+    );
+}
+
 /// Computes an 8-row by 8-token `Q8_0` tile using `I8MM` (`SMMLA`) or exact `SDOT`/portable fallback.
 #[must_use]
 pub fn gemm_q8_0_8x8(
@@ -108,6 +130,39 @@ pub fn gemm_q8_0_8x2(
     acts: [&[Q8_0ActBlock]; 2],
 ) -> [[f32; 2]; 8] {
     crate::native::quant_q8::gemm_q8_0_8x2(caps, rows, acts)
+}
+
+/// Computes an 8-row by 8-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) + `vld1q_lane_u16`
+/// or exact `SDOT`/portable fallback (`0-ULP` vs `dot_q8_0_row`).
+#[must_use]
+pub fn gemm_q8_0_8x8_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 8],
+) -> [[f32; 8]; 8] {
+    crate::native::quant_q8::gemm_q8_0_8x8_finite_scales(caps, rows, acts)
+}
+
+/// Computes an 8-row by 4-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) + `vld1q_lane_u16`
+/// or exact `SDOT`/portable fallback (`0-ULP` vs `dot_q8_0_row`).
+#[must_use]
+pub fn gemm_q8_0_8x4_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 4],
+) -> [[f32; 4]; 8] {
+    crate::native::quant_q8::gemm_q8_0_8x4_finite_scales(caps, rows, acts)
+}
+
+/// Computes an 8-row by 2-token finite-scale `Q8_0` tile using `I8MM` (`SMMLA`) + `vld1q_lane_u16`
+/// or exact `SDOT`/portable fallback (`0-ULP` vs `dot_q8_0_row`).
+#[must_use]
+pub fn gemm_q8_0_8x2_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    acts: [&[Q8_0ActBlock]; 2],
+) -> [[f32; 2]; 8] {
+    crate::native::quant_q8::gemm_q8_0_8x2_finite_scales(caps, rows, acts)
 }
 
 /// Pre-packs `panel_count * 8` tokens of `Q8_0ActBlock`s (`acts`) into `Q8_0ActPanel8`s
@@ -354,6 +409,27 @@ pub fn dot_repacked_q8_0_8_finite_scales_strips(
     out: &mut [f32],
 ) {
     crate::native::quant_q8::dot_repacked_q8_0_8_finite_scales_strips(
+        caps,
+        data,
+        start_strip,
+        strip_count,
+        act,
+        out,
+    );
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q8_0` strips starting at
+/// `start_strip` in 16-row `SDOT` pairs (reading two adjacent 8-row strips per iteration and
+/// falling back to 8-row for an odd trailing strip) (`0-ULP` vs `dot_q8_0_row`).
+pub fn dot_repacked_q8_0_16_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_0ActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_repacked_q8_0_16_finite_scales_strips(
         caps,
         data,
         start_strip,
