@@ -262,12 +262,13 @@ where
         Ok((answer, completion))
     }
 
-    fn answer_without_workflow(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
+    fn answer_without_workflow(
+        &mut self,
+        pending: &[Message],
+        stage_label: &'static str,
+    ) -> Result<(Message, Completion)> {
         check_commands(self.commands)?;
-        notify(
-            self.events,
-            Event::Stage("Extra effort exceeded capacity; answering in one pass"),
-        )?;
+        notify(self.events, Event::Stage(stage_label))?;
         let (answer, completion, _) =
             self.run_stage(pending, self.options.clone(), false, self.auto_continue)?;
         Ok((answer, completion))
@@ -331,24 +332,17 @@ where
         .and_then(|messages| self.run_stage(&messages, self.options.clone(), false, false));
         let (plan, completion, _) = match plan {
             Err(error) if is_capacity_rejection(error) => {
-                return self.answer_without_workflow(pending);
+                return self.answer_without_workflow(
+                    pending,
+                    "Extra effort exceeded capacity; answering in one pass",
+                );
             }
             outcome => outcome?,
         };
         check_commands(self.commands)?;
-        if completion == Completion::TokenLimit {
-            notify(
-                self.events,
-                Event::Stage("Planning incomplete; later passes skipped"),
-            )?;
-            return Err(Failure::Rejected(
-                "Extra effort planning reached its output limit. Increase the output allowance or use Standard.",
-            ));
-        }
-        if plan.content.trim().is_empty() {
-            return Err(Failure::Rejected(
-                "Extra effort planning produced no visible notes. Increase the output allowance or use Standard.",
-            ));
+        if completion == Completion::TokenLimit || plan.content.trim().is_empty() {
+            return self
+                .answer_without_workflow(pending, "Planning incomplete; answering in one pass");
         }
 
         check_commands(self.commands)?;
@@ -367,7 +361,10 @@ where
         });
         let (draft, completion, _) = match draft {
             Err(error) if is_capacity_rejection(error) => {
-                return self.answer_without_workflow(pending);
+                return self.answer_without_workflow(
+                    pending,
+                    "Extra effort exceeded capacity; answering in one pass",
+                );
             }
             outcome => outcome?,
         };
@@ -426,9 +423,11 @@ where
             );
         }
         if revision.content.trim().is_empty() {
-            return Err(Failure::Rejected(
-                "Extra effort review produced no visible revision. The complete draft remains in the conversation.",
-            ));
+            return self.retain_answer(
+                "Review returned no revision; complete draft retained",
+                draft,
+                Completion::Finished,
+            );
         }
         Ok((revision, completion))
     }

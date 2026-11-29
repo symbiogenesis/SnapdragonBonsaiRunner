@@ -270,17 +270,21 @@ fn effort_truncation_stops_later_stages_and_keeps_complete_draft() -> Result<()>
                 ))
             },
         );
-        assert_eq!(count, truncated_stage + 1);
+        assert_eq!(count, (truncated_stage + 1).max(2));
         let notifications: Vec<_> = outgoing.try_iter().collect();
+        let (answer, completion) = result?;
+        assert_eq!(answer.content.as_ref(), "A complete draft");
+        assert_eq!(
+            answer.reasoning_content.as_deref(),
+            Some("Stage 2 reasoning")
+        );
         if truncated_stage == 0 {
-            assert!(matches!(result, Err(Failure::Rejected(_))));
+            assert_eq!(completion, Completion::Finished);
+            assert!(matches!(
+                notifications.last(),
+                Some(Event::Stage("Planning incomplete; answering in one pass"))
+            ));
         } else {
-            let (answer, completion) = result?;
-            assert_eq!(answer.content.as_ref(), "A complete draft");
-            assert_eq!(
-                answer.reasoning_content.as_deref(),
-                Some("Stage 2 reasoning")
-            );
             assert_eq!(completion, Completion::TokenLimit);
             assert!(
                 matches!(notifications.last(), Some(Event::RetainedAnswer(answer))
@@ -295,6 +299,44 @@ fn effort_truncation_stops_later_stages_and_keeps_complete_draft() -> Result<()>
             truncated_stage == 2
         );
     }
+    Ok(())
+}
+
+#[test]
+fn long_history_effort_keeps_the_draft_when_review_returns_no_revision() -> Result<()> {
+    let (_commands, incoming) = mpsc::channel();
+    let (events, outgoing) = crate::client::event_channel();
+    let mut responses = VecDeque::from([
+        message("assistant", "Plan"),
+        Message {
+            reasoning_content: Some("Draft reasoning".into()),
+            ..message("assistant", "Complete draft")
+        },
+        message("assistant", " \n"),
+    ]);
+    let (answer, completion) = run_with(
+        &task(),
+        ResponseOptions {
+            max_completion_tokens: 1024,
+            ..ResponseOptions::default()
+        },
+        &incoming,
+        &events,
+        |_| {
+            let reply = responses
+                .pop_front()
+                .ok_or(Failure::Message("extra call"))?;
+            Ok((reply, Completion::Finished))
+        },
+    )?;
+    assert!(responses.is_empty());
+    assert_eq!(answer.content.as_ref(), "Complete draft");
+    assert_eq!(answer.reasoning_content.as_deref(), Some("Draft reasoning"));
+    assert_eq!(completion, Completion::Finished);
+    assert!(
+        matches!(outgoing.try_iter().last(), Some(Event::RetainedAnswer(message))
+            if message.content == answer.content)
+    );
     Ok(())
 }
 
@@ -696,7 +738,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
         matches!(event, Event::Draft(text) if text == "Draft part one. Draft part two.")
     }));
 
-    // Plan truncation still stops cleanly without continuing.
+    // Plan truncation falls back to a fresh answer without continuing the plan.
     let (_commands2, incoming2) = mpsc::channel();
     let (events2, _outgoing2) = crate::client::event_channel();
     let mut step2 = 0_usize;
@@ -708,19 +750,33 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
         PromptReuse::Disabled,
         &incoming2,
         &events2,
-        |_req, _stop, on_text, _| {
+        |request, _stop, on_text, _| {
             step2 += 1;
-            on_text(Cow::Borrowed("Partial plan"))?;
-            Ok((
-                message("assistant", "Partial plan"),
-                Completion::TokenLimit,
-                None,
-            ))
+            if step2 == 1 {
+                on_text(Cow::Borrowed("Partial plan"))?;
+                Ok((
+                    message("assistant", "Partial plan"),
+                    Completion::TokenLimit,
+                    None,
+                ))
+            } else {
+                let request = String::from_utf8_lossy(&request);
+                assert!(
+                    !request.contains("Extra effort workflow") && !request.contains("Partial plan")
+                );
+                on_text(Cow::Borrowed("Direct answer"))?;
+                Ok((
+                    message("assistant", "Direct answer"),
+                    Completion::Finished,
+                    None,
+                ))
+            }
         },
         |_commands, _ms| Ok(()),
-    );
-    assert_eq!(step2, 1);
-    assert!(matches!(plan_truncated, Err(Failure::Rejected(_))));
+    )?;
+    assert_eq!(step2, 2);
+    assert_eq!(plan_truncated.0.content.as_ref(), "Direct answer");
+    assert_eq!(plan_truncated.1, Completion::Finished);
     Ok(())
 }
 
