@@ -5,6 +5,11 @@ use std::sync::{Arc, LazyLock};
 
 const BRAND_NAME: &str = "Snapdragon Bonsai";
 const BRAND_TAGLINE: &str = "Your private, local AI companion";
+const BRAND_TOOLTIP: &str = concat!(
+    "Snapdragon Bonsai",
+    " - ",
+    "Your private, local AI companion"
+);
 
 #[derive(Clone)]
 struct BrandingGalleys {
@@ -59,12 +64,23 @@ pub(super) fn logo(ui: &mut egui::Ui) {
             };
             // Keep both lines beside the seedling, using text line spacing only.
             ui.add(egui::Label::new(galley).extend())
-                .on_hover_text(concat!(
-                    "Snapdragon Bonsai",
-                    " - ",
-                    "Your private, local AI companion"
-                ));
+                .on_hover_text(BRAND_TOOLTIP);
         });
+    });
+}
+
+pub(super) fn logo_mark(ui: &mut egui::Ui) {
+    super::navigation::bounded_width(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), ui.spacing().interact_size.y.max(24.0)),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(false),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let inset = ((ui.available_width() - 24.0) * 0.5).max(0.0);
+                ui.add_space(inset);
+                mark(ui).on_hover_text(BRAND_TOOLTIP);
+            },
+        );
     });
 }
 
@@ -158,14 +174,14 @@ pub(super) fn paint_seedling_badge(ui: &egui::Ui, rect: egui::Rect, corner_radiu
     }
 }
 
-fn mark(ui: &mut egui::Ui) {
+fn mark(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), BRAND_NAME));
-    if !ui.is_rect_visible(rect) {
-        return;
+    if ui.is_rect_visible(rect) {
+        paint_seedling_badge(ui, rect, 12.0);
     }
-    paint_seedling_badge(ui, rect, 12.0);
+    response
 }
 
 #[cfg(test)]
@@ -195,5 +211,21 @@ mod tests {
                         && text.contains("Your private, local AI companion")
                 })
         }));
+    }
+
+    #[test]
+    fn collapsed_logo_mark_displays_seedling_image_in_narrow_rail() {
+        let mut harness = Harness::builder()
+            .with_size([36.0, 60.0])
+            .with_context_setup(super::super::configure_test_context)
+            .build_ui(|ui| {
+                logo_mark(ui);
+            });
+        harness.run();
+        let image = harness.get_by_role_and_label(egui::Role::Image, "Snapdragon Bonsai");
+        let rect = image.rect();
+        assert!((rect.width() - 24.0).abs() < 0.5);
+        assert!((rect.height() - 24.0).abs() < 0.5);
+        assert!(rect.right() <= 36.5);
     }
 }

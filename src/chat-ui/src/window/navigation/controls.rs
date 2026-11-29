@@ -1,11 +1,13 @@
 //! Navigation chrome returns responses without changing application state.
 use crate::window::{appearance, controls, egui};
 
+pub(super) const NAV_BUTTON_SIZE: f32 = 36.0;
+
 pub(super) fn navigation_toggle(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let response = ui
         .add(
             controls::quiet_button("")
-                .min_size(egui::Vec2::splat(36.0))
+                .min_size(egui::Vec2::splat(NAV_BUTTON_SIZE))
                 .corner_radius(8),
         )
         .accessible_name(label)
@@ -19,6 +21,38 @@ pub(super) fn navigation_toggle(ui: &mut egui::Ui, label: &str) -> egui::Respons
         appearance::is_high_contrast(ui.visuals()),
     );
     response
+}
+
+pub(super) fn settings_icon_button(ui: &mut egui::Ui, pending: bool) -> egui::Response {
+    let response = ui
+        .add(
+            controls::quiet_button("")
+                .min_size(egui::Vec2::splat(NAV_BUTTON_SIZE))
+                .corner_radius(8),
+        )
+        .accessible_name(if pending {
+            "Settings, update pending"
+        } else {
+            "Settings"
+        });
+    let stroke = ui.style().interact(&response).fg_stroke;
+    crate::window::icons::paint_settings_gear(ui, response.rect, stroke.color);
+    if pending {
+        let center = egui::pos2(response.rect.right() - 8.0, response.rect.top() + 8.0);
+        if !appearance::is_high_contrast(ui.visuals()) {
+            ui.painter()
+                .circle_filled(center, 5.0, ui.visuals().window_fill);
+        }
+        ui.painter()
+            .circle_filled(center, 3.5, appearance::accent_dot_color(ui.visuals()));
+    }
+    response
+        .on_hover_text(if pending {
+            "Settings · update pending"
+        } else {
+            "Settings"
+        })
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub(super) fn drawer_header(ui: &mut egui::Ui) -> egui::Response {

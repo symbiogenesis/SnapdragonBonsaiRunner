@@ -4,12 +4,38 @@ use super::{State, appearance, egui};
 mod controls;
 
 pub(super) const DOCK_THRESHOLD: f32 = 900.0;
-const SIDEBAR_MARGIN: egui::Margin = egui::Margin {
+pub(super) const SIDEBAR_MARGIN: egui::Margin = egui::Margin {
     left: 16,
     right: 16,
     top: 16,
     bottom: 8,
 };
+pub(super) const SIDEBAR_FOOTER_MARGIN: egui::Margin = egui::Margin {
+    left: 0,
+    right: 0,
+    top: 10,
+    bottom: 2,
+};
+pub(super) const SIDEBAR_FOOTER_SPACING: f32 = 8.0;
+pub(super) const NAV_BUTTON_SIZE: f32 = controls::NAV_BUTTON_SIZE;
+// Narrow rail compacts horizontal padding (4 + 36 + 4) to preserve minimum-window workspace width;
+// docked rail matches expanded sidebar horizontal padding (16 + 36 + 16) so the toggle stays aligned.
+pub(super) const NARROW_RAIL_WIDTH: f32 = 44.0;
+pub(super) const DOCKED_RAIL_WIDTH: f32 = 68.0;
+const NARROW_RAIL_MARGIN: egui::Margin = egui::Margin {
+    left: 4,
+    right: 4,
+    top: SIDEBAR_MARGIN.top,
+    bottom: SIDEBAR_MARGIN.bottom,
+};
+
+pub(super) const fn rail_width(narrow: bool) -> f32 {
+    if narrow {
+        NARROW_RAIL_WIDTH
+    } else {
+        DOCKED_RAIL_WIDTH
+    }
+}
 
 pub(super) fn bounded_width(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     // Keep unwrapped labels from increasing their parent's measured width.
@@ -86,6 +112,41 @@ impl State {
         }
     }
 
+    pub(super) fn collapsed_settings_button(&mut self, ui: &mut egui::Ui) {
+        let pending = self.update_pending();
+        if controls::settings_icon_button(ui, pending).clicked() {
+            self.open_settings(if pending {
+                super::settings::Page::Application
+            } else {
+                super::settings::Page::Response
+            });
+        }
+    }
+
+    fn collapsed_sidebar(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let footer_default_height = f32::from(SIDEBAR_FOOTER_MARGIN.top)
+            + f32::from(SIDEBAR_FOOTER_MARGIN.bottom)
+            + controls::NAV_BUTTON_SIZE * 2.0
+            + SIDEBAR_FOOTER_SPACING * 2.0
+            + self.sidebar_status_row_height(ui);
+        super::settle_panel_height(
+            ui,
+            "navigation-rail-footer",
+            SIDEBAR_FOOTER_MARGIN,
+            true,
+            Some(footer_default_height),
+            |ui| {
+                ui.spacing_mut().item_spacing =
+                    egui::vec2(SIDEBAR_FOOTER_SPACING, SIDEBAR_FOOTER_SPACING);
+                self.collapsed_settings_button(ui);
+                self.navigation_button(ui, narrow);
+                self.collapsed_sidebar_status(ui);
+            },
+        );
+        ui.add_space(4.0);
+        super::branding::logo_mark(ui);
+    }
+
     pub(super) fn docked_navigation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         // A drawer never survives a transition back to the docked layout.
         if !narrow {
@@ -93,15 +154,24 @@ impl State {
             self.sidebar_focus = false;
         }
         if narrow || !self.appearance.sidebar_visible {
+            let rail_margin = if narrow {
+                NARROW_RAIL_MARGIN
+            } else {
+                SIDEBAR_MARGIN
+            };
             egui::Panel::left("navigation-rail")
-                .exact_size(44.0)
+                .exact_size(rail_width(narrow))
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(ui.visuals().window_fill)
-                        .inner_margin(egui::Margin::symmetric(4, 12)),
+                        .inner_margin(rail_margin),
                 )
-                .show(ui, |ui| self.navigation_button(ui, narrow));
+                .show(ui, |ui| {
+                    if !(narrow && self.sidebar_open) {
+                        bounded_width(ui, |ui| self.collapsed_sidebar(ui, narrow));
+                    }
+                });
             return;
         }
         let response = egui::Panel::left("navigation")

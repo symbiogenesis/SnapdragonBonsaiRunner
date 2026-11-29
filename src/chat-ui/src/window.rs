@@ -2635,16 +2635,17 @@ fn configure_test_context(ctx: &egui::Context) {
 
 impl State {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let footer_default_height = f32::from(navigation::SIDEBAR_FOOTER_MARGIN.top)
+            + f32::from(navigation::SIDEBAR_FOOTER_MARGIN.bottom)
+            + navigation::NAV_BUTTON_SIZE
+            + navigation::SIDEBAR_FOOTER_SPACING
+            + self.sidebar_status_row_height(ui);
         settle_panel_height(
             ui,
             "sidebar-footer",
-            egui::Margin {
-                left: 0,
-                right: 0,
-                top: 10,
-                bottom: 2,
-            },
+            navigation::SIDEBAR_FOOTER_MARGIN,
             true,
+            Some(footer_default_height),
             |ui| self.sidebar_footer(ui),
         );
         ui.add_space(4.0);
@@ -2679,16 +2680,22 @@ impl State {
         self.conversation_list(ui);
     }
 
+    pub(super) fn update_pending(&self) -> bool {
+        self.updates
+            .as_ref()
+            .is_some_and(updates::Updates::available)
+    }
+
     fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        ui.spacing_mut().item_spacing = egui::vec2(
+            navigation::SIDEBAR_FOOTER_SPACING,
+            navigation::SIDEBAR_FOOTER_SPACING,
+        );
         ui.horizontal(|ui| {
             if ui.ctx().content_rect().width() >= navigation::DOCK_THRESHOLD {
                 self.navigation_button(ui, false);
             }
-            let pending = self
-                .updates
-                .as_ref()
-                .is_some_and(updates::Updates::available);
+            let pending = self.update_pending();
             let settings_icon = egui::Atom::paint(egui::Vec2::splat(15.0), |ui, args| {
                 icons::paint_settings_gear(ui, args.rect, args.fallback_text_color);
             });
@@ -3233,6 +3240,7 @@ impl State {
                         bottom: 4,
                     },
                     false,
+                    None,
                     |ui| self.composer(ui),
                 );
                 let empty = self.transcript.messages.is_empty();
@@ -3470,14 +3478,29 @@ fn settle_panel_height(
     id: &'static str,
     margin: egui::Margin,
     show_separator: bool,
+    default_height: Option<f32>,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     let previous = egui::containers::panel::PanelState::load(ui.ctx(), ui.make_persistent_id(id))
         .map(|state| state.size().y);
-    let panel = egui::Panel::bottom(id)
+    let mut panel = egui::Panel::bottom(id)
         .show_separator_line(show_separator)
-        .frame(egui::Frame::new().inner_margin(margin))
-        .show(ui, content);
+        .frame(egui::Frame::new().inner_margin(margin));
+    if let Some(height) = default_height {
+        let separator_height = if show_separator {
+            ui.visuals()
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .width
+                .round()
+                .clamp(0.0, f32::from(i8::MAX))
+        } else {
+            0.0
+        };
+        panel = panel.default_size(height + separator_height);
+    }
+    let panel = panel.show(ui, content);
     // Settle the measured bottom anchor after first layout or a notice change.
     if previous.is_none_or(|height| (height - panel.response.rect.height()).abs() > 0.5) {
         ui.ctx().request_repaint();

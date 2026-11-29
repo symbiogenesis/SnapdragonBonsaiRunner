@@ -1481,6 +1481,31 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_rail_keeps_settings_update_pending_badge_and_opens_application_page()
+    -> io::Result<()> {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let (mut state, _commands) = update_state()?;
+        state.appearance.sidebar_visible = false;
+        let mut harness = Harness::builder()
+            .with_size([1180.0, 860.0])
+            .with_context_setup(super::super::configure_test_context)
+            .build_ui_state(
+                |ui, state: &mut super::super::State| {
+                    state.handle_input_shortcuts(ui.ctx());
+                    state.draw(ui);
+                },
+                state,
+            );
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Settings, update pending")
+            .click();
+        harness.run();
+        assert!(harness.state().show_settings);
+        assert!(harness.query_by_label("Runtime").is_some());
+        Ok(())
+    }
+
+    #[test]
     fn nudge_opens_one_confirmation_and_cancel_never_approves_installation() -> io::Result<()> {
         use egui_kittest::{Harness, kittest::Queryable as _};
         let (state, commands) = update_state()?;

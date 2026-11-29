@@ -360,7 +360,7 @@ fn workspace_halves_side_padding_and_keeps_conversation_scrollbar_at_window_edge
         chat.run_steps(4);
 
         let nav_right = if size[0] < navigation::DOCK_THRESHOLD {
-            44.0
+            navigation::NARROW_RAIL_WIDTH
         } else {
             chat.state().app.appearance.sidebar_width
         };
@@ -578,6 +578,171 @@ fn ergonomics_hovering_settings_and_sidebar_controls_keeps_row_and_separator_sta
                 .rect(),
             "Starter prompt button on hover",
         );
+    }
+}
+
+#[test]
+fn ergonomics_toggling_sidebar_keeps_toggle_button_rect_unchanged() {
+    for (theme, size, sidebar_width, text_size) in [
+        (appearance::Theme::Dark, [1080.0, 780.0], 256.0, 16_u16),
+        (appearance::Theme::Light, [1080.0, 780.0], 256.0, 16_u16),
+        (appearance::Theme::Dark, [920.0, 640.0], 216.0, 24_u16),
+    ] {
+        let preferences = appearance::Preferences {
+            theme,
+            sidebar_width,
+            text_size,
+            ..appearance::Preferences::default()
+        };
+        let mut chat = harness_with_preferences(size, false, preferences);
+        chat.state().app.appearance.apply(&chat.ctx);
+        chat.run();
+        chat.run_steps(4);
+
+        let initial_toggle = chat
+            .get_by_role_and_label(egui::Role::Button, "Hide conversations")
+            .rect();
+
+        chat.get_by_role_and_label(egui::Role::Button, "Hide conversations")
+            .click();
+        chat.run_steps(2);
+        assert!(!chat.state().app.appearance.sidebar_visible);
+        assert_rect_stable(
+            initial_toggle,
+            chat.get_by_role_and_label(egui::Role::Button, "Show conversations")
+                .rect(),
+            &format!("Toggle immediately after collapse ({theme:?}, {size:?})"),
+        );
+
+        chat.run();
+        assert_rect_stable(
+            initial_toggle,
+            chat.get_by_role_and_label(egui::Role::Button, "Show conversations")
+                .rect(),
+            &format!("Toggle settled after collapse ({theme:?}, {size:?})"),
+        );
+
+        chat.get_by_role_and_label(egui::Role::Button, "Show conversations")
+            .click();
+        chat.run_steps(2);
+        assert!(chat.state().app.appearance.sidebar_visible);
+        assert_rect_stable(
+            initial_toggle,
+            chat.get_by_role_and_label(egui::Role::Button, "Hide conversations")
+                .rect(),
+            &format!("Toggle immediately after expand ({theme:?}, {size:?})"),
+        );
+
+        chat.run();
+        assert_rect_stable(
+            initial_toggle,
+            chat.get_by_role_and_label(egui::Role::Button, "Hide conversations")
+                .rect(),
+            &format!("Toggle settled after expand ({theme:?}, {size:?})"),
+        );
+    }
+}
+
+#[test]
+fn ergonomics_collapsed_sidebar_shows_logo_gear_and_model_status() {
+    for (size, toggle_label, sidebar_visible) in [
+        ([1080.0, 780.0], "Show conversations", false),
+        ([480.0, 480.0], "Conversation menu", true),
+    ] {
+        let preferences = appearance::Preferences {
+            sidebar_visible,
+            ..appearance::Preferences::default()
+        };
+        let mut chat = harness_with_preferences(size, false, preferences);
+        chat.state().app.appearance.apply(&chat.ctx);
+        chat.run();
+        chat.run_steps(4);
+
+        let logo = chat
+            .get_by_role_and_label(egui::Role::Image, "Snapdragon Bonsai")
+            .rect();
+        let toggle = chat
+            .get_by_role_and_label(egui::Role::Button, toggle_label)
+            .rect();
+        let settings = chat
+            .get_by_role_and_label(egui::Role::Button, "Settings")
+            .rect();
+        let status = chat
+            .get_by_role_and_label(egui::Role::Label, "Model ready")
+            .rect();
+
+        let rail_width = navigation::rail_width(size[0] < navigation::DOCK_THRESHOLD);
+        for (name, rect) in [
+            ("logo", logo),
+            ("toggle", toggle),
+            ("settings", settings),
+            ("status", status),
+        ] {
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= rail_width + 0.5,
+                "{name} outside collapsed rail for {size:?}: {rect:?}"
+            );
+        }
+        assert!(logo.top() < 60.0, "logo not at top for {size:?}: {logo:?}");
+        assert!(
+            settings.top() > size[1] * 0.5 && settings.bottom() < toggle.top(),
+            "settings not above toggle at bottom for {size:?}: settings={settings:?} toggle={toggle:?}"
+        );
+        assert!(
+            status.top() >= toggle.bottom(),
+            "status not below toggle for {size:?}: status={status:?} toggle={toggle:?}"
+        );
+
+        for (lifecycle, expected_label) in [
+            (ModelLifecycle::Preparing, "Preparing model"),
+            (ModelLifecycle::Generating, "Model responding"),
+            (ModelLifecycle::Stopped, "Model paused"),
+            (ModelLifecycle::Unavailable, "Model unavailable"),
+            (ModelLifecycle::Ready, "Model ready"),
+        ] {
+            chat.state_mut().app.model = lifecycle;
+            chat.run();
+            let updated_status = chat
+                .get_by_role_and_label(egui::Role::Label, expected_label)
+                .rect();
+            assert!(
+                updated_status.right() <= rail_width + 0.5,
+                "status {expected_label} outside rail: {updated_status:?}"
+            );
+            assert_rect_stable(
+                toggle,
+                chat.get_by_role_and_label(egui::Role::Button, toggle_label)
+                    .rect(),
+                &format!("Toggle during status {expected_label} ({size:?})"),
+            );
+        }
+
+        chat.hover_at(settings.center());
+        chat.run();
+        chat.run_steps(4);
+        assert_rect_stable(
+            toggle,
+            chat.get_by_role_and_label(egui::Role::Button, toggle_label)
+                .rect(),
+            &format!("Toggle on Settings hover ({size:?})"),
+        );
+        assert_rect_stable(
+            settings,
+            chat.get_by_role_and_label(egui::Role::Button, "Settings")
+                .rect(),
+            &format!("Settings on hover ({size:?})"),
+        );
+        assert_rect_stable(
+            status,
+            chat.get_by_role_and_label(egui::Role::Label, "Model ready")
+                .rect(),
+            &format!("Status on Settings hover ({size:?})"),
+        );
+
+        chat.get_by_role_and_label(egui::Role::Button, "Settings")
+            .click();
+        chat.run();
+        assert!(chat.state().app.show_settings);
     }
 }
 
