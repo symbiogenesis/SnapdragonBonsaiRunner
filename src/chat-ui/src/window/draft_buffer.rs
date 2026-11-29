@@ -281,13 +281,6 @@ impl DraftHistory {
         }
     }
 
-    const fn is_empty(&self) -> bool {
-        self.undo_stack.is_empty()
-            && self.redo_stack.is_empty()
-            && !self.ime_active
-            && self.ime_pending.is_none()
-    }
-
     fn clear_history(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -406,7 +399,6 @@ pub(super) struct Buffer<'a> {
     limit: usize,
     char_count: usize,
     previous: TextEditState,
-    undoer: Option<TextEditUndoer>,
     history: Arc<Mutex<DraftHistory>>,
     tx_ops: Vec<TxOp>,
     tx_bytes: usize,
@@ -445,8 +437,8 @@ impl<'a> Buffer<'a> {
                 })
             });
 
-        let (history_empty, char_count) = if let Ok(mut guard) = history.lock() {
-            let chars = match &guard.fingerprint {
+        let char_count = if let Ok(mut guard) = history.lock() {
+            match &guard.fingerprint {
                 Some(fp) if fp.matches_text(text) => fp.char_count,
                 _ => {
                     guard.clear_history();
@@ -454,36 +446,27 @@ impl<'a> Buffer<'a> {
                     guard.fingerprint = Some(TextFingerprint::from_text(text, counted));
                     counted
                 }
-            };
-            (guard.is_empty(), chars)
+            }
         } else {
-            (true, text.chars().count())
+            text.chars().count()
         };
 
-        let (has_mutating_event, frame_time, input_mode, history_action) =
-            inspect_frame_events(ctx, id);
-        let legacy_mode = history_empty && has_mutating_event && legacy_undoer_populated(&previous);
-
-        let undoer = legacy_mode.then(|| previous.undoer());
+        let (frame_time, input_mode, history_action) = inspect_frame_events(ctx);
         let mut buffer = Self {
             text,
             limit,
             char_count,
             previous,
-            undoer,
             history,
             tx_ops: Vec::new(),
             tx_bytes: 0,
             frame_time,
             input_mode,
-            // Preserve legacy TextEditUndoer ownership for external pre-populated
-            // undoers so Undo/Redo steps do not split history into DraftHistory.
-            history_applied: legacy_mode && history_action.is_some(),
+            history_applied: false,
             rejected: false,
         };
 
-        if !legacy_mode
-            && let Some(is_redo) = history_action
+        if let Some(is_redo) = history_action
             && ctx.memory(|mem| mem.has_focus(id))
         {
             buffer.try_apply_history(ctx, id, is_redo);
@@ -499,9 +482,6 @@ impl<'a> Buffer<'a> {
     pub(super) fn finish(mut self, output: &mut TextEditOutput) -> bool {
         if self.rejected {
             self.rollback_tx();
-            if let Some(undoer) = self.undoer.take() {
-                self.previous.set_undoer(undoer);
-            }
             output.cursor_range = self.previous.cursor.char_range();
             output.state = self.previous;
             output
@@ -546,10 +526,7 @@ impl<'a> Buffer<'a> {
         false
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used by draft buffer unit tests.")
-    )]
+    #[cfg(test)]
     fn has_tx_changes(&self) -> bool {
         !self.tx_ops.is_empty()
     }
@@ -765,28 +742,8 @@ impl<'a> Buffer<'a> {
     }
 }
 
-fn legacy_undoer_populated(state: &TextEditState) -> bool {
-    let undoer = state.undoer();
-    let probe_a = (
-        CCursorRange::one(egui::text::CCursor::new(usize::MAX)),
-        "\0__bonsai_probe_a__".to_owned(),
-    );
-    let probe_b = (
-        CCursorRange::one(egui::text::CCursor::new(usize::MAX.saturating_sub(1))),
-        "\0__bonsai_probe_b__".to_owned(),
-    );
-    undoer.has_undo(&probe_a)
-        || undoer.has_undo(&probe_b)
-        || undoer.has_redo(&probe_a)
-        || undoer.has_redo(&probe_b)
-}
-
-fn inspect_frame_events(
-    ctx: &egui::Context,
-    _id: egui::Id,
-) -> (bool, f64, FrameInputMode, Option<bool>) {
+fn inspect_frame_events(ctx: &egui::Context) -> (f64, FrameInputMode, Option<bool>) {
     ctx.input(|input| {
-        let mut has_mutating = false;
         let mut mode = FrameInputMode::Idle;
         let mut history_action = None;
 
@@ -795,41 +752,36 @@ fn inspect_frame_events(
                 egui::Event::Paste(_)
                 | egui::Event::Cut
                 | egui::Event::AccessKitActionRequest(_) => {
-                    has_mutating = true;
                     mode = FrameInputMode::NonCoalescingEdit;
                 }
                 egui::Event::Text(_) => {
-                    has_mutating = true;
                     if mode == FrameInputMode::Idle {
                         mode = FrameInputMode::TypingOrDelete;
                     }
                 }
-                egui::Event::Ime(ime_event) => {
-                    has_mutating = true;
-                    match ime_event {
-                        egui::ImeEvent::Preedit { text, .. } => {
-                            if text.is_empty() {
-                                mode = FrameInputMode::ImeCancel;
-                            } else {
-                                mode = FrameInputMode::ImePreedit;
-                            }
-                        }
-                        egui::ImeEvent::Commit(_) => {
-                            mode = FrameInputMode::ImeCommit;
-                        }
-                        egui::ImeEvent::DeleteSurrounding { .. } => {
-                            mode = FrameInputMode::NonCoalescingEdit;
-                        }
-                        #[expect(deprecated, reason = "egui 0.37 deprecated ImeEvent::Enabled.")]
-                        egui::ImeEvent::Enabled => {}
-                        #[expect(deprecated, reason = "egui 0.37 deprecated ImeEvent::Disabled.")]
-                        egui::ImeEvent::Disabled => {
-                            if mode == FrameInputMode::Idle {
-                                mode = FrameInputMode::ImeCancel;
-                            }
+                egui::Event::Ime(ime_event) => match ime_event {
+                    egui::ImeEvent::Preedit { text, .. } => {
+                        if text.is_empty() {
+                            mode = FrameInputMode::ImeCancel;
+                        } else {
+                            mode = FrameInputMode::ImePreedit;
                         }
                     }
-                }
+                    egui::ImeEvent::Commit(_) => {
+                        mode = FrameInputMode::ImeCommit;
+                    }
+                    egui::ImeEvent::DeleteSurrounding { .. } => {
+                        mode = FrameInputMode::NonCoalescingEdit;
+                    }
+                    #[expect(deprecated, reason = "egui 0.37 deprecated ImeEvent::Enabled.")]
+                    egui::ImeEvent::Enabled => {}
+                    #[expect(deprecated, reason = "egui 0.37 deprecated ImeEvent::Disabled.")]
+                    egui::ImeEvent::Disabled => {
+                        if mode == FrameInputMode::Idle {
+                            mode = FrameInputMode::ImeCancel;
+                        }
+                    }
+                },
                 egui::Event::Key {
                     key,
                     pressed: true,
@@ -849,7 +801,6 @@ fn inspect_frame_events(
                             | egui::Key::Escape
                     );
                     if !is_nav {
-                        has_mutating = true;
                         if (modifiers.matches_logically(egui::Modifiers::COMMAND)
                             && *key == egui::Key::Y)
                             || (modifiers.matches_logically(
@@ -875,7 +826,7 @@ fn inspect_frame_events(
                 _ => {}
             }
         }
-        (has_mutating, input.time, mode, history_action)
+        (input.time, mode, history_action)
     })
 }
 
@@ -979,8 +930,7 @@ impl TextBuffer for Buffer<'_> {
         if self.rejected || self.text.as_str() == text {
             return;
         }
-        // Undo/redo replaces the whole value. Validate its new contents before
-        // computing the UTF-8 char-boundary delta between old and new text.
+        // Validate the whole replacement before computing its UTF-8 delta.
         if text.len() > self.limit.saturating_mul(4) {
             self.rejected = true;
             return;
@@ -1114,20 +1064,46 @@ mod tests {
                 CCursorRange::one(egui::text::CCursor::new(6)),
                 "日本語🌱e\u{301}".to_owned(),
             );
-            // Deliberately inject an out-of-limit history point to exercise
-            // whole-value rejection while egui holds its undo mutex.
-            let mut history = TextEditUndoer::default();
-            if redo {
-                history.add_undo(&current);
-                history.add_undo(&target);
-                assert_eq!(history.undo(&target), Some(&current));
+            // A historical value fits the original limit of six characters.
+            // Exercise both directions after the fixture reduces that limit.
+            let (before, after) = if redo {
+                (&current, &target)
             } else {
-                history.add_undo(&target);
-                history.add_undo(&current);
-            }
-            let mut state = TextEditState::default();
+                (&target, &current)
+            };
+            let group = UndoGroup {
+                ops: vec![
+                    EditOp::Delete {
+                        byte_idx: 0,
+                        text: before.1.clone(),
+                    },
+                    EditOp::Insert {
+                        byte_idx: 0,
+                        text: after.1.clone(),
+                    },
+                ],
+                before_cursor: Some(before.0),
+                after_cursor: Some(after.0),
+                timestamp: 0.0,
+                byte_cost: before.1.len() + after.1.len(),
+                coalesceable: false,
+            };
+            let mut text = current.1.clone();
+            let mut state = {
+                let buffer = Buffer::new(&mut text, &ctx, id, 6);
+                let mut history = buffer
+                    .history
+                    .lock()
+                    .map_err(|_| std::io::Error::other("Draft undo state poisoned"))?;
+                if redo {
+                    history.retained_bytes = group.byte_cost;
+                    history.redo_stack.push(group);
+                } else {
+                    history.push_undo_group(group);
+                }
+                buffer.previous
+            };
             state.cursor.set_char_range(Some(selection));
-            state.set_undoer(history);
             state.store(&ctx, id);
             ctx.memory_mut(|memory| memory.request_focus(id));
 
@@ -1141,7 +1117,6 @@ mod tests {
             } else {
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
             };
-            let mut text = current.1.clone();
             assert_eq!(
                 edit_history(&ctx, id, &mut text, 5, forward),
                 (true, Some(selection))
@@ -1213,18 +1188,22 @@ mod tests {
     }
 
     #[test]
-    fn draft_navigation_preserves_history_without_copying_undo_snapshots() -> std::io::Result<()> {
+    fn draft_navigation_preserves_inverse_edit_history() {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("draft-navigation");
-        let cursor = CCursorRange::one(egui::text::CCursor::new(0));
-        let older = (cursor, "Earlier café 🌱 draft".to_owned());
-        let current = (cursor, "Current 界 draft".to_owned());
-        let mut undoer = TextEditUndoer::default();
-        undoer.add_undo(&older);
-        undoer.add_undo(&current);
-        let mut state = TextEditState::default();
-        state.set_undoer(undoer);
-        state.store(&ctx, id);
+        let older = "Earlier café 🌱 draft";
+        let current = "Earlier café 🌱 draft 界";
+        let mut text = older.to_owned();
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let _ = drive_text_edit_events(
+            &ctx,
+            id,
+            &mut text,
+            100,
+            0.0,
+            vec![egui::Event::Paste(" 界".to_owned())],
+        );
+        assert_eq!(text, current);
 
         for key in [
             egui::Key::ArrowLeft,
@@ -1237,56 +1216,32 @@ mod tests {
             egui::Key::PageDown,
             egui::Key::Escape,
         ] {
-            let mut text = current.1.clone();
-            let mut full_output = ctx.run_pass(
-                egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::SHIFT | egui::Modifiers::CTRL,
-                    }],
-                    ..Default::default()
-                },
-                |ctx| {
-                    let buffer = Buffer::new(&mut text, ctx, id, 100);
-                    assert!(buffer.undoer.is_none());
-                },
+            let (rejected, _) = edit_key_with_time(
+                &ctx,
+                id,
+                &mut text,
+                100,
+                key,
+                egui::Modifiers::SHIFT | egui::Modifiers::CTRL,
+                None,
             );
-            full_output.textures_delta.clear();
-            assert_eq!(text, current.1);
+            assert!(!rejected);
+            assert_eq!(text, current);
         }
-        let mut history = TextEditState::load(&ctx, id)
-            .ok_or_else(|| std::io::Error::other("Draft undo state missing"))?
-            .undoer();
-        assert_eq!(history.undo(&current), Some(&older));
-        assert_eq!(history.redo(&older), Some(&current));
-
-        // An editing event in the same frame must still take a rollback
-        // snapshot, even when navigation precedes it.
-        let mut text = current.1.clone();
-        let mut full_output = ctx.run_pass(
-            egui::RawInput {
-                events: vec![
-                    egui::Event::Key {
-                        key: egui::Key::ArrowLeft,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                    egui::Event::Paste("Replacement".to_owned()),
-                ],
-                ..Default::default()
-            },
-            |ctx| {
-                let buffer = Buffer::new(&mut text, ctx, id, 100);
-                assert!(buffer.undoer.is_some());
-            },
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        assert!(!edit_history(&ctx, id, &mut text, 100, egui::Modifiers::COMMAND).0);
+        assert_eq!(text, older);
+        assert!(
+            !edit_history(
+                &ctx,
+                id,
+                &mut text,
+                100,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )
+            .0
         );
-        full_output.textures_delta.clear();
-        Ok(())
+        assert_eq!(text, current);
     }
 
     #[test]

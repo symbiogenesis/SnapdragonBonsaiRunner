@@ -61,9 +61,6 @@ fn composer_unicode_partial_replacement_preserves_logical_text_and_undo_redo() -
     let selection =
         egui::text::CCursorRange::two(egui::text::CCursor::new(3), egui::text::CCursor::new(7));
     editor.cursor.set_char_range(Some(selection));
-    let mut undoer = editor.undoer();
-    undoer.add_undo(&(selection, original.to_owned()));
-    editor.set_undoer(undoer);
     editor.store(&chat.ctx, id);
 
     chat.event(egui::Event::Paste("日本語".to_owned()));
