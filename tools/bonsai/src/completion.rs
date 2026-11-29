@@ -32,6 +32,16 @@ pub fn run(request: serde_json::Value) -> crate::Result<serde_json::Value> {
     }
 }
 
+#[cfg(windows)]
+/// Runs completion under the owning workload's original monotonic arm deadline.
+pub(crate) fn run_before_tick(
+    request: serde_json::Value,
+    deadline_tick: u64,
+    clock_frequency: u64,
+) -> crate::Result<serde_json::Value> {
+    windows::run_with_deadline(request, Some((deadline_tick, clock_frequency)))
+}
+
 /// Returns an observation of currently available Windows physical memory.
 ///
 /// # Errors

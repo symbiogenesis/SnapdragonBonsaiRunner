@@ -64,9 +64,25 @@ struct Request {
     observe_output_progress: bool,
     parent_process_id: u32,
     parent_creation_time_file_time: u64,
+    #[serde(skip)]
+    execution_deadline: Option<(u64, u64)>,
 }
 
 impl Request {
+    fn execution_wait(&self) -> Result<Duration> {
+        let Some((deadline, frequency)) = self.execution_deadline else {
+            return Ok(INTERVAL);
+        };
+        let (now, observed_frequency) =
+            bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
+        if frequency != observed_frequency || frequency == 0 || now >= deadline {
+            return Err("Original native execution deadline was reached or changed.".into());
+        }
+        let nanos = u128::from(deadline - now) * 1_000_000_000 / u128::from(frequency);
+        let wait = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        Ok(INTERVAL.min(wait))
+    }
+
     fn validate(&self) -> Result<()> {
         if self.schema_version != 1
             || self.memory_limit_bytes == 0
@@ -340,6 +356,7 @@ fn execute_one(
     }
     parent.ensure_alive().map_err(|error| error.to_string())?;
     budget.ensure(Duration::from_secs(request.timeout_seconds) + STOP_TIMEOUT + INTERVAL)?;
+    let _ = request.execution_wait()?;
     let spec = ProcessSpec {
         executable: request.executable.clone(),
         arguments: arguments.iter().map(OsString::from).collect(),
@@ -361,6 +378,10 @@ fn execute_one(
     let stopped = process
         .stop(STOP_TIMEOUT)
         .map_err(|error| format!("Stop owned process: {error}"));
+    if request.execution_deadline.is_some() {
+        receipt["OwnedJobEmpty"] = json!(stopped.is_ok().then_some(true));
+        receipt["CleanupSucceeded"] = json!(stopped.is_ok());
+    }
     if let Err(error) = stopped {
         receipt["CancellationFailure"] = json!(error);
         return result.and(Err(error));
@@ -409,9 +430,10 @@ fn supervise(
         budget.ensure(STOP_TIMEOUT + INTERVAL)?;
         parent.ensure_alive().map_err(|error| error.to_string())?;
         if let Some(exit) = process
-            .wait_for_exit(INTERVAL)
+            .wait_for_exit(request.execution_wait()?)
             .map_err(|error| error.to_string())?
         {
+            let _ = request.execution_wait()?;
             break exit;
         }
         if start.elapsed() >= Duration::from_secs(request.timeout_seconds) {
@@ -522,8 +544,13 @@ fn observe_memory(
 }
 
 pub(super) fn run(value: Value) -> Result<Value> {
-    let request: Request = serde_json::from_value(value)
+    run_with_deadline(value, None)
+}
+
+pub(super) fn run_with_deadline(value: Value, deadline: Option<(u64, u64)>) -> Result<Value> {
+    let mut request: Request = serde_json::from_value(value)
         .map_err(|error| format!("Invalid completion request: {error}"))?;
+    request.execution_deadline = deadline;
     request.validate()?;
     let path = request.evidence_directory.join("supervision.json");
     if path.exists() {
