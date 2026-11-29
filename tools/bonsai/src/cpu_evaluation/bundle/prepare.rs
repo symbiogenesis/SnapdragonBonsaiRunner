@@ -179,7 +179,7 @@ fn command(
     )?;
     Ok(output.stdout.trim().into())
 }
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(in crate::cpu_evaluation) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let mut arguments = vec![
         "git".into(),
         "-c".into(),
