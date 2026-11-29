@@ -88,8 +88,16 @@ impl Failure {
         }
     }
 
+    pub(crate) fn workspace_too_large(&self) -> bool {
+        self.kind == io::ErrorKind::FileTooLarge
+            && matches!(
+                self.stage,
+                "checking the saved-state limit" | "encoding the workspace"
+            )
+    }
+
     pub(crate) fn notice(&self) -> String {
-        if self.kind == io::ErrorKind::FileTooLarge {
+        if self.workspace_too_large() {
             return "The saved workspace would exceed 64 MiB. Unsaved work remains in this window. Saving will retry after the workspace is reduced.".to_owned();
         }
         let advice = match self.windows_code {
@@ -130,6 +138,11 @@ pub(crate) struct Opened {
     pub(crate) saving_disabled: bool,
 }
 
+struct SaveState {
+    enabled_persisted: bool,
+    quarantine_complete: bool,
+}
+
 impl Recovery {
     /// Opens one recovery store before starting the native event loop. A file
     /// lock prevents concurrent windows from overwriting each other's recovery.
@@ -157,13 +170,23 @@ impl Recovery {
             bonsai_windows_credentials::validate_external_path(candidate)?;
         }
         let mut lock = open_lock(&lock_path)?;
-        let (saving_disabled, mut saving_enabled_persisted) = lock_preference(&mut lock)?;
+        let (saving_disabled, enabled_persisted) = lock_preference(&mut lock)?;
+        let mut save_state = SaveState {
+            enabled_persisted,
+            quarantine_complete: false,
+        };
         let loaded = if saving_disabled {
             Ok(None)
         } else {
             read(&path)
         };
-        let load_failed = loaded.is_err();
+        // A crash or an external deletion may leave the backup as the only
+        // usable workspace. Do not initialize a blank workspace over it.
+        let load_failed = loaded.is_err()
+            || (!saving_disabled
+                && loaded.as_ref().is_ok_and(Option::is_none)
+                && (backup_path.try_exists().unwrap_or(true)
+                    || preserved_path.try_exists().unwrap_or(true)));
         let saved = loaded.unwrap_or_default();
         let (commands, incoming) = mpsc::sync_channel(1);
         let (events, outgoing) = mpsc::channel();
@@ -182,7 +205,7 @@ impl Recovery {
                                 &bytes,
                                 retry_sleep,
                                 &mut lock,
-                                &mut saving_enabled_persisted,
+                                &mut save_state,
                             );
                             drop(bytes);
                             drop(slot);
@@ -203,7 +226,7 @@ impl Recovery {
                                         &bytes,
                                         retry_sleep,
                                         &mut lock,
-                                        &mut saving_enabled_persisted,
+                                        &mut save_state,
                                     );
                                     drop(bytes);
                                     result
@@ -217,7 +240,7 @@ impl Recovery {
                             }
                         }
                         Command::Erase(operation) => {
-                            saving_enabled_persisted = false;
+                            save_state.enabled_persisted = false;
                             match set_saving_disabled(&mut lock, true)
                                 .map_err(|error| {
                                     Failure::at("remembering the saving preference", &error)
@@ -509,20 +532,23 @@ fn finish_save_bytes(
     bytes: &[u8],
     retry_sleep: fn(std::time::Duration),
     lock: &mut File,
-    saving_enabled_persisted: &mut bool,
+    state: &mut SaveState,
 ) -> Result<(), Failure> {
     save_with_rotation_with_sleep(
         path,
         backup_path,
         preserved_path,
-        quarantine_existing,
+        quarantine_existing && !state.quarantine_complete,
         bytes,
         retry_sleep,
     )?;
-    if !*saving_enabled_persisted {
+    // A subsequent save can already have captured a stale quarantine flag.
+    // The worker is the authority on when this primary was replaced.
+    state.quarantine_complete |= quarantine_existing;
+    if !state.enabled_persisted {
         set_saving_disabled(lock, false)
             .map(|()| {
-                *saving_enabled_persisted = true;
+                state.enabled_persisted = true;
             })
             .map_err(|error| Failure::at("remembering the saving preference", &error))?;
     }
@@ -1048,6 +1074,21 @@ mod tests {
             read(&path)?.as_deref(),
             Some(b"Replacement snapshot".as_slice())
         );
+
+        // A second queued save can carry the same flag before the UI handles
+        // the previous acknowledgment. Recovery must retain the unreadable bytes.
+        opened
+            .store
+            .finish_with_quarantine(true, || Some(b"Next snapshot".to_vec()));
+        assert!(matches!(
+            opened
+                .store
+                .events
+                .recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Event::Saved(_))
+        ));
+        assert_eq!(fs::read(&preserved)?, b"corrupt-primary-bytes");
+        assert_eq!(read(&path)?.as_deref(), Some(b"Next snapshot".as_slice()));
 
         assert_eq!(opened.store.erase(), DispatchStatus::Queued);
         assert!(matches!(

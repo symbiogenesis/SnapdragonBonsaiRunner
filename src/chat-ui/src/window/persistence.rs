@@ -749,7 +749,9 @@ impl State {
                             }
                             crate::recovery::Event::Failed(_, error) => {
                                 self.recovery_notice = error.notice();
-                                self.recovery_dirty = self.save_conversations;
+                                if !error.workspace_too_large() {
+                                    self.recovery_dirty = self.save_conversations;
+                                }
                             }
                             crate::recovery::Event::Saved(_)
                             | crate::recovery::Event::Erased(_) => {}
@@ -778,10 +780,12 @@ impl State {
         }
         self.last_recovery_save = Instant::now();
         if self.recovery_erase_pending {
-            if let Some(recovery) = &self.recovery
-                && recovery.erase() == crate::recovery::DispatchStatus::Disconnected
-            {
-                self.disconnect_recovery();
+            if let Some(recovery) = &self.recovery {
+                match recovery.erase() {
+                    crate::recovery::DispatchStatus::Queued => {}
+                    crate::recovery::DispatchStatus::Busy => self.recovery_flush_now = flush_now,
+                    crate::recovery::DispatchStatus::Disconnected => self.disconnect_recovery(),
+                }
             }
         } else if self.save_conversations
             && self.recovery_dirty
@@ -792,7 +796,7 @@ impl State {
                 Ok(move || job.encode())
             }) {
                 Ok(crate::recovery::DispatchStatus::Queued) => self.recovery_dirty = false,
-                Ok(crate::recovery::DispatchStatus::Busy) => self.recovery_dirty = true,
+                Ok(crate::recovery::DispatchStatus::Busy) => self.recovery_flush_now = flush_now,
                 Ok(crate::recovery::DispatchStatus::Disconnected) => {
                     self.disconnect_recovery();
                 }
@@ -2488,6 +2492,7 @@ mod tests {
         s.poll_recovery();
         assert!(s.recovery.is_some());
         assert!(s.recovery_dirty);
+        assert!(s.recovery_flush_now);
 
         // Drain queued command and drop worker -> Disconnected on save_with triggers disconnect_recovery.
         let _ = controlled.next_completion()?;
@@ -2554,6 +2559,29 @@ mod tests {
         assert_eq!(reopened.input, "Saved backup draft");
         drop(reopened);
 
+        remove_recovery_directory(&directory)
+    }
+
+    #[test]
+    fn missing_primary_restores_backup_and_keeps_it_available() -> io::Result<()> {
+        let directory = recovery_directory("missing-primary")?;
+        let primary = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+        let mut original = state();
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.input = "Recoverable draft 雨".to_owned();
+        drop(original);
+        std::fs::rename(&primary, &backup)?;
+        let backup_bytes = std::fs::read(&backup)?;
+
+        let mut recovered = state();
+        recovered.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(recovered.input, "Recoverable draft 雨");
+        assert!(recovered.save_conversations && recovered.recovery_flush_now);
+        drop(recovered);
+
+        assert!(primary.exists());
+        assert_eq!(std::fs::read(&backup)?, backup_bytes);
         remove_recovery_directory(&directory)
     }
 
