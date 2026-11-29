@@ -284,7 +284,7 @@ fn synthesis_observer_rejected_input_preserves_warm_voice_reference_and_stream_s
         assert!(
             synthesizer
                 .voices
-                .0
+                .selected
                 .as_ref()
                 .is_some_and(|(key, _)| &**key == "warm")
         );
