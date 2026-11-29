@@ -840,13 +840,20 @@ fn ratios(values: &[f64]) -> Result<[f64; 2]> {
     Ok(ratios)
 }
 
-fn load_preparation(path: &Path, sha256: &str) -> Result<(Preparation, PathBuf, u64)> {
+fn current_evaluator_path() -> Result<PathBuf> {
+    std::env::current_exe().map_err(|error| error.to_string())
+}
+
+fn load_preparation(
+    path: &Path,
+    sha256: &str,
+    evaluator: impl FnOnce() -> Result<PathBuf>,
+) -> Result<(Preparation, PathBuf, u64)> {
     let packet_bytes = read(path, sha256, 4 * 1024 * 1024)?;
     let packet: Preparation =
         serde_json::from_value(json_bytes(&packet_bytes)?).map_err(|error| error.to_string())?;
     preparation(&packet)?;
-    let evaluator = std::env::current_exe().map_err(|error| error.to_string())?;
-    let _ = read(&evaluator, &packet.evaluator_sha256, 268_435_456)?;
+    let _ = read(&evaluator()?, &packet.evaluator_sha256, 268_435_456)?;
     let root = path.parent().ok_or("Missing preparation directory.")?;
     let messages_path = member(root, &packet.messages.path)?;
     let messages = read(&messages_path, &packet.messages.sha256, 65_536)?;
@@ -859,12 +866,20 @@ fn load_preparation(path: &Path, sha256: &str) -> Result<(Preparation, PathBuf, 
 }
 
 pub(super) fn run(value: Value) -> Result<Value> {
+    run_with_evaluator(value, current_evaluator_path)
+}
+
+fn run_with_evaluator(value: Value, evaluator: impl FnOnce() -> Result<PathBuf>) -> Result<Value> {
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(
         request.operation == "evaluate-source-comparison",
         "Unsupported source comparison operation.",
     )?;
-    let (packet, _, _) = load_preparation(&request.preparation_path, &request.preparation_sha256)?;
+    let (packet, _, _) = load_preparation(
+        &request.preparation_path,
+        &request.preparation_sha256,
+        evaluator,
+    )?;
     let owner: Owner = serde_json::from_value(json_bytes(&read(
         &request.owner_path,
         &request.owner_sha256,

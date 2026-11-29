@@ -486,30 +486,45 @@ fn cached_find_keeps_the_global_limit_and_discards_closed_query_data() {
 
 // Retain the previous whole-buffer implementation as a small-input oracle for
 // exact folded-domain nonoverlap and original UTF-8 highlight boundaries.
-fn reference_ranges(body: &str, query: &str) -> Vec<Range<usize>> {
-    let mut folded = String::new();
-    let mut offsets = Vec::new();
-    for (start, character) in body.char_indices() {
-        let end = start + character.len_utf8();
-        for lower in character.to_lowercase() {
-            offsets.extend(std::iter::repeat_n((start, end), lower.len_utf8()));
-            folded.push(lower);
-        }
-    }
-    let mut ranges = Vec::new();
-    for (start, found) in folded.match_indices(query) {
-        let range = offsets[start].0..offsets[start + found.len() - 1].1;
-        if ranges
-            .last()
-            .is_none_or(|previous: &Range<usize>| previous.end <= range.start)
-        {
-            ranges.push(range);
-            if ranges.len() > MAX_MATCHES {
-                break;
+struct FoldedReference {
+    text: String,
+    source_offsets: Vec<(usize, usize)>,
+}
+
+impl FoldedReference {
+    fn new(body: &str) -> Self {
+        let mut text = String::new();
+        let mut source_offsets = Vec::new();
+        for (start, character) in body.char_indices() {
+            let end = start + character.len_utf8();
+            for lower in character.to_lowercase() {
+                source_offsets.extend(std::iter::repeat_n((start, end), lower.len_utf8()));
+                text.push(lower);
             }
         }
+        Self {
+            text,
+            source_offsets,
+        }
     }
-    ranges
+
+    fn ranges(&self, query: &str) -> Vec<Range<usize>> {
+        let mut ranges = Vec::new();
+        for (start, found) in self.text.match_indices(query) {
+            let range =
+                self.source_offsets[start].0..self.source_offsets[start + found.len() - 1].1;
+            if ranges
+                .last()
+                .is_none_or(|previous: &Range<usize>| previous.end <= range.start)
+            {
+                ranges.push(range);
+                if ranges.len() > MAX_MATCHES {
+                    break;
+                }
+            }
+        }
+        ranges
+    }
 }
 
 #[test]
@@ -535,8 +550,9 @@ fn streamed_find_matches_folded_reference_at_every_unicode_append_boundary() {
         })
         .chain(["aaaabaaaabaaaaa".to_owned(), "ababaabababa".to_owned()]);
     for body in bodies {
+        let reference = FoldedReference::new(&body);
         for query in &queries {
-            let expected = reference_ranges(&body, query);
+            let expected = reference.ranges(query);
             for split in body
                 .char_indices()
                 .map(|(index, _)| index)
@@ -587,10 +603,11 @@ fn bounded_find_matches_folded_reference_across_expansion_and_prefix_boundaries(
         for second in alphabet {
             for third in alphabet {
                 let body = format!("{first}{second}{third}");
+                let reference = FoldedReference::new(&body);
                 for query in &queries {
                     assert_eq!(
                         find_ranges(&body, query),
-                        reference_ranges(&body, query),
+                        reference.ranges(query),
                         "body={body:?}, query={query:?}"
                     );
                 }
@@ -604,9 +621,10 @@ fn bounded_find_matches_folded_reference_across_expansion_and_prefix_boundaries(
         "ΣΟΣ σος σοσ",
         "Élan İ 界 🌱 éLAN",
     ] {
+        let reference = FoldedReference::new(body);
         for query in ["a", "aa", "aab", "ababa", "ASCII", "ΣΟΣ", "ÉLAN", "🌱"] {
             let query = query.to_lowercase();
-            assert_eq!(find_ranges(body, &query), reference_ranges(body, &query));
+            assert_eq!(find_ranges(body, &query), reference.ranges(&query));
         }
     }
     assert_eq!(find_ranges("İ", ""), Vec::<Range<usize>>::new());

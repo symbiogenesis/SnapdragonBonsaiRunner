@@ -229,8 +229,11 @@ fn collect(
     attempted_arm: &mut Value,
 ) -> Result<Preparation> {
     let expected_power = power(&owner.power_before)?;
-    let (packet, messages, messages_bytes) =
-        load_preparation(&request.preparation_path, &request.preparation_sha256)?;
+    let (packet, messages, messages_bytes) = load_preparation(
+        &request.preparation_path,
+        &request.preparation_sha256,
+        super::current_evaluator_path,
+    )?;
     require(
         packet.schema_version == 2 && packet.device_model() == SnapdragonFamily::XElite,
         "Capture requires a reviewed current Bonsai 2.5 preparation for Snapdragon X Elite.",

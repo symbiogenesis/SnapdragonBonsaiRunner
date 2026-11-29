@@ -6610,6 +6610,7 @@ mod tests {
             } else {
                 &[1, 2, 3, 4, 32, 64]
             };
+            let mut cases = Vec::with_capacity(frame_list.len());
             for &frames in frame_list {
                 let input = &full_input[..frames * in_c];
                 let (offline_t1, out_frames) = conv.forward_parallel(input, frames, 1)?;
@@ -6630,23 +6631,24 @@ mod tests {
                     );
                 }
 
-                // Verify bit-identical threads and weight_okic=None fallback.
-                let thread_counts: &[usize] =
-                    if matches!(frames, 1 | 4) || (in_c != 131 && frames == 64) {
-                        &[16, 10, 4, 1]
-                    } else {
-                        &[16, 1]
-                    };
-                let conv_ref = &conv;
-                let conv_fallback_ref = &conv_fallback;
-                let offline_ref = &offline_t1;
-                std::thread::scope(|scope| -> std::io::Result<()> {
-                    let h_threads = scope.spawn(move || -> std::io::Result<()> {
-                        let mut st = vec![0.0_f32; ctx_frames * in_c];
+                cases.push((frames, input, offline_t1));
+            }
+
+            // Keep independent callers concurrent. Each caller can reuse its
+            // native worker team and scratch across all frame sizes.
+            std::thread::scope(|scope| -> std::io::Result<()> {
+                let h_threads = scope.spawn(|| -> std::io::Result<()> {
+                    let mut st = vec![0.0_f32; ctx_frames * in_c];
+                    for &(frames, input, ref offline_ref) in &cases {
+                        let thread_counts: &[usize] =
+                            if matches!(frames, 1 | 4) || (in_c != 131 && frames == 64) {
+                                &[16, 10, 4, 1]
+                            } else {
+                                &[16, 1]
+                            };
                         for &threads in thread_counts {
                             if threads > 1 {
-                                let (par_off, _) =
-                                    conv_ref.forward_parallel(input, frames, threads)?;
+                                let (par_off, _) = conv.forward_parallel(input, frames, threads)?;
                                 assert_f32_bits_eq(
                                     &par_off,
                                     offline_ref,
@@ -6656,9 +6658,8 @@ mod tests {
                                 );
                             }
                             st.fill(0.0);
-                            let par_stream = conv_ref.forward_stream_parallel(
-                                input, frames, &mut st, threads,
-                            )?;
+                            let par_stream =
+                                conv.forward_stream_parallel(input, frames, &mut st, threads)?;
                             assert_f32_bits_eq(
                                 &par_stream,
                                 offline_ref,
@@ -6667,12 +6668,14 @@ mod tests {
                                 ),
                             );
                         }
-                        Ok(())
-                    });
-                    let h_fallback = matches!(frames, 1 | 4 | 64).then(|| {
-                        scope.spawn(move || -> std::io::Result<()> {
+                    }
+                    Ok(())
+                });
+                let h_fallback = scope.spawn(|| -> std::io::Result<()> {
+                    for &(frames, input, ref offline_ref) in &cases {
+                        if matches!(frames, 1 | 4 | 64) {
                             let (fallback_out, _) =
-                                conv_fallback_ref.forward_parallel(input, frames, 16)?;
+                                conv_fallback.forward_parallel(input, frames, 16)?;
                             assert_f32_bits_eq(
                                 &fallback_out,
                                 offline_ref,
@@ -6680,18 +6683,21 @@ mod tests {
                                     "fallback weight_okic=None mismatch in_c={in_c} out_c={out_c} frames={frames}"
                                 ),
                             );
-                            Ok(())
-                        })
-                    });
-                    let h_chunked = scope.spawn(move || -> std::io::Result<()> {
+                        }
+                    }
+                    Ok(())
+                });
+                let h_chunked = scope.spawn(|| -> std::io::Result<()> {
+                    let mut chunk_state = vec![0.0_f32; ctx_frames * in_c];
+                    for &(frames, input, ref offline_ref) in &cases {
                         // Verify chunked [1, 2, 4, 8] streaming vs offline bits.
-                        let mut chunk_state = vec![0.0_f32; ctx_frames * in_c];
+                        chunk_state.fill(0.0);
                         let mut streamed = Vec::with_capacity(frames * out_c);
                         let mut cursor = 0_usize;
                         let mut chunk_cycle = [1_usize, 2, 4, 8].into_iter().cycle();
                         while cursor < frames {
                             let take = chunk_cycle.next().unwrap_or(1).min(frames - cursor);
-                            streamed.extend(conv_ref.forward_stream_parallel(
+                            streamed.extend(conv.forward_stream_parallel(
                                 &input[cursor * in_c..(cursor + take) * in_c],
                                 take,
                                 &mut chunk_state,
@@ -6706,22 +6712,20 @@ mod tests {
                                 "chunked [1,2,4,8] streaming mismatch in_c={in_c} out_c={out_c} frames={frames}"
                             ),
                         );
-                        Ok(())
-                    });
-                    h_threads
-                        .join()
-                        .map_err(|_| std::io::Error::other("conv thread sweep panicked"))??;
-                    if let Some(handle) = h_fallback {
-                        handle
-                            .join()
-                            .map_err(|_| std::io::Error::other("conv fallback panicked"))??;
                     }
-                    h_chunked
-                        .join()
-                        .map_err(|_| std::io::Error::other("conv chunked panicked"))??;
                     Ok(())
-                })?;
-            }
+                });
+                h_threads
+                    .join()
+                    .map_err(|_| std::io::Error::other("conv thread sweep panicked"))??;
+                h_fallback
+                    .join()
+                    .map_err(|_| std::io::Error::other("conv fallback panicked"))??;
+                h_chunked
+                    .join()
+                    .map_err(|_| std::io::Error::other("conv chunked panicked"))??;
+                Ok(())
+            })?;
         }
         Ok(())
     }

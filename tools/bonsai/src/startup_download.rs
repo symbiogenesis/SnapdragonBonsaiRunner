@@ -250,7 +250,7 @@ pub(crate) fn receive_repair_observed_with_timeout(
                     offset,
                     bytes,
                     until,
-                    Some(&mut on_progress),
+                    &mut on_progress,
                 )
             },
             observe,
@@ -396,7 +396,7 @@ fn transfer_repair_until(
     _working: &Path,
     until: Instant,
 ) -> crate::Result<()> {
-    transfer_repair_until_with_progress(uri, partial, offset, bytes, until, None)
+    transfer_repair_until_with_progress(uri, partial, offset, bytes, until, |_, _| {})
 }
 
 fn transfer_repair_until_with_progress(
@@ -405,7 +405,7 @@ fn transfer_repair_until_with_progress(
     offset: u64,
     bytes: u64,
     until: Instant,
-    mut on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+    mut on_progress: impl FnMut(u64, u64) + Send,
 ) -> crate::Result<()> {
     let until =
         REPAIR_DEADLINE.with(|deadline| deadline.get().map_or(until, |outer| outer.min(until)));
@@ -420,19 +420,15 @@ fn transfer_repair_until_with_progress(
         retry_delay,
         |file, offset| {
             let mut checkpoint = || repair_remaining(until).map(|_| ());
-            if let Some(progress) = on_progress.as_deref_mut() {
-                crate::https_transfer::download_with_progress(
-                    uri,
-                    file,
-                    offset,
-                    bytes,
-                    until,
-                    &mut checkpoint,
-                    progress,
-                )
-            } else {
-                crate::https_transfer::download(uri, file, offset, bytes, until, &mut checkpoint)
-            }
+            crate::https_transfer::download(
+                uri,
+                file,
+                offset,
+                bytes,
+                until,
+                &mut checkpoint,
+                &mut on_progress,
+            )
         },
     );
     repair_remaining(until)?;

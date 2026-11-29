@@ -234,7 +234,6 @@ pub(crate) struct Talker {
     workspace: Option<PredictorWorkspace>,
 }
 
-#[derive(Clone)]
 struct ReferencePromptCache {
     codes: Vec<[i32; TOTAL_CODE_GROUPS]>,
     text_rows: Vec<Vec<f32>>,
@@ -773,27 +772,32 @@ impl Talker {
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<&'a ReferencePromptCache> {
         let needs_text = self.reference_text_rows.is_empty();
-        // Polonius lets a warm slot lend directly while a miss or partial hit
-        // ends the borrow to compute only missing rows and update the slot.
-        if let Some(cached) = slot.as_ref()
-            && cached.codes == reference.codes
-            && (!needs_text || !cached.text_rows.is_empty())
-        {
+        if let Some(cached) = slot.as_mut() {
+            // Finish any fallible projections before updating a partial hit.
+            let text_rows = if needs_text && cached.text_rows.is_empty() {
+                Some(self.project_reference_text_rows(cancel)?)
+            } else {
+                None
+            };
+            if cached.codes != reference.codes {
+                let codec_rows = self.compute_reference_codec_rows(reference, cancel)?;
+                cached.codes = reference.codes.clone();
+                cached.codec_rows = codec_rows;
+                if !needs_text {
+                    cached.text_rows = Vec::new();
+                }
+            }
+            if let Some(text_rows) = text_rows {
+                cached.text_rows = text_rows;
+            }
             return Ok(cached);
         }
-        let text_rows = if !needs_text {
-            Vec::new()
-        } else if let Some(cached) = slot.as_ref().filter(|c| !c.text_rows.is_empty()) {
-            cached.text_rows.clone()
-        } else {
+        let text_rows = if needs_text {
             self.project_reference_text_rows(cancel)?
-        };
-        let codec_rows = if let Some(cached) = slot.as_ref().filter(|c| c.codes == reference.codes)
-        {
-            cached.codec_rows.clone()
         } else {
-            self.compute_reference_codec_rows(reference, cancel)?
+            Vec::new()
         };
+        let codec_rows = self.compute_reference_codec_rows(reference, cancel)?;
         Ok(slot.insert(ReferencePromptCache {
             codes: reference.codes.clone(),
             text_rows,
@@ -2201,6 +2205,20 @@ pub(crate) mod tests {
             codes: vec![[7, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]],
         };
         let mut cache_mut = talker.reference_cache.take();
+        let cached = cache_mut.as_ref().ok_or(std::io::ErrorKind::InvalidData)?;
+        let text_rows = cached.text_rows.as_ptr();
+        let codec_rows = cached.codec_rows.as_ptr();
+        assert!(matches!(
+            talker.ensure_reference_cache(&reference_changed, &mut cache_mut, &mut || {
+                Err(std::io::ErrorKind::Interrupted.into())
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        let cached = cache_mut.as_ref().ok_or(std::io::ErrorKind::InvalidData)?;
+        assert_eq!(cached.codes, reference.codes);
+        assert_eq!(cached.text_rows.as_ptr(), text_rows);
+        assert_eq!(cached.codec_rows.as_ptr(), codec_rows);
+
         let warm_changed = talker.prompt_with_cache(
             "x",
             None,
@@ -2208,6 +2226,15 @@ pub(crate) mod tests {
             Some(&mut cache_mut),
             &mut || Ok(()),
         )?;
+        let cached = cache_mut.as_mut().ok_or(std::io::ErrorKind::InvalidData)?;
+        assert_eq!(cached.text_rows.as_ptr(), text_rows);
+        let codec_rows = cached.codec_rows.as_ptr();
+        cached.text_rows.clear();
+        let repaired =
+            talker.ensure_reference_cache(&reference_changed, &mut cache_mut, &mut || Ok(()))?;
+        assert_eq!(repaired.codec_rows.as_ptr(), codec_rows);
+        assert!(!repaired.text_rows.is_empty());
+
         talker.reference_cache = None;
         let cold_changed = talker.prompt("x", None, Some(&reference_changed), &mut || Ok(()))?;
         assert_eq!(row_bits(&warm_changed.rows), row_bits(&cold_changed.rows));

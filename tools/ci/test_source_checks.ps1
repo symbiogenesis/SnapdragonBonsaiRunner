@@ -4,89 +4,100 @@ param([string]$Case, [string]$CandidateRoot)
 $repository = if ($CandidateRoot) { (Resolve-Path -LiteralPath $CandidateRoot).ProviderPath } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
 $selector = Join-Path $repository 'tools/ci/select_source_checks.ps1'
 $script:SourceTemplate = $null
+$changes = [ordered]@{
+    baseline = @('initial.txt')
+    empty = @()
+    docs = @('docs/guide.md')
+    source = @('src/broker/request.rs')
+    workflow = @('.github/workflows/source-checks.yml')
+    root_lock = @('Cargo.lock')
+    manifest_and_docs = @('src/broker/Cargo.toml', 'docs/guide.md')
+    toolchain = @('.github/actions/rust-toolchain/action.yml')
+    sdk_lock = @('tools/hexagon/sdk-reader/Cargo.lock')
+    nested_lock = @('tools/future-reader/Cargo.lock')
+    lock_named_doc = @('docs/Cargo.lock.md')
+    base_only = @('src/base-only.rs')
+}
 
 function Get-SourceTemplate {
     if ($null -ne $script:SourceTemplate) { return $script:SourceTemplate }
     $scratch = New-CiScratch 'bonsai-source-template-'
     $repo = Join-Path $scratch 'repository'
-    [void][IO.Directory]::CreateDirectory($repo)
-    Push-Location $repo
     try {
-        & git init --quiet
+        [void][IO.Directory]::CreateDirectory($repo)
+        & git -C $repo init --quiet --initial-branch=baseline
         if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize selector fixture.' }
-        Write-CiFixture $repo 'initial.txt' 'baseline'
-        & git add --all
-        & git -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath= -c commit.gpgsign=false commit --quiet -m baseline
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot commit selector fixture baseline.' }
-        $base = (& git rev-parse HEAD).Trim()
-        & git -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath= -c commit.gpgsign=false commit --quiet --allow-empty -m empty-change
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot commit selector empty fixture.' }
-        $emptyHead = (& git rev-parse HEAD).Trim()
-        & git checkout --quiet $base
-        $script:SourceTemplate = @{ Scratch = $scratch; Repo = $repo; Base = $base; EmptyHead = $emptyHead; CommitCache = @{}; NextRefId = 0 }
+
+        # Import the fixture histories together. Every variant remains a real Git
+        # commit with the same parent so the selector exercises Git's range logic.
+        $history = [Text.StringBuilder]::new()
+        $mark = 0
+        foreach ($name in $changes.Keys) {
+            $mark++
+            [void]$history.Append("commit refs/heads/$name`nmark :$mark`n")
+            [void]$history.Append("committer Fixture <fixture@example.invalid> 1700000000 +0000`ndata 6`nchange`n")
+            if ($mark -gt 1) { [void]$history.Append("from :1`n") }
+            foreach ($path in $changes[$name]) {
+                [void]$history.Append("M 100644 inline $path`ndata 7`nchanged`n")
+            }
+            [void]$history.Append("`nget-mark :$mark`n")
+        }
+        [void]$history.Append("done`n")
+        $ids = @(Import-SourceFixtureHistory $repo $history.ToString())
+        Assert-CiEqual $ids.Count $changes.Count
+        $commits = @{}
+        $index = 0
+        foreach ($name in $changes.Keys) {
+            $sha = $ids[$index++]
+            Assert-Ci ($sha -cmatch '^[0-9a-f]{40}$') "Unexpected selector fixture commit SHA: $sha"
+            $commits[$name] = $sha
+        }
+        $script:SourceTemplate = @{ Scratch = $scratch; Repo = $repo; Commits = $commits }
         return $script:SourceTemplate
-    } finally { Pop-Location }
+    } catch {
+        Remove-CiScratch $scratch
+        throw
+    }
 }
 
-function New-SourceFixtureCommit($Template, [string]$Parent, [string[]]$Paths) {
-    $cacheKey = "$Parent|" + (($Paths | Sort-Object) -join "`0")
-    if ($Template.CommitCache.ContainsKey($cacheKey)) { return $Template.CommitCache[$cacheKey] }
-    $Template.NextRefId++
-    $ref = "refs/heads/fixture-$($Template.NextRefId)"
-    $sb = [Text.StringBuilder]::new()
-    [void]$sb.Append("commit $ref`n")
-    [void]$sb.Append("committer Fixture <fixture@example.invalid> 1700000000 +0000`n")
-    [void]$sb.Append("data 6`nchange`n")
-    [void]$sb.Append("from $Parent`n")
-    foreach ($path in $Paths) {
-        $normalized = $path.Replace('\', '/')
-        [void]$sb.Append("M 100644 inline $normalized`n")
-        [void]$sb.Append("data 7`nchanged`n")
-    }
-    [void]$sb.Append("done`n")
+function Import-SourceFixtureHistory([string]$Repository, [string]$Commands) {
     $start = [Diagnostics.ProcessStartInfo]::new('git')
-    $start.WorkingDirectory = $Template.Repo
+    $start.WorkingDirectory = $Repository
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     foreach ($arg in @('fast-import', '--quiet')) { $start.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($start)
     try {
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($sb.ToString())
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Commands)
         $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
         $process.StandardInput.Close()
         $process.WaitForExit()
         $stderr = $stderrTask.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw "Cannot fast-import selector fixture commit: $stderr" }
+        if ($process.ExitCode -ne 0) { throw "Cannot import selector fixture history: $stderr" }
+        $stdoutTask.GetAwaiter().GetResult().TrimEnd() -split '\r?\n'
     } finally { $process.Dispose() }
-    $looseRef = Join-Path $Template.Repo ('.git/' + $ref)
-    $sha = if ([IO.File]::Exists($looseRef)) { [IO.File]::ReadAllText($looseRef).Trim() } else { (& git -C $Template.Repo rev-parse $ref).Trim() }
-    if ($sha -cnotmatch '^[0-9a-fA-F]{40}$') { throw "Unexpected selector fixture commit SHA: $sha" }
-    $Template.CommitCache[$cacheKey] = $sha
-    return $sha
 }
 
-function Invoke-SourceSelection([string]$Event, [string]$Ref, [string[]]$Paths = @(), [string]$Range = 'valid') {
+function Invoke-SourceSelection([string]$Event, [string]$Ref, [string]$Change = 'empty', [string]$Range = 'valid') {
     $template = Get-SourceTemplate
     $scratch = New-CiScratch 'bonsai-source-selection-'
     $names = @('EVENT_NAME', 'EVENT_REF', 'BASE_SHA', 'HEAD_SHA', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
     $original = @{}; foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
-    $needsCommit = ($Range -cin @('valid', 'diverged') -and ($Paths.Count -gt 0 -or $Range -ceq 'diverged'))
     Push-Location $template.Repo
     try {
-        $base = $template.Base
-        $head = if ($needsCommit) {
-            New-SourceFixtureCommit $template $template.Base $Paths
-        } else {
-            $template.EmptyHead
-        }
+        $base = $template.Commits.baseline
+        $head = $template.Commits[$Change]
+        Assert-Ci ($null -ne $head) "Unknown selector fixture change: $Change"
         if ($Range -ceq 'invalid') { $base = '0' * 40 }
         elseif ($Range -ceq 'missing') { $base = 'f' * 40 }
         elseif ($Range -ceq 'diverged') {
             # A base-only source edit must not contaminate a docs-only PR diff.
-            $base = New-SourceFixtureCommit $template $template.Base @('src/base-only.rs')
+            $base = $template.Commits.base_only
         }
         $env:EVENT_NAME = $Event; $env:EVENT_REF = $Ref; $env:BASE_SHA = $base; $env:HEAD_SHA = $head
         $env:GITHUB_OUTPUT = Join-Path $scratch 'output'; $env:GITHUB_STEP_SUMMARY = Join-Path $scratch 'summary'
@@ -108,12 +119,12 @@ function Assert-SourceSelection($Actual, [bool]$Portable, [bool]$Markdown, [bool
 }
 $cases = [ordered]@{
     changed_path_coverage = {
-        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge @('docs/guide.md')) $false $true $false
-        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge @('src/broker/request.rs')) $true $false $false
-        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge @('.github/workflows/source-checks.yml')) $true $true $false
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('Cargo.lock')) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('src/broker/Cargo.toml', 'docs/guide.md')) $false $true $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('.github/actions/rust-toolchain/action.yml')) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge docs) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge source) $true $false $false
+        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge workflow) $true $true $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main root_lock) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main manifest_and_docs) $false $true $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main toolchain) $false $false $true
     }
     event_eligibility = {
         Assert-SourceSelection (Invoke-SourceSelection schedule refs/heads/main) $false $false $true
@@ -122,9 +133,9 @@ $cases = [ordered]@{
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge) $false $false $false
     }
     nested_lockfile_selects_independent_audit = {
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('tools/hexagon/sdk-reader/Cargo.lock')) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('tools/future-reader/Cargo.lock')) $false $false $true
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('docs/Cargo.lock.md')) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main sdk_lock) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main nested_lock) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main lock_named_doc) $false $true $false
     }
     main_push_always_records_source_verdict = {
         foreach ($name in @('source-checks.yml', 'foundation.yml')) {
@@ -133,7 +144,7 @@ $cases = [ordered]@{
             Assert-Ci (-not [string]::IsNullOrWhiteSpace($trigger)) "A push trigger must record $name for release revisions."
             Assert-Ci ($trigger -cnotmatch '(?m)^    paths(?:-ignore)?:') "Path filtering must not leave a release revision without a $name verdict."
         }
-        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('src/broker/request.rs')) $false $false $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main source) $false $false $false
     }
     every_workspace_lock_is_audited_after_root_failure = {
         $workflow = [IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml'))
@@ -147,12 +158,12 @@ $cases = [ordered]@{
     }
     unknown_ranges_fail_closed = {
         foreach ($range in @('invalid', 'missing')) {
-            Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main @('docs/guide.md') $range) $false $true $true
-            Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge @('docs/guide.md') $range) $true $true $false
+            Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main -Range $range) $false $true $true
+            Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge -Range $range) $true $true $false
         }
     }
     pull_request_uses_merge_base = {
-        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge @('docs/guide.md') diverged) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge docs diverged) $false $true $false
     }
     handoff_preserves_incremental_push_coverage = {
         $jobs = Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml')))

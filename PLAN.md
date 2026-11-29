@@ -53,6 +53,10 @@ adoption decisions without displacing native daily-use acceptance.
   cold/hit/input-change paths, failed-regression recovery and independent push handoffs.
   Verify per-test timing reports, shared UI font discovery, native process-tree
   fixtures and concurrent/virtual-time broker controls in their owning lanes.
+  Compare source-selector setup, cache-input mutations, ASR attention and
+  ARM64 quantization references, concurrent TTS convolution, Unicode Find,
+  CPU replay identity controls and LoRA audit fixtures on matching hosted
+  images. Confirm the original selections, case matrices and verdicts.
   Include first-failure termination and explicit pending selections for local
   focused checks while preserving hosted ordinary-verdict coverage.
   Follow the [startup preflight](tools/ci/README.md#action-dependency-pins) before

@@ -758,35 +758,58 @@ fn rust_asr_encoder_simd_norm_bias_and_tiled_attention_parity_and_nonfinite() ->
             let values: Vec<f32> = (0..win_len * hidden)
                 .map(|i| (f32::from(u16::try_from((i * 11) % 27).unwrap_or(0)) - 13.0) * 0.0625)
                 .collect();
-            for tile_rows in 1_usize..=4 {
-                let q_rows: Vec<f32> = (0..tile_rows * hidden)
-                    .map(|i| {
-                        (f32::from(u16::try_from((i * 13 + 3) % 23).unwrap_or(0)) - 11.0) * 0.0625
-                    })
-                    .collect();
-                let mut exp_out = vec![0.0_f32; tile_rows * hidden];
-                let mut exp_scores = vec![0.0_f32; win_len];
-                for r in 0..tile_rows {
-                    for head in 0..heads {
-                        let off = head * head_dim;
-                        super::attention_head_bidirectional(
-                            &q_rows[r * hidden + off..r * hidden + off + head_dim],
-                            &keys,
-                            &values,
-                            win_len,
-                            hidden,
-                            off,
-                            head_dim,
-                            divisor,
-                            &mut exp_scores,
-                            &mut exp_out[r * hidden + off..r * hidden + off + head_dim],
-                        )?;
+            // The scalar references are independent for each query row. Each
+            // tile size uses a prefix of the same inputs and reference outputs.
+            const MAX_TILE_ROWS: usize = 4;
+            let queries: Vec<f32> = (0..MAX_TILE_ROWS * hidden)
+                .map(|i| (f32::from(u16::try_from((i * 13 + 3) % 23).unwrap_or(0)) - 11.0) * 0.0625)
+                .collect();
+            let mut exp_out = vec![0.0_f32; queries.len()];
+            let mut fma_out = vec![0.0_f32; queries.len()];
+            let mut exp_scores = vec![0.0_f32; win_len];
+            let mut sc = vec![0.0_f32; win_len];
+            for r in 0..MAX_TILE_ROWS {
+                for head in 0..heads {
+                    let off = head * head_dim;
+                    let range = r * hidden + off..r * hidden + off + head_dim;
+                    let q_h = &queries[range.clone()];
+                    super::attention_head_bidirectional(
+                        q_h,
+                        &keys,
+                        &values,
+                        win_len,
+                        hidden,
+                        off,
+                        head_dim,
+                        divisor,
+                        &mut exp_scores,
+                        &mut exp_out[range.clone()],
+                    )?;
+
+                    for (kr, score) in sc.iter_mut().enumerate() {
+                        let k_h = &keys[kr * hidden + off..kr * hidden + off + head_dim];
+                        let mut acc = 0.0_f32;
+                        for (&qv, &kv) in q_h.iter().zip(k_h) {
+                            acc = qv.mul_add(kv, acc);
+                        }
+                        *score = acc / divisor;
+                    }
+                    crate::packed::softmax_scores_test_ref(&mut sc, super::invalid)?;
+                    let out_h = &mut fma_out[range];
+                    for (vr, &w) in sc.iter().enumerate() {
+                        let v_h = &values[vr * hidden + off..vr * hidden + off + head_dim];
+                        for (dst, &vv) in out_h.iter_mut().zip(v_h) {
+                            *dst = w.mul_add(vv, *dst);
+                        }
                     }
                 }
-                let mut got_out = vec![f32::NAN; tile_rows * hidden];
+            }
+            for tile_rows in 1..=MAX_TILE_ROWS {
+                let elements = tile_rows * hidden;
+                let mut got_out = vec![f32::NAN; elements];
                 let mut tile_scores = vec![0.0_f32; tile_rows * win_len];
                 crate::packed::attend_q_rows_bidirectional_f32(
-                    &q_rows,
+                    &queries[..elements],
                     &keys,
                     &values,
                     win_len,
@@ -798,39 +821,18 @@ fn rust_asr_encoder_simd_norm_bias_and_tiled_attention_parity_and_nonfinite() ->
                     &mut got_out,
                     super::invalid,
                 )?;
-                let mut fma_out = vec![0.0_f32; tile_rows * hidden];
-                for r in 0..tile_rows {
-                    for head in 0..heads {
-                        let off = head * head_dim;
-                        let q_h = &q_rows[r * hidden + off..r * hidden + off + head_dim];
-                        let mut sc = vec![0.0_f32; win_len];
-                        for kr in 0..win_len {
-                            let k_h = &keys[kr * hidden + off..kr * hidden + off + head_dim];
-                            let mut acc = 0.0_f32;
-                            for (&qv, &kv) in q_h.iter().zip(k_h) {
-                                acc = qv.mul_add(kv, acc);
-                            }
-                            sc[kr] = acc / divisor;
-                        }
-                        crate::packed::softmax_scores_test_ref(&mut sc, super::invalid)?;
-                        let out_h = &mut fma_out[r * hidden + off..r * hidden + off + head_dim];
-                        for vr in 0..win_len {
-                            let v_h = &values[vr * hidden + off..vr * hidden + off + head_dim];
-                            let w = sc[vr];
-                            for (dst, &vv) in out_h.iter_mut().zip(v_h) {
-                                *dst = w.mul_add(vv, *dst);
-                            }
-                        }
-                    }
+                for (index, (&actual, &expected)) in
+                    got_out.iter().zip(&fma_out[..elements]).enumerate()
+                {
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "tiled attention scalar-FMA mismatch heads={heads} dim={head_dim} win={win_len} tile={tile_rows} index={index}"
+                    );
                 }
-                assert_eq!(
-                    got_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    fma_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    "tiled attention scalar-FMA mismatch heads={heads} dim={head_dim} win={win_len} tile={tile_rows}"
-                );
                 let max_diff = got_out
                     .iter()
-                    .zip(&exp_out)
+                    .zip(&exp_out[..elements])
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0_f32, f32::max);
                 assert!(

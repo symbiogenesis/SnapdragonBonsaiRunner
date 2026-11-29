@@ -1,5 +1,7 @@
 use super::*;
 
+const EVALUATOR: &[u8] = b"synthetic evaluator identity";
+
 struct Fixture {
     root: PathBuf,
     packet: Value,
@@ -105,7 +107,7 @@ fn fixture() -> Result<Fixture> {
 #[test]
 fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() -> Result<()> {
     let mut fixture = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 2)?;
-    let result = super::super::run(fixture.request()?)?;
+    let result = fixture.evaluate()?;
     assert_eq!(result["status"], "admitted");
     assert_eq!(result["device_model"], "Snapdragon X Elite");
     assert_eq!(result["model_sha256"], CURRENT_MODEL);
@@ -118,7 +120,7 @@ fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() 
         ("adapter_sha256", json!(ADAPTER)),
     ] {
         fixture.packet[field] = invalid;
-        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+        assert!(fixture.evaluate().is_err(), "{field}");
         fixture.packet.clone_from(&original);
     }
     for field in ["device_model", "adapter_sha256"] {
@@ -127,7 +129,7 @@ fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() 
             .as_object_mut()
             .ok_or("Missing preparation fields.")?
             .remove(field);
-        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+        assert!(fixture.evaluate().is_err(), "{field}");
         fixture.packet.clone_from(&original);
     }
 
@@ -141,7 +143,7 @@ fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() 
         let mut receipt = json_bytes(&original)?;
         receipt[field] = invalid;
         fixture.owner["arms"][0]["receipt"] = save(&fixture.root, name, &receipt)?;
-        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+        assert!(fixture.evaluate().is_err(), "{field}");
     }
     let mut receipt = json_bytes(&original)?;
     receipt
@@ -149,7 +151,7 @@ fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() 
         .ok_or("Missing collector fields.")?
         .remove("observed_adapter_sha256");
     fixture.owner["arms"][0]["receipt"] = save(&fixture.root, name, &receipt)?;
-    assert!(super::super::run(fixture.request()?).is_err());
+    assert!(fixture.evaluate().is_err());
     Ok(())
 }
 
@@ -164,7 +166,7 @@ fn source_comparison_replays_current_length_cap_and_requires_native_job_cleanup(
         receipt["generated_tokens"] = 32.into();
         fixture.owner["arms"][index]["receipt"] = save(&fixture.root, &name, &receipt)?;
     }
-    let bounded = super::super::run(fixture.request()?)?;
+    let bounded = fixture.evaluate()?;
     assert_eq!(bounded["status"], "admitted");
     assert_eq!(bounded["complete_answer_observed"], false);
     assert_eq!(bounded["short_request_benefit_observed"], false);
@@ -174,7 +176,7 @@ fn source_comparison_replays_current_length_cap_and_requires_native_job_cleanup(
     let mut supervision = json_bytes(&bytes)?;
     supervision["OwnedJobEmpty"] = Value::Null;
     fixture.owner["arms"][0]["supervision"] = save(&fixture.root, name, &supervision)?;
-    assert!(super::super::run(fixture.request()?).is_err());
+    assert!(fixture.evaluate().is_err());
     Ok(())
 }
 
@@ -193,10 +195,9 @@ fn fixture_on(
         "messages.json",
         &json!([{"role":"user","content":"Count from 1 to 10. Answer with only the numbers."}]),
     )?;
-    let evaluator = std::fs::read(std::env::current_exe().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("evaluator.exe"), EVALUATOR).map_err(|error| error.to_string())?;
     let mut packet = json!({"schema_version":schema_version,"kind":"prism-cpu-source-comparison-preparation",
-        "runner_revision":"c".repeat(40),"evaluator_sha256":crate::identity::sha256(&evaluator),
+        "runner_revision":"c".repeat(40),"evaluator_sha256":crate::identity::sha256(EVALUATOR),
         "profile":{"kv_cache":"k4-v4","context_tokens":8192,"cpu_prefill_tokens":1,"cpu_prefill_scratch_bytes":0},
         "messages":messages,"output_tokens":32,"model_sha256":MODEL,"adapter_sha256":ADAPTER,
         "schedule":SCHEDULE,"arms":{"baseline":build(&"1".repeat(40)),"candidate":build(&"2".repeat(40))}});
@@ -259,6 +260,10 @@ fn fixture_on(
 }
 
 impl Fixture {
+    fn evaluate(&mut self) -> Result<Value> {
+        run_with_evaluator(self.request()?, || Ok(self.root.join("evaluator.exe")))
+    }
+
     fn request(&mut self) -> Result<Value> {
         let packet = save(&self.root, "preparation.json", &self.packet)?;
         self.owner["preparation_sha256"] = packet["sha256"].clone();
@@ -273,6 +278,13 @@ impl Fixture {
 #[test]
 fn source_comparison_replays_checked_pairs_and_retains_losing_outcomes() -> Result<()> {
     let mut fixture = fixture()?;
+    // Exercise the public dispatch and the real executable binding once. The
+    // other proof mutations use a tiny file with the same bounded hash check.
+    let unbound = super::super::run(fixture.request()?);
+    assert!(matches!(unbound, Err(error) if error.contains("independently supplied digest")));
+    let evaluator = std::fs::read(std::env::current_exe().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+    fixture.packet["evaluator_sha256"] = crate::identity::sha256(&evaluator).into();
     let result = super::super::run(fixture.request()?)?;
     assert_eq!(result["status"], "admitted");
     assert_eq!(result["device_model"], "Snapdragon X2 Elite Extreme");
@@ -292,7 +304,8 @@ fn source_comparison_replays_checked_pairs_and_retains_losing_outcomes() -> Resu
             &supervisor,
         )?;
     }
-    let losing = super::super::run(fixture.request()?)?;
+    fixture.packet["evaluator_sha256"] = crate::identity::sha256(EVALUATOR).into();
+    let losing = fixture.evaluate()?;
     assert_eq!(losing["status"], "admitted");
     assert_eq!(losing["short_request_benefit_observed"], false);
     Ok(())
@@ -313,11 +326,11 @@ fn source_comparison_rejects_legacy_profiles_unbound_builds_and_missing_controls
             .packet
             .pointer_mut(pointer)
             .ok_or("Missing mutation field.")? = 7.into();
-        assert!(super::super::run(fixture.request()?).is_err(), "{pointer}");
+        assert!(fixture.evaluate().is_err(), "{pointer}");
     }
     fixture.packet = original.clone();
     fixture.packet["arms"]["candidate"]["checks"][6]["passed"] = json!([]);
-    assert!(super::super::run(fixture.request()?).is_err());
+    assert!(fixture.evaluate().is_err());
     fixture.packet = original.clone();
     fixture.packet["arms"]["candidate"]["checks"][1]["command"] = json!([
         "cargo",
@@ -329,11 +342,11 @@ fn source_comparison_rejects_legacy_profiles_unbound_builds_and_missing_controls
         "-D",
         "warnings"
     ]);
-    assert!(super::super::run(fixture.request()?).is_err());
+    assert!(fixture.evaluate().is_err());
     fixture.packet = original;
     fixture.packet["arms"]["candidate"]["inputs"]["examples/cpu_candidate_check.rs"] =
         "e".repeat(64).into();
-    assert!(super::super::run(fixture.request()?).is_err());
+    assert!(fixture.evaluate().is_err());
     let clean = build(&"2".repeat(40));
     fixture.packet["arms"]["candidate"] = clean.clone();
     for suppressor in ["--ignored", "--list", "--skip", "--no-run"] {
@@ -342,10 +355,7 @@ fn source_comparison_rejects_legacy_profiles_unbound_builds_and_missing_controls
             .as_array_mut()
             .ok_or("Missing command.")?
             .push(suppressor.into());
-        assert!(
-            super::super::run(fixture.request()?).is_err(),
-            "{suppressor}"
-        );
+        assert!(fixture.evaluate().is_err(), "{suppressor}");
     }
     Ok(())
 }
@@ -371,7 +381,7 @@ fn source_comparison_rejects_unknown_power_scratch_deadlines_cleanup_and_escapin
             .owner
             .pointer_mut(pointer)
             .ok_or("Missing mutation field.")? = replacement;
-        assert!(super::super::run(fixture.request()?).is_err(), "{pointer}");
+        assert!(fixture.evaluate().is_err(), "{pointer}");
     }
     Ok(())
 }
@@ -380,39 +390,38 @@ fn source_comparison_rejects_unknown_power_scratch_deadlines_cleanup_and_escapin
 fn source_comparison_rejects_duplicate_json_fields_and_changed_proof_bytes() -> Result<()> {
     assert!(json_bytes(br#"{"outer":{"count":1,"count":2}}"#).is_err());
     let mut fixture = fixture()?;
-    let request = fixture.request()?;
     std::fs::write(fixture.root.join("arm-0-final.json"), b"{}")
         .map_err(|error| error.to_string())?;
-    assert!(super::super::run(request).is_err());
+    assert!(fixture.evaluate().is_err());
     Ok(())
 }
 
 #[test]
 fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()> {
     let mut x1 = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 1)?;
-    let omitted = super::super::run(x1.request()?);
+    let omitted = x1.evaluate();
     assert!(matches!(omitted, Err(error) if error.contains("preparation device model")));
 
     x1.packet["device_model"] = "Snapdragon X Elite".into();
-    let admitted = super::super::run(x1.request()?)?;
+    let admitted = x1.evaluate()?;
     assert_eq!(admitted["status"], "admitted");
     assert_eq!(admitted["device_model"], "Snapdragon X Elite");
     assert_eq!(admitted["benefit_gate_qualified"], false);
 
     let mut fixture = fixture()?;
     fixture.packet["device_model"] = "Snapdragon X Elite".into();
-    let relabeled = super::super::run(fixture.request()?);
+    let relabeled = fixture.evaluate();
     assert!(matches!(relabeled, Err(error) if error.contains("preparation device model")));
     fixture.packet["device_model"] = "Snapdragon X2 Elite Extreme".into();
-    assert_eq!(super::super::run(fixture.request()?)?["status"], "admitted");
+    assert_eq!(fixture.evaluate()?["status"], "admitted");
 
     for invalid in ["Snapdragon X2 Elite".into(), Value::Null] {
         fixture.packet["device_model"] = invalid;
-        assert!(super::super::run(fixture.request()?).is_err());
+        assert!(fixture.evaluate().is_err());
     }
 
     let mut other = fixture_on("Snapdragon X2 Elite - X2E-88-100", 18, 1)?;
-    let unsupported = super::super::run(other.request()?);
+    let unsupported = other.evaluate();
     assert!(matches!(unsupported, Err(error) if error.contains("preparation device model")));
     Ok(())
 }
@@ -446,7 +455,7 @@ fn source_comparison_rejects_overflowed_and_underflowed_timing_ratios() -> Resul
             supervisor["WallMilliseconds"] = json!(f64::from_bits(1));
             fixture.owner["arms"][index]["supervision"] = save(&fixture.root, name, &supervisor)?;
         }
-        let result = super::super::run(fixture.request()?);
+        let result = fixture.evaluate();
         assert!(
             matches!(result, Err(error) if error.contains("Timing ratio overflowed or underflowed"))
         );
