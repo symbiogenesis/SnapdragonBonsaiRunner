@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param([Parameter(ValueFromRemainingArguments)][string[]]$Name=@(),[string]$ToolPath='')
 . (Join-Path $PSScriptRoot 'compare.ps1') -ToolPath $ToolPath
+$script:NativeModel='e658f0f0736a03a4549535a439f9b07254ebf8ab88ae27cbe6e52d098ca5d1f5'
+$script:NativeAdapter='f1669534803d340a496015f5c45125f3437b4d13ec764f40e34488ce83967f42'
 function Assert-Rejected([scriptblock]$Action){$rejected=$false;try{& $Action 2>$null|Out-Null}catch{$global:LASTEXITCODE=0;$rejected=$true};Assert-Reference $rejected 'fixture expected rejection'}
 function Write-FloatFixture([string]$Path,[single[]]$Values){$bytes=[byte[]]::new($Values.Length*4);[Buffer]::BlockCopy($Values,0,$bytes,0,$bytes.Length);[IO.File]::WriteAllBytes($Path,$bytes)}
 function Write-NativeFixture([string]$Path,[bool]$Transposed){

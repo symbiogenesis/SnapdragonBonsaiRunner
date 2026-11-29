@@ -10,6 +10,9 @@ $runSingleCase = {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
     . (Join-Path $scriptDir 'compare.ps1') -ToolPath $toolPath
+    $rowModel = ([IO.File]::ReadAllText((Join-Path $scriptDir '../../config/swift-assessment.lock.json')) | ConvertFrom-Json -AsHashtable).model.sha256
+    $rowAdapter = 'f1669534803d340a496015f5c45125f3437b4d13ec764f40e34488ce83967f42'
+    $rowGraph = $rowModel + ':qwen35-text-v1:nonflash-f16:kv-f16:gdn-f32:prism-arm64-fused-v1:rank-one-lora-v1:' + $rowAdapter + ':3fa66666'
     function Expect-Rejection([scriptblock]$Action, [string]$Pattern = '.') {
         $caught = $false
         try { & $Action | Out-Null } catch { $global:LASTEXITCODE = 0; $caught = $true; Assert-Row ($_.Exception.Message -match $Pattern) "Unexpected rejection: $_" }
@@ -35,13 +38,13 @@ $runSingleCase = {
         'state-0/block-2-recurrent.f32le'=3; 'state-0/block-3-key-0.f32le'=2; 'state-0/block-3-value-0.f32le'=2}
     foreach ($spec in @(@($serialPath,1,0,200), @($parallelPath,4,6,100))) {
         $directory=$spec[0]; [void][IO.Directory]::CreateDirectory((Join-Path $directory 'state-0'))
-        Write-Records $directory @(@{event='weights-loaded'; model_sha256=$script:RowModel; weight_representation='PQ2_0'},
-            @{event='rank-one-adapter-loaded'; adapter_sha256=$script:RowAdapter; model_sha256=$script:RowModel; target_pairs=129; scale_bits='3fa66666'},
+        Write-Records $directory @(@{event='weights-loaded'; model_sha256=$rowModel; weight_representation='PQ2_0'},
+            @{event='rank-one-adapter-loaded'; adapter_sha256=$rowAdapter; model_sha256=$rowModel; target_pairs=129; scale_bits='3fa66666'},
             @{event='forward-step'; position=0; input_token=248045; backend_requested='auto'; logit_count=8; row_workers=$spec[1]
-                parallel_row_operations=$spec[2]; evaluation_milliseconds=$spec[3]; identity=$script:RowGraph; greedy_token=2; checkpoint_bytes=76; logits=(Join-Path $directory 'logits-0.f32le')})
+                parallel_row_operations=$spec[2]; evaluation_milliseconds=$spec[3]; identity=$rowGraph; greedy_token=2; checkpoint_bytes=76; logits=(Join-Path $directory 'logits-0.f32le')})
         foreach ($relative in $files.Keys) { $values = [single[]]@(for ($i=0; $i -lt $files[$relative]; $i++) { @(1.0, [BitConverter]::Int32BitsToSingle([int]::MinValue), 2.0)[$i % 3] }); Write-Floats (Join-Path $directory $relative) $values }
     }
-    $evaluate = { Invoke-RowComparison $serialPath $parallelPath $toolPath $geometry }
+    $evaluate = { Invoke-RowComparison $serialPath $parallelPath $geometry }
     $recordsPath = Join-Path $parallelPath 'stdout.txt'; $original = [IO.File]::ReadAllText($recordsPath)
     switch ($selected) {
         complete { $r = & $evaluate; Assert-Row ($r.files -eq 9 -and $r.elements -eq 27 -and $r.observedEvaluationSpeedup -eq 2 -and -not $r.performanceGatePassed -and -not $r.defaultMayChange) 'Complete fixture scope changed' }

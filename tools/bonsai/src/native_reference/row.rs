@@ -1,6 +1,6 @@
 //! Fixed serial/four-worker original-PQ2 comparison controls.
 
-use super::{ADAPTER, digest, float, integer, inventory, path, read, require};
+use super::{ADAPTER, float, integer, inventory, path, read, require};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -201,7 +201,7 @@ pub(super) fn compare(request: &Value) -> crate::Result<Value> {
             )?;
         }
         comparisons.push(
-            json!({"path":relative,"elements":elements,"sha256":digest(&serial.join(&relative))?}),
+            json!({"path":relative,"elements":elements,"sha256":crate::identity::sha256(&left)}),
         );
         total += elements;
     }
