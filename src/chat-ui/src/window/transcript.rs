@@ -66,6 +66,7 @@ pub(super) struct TextSegmentCache {
     pub(super) code_panels: Arc<[egui::Rect]>,
     pub(in crate::window::transcript) source_map: Arc<formatting::SourceMap>,
     pub(super) underline: Vec<[egui::Pos2; 2]>,
+    pub(in crate::window::transcript) chunk_digest: Option<u64>,
 }
 
 impl TextSegmentCache {
@@ -75,6 +76,7 @@ impl TextSegmentCache {
             code_panels: Arc::clone(&self.code_panels),
             source_map: Arc::clone(&self.source_map),
             underline: Vec::new(),
+            chunk_digest: self.chunk_digest,
         }
     }
 }
@@ -1486,6 +1488,7 @@ impl Message {
                         code_panels,
                         source_map: layout.source_map,
                         underline: Vec::new(),
+                        chunk_digest: layout.chunk_digest,
                     }));
                 }
                 formatting::BodySegment::Image {

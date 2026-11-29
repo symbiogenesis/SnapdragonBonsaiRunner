@@ -106,38 +106,6 @@ impl SourceMap {
     pub(super) fn first_source_start(&self) -> Option<usize> {
         self.entries.first().map(|entry| entry.source.start)
     }
-
-    fn matches_chunk(
-        &self,
-        entries: &[Mapping],
-        mut mapping_cursor: usize,
-        display_start: usize,
-        display_end: usize,
-    ) -> bool {
-        if self.display_bytes != display_end - display_start {
-            return false;
-        }
-        let mut out_idx = 0_usize;
-        let matched = visit_chunk_mappings(
-            entries,
-            &mut mapping_cursor,
-            display_start..display_end,
-            |expected| {
-                let Some(prev) = self.entries.get(out_idx) else {
-                    return false;
-                };
-                if prev.source != expected.source
-                    || prev.display != expected.display
-                    || prev.verbatim != expected.verbatim
-                {
-                    return false;
-                }
-                out_idx += 1;
-                true
-            },
-        );
-        matched && out_idx == self.entries.len()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +139,7 @@ impl<'a> RenderStyle<'a> {
 pub(super) struct Layout {
     pub(super) job: egui::text::LayoutJob,
     pub(super) source_map: Arc<SourceMap>,
+    pub(super) chunk_digest: Option<u64>,
 }
 
 pub(super) enum BodySegment {
@@ -281,6 +250,7 @@ fn plain_slice(
     Layout {
         job,
         source_map: SourceMap::verbatim(abs_start..abs_end, slice.len()),
+        chunk_digest: None,
     }
 }
 
@@ -538,7 +508,11 @@ fn render_parsed_text_segment(
     } else {
         Arc::clone(&parsed.source_map)
     };
-    Layout { job, source_map }
+    Layout {
+        job,
+        source_map,
+        chunk_digest: None,
+    }
 }
 
 #[cfg(test)]
@@ -1317,58 +1291,47 @@ impl<'a> TailPlan<'a> {
             layouts.push(Layout {
                 job,
                 source_map: SourceMap::verbatim(abs_start..abs_end, display_bytes),
+                chunk_digest: None,
             });
         }
     }
 }
 
-fn section_matches_expected(
-    sections: &[egui::text::LayoutSection],
-    sec_idx: &mut usize,
-    start: usize,
-    end: usize,
-    format: &egui::TextFormat,
-) -> bool {
-    let Some(sec) = sections.get(*sec_idx) else {
-        return false;
-    };
-    if sec.byte_range.start.0 != start
-        || sec.byte_range.end.0 != end
-        || sec.leading_space.to_bits() != 0.0_f32.to_bits()
-        || sec.format != *format
-    {
-        return false;
-    }
-    *sec_idx += 1;
-    true
-}
+struct Fnv1a(u64);
 
-fn check_presentation_sections(
-    parsed_text: &str,
-    chunk_start: usize,
-    run: Range<usize>,
-    format: &egui::TextFormat,
-    size: f32,
-    sections: &[egui::text::LayoutSection],
-    sec_idx: &mut usize,
-) -> bool {
-    let prev_ended_with_newline =
-        run.start > chunk_start && parsed_text.as_bytes()[run.start - 1] == b'\n';
-    presentation::visit_runs(
-        &parsed_text[run.clone()],
-        prev_ended_with_newline,
-        format,
-        |sub, is_gap| {
-            let start = run.start + sub.start - chunk_start;
-            let end = run.start + sub.end - chunk_start;
-            if is_gap {
-                let gap = presentation::gap_format(format, size);
-                section_matches_expected(sections, sec_idx, start, end, &gap)
-            } else {
-                section_matches_expected(sections, sec_idx, start, end, format)
-            }
-        },
-    )
+impl Fnv1a {
+    const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.0 ^= u64::from(value);
+        self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_bytes(&value.to_le_bytes());
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_bytes(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+    }
+
+    fn write_str(&mut self, text: &str) {
+        self.write_usize(text.len());
+        self.write_bytes(text.as_bytes());
+    }
+
+    fn write_color(&mut self, color: egui::Color32) {
+        self.write_bytes(&color.to_array());
+    }
 }
 
 struct ChunkRenderer<'a> {
@@ -1379,45 +1342,108 @@ struct ChunkRenderer<'a> {
 }
 
 impl<'a> ChunkRenderer<'a> {
+    fn chunk_digest(&self, chunk: Range<usize>, mut cursors: ParsedCursors) -> u64 {
+        let mut hasher = Fnv1a::new();
+        hasher.write_str(&self.parsed.text[chunk.clone()]);
+
+        let mut mapping_count = 0_usize;
+        visit_chunk_mappings(
+            &self.parsed.source_map.entries,
+            &mut cursors.mapping,
+            chunk.clone(),
+            |mapped| {
+                hasher.write_usize(mapped.source.start);
+                hasher.write_usize(mapped.source.end);
+                hasher.write_usize(mapped.display.start);
+                hasher.write_usize(mapped.display.end);
+                hasher.write_u8(u8::from(mapped.verbatim));
+                mapping_count += 1;
+                true
+            },
+        );
+        hasher.write_usize(mapping_count);
+
+        let mut span_count = 0_usize;
+        while let Some(&span) = self.parsed.spans.get(cursors.span) {
+            if span.end <= chunk.start {
+                cursors.span += 1;
+                continue;
+            }
+            if span.start >= chunk.end {
+                break;
+            }
+            let start = span.start.max(chunk.start) - chunk.start;
+            let end = span.end.min(chunk.end) - chunk.start;
+            if start < end {
+                let flags = u8::from(span.is_code())
+                    | (u8::from(span.is_code_block()) << 1)
+                    | (u8::from(span.is_italic()) << 2)
+                    | (u8::from(span.is_strong()) << 3)
+                    | (u8::from(span.is_strike()) << 4);
+                hasher.write_usize(start);
+                hasher.write_usize(end);
+                hasher.write_u8(flags);
+                hasher.write_u8(span.size());
+                span_count += 1;
+            }
+            if span.end <= chunk.end {
+                cursors.span += 1;
+            } else {
+                break;
+            }
+        }
+        hasher.write_usize(span_count);
+
+        let mut highlight_count = 0_usize;
+        while let Some(found) = self.highlights.get(cursors.highlight) {
+            if found.end <= chunk.start {
+                cursors.highlight += 1;
+                continue;
+            }
+            if found.start >= chunk.end {
+                break;
+            }
+            let start = found.start.max(chunk.start) - chunk.start;
+            let end = found.end.min(chunk.end) - chunk.start;
+            if start < end {
+                hasher.write_usize(start);
+                hasher.write_usize(end);
+                highlight_count += 1;
+            }
+            if found.end <= chunk.end {
+                cursors.highlight += 1;
+            } else {
+                break;
+            }
+        }
+        hasher.write_usize(highlight_count);
+
+        hasher.write_u32(self.style.width.to_bits());
+        hasher.write_u32(self.style.text_size.to_bits());
+        hasher.write_color(self.style.visuals.text_color());
+        hasher.write_color(self.style.visuals.strong_text_color());
+        hasher.write_color(self.style.visuals.code_bg_color);
+        hasher.write_color(self.style.visuals.selection.bg_fill);
+        hasher.write_color(self.style.visuals.selection.stroke.color);
+        hasher.write_u8(u8::from(crate::window::appearance::has_native_italics()));
+        hasher.write_u8(u8::from(crate::window::appearance::has_native_code_italic()));
+
+        hasher.0
+    }
+
     fn matches_cached(
         &self,
         prev: &super::TextSegmentCache,
         chunk: Range<usize>,
-        mut cursors: ParsedCursors,
+        cursors: ParsedCursors,
     ) -> bool {
-        if prev.body.job.text != self.parsed.text[chunk.clone()] {
+        let Some(prev_digest) = prev.chunk_digest else {
+            return false;
+        };
+        if prev.body.job.text.len() != chunk.end - chunk.start {
             return false;
         }
-        if !prev.source_map.matches_chunk(
-            &self.parsed.source_map.entries,
-            cursors.mapping,
-            chunk.start,
-            chunk.end,
-        ) {
-            return false;
-        }
-        let prev_sections = &prev.body.job.sections;
-        let mut sec_idx = 0_usize;
-        let matched = visit_styled_runs(
-            self.parsed,
-            chunk.clone(),
-            self.style,
-            self.highlights,
-            &mut cursors.span,
-            &mut cursors.highlight,
-            |run, effective| {
-                check_presentation_sections(
-                    &self.parsed.text,
-                    chunk.start,
-                    run,
-                    &effective,
-                    self.style.text_size,
-                    prev_sections,
-                    &mut sec_idx,
-                )
-            },
-        );
-        matched && sec_idx == prev_sections.len()
+        prev_digest == self.chunk_digest(chunk, cursors)
     }
 
     fn render_block(
@@ -1438,6 +1464,7 @@ impl<'a> ChunkRenderer<'a> {
                 combined_tail = tail.combined_first();
             }
         }
+        let pre_cursors = *cursors;
         let tail_len = combined_tail.map_or(0, |(s, e)| e - s);
         let mut job = self.style.new_job((effective_end - chunk.start) + tail_len);
         visit_styled_runs(
@@ -1484,7 +1511,16 @@ impl<'a> ChunkRenderer<'a> {
             tail_mapping,
             job.text.len(),
         );
-        Layout { job, source_map }
+        let chunk_digest = if tail.is_none_or(|plan| !plan.is_present()) {
+            Some(self.chunk_digest(chunk.start..effective_end, pre_cursors))
+        } else {
+            None
+        };
+        Layout {
+            job,
+            source_map,
+            chunk_digest,
+        }
     }
 
     fn render_chunked(
@@ -1860,7 +1896,11 @@ pub(super) fn layout_document(
             );
             let display_bytes = job.text.len();
             let source_map = SourceMap::verbatim(tail_start..effective_body.len(), display_bytes);
-            rendered.push(BodySegment::Text(Layout { job, source_map }));
+            rendered.push(BodySegment::Text(Layout {
+                job,
+                source_map,
+                chunk_digest: None,
+            }));
         }
     }
     let anchor = streaming_chunks.then(|| PrefixAnchor {
@@ -1985,6 +2025,181 @@ mod streaming_tests {
                 .get(tail_layout.source_map.range(matches[1].range.clone())),
             Some("needle")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn text_segment_cache_digest_matches_settled_blocks_and_invalidates_on_changes()
+    -> Result<(), &'static str> {
+        use egui_kittest::Harness;
+
+        let source = "# Title\n\nSettled **bold** `code` block.\n\nActive tail";
+        let doc = decode_doc(source);
+        let parsed = match doc.segments.first() {
+            Some(wire::Segment::Text(text)) => text,
+            _ => return Err("expected text segment"),
+        };
+        let blocks = parsed_block_ranges(parsed);
+        let chunk = blocks[1].0..blocks[1].1;
+        let mut cursors = ParsedCursors::default();
+        cursors.advance_parsed_to(parsed, chunk.start);
+
+        let visuals = egui::Visuals::dark();
+        let style = RenderStyle {
+            width: 600.0,
+            text_size: 16.0,
+            visuals: &visuals,
+        };
+        let renderer = ChunkRenderer {
+            parsed,
+            style,
+            normal: style.body_format(),
+            highlights: &[],
+        };
+        let mut render_cursors = cursors;
+        let layout = renderer.render_block(chunk.clone(), None, &mut render_cursors);
+        let digest = layout.chunk_digest.ok_or("expected settled chunk digest")?;
+
+        // Build a real TextSegmentCache via Harness fonts.
+        let mut cache_slot: Option<super::super::TextSegmentCache> = None;
+        let mut job_opt = Some(layout.job);
+        let mut source_map_opt = Some(layout.source_map);
+        let mut h = Harness::builder()
+            .with_size([200.0, 100.0])
+            .with_context_setup(crate::window::configure_test_context)
+            .build_ui(|ui| {
+                if let (Some(job), Some(source_map)) = (job_opt.take(), source_map_opt.take()) {
+                    let body = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                    cache_slot = Some(super::super::TextSegmentCache {
+                        code_panels: code_panels(&body),
+                        body,
+                        source_map,
+                        underline: Vec::new(),
+                        chunk_digest: Some(digest),
+                    });
+                }
+            });
+        h.step();
+        drop(h);
+        let cache = cache_slot.ok_or("expected built cache")?;
+
+        // 1. Unchanged block matches in O(1).
+        assert!(renderer.matches_cached(&cache, chunk.clone(), cursors));
+
+        // 2. Unkeyed cache (chunk_digest = None) fails closed.
+        let mut unkeyed = cache.clone_settled();
+        unkeyed.chunk_digest = None;
+        assert!(!renderer.matches_cached(&unkeyed, chunk.clone(), cursors));
+
+        // 3. Theme change invalidates digest.
+        let mut mutated_visuals = visuals.clone();
+        mutated_visuals.code_bg_color = egui::Color32::RED;
+        let theme_style = RenderStyle {
+            width: 600.0,
+            text_size: 16.0,
+            visuals: &mutated_visuals,
+        };
+        let theme_renderer = ChunkRenderer {
+            parsed,
+            style: theme_style,
+            normal: theme_style.body_format(),
+            highlights: &[],
+        };
+        assert!(!theme_renderer.matches_cached(&cache, chunk.clone(), cursors));
+
+        // 4. Search highlight change invalidates digest.
+        let bold_rel = parsed.text[chunk.clone()]
+            .find("bold")
+            .ok_or("missing bold")?;
+        let hl_range = chunk.start + bold_rel..chunk.start + bold_rel + 4;
+        let search_renderer = ChunkRenderer {
+            parsed,
+            style: RenderStyle {
+                width: 600.0,
+                text_size: 16.0,
+                visuals: &visuals,
+            },
+            normal: style.body_format(),
+            highlights: std::slice::from_ref(&hl_range),
+        };
+        assert!(!search_renderer.matches_cached(&cache, chunk.clone(), cursors));
+
+        // 5. Span change (even with identical text) invalidates digest.
+        let mut mutated_spans = parsed.spans.clone();
+        for span in &mut mutated_spans {
+            if span.start >= chunk.start && span.end <= chunk.end && span.is_strong() {
+                *span = wire::StyleSpan::plain(span.start, span.end);
+            }
+        }
+        let span_parsed = wire::TextSegment {
+            text: parsed.text.clone(),
+            spans: mutated_spans,
+            source_map: Arc::clone(&parsed.source_map),
+        };
+        let span_renderer = ChunkRenderer {
+            parsed: &span_parsed,
+            style: RenderStyle {
+                width: 600.0,
+                text_size: 16.0,
+                visuals: &visuals,
+            },
+            normal: style.body_format(),
+            highlights: &[],
+        };
+        assert!(!span_renderer.matches_cached(&cache, chunk.clone(), cursors));
+
+        // 6. Text change (same byte length) invalidates digest.
+        let mut text_bytes = parsed.text.clone().into_bytes();
+        let edit_pos = chunk.start + bold_rel;
+        text_bytes[edit_pos] = b'X';
+        let text_parsed = wire::TextSegment {
+            text: String::from_utf8(text_bytes).map_err(|_| "invalid utf8")?,
+            spans: parsed.spans.clone(),
+            source_map: Arc::clone(&parsed.source_map),
+        };
+        let text_renderer = ChunkRenderer {
+            parsed: &text_parsed,
+            style: RenderStyle {
+                width: 600.0,
+                text_size: 16.0,
+                visuals: &visuals,
+            },
+            normal: style.body_format(),
+            highlights: &[],
+        };
+        assert!(!text_renderer.matches_cached(&cache, chunk.clone(), cursors));
+
+        // 7. SourceMap change invalidates digest.
+        let mut shifted_map = parsed
+            .source_map
+            .entries
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for entry in &mut shifted_map {
+            entry.source.start += 1;
+            entry.source.end += 1;
+        }
+        let map_parsed = wire::TextSegment {
+            text: parsed.text.clone(),
+            spans: parsed.spans.clone(),
+            source_map: Arc::new(SourceMap {
+                entries: shifted_map,
+                display_bytes: parsed.source_map.display_bytes,
+            }),
+        };
+        let map_renderer = ChunkRenderer {
+            parsed: &map_parsed,
+            style: RenderStyle {
+                width: 600.0,
+                text_size: 16.0,
+                visuals: &visuals,
+            },
+            normal: style.body_format(),
+            highlights: &[],
+        };
+        assert!(!map_renderer.matches_cached(&cache, chunk, cursors));
+
         Ok(())
     }
 }
