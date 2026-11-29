@@ -226,7 +226,7 @@ fn identifier(value: &str) -> bool {
         && value.as_bytes()[0].is_ascii_alphanumeric()
 }
 
-fn registry(root: &Path) -> Result<Vec<Package>> {
+fn read_registry(root: &Path) -> Result<Vec<Package>> {
     let registry: Registry = serde_json::from_slice(&crate::impact::workspace::read_bounded(
         &root.join("config/rust-packages.json"),
         4 * 1024 * 1024,
@@ -246,18 +246,6 @@ fn registry(root: &Path) -> Result<Vec<Package>> {
             || package.manifest.contains('\\')
         {
             return Err("Invalid Rust package registry.".into());
-        }
-        let manifest: toml::Value = toml::from_str(
-            &fs::read_to_string(root.join(&package.manifest)).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        if manifest
-            .get("package")
-            .and_then(|value| value.get("name"))
-            .and_then(toml::Value::as_str)
-            != Some(package.name.as_str())
-        {
-            return Err("Rust registry package differs from its manifest.".into());
         }
         for features in [
             &package.features,
@@ -285,10 +273,29 @@ fn registry(root: &Path) -> Result<Vec<Package>> {
     Ok(registry.packages)
 }
 
+fn registry(root: &Path) -> Result<Vec<Package>> {
+    let packages = read_registry(root)?;
+    for package in &packages {
+        let manifest: toml::Value = toml::from_str(
+            &fs::read_to_string(root.join(&package.manifest)).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        if manifest
+            .get("package")
+            .and_then(|value| value.get("name"))
+            .and_then(toml::Value::as_str)
+            != Some(package.name.as_str())
+        {
+            return Err("Rust registry package differs from its manifest.".into());
+        }
+    }
+    Ok(packages)
+}
+
 #[cfg(any(windows, test))]
 pub(crate) fn verify_workspace_registry(root: &Path) -> Result<()> {
     let canonical = root.canonicalize().map_err(|error| error.to_string())?;
-    let packages = registry(&canonical)?;
+    let packages = read_registry(&canonical)?;
     let workspace = crate::impact::workspace::read(&canonical)?;
     let mut manifests = BTreeSet::new();
     let mut registered_names = BTreeSet::new();
@@ -339,7 +346,7 @@ pub(crate) fn verify_workspace_registry(root: &Path) -> Result<()> {
         let impact_value: serde_json::Value =
             serde_json::from_slice(&fs::read(&impact_path).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
-        crate::impact::select(&canonical, &[], true, &impact_value, "workspace validation")?;
+        crate::impact::validate_config(&impact_value, &workspace)?;
     }
     Ok(())
 }

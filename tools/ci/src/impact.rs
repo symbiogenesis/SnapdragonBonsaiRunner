@@ -157,6 +157,18 @@ fn validate(config: &Config, workspace: &workspace::Workspace) -> crate::Result<
     Ok(())
 }
 
+fn parse_config(config: &serde_json::Value) -> crate::Result<Config> {
+    Config::deserialize(config).map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn validate_config(
+    config: &serde_json::Value,
+    workspace: &workspace::Workspace,
+) -> crate::Result<()> {
+    validate(&parse_config(config)?, workspace)
+}
+
 fn is_owned(path: &str, directory: &str, patterns: Option<&Vec<String>>) -> bool {
     patterns.map_or_else(
         || {
@@ -238,7 +250,7 @@ pub(crate) fn select_with_workspace(
     config: &serde_json::Value,
     reason: &str,
 ) -> crate::Result<(Plan, workspace::Workspace)> {
-    let config = Config::deserialize(config).map_err(|error| error.to_string())?;
+    let config = parse_config(config)?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let workspace = workspace::read(&root)?;
     validate(&config, &workspace)?;
