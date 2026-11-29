@@ -1003,7 +1003,7 @@ mod tests {
             path: cached_file.clone(),
             bytes: 6,
             sha256: "a".repeat(64),
-            url: Some("https://huggingface.co/example/resolve/main/cached-model.gguf".into()),
+            url: "https://huggingface.co/example/resolve/main/cached-model.gguf".into(),
         };
 
         let mut received = 0_usize;

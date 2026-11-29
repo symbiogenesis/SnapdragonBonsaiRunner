@@ -180,7 +180,7 @@ executable when Cargo is unavailable), and skips Cargo when `-ToolPath` or
 
 ```powershell
 ./scripts/Start-Chat.ps1
-./scripts/Start-Chat.ps1 -Bonsai25 pq2 -Placement cpu -NoDaisyRoseLora
+./scripts/Start-Chat.ps1 -Bonsai25 pq2 -Placement cpu -NoDaisyRoseLora -NoResidualDirection
 ```
 
 It accepts `-DataDirectory`, `-ForceBuild` (which forwards `--force-build`),
@@ -741,8 +741,8 @@ DaisyRose. An explicit variant, adapter choice and placement survive Retry.
 For image and video-keyframe context, setup prepares and verifies the
 [Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json). Verified copies
 use the existing projector cache path. The memory planner reserves `768 MiB`
-with a default of `1,024` image tokens. `--no-mmproj` (PowerShell `-NoMmproj`,
-installed JSON `NoMmproj: true`), suffix speculation and NariQ select text-only
+with a default of `1,024` image tokens. `--no-mmproj` (installed JSON
+`NoMmproj: true`), suffix speculation and NariQ select text-only
 launches.
 
 The Swift Bonsai 2 publisher path is retired. Chat reports a retirement error
@@ -786,11 +786,12 @@ For a PTQ1, adapter or accelerator failure, close the window and explicitly
 launch standalone Bonsai 2.5 PQ2 on CPU. Use the existing data directory.
 
 ```powershell
-bonsai-tools chat --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora
+bonsai-tools chat --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora --no-residual-direction
 ```
 
-For installed JSON, select `Bonsai25Variant: "pq2"`, `Placement: "cpu"` and
-`NoDaisyRoseLora: true`. For a Prism engine regression, restore the previous
+For installed JSON, select `Bonsai25Variant: "pq2"`, `Placement: "cpu"`,
+`NoDaisyRoseLora: true` and `NoResidualDirection: true`. For a Prism engine
+regression, restore the previous
 verified portable executable and its matching available runtime and model
 artifacts. See [manual replacement](releases.md#update-and-remove). Current-source
 X1/X2 recovery acceptance remains in [PLAN.md](../PLAN.md).

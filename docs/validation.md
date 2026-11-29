@@ -42,7 +42,7 @@ an explicit Bonsai 2.5 PQ2 CPU recovery launch and the previous portable
 release with its matching runtime and model artifacts. See the
 [daily-use review packet](daily-use-review.md#source-and-acceptance-handoff).
 
-#### Historical Swift Bonsai 2 profiles
+### Historical Swift Bonsai 2 application acceptance
 
 The retired main-only `native-runtime-acceptance.yml` workflow for legacy Swift
 Bonsai 2 prepared an exact-source package on hosted ARM64. Device dispatch built
