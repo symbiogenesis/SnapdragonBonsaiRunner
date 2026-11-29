@@ -6,12 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(test)]
-use std::{
-    fs::File,
-    io::{Read as _, Seek as _, SeekFrom},
-};
-
 use super::{MAX_METADATA, external, policy::Asset};
 
 mod http;
@@ -31,39 +25,7 @@ impl Drop for TemporaryBody {
 pub(super) fn read_bounded(path: &Path, maximum: u64) -> crate::Result<Vec<u8>> {
     external(path)?;
     let file = bonsai_artifacts::open_locked_file(path).map_err(|error| error.to_string())?;
-    if file.metadata().map_err(|error| error.to_string())?.len() > maximum {
-        return Err("Update metadata exceeds its byte limit.".into());
-    }
-    crate::bounded_input::read(file, maximum)
-        .map_err(|error| error.into_message("Update metadata exceeds its byte limit."))
-}
-
-#[cfg(test)]
-fn verify(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<()> {
-    if bytes == 0
-        || file.metadata().map_err(|error| error.to_string())?.len() != bytes
-        || !crate::identity::is_lower_hex(sha256, 64)
-    {
-        return Err("Update file has an invalid byte length or SHA-256 identity.".into());
-    }
-    file.seek(SeekFrom::Start(0))
-        .map_err(|error| error.to_string())?;
-    let mut hasher = crate::identity::Hasher::new()?;
-    let mut buffer = vec![0; 65_536];
-    loop {
-        crate::startup_cancel::checkpoint()?;
-        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count])?;
-    }
-    if hasher.finalize_hex()? != sha256 {
-        return Err(
-            "Update SHA-256 differs from the published release; no installer was started.".into(),
-        );
-    }
-    Ok(())
+    crate::bounded_input::read_open_file(file, maximum, "Update metadata exceeds its byte limit.")
 }
 
 #[cfg(test)]
@@ -333,13 +295,14 @@ mod tests {
         assert!(write_new_or_identical(&path, b"different").is_err());
         assert!(read_bounded(&path, 7).is_err());
         let digest = crate::identity::sha256(b"original");
-        let mut file = File::open(&path).map_err(|error| error.to_string())?;
-        verify(&mut file, 8, &digest)?;
-        drop(file);
+        let verified = bonsai_artifacts::VerifiedFile::verify(&path, 8, &digest)
+            .map_err(|error| error.to_string())?;
+        drop(verified);
         fs::write(&path, b"tampered").map_err(|error| error.to_string())?;
-        let mut file = File::open(&path).map_err(|error| error.to_string())?;
-        assert!(verify(&mut file, 8, &digest).is_err());
-        drop(file);
+        assert!(matches!(
+            bonsai_artifacts::VerifiedFile::verify(&path, 8, &digest),
+            Err(bonsai_artifacts::ArtifactError::Identity)
+        ));
         fs::remove_file(&path)
             .and_then(|()| fs::remove_dir(&root))
             .map_err(|error| error.to_string())
