@@ -1255,7 +1255,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{CognitiveOptions, ReasoningEffort, event_channel};
+    use crate::client::{ReasoningEffort, event_channel};
+    use std::{collections::VecDeque, sync::mpsc};
 
     #[test]
     fn long_history_at_the_wire_limit_leaves_room_for_continuation() -> Result<()> {
@@ -1266,7 +1267,7 @@ mod tests {
         }
         pending.push(user_msg("Keep this latest question"));
         for reuse in [PromptReuse::Latest, PromptReuse::Disabled] {
-            let (_sender, commands) = std::sync::mpsc::channel();
+            let (_sender, commands) = mpsc::channel();
             let (events, incoming) = event_channel();
             let (answer, completion) = continue_after_token_limit(
                 &pending,
@@ -1293,7 +1294,6 @@ mod tests {
         }
         Ok(())
     }
-    use std::{collections::VecDeque, sync::mpsc};
 
     fn user_msg(content: &str) -> Message {
         Message {
@@ -1316,17 +1316,8 @@ mod tests {
     fn default_options(max_completion_tokens: u32) -> ResponseOptions {
         ResponseOptions {
             max_completion_tokens,
-            enable_thinking: false,
-            daisyrose_scale: None,
-            residual_projection: None,
-            cognitive: CognitiveOptions::default(),
             cognitive_controls: true,
-            system_appendix: None,
-            turn_appendix: None,
-            search_conversations: false,
-            request_logprobs: false,
-            temperature_nudge: 0.0,
-            reasoning_budget_override: None,
+            ..ResponseOptions::default()
         }
     }
 

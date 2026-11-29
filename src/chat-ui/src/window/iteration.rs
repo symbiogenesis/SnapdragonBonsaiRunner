@@ -1449,7 +1449,7 @@ mod tests {
             .ok_or_else(|| std::io::Error::other("retained draft missing"))?;
         assert!(!final_answer.token_limit);
         assert!(!final_answer.can_continue(&state.committed));
-        assert_eq!(final_answer.reasoning, "Original draft reasoning");
+        assert_eq!(final_answer.reasoning(), "Original draft reasoning");
         assert_eq!(
             final_answer.committed_index(&state.committed),
             state.committed.len().checked_sub(1)

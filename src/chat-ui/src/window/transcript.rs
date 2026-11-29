@@ -325,6 +325,11 @@ pub(super) struct Message {
 }
 
 impl Message {
+    #[cfg(test)]
+    pub(super) fn reasoning(&self) -> &str {
+        &self.reasoning
+    }
+
     pub(super) fn searchable_body(&self) -> (&'static str, &str) {
         match self.role {
             Role::User => ("user", &self.body),

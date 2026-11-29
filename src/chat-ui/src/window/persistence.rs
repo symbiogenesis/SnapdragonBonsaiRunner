@@ -1684,7 +1684,7 @@ mod tests {
                     &mut saved["active"]
                 };
                 let limit = if transcript {
-                    super::super::transcript::MAX_MESSAGES
+                    MAX_MESSAGES
                 } else {
                     client::MAX_STORED_HISTORY_MESSAGES
                 };
@@ -1868,7 +1868,7 @@ mod tests {
         assert!(latest[1].reasoning_content.as_deref() == Some(large_reasoning.as_str()));
         assert!(restored.transcript.messages[0].body == large_prompt);
         assert!(restored.transcript.messages[1].body == large_response);
-        assert!(restored.transcript.messages[1].reasoning == large_reasoning);
+        assert!(restored.transcript.messages[1].reasoning() == large_reasoning);
         assert!(!restored.model.is_generating());
         drop(restored);
         remove_recovery_directory(&directory)
