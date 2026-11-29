@@ -19,7 +19,7 @@ pub(super) fn regressions(arguments: &[OsString]) -> Result<String> {
     regressions::run(arguments)
 }
 
-const USAGE: &str = "bonsai-ci rust-select [--root PATH]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--github-release]";
+const USAGE: &str = "bonsai-ci rust-select [--root PATH]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native|AsrQualification] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--github-release]";
 const PHASES: &[&str] = &["fmt", "clippy", "doc", "test", "build"];
 const NATIVE_TARGET: &str = "aarch64-pc-windows-msvc";
 const TEST_SUFFIX: &[&str] = &[
@@ -129,7 +129,8 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
     options.phases.retain(|phase| seen.insert(phase.clone()));
     validate_focused_tests(&options, full_tests)?;
     if !["All", "Broker"].contains(&options.group.as_str())
-        || !["Foundation", "Compatibility", "Native"].contains(&options.profile.as_str())
+        || !["Foundation", "Compatibility", "Native", "AsrQualification"]
+            .contains(&options.profile.as_str())
         || options
             .phases
             .iter()
@@ -137,6 +138,13 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         || !(1..=3600).contains(&options.timeout_seconds)
     {
         return Err(USAGE.into());
+    }
+    if options.profile == "AsrQualification"
+        && (options.packages != ["bonsai-speech-asr"] || options.github_release)
+    {
+        return Err(
+            "AsrQualification requires only bonsai-speech-asr outside the Release workflow.".into(),
+        );
     }
     options.root = std::path::absolute(&options.root).map_err(|error| error.to_string())?;
     Ok(options)
@@ -425,7 +433,13 @@ fn arguments(
         arguments.push("--offline".into());
     }
     let selected_features = features(first, phase, profile);
-    if all_features(selected_features) {
+    if profile == "AsrQualification" {
+        arguments.extend([
+            "--no-default-features".into(),
+            "--features".into(),
+            "rust-qualification".into(),
+        ]);
+    } else if all_features(selected_features) {
         arguments.push("--all-features".into());
     } else if !selected_features.is_empty() {
         arguments.extend(["--features".into(), selected_features.join(",")]);

@@ -197,6 +197,7 @@
     "foundation": {
       "broker": "broker_checks",
       "speech": "speech_asr",
+      "speech-asr-rust": "speech_asr",
       "speech-tts": "speech_tts",
       "maintenance": "maintenance",
       "tools-package": "tools",

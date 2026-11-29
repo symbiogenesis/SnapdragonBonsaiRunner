@@ -88,6 +88,42 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
 }
 
 #[test]
+fn asr_qualification_plans_only_the_rust_only_feature_selection() -> Result<()> {
+    let selection = [
+        "rust-plan",
+        "--profile",
+        "AsrQualification",
+        "--package",
+        "bonsai-speech-asr",
+    ];
+    let mut command = selection.map(OsString::from).to_vec();
+    assert!(parse(&command[..3]).is_err());
+    for extra in [
+        ["--package", "bonsai-speech-tts"].as_slice(),
+        &["--github-release"],
+    ] {
+        let mut invalid = command.clone();
+        invalid.extend(extra.iter().map(OsString::from));
+        assert!(parse(&invalid).is_err());
+    }
+
+    command.extend(["--full-tests", "--build"].map(OsString::from));
+    let options = parse(&command)?;
+    let package = fixture("bonsai-speech-asr", false);
+    let checks = plan(&options, &[&package], PINNED_TOOLCHAIN)?;
+    assert_eq!(checks.len(), PHASES.len());
+    for check in checks {
+        assert!(!check.arguments.iter().any(|arg| arg == "--all-features"));
+        let selected = check
+            .arguments
+            .windows(3)
+            .any(|args| args == ["--no-default-features", "--features", "rust-qualification"]);
+        assert_eq!(selected, check.phase != "fmt", "{}", check.phase);
+    }
+    Ok(())
+}
+
+#[test]
 fn production_batches_preserve_explicit_package_coverage_and_release_policy() -> Result<()> {
     let root = crate::command::test_workspace_root();
     let packages = registry(&root)?;

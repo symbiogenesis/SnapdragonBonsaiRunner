@@ -250,6 +250,22 @@ jobs:
           lane: asr
           packages: '["bonsai-speech-asr"]'
           affected: ${{ needs.changes.outputs.packages }}
+  speech-asr-rust:
+    name: speech / asr rust qualification
+    if: needs.changes.outputs.speech == 'true' && contains(fromJSON(needs.changes.outputs.speech_lanes), 'asr')
+    needs: changes
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/check-rust
+        with:
+          lane: asr-rust
+          profile: AsrQualification
+          packages: '["bonsai-speech-asr"]'
+          affected: ${{ needs.changes.outputs.packages }}
   speech-tts:
     # TTS is entirely Rust and can start while the maintenance CLI is checked.
     name: speech / tts
@@ -269,7 +285,7 @@ jobs:
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
     if: always() && github.ref == 'refs/heads/main'
-    needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-tts, foundation-tests, release-integration]
+    needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-asr-rust, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:

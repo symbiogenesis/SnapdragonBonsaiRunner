@@ -109,7 +109,7 @@ function Get-LaneCachePatterns([string]$Lane) {
 }
 function Invoke-LanePhaseFixture([string]$BuildOnly) {
     $scratch=New-CiScratch 'bonsai-lane-phase-'; $original=@{}
-    $environment=@{BUILD_ONLY=$BuildOnly;INCREMENTAL='false';GITHUB_RELEASE_BUILD='false';BONSAI_CI_PATH='Invoke-CapturedLane';RUNNER_TEMP=$scratch;GITHUB_ENV=(Join-Path $scratch 'environment');GITHUB_WORKSPACE=$repository;BROKER_PACKAGES='["bonsai-tools"]';CARGO_TARGET_DIR=(Join-Path $scratch 'target')}
+    $environment=@{BUILD_ONLY=$BuildOnly;INCREMENTAL='false';GITHUB_RELEASE_BUILD='false';RUST_PROFILE='Foundation';BONSAI_CI_PATH='Invoke-CapturedLane';RUNNER_TEMP=$scratch;GITHUB_ENV=(Join-Path $scratch 'environment');GITHUB_WORKSPACE=$repository;BROKER_PACKAGES='["bonsai-tools"]';CARGO_TARGET_DIR=(Join-Path $scratch 'target')}
     foreach ($key in $environment.Keys) { $original[$key]=[Environment]::GetEnvironmentVariable($key) }
     try {
         foreach ($key in $environment.Keys) { [Environment]::SetEnvironmentVariable($key,$environment[$key]) }
@@ -155,11 +155,11 @@ function Invoke-ToolsEnvironmentFixture([object[]]$Scenarios) {
 }
 $cases=[ordered]@{
  lane_dependency_and_embedded_closures_hashed={
-    $lanes=@{ui=@('src/chat-ui');core=@('src/broker','src/speech-service');asr=@('src/speech-asr');tts=@('src/speech-tts');tools=@('tools/bonsai');maintenance=@('tools/bonsai','tools/ci','src/audio','src/artifacts','src/cpu-policy','src/windows-process','src/windows-credentials')}
+    $lanes=@{ui=@('src/chat-ui');core=@('src/broker','src/speech-service');asr=@('src/speech-asr');'asr-rust'=@('src/speech-asr');tts=@('src/speech-tts');tools=@('tools/bonsai');maintenance=@('tools/bonsai','tools/ci','src/audio','src/artifacts','src/cpu-policy','src/windows-process','src/windows-credentials')}
     foreach ($lane in $lanes.Keys) { $files=@(Get-RequiredToolsFiles $repository $lanes[$lane]); Assert-CiEqual @(Get-UncoveredToolsFiles $files @(Get-LaneCachePatterns $lane)) @() }
  }
  lane_audio_and_external_source_omissions_detected={
-    foreach ($lane in @('ui','core','asr','tts','tools','maintenance')) {
+    foreach ($lane in @('ui','core','asr','asr-rust','tts','tools','maintenance')) {
         $patterns=@(Get-LaneCachePatterns $lane); $path='src/audio/src/lib.rs'
         Assert-CiEqual @(Get-UncoveredToolsFiles @($path) $patterns) @()
         $reduced=@($patterns | Where-Object { -not [Management.Automation.WildcardPattern]::new($_).IsMatch($path) })

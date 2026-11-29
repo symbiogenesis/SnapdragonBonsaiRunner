@@ -215,6 +215,12 @@ before replacing default serving or removing native dependencies. Owning-crate
 build/link and miniature graph controls do not establish native arithmetic,
 transcript/state parity, microphone integration, quality, listening or resources.
 
+Foundation's `speech / asr rust qualification` job analyzes, documents, tests
+and links the Rust-only service and replay executable with
+`--no-default-features --features rust-qualification`. It runs without ASR
+native compiler provisioning, in a separate cache lane. Foundation requires
+this model-free verdict and the existing ASR job when it selects ASR.
+
 ### Independent numerical replay boundary
 
 `RustRecognizer::transcribe_observed` exposes the Rust provider's complete
