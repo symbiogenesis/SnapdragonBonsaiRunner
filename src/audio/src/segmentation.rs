@@ -16,11 +16,7 @@
 /// Window sizes have a two-sample minimum for unusually small sample rates.
 /// This is a deterministic energy heuristic, not a speech/accuracy guarantee.
 #[must_use]
-pub fn pcm16_pause_boundary(
-    data: &[u8],
-    sample_rate: u32,
-    minimum_samples: usize,
-) -> Option<usize> {
+fn pcm16_pause_boundary(data: &[u8], sample_rate: u32, minimum_samples: usize) -> Option<usize> {
     let (pcm, remainder) = data.as_chunks::<2>();
     if pcm.is_empty() || !remainder.is_empty() || sample_rate == 0 || minimum_samples == 0 {
         return None;
@@ -91,12 +87,12 @@ fn sample_energy(sample: [u8; 2]) -> u64 {
     u64::from(i16::from_le_bytes(sample).unsigned_abs()).pow(2)
 }
 
-/// Adaptive pause boundary selection combining the quiet-RMS baseline with
-/// [`crate::VoiceActivityDetector`] so steady low-frequency noise does not mask
-/// real pauses between speech segments.
+/// Select a pause boundary using quiet-RMS windows and a sub-band voice activity
+/// detector so steady low-frequency noise does not mask pauses between speech
+/// segments.
 ///
-/// Falls back to [`pcm16_pause_boundary`] when the sample rate is outside
-/// `8/16/32/48 kHz` or when the payload already contains a clear quiet pause.
+/// Uses the quiet-RMS boundary when the sample rate is outside `8/16/32/48 kHz`
+/// or when the payload already contains a clear quiet pause.
 #[must_use]
 pub fn pcm16_pause_boundary_adaptive(
     data: &[u8],

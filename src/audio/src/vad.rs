@@ -8,32 +8,20 @@ const MIN_BAND_FLOOR: f32 = 1.0e-8;
 const PCM16_INV_SCALE: f32 = 1.0 / 32768.0;
 
 /// Configuration for [`VoiceActivityDetector`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VadConfig {
+pub(super) struct VadConfig {
     /// PCM sample rate in Hz (`8_000`, `16_000`, `32_000`, or `48_000`).
-    pub sample_rate: u32,
+    pub(super) sample_rate: u32,
     /// Frame duration in milliseconds (`10`, `20`, or `30`).
-    pub frame_ms: u16,
+    pub(super) frame_ms: u16,
     /// Aggressiveness mode `0..=3` (higher requires stronger speech SNR).
-    pub aggressiveness: u8,
+    pub(super) aggressiveness: u8,
     /// Trailing active frames held as [`VadFrameStatus::Hangover`] after speech.
-    pub hangover_frames: usize,
-}
-
-impl Default for VadConfig {
-    fn default() -> Self {
-        Self {
-            sample_rate: 16_000,
-            frame_ms: 20,
-            aggressiveness: 2,
-            hangover_frames: 8,
-        }
-    }
+    pub(super) hangover_frames: usize,
 }
 
 /// Frame classification produced by [`VoiceActivityDetector::process_frame`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VadFrameStatus {
+pub(super) enum VadFrameStatus {
     /// Active voiced or unvoiced speech detected over background noise.
     Speech,
     /// Trailing hangover frame preserving consonant offsets after active speech.
@@ -42,17 +30,8 @@ pub enum VadFrameStatus {
     Silence,
 }
 
-impl VadFrameStatus {
-    /// Returns `true` when the frame carries speech or hangover continuity.
-    #[must_use]
-    pub const fn is_active(self) -> bool {
-        matches!(self, Self::Speech | Self::Hangover)
-    }
-}
-
 /// Streaming sub-band + minimum-statistics voice activity detector.
-#[derive(Clone, Debug)]
-pub struct VoiceActivityDetector {
+pub(super) struct VoiceActivityDetector {
     frame_samples: usize,
     aggressiveness: u8,
     hangover_limit: usize,
@@ -72,7 +51,7 @@ impl VoiceActivityDetector {
     /// Construct a detector for supported sample rates (`8/16/32/48 kHz`) and
     /// frame durations (`10/20/30 ms`), returning `None` if unsupported.
     #[must_use]
-    pub fn new(config: VadConfig) -> Option<Self> {
+    pub(super) fn new(config: VadConfig) -> Option<Self> {
         let rate = match config.sample_rate {
             8_000 | 16_000 | 32_000 | 48_000 => config.sample_rate,
             _ => return None,
@@ -117,23 +96,12 @@ impl VoiceActivityDetector {
 
     /// Expected PCM16 sample count per `process_frame` call.
     #[must_use]
-    pub const fn frame_samples(&self) -> usize {
+    pub(super) const fn frame_samples(&self) -> usize {
         self.frame_samples
     }
 
-    /// Clear filter states, hangover counters, and noise estimates.
-    pub fn reset(&mut self) {
-        self.hp_prev_in = 0.0;
-        self.hp_prev_out = 0.0;
-        self.lp_states = [0.0; 4];
-        self.noise_floor = [MIN_BAND_FLOOR; 4];
-        self.prev_energies = [MIN_BAND_FLOOR; 4];
-        self.frames_seen = 0;
-        self.hangover_remaining = 0;
-    }
-
     /// Classify one PCM16 frame, returning `None` if `frame.len() != frame_samples()`.
-    pub fn process_frame(&mut self, frame: &[i16]) -> Option<VadFrameStatus> {
+    pub(super) fn process_frame(&mut self, frame: &[i16]) -> Option<VadFrameStatus> {
         if frame.len() != self.frame_samples {
             return None;
         }
@@ -279,6 +247,13 @@ const fn u32_to_f32(value: u32) -> f32 {
 mod tests {
     use super::{VadConfig, VadFrameStatus, VoiceActivityDetector};
 
+    const CONFIG: VadConfig = VadConfig {
+        sample_rate: 16_000,
+        frame_ms: 20,
+        aggressiveness: 2,
+        hangover_frames: 8,
+    };
+
     #[allow(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
@@ -301,18 +276,18 @@ mod tests {
         assert!(
             VoiceActivityDetector::new(VadConfig {
                 sample_rate: 44_100,
-                ..VadConfig::default()
+                ..CONFIG
             })
             .is_none()
         );
         assert!(
             VoiceActivityDetector::new(VadConfig {
                 frame_ms: 25,
-                ..VadConfig::default()
+                ..CONFIG
             })
             .is_none()
         );
-        let mut vad = VoiceActivityDetector::new(VadConfig::default()).ok_or("default config")?;
+        let mut vad = VoiceActivityDetector::new(CONFIG).ok_or("test config")?;
         assert_eq!(vad.frame_samples(), 320);
         assert!(vad.process_frame(&[0; 160]).is_none());
         Ok(())
@@ -322,7 +297,7 @@ mod tests {
     fn vad_detects_speech_with_hangover_over_silence() -> Result<(), &'static str> {
         let mut vad = VoiceActivityDetector::new(VadConfig {
             hangover_frames: 3,
-            ..VadConfig::default()
+            ..CONFIG
         })
         .ok_or("vad config")?;
         let silence = vec![0_i16; 320];
@@ -357,7 +332,7 @@ mod tests {
     {
         let mut vad = VoiceActivityDetector::new(VadConfig {
             hangover_frames: 2,
-            ..VadConfig::default()
+            ..CONFIG
         })
         .ok_or("vad config")?;
         // -26 dBFS ~= 0.05 linear amplitude at 120 Hz steady hum.
