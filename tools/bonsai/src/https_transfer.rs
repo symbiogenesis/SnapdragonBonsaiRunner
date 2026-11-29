@@ -768,30 +768,9 @@ fn response_offset(
     Ok(start)
 }
 
-fn download_with(
-    agent: &Agent,
-    uri: &str,
-    file: &mut File,
-    offset: u64,
-    bytes: u64,
-    until: Instant,
-    cancelled: &AtomicBool,
-) -> crate::Result<()> {
-    download_with_mode(
-        agent,
-        uri,
-        file,
-        (offset, false),
-        bytes,
-        until,
-        cancelled,
-        None,
-    )
-}
-
 #[expect(
     clippy::too_many_arguments,
-    reason = "Single download helper shares framing, range validation, and optional progress callbacks."
+    reason = "Single download helper shares framing, range validation, and progress callbacks."
 )]
 fn download_with_mode(
     agent: &Agent,
@@ -801,7 +780,7 @@ fn download_with_mode(
     bytes: u64,
     until: Instant,
     cancelled: &AtomicBool,
-    mut on_progress: Option<&mut (dyn FnMut(u64, u64) + Send)>,
+    mut on_progress: impl FnMut(u64, u64),
 ) -> crate::Result<()> {
     let (offset, fresh) = mode;
     if bytes == 0 || offset >= bytes || file.metadata().map_err(|e| e.to_string())?.len() != offset
@@ -842,9 +821,7 @@ fn download_with_mode(
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
     let mut written = start;
-    if let Some(progress) = on_progress.as_deref_mut() {
-        progress(written, bytes);
-    }
+    on_progress(written, bytes);
     let mut buffer = vec![0; 64 * 1024];
     let mut reader = response.body_mut().as_reader();
     loop {
@@ -863,9 +840,7 @@ fn download_with_mode(
         file.write_all(&buffer[..count])
             .map_err(|e| e.to_string())?;
         written = end;
-        if let Some(progress) = on_progress.as_deref_mut() {
-            progress(written, bytes);
-        }
+        on_progress(written, bytes);
     }
     if written != bytes {
         return Err("Pinned download ended before its locked byte length.".into());
@@ -881,21 +856,7 @@ pub(crate) fn download(
     bytes: u64,
     until: Instant,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
-) -> crate::Result<()> {
-    validate_uri(uri)?;
-    owned(agent(), until, checkpoint, |agent, cancelled| {
-        download_with(agent, uri, file, offset, bytes, until, cancelled)
-    })
-}
-
-pub(crate) fn download_with_progress(
-    uri: &str,
-    file: &mut File,
-    offset: u64,
-    bytes: u64,
-    until: Instant,
-    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
-    on_progress: &mut (dyn FnMut(u64, u64) + Send),
+    on_progress: impl FnMut(u64, u64) + Send,
 ) -> crate::Result<()> {
     validate_uri(uri)?;
     owned(agent(), until, checkpoint, |agent, cancelled| {
@@ -907,7 +868,7 @@ pub(crate) fn download_with_progress(
             bytes,
             until,
             cancelled,
-            Some(on_progress),
+            on_progress,
         )
     })
 }
@@ -922,7 +883,16 @@ pub(crate) fn download_fresh(
 ) -> crate::Result<()> {
     validate_uri(uri)?;
     owned(agent(), until, checkpoint, |agent, cancelled| {
-        download_with_mode(agent, uri, file, (0, true), bytes, until, cancelled, None)
+        download_with_mode(
+            agent,
+            uri,
+            file,
+            (0, true),
+            bytes,
+            until,
+            cancelled,
+            |_, _| {},
+        )
     })
 }
 
@@ -1272,20 +1242,35 @@ mod tests {
 
     #[test]
     fn native_https_loopback_resumes_restarts_and_retains_bounded_partials() -> crate::Result<()> {
-        for (response, expected, success) in [
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nworld".as_slice(), b"helloworld".as_slice(), true),
-            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n0123456789", b"0123456789", true),
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 4-8/10\r\nConnection: close\r\n\r\nworld", b"hello", false),
-            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"", false),
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nwo", b"hellowo", false),
+        for (response, expected, success, progress_start) in [
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nworld".as_slice(), b"helloworld".as_slice(), true, Some(5)),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n0123456789", b"0123456789", true, Some(0)),
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 4-8/10\r\nConnection: close\r\n\r\nworld", b"hello", false, None),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"", false, Some(0)),
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nwo", b"hellowo", false, Some(5)),
         ] {
             let mut partial = Partial::new(b"hello")?;
+            let mut progress = Vec::new();
             let (result, request) = fixture(response, |agent, uri| {
-                Ok(download_with(&agent, uri, &mut partial.file, 5, 10, Instant::now() + Duration::from_secs(5), &AtomicBool::new(false)))
+                Ok(download_with_mode(
+                    &agent,
+                    uri,
+                    &mut partial.file,
+                    (5, false),
+                    10,
+                    Instant::now() + Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                    |written, total| progress.push((written, total)),
+                ))
             })?;
             assert_eq!(result.is_ok(), success, "{result:?}");
             assert!(request.to_ascii_lowercase().contains("range: bytes=5-"));
             assert_eq!(partial.bytes()?, expected);
+            assert_eq!(progress.first().copied(), progress_start.map(|start| (start, 10)));
+            assert!(progress.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            if success {
+                assert_eq!(progress.last(), Some(&(10, 10)));
+            }
         }
         Ok(())
     }
@@ -1297,7 +1282,18 @@ mod tests {
             (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\ndata".as_slice(),false),
         ] {
             let mut partial=Partial::new(b"")?;
-            let (result,_) = fixture(response,|agent,uri|Ok(download_with_mode(&agent,uri,&mut partial.file,(0,true),4,Instant::now()+Duration::from_secs(5),&AtomicBool::new(false),None)))?;
+            let (result, _) = fixture(response, |agent, uri| {
+                Ok(download_with_mode(
+                    &agent,
+                    uri,
+                    &mut partial.file,
+                    (0, true),
+                    4,
+                    Instant::now() + Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                    |_, _| {},
+                ))
+            })?;
             assert_eq!(result.is_ok(),success);
             assert_eq!(partial.bytes()?,if success{b"data".as_slice()}else{b"".as_slice()});
         }
@@ -1384,14 +1380,15 @@ mod tests {
             );
             let mut partial = Partial::new(b"hello")?;
             let (result, _) = fixture(response.as_bytes(), |agent, uri| {
-                Ok(download_with(
+                Ok(download_with_mode(
                     &agent,
                     uri,
                     &mut partial.file,
-                    5,
+                    (5, false),
                     10,
                     Instant::now() + Duration::from_secs(5),
                     &AtomicBool::new(false),
+                    |_, _| {},
                 ))
             })?;
             assert_eq!(result, Err("Duplicate HTTP response header.".into()));
