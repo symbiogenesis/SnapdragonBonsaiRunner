@@ -2276,4 +2276,59 @@ mod persistence_tests {
         transcript.append(" tail", false);
         assert_eq!(transcript.messages[0].content_epoch, 1);
     }
+
+    #[test]
+    fn streaming_completion_reconciles_cross_document_links_and_find_matches()
+    -> Result<(), &'static str> {
+        use egui_kittest::Harness;
+
+        let mut transcript = Transcript::default();
+        transcript.push(Role::User, "Prompt".to_owned());
+        transcript.push(Role::Assistant, String::new());
+        transcript.append("See [ref] here.\n\nActive needle", false);
+
+        let mut chat = Harness::builder()
+            .with_size([640.0, 480.0])
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|context| {
+                crate::window::appearance::configure_fonts(context);
+                context.add_font_provider(crate::window::test_font_provider());
+            })
+            .build_ui_state(
+                |ui, transcript: &mut Transcript| {
+                    egui::ScrollArea::vertical().show_viewport(ui, |ui, viewport| {
+                        transcript.show(ui, 600.0, viewport, None, false);
+                    });
+                },
+                transcript,
+            );
+        chat.run();
+
+        chat.state_mut()
+            .append("\n\n[ref]: https://example.com", false);
+        chat.run();
+        if let Some(message) = chat.state_mut().messages.last_mut() {
+            message.pending = false;
+        }
+        chat.state_mut().find_query("needle");
+        chat.run();
+
+        let message = chat.state().messages.last().ok_or("missing assistant")?;
+        let cache = message.cache.as_ref().ok_or("missing cache")?;
+        let rendered: String = cache
+            .segments
+            .iter()
+            .filter_map(|seg| match seg {
+                CachedSegment::Text(text) => Some(text.body.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(rendered.contains("See ref here."));
+        assert!(rendered.contains("Active needle"));
+        assert!(!rendered.contains("[ref]"));
+        assert_eq!(rendered, "See ref here.\n\nActive needle\n\n");
+        let found = message.body.find("needle").ok_or("missing needle")?;
+        assert!(cache.text_offset_y(found).is_some());
+        Ok(())
+    }
 }

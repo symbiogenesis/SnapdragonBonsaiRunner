@@ -15,6 +15,7 @@ const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 const MAX_STYLE_SPANS: usize = 16_384;
 const MAX_RENDERED_BYTES: usize = 4 * MAX_MARKDOWN_BYTES;
 
+#[derive(Clone)]
 struct Mapping {
     source: Range<usize>,
     display: Range<usize>,
@@ -626,8 +627,440 @@ fn parsed_ends_in_code_block(parsed: &wire::TextSegment) -> bool {
     parsed.spans.last().is_some_and(|span| span.is_code_block())
 }
 
+pub(in crate::window::transcript) struct ParsedDocument {
+    parts: Vec<Arc<wire::Document>>,
+    has_images: bool,
+    segment_count: usize,
+}
+
+impl ParsedDocument {
+    fn from_single(doc: Arc<wire::Document>) -> Self {
+        let has_images = doc
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, wire::Segment::Image(_)));
+        let segment_count = doc.segments.len();
+        Self {
+            parts: vec![doc],
+            has_images,
+            segment_count,
+        }
+    }
+
+    fn from_parts(settled: &[Arc<wire::Document>], tail: Arc<wire::Document>) -> Self {
+        let mut parts = Vec::with_capacity(settled.len() + 1);
+        let mut has_images = false;
+        let mut segment_count = 0_usize;
+        for doc in settled {
+            has_images |= doc
+                .segments
+                .iter()
+                .any(|segment| matches!(segment, wire::Segment::Image(_)));
+            segment_count += doc.segments.len();
+            parts.push(Arc::clone(doc));
+        }
+        has_images |= tail
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, wire::Segment::Image(_)));
+        segment_count += tail.segments.len();
+        parts.push(tail);
+        Self {
+            parts,
+            has_images,
+            segment_count,
+        }
+    }
+
+    fn segments(&self) -> impl Iterator<Item = &wire::Segment> {
+        self.parts.iter().flat_map(|doc| doc.segments.iter())
+    }
+
+    fn last_segment(&self) -> Option<&wire::Segment> {
+        self.parts.last().and_then(|doc| doc.segments.last())
+    }
+
+    fn last_text(&self) -> Option<&wire::TextSegment> {
+        self.parts.iter().rev().find_map(|doc| {
+            doc.segments.iter().rev().find_map(|segment| match segment {
+                wire::Segment::Text(layout) => Some(layout),
+                wire::Segment::Image(_) => None,
+            })
+        })
+    }
+
+    const fn has_images(&self) -> bool {
+        self.has_images
+    }
+
+    const fn segment_count(&self) -> usize {
+        self.segment_count
+    }
+}
+
+fn rebase_source_map(map: &mut Arc<SourceMap>, offset: usize) {
+    if offset == 0 {
+        return;
+    }
+    if let Some(inner) = Arc::get_mut(map) {
+        for entry in &mut inner.entries {
+            entry.source.start += offset;
+            entry.source.end += offset;
+        }
+    } else {
+        let entries = map
+            .entries
+            .iter()
+            .map(|entry| Mapping {
+                source: (entry.source.start + offset)..(entry.source.end + offset),
+                display: entry.display.clone(),
+                verbatim: entry.verbatim,
+            })
+            .collect();
+        *map = Arc::new(SourceMap {
+            entries,
+            display_bytes: map.display_bytes,
+        });
+    }
+}
+
+fn clone_text_segment_with_offset(seg: &wire::TextSegment, offset: usize) -> wire::TextSegment {
+    let entries = seg
+        .source_map
+        .entries
+        .iter()
+        .map(|entry| Mapping {
+            source: (entry.source.start + offset)..(entry.source.end + offset),
+            display: entry.display.clone(),
+            verbatim: entry.verbatim,
+        })
+        .collect();
+    wire::TextSegment {
+        text: seg.text.clone(),
+        spans: seg.spans.clone(),
+        source_map: Arc::new(SourceMap {
+            entries,
+            display_bytes: seg.source_map.display_bytes,
+        }),
+    }
+}
+
+fn rebase_document(doc: Arc<wire::Document>, offset: usize) -> Arc<wire::Document> {
+    if offset == 0 {
+        return doc;
+    }
+    match Arc::try_unwrap(doc) {
+        Ok(mut owned) => {
+            for segment in &mut owned.segments {
+                if let wire::Segment::Text(text) = segment {
+                    rebase_source_map(&mut text.source_map, offset);
+                }
+            }
+            Arc::new(owned)
+        }
+        Err(shared) => {
+            let segments = shared
+                .segments
+                .iter()
+                .map(|segment| match segment {
+                    wire::Segment::Text(text) => {
+                        wire::Segment::Text(clone_text_segment_with_offset(text, offset))
+                    }
+                    wire::Segment::Image(image) => wire::Segment::Image(image.clone()),
+                })
+                .collect();
+            Arc::new(wire::Document { segments })
+        }
+    }
+}
+
+fn is_list_marker(after_indent: &str) -> bool {
+    let bytes = after_indent.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if matches!(first, b'-' | b'*' | b'+') {
+        return bytes
+            .get(1)
+            .is_none_or(|&next| matches!(next, b' ' | b'\t' | b'\r' | b'\n'));
+    }
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if !(1..=9).contains(&digits) {
+        return false;
+    }
+    matches!(bytes.get(digits), Some(b'.' | b')'))
+        && bytes
+            .get(digits + 1)
+            .is_none_or(|&next| matches!(next, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+/// Returns strictly increasing byte offsets inside `suffix` that begin a new
+/// top-level block immediately after a complete blank-line separator, outside
+/// open fenced code blocks, lists, blockquotes, indented code, and tables.
+fn safe_top_level_splits(suffix: &str) -> Vec<usize> {
+    let mut splits = Vec::new();
+    let mut offset = 0_usize;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut in_list = false;
+    let mut in_blockquote = false;
+    let mut in_indented_code = false;
+    let mut prev_was_table = false;
+    let mut saw_non_blank = false;
+    let mut saw_blank_gap = false;
+
+    for line in suffix.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+
+        if let Some((fence_ch, fence_len)) = fence {
+            if let Some((ch, count, after)) = fence_marker(line)
+                && ch == fence_ch
+                && count >= fence_len
+                && after
+                    .bytes()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+            {
+                fence = None;
+            }
+            saw_non_blank = true;
+            saw_blank_gap = false;
+            continue;
+        }
+
+        if line
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            if line.ends_with('\n') && saw_non_blank {
+                saw_blank_gap = true;
+            }
+            continue;
+        }
+
+        let leading_spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+        let starts_with_tab = line.starts_with('\t');
+        let is_indented_code_line = starts_with_tab || leading_spaces >= 4;
+        let is_indented_any = starts_with_tab || leading_spaces >= 1;
+        let trimmed = if leading_spaces <= 3 {
+            &line[leading_spaces..]
+        } else {
+            ""
+        };
+        let opening_fence =
+            fence_marker(line).filter(|&(ch, _, info)| ch == b'~' || !info.contains('`'));
+        let is_blockquote_line = leading_spaces <= 3 && trimmed.starts_with('>');
+        let is_list_line = leading_spaces <= 3 && is_list_marker(trimmed);
+        let is_table_line = line.contains('|');
+
+        if saw_blank_gap {
+            let blocked = (in_list && (is_indented_any || is_list_line))
+                || (in_blockquote && is_blockquote_line)
+                || (in_indented_code && is_indented_code_line)
+                || (prev_was_table && is_table_line);
+            if !blocked {
+                splits.push(line_start);
+                in_list = false;
+                in_blockquote = false;
+                in_indented_code = false;
+            }
+            saw_blank_gap = false;
+        }
+
+        saw_non_blank = true;
+        if let Some((ch, count, _)) = opening_fence {
+            fence = Some((ch, count));
+            if !in_list {
+                in_indented_code = false;
+            }
+            prev_was_table = false;
+        } else if is_list_line {
+            in_list = true;
+            in_blockquote = false;
+            in_indented_code = false;
+            prev_was_table = false;
+        } else if is_blockquote_line {
+            in_blockquote = true;
+            in_indented_code = false;
+            prev_was_table = false;
+        } else if is_indented_code_line && !in_list {
+            in_indented_code = true;
+            prev_was_table = false;
+        } else {
+            prev_was_table = !in_list && !in_blockquote && is_table_line;
+        }
+    }
+
+    splits
+}
+
+fn slice_text_segment_prefix(
+    seg: &wire::TextSegment,
+    display_end: usize,
+    map_end: usize,
+) -> Option<wire::TextSegment> {
+    if display_end == 0 || !seg.text.is_char_boundary(display_end) {
+        return None;
+    }
+    let text = seg.text[..display_end].to_owned();
+    let mut spans = Vec::new();
+    for &span in &seg.spans {
+        if span.start >= display_end {
+            break;
+        }
+        let mut clipped = span;
+        clipped.end = span.end.min(display_end);
+        if clipped.start < clipped.end {
+            spans.push(clipped);
+        }
+    }
+    if spans.last().is_none_or(|span| span.end != display_end) {
+        return None;
+    }
+    let entries = seg.source_map.entries[..map_end]
+        .iter()
+        .map(|entry| Mapping {
+            source: entry.source.clone(),
+            display: entry.display.clone(),
+            verbatim: entry.verbatim,
+        })
+        .collect();
+    Some(wire::TextSegment {
+        text,
+        spans,
+        source_map: Arc::new(SourceMap {
+            entries,
+            display_bytes: display_end,
+        }),
+    })
+}
+
+fn slice_text_at_source_split(
+    seg: &wire::TextSegment,
+    abs_split: usize,
+) -> Option<wire::TextSegment> {
+    let entries = &seg.source_map.entries;
+    let map_idx = entries.partition_point(|entry| entry.source.end <= abs_split);
+    if map_idx == 0 || map_idx >= entries.len() {
+        return None;
+    }
+    if entries[map_idx].source.start < abs_split {
+        return None;
+    }
+    let prev_display_end = entries[map_idx - 1].display.end;
+    let next_display_start = entries[map_idx].display.start;
+    let blocks = parsed_block_ranges(seg);
+    let mut matching_end = None;
+    let mut match_count = 0_usize;
+    for pair in blocks.windows(2) {
+        let (_, c_end) = pair[0];
+        let (next_start, _) = pair[1];
+        if c_end >= prev_display_end && next_start <= next_display_start {
+            matching_end = Some(c_end);
+            match_count += 1;
+        }
+    }
+    if match_count != 1 {
+        return None;
+    }
+    slice_text_segment_prefix(seg, matching_end?, map_idx)
+}
+
+fn slice_doc_prefix(
+    suffix: &str,
+    base_offset: usize,
+    doc: &wire::Document,
+    rel_split: usize,
+) -> Option<wire::Document> {
+    let abs_split = base_offset + rel_split;
+    let mut out_segments = Vec::new();
+    for (seg_idx, segment) in doc.segments.iter().enumerate() {
+        match segment {
+            wire::Segment::Text(text_seg) => {
+                let entries = &text_seg.source_map.entries;
+                let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+                    return None;
+                };
+                if first.source.start >= abs_split {
+                    return (!out_segments.is_empty()).then_some(wire::Document {
+                        segments: out_segments,
+                    });
+                }
+                if last.source.end <= abs_split {
+                    if seg_idx + 1 == doc.segments.len() {
+                        return None;
+                    }
+                    out_segments.push(wire::Segment::Text(clone_text_segment_with_offset(
+                        text_seg, 0,
+                    )));
+                    continue;
+                }
+                let prefix_seg = slice_text_at_source_split(text_seg, abs_split)?;
+                out_segments.push(wire::Segment::Text(prefix_seg));
+                return Some(wire::Document {
+                    segments: out_segments,
+                });
+            }
+            wire::Segment::Image(image) => {
+                let next_text_abs =
+                    doc.segments[seg_idx + 1..]
+                        .iter()
+                        .find_map(|later| match later {
+                            wire::Segment::Text(text) => text.source_map.first_source_start(),
+                            wire::Segment::Image(_) => None,
+                        });
+                match next_text_abs {
+                    Some(next_start) if next_start <= abs_split => {
+                        out_segments.push(wire::Segment::Image(image.clone()));
+                    }
+                    Some(next_start) => {
+                        let next_rel = next_start.checked_sub(base_offset)?;
+                        if suffix.get(rel_split..next_rel)?.contains(&*image.svg) {
+                            return (!out_segments.is_empty()).then_some(wire::Document {
+                                segments: out_segments,
+                            });
+                        }
+                        if suffix.get(..rel_split)?.contains(&*image.svg) {
+                            out_segments.push(wire::Segment::Image(image.clone()));
+                        } else {
+                            return None;
+                        }
+                    }
+                    None => {
+                        if suffix.get(rel_split..)?.contains(&*image.svg)
+                            && !suffix.get(..rel_split)?.contains(&*image.svg)
+                        {
+                            return (!out_segments.is_empty()).then_some(wire::Document {
+                                segments: out_segments,
+                            });
+                        }
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_settled_prefix(
+    suffix: &str,
+    base_offset: usize,
+    suffix_doc: &wire::Document,
+) -> Option<(usize, Arc<wire::Document>)> {
+    let splits = safe_top_level_splits(suffix);
+    for &rel_split in splits.iter().rev() {
+        if let Some(doc) = slice_doc_prefix(suffix, base_offset, suffix_doc, rel_split) {
+            return Some((base_offset + rel_split, Arc::new(doc)));
+        }
+    }
+    None
+}
+
 pub(super) struct PrefixAnchor {
-    pub(super) doc: Arc<wire::Document>,
+    pub(super) doc: Arc<ParsedDocument>,
     pub(super) prefix_segments: usize,
     pub(super) prefix_images: usize,
     last_block_display_start: usize,
@@ -1140,17 +1573,13 @@ pub(super) fn layout_document_tail(
     {
         return None;
     }
-    let has_images = anchor
-        .doc
-        .segments
-        .iter()
-        .any(|segment| matches!(segment, wire::Segment::Image(_)));
+    let has_images = anchor.doc.has_images();
     let style = RenderStyle {
         width,
         text_size,
         visuals,
     };
-    match anchor.doc.segments.last()? {
+    match anchor.doc.last_segment()? {
         wire::Segment::Text(last_text) => {
             let min_source = last_text
                 .source_map
@@ -1188,8 +1617,9 @@ pub(super) fn layout_document_tail(
             ));
             tail.append_remaining(style, &renderer.normal, &mut layouts);
             let mut rendered = Vec::with_capacity(layouts.len());
+            let allow_empty = anchor.prefix_segments == 0 && !has_images && !generating;
             for out in layouts {
-                if !out.job.text.is_empty() || (!has_images && !generating) {
+                if !out.job.text.is_empty() || allow_empty {
                     rendered.push(BodySegment::Text(out));
                 }
             }
@@ -1223,7 +1653,7 @@ pub(super) fn layout_document(
     text_size: f32,
     visuals: &egui::Visuals,
     matches: &[search::Match],
-    parsed: Option<(&Arc<wire::Document>, usize)>,
+    parsed: Option<(&Arc<ParsedDocument>, usize)>,
     streaming_visible_prefix: Option<usize>,
     streaming_chunks: bool,
     previous_segments: Option<&[super::CachedSegment]>,
@@ -1276,14 +1706,11 @@ pub(super) fn layout_document(
     if prefix_len > effective_body.len() || !effective_body.is_char_boundary(prefix_len) {
         return plain_doc(body, false);
     }
-    let last_text = doc.segments.iter().rev().find_map(|segment| match segment {
-        wire::Segment::Text(layout) => Some(layout),
-        wire::Segment::Image(_) => None,
-    });
+    let last_text = doc.last_text();
     let tail_start = compute_tail_start(effective_body, prefix_len, last_text);
     let match_unmapped = matches.iter().any(|found| {
         if found.range.end <= tail_start {
-            !doc.segments.iter().any(|segment| {
+            !doc.segments().any(|segment| {
                 matches!(segment, wire::Segment::Text(layout) if layout.source_map.covers_exact(&found.range))
             })
         } else {
@@ -1294,12 +1721,10 @@ pub(super) fn layout_document(
         return plain_doc(body, false);
     }
 
-    let has_images = doc
-        .segments
-        .iter()
-        .any(|segment| matches!(segment, wire::Segment::Image(_)));
-    let ends_with_text = matches!(doc.segments.last(), Some(wire::Segment::Text(_)));
-    let mut rendered = Vec::with_capacity(doc.segments.len() + 1);
+    let has_images = doc.has_images();
+    let total_segments = doc.segment_count();
+    let ends_with_text = matches!(doc.last_segment(), Some(wire::Segment::Text(_)));
+    let mut rendered = Vec::with_capacity(total_segments + 1);
     let mut prefix_segments = 0_usize;
     let mut prefix_images = 0_usize;
     let mut last_anchor = LastBlockAnchor {
@@ -1310,10 +1735,10 @@ pub(super) fn layout_document(
     let mut match_cursor = 0_usize;
     let mut prev_cursor = 0_usize;
 
-    for (index, segment) in doc.segments.iter().enumerate() {
+    for (index, segment) in doc.segments().enumerate() {
         match segment {
             wire::Segment::Text(layout) => {
-                let is_last = index + 1 == doc.segments.len();
+                let is_last = index + 1 == total_segments;
                 while matches
                     .get(match_cursor)
                     .is_some_and(|found| found.range.end <= tail_start)
@@ -1358,12 +1783,11 @@ pub(super) fn layout_document(
                     };
                     let (chunks, blk_anchor) =
                         renderer.render_chunked(tail.as_ref(), previous_segments, &mut prev_cursor);
+                    let allow_empty = rendered.is_empty() && is_last && !has_images && !generating;
                     let chunk_non_empty = |out: &BodySegment| match out {
-                        BodySegment::Text(layout) => {
-                            !layout.job.text.is_empty() || (!has_images && !generating)
-                        }
+                        BodySegment::Text(layout) => !layout.job.text.is_empty() || allow_empty,
                         BodySegment::ReusedText(reused) => {
-                            !reused.body.job.text.is_empty() || (!has_images && !generating)
+                            !reused.body.job.text.is_empty() || allow_empty
                         }
                         BodySegment::Image { .. } => true,
                     };
@@ -1453,4 +1877,114 @@ pub(super) fn layout_document(
 
 pub(super) fn code_panels(galley: &egui::Galley) -> Arc<[egui::Rect]> {
     presentation::code_panels(galley)
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    fn decode_doc(source: &str) -> Arc<wire::Document> {
+        Arc::new(
+            wire::decode(source, &parse_wire(source)).unwrap_or_else(|| wire::Document {
+                segments: Vec::new(),
+            }),
+        )
+    }
+
+    #[test]
+    fn settled_prefix_splitting_respects_fences_lists_blockquotes_and_tables() {
+        // Open fenced code block with blank line inside must NOT split prematurely.
+        assert!(safe_top_level_splits("```rust\nlet x = 1;\n\nlet y = 2;").is_empty());
+
+        // Closed fenced code block splits only after closing fence + blank line + next block.
+        let closed_fence = "```rust\nlet x = 1;\n\nlet y = 2;\n```\n\nAfter";
+        assert_eq!(
+            safe_top_level_splits(closed_fence),
+            vec![closed_fence.find("After").unwrap_or_default()]
+        );
+
+        // Nested list with blank lines and indented continuation must NOT split inside the list.
+        let nested_list = "- first\n  - nested\n\n    continuation\n\n- second\n\nAfter list";
+        assert_eq!(
+            safe_top_level_splits(nested_list),
+            vec![nested_list.find("After list").unwrap_or_default()]
+        );
+
+        // Blockquotes with internal/adjacent quote paragraphs must NOT split prematurely.
+        let quotes = "> line 1\n>\n> line 2\n\n> second quote\n\nAfter quote";
+        assert_eq!(
+            safe_top_level_splits(quotes),
+            vec![quotes.find("After quote").unwrap_or_default()]
+        );
+
+        // Table splits only after blank line + following block.
+        let table = "| A | B |\n| - | - |\n| 1 | 2 |\n\nAfter table";
+        assert_eq!(
+            safe_top_level_splits(table),
+            vec![table.find("After table").unwrap_or_default()]
+        );
+    }
+
+    #[test]
+    fn settled_prefix_rebase_and_find_matches_across_settled_and_tail_blocks()
+    -> Result<(), &'static str> {
+        let full = "# Heading 界\n\nSettled **needle** block.\n\nActive **needle** tail";
+        let full_doc = decode_doc(full);
+        let (settled_len, settled_doc) =
+            extract_settled_prefix(full, 0, &full_doc).ok_or("expected settled split")?;
+        assert_eq!(&full[settled_len..], "Active **needle** tail");
+
+        let suffix = &full[settled_len..];
+        let rebased_suffix = rebase_document(decode_doc(suffix), settled_len);
+        let merged = Arc::new(ParsedDocument::from_parts(&[settled_doc], rebased_suffix));
+
+        let first_needle = full.find("needle").ok_or("missing first needle")?;
+        let second_needle = full.rfind("needle").ok_or("missing second needle")?;
+        let matches = [
+            search::Match {
+                message: 1,
+                range: first_needle..first_needle + "needle".len(),
+            },
+            search::Match {
+                message: 1,
+                range: second_needle..second_needle + "needle".len(),
+            },
+        ];
+        let visuals = egui::Visuals::dark();
+        let (segments, generating, _) = layout_document(
+            full,
+            true,
+            600.0,
+            16.0,
+            &visuals,
+            &matches,
+            Some((&merged, full.len())),
+            None,
+            true,
+            None,
+        );
+        assert!(!generating);
+        assert_eq!(segments.len(), 3);
+        let BodySegment::Text(settled_layout) = &segments[1] else {
+            return Err("expected settled text layout");
+        };
+        let BodySegment::Text(tail_layout) = &segments[2] else {
+            return Err("expected tail text layout");
+        };
+        assert_eq!(
+            settled_layout
+                .job
+                .text
+                .get(settled_layout.source_map.range(matches[0].range.clone())),
+            Some("needle")
+        );
+        assert_eq!(
+            tail_layout
+                .job
+                .text
+                .get(tail_layout.source_map.range(matches[1].range.clone())),
+            Some("needle")
+        );
+        Ok(())
+    }
 }
