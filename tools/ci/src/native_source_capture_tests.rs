@@ -52,7 +52,7 @@ impl Scratch {
 fn fixture_execute(
     value: Value,
     invoke: impl FnMut(
-        &CommandUnit,
+        &TranslationUnitCommands,
         &[String],
         &str,
         Instant,
@@ -71,7 +71,7 @@ fn fixture_execute(
 }
 
 fn synthesize(
-    unit: &CommandUnit,
+    unit: &TranslationUnitCommands,
     _: &[String],
     name: &str,
     _: Instant,
@@ -221,7 +221,7 @@ fn native_source_capture_refuses_existing_evidence_and_unreviewed_request() -> T
     );
     let mut changed = request;
     changed["units"][0]["compilerExitCode"] = json!(0);
-    assert!(serde_json::from_value::<Execution>(changed).is_err());
+    assert!(serde_json::from_value::<CaptureRequest>(changed).is_err());
     Ok(())
 }
 
@@ -255,7 +255,7 @@ fn native_source_capture_missing_outputs_and_foreign_cleanup_reject() -> TestRes
 
 #[test]
 fn native_source_capture_original_clock_charges_setup_and_fractional_expiry() -> TestResult {
-    let clock = Clock {
+    let clock = OwnerClock {
         started_unix_milliseconds: 1000,
         started_tick: 1000,
         tick_frequency: 1000,
@@ -264,14 +264,14 @@ fn native_source_capture_original_clock_charges_setup_and_fractional_expiry() ->
         budget_reason: None,
     };
     assert_eq!(
-        remaining(&clock, 2000, 31001, 1000)?,
+        remaining_work_allowance(&clock, 2000, 31001, 1000)?,
         Duration::from_millis(239999)
     );
-    assert!(remaining(&clock, 271000, 2000, 1000).is_err());
-    assert!(remaining(&clock, 2000, 271001, 1000).is_err());
-    assert!(remaining(&clock, 999, 2000, 1000).is_err());
-    assert!(remaining(&clock, 2000, 999, 1000).is_err());
-    assert!(remaining(&clock, 2000, 2000, 999).is_err());
+    assert!(remaining_work_allowance(&clock, 271000, 2000, 1000).is_err());
+    assert!(remaining_work_allowance(&clock, 2000, 271001, 1000).is_err());
+    assert!(remaining_work_allowance(&clock, 999, 2000, 1000).is_err());
+    assert!(remaining_work_allowance(&clock, 2000, 999, 1000).is_err());
+    assert!(remaining_work_allowance(&clock, 2000, 2000, 999).is_err());
     Ok(())
 }
 
@@ -279,7 +279,7 @@ fn native_source_capture_original_clock_charges_setup_and_fractional_expiry() ->
 #[test]
 fn native_source_capture_supervision_preserves_failed_root_and_expired_start() -> TestResult {
     let scratch = Scratch::new()?;
-    let request: Execution = serde_json::from_value(scratch.request()?)?;
+    let request: CaptureRequest = serde_json::from_value(scratch.request()?)?;
     let executable = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .ok_or("Missing SystemRoot")?
@@ -343,7 +343,7 @@ fn native_source_capture_deadline_reaches_intake_collector_and_verifier() -> Tes
             .identity(missing.to_string_lossy().into_owned(), MAX_FILE)
             .map(|_| ())
     ));
-    let request: Execution = serde_json::from_value(scratch.request()?)?;
+    let request: CaptureRequest = serde_json::from_value(scratch.request()?)?;
     assert!(deadline_error(preflight(&request, expired).map(|_| ())));
     assert!(deadline_error(
         assemble_until(

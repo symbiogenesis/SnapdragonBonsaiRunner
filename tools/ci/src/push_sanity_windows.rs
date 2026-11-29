@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 
-use super::{Selection, Update, selection};
+use super::{RefUpdate, Selection, select_checks};
 use crate::Result;
 
 #[derive(serde::Serialize)]
@@ -35,7 +35,7 @@ const PUSH_CACHE_INCREMENTAL_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 #[cfg(not(test))]
 const PUSH_CACHE_HARD_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
-struct Work {
+struct PushCheckSession {
     directory: PathBuf,
     started: Instant,
     sequence: usize,
@@ -49,7 +49,7 @@ struct Work {
     pruned_target_cache: bool,
 }
 
-impl Drop for Work {
+impl Drop for PushCheckSession {
     fn drop(&mut self) {
         let in_temp = super::canonical_path(std::env::temp_dir())
             .is_ok_and(|temp| self.directory.starts_with(&temp))
@@ -60,7 +60,7 @@ impl Drop for Work {
     }
 }
 
-impl Work {
+impl PushCheckSession {
     fn command(
         &mut self,
         root: &Path,
@@ -242,29 +242,31 @@ impl Work {
     fn outgoing_tips(
         &mut self,
         root: &Path,
-        updates: &[Update],
+        updates: &[RefUpdate],
         reuse_tree: bool,
     ) -> Result<BTreeMap<String, OutgoingTip>> {
         // Resolve required local tips before attempting optional remote bases.
         let mut peeled = BTreeMap::new();
         for update in updates {
-            if let std::collections::btree_map::Entry::Vacant(entry) = peeled.entry(&update.tip) {
-                entry.insert(Some(self.peel_commit(root, &update.tip)?));
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                peeled.entry(&update.local_oid)
+            {
+                entry.insert(Some(self.peel_commit(root, &update.local_oid)?));
             }
         }
 
         let mut bases_by_commit = BTreeMap::<String, BTreeSet<Option<String>>>::new();
         for update in updates {
             let commit = peeled
-                .get(&update.tip)
+                .get(&update.local_oid)
                 .and_then(Option::as_ref)
                 .ok_or("Missing peeled local push tip.")?
                 .clone();
-            let base = peeled.entry(&update.base).or_insert_with(|| {
-                if update.base.bytes().all(|byte| byte == b'0') {
+            let base = peeled.entry(&update.remote_oid).or_insert_with(|| {
+                if update.remote_oid.bytes().all(|byte| byte == b'0') {
                     None
                 } else {
-                    self.peel_commit(root, &update.base).ok()
+                    self.peel_commit(root, &update.remote_oid).ok()
                 }
             });
             let bases = bases_by_commit.entry(commit.clone()).or_default();
@@ -360,7 +362,7 @@ impl Work {
     }
 
     fn checks(&mut self, root: &Path, source: &Path, paths: &[String]) -> Result<()> {
-        let plan = selection(paths);
+        let plan = select_checks(paths);
         if !plan.markdown.is_empty() {
             super::super::push_markdown::check(source, &plan.markdown)?;
         }
@@ -1638,7 +1640,7 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
         std::process::id()
     ));
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
-    let mut work = Work {
+    let mut work = PushCheckSession {
         directory,
         started,
         sequence: 0,
@@ -1671,13 +1673,13 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
             work.bounded_command(root, "pwsh.exe", &arguments, BTreeMap::new(), WORK_LIMIT)?;
         String::from_utf8(output).map_err(|error| error.to_string())
     })();
-    finalize_with_cleanup(result, Work::remove_entry(&work.directory))
+    finalize_with_cleanup(result, PushCheckSession::remove_entry(&work.directory))
 }
 
 pub(super) fn check(
     root: &Path,
     policy: &Path,
-    updates: &[Update],
+    updates: &[RefUpdate],
     bootstrap_milliseconds: u64,
 ) -> Result<String> {
     if !cfg!(target_arch = "aarch64") {
@@ -1697,7 +1699,7 @@ pub(super) fn check(
     let directory = temporary.join(format!("bonsai-push-sanity-{}-{nonce}", std::process::id()));
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let before = bonsai_windows_process::power_status();
-    let mut work = Work {
+    let mut work = PushCheckSession {
         directory,
         started,
         sequence: 0,
@@ -1712,7 +1714,7 @@ pub(super) fn check(
         for (number, (commit, tip)) in commits.into_iter().enumerate() {
             if let Some(target_dir) = cache_target.as_ref() {
                 let _cache_lock = work.lock_source_cache(target_dir)?;
-                let stable_source = Work::stable_source_dir(target_dir)?;
+                let stable_source = PushCheckSession::stable_source_dir(target_dir)?;
                 let blobs = match tip.blobs {
                     Some(blobs) => blobs,
                     None => work.commit_tree_blobs(root, &commit)?,
@@ -1739,7 +1741,7 @@ pub(super) fn check(
     let cleanup = if work.directory.parent() != Some(temporary.as_path()) {
         Err("Push sanity scratch ownership changed.".into())
     } else {
-        Work::remove_entry(&work.directory)
+        PushCheckSession::remove_entry(&work.directory)
             .map_err(|error| format!("Push sanity cleanup failed: {error}"))
     };
     finalize_with_cleanup(result, cleanup)
@@ -1815,7 +1817,7 @@ mod tests {
                             let shard_dir = scratch.join(format!("shard-{index}"));
                             fs::create_dir(&shard_dir).map_err(|error| error.to_string())?;
                             let report_path = shard_dir.join("report.json");
-                            let mut work = Work {
+                            let mut work = PushCheckSession {
                                 directory: shard_dir,
                                 started: Instant::now(),
                                 sequence: 0,
@@ -2028,7 +2030,7 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-script-batch-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
             sequence: 0,
@@ -2052,7 +2054,7 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-format-order-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
             sequence: 0,
@@ -2131,7 +2133,7 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-adapters-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
             sequence: 0,
@@ -2223,7 +2225,7 @@ mod tests {
                     broken_handles.push((
                         path,
                         scope.spawn(move || -> Result<()> {
-                            let mut sub_work = Work {
+                            let mut sub_work = PushCheckSession {
                                 directory: dir,
                                 started: Instant::now(),
                                 sequence: 0,
@@ -2232,14 +2234,14 @@ mod tests {
                             sub_work.adapter_checks(
                                 policy_ref,
                                 broken_ref,
-                                &selection(&[path.into()]),
+                                &select_checks(&[path.into()]),
                             )
                         }),
                     ));
                 }
                 let repaired_dir = scratch.join("adapter-repaired");
                 fs::create_dir(&repaired_dir).map_err(|error| error.to_string())?;
-                let mut repaired_work = Work {
+                let mut repaired_work = PushCheckSession {
                     directory: repaired_dir,
                     started: Instant::now(),
                     sequence: 0,
@@ -2248,7 +2250,7 @@ mod tests {
                 let repaired_res = repaired_work.adapter_checks(
                     &policy,
                     &repaired,
-                    &selection(&adapters.map(String::from)),
+                    &select_checks(&adapters.map(String::from)),
                 );
                 for (path, handle) in broken_handles {
                     let res = handle
@@ -2278,7 +2280,7 @@ mod tests {
             .as_nanos();
         let scratch = temporary.join(format!("bonsai-push-fixture-{nonce}"));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: scratch.clone(),
             started: Instant::now(),
             sequence: 0,
@@ -2345,7 +2347,7 @@ mod tests {
         let scratch = temporary.join(format!("bonsai-push-refs-{nonce}"));
         let root = scratch.join("repo");
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: scratch,
             started: Instant::now(),
             sequence: 0,
@@ -2384,9 +2386,9 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let tag = tag.trim();
         let tip = work.peel_commit(&root, "HEAD")?;
-        let make_update = |tip: &str, base: &str| Update {
-            tip: tip.into(),
-            base: base.into(),
+        let make_update = |tip: &str, base: &str| RefUpdate {
+            local_oid: tip.into(),
+            remote_oid: base.into(),
         };
         let updates = [
             make_update(&tip, &base),
@@ -2411,8 +2413,8 @@ mod tests {
             ["kept.md"]
         );
         let invalid_tip = [
-            make_update(&tip, &updates[2].base),
-            make_update(&updates[2].base, &base),
+            make_update(&tip, &updates[2].remote_oid),
+            make_update(&updates[2].remote_oid, &base),
         ];
         assert!(work.outgoing_tips(&root, &invalid_tip, true).is_err());
         Ok(())
@@ -2466,7 +2468,7 @@ mod tests {
         let temporary = std::env::temp_dir();
         let scratch = temporary.join(format!("bonsai-push-sync-test-{}", std::process::id()));
         if scratch.exists() {
-            Work::remove_entry(&scratch)?;
+            PushCheckSession::remove_entry(&scratch)?;
         }
         let result = (|| -> Result<()> {
             let src = scratch.join("src");
@@ -2477,7 +2479,7 @@ mod tests {
                 .map_err(|error| error.to_string())?;
             fs::write(src.join("RenameMe.txt"), b"case").map_err(|error| error.to_string())?;
 
-            Work::sync_tree(&src, &dst)?;
+            PushCheckSession::sync_tree(&src, &dst)?;
 
             let old_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
             {
@@ -2506,7 +2508,7 @@ mod tests {
             fs::remove_file(dst.join("RenameMe.txt")).map_err(|error| error.to_string())?;
             fs::write(dst.join("renameme.txt"), b"case").map_err(|error| error.to_string())?;
 
-            Work::sync_tree(&src, &dst)?;
+            PushCheckSession::sync_tree(&src, &dst)?;
 
             let observed_time = fs::metadata(dst.join("keep.txt"))
                 .map_err(|error| error.to_string())?
@@ -2538,7 +2540,7 @@ mod tests {
             return Err("Push sync test fixture cleanup escaped temp.".into());
         }
         if scratch.exists() {
-            Work::remove_entry(&scratch)?;
+            PushCheckSession::remove_entry(&scratch)?;
         }
         result
     }
@@ -2548,7 +2550,7 @@ mod tests {
         let temporary = std::env::temp_dir();
         let scratch = temporary.join(format!("bonsai-push-prune-test-{}", std::process::id()));
         if scratch.exists() {
-            Work::remove_entry(&scratch)?;
+            PushCheckSession::remove_entry(&scratch)?;
         }
         let result = (|| -> Result<()> {
             let win_debug = scratch.join("aarch64-pc-windows-msvc/debug");
@@ -2591,7 +2593,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
 
             // Stage 1: exceeds incremental_limit (1000), drops incremental/ but stays <= hard_limit (1200).
-            Work::prune_target_cache(&scratch, 1000, 1200)?;
+            PushCheckSession::prune_target_cache(&scratch, 1000, 1200)?;
             assert!(!win_debug.join("incremental").exists());
             assert!(!scratch.join("debug/incremental").exists());
             assert!(win_debug.join("deps/libdep.rmeta").is_file());
@@ -2604,7 +2606,7 @@ mod tests {
             assert!(scratch.join("push-checker.json").is_file());
 
             // Stage 2: tightening hard_limit (200) drops deps/host/linux caches while keeping helpers & receipts.
-            Work::prune_target_cache(&scratch, 100, 200)?;
+            PushCheckSession::prune_target_cache(&scratch, 100, 200)?;
             assert!(!win_debug.join("deps").exists());
             assert!(!scratch.join("debug").exists());
             assert!(!scratch.join("aarch64-unknown-linux-gnu").exists());
@@ -2627,7 +2629,7 @@ mod tests {
             return Err("Push prune test fixture cleanup escaped temp.".into());
         }
         if scratch.exists() {
-            Work::remove_entry(&scratch)?;
+            PushCheckSession::remove_entry(&scratch)?;
         }
         result
     }
@@ -2652,7 +2654,7 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(&locked_file, permissions).map_err(|error| error.to_string())?;
         {
-            let _work = Work {
+            let _work = PushCheckSession {
                 directory: scratch.clone(),
                 started: Instant::now(),
                 sequence: 0,
@@ -2661,7 +2663,7 @@ mod tests {
         }
         assert!(
             !scratch.exists(),
-            "Work Drop guard must remove scratch tree."
+            "PushCheckSession Drop guard must remove scratch tree."
         );
 
         assert_eq!(
@@ -2681,24 +2683,22 @@ mod tests {
             Ok("ok".into())
         );
 
-        // Work::is_transient_remove_error classification
+        // PushCheckSession::is_transient_remove_error classification
         for code in [5_i32, 32, 33, 145] {
-            assert!(Work::is_transient_remove_error(
+            assert!(PushCheckSession::is_transient_remove_error(
                 &std::io::Error::from_raw_os_error(code)
             ));
         }
-        assert!(Work::is_transient_remove_error(&std::io::Error::new(
-            std::io::ErrorKind::DirectoryNotEmpty,
-            "not empty"
-        )));
-        assert!(!Work::is_transient_remove_error(&std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "missing"
-        )));
+        assert!(PushCheckSession::is_transient_remove_error(
+            &std::io::Error::new(std::io::ErrorKind::DirectoryNotEmpty, "not empty")
+        ));
+        assert!(!PushCheckSession::is_transient_remove_error(
+            &std::io::Error::new(std::io::ErrorKind::NotFound, "missing")
+        ));
 
-        // Work::drop refuses directory outside temp_dir and Work::remove_entry removes a junction without recursing
+        // PushCheckSession::drop refuses directory outside temp_dir and PushCheckSession::remove_entry removes a junction without recursing
         let outside = PathBuf::from("non-temp-push-work-guard-path");
-        drop(Work {
+        drop(PushCheckSession {
             directory: outside,
             started: Instant::now(),
             sequence: 0,
@@ -2727,10 +2727,10 @@ mod tests {
             .output()
             .map_err(|e| e.to_string())?;
         assert!(out.status.success(), "mklink /J failed");
-        Work::remove_entry(&j_scratch)?;
+        PushCheckSession::remove_entry(&j_scratch)?;
         assert!(!j_scratch.exists());
         assert!(sentinel.exists(), "junction target must not be deleted");
-        Work::remove_entry(&j_root)?;
+        PushCheckSession::remove_entry(&j_root)?;
         Ok(())
     }
 
@@ -2783,7 +2783,7 @@ mod tests {
         // 1. Pre-populate stale file in `stable_source` without `.bonsai-source-blobs.json`.
         // Even with <= 64 files, `stable_exists && cached.is_empty()` triggers full sync and prunes `stale.txt`.
         fs::write(stable_source.join("stale.txt"), b"stale").map_err(|e| e.to_string())?;
-        let mut work = Work {
+        let mut work = PushCheckSession {
             directory: work_dir,
             started: Instant::now(),
             sequence: 0,
@@ -2826,6 +2826,6 @@ mod tests {
         assert_eq!(work.sequence, before, "warm sync needs no checkout");
 
         drop(work);
-        Work::remove_entry(&root)
+        PushCheckSession::remove_entry(&root)
     }
 }

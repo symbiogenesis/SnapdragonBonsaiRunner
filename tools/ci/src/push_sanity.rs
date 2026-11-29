@@ -18,26 +18,26 @@ const USAGE: &str =
     "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git pre-push updates on stdin)";
 
 #[derive(Debug, PartialEq, Eq)]
-struct Update {
-    tip: String,
-    base: String,
+struct RefUpdate {
+    local_oid: String,
+    remote_oid: String,
 }
 
-fn oid(value: &str) -> bool {
+fn is_git_object_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn updates(text: &str) -> Result<Vec<Update>> {
+fn parse_ref_updates(text: &str) -> Result<Vec<RefUpdate>> {
     let mut result = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() != 4 || !oid(fields[1]) || !oid(fields[3]) {
+        if fields.len() != 4 || !is_git_object_id(fields[1]) || !is_git_object_id(fields[3]) {
             return Err("Push blocked: malformed Git pre-push ref update.".into());
         }
         if !fields[1].bytes().all(|byte| byte == b'0') {
-            result.push(Update {
-                tip: fields[1].to_ascii_lowercase(),
-                base: fields[3].to_ascii_lowercase(),
+            result.push(RefUpdate {
+                local_oid: fields[1].to_ascii_lowercase(),
+                remote_oid: fields[3].to_ascii_lowercase(),
             });
         }
     }
@@ -68,7 +68,7 @@ fn is_native_source(path: &str) -> bool {
         .any(|ext| extension(path, ext))
 }
 
-fn selection(paths: &[String]) -> Selection {
+fn select_checks(paths: &[String]) -> Selection {
     let owned: Vec<_> = paths
         .iter()
         .filter(|path| !path.starts_with("third_party/"))
@@ -250,13 +250,13 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     }
     cursor.finish()?;
     let policy = policy.unwrap_or_else(|| root.clone());
-    let input = String::from_utf8(crate::impact::workspace::read_bounded_reader(
+    let input = String::from_utf8(crate::impact::workspace::read_bounded_stream(
         std::io::stdin(),
         65536,
         "Push blocked: ref-update input exceeds 64 KiB.",
     )?)
     .map_err(|error| error.to_string())?;
-    let updates = updates(&input)?;
+    let updates = parse_ref_updates(&input)?;
     if updates.is_empty() {
         return Ok("No outgoing source tips (deletions only).".into());
     }
@@ -269,7 +269,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
             policy,
             updates,
             bootstrap_milliseconds,
-            selection(&[]),
+            select_checks(&[]),
         );
         Err(
             "Push sanity requires native Windows ARM64 and the pinned Rust/PowerShell tools."
@@ -291,15 +291,15 @@ mod tests {
             "refs/heads/other {first} refs/heads/main {second}\nrefs/tags/v1 {second} refs/tags/v1 {zero}\n(delete) {zero} refs/heads/old {first}\n"
         );
         assert_eq!(
-            updates(&text)?,
+            parse_ref_updates(&text)?,
             vec![
-                Update {
-                    tip: first,
-                    base: second.clone()
+                RefUpdate {
+                    local_oid: first,
+                    remote_oid: second.clone()
                 },
-                Update {
-                    tip: second,
-                    base: zero
+                RefUpdate {
+                    local_oid: second,
+                    remote_oid: zero
                 },
             ]
         );
@@ -307,7 +307,7 @@ mod tests {
             "refs/heads/main HEAD refs/heads/main HEAD",
             "only three fields",
         ] {
-            assert!(updates(bad).is_err());
+            assert!(parse_ref_updates(bad).is_err());
         }
         Ok(())
     }
@@ -321,14 +321,14 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            selection(&paths),
+            select_checks(&paths),
             Selection {
                 markdown: vec!["README.md".into()],
                 ..Selection::default()
             }
         );
         let paths = ["scripts/file with spaces.ps1", "src/audio/src/lib.rs"].map(String::from);
-        let plan = selection(&paths);
+        let plan = select_checks(&paths);
         assert!(plan.rust);
         assert!(plan.cache_closures);
         assert!(plan.native_boundary);
@@ -339,39 +339,39 @@ mod tests {
 
     #[test]
     fn push_sanity_selects_registry_boundary_cache_closures_and_hexagon_locks() {
-        let registry = selection(&["config/rust-packages.json".into()]);
+        let registry = select_checks(&["config/rust-packages.json".into()]);
         assert!(registry.workspace_registry);
         assert!(!registry.rust);
 
-        let closure = selection(&[".github/actions/check-rust/action.yml".into()]);
+        let closure = select_checks(&[".github/actions/check-rust/action.yml".into()]);
         assert!(closure.workflows);
         assert!(closure.cache_closures);
 
-        let native = selection(&["tools/native-reference/helper.cpp".into()]);
+        let native = select_checks(&["tools/native-reference/helper.cpp".into()]);
         assert!(native.native_boundary);
         assert!(!native.rust);
 
         for path in [".gitattributes", "tools/bonsai/.gitattributes"] {
-            let attributes = selection(&[path.into()]);
+            let attributes = select_checks(&[path.into()]);
             assert!(attributes.native_boundary, "{path}");
             assert!(!attributes.rust, "{path}");
         }
 
-        let hexagon = selection(&["tools/hexagon/windows-queue-abi.lock.json".into()]);
+        let hexagon = select_checks(&["tools/hexagon/windows-queue-abi.lock.json".into()]);
         assert!(hexagon.hexagon_locks);
         assert!(hexagon.native_boundary);
     }
 
     #[test]
     fn push_sanity_routes_known_environment_and_source_regressions() {
-        let plan = selection(&[".github/actions/bonsai-tools/action.yml".into()]);
+        let plan = select_checks(&[".github/actions/bonsai-tools/action.yml".into()]);
         assert!(plan.workflows);
         assert_eq!(plan.cache_actions, ["bonsai-tools"]);
         assert!(!plan.source_fixture);
-        let plan = selection(&[".github/actions/ci-tool/action.yml".into()]);
+        let plan = select_checks(&[".github/actions/ci-tool/action.yml".into()]);
         assert_eq!(plan.cache_actions, ["ci-tool"]);
         assert!(plan.cache_closures && plan.ci_bootstrap_cache);
-        let plan = selection(&["tools/ci/test_support.ps1".into()]);
+        let plan = select_checks(&["tools/ci/test_support.ps1".into()]);
         assert_eq!(plan.cache_actions, ["bonsai-tools", "ci-tool"]);
         assert!(
             plan.source_fixture
@@ -380,18 +380,20 @@ mod tests {
                 && plan.ci_bootstrap_cache
                 && plan.rust_toolchain_fixture
         );
-        let plan = selection(&[".github/workflows/source-checks.yml".into()]);
+        let plan = select_checks(&[".github/workflows/source-checks.yml".into()]);
         assert!(plan.workflows && plan.source_fixture);
         assert_eq!(plan.cache_actions, Vec::<&str>::new());
-        assert!(selection(&[".github/workflows/foundation.yml".into()]).foundation_handoff);
+        assert!(select_checks(&[".github/workflows/foundation.yml".into()]).foundation_handoff);
         assert!(
-            selection(&[".github/workflows/sandbox-qualification.yml".into()]).device_concurrency
+            select_checks(&[".github/workflows/sandbox-qualification.yml".into()])
+                .device_concurrency
         );
-        assert!(selection(&[".github/workflows/tts-evaluation.yml".into()]).device_concurrency);
+        assert!(select_checks(&[".github/workflows/tts-evaluation.yml".into()]).device_concurrency);
         assert!(
-            selection(&[".github/actions/rust-toolchain/action.yml".into()]).rust_toolchain_fixture
+            select_checks(&[".github/actions/rust-toolchain/action.yml".into()])
+                .rust_toolchain_fixture
         );
-        let check_rust = selection(&[".github/actions/check-rust/action.yml".into()]);
+        let check_rust = select_checks(&[".github/actions/check-rust/action.yml".into()]);
         assert!(check_rust.foundation_handoff);
     }
 
@@ -403,10 +405,10 @@ mod tests {
             "src/audio/rustfmt.toml",
             "src/audio/.rustfmt.toml",
         ] {
-            assert!(selection(&[path.into()]).rust, "{path}");
+            assert!(select_checks(&[path.into()]).rust, "{path}");
         }
         for path in ["docs/settings.toml", "docs/rustfmt.toml.example"] {
-            assert!(!selection(&[path.into()]).rust, "{path}");
+            assert!(!select_checks(&[path.into()]).rust, "{path}");
         }
     }
 }

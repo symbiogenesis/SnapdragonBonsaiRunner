@@ -22,7 +22,7 @@ use std::{
 
 const USAGE: &str =
     "Usage: bonsai-ci native-closure-capture --request PATH --expected-sha256 SHA256";
-const REMOVED: &[&str] = &[
+const REMOVED_COMPILER_ENVIRONMENT: &[&str] = &[
     "CL",
     "_CL_",
     "CCC_OVERRIDE_OPTIONS",
@@ -42,7 +42,7 @@ const REMOVED: &[&str] = &[
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CommandUnit {
+struct TranslationUnitCommands {
     source: String,
     working_directory: String,
     arguments: Vec<String>,
@@ -55,7 +55,7 @@ struct CommandUnit {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Clock {
+struct OwnerClock {
     started_unix_milliseconds: u64,
     started_tick: u64,
     tick_frequency: u64,
@@ -66,7 +66,7 @@ struct Clock {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Execution {
+struct CaptureRequest {
     schema_version: u32,
     kind: String,
     source_revision: String,
@@ -75,11 +75,11 @@ struct Execution {
     compiler: Identity,
     output_directory: String,
     environment: BTreeMap<String, String>,
-    clock: Clock,
-    units: Vec<CommandUnit>,
+    clock: OwnerClock,
+    units: Vec<TranslationUnitCommands>,
 }
 
-fn now_milliseconds() -> Result<u64> {
+fn unix_time_milliseconds() -> Result<u64> {
     u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -89,7 +89,12 @@ fn now_milliseconds() -> Result<u64> {
     .map_err(|error| error.to_string())
 }
 
-fn remaining(clock: &Clock, now: u64, tick: u64, frequency: u64) -> Result<Duration> {
+fn remaining_work_allowance(
+    clock: &OwnerClock,
+    now: u64,
+    tick: u64,
+    frequency: u64,
+) -> Result<Duration> {
     if !(31..=900).contains(&clock.maximum_seconds)
         || clock.tick_frequency == 0
         || frequency != clock.tick_frequency
@@ -142,7 +147,7 @@ fn write_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|error| error.to_string())
 }
 
-fn output(path: &str, root: &Path, selected: &mut BTreeSet<String>) -> Result<()> {
+fn reserve_output_file(path: &str, root: &Path, selected: &mut BTreeSet<String>) -> Result<()> {
     let path = Path::new(path);
     let name = path
         .file_name()
@@ -168,7 +173,11 @@ fn output(path: &str, root: &Path, selected: &mut BTreeSet<String>) -> Result<()
     Ok(())
 }
 
-fn input_paths<'a>(input: &'a CaptureInput, depth: usize, paths: &mut Vec<&'a str>) -> Result<()> {
+fn collect_input_paths<'a>(
+    input: &'a CaptureInput,
+    depth: usize,
+    paths: &mut Vec<&'a str>,
+) -> Result<()> {
     if depth >= 64 || paths.len() >= 100_000 {
         return Err("Capture input inventory exceeds its depth/count bound.".into());
     }
@@ -176,7 +185,7 @@ fn input_paths<'a>(input: &'a CaptureInput, depth: usize, paths: &mut Vec<&'a st
     if let Some(generation) = &input.generation {
         paths.push(&generation.generator);
         for input in &generation.inputs {
-            input_paths(input, depth + 1, paths)?;
+            collect_input_paths(input, depth + 1, paths)?;
         }
     }
     Ok(())
@@ -218,7 +227,7 @@ fn retain_outputs(
     Ok(())
 }
 
-fn preflight(request: &Execution, deadline: Instant) -> Result<Vec<(String, u64, String)>> {
+fn preflight(request: &CaptureRequest, deadline: Instant) -> Result<Vec<(String, u64, String)>> {
     checkpoint(Some(deadline))?;
     let compiler = &request.compiler.path;
     path_key(compiler)?;
@@ -261,7 +270,7 @@ fn preflight(request: &Execution, deadline: Instant) -> Result<Vec<(String, u64,
         path_key(&unit.working_directory)?;
         path_key(&unit.source)?;
         for path in [&unit.dependencies, &unit.preprocessed, &unit.object] {
-            output(path, root, &mut selected)?;
+            reserve_output_file(path, root, &mut selected)?;
         }
         let empty = |path: &str| Identity {
             path: path.into(),
@@ -290,7 +299,7 @@ fn preflight(request: &Execution, deadline: Instant) -> Result<Vec<(String, u64,
         }
         paths.push(&unit.source);
         for input in &unit.inputs {
-            input_paths(input, 0, &mut paths)?;
+            collect_input_paths(input, 0, &mut paths)?;
         }
     }
     let mut identities = Vec::new();
@@ -307,7 +316,7 @@ fn preflight(request: &Execution, deadline: Instant) -> Result<Vec<(String, u64,
 }
 
 fn execute<F>(
-    request: Execution,
+    request: CaptureRequest,
     request_bytes: &[u8],
     request_digest: &str,
     deadline: Instant,
@@ -315,7 +324,7 @@ fn execute<F>(
 ) -> Result<String>
 where
     F: FnMut(
-        &CommandUnit,
+        &TranslationUnitCommands,
         &[String],
         &str,
         Instant,
@@ -523,7 +532,7 @@ where
 
 #[cfg(windows)]
 fn invoke(
-    unit: &CommandUnit,
+    unit: &TranslationUnitCommands,
     arguments: &[String],
     name: &str,
     deadline: Instant,
@@ -539,10 +548,10 @@ fn invoke(
         environment: environment.clone(),
     };
     let log = root.join(format!("{name}.log"));
-    let result = crate::command::checks::execute::command_with_deadline(
+    let result = crate::command::checks::execute::run_command_with_deadline(
         &spec,
         Some(deadline),
-        &REMOVED
+        &REMOVED_COMPILER_ENVIRONMENT
             .iter()
             .map(|name| (*name).into())
             .collect::<Vec<_>>(),
@@ -637,13 +646,15 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     if hex(&actual_digest) != expected {
         return Err("Native execution request differs from its reviewed SHA-256.".into());
     }
-    let request: Execution = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let request: CaptureRequest =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     #[cfg(windows)]
     {
         let admission = Instant::now();
         let (tick, frequency) =
             bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
-        let left = remaining(&request.clock, now_milliseconds()?, tick, frequency)?;
+        let left =
+            remaining_work_allowance(&request.clock, unix_time_milliseconds()?, tick, frequency)?;
         execute(request, &bytes, expected, admission + left, invoke)
     }
     #[cfg(not(windows))]
@@ -651,11 +662,11 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         let _ = &request.clock;
         let _ = (
             request,
-            now_milliseconds,
-            remaining,
+            unix_time_milliseconds,
+            remaining_work_allowance,
             execute::<
                 fn(
-                    &CommandUnit,
+                    &TranslationUnitCommands,
                     &[String],
                     &str,
                     Instant,
@@ -663,7 +674,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
                     &Path,
                 ) -> Result<u32>,
             >,
-            REMOVED,
+            REMOVED_COMPILER_ENVIRONMENT,
         );
         Err("Live native source capture requires native Windows supervision.".into())
     }

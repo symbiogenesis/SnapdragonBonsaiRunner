@@ -338,7 +338,10 @@ pub(crate) fn is_link(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-pub(crate) fn read_bounded_until_reader<R: std::io::Read, F: FnMut() -> crate::Result<()>>(
+pub(crate) fn read_bounded_stream_with_checkpoint<
+    R: std::io::Read,
+    F: FnMut() -> crate::Result<()>,
+>(
     mut reader: R,
     limit: u64,
     exceeded: &str,
@@ -370,12 +373,12 @@ pub(crate) fn read_bounded_until_reader<R: std::io::Read, F: FnMut() -> crate::R
     Ok(bytes)
 }
 
-pub(crate) fn read_bounded_reader<R: std::io::Read>(
+pub(crate) fn read_bounded_stream<R: std::io::Read>(
     reader: R,
     limit: u64,
     exceeded: &str,
 ) -> crate::Result<Vec<u8>> {
-    read_bounded_until_reader(reader, limit, exceeded, || Ok(()))
+    read_bounded_stream_with_checkpoint(reader, limit, exceeded, || Ok(()))
 }
 
 pub(crate) fn read_bounded(path: &Path, limit: u64, exceeded: &str) -> crate::Result<Vec<u8>> {
@@ -387,7 +390,7 @@ pub(crate) fn read_bounded(path: &Path, limit: u64, exceeded: &str) -> crate::Re
     if metadata.len() > limit {
         return Err(exceeded.into());
     }
-    read_bounded_reader(file, limit, exceeded)
+    read_bounded_stream(file, limit, exceeded)
 }
 
 pub(crate) fn is_lower_hex(value: &str, length: usize) -> bool {

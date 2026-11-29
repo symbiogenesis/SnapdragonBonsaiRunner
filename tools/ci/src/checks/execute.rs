@@ -319,13 +319,13 @@ fn format_step_summary(report: &Value) -> String {
     out
 }
 
-fn external(path: &Path) -> Result<()> {
+fn validate_external_output_path(path: &Path) -> Result<()> {
     validate_external_path(path).map_err(|error| error.to_string())
 }
 
-fn distinct(target: &Path, evidence: &Path) -> Result<()> {
-    external(target)?;
-    external(evidence)?;
+fn validate_separate_output_paths(target: &Path, evidence: &Path) -> Result<()> {
+    validate_external_output_path(target)?;
+    validate_external_output_path(evidence)?;
     let normalized = |path: &Path| {
         path.to_string_lossy()
             .replace('/', "\\")
@@ -343,7 +343,7 @@ fn distinct(target: &Path, evidence: &Path) -> Result<()> {
     Ok(())
 }
 
-fn executable(name: &str) -> Result<PathBuf> {
+fn find_executable(name: &str) -> Result<PathBuf> {
     for directory in std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH is unavailable.")?)
     {
         if directory.is_absolute() {
@@ -356,7 +356,7 @@ fn executable(name: &str) -> Result<PathBuf> {
     Err(format!("Required executable is missing from PATH: {name}"))
 }
 
-fn digest(path: &Path) -> Result<String> {
+fn file_sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
     hash_reader(&mut file, length, &mut vec![0; 65536], &mut || Ok(()))
@@ -365,19 +365,19 @@ fn digest(path: &Path) -> Result<String> {
 
 pub(super) fn read_log(path: &Path) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|error| error.to_string())?;
-    crate::impact::workspace::read_bounded_reader(
+    crate::impact::workspace::read_bounded_stream(
         file,
         MAX_LOG_BYTES,
         "Rust command output exceeded its byte limit.",
     )
 }
 
-pub(in crate::command) fn command(
+pub(in crate::command) fn run_command(
     spec: &ToolProcessSpec,
     allowance: Option<Duration>,
     log: &Path,
 ) -> Result<(u32, String)> {
-    command_with_deadline(
+    run_command_with_deadline(
         spec,
         allowance.map(|duration| Instant::now() + duration),
         &[],
@@ -387,7 +387,7 @@ pub(in crate::command) fn command(
     )
 }
 
-pub(in crate::command) fn command_with_deadline(
+pub(in crate::command) fn run_command_with_deadline(
     spec: &ToolProcessSpec,
     deadline: Option<Instant>,
     removed: &[String],
@@ -524,7 +524,7 @@ fn rename_with_retry(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn receipt(path: &Path, value: &Value) -> Result<()> {
+fn write_receipt(path: &Path, value: &Value) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     let mut partial_name = path
         .file_name()
@@ -642,9 +642,9 @@ impl Execution<'_> {
     }
 
     fn run(&self, report: &mut Value, receipt_path: &Path) -> Result<()> {
-        let cargo = executable("cargo.exe")?;
-        let rustc = executable("rustc.exe")?;
-        let identity = command(
+        let cargo = find_executable("cargo.exe")?;
+        let rustc = find_executable("rustc.exe")?;
+        let identity = run_command(
             &self.spec(
                 rustc,
                 vec![format!("+{}", self.toolchain).into(), "-vV".into()],
@@ -664,7 +664,7 @@ impl Execution<'_> {
                 "Executable": cargo, "Arguments": check.arguments, "Log": log,
                 "ExitCode": null, "Passed": false, "ElapsedMilliseconds": null,
                 "TestCase": check.test_case, "TestPassed": null, "Error": null});
-            let result = command(
+            let result = run_command(
                 &self.spec(
                     cargo.clone(),
                     check.arguments.iter().map(Into::into).collect(),
@@ -706,7 +706,7 @@ impl Execution<'_> {
                 &self.plan[index + 1..],
                 record,
             )?;
-            receipt(receipt_path, report)?;
+            write_receipt(receipt_path, report)?;
             result.map_err(|error| {
                 format!(
                     "Rust {} check {} for {} could not complete: {error} Log: {}",
@@ -762,7 +762,7 @@ pub(super) fn run(
         .evidence
         .as_deref()
         .ok_or("--evidence is required for rust-check.")?;
-    distinct(target, evidence)?;
+    validate_separate_output_paths(target, evidence)?;
     if evidence.exists() {
         return Err("Use a new Rust check evidence directory.".into());
     }
@@ -774,10 +774,10 @@ pub(super) fn run(
         "SwiftBonsai-RustCheck-{}-{nonce}",
         std::process::id()
     ));
-    external(&work)?;
-    let workspace_hash = digest(&options.root.join("Cargo.toml"))?;
-    let lock_hash = digest(&options.root.join("Cargo.lock"))?;
-    let registry_hash = digest(&options.root.join("config/rust-packages.json"))?;
+    validate_external_output_path(&work)?;
+    let workspace_hash = file_sha256(&options.root.join("Cargo.toml"))?;
+    let lock_hash = file_sha256(&options.root.join("Cargo.lock"))?;
+    let registry_hash = file_sha256(&options.root.join("config/rust-packages.json"))?;
     fs::create_dir_all(target).map_err(|error| error.to_string())?;
     if let Some(parent) = evidence.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -794,7 +794,7 @@ pub(super) fn run(
         "WorkspaceSha256": workspace_hash, "LockSha256": lock_hash, "RegistrySha256": registry_hash
     });
     let path = evidence.join("rust-checks.json");
-    receipt(&path, &report)?;
+    write_receipt(&path, &report)?;
     let execution = Execution {
         options,
         plan,
@@ -810,7 +810,7 @@ pub(super) fn run(
         Ok(()) => report["Success"] = true.into(),
         Err(error) => report["Error"] = error.clone().into(),
     }
-    receipt(&path, &report)?;
+    write_receipt(&path, &report)?;
     let _ = crate::command::append_environment_file(
         "GITHUB_STEP_SUMMARY",
         &format_step_summary(&report),
@@ -859,11 +859,13 @@ mod tests {
     #[test]
     fn targets_and_uploaded_evidence_cannot_overlap() {
         let root = std::env::temp_dir().join("SwiftBonsai-CheckPaths");
-        assert!(distinct(&root.join("target"), &root.join("evidence")).is_ok());
-        assert!(distinct(&root, &root).is_err());
-        assert!(distinct(&root, &root.join("nested")).is_err());
-        assert!(distinct(&root.join("nested"), &root).is_err());
-        assert!(distinct(Path::new("relative"), &root).is_err());
+        assert!(
+            validate_separate_output_paths(&root.join("target"), &root.join("evidence")).is_ok()
+        );
+        assert!(validate_separate_output_paths(&root, &root).is_err());
+        assert!(validate_separate_output_paths(&root, &root.join("nested")).is_err());
+        assert!(validate_separate_output_paths(&root.join("nested"), &root).is_err());
+        assert!(validate_separate_output_paths(Path::new("relative"), &root).is_err());
     }
 
     #[test]
@@ -959,12 +961,12 @@ mod tests {
             let guard = TempWorkDir::create(scratch.clone())?;
             fs::write(guard.path().join("stale.txt"), b"scratch")
                 .map_err(|error| error.to_string())?;
-            receipt(
+            write_receipt(
                 &receipt_path,
                 &json!({"SchemaVersion": 2, "Success": false}),
             )?;
             assert!(!partial_path.exists());
-            receipt(&receipt_path, &json!({"SchemaVersion": 2, "Success": true}))?;
+            write_receipt(&receipt_path, &json!({"SchemaVersion": 2, "Success": true}))?;
             assert!(!partial_path.exists());
             let parsed: Value = serde_json::from_slice(
                 &fs::read(&receipt_path).map_err(|error| error.to_string())?,
@@ -996,9 +998,9 @@ mod tests {
             "missing"
         )));
 
-        // receipt() error paths: missing filename and rename failure into existing directory
+        // write_receipt() error paths: missing filename and rename failure into existing directory
         let no_name = Path::new("C:\\");
-        assert!(receipt(no_name, &json!({"Success": false})).is_err());
+        assert!(write_receipt(no_name, &json!({"Success": false})).is_err());
 
         let err_dir = std::env::temp_dir().join(format!(
             "SwiftBonsai-ReceiptErr-{}-{nonce}",
@@ -1009,7 +1011,7 @@ mod tests {
         {
             let _guard = TempWorkDir::create(err_dir.clone())?;
             fs::create_dir(&dest_dir).map_err(|e| e.to_string())?;
-            assert!(receipt(&dest_dir, &json!({"Success": true})).is_err());
+            assert!(write_receipt(&dest_dir, &json!({"Success": true})).is_err());
             assert!(!dest_partial.exists());
             assert!(dest_dir.is_dir());
 

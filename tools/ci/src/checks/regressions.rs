@@ -242,7 +242,7 @@ fn compile_test_binary(
         stderr: stderr.clone(),
         environment: environment.clone(),
     };
-    let (code, _) = super::execute::command(&spec, allowance, &log)?;
+    let (code, _) = super::execute::run_command(&spec, allowance, &log)?;
     if code != 0 {
         super::execute::write_failure_logs(&mut std::io::stderr().lock(), &spec);
         for path in [&stdout, &stderr] {
@@ -361,7 +361,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
                 stderr: stderr.clone(),
                 environment: environment.clone(),
             };
-            let result = super::execute::command(&spec, allowance, &log)?;
+            let result = super::execute::run_command(&spec, allowance, &log)?;
             let result = (result.0, raw_stdout(&stdout)?);
             let lines = result.1.lines().map(str::to_owned).collect::<Vec<_>>();
             let disposition = super::super::native_acceptance_guard::test_output(
@@ -412,7 +412,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let raw = match cursor.next_str()? {
         "--request" => {
             cursor.expect_flag("-")?;
-            crate::impact::workspace::read_bounded_reader(
+            crate::impact::workspace::read_bounded_stream(
                 std::io::stdin(),
                 1_048_576,
                 "Regression request exceeds byte bound.",

@@ -134,7 +134,7 @@ pub(super) fn read_bounded_until(
         return Err("Native inventory input is not a bounded regular file.".into());
     }
     let file = File::open(path).map_err(|error| error.to_string())?;
-    crate::impact::workspace::read_bounded_until_reader(
+    crate::impact::workspace::read_bounded_stream_with_checkpoint(
         file,
         limit,
         "Native inventory input grew beyond its byte bound.",
