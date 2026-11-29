@@ -118,7 +118,7 @@ impl State {
                     self.speech_output || enabled,
                     egui::Checkbox::new(
                         &mut enabled,
-                        egui::RichText::new("Always Read Aloud")
+                        egui::RichText::new("Read Aloud")
                             .size(12.5)
                             .color(label_color),
                     ),
@@ -560,7 +560,7 @@ mod tests {
         assert!(speech_commands.try_recv().is_err());
         state.model_event(client::Event::Complete(client::Completion::Finished));
 
-        // 4. Toggling Always Read Aloud ON mid-continuation speaks accumulated answer and streams seg 2+
+        // 4. Toggling Read Aloud ON mid-continuation speaks accumulated answer and streams seg 2+
         // First toggle OFF (since test 1-3 left it ON) while idle.
         state.toggle_streaming_read_aloud();
         state.input = "Late toggle".to_owned();

@@ -188,11 +188,11 @@ fn streaming_read_aloud_control_is_available_during_generation_and_stops_audio()
         // AccessKit focus requests use the previous frame's focusable widgets.
         // Publish the newly enabled checkbox before asking it to take focus.
         chat.run();
-        chat.get_by_role_and_label(egui::Role::CheckBox, "Always Read Aloud")
+        chat.get_by_role_and_label(egui::Role::CheckBox, "Read Aloud")
             .focus();
         chat.run();
         assert!(
-            chat.get_by_role_and_label(egui::Role::CheckBox, "Always Read Aloud")
+            chat.get_by_role_and_label(egui::Role::CheckBox, "Read Aloud")
                 .is_focused()
         );
         chat.key_press(egui::Key::Space);
@@ -219,7 +219,7 @@ fn streaming_read_aloud_control_is_available_during_generation_and_stops_audio()
             chat.state().app.speaking_message,
             Some(chat.state().app.transcript.messages[1].id)
         );
-        chat.get_by_role_and_label(egui::Role::CheckBox, "Always Read Aloud")
+        chat.get_by_role_and_label(egui::Role::CheckBox, "Read Aloud")
             .click();
         chat.run_steps(2);
         assert!(!chat.state().app.streaming_read_aloud);
@@ -395,7 +395,7 @@ fn speech_controls_follow_speech_readiness_independently_of_chat_readiness() -> 
             chat.run();
             for (role, label) in [
                 (egui::Role::Button, "Read this response aloud"),
-                (egui::Role::CheckBox, "Always Read Aloud"),
+                (egui::Role::CheckBox, "Read Aloud"),
             ] {
                 assert_eq!(
                     chat.get_by_role_and_label(role, label)
