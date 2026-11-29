@@ -49,7 +49,7 @@ fn cached_galleys(ui: &egui::Ui) -> BrandingGalleys {
 pub(super) fn logo(ui: &mut egui::Ui) {
     super::navigation::bounded_width(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 9.0;
             mark(ui);
             let galleys = cached_galleys(ui);
             let galley = if galleys.inline.size().x <= ui.available_width() {

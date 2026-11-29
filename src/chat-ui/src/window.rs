@@ -2654,17 +2654,30 @@ impl State {
         } else {
             ui.visuals().extreme_bg_color
         };
-        if ui
-            .add_enabled(
-                self.model.workspace_available(),
-                egui::Button::new(controls::strong_text(ui, "+ New conversation", 14.0))
-                    .min_size(egui::vec2(ui.available_width(), 44.0))
+        let new_chat_clicked = ui
+            .scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 8.0);
+                let plus_icon = egui::Atom::paint(egui::Vec2::splat(16.0), |ui, args| {
+                    icons::paint_plus(ui, args.rect, args.fallback_text_color);
+                });
+                ui.add_enabled(
+                    self.model.workspace_available(),
+                    egui::Button::new((
+                        plus_icon,
+                        controls::strong_text(ui, "New conversation", 14.0),
+                        egui::Atom::grow(),
+                    ))
+                    .gap(8.0)
+                    .min_size(egui::vec2(ui.available_width(), 42.0))
                     .fill(new_chat_fill)
-                    .corner_radius(10),
-            )
-            .on_hover_text("Start fresh · Ctrl+N")
-            .clicked()
-        {
+                    .corner_radius(8),
+                )
+                .accessible_name("+ New conversation")
+                .on_hover_text("Start fresh · Ctrl+N")
+                .clicked()
+            })
+            .inner;
+        if new_chat_clicked {
             self.new_chat();
         }
         ui.add_space(8.0);

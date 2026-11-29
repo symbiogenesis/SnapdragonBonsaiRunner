@@ -63,6 +63,7 @@ impl Row<'_> {
                 };
                 let response = ui
                     .add_enabled_ui(self.availability.select, |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(15.0, 7.0);
                         let button = egui::Button::selectable(self.active, title)
                             .truncate()
                             .corner_radius(8);
@@ -100,7 +101,7 @@ impl Row<'_> {
                     .inner;
                 if self.active && ui.is_rect_visible(response.rect) {
                     let pill = egui::Rect::from_center_size(
-                        egui::pos2(response.rect.left() + 4.5, response.rect.center().y),
+                        egui::pos2(response.rect.left() + 5.5, response.rect.center().y),
                         egui::vec2(2.5, 18.0),
                     );
                     ui.painter()
@@ -264,6 +265,17 @@ pub(super) fn search_field(
             focus_stroke,
             egui::StrokeKind::Inside,
         );
+        if !appearance::is_high_contrast(ui.visuals()) {
+            ui.painter().rect_stroke(
+                frame_response.response.rect.expand(1.0),
+                9.0,
+                egui::Stroke::new(
+                    2.0,
+                    appearance::accent_color(ui.visuals()).gamma_multiply(0.18),
+                ),
+                egui::StrokeKind::Outside,
+            );
+        }
     }
     let next_hovered = ui.rect_contains_pointer(frame_response.response.rect);
     if next_hovered != hovered {
@@ -279,20 +291,25 @@ fn search_icon(ui: &mut egui::Ui) {
 }
 
 pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filtered: bool) {
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.label(controls::strong_text(ui, "CONVERSATIONS", 11.5).weak());
-        ui.label(
-            RichText::new(if filtered {
-                format!("{shown} / {total}")
-            } else {
-                total.to_string()
-            })
-            .small()
-            .weak(),
-        );
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(controls::section_label(ui, "CONVERSATIONS"));
+        let count_text = if filtered {
+            format!("{shown} / {total}")
+        } else {
+            total.to_string()
+        };
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(6, 1))
+            .show(ui, |ui| {
+                ui.label(RichText::new(count_text).size(11.0).weak());
+            });
     });
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 pub(super) fn empty_list(ui: &mut egui::Ui) {
