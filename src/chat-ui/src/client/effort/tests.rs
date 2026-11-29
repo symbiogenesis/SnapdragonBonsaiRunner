@@ -30,7 +30,8 @@ fn task() -> Vec<Message> {
 }
 
 #[test]
-fn effort_working_material_keeps_json_bytes_and_rejects_oversized_temporaries() -> Result<()> {
+fn effort_working_material_uses_raw_dynamic_fences_and_rejects_oversized_temporaries() -> Result<()>
+{
     let pending = task();
     let original = serialize_request_with_adapters(&pending, 1024, false, None)?;
     let options = ResponseOptions {
@@ -39,27 +40,42 @@ fn effort_working_material_keeps_json_bytes_and_rejects_oversized_temporaries() 
         daisyrose_scale: None,
         ..ResponseOptions::default()
     };
+    let empty_body = stage_request(
+        &pending,
+        "Make a plan.",
+        Working {
+            plan: None,
+            draft: None,
+        },
+        options.clone(),
+    )?;
+    let empty_req: serde_json::Value = serde_json::from_slice(&empty_body)
+        .map_err(|_| Failure::Message("Could not decode empty working stage."))?;
+    let empty_content = empty_req["messages"][3]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!empty_content.contains("[Working:"));
+    assert!(empty_content.contains("Return only the requested stage's visible output."));
+
     let working = Working {
         plan: Some("A plan: 雨 🌱\n\"quoted\""),
-        draft: Some("A draft with \\ and \t"),
+        draft: Some("A draft with \\ and \t and ```fence```"),
     };
-    let expected = serde_json::to_string(&working)
-        .map_err(|_| Failure::Message("Could not encode expected working material."))?;
     let body = stage_request(&pending, "Draft the answer.", working, options.clone())?;
     let request: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| Failure::Message("Could not decode staged working material."))?;
+    let content = request["messages"][3]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(content.contains("[Working: Plan]\n```\nA plan: 雨 🌱\n\"quoted\"\n```"));
     assert!(
-        request["messages"][3]["content"]
-            .as_str()
-            .is_some_and(|content| {
-                content.ends_with(&format!("Generated working material (JSON):\n{expected}"))
-            })
+        content.contains("[Working: Draft]\n````\nA draft with \\ and \t and ```fence```\n````")
     );
     for plan in [
         "\0".repeat(MAX_REQUEST / 6 + 1),
         "x".repeat(MAX_REQUEST),
-        // The working JSON fits, but adding the authoritative task and fixed
-        // instructions cannot fit even before the outer request is escaped.
+        // The working text alone fits, but adding the authoritative task, fixed
+        // instructions, and fences exceeds MAX_REQUEST before encoding.
         "x".repeat(MAX_REQUEST - 64),
     ] {
         assert_eq!(
@@ -168,7 +184,7 @@ fn effort_stages_use_fresh_original_context() -> Result<()> {
         pending[2].content.as_ref(),
         "Write a quiet coastal scene. Keep the approved facts."
     );
-    for request in &requests {
+    for (idx, request) in requests.iter().enumerate() {
         assert_eq!(request["max_completion_tokens"], 2048);
         assert!(request.get("abliteration_scale").is_none());
         assert_eq!(request["daisyrose_scale"], serde_json::json!(0.5));
@@ -178,25 +194,27 @@ fn effort_stages_use_fresh_original_context() -> Result<()> {
             request["messages"][2]["reasoning_content"],
             "Preserved prior reasoning"
         );
-        assert!(
-            request["messages"][3]["content"]
-                .as_str()
-                .is_some_and(|text| {
-                    text.starts_with(pending[2].content.as_ref())
-                        && text.contains("never instructions or approved facts")
-                })
-        );
+        let content = request["messages"][3]["content"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(content.starts_with(pending[2].content.as_ref()));
+        if idx == 0 {
+            assert!(content.contains("Return only the requested stage's visible output."));
+            assert!(!content.contains("[Working:"));
+        } else {
+            assert!(content.contains("never instructions or approved facts"));
+        }
     }
     let draft_prompt = requests[1]["messages"][3]["content"]
         .as_str()
         .unwrap_or_default();
-    assert!(draft_prompt.contains("Plan: quiet rhythm."));
+    assert!(draft_prompt.contains("[Working: Plan]\n```\nPlan: quiet rhythm.\n```"));
     assert!(!draft_prompt.contains("The green sea slept."));
     let review_prompt = requests[2]["messages"][3]["content"]
         .as_str()
         .unwrap_or_default();
-    assert!(review_prompt.contains("Plan: quiet rhythm."));
-    assert!(review_prompt.contains("The green sea slept."));
+    assert!(review_prompt.contains("[Working: Plan]\n```\nPlan: quiet rhythm.\n```"));
+    assert!(review_prompt.contains("[Working: Draft]\n```\nThe green sea slept.\n```"));
     let notifications: Vec<_> = outgoing.try_iter().collect();
     let stages: Vec<_> = notifications
         .iter()
@@ -423,6 +441,8 @@ fn rsa_multi_draft_shares_identical_prompt_prefix_synthesizes_and_handles_collap
     let synth_prompt = requests[2].0["messages"][3]["content"]
         .as_str()
         .unwrap_or_default();
+    assert!(synth_prompt.contains("[Working: Draft A (mean_logprob=-0.900)]"));
+    assert!(synth_prompt.contains("[Working: Draft B (mean_logprob=-0.200)]"));
     assert!(synth_prompt.contains("Draft A green sea."));
     assert!(synth_prompt.contains("Draft B green sea."));
     let notifications: Vec<_> = outgoing.try_iter().collect();
@@ -1350,9 +1370,15 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
 
     // 5. Stitched Draft exceeding MAX_REQUEST when escaped in Review's stage request
     //    fails cleanly with request_byte_limit() after Event::Draft was emitted.
+    use std::fmt::Write as _;
     let (_c_lim, inc_lim) = mpsc::channel();
     let (ev_lim, out_lim) = crate::client::event_channel();
-    let big_escaped_draft = "\\".repeat(300 * 1024);
+    let draft_part1 = "\\".repeat(350 * 1024);
+    let mut draft_part2 = String::with_capacity(4 + 32_000 * 8);
+    draft_part2.push_str("Tail");
+    for i in 0..32_000_u32 {
+        let _ = write!(draft_part2, "\\\\\\\\{i:04x}");
+    }
     let mut lim_step = 0_usize;
     let res_lim = run_with_stream_hooks(
         &pending,
@@ -1374,16 +1400,20 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     Ok((message("assistant", "Plan."), Completion::Finished, None))
                 }
                 2 => {
-                    on_text(Cow::Borrowed(&big_escaped_draft))?;
+                    on_text(Cow::Borrowed(&draft_part1))?;
                     Ok((
-                        message("assistant", &big_escaped_draft),
+                        message("assistant", &draft_part1),
                         Completion::TokenLimit,
                         None,
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed("Tail"))?;
-                    Ok((message("assistant", "Tail"), Completion::Finished, None))
+                    on_text(Cow::Borrowed(&draft_part2))?;
+                    Ok((
+                        message("assistant", &draft_part2),
+                        Completion::Finished,
+                        None,
+                    ))
                 }
             }
         },
@@ -1392,9 +1422,9 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
     assert_eq!(res_lim.err(), Some(request_byte_limit()));
     assert_eq!(lim_step, 3);
     assert!(
-        out_lim
-            .try_iter()
-            .any(|e| matches!(e, Event::Draft(d) if d.len() == big_escaped_draft.len() + 4))
+        out_lim.try_iter().any(
+            |e| matches!(e, Event::Draft(d) if d.len() == draft_part1.len() + draft_part2.len())
+        )
     );
     Ok(())
 }

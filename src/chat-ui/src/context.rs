@@ -18,10 +18,10 @@ pub(crate) const IMAGE_TOKENS: usize = 1_024;
 
 const MESSAGE_FRAMING_TOKENS: usize = 8;
 const NEXT_TURN_FRAMING_TOKENS: usize = 16;
-// Approximate the planning instructions, workflow wrapper and null working JSON
-// in client/effort.rs. Later passes also include generated notes/drafts and are
-// deliberately outside this first-pass estimate.
-const EFFORT_PLANNING_TOKENS: usize = 192;
+// Approximate the planning instructions and workflow wrapper in client/effort.rs.
+// Later passes also include generated notes/drafts and are deliberately outside this
+// first-pass estimate.
+const EFFORT_PLANNING_TOKENS: usize = 96;
 const OUTPUT_CAPS: [u32; 4] = [512, 1_024, 2_048, 4_096];
 
 static SYSTEM_PROMPT_TOKENS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
