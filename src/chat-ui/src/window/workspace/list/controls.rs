@@ -1,6 +1,6 @@
 //! Stateless conversation controls render borrowed values and emit intent.
 use super::Conversation;
-use crate::window::{RichText, controls, egui, history_search};
+use crate::window::{RichText, appearance, controls, egui, history_search};
 use std::time::Duration;
 
 pub(super) const ROW_HEIGHT: f32 = 40.0;
@@ -44,19 +44,23 @@ impl Row<'_> {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // Reserve the menu's actual padded width before sizing the title.
                 let (response, _) = egui::containers::menu::MenuButton::from_button(
-                    controls::quiet_button("⋯").min_size(egui::vec2(34.0, ROW_HEIGHT)),
+                    controls::quiet_button("").min_size(egui::vec2(34.0, ROW_HEIGHT)),
                 )
                 .ui(ui, |ui| {
                     action = self.menu(ui);
                 });
+                let dot_color = ui.style().interact(&response).fg_stroke.color;
+                controls::paint_more_icon(ui, response.rect, dot_color);
                 response
                     .accessible_name(format!("Actions for {}", self.conversation.title))
-                    .on_hover_text("Conversation actions");
-                let title = RichText::new(&self.conversation.title).color(if self.active {
-                    ui.visuals().selection.stroke.color
+                    .on_hover_text("Conversation actions")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let title = if self.active {
+                    controls::strong_text(&self.conversation.title, 14.0)
+                        .color(ui.visuals().selection.stroke.color)
                 } else {
-                    ui.visuals().text_color()
-                });
+                    RichText::new(&self.conversation.title).color(ui.visuals().text_color())
+                };
                 let response = ui
                     .add_enabled_ui(self.availability.select, |ui| {
                         let button = egui::Button::selectable(self.active, title)
@@ -93,6 +97,14 @@ impl Row<'_> {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                     })
                     .inner;
+                if self.active && ui.is_rect_visible(response.rect) {
+                    let pill = egui::Rect::from_center_size(
+                        egui::pos2(response.rect.left() + 4.5, response.rect.center().y),
+                        egui::vec2(2.5, 18.0),
+                    );
+                    ui.painter()
+                        .rect_filled(pill, 1.25, ui.visuals().selection.stroke.color);
+                }
                 if response.on_hover_text(&self.conversation.title).clicked() {
                     action = Some(Action::Select(self.conversation.id));
                 }
@@ -178,14 +190,25 @@ pub(super) fn search_field(
     let focused = ui
         .ctx()
         .memory(|memory| memory.has_focus(history_search::field_id()));
-    let stroke_color = if focused {
-        ui.visuals().widgets.active.bg_stroke.color
+    let frame_id = ui.make_persistent_id("conversation-search-frame");
+    let hovered = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(frame_id))
+        .unwrap_or(false);
+    let stroke = if focused {
+        let mut s = ui.visuals().widgets.active.bg_stroke;
+        if !appearance::is_high_contrast(ui.visuals()) {
+            s.width = 1.5;
+        }
+        s
+    } else if hovered {
+        ui.visuals().widgets.hovered.bg_stroke
     } else {
-        ui.visuals().widgets.noninteractive.bg_stroke.color
+        ui.visuals().widgets.noninteractive.bg_stroke
     };
-    egui::Frame::new()
+    let frame_response = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .stroke(egui::Stroke::new(1.0, stroke_color))
+        .stroke(stroke)
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -215,20 +238,29 @@ pub(super) fn search_field(
                     .accessible_name("Search conversations");
                 if search.text.is_empty() {
                     ui.allocate_exact_size(clear_size, egui::Sense::hover());
-                } else if ui
-                    .add_sized(clear_size, controls::quiet_button("×").min_size(clear_size))
-                    .accessible_name("Clear conversation search")
-                    .on_hover_text("Clear search · Escape")
-                    .clicked()
-                {
-                    search.clear();
-                    field.request_focus();
+                } else {
+                    let clear = ui
+                        .add_sized(clear_size, controls::quiet_button("").min_size(clear_size))
+                        .accessible_name("Clear conversation search")
+                        .on_hover_text("Clear search · Escape")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let icon_color = ui.style().interact(&clear).fg_stroke.color;
+                    controls::paint_close_icon(ui, clear.rect, icon_color);
+                    if clear.clicked() {
+                        search.clear();
+                        field.request_focus();
+                    }
                 }
                 field
             })
             .inner
-        })
-        .inner
+        });
+    let next_hovered = ui.rect_contains_pointer(frame_response.response.rect);
+    if next_hovered != hovered {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(frame_id, next_hovered));
+    }
+    frame_response.inner
 }
 
 fn search_icon(ui: &mut egui::Ui) {
@@ -246,7 +278,7 @@ fn search_icon(ui: &mut egui::Ui) {
 pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filtered: bool) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new("CONVERSATIONS").small().strong().weak());
+        ui.label(controls::strong_text("CONVERSATIONS", 11.5).weak());
         ui.label(
             RichText::new(if filtered {
                 format!("{shown} / {total}")
@@ -262,7 +294,7 @@ pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filter
 
 pub(super) fn empty_list(ui: &mut egui::Ui) {
     ui.add_space(12.0);
-    ui.label(RichText::new("No conversations found").strong());
+    ui.label(controls::strong_text("No conversations found", 14.0));
     ui.label(
         RichText::new("Try another word from a title or message.")
             .small()

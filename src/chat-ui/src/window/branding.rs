@@ -71,7 +71,7 @@ pub(super) fn logo(ui: &mut egui::Ui) {
 fn wording(ui: &egui::Ui, separator: &str) -> egui::text::LayoutJob {
     let mut text = egui::text::LayoutJob::default();
     for span in [
-        egui::RichText::new(BRAND_NAME).strong().size(14.0),
+        super::controls::strong_text(BRAND_NAME, 14.0),
         egui::RichText::new(format!("{separator}{BRAND_TAGLINE}"))
             .size(12.0)
             .weak(),

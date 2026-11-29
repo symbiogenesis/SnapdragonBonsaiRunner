@@ -38,11 +38,12 @@ impl State {
         // Include the status dot, two icons, and their four-point label gaps. Only the gaps
         // between groups tighten on a narrow dock; text keeps its natural width.
         let content_width =
-            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 46.0;
+            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 48.0;
         let available = ui.available_width();
         let group_gap = ((available - content_width) * 0.5).clamp(0.0, 14.0);
         let inset = (2.0_f32.mul_add(-group_gap, available - content_width) * 0.5).max(0.0);
         let dot_color = status_dot_color(ui.visuals(), tone);
+        let is_active = matches!(tone, StatusTone::Active);
         super::navigation::bounded_width(ui, |ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(available, 0.0),
@@ -50,7 +51,7 @@ impl State {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(inset);
-                    status_dot(ui, dot_color, filled).on_hover_text(description);
+                    status_dot(ui, dot_color, filled, is_active).on_hover_text(description);
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(Arc::clone(&galleys.model)).extend())
                         .accessible_name(description)
@@ -91,13 +92,22 @@ fn status_dot_color(visuals: &egui::Visuals, tone: StatusTone) -> egui::Color32 
     }
 }
 
-fn status_dot(ui: &mut egui::Ui, color: egui::Color32, filled: bool) -> egui::Response {
-    let (slot, response) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
+fn status_dot(
+    ui: &mut egui::Ui,
+    color: egui::Color32,
+    filled: bool,
+    is_active: bool,
+) -> egui::Response {
+    let (slot, response) = ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
     if !ui.is_rect_visible(slot) {
         return response;
     }
     let center = slot.center();
     if filled {
+        if is_active && !appearance::is_high_contrast(ui.visuals()) {
+            ui.painter()
+                .circle_filled(center, 5.2, color.gamma_multiply(0.22));
+        }
         ui.painter().circle_filled(center, 3.0, color);
     } else {
         ui.painter()
@@ -176,7 +186,7 @@ fn history_indicator(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
         return response;
     }
     let point = |x, y| calendar.min + egui::vec2(x, y);
-    let stroke = egui::Stroke::new(1.1, ui.visuals().weak_text_color());
+    let stroke = egui::Stroke::new(1.2, ui.visuals().weak_text_color());
     let painter = ui.painter_at(calendar);
     painter.rect_stroke(
         egui::Rect::from_min_max(point(1.5, 3.0), point(14.5, 14.5)),
@@ -206,7 +216,7 @@ fn privacy_icon(ui: &mut egui::Ui) -> egui::Response {
     if !ui.is_rect_visible(lock) {
         return response;
     }
-    let stroke = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
+    let stroke = egui::Stroke::new(1.2, ui.visuals().weak_text_color());
     ui.painter().rect_stroke(
         egui::Rect::from_min_max(
             lock.min + egui::vec2(2.5, 1.0),

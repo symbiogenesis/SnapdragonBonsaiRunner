@@ -2616,13 +2616,21 @@ impl State {
         ui.add_space(4.0);
         branding::logo(ui);
         ui.add_space(8.0);
+        let new_chat_fill = if appearance::is_high_contrast(ui.visuals()) {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        } else if ui.visuals().dark_mode {
+            ui.visuals().faint_bg_color
+        } else {
+            ui.visuals().extreme_bg_color
+        };
         if ui
             .add_enabled(
                 self.model.workspace_available(),
-                egui::Button::new(RichText::new("+ New conversation").strong())
+                egui::Button::new(controls::strong_text("+ New conversation", 14.0))
                     .min_size(egui::vec2(ui.available_width(), 44.0))
+                    .fill(new_chat_fill)
                     .corner_radius(10)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                    .stroke(ui.visuals().widgets.inactive.bg_stroke),
             )
             .on_hover_text("Start fresh · Ctrl+N")
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2645,10 +2653,14 @@ impl State {
                 .updates
                 .as_ref()
                 .is_some_and(updates::Updates::available);
+            let settings_icon = egui::Atom::paint(egui::Vec2::splat(15.0), |ui, args| {
+                controls::paint_settings_icon(ui, args.rect, args.fallback_text_color);
+            });
             let response = ui
                 .add_sized(
                     [ui.available_width(), 36.0],
-                    egui::Button::new("Settings")
+                    egui::Button::new((settings_icon, "Settings"))
+                        .gap(7.0)
                         .corner_radius(8)
                         .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
                 )
@@ -2660,8 +2672,12 @@ impl State {
                 });
             if pending {
                 let center = egui::pos2(response.rect.right() - 12.0, response.rect.top() + 10.0);
+                if !appearance::is_high_contrast(ui.visuals()) {
+                    ui.painter()
+                        .circle_filled(center, 5.0, ui.visuals().window_fill);
+                }
                 ui.painter()
-                    .circle_filled(center, 4.0, ui.visuals().selection.stroke.color);
+                    .circle_filled(center, 3.8, appearance::accent_color(ui.visuals()));
             }
             let response = response.on_hover_text(if pending {
                 "Settings · update pending"
