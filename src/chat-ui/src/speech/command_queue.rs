@@ -104,10 +104,7 @@ const fn bytes(command: &Command) -> usize {
 }
 
 const fn is_input(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Transcribe { .. } | Command::StopListening
-    )
+    matches!(command, Command::Transcribe { .. } | Command::StopListening)
 }
 
 impl Queue {

@@ -801,9 +801,7 @@ impl Transcript {
         );
         ui.painter()
             .add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
-        let fill = if ui.visuals().dark_mode
-            || super::appearance::is_high_contrast(ui.visuals())
-        {
+        let fill = if ui.visuals().dark_mode || super::appearance::is_high_contrast(ui.visuals()) {
             ui.visuals().faint_bg_color
         } else {
             ui.visuals().extreme_bg_color
@@ -1631,20 +1629,14 @@ impl Message {
             ui.painter()
                 .add(super::appearance::card_shadow(ui.visuals()).as_shape(rect, 14.0));
         }
-        let stroke = if self.role == Role::User
-            && !super::appearance::is_high_contrast(ui.visuals())
-        {
-            ui.visuals().widgets.inactive.bg_stroke
-        } else {
-            ui.visuals().widgets.noninteractive.bg_stroke
-        };
-        ui.painter().rect(
-            rect,
-            14.0,
-            fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        let stroke =
+            if self.role == Role::User && !super::appearance::is_high_contrast(ui.visuals()) {
+                ui.visuals().widgets.inactive.bg_stroke
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            };
+        ui.painter()
+            .rect(rect, 14.0, fill, stroke, egui::StrokeKind::Inside);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("message", self.id))

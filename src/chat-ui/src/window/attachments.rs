@@ -389,10 +389,7 @@ impl State {
                                 ui.label(RichText::new(summary).small().weak());
                             });
                             let remove = ui
-                                .add(
-                                    controls::quiet_button("")
-                                        .min_size(egui::Vec2::splat(24.0)),
-                                )
+                                .add(controls::quiet_button("").min_size(egui::Vec2::splat(24.0)))
                                 .accessible_name(format!("Remove {}", attachment.name()))
                                 .on_hover_text("Remove attachment")
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);

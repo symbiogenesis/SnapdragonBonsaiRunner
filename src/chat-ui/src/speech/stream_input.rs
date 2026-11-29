@@ -72,15 +72,11 @@ impl Driver for InputDriver<'_> {
     }
 
     fn check_service(&self) -> Result<(), canary::Failure> {
-        self.input
-            .service
-            .as_ref()
-            .map_or(Ok(()), Service::check)
+        self.input.service.as_ref().map_or(Ok(()), Service::check)
     }
 
     fn transcribe(&mut self, wav: &[u8]) -> Result<String, canary::Failure> {
-        self.input
-            .transcribe(self.generation, wav, self.current)
+        self.input.transcribe(self.generation, wav, self.current)
     }
 
     fn admit(&mut self, length: usize) -> Result<(), canary::Failure> {
@@ -554,7 +550,12 @@ mod tests {
         sender.finish();
         let mut source = AudioSource::Microphone(receiver);
         let mut count = 0;
-        let mut driver = stub(|| Ok(()), || Ok(()), |_| Ok("unused".to_owned()), |_| Ok(()));
+        let mut driver = stub(
+            || Ok(()),
+            || Ok(()),
+            |_| Ok("unused".to_owned()),
+            |_| Ok(()),
+        );
         let result = run(7, &mut source, &current, &events, &mut driver, &mut count);
         assert_eq!(result, Ok(()));
         assert_eq!(count, 0);

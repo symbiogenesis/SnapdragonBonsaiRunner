@@ -2268,7 +2268,8 @@ impl State {
                         .clone_into(&mut self.speech_status);
                 }
                 if self.transcription_has_parts
-                    || progress.is_some_and(|p| p.start > Duration::ZERO || !self.dictation_finishing)
+                    || progress
+                        .is_some_and(|p| p.start > Duration::ZERO || !self.dictation_finishing)
                 {
                     self.audio_file_notice = Some(
                         if progress.is_some() {
@@ -2437,8 +2438,7 @@ impl State {
                         source: crate::audio_stream::AudioSource::Microphone(stream),
                     })
                 {
-                    self.transcription_source =
-                        Some(crate::audio_stream::InputKind::Microphone);
+                    self.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
                     self.transcription_has_parts = false;
                     self.audio_file_progress = None;
                     "Recording. Click the microphone to finish and transcribe; Escape cancels."
@@ -3378,12 +3378,7 @@ fn paint_settings_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
 
 /// Apply symmetric horizontal margins without advancing the parent's vertical
 /// cursor when no child widgets allocate height.
-fn paint_starter_icon(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    index: usize,
-    color: egui::Color32,
-) {
+fn paint_starter_icon(ui: &egui::Ui, rect: egui::Rect, index: usize, color: egui::Color32) {
     let painter = ui.painter_at(rect);
     let stroke = egui::Stroke::new(1.35, color);
     let point = |x, y| rect.min + egui::vec2(x, y);

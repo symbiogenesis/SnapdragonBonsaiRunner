@@ -698,8 +698,11 @@ mod tests {
     fn completed_input_submission_keeps_asr_until_explicit_cancellation() -> io::Result<()> {
         for from_file in [false, true] {
             let (mut state, commands, requests) = fixture()?;
-            state.transcription_source =
-                Some(if from_file { InputKind::File } else { InputKind::Microphone });
+            state.transcription_source = Some(if from_file {
+                InputKind::File
+            } else {
+                InputKind::Microphone
+            });
             state.model = ModelLifecycle::Ready;
             state.accept_transcript(1_u64 << 63, "Next question");
             assert_eq!(state.input, "Next question");
@@ -1083,7 +1086,10 @@ mod tests {
         state.speech_event(speech::Event::TranscriptFinished { generation: 8 });
         state.flush_voice_transcript(&egui::Context::default());
         assert_eq!(state.input, "Existing draft");
-        assert_eq!(state.audio_file_transcript, format!("{oversized} extra words"));
+        assert_eq!(
+            state.audio_file_transcript,
+            format!("{oversized} extra words")
+        );
         assert!(
             state
                 .audio_file_notice

@@ -360,16 +360,13 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
             egui::Stroke::new(1.0, Color32::from_rgb(46, 57, 52));
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 43);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 53, 47);
-        visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(54, 66, 59));
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(54, 66, 59));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 63, 56);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 71, 62);
-        visuals.widgets.hovered.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(98, 122, 104));
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(98, 122, 104));
         visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 77, 66);
         visuals.widgets.active.bg_fill = Color32::from_rgb(66, 85, 71);
-        visuals.widgets.active.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(144, 174, 142));
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(144, 174, 142));
         visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 63, 56);
         visuals.widgets.open.bg_fill = Color32::from_rgb(56, 71, 62);
         visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
@@ -450,10 +447,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
             Color32::from_rgb(242, 247, 242),
         )
     } else {
-        (
-            Color32::from_rgb(38, 48, 40),
-            Color32::from_rgb(20, 29, 22),
-        )
+        (Color32::from_rgb(38, 48, 40), Color32::from_rgb(20, 29, 22))
     };
     visuals.widgets.noninteractive.fg_stroke.color = ink;
     visuals.widgets.inactive.fg_stroke.color = ink;
@@ -795,7 +789,11 @@ mod tests {
                 "{theme:?} selection foreground/background contrast below 4.5"
             );
             let accent = accent_color(&visuals);
-            for surface in [visuals.panel_fill, visuals.window_fill, visuals.faint_bg_color] {
+            for surface in [
+                visuals.panel_fill,
+                visuals.window_fill,
+                visuals.faint_bg_color,
+            ] {
                 assert!(
                     contrast_ratio(accent, surface) >= 4.5,
                     "{theme:?} accent contrast below 4.5 on {surface:?}"

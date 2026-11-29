@@ -731,7 +731,9 @@ mod tests {
         let mut file = super::AudioSource::single_wav_fixture(vec![3, 4])?;
         assert_eq!(file.kind(), super::InputKind::File);
         assert_eq!(file.initial_bytes(), 2);
-        assert!(matches!(file.poll_chunk(), PollChunk::Ready(chunk) if chunk.wav == [3, 4] && chunk.last));
+        assert!(
+            matches!(file.poll_chunk(), PollChunk::Ready(chunk) if chunk.wav == [3, 4] && chunk.last)
+        );
         Ok(())
     }
 }

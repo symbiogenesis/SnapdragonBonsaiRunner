@@ -398,7 +398,11 @@ impl Search {
                             ui.visuals().text_color(),
                         )
                     };
-                    ui.label(egui::RichText::new(label.as_ref()).small().color(label_color));
+                    ui.label(
+                        egui::RichText::new(label.as_ref())
+                            .small()
+                            .color(label_color),
+                    );
                     let previous = ui.add_enabled(
                         count > 0,
                         egui::Button::new("Previous match")

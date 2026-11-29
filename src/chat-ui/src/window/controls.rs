@@ -39,12 +39,7 @@ pub(super) fn paint_more_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Colo
     }
 }
 
-pub(super) fn paint_chevron(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    color: egui::Color32,
-    expanded: bool,
-) {
+pub(super) fn paint_chevron(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32, expanded: bool) {
     let center = rect.center();
     let stroke = egui::Stroke::new(1.4, color);
     let painter = ui.painter_at(rect);
@@ -152,10 +147,7 @@ impl<'a> CopyButton<'a> {
         };
         let copied = until.is_some();
         let font = if self.primary {
-            appearance::strong_font(
-                ui.ctx(),
-                egui::TextStyle::Body.resolve(ui.style()).size,
-            )
+            appearance::strong_font(ui.ctx(), egui::TextStyle::Body.resolve(ui.style()).size)
         } else {
             egui::TextStyle::Body.resolve(ui.style())
         };
@@ -390,10 +382,8 @@ impl egui::Widget for PrimaryButton<'_> {
 /// Use the current theme's paired selection colors for a primary action.
 pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static> {
     PrimaryButton(
-        egui::Button::new(
-            strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color),
-        )
-        .corner_radius(10),
+        egui::Button::new(strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color))
+            .corner_radius(10),
     )
 }
 

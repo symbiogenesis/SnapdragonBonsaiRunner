@@ -37,11 +37,11 @@ use windows::Win32::{
 mod decoder;
 mod isolated;
 mod picker;
+pub(crate) use crate::audio_stream::AudioChunk as Chunk;
 use crate::audio_stream::{
     CHUNK_TOO_LONG, CODEC_FAILURE, MAX_SAMPLES, MEMORY_FAILURE, TICKS_PER_SECOND, pause_segment,
     sample_duration,
 };
-pub(crate) use crate::audio_stream::AudioChunk as Chunk;
 use decoder::Decoder;
 
 const CANCELLED: &str = "Audio import cancelled.";

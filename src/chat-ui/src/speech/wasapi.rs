@@ -122,10 +122,9 @@ pub(super) fn activate_audio_client(
         activation::Handler::new(Arc::clone(&state)).into();
     // SAFETY: `device_path` and `IAudioClient::IID` are valid constants, and `handler` is an
     // agile COM callback object kept alive through the call.
-    let operation = unsafe {
-        ActivateAudioInterfaceAsync(device_path, &IAudioClient::IID, None, &handler)
-    }
-    .map_err(|_| ActivateError::Failed)?;
+    let operation =
+        unsafe { ActivateAudioInterfaceAsync(device_path, &IAudioClient::IID, None, &handler) }
+            .map_err(|_| ActivateError::Failed)?;
     let deadline = Instant::now() + timeout;
     let (lock, cvar) = &*state;
     let mut guard = lock.lock().map_err(|_| ActivateError::Failed)?;
@@ -213,8 +212,7 @@ impl WasapiCapture {
         let capture: IAudioCaptureClient = unsafe { client.GetService() }
             .map_err(|_| "Windows could not open the microphone capture stream.")?;
         // SAFETY: `client` is configured with event callback and ready to capture.
-        unsafe { client.Start() }
-            .map_err(|_| "Windows could not start microphone recording.")?;
+        unsafe { client.Start() }.map_err(|_| "Windows could not start microphone recording.")?;
         Ok(Self {
             capture,
             client,
@@ -251,7 +249,8 @@ fn drain_packets(
             return Err("Audio capture cancelled.");
         }
         // SAFETY: `wasapi.capture` is a live initialized `IAudioCaptureClient`.
-        let packet_frames = unsafe { wasapi.capture.GetNextPacketSize() }.map_err(map_capture_error)?;
+        let packet_frames =
+            unsafe { wasapi.capture.GetNextPacketSize() }.map_err(map_capture_error)?;
         if packet_frames == 0 {
             return Ok(());
         }
@@ -260,13 +259,9 @@ fn drain_packets(
         let mut flags = 0_u32;
         // SAFETY: Valid stack out-pointers receive the locked capture packet until `ReleaseBuffer`.
         unsafe {
-            wasapi.capture.GetBuffer(
-                &raw mut data,
-                &raw mut frames,
-                &raw mut flags,
-                None,
-                None,
-            )
+            wasapi
+                .capture
+                .GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)
         }
         .map_err(map_capture_error)?;
         let push_result = if frames == 0 {
