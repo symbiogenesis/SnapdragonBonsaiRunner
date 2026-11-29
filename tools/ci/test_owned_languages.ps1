@@ -23,7 +23,8 @@ $cases=[ordered]@{
  } }
  powershell_literal_interpreters_rejected={ Invoke-LanguageFixture { param($r)
     $commands=@('python3.14 -B control.py', '& "C:\Tools\Python.EXE" control.py', "& '/opt/bin/python3' control.py", 'py control.py',
-        'Start-Process -FilePath "python.exe" -Wait', 'Start-Process PYTHON3 -Wait', 'saps -FilePath:pythonw.exe', '$result = & python3 control.py; Write-Output $result')
+        'Start-Process -FilePath "C:\Tools\Python.EXE" -Wait', 'Start-Process PYTHON3 -Wait', 'saps -FilePath:pythonw.exe',
+        'Microsoft.PowerShell.Management\Start-Process -FilePath "/opt/bin/python3" -Wait', '$result = & python3 control.py; Write-Output $result')
     Write-CiFixture $r 'tools/control.PS1' ($commands -join "`n")
     Assert-CiEqual (Test-OwnedLanguages $r).Count $commands.Count
  } }
@@ -43,7 +44,8 @@ function Invoke-Nested {
  } }
  powershell_provenance_strings_preserved={ Invoke-LanguageFixture { param($r)
     $source=@('# python control.py', '$historical = ''python control.py''', 'Write-Output "Start-Process python.exe"',
-        'Start-Process bonsai-tools.exe -ArgumentList "python is historical metadata"', '& pwsh -NoProfile -File control.ps1')
+        'Start-Process bonsai-tools.exe -ArgumentList "python is historical metadata"', '& "C:\Tools\copy.exe" control.py',
+        'Start-Process "/opt/bin/copy.exe" -ArgumentList "python"', '& pwsh -NoProfile -File control.ps1')
     Write-CiFixture $r 'tools/control.ps1' ($source -join "`n")
     Assert-CiEqual (Test-OwnedLanguages $r) @()
  } }

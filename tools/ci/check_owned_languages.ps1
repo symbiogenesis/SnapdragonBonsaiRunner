@@ -5,19 +5,17 @@ param([string]$Root=(Split-Path (Split-Path $PSScriptRoot -Parent) -Parent))
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
-function Test-PythonInterpreter([string]$Name) {
-    [IO.Path]::GetFileName($Name.Replace('\','/')) -imatch '^(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?$'
-}
-
-function Get-PowerShellPythonCalls([string]$Path, [string]$Text, [Func[Management.Automation.Language.Ast,bool]]$CommandPredicate) {
+function Get-PowerShellPythonCalls([string]$Path, [string]$Text, [Func[Management.Automation.Language.Ast,bool]]$CommandPredicate, [regex]$InterpreterName) {
     $tokens=$null; $parseErrors=$null
     $syntax=[Management.Automation.Language.Parser]::ParseInput($Text,$Path,[ref]$tokens,[ref]$parseErrors)
     $commands=$syntax.FindAll($CommandPredicate,$true)
+    $processCommands=@('Start-Process','saps','start')
     foreach ($command in $commands) {
         $name=$command.GetCommandName()
         if (-not $name) { continue }
-        $interpreter=Test-PythonInterpreter $name
-        if ([IO.Path]::GetFileName($name.Replace('\','/')) -iin @('Start-Process','saps','start')) {
+        $basename=[IO.Path]::GetFileName($name.Replace('\','/'))
+        $interpreter=$InterpreterName.IsMatch($basename)
+        if ($basename -iin $processCommands) {
             # Only literal executable arguments are commands; quoted fixture/provenance text is data.
             $elements=$command.CommandElements
             for ($index=1; $index -lt $elements.Count; $index++) {
@@ -25,7 +23,8 @@ function Get-PowerShellPythonCalls([string]$Path, [string]$Text, [Func[Managemen
                 if ($element -is [Management.Automation.Language.CommandParameterAst] -and $element.ParameterName -ieq 'FilePath') {
                     $element=if ($null -ne $element.Argument) { $element.Argument } elseif ($index+1 -lt $elements.Count) { $elements[$index+1] } else { $null }
                 } elseif ($index -ne 1) { continue }
-                if ($element -is [Management.Automation.Language.StringConstantExpressionAst] -and (Test-PythonInterpreter $element.Value)) { $interpreter=$true }
+                if ($element -is [Management.Automation.Language.StringConstantExpressionAst] -and
+                    $InterpreterName.IsMatch([IO.Path]::GetFileName($element.Value.Replace('\','/')))) { $interpreter=$true }
             }
         }
         if ($interpreter) { $command.Extent.StartLineNumber }
@@ -38,6 +37,7 @@ function Test-OwnedLanguages([string]$RepositoryRoot) {
     # a PowerShell scriptblock for every node. Nested commands remain included.
     $commandPredicate=[Delegate]::CreateDelegate([Func[Management.Automation.Language.Ast,bool]],
         [Management.Automation.Language.CommandAst], [type].GetMethod('IsInstanceOfType',[type[]]@([object])))
+    $interpreterName=[regex]::new('^(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?$',[Text.RegularExpressions.RegexOptions]::IgnoreCase)
     $linePolicy=[regex]::new((@(
         '^\s*(?:(?:-\s*)?(?:run:\s*)?(?:&\s*)?[''"]?(?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?(?:\s|[''"]|$)|shell:\s*[''"]?python(?:[23](?:\.[0-9]+)*)?(?:\s|[''"]|$)|(?:-\s*)?uses:\s*[''"]?actions/setup-python@)'
         '(?:Command::new|startup_process::resolve|::resolve)\([^;]*["''](?:python(?:[23](?:\.[0-9]+)*)?w?|py)(?:\.exe)?["'']'
@@ -69,7 +69,7 @@ function Test-OwnedLanguages([string]$RepositoryRoot) {
             $text=[IO.File]::ReadAllText($entry)
             if ($text.IndexOf('py',[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
             if ($extension -in @('.ps1','.psm1')) {
-                foreach ($lineNumber in (Get-PowerShellPythonCalls $entry $text $commandPredicate)) {
+                foreach ($lineNumber in (Get-PowerShellPythonCalls $entry $text $commandPredicate $interpreterName)) {
                     if ($null -eq $relative) { $relative=[IO.Path]::GetRelativePath($rootPath,$entry).Replace('\','/') }
                     $errors.Add("${relative}:${lineNumber}: Python execution is prohibited")
                 }
