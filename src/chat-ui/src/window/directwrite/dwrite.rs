@@ -197,11 +197,6 @@ pub(super) struct ShapedGlyphItem {
 pub(super) struct ShapedCluster {
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "Retained for CJK fallback inspection in tests.")
-    )]
-    pub(super) is_cjk: bool,
     pub(super) shape: ClusterShape,
 }
 
@@ -382,7 +377,6 @@ mod com_analysis {
         }
     }
 
-    #[derive(Clone, Copy)]
     pub(super) struct ScriptRun {
         pub(super) start: u32,
         pub(super) len: u32,
@@ -858,24 +852,17 @@ impl DirectWriteEngine {
                 .AnalyzeScript(&source_iface, 0, utf16_len_u32, &sink_iface)
         }
         .is_ok();
-        let script_runs = if analyzed {
-            let borrowed = sink_runs.borrow();
-            if borrowed.is_empty() {
-                vec![com_analysis::ScriptRun {
-                    start: 0,
-                    len: utf16_len_u32,
-                    analysis: DWRITE_SCRIPT_ANALYSIS::default(),
-                }]
-            } else {
-                borrowed.clone()
-            }
-        } else {
-            vec![com_analysis::ScriptRun {
+        let mut script_runs = sink_runs.take();
+        if !analyzed {
+            script_runs.clear();
+        }
+        if script_runs.is_empty() {
+            script_runs.push(com_analysis::ScriptRun {
                 start: 0,
                 len: utf16_len_u32,
                 analysis: DWRITE_SCRIPT_ANALYSIS::default(),
-            }]
-        };
+            });
+        }
 
         let mut char_cursor = 0_usize;
         let fallback = self.fallback.clone();
@@ -992,13 +979,12 @@ impl DirectWriteEngine {
                         &mut glyphs,
                     );
                 } else {
-                    for &(b_start, b_end, ch, _, _) in
+                    for &(b_start, b_end, _, _, _) in
                         &self.scratch.char_entries[seg_chars_start..char_cursor]
                     {
                         clusters.push(ShapedCluster {
                             byte_start: b_start,
                             byte_end: b_end,
-                            is_cjk: is_cjk(ch),
                             shape: ClusterShape::FallbackToEpaint,
                         });
                     }
@@ -1033,11 +1019,10 @@ impl DirectWriteEngine {
             .faces
             .get(usize::try_from(face_id).unwrap_or(usize::MAX))
         else {
-            for &(b_start, b_end, ch, _, _) in &self.scratch.char_entries[char_range] {
+            for &(b_start, b_end, _, _, _) in &self.scratch.char_entries[char_range] {
                 out.push(ShapedCluster {
                     byte_start: b_start,
                     byte_end: b_end,
-                    is_cjk: is_cjk(ch),
                     shape: ClusterShape::FallbackToEpaint,
                 });
             }
@@ -1107,11 +1092,10 @@ impl DirectWriteEngine {
                         .resize(max_glyphs, DWRITE_SHAPING_GLYPH_PROPERTIES::default());
                 }
                 Err(_) => {
-                    for &(b_start, b_end, ch, _, _) in seg_chars {
+                    for &(b_start, b_end, _, _, _) in seg_chars {
                         out.push(ShapedCluster {
                             byte_start: b_start,
                             byte_end: b_end,
-                            is_cjk: is_cjk(ch),
                             shape: ClusterShape::FallbackToEpaint,
                         });
                     }
@@ -1154,11 +1138,10 @@ impl DirectWriteEngine {
             )
         };
         if placed.is_err() {
-            for &(b_start, b_end, ch, _, _) in seg_chars {
+            for &(b_start, b_end, _, _, _) in seg_chars {
                 out.push(ShapedCluster {
                     byte_start: b_start,
                     byte_end: b_end,
-                    is_cjk: is_cjk(ch),
                     shape: ClusterShape::FallbackToEpaint,
                 });
             }
@@ -1190,7 +1173,6 @@ impl DirectWriteEngine {
 
             let byte_start = seg_chars[idx].0;
             let byte_end = seg_chars[end_idx - 1].1;
-            let any_cjk = seg_chars[idx..end_idx].iter().any(|entry| is_cjk(entry.2));
 
             let slice = if g_start < g_end && g_end <= glyph_count {
                 &scratch.glyph_indices[g_start..g_end]
@@ -1222,7 +1204,6 @@ impl DirectWriteEngine {
             out.push(ShapedCluster {
                 byte_start,
                 byte_end,
-                is_cjk: any_cjk,
                 shape,
             });
             idx = end_idx;
@@ -1504,17 +1485,6 @@ pub(super) fn f32_to_i32_saturating(value: f32) -> i32 {
     if sign { -mag_i32 } else { mag_i32 }
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x2E80..=0x9FFF
-            | 0xAC00..=0xD7AF
-            | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
-            | 0x20000..=0x2FA1F
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1577,21 +1547,14 @@ mod tests {
                 .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
         );
 
-        let cjk = engine.shape_run(
-            FontSlot::Proportional,
-            "日本語テスト",
-            20.0,
-            400.0,
-            20.0,
-            false,
-        );
-        assert_eq!(cjk.clusters.len(), 6);
-        assert!(cjk.clusters.iter().all(|c| c.is_cjk));
-        assert!(
-            cjk.clusters
-                .iter()
-                .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
-        );
+        let text = "日本語テスト";
+        let cjk = engine.shape_run(FontSlot::Proportional, text, 20.0, 400.0, 20.0, false);
+        assert_eq!(cjk.clusters.len(), text.chars().count());
+        for (cluster, (start, ch)) in cjk.clusters.iter().zip(text.char_indices()) {
+            assert_eq!(cluster.byte_start, start);
+            assert_eq!(cluster.byte_end, start + ch.len_utf8());
+            assert!(matches!(cluster.shape, ClusterShape::Glyphs { .. }));
+        }
     }
 
     #[test]
@@ -1748,7 +1711,6 @@ mod tests {
             for (fc, sc) in fast.clusters.iter().zip(full.clusters.iter()) {
                 assert_eq!(fc.byte_start, sc.byte_start);
                 assert_eq!(fc.byte_end, sc.byte_end);
-                assert_eq!(fc.is_cjk, sc.is_cjk);
                 match (fc.shape, sc.shape) {
                     (
                         ClusterShape::Glyphs {
@@ -1852,6 +1814,5 @@ mod tests {
         for pair in run.clusters.windows(2) {
             assert_eq!(pair[0].byte_end, pair[1].byte_start);
         }
-        assert!(run.clusters.iter().any(|c| c.is_cjk));
     }
 }
