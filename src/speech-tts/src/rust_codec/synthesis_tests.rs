@@ -1,6 +1,6 @@
 //! Model-free coverage of warm synthesis admission and observer cleanup.
 
-use std::{io, panic::AssertUnwindSafe, path::PathBuf};
+use std::{io, panic::AssertUnwindSafe, path::PathBuf, sync::Arc};
 
 use super::{Codec, DecodeState, Encoder, KvState, Transformer, TransformerState};
 use crate::{
@@ -103,17 +103,23 @@ fn warm_synthesizer() -> io::Result<Synthesizer> {
         transformer_scratch: super::CodecTransformerScratch::default(),
         decode_scratch: crate::codec::CodecDecodeScratch::default(),
     };
+    let reference = Arc::new(Reference {
+        speaker: vec![0.25],
+        codes: vec![[0; 16]],
+    });
+    let mut voices = VoiceCache::new();
+    voices
+        .references
+        .push_back((Box::from("warm"), Arc::clone(&reference)));
+    voices.selected = Some((
+        Box::from("warm"),
+        Voice {
+            talker: prompt_fixture(true)?,
+            reference,
+        },
+    ));
     Ok(Synthesizer {
-        voices: VoiceCache(Some((
-            Box::from("warm"),
-            Voice {
-                talker: prompt_fixture(true)?,
-                reference: Reference {
-                    speaker: vec![0.25],
-                    codes: vec![[0; 16]],
-                },
-            },
-        ))),
+        voices,
         design: None,
         model_path: PathBuf::new(),
         voice_model_path: PathBuf::new(),
@@ -238,7 +244,8 @@ fn synthesis_observer_conditioning_refusal_and_unwind_discard_warm_reuse() -> io
             }
             assert_eq!(observed, stop);
             assert_eq!(delivered, 0);
-            assert!(synthesizer.voices.0.is_none());
+            assert!(synthesizer.voices.selected.is_none());
+            assert!(synthesizer.voices.references.is_empty());
             assert!(synthesizer.codec.primed.is_none());
             assert_stream_reset(&synthesizer.codec);
         }
@@ -298,9 +305,11 @@ fn synthesis_observer_completed_guard_resets_stream_but_retains_warm_reuse() -> 
     let mut synthesizer = warm_synthesizer()?;
     drop(SynthesisGuard {
         synthesizer: &mut synthesizer,
+        profile: "warm",
         retain_warm: true,
     });
-    assert!(synthesizer.voices.0.is_some());
+    assert!(synthesizer.voices.selected.is_some());
+    assert_eq!(synthesizer.voices.references.len(), 1);
     assert!(synthesizer.codec.primed.is_some());
     assert_stream_reset(&synthesizer.codec);
     Ok(())
@@ -326,14 +335,16 @@ fn synthesis_stream_cancellable_stops_before_priming_and_retains_warm_reuse() ->
     assert!(result.is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
     assert_eq!(checks, 1);
     assert_eq!(delivered, 0);
-    assert!(synthesizer.voices.0.is_some());
+    assert!(synthesizer.voices.selected.is_some());
+    assert_eq!(synthesizer.voices.references.len(), 1);
     assert!(synthesizer.codec.primed.is_some());
     assert_stream_reset(&synthesizer.codec);
 
     // Non-cooperative failures (without cancel returning an error) still discard warm reuse.
     let err = synthesizer.synthesize_stream("hello", "warm", &mut |_| Ok(()));
     assert!(err.is_err());
-    assert!(synthesizer.voices.0.is_none());
+    assert!(synthesizer.voices.selected.is_none());
+    assert!(synthesizer.voices.references.is_empty());
     assert!(synthesizer.codec.primed.is_none());
     assert_stream_reset(&synthesizer.codec);
     Ok(())

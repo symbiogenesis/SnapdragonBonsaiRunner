@@ -360,7 +360,7 @@ impl<R: Read> Replay<R> {
         check_cancel(cancel)?;
         let retained = synthesizer
             .voices
-            .0
+            .selected
             .as_ref()
             .is_some_and(|(key, _)| &**key == profile);
         if request_digest(text, voice)? != self.request
@@ -368,6 +368,11 @@ impl<R: Read> Replay<R> {
             || retained != self.retained_voice
         {
             return Err(invalid());
+        }
+        if !retained {
+            // A changed profile's packet starts with its full Design graph,
+            // including when replay returns to a previously selected profile.
+            synthesizer.voices.forget_reference(profile);
         }
         synthesizer.synthesize_stream_observed(text, voice, &mut |_| Ok(()), &mut |event| {
             self.observe(event, cancel)

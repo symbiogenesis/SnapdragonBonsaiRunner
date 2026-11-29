@@ -8,12 +8,9 @@
 
 use std::{
     collections::VecDeque,
-    fmt,
-    fs::OpenOptions,
-    io::{self, Read},
+    fmt, io,
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::SystemTime,
+    sync::Arc,
 };
 
 #[cfg(test)]
@@ -199,6 +196,7 @@ const fn decode_synthesizer_threads(encoded: usize) -> (usize, bool) {
 // callback stack so neither voice nor codec snapshots survive non-cooperative failure.
 struct SynthesisGuard<'a> {
     synthesizer: &'a mut Synthesizer,
+    profile: &'a str,
     retain_warm: bool,
 }
 
@@ -207,7 +205,8 @@ impl Drop for SynthesisGuard<'_> {
         self.synthesizer.codec.reset();
         if !self.retain_warm {
             self.synthesizer.codec.discard_reference();
-            self.synthesizer.voices.0 = None;
+            self.synthesizer.voices.selected = None;
+            self.synthesizer.voices.forget_reference(self.profile);
         }
     }
 }
@@ -238,19 +237,16 @@ where
 }
 
 const MAX_DERIVED_REFERENCES: usize = 32;
-const MAX_MODEL_DIGESTS: usize = 8;
-const MODEL_DIGEST_MEMOIZE_MIN_BYTES: u64 = 16 * 1024 * 1024;
-const HASH_READ_BUFFER_BYTES: usize = 1024 * 1024;
 
 struct Voice {
     talker: rust_talker::Talker,
-    reference: rust_talker::Reference,
+    reference: Arc<rust_talker::Reference>,
 }
 
 trait VoiceParts {
     type Talker;
     fn into_talker(self) -> Self::Talker;
-    fn from_parts(talker: Self::Talker, reference: rust_talker::Reference) -> Self;
+    fn from_parts(talker: Self::Talker, reference: Arc<rust_talker::Reference>) -> Self;
 }
 
 impl VoiceParts for Voice {
@@ -260,187 +256,18 @@ impl VoiceParts for Voice {
         self.talker
     }
 
-    fn from_parts(talker: Self::Talker, reference: rust_talker::Reference) -> Self {
+    fn from_parts(talker: Self::Talker, reference: Arc<rust_talker::Reference>) -> Self {
         Self { talker, reference }
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct DerivedReferenceKey {
-    voice_profile_id: Box<str>,
-    model_sha256: [u8; 32],
+// A synthesizer owns its verified Design, Base and codec configuration. Only
+// references produced in that context can condition its selected Base talker.
+// A cache miss releases that talker before constructing the next Design model.
+struct VoiceCache<T> {
+    selected: Option<(Box<str>, T)>,
+    references: VecDeque<(Box<str>, Arc<rust_talker::Reference>)>,
 }
-
-#[derive(Clone, Debug, PartialEq)]
-struct DerivedReference {
-    speaker_embedding: Vec<f32>,
-    reference_codes: Vec<[i32; engine::TOTAL_CODE_GROUPS]>,
-}
-
-struct DerivedReferenceCache {
-    entries: VecDeque<(DerivedReferenceKey, DerivedReference)>,
-}
-
-impl DerivedReferenceCache {
-    const fn new() -> Self {
-        Self {
-            entries: VecDeque::new(),
-        }
-    }
-
-    fn get(&mut self, profile: &str, model_sha256: &[u8; 32]) -> Option<DerivedReference> {
-        let index = self.entries.iter().position(|(key, _)| {
-            key.voice_profile_id.as_ref() == profile && &key.model_sha256 == model_sha256
-        })?;
-        let entry = self.entries.remove(index)?;
-        let result = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(result)
-    }
-
-    fn insert(&mut self, profile: &str, model_sha256: [u8; 32], value: DerivedReference) {
-        if let Some(index) = self.entries.iter().position(|(key, _)| {
-            key.voice_profile_id.as_ref() == profile && key.model_sha256 == model_sha256
-        }) {
-            let _removed = self.entries.remove(index);
-        } else {
-            while self.entries.len() >= MAX_DERIVED_REFERENCES {
-                let _evicted = self.entries.pop_front();
-            }
-        }
-        self.entries.push_back((
-            DerivedReferenceKey {
-                voice_profile_id: Box::from(profile),
-                model_sha256,
-            },
-            value,
-        ));
-    }
-}
-
-struct CachedModelDigest {
-    path: PathBuf,
-    len: u64,
-    modified: SystemTime,
-    sha256: [u8; 32],
-}
-
-struct ModelDigestCache {
-    entries: VecDeque<CachedModelDigest>,
-}
-
-impl ModelDigestCache {
-    const fn new() -> Self {
-        Self {
-            entries: VecDeque::new(),
-        }
-    }
-
-    fn get(&mut self, path: &Path, len: u64, modified: SystemTime) -> Option<[u8; 32]> {
-        let index = self.entries.iter().position(|entry| {
-            entry.len == len && entry.modified == modified && entry.path == path
-        })?;
-        let entry = self.entries.remove(index)?;
-        let sha256 = entry.sha256;
-        self.entries.push_back(entry);
-        Some(sha256)
-    }
-
-    fn insert(&mut self, path: &Path, len: u64, modified: SystemTime, sha256: [u8; 32]) {
-        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
-            let _removed = self.entries.remove(index);
-        } else {
-            while self.entries.len() >= MAX_MODEL_DIGESTS {
-                let _evicted = self.entries.pop_front();
-            }
-        }
-        self.entries.push_back(CachedModelDigest {
-            path: path.to_path_buf(),
-            len,
-            modified,
-            sha256,
-        });
-    }
-}
-
-static DERIVED_REFERENCE_CACHE: Mutex<DerivedReferenceCache> =
-    Mutex::new(DerivedReferenceCache::new());
-static MODEL_DIGEST_CACHE: Mutex<ModelDigestCache> = Mutex::new(ModelDigestCache::new());
-
-fn file_sha256(path: &Path, cancel: &mut impl FnMut() -> io::Result<()>) -> io::Result<[u8; 32]> {
-    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-
-    if !path.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Speech model path must be absolute.",
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    // Read sharing only + reject reparse points + sequential scan.
-    options
-        .share_mode(1)
-        .custom_flags(0x0020_0000 | 0x0800_0000);
-    let mut file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Speech model must be a regular non-reparse file.",
-        ));
-    }
-    let len = metadata.len();
-    let modified = metadata.modified().ok();
-    if let Some(modified) = modified
-        && len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
-        && let Ok(mut cache) = MODEL_DIGEST_CACHE.lock()
-        && let Some(digest) = cache.get(path, len, modified)
-    {
-        return Ok(digest);
-    }
-    let mut hasher = bonsai_native_hash::Hasher::new().map_err(io::Error::other)?;
-    let mut buffer = vec![0_u8; HASH_READ_BUFFER_BYTES];
-    loop {
-        cancel()?;
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => hasher.update(&buffer[..count]).map_err(io::Error::other)?,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    let digest = hasher.finish().map_err(io::Error::other)?;
-    if let Some(modified) = modified
-        && len > MODEL_DIGEST_MEMOIZE_MIN_BYTES
-        && let Ok(mut cache) = MODEL_DIGEST_CACHE.lock()
-    {
-        cache.insert(path, len, modified, digest);
-    }
-    Ok(digest)
-}
-
-fn model_identity_sha256(
-    model_path: &Path,
-    voice_model_path: &Path,
-    cancel: &mut impl FnMut() -> io::Result<()>,
-) -> io::Result<[u8; 32]> {
-    let design_digest = file_sha256(model_path, cancel)?;
-    let base_digest = file_sha256(voice_model_path, cancel)?;
-    let mut combined = bonsai_native_hash::Hasher::new().map_err(io::Error::other)?;
-    combined
-        .update(b"bonsai-tts-voice-model-v1")
-        .map_err(io::Error::other)?;
-    combined.update(&design_digest).map_err(io::Error::other)?;
-    combined.update(&base_digest).map_err(io::Error::other)?;
-    combined.finish().map_err(io::Error::other)
-}
-
-// The cache key deliberately excludes utterance text, request identifiers,
-// playback mode and chunk boundaries. Replacing a profile releases its model
-// before constructing the next one; acquisition failures cannot fall back to
-// an unrelated voice or retain two loaded models.
-struct VoiceCache<T>(Option<(Box<str>, T)>);
 
 // The waveform allocation is independent of its model context.
 // Keep its owner until synchronous Base extraction returns, including failures,
@@ -459,76 +286,79 @@ fn finish_voice_bootstrap<D, B, S: AsRef<[f32]>, R>(
 }
 
 impl<T> VoiceCache<T> {
+    const fn new() -> Self {
+        Self {
+            selected: None,
+            references: VecDeque::new(),
+        }
+    }
+
+    fn forget_reference(&mut self, profile: &str) {
+        if let Some(index) = self
+            .references
+            .iter()
+            .position(|(key, _)| &**key == profile)
+        {
+            let _removed = self.references.remove(index);
+        }
+    }
+
     #[cfg(test)]
     fn get_or_create(
         &mut self,
         profile: &str,
         create: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<&mut T> {
-        if let Some((key, voice)) = self.0.as_mut()
+        if let Some((key, voice)) = self.selected.as_mut()
             && &**key == profile
         {
             return Ok(voice);
         }
-        self.0 = None;
+        self.selected = None;
         let voice = create()?;
-        Ok(&mut self.0.insert((Box::from(profile), voice)).1)
+        Ok(&mut self.selected.insert((Box::from(profile), voice)).1)
     }
 
     fn get_or_acquire<D>(
         &mut self,
         profile: &str,
         design_slot: &mut Option<D>,
-        reference_cache: &Mutex<DerivedReferenceCache>,
-        model_sha256: impl FnOnce() -> io::Result<[u8; 32]>,
         load_base: impl FnOnce() -> io::Result<T::Talker>,
         derive_voice: impl FnOnce(&mut Option<D>) -> io::Result<(T::Talker, rust_talker::Reference)>,
     ) -> io::Result<&mut T>
     where
         T: VoiceParts,
     {
-        if self.0.as_ref().is_some_and(|(key, _)| &**key == profile)
-            && let Some((_, voice)) = self.0.as_mut()
+        if let Some((key, voice)) = self.selected.as_mut()
+            && &**key == profile
         {
             return Ok(voice);
         }
-        let digest = model_sha256()?;
-        let cached = reference_cache
-            .lock()
-            .ok()
-            .and_then(|mut cache| cache.get(profile, &digest));
-        if let Some(derived) = cached {
+        let cached = self
+            .references
+            .iter()
+            .position(|(key, _)| &**key == profile)
+            .and_then(|index| self.references.remove(index));
+        let (talker, entry) = if let Some(entry) = cached {
             // Release any preloaded Design model before loading/retaining Base
             // so both model contexts never coexist in memory.
             *design_slot = None;
-            let talker = match self.0.take() {
+            let talker = match self.selected.take() {
                 Some((_, previous)) => previous.into_talker(),
                 None => load_base()?,
             };
-            let voice = T::from_parts(
-                talker,
-                rust_talker::Reference {
-                    speaker: derived.speaker_embedding,
-                    codes: derived.reference_codes,
-                },
-            );
-            return Ok(&mut self.0.insert((Box::from(profile), voice)).1);
-        }
-        // Release the active Base model before VoiceDesign runs on a cache miss.
-        self.0 = None;
-        let (talker, reference) = derive_voice(design_slot)?;
-        if let Ok(mut cache) = reference_cache.lock() {
-            cache.insert(
-                profile,
-                digest,
-                DerivedReference {
-                    speaker_embedding: reference.speaker.clone(),
-                    reference_codes: reference.codes.clone(),
-                },
-            );
-        }
-        let voice = T::from_parts(talker, reference);
-        Ok(&mut self.0.insert((Box::from(profile), voice)).1)
+            (talker, entry)
+        } else {
+            self.selected = None;
+            let (talker, reference) = derive_voice(design_slot)?;
+            if self.references.len() == MAX_DERIVED_REFERENCES {
+                let _evicted = self.references.pop_front();
+            }
+            (talker, (Box::from(profile), Arc::new(reference)))
+        };
+        let voice = T::from_parts(talker, Arc::clone(&entry.1));
+        self.references.push_back(entry);
+        Ok(&mut self.selected.insert((Box::from(profile), voice)).1)
     }
 }
 
@@ -629,7 +459,7 @@ impl Synthesizer {
         let explicit_threads = threads.is_some();
         let threads = select_threads(threads, std::thread::available_parallelism()?.get())?;
         Ok(Self {
-            voices: VoiceCache(None),
+            voices: VoiceCache::new(),
             design: Some(design.talker),
             model_path: model.to_owned(),
             voice_model_path: voice_model.to_owned(),
@@ -693,13 +523,6 @@ impl Synthesizer {
         voices.get_or_acquire(
             profile,
             design,
-            &DERIVED_REFERENCE_CACHE,
-            || {
-                model_identity_sha256(model_path, voice_model_path, &mut || {
-                    (cancel.borrow_mut())()
-                })
-                .map_err(|error| SynthesisStage::BaseWeights.failure(error))
-            },
             || {
                 (cancel.borrow_mut())()
                     .map_err(|error| SynthesisStage::BaseWeights.failure(error))?;
@@ -955,6 +778,7 @@ impl Synthesizer {
         let observe = std::cell::RefCell::new(observe);
         let mut guard = SynthesisGuard {
             synthesizer: self,
+            profile,
             retain_warm: false,
         };
         let synthesizer = &mut *guard.synthesizer;
@@ -967,7 +791,7 @@ impl Synthesizer {
                 ..
             } = synthesizer;
             let (_, explicit_threads) = decode_synthesizer_threads(*encoded_threads);
-            let (_, voice) = voices.0.as_mut().ok_or_else(invalid_audio)?;
+            let (_, voice) = voices.selected.as_mut().ok_or_else(invalid_audio)?;
             (cancel_ref.borrow_mut())()
                 .map_err(|error| SynthesisStage::CodecPriming.failure(error))?;
             observe.borrow_mut()(observation::Observation::Speaker(&voice.reference.speaker))?;
@@ -1273,7 +1097,7 @@ mod tests {
                 alive: Rc::clone(&alive),
             })
         };
-        let mut cache = VoiceCache(None);
+        let mut cache = VoiceCache::new();
         // Neither new utterances, paragraphs nor complete/stream output mode
         // are cache inputs: they must all use the selected identity unchanged.
         for _utterance in [
@@ -1294,7 +1118,7 @@ mod tests {
         );
         assert_eq!(alive.get(), 0);
         assert!(
-            cache.0.is_none(),
+            cache.selected.is_none(),
             "Failed voice acquisition left an unrelated fallback"
         );
         assert_eq!(cache.get_or_create("Warm narrator", acquire)?.identity, 3);
@@ -1304,198 +1128,89 @@ mod tests {
     }
 
     #[test]
-    fn derived_reference_cache_avoids_rederiving_on_voice_switches_and_isolates_models()
-    -> std::io::Result<()> {
-        use std::{cell::Cell, fs, io, rc::Rc, sync::Mutex, time::UNIX_EPOCH};
+    fn derived_references_reuse_one_base_and_stay_with_their_synthesizer() -> std::io::Result<()> {
+        use std::{cell::Cell, io, rc::Rc, sync::Arc};
 
-        struct FakeTalker {
-            alive: Rc<Cell<usize>>,
-        }
+        use crate::rust_talker::Reference;
+
+        struct FakeTalker(Rc<Cell<bool>>);
         impl Drop for FakeTalker {
             fn drop(&mut self) {
-                self.alive.set(self.alive.get() - 1);
+                self.0.set(false);
             }
         }
         struct FakeVoice {
             talker: FakeTalker,
-            reference: crate::rust_talker::Reference,
+            reference: Arc<Reference>,
         }
         impl super::VoiceParts for FakeVoice {
             type Talker = FakeTalker;
             fn into_talker(self) -> Self::Talker {
                 self.talker
             }
-            fn from_parts(talker: Self::Talker, reference: crate::rust_talker::Reference) -> Self {
+            fn from_parts(talker: Self::Talker, reference: Arc<Reference>) -> Self {
                 Self { talker, reference }
             }
         }
 
-        let stamp = std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("Bonsai-TTS-RefCache-{stamp}"));
-        fs::create_dir(&dir)?;
-        let design_path = dir.join("design.gguf");
-        let base_path = dir.join("base.gguf");
-        fs::write(&design_path, b"design-q8-bytes")?;
-        fs::write(&base_path, b"base-q8-bytes")?;
-        let q8_sha = super::model_identity_sha256(&design_path, &base_path, &mut || Ok(()))?;
-
-        let alive_base = Rc::new(Cell::new(0));
-        let alive_design = Rc::new(Cell::new(1));
-        let design_runs = Cell::new(0_usize);
-        let base_loads = Cell::new(0_usize);
-
-        let mut cache = VoiceCache::<FakeVoice>(None);
-        let mut preloaded_design = Some(FakeTalker {
-            alive: Rc::clone(&alive_design),
-        });
-        let ref_cache = Mutex::new(super::DerivedReferenceCache::new());
-
-        let select = |cache: &mut VoiceCache<FakeVoice>,
-                      design: &mut Option<FakeTalker>,
-                      profile: &str,
-                      d_path: &std::path::Path,
-                      b_path: &std::path::Path|
-         -> io::Result<(Vec<f32>, Vec<[i32; 16]>)> {
-            let voice = cache.get_or_acquire(
-                profile,
-                design,
-                &ref_cache,
-                || super::model_identity_sha256(d_path, b_path, &mut || Ok(())),
-                || {
-                    assert_eq!(alive_design.get(), 0, "Design and Base never coexist");
-                    assert_eq!(alive_base.get(), 0, "Two Base models never coexist");
-                    base_loads.set(base_loads.get() + 1);
-                    alive_base.set(alive_base.get() + 1);
-                    Ok(FakeTalker {
-                        alive: Rc::clone(&alive_base),
-                    })
-                },
-                |design_slot| {
-                    assert_eq!(alive_base.get(), 0, "Base must drop before Design runs");
-                    let _taken = design_slot.take();
-                    design_runs.set(design_runs.get() + 1);
-                    let run_id = design_runs.get();
-                    base_loads.set(base_loads.get() + 1);
-                    alive_base.set(alive_base.get() + 1);
-                    let speaker = vec![f32::from(u8::try_from(run_id).unwrap_or(1))];
-                    let codes = vec![[i32::try_from(run_id).unwrap_or(1); 16]];
-                    Ok((
-                        FakeTalker {
-                            alive: Rc::clone(&alive_base),
-                        },
-                        crate::rust_talker::Reference { speaker, codes },
-                    ))
-                },
-            )?;
-            Ok((
-                voice.reference.speaker.clone(),
-                voice.reference.codes.clone(),
-            ))
+        let alive = Rc::new(Cell::new(false));
+        let designs = Cell::new(0);
+        let base_loads = Cell::new(0);
+        let load = || {
+            assert!(!alive.replace(true), "Two Base models coexist");
+            base_loads.set(base_loads.get() + 1);
+            Ok(FakeTalker(Rc::clone(&alive)))
+        };
+        let select = |cache: &mut VoiceCache<FakeVoice>, profile: &str| {
+            let voice = cache.get_or_acquire(profile, &mut None::<()>, load, |_| {
+                assert!(!alive.get(), "Base must drop before VoiceDesign");
+                designs.set(designs.get() + 1);
+                let speaker = if designs.get() == 1 { 0.25 } else { 0.5 };
+                Ok((
+                    load()?,
+                    Reference {
+                        speaker: vec![speaker],
+                        codes: vec![[0; 16]],
+                    },
+                ))
+            })?;
+            Ok::<_, io::Error>(Arc::clone(&voice.reference))
         };
 
-        // Voice A cold -> runs VoiceDesign + Base load.
-        let (spk_a, codes_a) = select(
-            &mut cache,
-            &mut preloaded_design,
-            "Warm narrator",
-            &design_path,
-            &base_path,
-        )?;
-        assert_eq!(design_runs.get(), 1);
-        assert_eq!(base_loads.get(), 1);
-        assert_eq!(alive_design.get(), 0);
-        assert_eq!(alive_base.get(), 1);
-
-        // Voice B cold -> drops Base, runs VoiceDesign + Base load.
-        let (spk_b, codes_b) = select(
-            &mut cache,
-            &mut preloaded_design,
-            "Clear alto",
-            &design_path,
-            &base_path,
-        )?;
-        assert_ne!(spk_a, spk_b);
-        assert_ne!(codes_a, codes_b);
-        assert_eq!(design_runs.get(), 2);
+        let mut first = VoiceCache::new();
+        let voice_a = select(&mut first, "Warm narrator")?;
+        assert!(Arc::ptr_eq(&voice_a, &select(&mut first, "Warm narrator")?));
+        let voice_b = select(&mut first, "Clear alto")?;
+        assert_ne!(voice_a.speaker, voice_b.speaker);
+        assert!(Arc::ptr_eq(&voice_a, &select(&mut first, "Warm narrator")?));
+        assert_eq!(designs.get(), 2);
         assert_eq!(base_loads.get(), 2);
-        assert_eq!(alive_base.get(), 1);
 
-        // Switch back to Voice A -> hits derived cache AND reuses loaded Base Talker.
-        let (spk_a2, codes_a2) = select(
-            &mut cache,
-            &mut preloaded_design,
-            "Warm narrator",
-            &design_path,
-            &base_path,
-        )?;
-        assert_eq!(spk_a2, spk_a);
-        assert_eq!(codes_a2, codes_a);
-        assert_eq!(design_runs.get(), 2);
-        assert_eq!(base_loads.get(), 2);
-        assert_eq!(alive_base.get(), 1);
-
-        // Clearing active voice (e.g. after failure) then requesting Voice A again skips VoiceDesign,
-        // only reloading Base.
-        cache.0 = None;
-        assert_eq!(alive_base.get(), 0);
-        let (spk_a3, codes_a3) = select(
-            &mut cache,
-            &mut preloaded_design,
-            "Warm narrator",
-            &design_path,
-            &base_path,
-        )?;
-        assert_eq!(spk_a3, spk_a);
-        assert_eq!(codes_a3, codes_a);
-        assert_eq!(design_runs.get(), 2);
+        // A cold replay of an earlier profile requires a new Design graph.
+        first.forget_reference("Clear alto");
+        let replayed_b = select(&mut first, "Clear alto")?;
+        assert!(!Arc::ptr_eq(&voice_b, &replayed_b));
+        assert!(Arc::ptr_eq(&voice_a, &select(&mut first, "Warm narrator")?));
+        assert_eq!(designs.get(), 3);
         assert_eq!(base_loads.get(), 3);
 
-        // Changing model bytes (e.g. loading a new Q4 Synthesizer) changes model_sha256 -> cache misses!
-        drop(cache);
-        assert_eq!(alive_base.get(), 0);
-        fs::write(&design_path, b"design-q4-bytes")?;
-        let q4_sha = super::model_identity_sha256(&design_path, &base_path, &mut || Ok(()))?;
-        assert_ne!(q4_sha, q8_sha);
-        let mut q4_cache = VoiceCache::<FakeVoice>(None);
-        let (spk_a_q4, _) = select(
-            &mut q4_cache,
-            &mut preloaded_design,
-            "Warm narrator",
-            &design_path,
-            &base_path,
-        )?;
-        assert_ne!(spk_a_q4, spk_a);
-        assert_eq!(design_runs.get(), 3);
-
-        drop(q4_cache);
-        assert_eq!(alive_base.get(), 0);
-        fs::remove_file(&design_path)?;
-        fs::remove_file(&base_path)?;
-        fs::remove_dir(&dir)?;
-
-        // Verify LRU eviction capacity bound on DerivedReferenceCache.
-        let mut lru = super::DerivedReferenceCache::new();
-        for i in 0..=super::MAX_DERIVED_REFERENCES {
-            lru.insert(
-                &format!("voice-{i}"),
-                [1_u8; 32],
-                super::DerivedReference {
-                    speaker_embedding: vec![f32::from(u8::try_from(i).unwrap_or(0))],
-                    reference_codes: vec![[i32::try_from(i).unwrap_or(0); 16]],
-                },
-            );
+        // Filling the bounded cache evicts the least recently used reference.
+        for index in 0..super::MAX_DERIVED_REFERENCES - 1 {
+            select(&mut first, &format!("Voice {index}"))?;
         }
-        assert!(lru.get("voice-0", &[1_u8; 32]).is_none());
-        assert!(
-            lru.get(
-                &format!("voice-{}", super::MAX_DERIVED_REFERENCES),
-                &[1_u8; 32]
-            )
-            .is_some()
-        );
+        assert_eq!(first.references.len(), super::MAX_DERIVED_REFERENCES);
+        assert!(Arc::ptr_eq(&voice_a, &select(&mut first, "Warm narrator")?));
+        assert!(!Arc::ptr_eq(
+            &replayed_b,
+            &select(&mut first, "Clear alto")?
+        ));
+        assert_eq!(first.references.len(), super::MAX_DERIVED_REFERENCES);
+
+        first.selected = None;
+        let mut second = VoiceCache::new();
+        let separate_a = select(&mut second, "Warm narrator")?;
+        assert!(!Arc::ptr_eq(&voice_a, &separate_a));
+        assert_ne!(voice_a.speaker, separate_a.speaker);
         Ok(())
     }
 
@@ -1594,30 +1309,5 @@ mod tests {
         let decimated = codec::decimate_48k_to_24k(&min_exact);
         assert_eq!(decimated.len(), codec::TOKENIZER_HOP_24K);
         assert!(decimated.iter().all(|sample| sample.is_finite()));
-    }
-
-    #[test]
-    fn model_digest_cache_requires_mtime_and_evicts_lru() {
-        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
-        let t1 = t0 + std::time::Duration::from_secs(1);
-        let mut cache = super::ModelDigestCache::new();
-        let path_a = super::PathBuf::from(r"C:\models\a.gguf");
-        let digest_a = [0xAA_u8; 32];
-        cache.insert(&path_a, 100, t0, digest_a);
-        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
-        assert_eq!(cache.get(&path_a, 100, t1), None);
-        assert_eq!(cache.get(&path_a, 101, t0), None);
-
-        // Insert MAX_MODEL_DIGESTS distinct paths; `path_b` becomes oldest untouched,
-        // while touching `path_a` beforehand keeps `path_a` retained when capacity fills.
-        let path_b = super::PathBuf::from(r"C:\models\b.gguf");
-        cache.insert(&path_b, 200, t0, [0xBB_u8; 32]);
-        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
-        for idx in 2..=super::MAX_MODEL_DIGESTS {
-            let p = super::PathBuf::from(format!(r"C:\models\extra_{idx}.gguf"));
-            cache.insert(&p, 300, t0, [u8::try_from(idx).unwrap_or(0); 32]);
-        }
-        assert_eq!(cache.get(&path_b, 200, t0), None);
-        assert_eq!(cache.get(&path_a, 100, t0), Some(digest_a));
     }
 }
