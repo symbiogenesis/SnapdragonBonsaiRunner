@@ -14,7 +14,6 @@
     ".github/actions/check-rust/**",
     ".github/actions/native-speech/**",
     "config/rust-packages.json",
-    "tools/ci/src/checks/**",
     ".github/actions/ci-tool/**"
   ],
   "ignored": [
