@@ -73,8 +73,9 @@ packaging and publication reuse the same-run maintenance tools.
 The TTS lane skips ASR provisioning while still supplying the TTS executable;
 `build (maintenance)` collects third-party notices reusing its freshly built
 `bonsai-tools.exe`. `Foundation`'s `release-integration` verifies
-`Test-ReleasePrimitives.ps1` against the same-run CLI bundle, and `Release`
-retains package validation and smoke checks as independent obligations.
+`Test-ReleasePrimitives.ps1` and the pinned Qwen reference runtime's server plan
+against the same-run CLI bundle. `Release` retains package validation and smoke
+checks as independent obligations.
 
 Hexagon runs its layout and ranking controls alongside one policy-tool producer.
 Both native builders consume that run's revision/digest-verified CLI. Policy tests,
@@ -109,8 +110,8 @@ Standalone PowerShell startup/index/cache
 guards run before any Rust bootstrap, using .NET APIs without downloaded modules.
 
 After native bootstrap, `bonsai-tools ci-report` owns the hosted Foundation
-capability, admission-only, Swift/adapter/PTQ1 memory and runtime-server report
-gates, plus native PTQ1 capture-mode/work-count admission. The command validates
+capability, admission-only and Qwen runtime-server report gates, plus native
+capture-mode and work-count admission. The command validates
 exact typed fields without reading the host, launching a model or granting
 qualification, and returns the original report. Workflow blocks compose and
 forward the corresponding request; native fixtures own the domain assertions.
@@ -513,6 +514,7 @@ Legacy Swift Bonsai 2, PTQ1, Orca, Prism `0.1.23`–`0.1.25` (`cpu-bundle-compar
 `x2-cpu-evaluation`, `native-ptq1-numerics`, `native-runtime-acceptance`,
 `ptq1-packing-qualification`, `ptq1-public-authoring-reference`), and `json-candidate`
 workflows were retired after upgrading to Ternary Bonsai 2.5.
+Their source-bound historical receipts use their producing revision and validator.
 
 Source checks select portable, Markdown and dependency jobs by changed paths.
 Hexagon qualification owns the independent hosted Windows ABI control.

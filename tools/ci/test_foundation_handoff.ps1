@@ -104,6 +104,15 @@ $cases=[ordered]@{
     Assert-Ci ($checks.Contains("'tools/runtime-candidates/test_pe_closure.ps1') -ToolPath (Join-Path `$env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe')")) 'PE fixtures must consume the same-run source-bound native CLI.'
     $selection=($checks -split [regex]::Escape($step),2)[1] -split '      - name:',2; Assert-Ci ($selection[0] -cnotmatch '(?m)^\s+if:')
  }
+ release_checks_qwen_reference_without_provisioning_swift={
+    $release=$jobs['release-integration']
+    $qwen=@([regex]::Split($release,'(?m)^      - ') | Where-Object { $_.StartsWith('name: Verify Qwen reference ARM64 runtime') })
+    Assert-CiEqual $qwen.Count 1
+    foreach ($fragment in @("provision --json (@{ operation = 'engine'; dataDirectory = `$data }", "server-plan --json (@{ dataDirectory = `$data; verification = 'runtime' }", "operation = 'runtime-server-plan'")) { Assert-Ci ($qwen[0].Contains($fragment)) $fragment }
+    Assert-Ci ($qwen[0] -cnotmatch '(?m)^        (?:if|continue-on-error):')
+    Assert-Ci ($release -cnotmatch 'swift-assessment\.lock|swift-pq2-assessment|useAbliterateLora|useRepackedPtq1')
+    Assert-Ci ('config/runtime.lock.json' -cin $config.groups.release.paths)
+ }
  check_rust_enforces_non_incremental_production_release_codegen={
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
     Assert-Ci ($action -cnotmatch '(?m)^\s+incremental:\s*$') 'check-rust must not expose an incremental Release input.'

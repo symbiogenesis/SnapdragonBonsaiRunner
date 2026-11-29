@@ -376,26 +376,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           & (Join-Path $env:GITHUB_WORKSPACE 'scripts/release/Test-ReleasePrimitives.ps1')
-      - name: Swift assessment policy and pinned ARM64 runtime
-        shell: pwsh
-        run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $data = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-Runtime'
-          $lockPath = Join-Path $env:GITHUB_WORKSPACE 'config/swift-assessment.lock.json'
-          & $env:BONSAI_TOOLS_PATH provision --json (@{ operation = 'engine'; dataDirectory = $data; lockPath = $lockPath } | ConvertTo-Json -Compress)
-          & $env:BONSAI_TOOLS_PATH provision --json (@{ operation = 'adapter'; dataDirectory = $data } | ConvertTo-Json -Compress)
-          & $env:BONSAI_TOOLS_PATH provision --json (@{ operation = 'adapter'; dataDirectory = $data; verifyOnly = $true } | ConvertTo-Json -Compress)
-          $result = & $env:BONSAI_TOOLS_PATH cpu-check --json (@{ dataDirectory = $data; profile = 'swift-pq2-assessment'; checkOnly = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
-          @{ operation = 'swift-admission'; report = $result } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
-          $result | ConvertTo-Json
-          $adapterCheck = & $env:BONSAI_TOOLS_PATH cpu-check --json (@{ dataDirectory = $data; profile = 'swift-pq2-assessment'; useAbliterateLora = $true; checkOnly = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
-          @{ operation = 'adapter-admission'; report = $adapterCheck } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
-          $adapterCheck | ConvertTo-Json
-          $ptqCheck = & $env:BONSAI_TOOLS_PATH cpu-check --json (@{ dataDirectory = $data; profile = 'swift-pq2-assessment'; useRepackedPtq1 = $true; checkOnly = $true } | ConvertTo-Json -Compress) | ConvertFrom-Json
-          @{ operation = 'ptq1-admission'; report = $ptqCheck } | ConvertTo-Json -Depth 64 -Compress | & $env:BONSAI_TOOLS_PATH ci-report --request - | Out-Null
-      - name: Verify publisher ARM64 runtime and planned server switches
+      - name: Verify Qwen reference ARM64 runtime and planned server switches
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest

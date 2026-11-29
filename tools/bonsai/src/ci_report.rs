@@ -17,15 +17,6 @@ enum Request {
     AdmissionOnly {
         report: Value,
     },
-    SwiftAdmission {
-        report: Value,
-    },
-    AdapterAdmission {
-        report: Value,
-    },
-    Ptq1Admission {
-        report: Value,
-    },
     RuntimeServerPlan {
         report: Value,
     },
@@ -100,35 +91,6 @@ pub fn run(request: Value) -> Result<Value> {
             )?;
             report
         }
-        Request::SwiftAdmission { report } => {
-            let record = Record(&report);
-            record.no_model()?;
-            for (field, count) in [
-                ("RequiredAvailableBytes", 16_642_998_272),
-                ("ServiceCeilingBytes", 12_348_030_976),
-                ("AvailableMemoryFloorBytes", 4_294_967_296),
-            ] {
-                record.count(field, count)?;
-            }
-            report
-        }
-        Request::AdapterAdmission { report } => {
-            let record = Record(&report);
-            record.no_model()?;
-            record.flag("AdapterRequested", true)?;
-            record.count("EstimatedAdapterBytes", 9_682_464)?;
-            report
-        }
-        Request::Ptq1Admission { report } => {
-            let record = Record(&report);
-            record.no_model()?;
-            record.count("EstimatedWeightBytes", 5_946_648_928)?;
-            require(
-                record.text("WeightRepresentation")? == "current-repacked-PTQ1_0",
-                "Derived PTQ1 admission representation changed.",
-            )?;
-            report
-        }
         Request::RuntimeServerPlan { report } => {
             let record = Record(&report);
             record.no_model()?;
@@ -190,18 +152,6 @@ mod tests {
                 json!({"ModelProcessStarted":false,"AvailablePhysicalBytesAtAdmission":1}),
             ),
             (
-                "swift-admission",
-                json!({"ModelProcessStarted":false,"RequiredAvailableBytes":16_642_998_272_u64,"ServiceCeilingBytes":12_348_030_976_u64,"AvailableMemoryFloorBytes":4_294_967_296_u64}),
-            ),
-            (
-                "adapter-admission",
-                json!({"ModelProcessStarted":false,"AdapterRequested":true,"EstimatedAdapterBytes":9_682_464}),
-            ),
-            (
-                "ptq1-admission",
-                json!({"ModelProcessStarted":false,"EstimatedWeightBytes":5_946_648_928_u64,"WeightRepresentation":"current-repacked-PTQ1_0"}),
-            ),
-            (
                 "runtime-server-plan",
                 json!({"ModelProcessStarted":false,"LaunchEnabled":false,"RuntimeHelpVerification":"all-planned-switches-advertised;checked","ArtifactVerification":"runtime-verified;model-not-checked"}),
             ),
@@ -252,33 +202,6 @@ mod tests {
                 "admission-only",
                 "/AvailablePhysicalBytesAtAdmission",
                 json!("1"),
-            ),
-            (
-                "swift-admission",
-                "/RequiredAvailableBytes",
-                json!(16_642_998_272.0),
-            ),
-            (
-                "swift-admission",
-                "/ServiceCeilingBytes",
-                json!(12_348_030_975_u64),
-            ),
-            (
-                "swift-admission",
-                "/AvailableMemoryFloorBytes",
-                json!(false),
-            ),
-            ("adapter-admission", "/AdapterRequested", json!(1)),
-            (
-                "adapter-admission",
-                "/EstimatedAdapterBytes",
-                json!(9_682_463),
-            ),
-            ("ptq1-admission", "/WeightRepresentation", json!("PQ2_0")),
-            (
-                "ptq1-admission",
-                "/EstimatedWeightBytes",
-                json!(5_946_648_927_u64),
             ),
             ("runtime-server-plan", "/LaunchEnabled", json!(true)),
             (
