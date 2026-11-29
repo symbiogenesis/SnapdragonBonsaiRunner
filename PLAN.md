@@ -57,8 +57,9 @@ adoption decisions without displacing native daily-use acceptance.
   opt-in incremental Release compilation. Compare cold, unchanged and edited
   runs on matching hosted images, including cache transfer/storage costs; preserve
   every selected analyzer, test, reference and integration verdict. Include fresh
-  advisory/yank checks for both workspace lockfiles and the SDK reader's patched
-  archive parser. Verify
+  advisory/yank checks for both Runner lockfiles and the exact distributed Prism
+  lockfile. Replay the pinned SDK archive with the patched tar parser and Unicode
+  16 collision checks. Verify
   cold/hit/input-change paths, failed-regression recovery and independent push handoffs.
   Verify per-test timing reports, shared UI font discovery, native process-tree
   fixtures and concurrent/virtual-time broker controls in their owning lanes.
@@ -557,8 +558,8 @@ adoption decisions without displacing native daily-use acceptance.
   controlled oracle preparation and final review, preserving native cleanup reserves.
 - [ ] **S2 — Qualify Rust ASR for production.** Compare the complete Rust graph and
   explicit Rust-only service against pinned Qwen3-ASR 1.7B controls. Complete
-  owning hosted build/link and native-control regressions; preserve independent
-  frontend/numerical/tokenizer observations. Qualify transcript/state,
+  owning hosted Rust-only build/link and separate native-control regressions.
+  Preserve independent frontend/numerical/tokenizer observations. Qualify transcript/state,
   microphone-to-chat submission, quality, cancellation, lifecycle and resources
   before replacing production or removing native dependencies.
   Supply a reviewed upstream numerical observation ABI and capture every generation
@@ -1734,8 +1735,12 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   compatibility, then compare final-link and end-to-end build times against the
   current MSVC/LLD paths under [source, power and budget controls](docs/validation.md).
   Require correctness, packaging acceptance and measured build-time benefit before adoption.
-- [ ] Reopen MXC supervisor, wgpu backend removal or archive splitting only for
-  demonstrated need and support/device/fallback/build-size acceptance under the
+- [ ] Evaluate a published MXC ProcessContainer feature that exposes PSEC
+  environment and schema support without unrelated SDK backends. Bind the exact
+  release, compare Windows ARM64 dependency and build footprints, and verify
+  existing sandbox and Job enforcement on X1 and X2 before changing the pin.
+- [ ] Reopen wgpu backend removal or archive splitting only for demonstrated
+  need and support/device/fallback/build-size acceptance under the
   [dependency audit](docs/dependency-audit.md).
 - [ ] Integrate candidate speech SIMD projections, parallel projections and
   four-frame streaming into serving before model
