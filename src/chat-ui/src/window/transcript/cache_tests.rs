@@ -929,9 +929,16 @@ fn transcript_accounting_preserves_replacement_stage_clear_and_last_two() {
     transcript.replace_response("replaced", Some("🌱"));
     assert_byte_accounting(&transcript);
 
-    transcript.append(&"x".repeat(MAX_BYTES), false);
+    let remaining = MAX_TRAILING_BYTES - transcript.text_bytes;
+    transcript.append(&"x".repeat(remaining), false);
     assert_eq!(transcript.messages.len(), 2);
-    assert!(transcript.text_bytes > MAX_BYTES);
+    assert_eq!(transcript.text_bytes, MAX_TRAILING_BYTES);
+    assert!(transcript.valid_saved());
+    assert_byte_accounting(&transcript);
+
+    transcript.append("x", false);
+    assert_eq!(transcript.messages.len(), 2);
+    assert_eq!(transcript.text_bytes, MAX_TRAILING_BYTES + 1);
     assert!(!transcript.valid_saved());
     assert_byte_accounting(&transcript);
     transcript.clear();
