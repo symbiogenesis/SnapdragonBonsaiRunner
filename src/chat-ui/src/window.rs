@@ -3251,7 +3251,7 @@ impl State {
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt(("conversation-scroll", self.active_conversation))
                     .animated(false)
-                    .stick_to_bottom(!empty)
+                    .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .content_margin(egui::Margin::symmetric(horizontal_margin, 0))
                     .show_viewport(ui, |ui, viewport| {

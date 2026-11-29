@@ -85,26 +85,6 @@ pub(super) fn accent_color(visuals: &egui::Visuals) -> Color32 {
     }
 }
 
-pub(super) fn card_shadow(visuals: &egui::Visuals) -> egui::Shadow {
-    if is_high_contrast(visuals) {
-        egui::Shadow::NONE
-    } else if visuals.dark_mode {
-        egui::Shadow {
-            offset: [0, 1],
-            blur: 8,
-            spread: 0,
-            color: Color32::from_black_alpha(36),
-        }
-    } else {
-        egui::Shadow {
-            offset: [0, 1],
-            blur: 6,
-            spread: 0,
-            color: Color32::from_black_alpha(10),
-        }
-    }
-}
-
 pub(super) mod fonts;
 pub(super) use fonts::{LoadedFontFace, LoadedFontSet};
 
@@ -850,7 +830,7 @@ mod tests {
                     "{theme:?} accent contrast below 4.5 on {surface:?}"
                 );
             }
-            assert_ne!(card_shadow(&visuals), egui::Shadow::NONE);
+            assert_ne!(visuals.window_shadow, egui::Shadow::NONE);
         }
 
         let mut hc = palette(egui::Theme::Dark);
@@ -862,7 +842,6 @@ mod tests {
         hc.widgets.inactive.fg_stroke.color = Color32::WHITE;
         assert!(is_high_contrast(&hc));
         assert_eq!(accent_color(&hc), Color32::WHITE);
-        assert_eq!(card_shadow(&hc), egui::Shadow::NONE);
     }
 
     #[test]
