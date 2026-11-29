@@ -846,6 +846,23 @@ fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
         )
 }
 
+fn valid_saved_message(message: &client::Message, index: usize) -> bool {
+    let user = index.is_multiple_of(2);
+    let (role, content_limit) = if user {
+        ("user", client::MAX_MULTIMODAL_REQUEST)
+    } else {
+        ("assistant", client::MAX_BODY)
+    };
+    message.role == role
+        && (user || message.images.is_empty())
+        && message.images.len() <= client::MAX_REQUEST_IMAGES
+        && message.content.len() <= content_limit
+        && message
+            .reasoning_content
+            .as_ref()
+            .is_none_or(|text| text.len() <= client::MAX_BODY)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Validation checks every active/saved conversation field uniformly."
@@ -860,6 +877,7 @@ fn valid_parts(
     retained_draft: &str,
     committed: &[client::Message],
 ) -> bool {
+    let mut history_bytes = 0_usize;
     transcript.valid_saved()
         && super::transcript::valid_attachments(draft_attachments)
         && super::draft_buffer::fits(input)
@@ -870,19 +888,8 @@ fn valid_parts(
         && committed.len() <= client::MAX_STORED_HISTORY_MESSAGES
         && committed.len().is_multiple_of(2)
         && committed.iter().enumerate().all(|(index, message)| {
-            let expected_role = if index.is_multiple_of(2) {
-                "user"
-            } else {
-                "assistant"
-            };
-            message.role == expected_role
-                && (message.role == "user" || message.images.is_empty())
-                && message.images.len() <= client::MAX_REQUEST_IMAGES
-                && message.content.len() <= 1024 * 1024
-                && message
-                    .reasoning_content
-                    .as_ref()
-                    .is_none_or(|text| text.len() <= 1024 * 1024)
+            history_bytes = history_bytes.saturating_add(client::stored_message_bytes(message));
+            history_bytes <= client::MAX_STORED_HISTORY_BYTES && valid_saved_message(message, index)
         })
 }
 
@@ -941,12 +948,8 @@ fn salvage_committed(value: &serde_json::Value) -> Vec<client::Message> {
         return Vec::new();
     };
     let mut committed = Vec::new();
+    let mut history_bytes = 0_usize;
     for item in items.iter().take(client::MAX_STORED_HISTORY_MESSAGES) {
-        let expected_role = if committed.len().is_multiple_of(2) {
-            "user"
-        } else {
-            "assistant"
-        };
         let message = if let Ok(strict) = serde_json::from_value::<client::Message>(item.clone()) {
             strict
         } else if let Ok(loose) = serde_json::from_value::<LooseWireMessage>(item.clone()) {
@@ -974,14 +977,9 @@ fn salvage_committed(value: &serde_json::Value) -> Vec<client::Message> {
         } else {
             break;
         };
-        if message.role != expected_role
-            || (message.role != "user" && !message.images.is_empty())
-            || message.content.len() > 1024 * 1024
-            || message
-                .reasoning_content
-                .as_ref()
-                .is_some_and(|text| text.len() > 1024 * 1024)
-            || message.images.len() > client::MAX_REQUEST_IMAGES
+        history_bytes = history_bytes.saturating_add(client::stored_message_bytes(&message));
+        if history_bytes > client::MAX_STORED_HISTORY_BYTES
+            || !valid_saved_message(&message, committed.len())
         {
             break;
         }
@@ -1808,7 +1806,7 @@ mod tests {
         let prompt: Arc<str> = "雨".repeat(16 * 1024).into();
         let answer: Arc<str> = "a".repeat(2 * 1024).into();
         let image = Arc::from("data:image/png;base64,AAAA");
-        for _ in 0..client::MAX_STORED_HISTORY_MESSAGES / 2 {
+        for _ in 1..client::MAX_STORED_HISTORY_MESSAGES / 2 {
             original.committed.extend([
                 client::Message {
                     role: "user",
@@ -1824,6 +1822,30 @@ mod tests {
                 },
             ]);
         }
+        // A multimodal prompt and a streamed answer can both exceed the old
+        // per-message save limit while staying within the transport bounds.
+        let large_prompt = "🌱".repeat(592 * 1024);
+        let large_response = "a".repeat(1200 * 1024);
+        let large_reasoning = "r".repeat(1200 * 1024);
+        original.transcript.push(Role::User, large_prompt.clone());
+        original
+            .transcript
+            .push(Role::Assistant, large_response.clone());
+        original.transcript.append(&large_reasoning, true);
+        original.committed.extend([
+            client::Message {
+                role: "user",
+                content: Arc::from(large_prompt.as_str()),
+                reasoning_content: None,
+                images: Arc::from([Arc::clone(&image)]),
+            },
+            client::Message {
+                role: "assistant",
+                content: Arc::from(large_response.as_str()),
+                reasoning_content: Some(Arc::from(large_reasoning.as_str())),
+                images: Arc::default(),
+            },
+        ]);
         drop(original);
 
         let encrypted_size = std::fs::metadata(directory.join("chat-recovery.dpapi"))?.len();
@@ -1835,11 +1857,18 @@ mod tests {
             restored.committed.len(),
             client::MAX_STORED_HISTORY_MESSAGES
         );
-        for pair in restored.committed.chunks_exact(2) {
+        let (earlier, latest) = restored.committed.split_at(restored.committed.len() - 2);
+        for pair in earlier.chunks_exact(2) {
             assert_eq!(pair[0].content, prompt);
             assert_eq!(&*pair[0].images, &[Arc::clone(&image)]);
             assert_eq!(pair[1].content, answer);
         }
+        assert!(latest[0].content.as_ref() == large_prompt);
+        assert!(latest[1].content.as_ref() == large_response);
+        assert!(latest[1].reasoning_content.as_deref() == Some(large_reasoning.as_str()));
+        assert!(restored.transcript.messages[0].body == large_prompt);
+        assert!(restored.transcript.messages[1].body == large_response);
+        assert!(restored.transcript.messages[1].reasoning == large_reasoning);
         assert!(!restored.model.is_generating());
         drop(restored);
         remove_recovery_directory(&directory)

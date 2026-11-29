@@ -46,6 +46,7 @@ pub(super) enum TranscriptAction {
 }
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRAILING_BYTES: usize = MAX_BYTES + crate::client::MAX_BODY;
 pub(super) const MAX_MESSAGES: usize = 512;
 pub(super) const MESSAGE_INSET: Vec2 = Vec2::new(16.0, 12.0);
 const MESSAGE_ACTION_SIZE: f32 = 32.0;
@@ -538,7 +539,10 @@ impl Transcript {
                 message.attachments.clear();
             }
             let addition = message.text_bytes();
-            if transcript.text_bytes.saturating_add(addition) > MAX_BYTES {
+            if !saved_text_fits(
+                transcript.text_bytes.saturating_add(addition),
+                transcript.messages.len() + 1,
+            ) {
                 break;
             }
             transcript.next_id = transcript.next_id.wrapping_add(1);
@@ -569,12 +573,11 @@ impl Transcript {
     }
 
     pub(super) fn valid_saved(&self) -> bool {
+        let text_bytes = self.messages.iter().fold(0_usize, |total, message| {
+            total.saturating_add(message.text_bytes())
+        });
         self.messages.len() <= MAX_MESSAGES
-            && self.messages.iter().fold(0_usize, |total, message| {
-                total
-                    .saturating_add(message.body.len())
-                    .saturating_add(message.reasoning.len())
-            }) <= MAX_BYTES
+            && saved_text_fits(text_bytes, self.messages.len())
             && self.messages.iter().all(|message| {
                 (message.role == Role::User || message.attachments.is_empty())
                     && valid_attachments(&message.attachments)
@@ -969,6 +972,12 @@ impl Transcript {
         }
         action
     }
+}
+
+// Live trimming preserves the trailing two cards. A full-size draft plus a
+// response bounded by the client body limit can exceed the ordinary text cap.
+const fn saved_text_fits(bytes: usize, messages: usize) -> bool {
+    bytes <= MAX_BYTES || (messages <= 2 && bytes <= MAX_TRAILING_BYTES)
 }
 
 pub(super) fn valid_attachments(attachments: &[crate::attachment_import::Attachment]) -> bool {
