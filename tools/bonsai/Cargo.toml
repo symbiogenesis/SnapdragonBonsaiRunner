@@ -53,13 +53,14 @@ test = false
 doc = false
 
 [dependencies]
-base64ct.workspace = true
+base64.workspace = true
 bonsai-artifacts.workspace = true
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
 flate2.workspace = true
 hex.workspace = true
 httparse.workspace = true
+png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 bonsai-native-hash.workspace = true

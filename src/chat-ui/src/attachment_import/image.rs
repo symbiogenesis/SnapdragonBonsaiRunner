@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 
-use base64ct::{Base64, Encoding as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 const MAX_SOURCE_DIMENSION: u32 = 16_384;
 pub(super) const INVALID_IMAGE: &str = "Could not process this image or video frame.";
@@ -346,7 +346,7 @@ pub(super) fn validate_png_bytes(
 }
 
 pub(super) fn png_to_data_url(png_bytes: &[u8]) -> String {
-    format!("data:image/png;base64,{}", Base64::encode_string(png_bytes))
+    format!("data:image/png;base64,{}", STANDARD.encode(png_bytes))
 }
 
 #[cfg(test)]
