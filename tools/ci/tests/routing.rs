@@ -377,7 +377,8 @@ fn group_dependencies_expand_transitively() -> TestResult {
     fixture.config["groups"] = json!({
         "release": {"groups": ["scripts"]},
         "scripts": {"groups": ["tools"]},
-        "tools": {"packages": ["leaf"]},
+        "tools": {"packages": ["leaf"], "groups": ["release"]},
+        "unselected": {"groups": ["unselected"]},
         "unrelated": {"packages": ["other"]}
     });
     assert_eq!(
@@ -386,6 +387,7 @@ fn group_dependencies_expand_transitively() -> TestResult {
             ("release".into(), true),
             ("scripts".into(), true),
             ("tools".into(), true),
+            ("unselected".into(), false),
             ("unrelated".into(), false)
         ])
     );

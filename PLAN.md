@@ -882,6 +882,24 @@ derivation and held-out evidence.
   [future native low-rank steering adapters](docs/swift-lora.md#future-native-low-rank-steering-adapters)
   and [weight-space steering](docs/weight-space-programming.md#offline-fitting-and-an-explicit-native-research-path).
 
+#### Chat and speech adapter improvements
+
+- [ ] **Shrink and refit the Orca abliteration LoRA to eliminate false rejections.**
+  Compare against the original adapter on its compatible base and require zero
+  false rejections on held-out benign prompts.
+- [ ] **Shrink the DaisyRose LoRA by pruning weight edits that add no value.**
+  Use controlled comparisons to identify dispensable edits and verify that the
+  smaller adapter preserves its existing capability gains.
+- [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
+  Review held-out writing across genres and formats for prose quality and
+  whole-story coherence, and check for regressions in existing capabilities.
+- [ ] **Hand-write a new TTS LoRA for a wider range of voice designs.**
+  Compare with the unmodified TTS model and verify that synthesized speech
+  follows held-out voice designs more closely across varied text.
+- [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
+  Compare end-to-end latency and peak process memory with the unmodified ASR
+  model while preserving transcription accuracy on held-out speech.
+
 ### DaisyRose-27B and Bonsai 2.5 composition
 
 - [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the

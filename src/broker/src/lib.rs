@@ -340,13 +340,6 @@ impl RequestPolicy {
         self
     }
 
-    /// Enable or disable per-request cognitive, sampling, DRY, budget, and logprob controls.
-    #[must_use]
-    pub const fn with_cognitive_controls(mut self, enabled: bool) -> Self {
-        self.cognitive_controls = enabled;
-        self
-    }
-
     /// Maximum serialized client or canonical backend body length admitted.
     #[must_use]
     pub const fn max_body_bytes(&self) -> usize {
@@ -1747,7 +1740,8 @@ mod tests {
 
         let key = "a".repeat(64);
         let default_policy = RequestPolicy::new(8080, &key)?;
-        let enabled_policy = RequestPolicy::new(8080, &key)?.with_cognitive_controls(true);
+        let mut enabled_policy = RequestPolicy::new(8080, &key)?;
+        enabled_policy.cognitive_controls = true;
         let plain = br#"{"messages":[{"role":"user","content":"rain"}]}"#;
         let default_head = |len: usize| {
             let head = http::Request::builder()

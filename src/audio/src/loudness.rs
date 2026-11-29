@@ -831,7 +831,7 @@ mod tests {
         Biquad, LoudnessError, build_loudness_matched_listening_wav, measure_loudness_f32,
         measure_loudness_mono_pcm16_wav,
     };
-    use crate::{WavError, mono_pcm16_wav_bytes};
+    use crate::{WavError, encode_pcm16le_into, mono_pcm16_header_checked};
 
     #[expect(
         clippy::as_conversions,
@@ -1145,7 +1145,12 @@ mod tests {
 
     #[test]
     fn wav_entrypoint_rejects_malformed_or_unsupported_headers() -> Result<(), LoudnessError> {
-        let wave = mono_pcm16_wav_bytes(&sine_wave(997.0, 0.1, 16_000, 1.0), 16_000, 16_000)?;
+        let samples = sine_wave(997.0, 0.1, 16_000, 1.0);
+        let header = mono_pcm16_header_checked(&samples, 16_000, 16_000)?;
+        let mut wave = vec![0; header.len() + samples.len() * 2];
+        let (header_bytes, pcm) = wave.split_at_mut(header.len());
+        header_bytes.copy_from_slice(&header);
+        let _ = encode_pcm16le_into(&samples, pcm)?;
         let obs = measure_loudness_mono_pcm16_wav(&wave, 16_000, 16_000)?;
         assert!(obs.integrated_lufs.is_some());
 

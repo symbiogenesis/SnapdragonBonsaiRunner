@@ -302,44 +302,6 @@ pub fn mono_pcm16_header_checked(
     mono_pcm16_header(sample_rate, samples.len()).ok_or(WavError::InvalidSamples)
 }
 
-/// Frames finite normalized `f32` samples into a canonical mono PCM16 WAV byte vector.
-///
-/// # Errors
-/// Returns [`WavError::InvalidSamples`] when samples are empty, non-finite, exceed
-/// `maximum_samples`, or cannot be framed at `sample_rate`, or
-/// [`WavError::AllocationFailed`] / [`WavError::BufferTooSmall`] if the buffer cannot be reserved.
-pub fn mono_pcm16_wav_bytes(
-    samples: &[f32],
-    sample_rate: u32,
-    maximum_samples: usize,
-) -> Result<Vec<u8>, WavError> {
-    let header = mono_pcm16_header_checked(samples, sample_rate, maximum_samples)?;
-    let pcm_bytes = samples
-        .len()
-        .checked_mul(2)
-        .ok_or(WavError::BufferTooSmall)?;
-    let total_bytes = header
-        .len()
-        .checked_add(pcm_bytes)
-        .ok_or(WavError::BufferTooSmall)?;
-    let mut wave = Vec::new();
-    wave.try_reserve_exact(total_bytes)
-        .map_err(|_| WavError::AllocationFailed)?;
-    wave.extend_from_slice(&header);
-    let (chunks, tail) = samples.as_chunks::<8>();
-    for c in chunks {
-        let mut block = [0_u8; 16];
-        for (dst, &sample) in block.as_chunks_mut::<2>().0.iter_mut().zip(c.iter()) {
-            *dst = encode_pcm16le_sample(sample).to_le_bytes();
-        }
-        wave.extend_from_slice(&block);
-    }
-    for &sample in tail {
-        wave.extend_from_slice(&encode_pcm16le_sample(sample).to_le_bytes());
-    }
-    Ok(wave)
-}
-
 /// Decodes little-endian signed 16-bit PCM bytes into normalized `f32` samples.
 ///
 /// Clears `samples` before validation and reserves exact capacity fallibly.
