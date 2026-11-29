@@ -24,5 +24,6 @@ tools/hexagon/windows_queue_abi.* text eol=lf
 tools/hexagon/windows-queue-abi.lock.json text eol=lf
 
 # Preserve the reviewed native-boundary identity across Windows checkouts.
+src/cpu-policy/src/lib.rs text eol=lf
 tools/bonsai/src/build_tools/headless.rs text eol=lf
 tools/bonsai/src/hexagon_tools/public_control/windows.rs text eol=lf
