@@ -149,7 +149,7 @@ fn check_model_setup_disk_space(
         }
     }
     #[cfg(not(windows))]
-    let _ = data;
+    let _ = (data, model);
     Ok(())
 }
 
