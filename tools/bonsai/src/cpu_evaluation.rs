@@ -1,4 +1,4 @@
-//! Bounded X2 CPU thread screening plans; execution and promotion remain separate.
+//! Bounded Snapdragon CPU thread plans and independent comparison controls.
 
 use bonsai_cpu_policy::{Profile, completion_arguments, hardware::SnapdragonFamily};
 use serde::Deserialize;
@@ -111,7 +111,7 @@ fn arguments(model: &str, threads: Threads, prompt: &str) -> Result<Vec<String>>
     Ok(result)
 }
 
-/// Plan, capture or compare a fixed X2 CPU screen and its execution conditions.
+/// Plan a fixed Snapdragon CPU screen, capture X2 or compare execution conditions.
 ///
 /// The caller supplies observed processor identity/count, verifies native topology
 /// and retains the report. Plans never establish evidence, change launch defaults

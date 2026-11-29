@@ -47,6 +47,35 @@ fn observed_plan_requires_independent_cim_native_agreement() -> crate::Result<()
 }
 
 #[test]
+fn observed_x1_plan_cannot_enter_the_x2_capture_lane() -> crate::Result<()> {
+    let mut x1_request = request()?;
+    let mut native = observation();
+    let processor = &mut x1_request.cim_processors[0];
+    processor.name = "Snapdragon X Elite - X1E80100".into();
+    processor.logical_processors = 12;
+    native["host_identity"]["processor_name"] = json!(processor.name);
+    native["topology"]["logical_processors"] = json!(12);
+    let plan = observed_plan(&x1_request, &native)?;
+    assert_eq!(plan["Kind"], "runner-x1-cpu-evaluation-plan");
+    assert_eq!(plan["Candidates"][0]["Id"], "d8-p12");
+    assert_eq!(plan["HostIdentity"], native["host_identity"]);
+    assert_eq!(plan["ModelProcessStarted"], false);
+
+    x1_request.operation = "capture".into();
+    assert_eq!(
+        observed_plan(&x1_request, &native).err().as_deref(),
+        Some("This capture lane requires an observed Snapdragon X2 Elite Extreme plan.")
+    );
+    let mut x2_request = request()?;
+    x2_request.operation = "capture".into();
+    assert_eq!(
+        observed_plan(&x2_request, &observation())?["Kind"],
+        "runner-x2-cpu-evaluation-plan"
+    );
+    Ok(())
+}
+
+#[test]
 fn original_workload_clock_never_renews_and_reserves_complete_batch() -> crate::Result<()> {
     assert_eq!(
         allowance(240, Duration::from_secs(10), 24_000, 1000, 100)?,

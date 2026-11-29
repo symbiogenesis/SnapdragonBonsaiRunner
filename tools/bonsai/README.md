@@ -716,10 +716,11 @@ archive, binary bytes and ARM64 images before execution.
 `compare-abi` receives actual/expected paths and the source-bound expected SHA-256.
 Neither command loads a model or qualifies numerical parity.
 
-`cpu-evaluation` additionally owns `observed-plan` and `capture` operations for
-the fixed four-trial X2 thread screen. Supply `dataDirectory` and `cimProcessors`
-with one independent `{name, logicalProcessors}` CIM observation; Rust checks it
-against native topology and complete processor/kernel identity. Capture requires
+`cpu-evaluation observed-plan` inspects the fixed four-sample thread schedule for
+X1 Elite or X2 Elite Extreme. Supply `dataDirectory` and `cimProcessors` with one
+independent `{name, logicalProcessors}` CIM observation. Rust checks it against
+native topology and complete processor/kernel identity. The executable `capture`
+operation requires an observed X2 Elite Extreme plan and
 main-only native ARM64 owner CI, the checked maintenance receipt for `GITHUB_SHA`,
 original `workDeadlineTick`, `workBudgetSeconds` in 1..240 and the owning
 `parentProcessId`/`parentCreationTimeFileTime`. Setup, verification, preflight,

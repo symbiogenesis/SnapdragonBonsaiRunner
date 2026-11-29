@@ -499,6 +499,20 @@ the declared device allowance, retain failed/no-go outcomes and compare only
 matching eligible power conditions. Keep original-PQ2, PTQ1, explicit tiled
 prefill, packed-cache and full-state gates independent.
 
+The admitted workload binds original Swift-Bonsai-2 PQ2 and the approved Orca
+adapter at 1.3. Prism `ccec6dc286cab3fa866237ba93bca67d6ae0d5d2` switched
+`cpu_candidate_check` and its shared collector to Bonsai 2.5 PQ2 without that
+adapter. The Runner-pinned Prism 0.1.41 source already includes that change.
+For the original-PQ2 path, select two exact supported revisions and verify the
+same collector bytes and model/adapter profile before building either arm.
+For current Bonsai 2.5 source, define a separately reviewed profile and bind
+its actual adapter condition through collector, preparation and admission.
+
+Prism added the current-source collector in `68c47dfb348b5f8744257527188747a00db13510`,
+after both the [joined BF16 prompt tile and fused packed-KV changes](#joined-bf16-prompt-tiles-and-fused-packed-kv-scans).
+Isolating either earlier change requires a reviewed baseline carrying the
+identical collector and lacking the selected change.
+
 These source changes have pinned formatting, whitespace and owned-language
 checks, with compiled acceptance pending. The predeclared ten-minute local
 diagnostic stopped after about 63 seconds while linking its temporary native
@@ -949,12 +963,13 @@ $request = Join-Path $env:TEMP 'x2-plan-request.json'
 & $tool doctor --json '{"nativeGraphics":true}'
 ```
 
-Plan inspection probes hardware and reads compiled policy without loading a model. It requires an
-observed X2 Elite Extreme name and agreement between CIM and the native CPU-set count, plus
-agreement between the CIM processor name and the bounded native registry name. Missing native
-processor/kernel/feature identity rejects planning. The plan retains `HostIdentity`, separate from
-live power or CPU availability. The planner never treats a name as kernel eligibility. Unknown
-topology or a foreign device rejects the screen.
+Plan inspection probes hardware and reads compiled policy without loading a model. It accepts
+observed X1 Elite and X2 Elite Extreme names. The CIM and native CPU-set counts must agree, as
+must the CIM processor name and bounded native registry name. Missing native processor, kernel
+or feature identity rejects planning. The plan retains `HostIdentity` separately from live power
+and CPU availability. ISA eligibility still requires its own capability check. Unknown topology or
+a foreign device rejects the screen. The executable `capture` operation requires an observed X2
+Elite Extreme plan before creating evidence or verifying runtime and model artifacts.
 
 Native `doctor` exposes the same `host-cpu` output as `NativeCpuObservations`. [Native CPU observations](hardware-capabilities.md#native-cpu-observations)
 defines group-relative topology, transient availability and the separate compatibility-digest scope.

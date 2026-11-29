@@ -1488,10 +1488,13 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   Runner's [offline admission](docs/cpu-kernels.md#current-source-comparison-admission).
   Freeze exact source/compiler/helper/executable locks, matching cache/context/
   tile/scratch and approved adapter, fixed complete workload, native resource/
-  cleanup supervision and aggregate/per-arm power. Qualify the evaluator's
-  positive/rejection controls and producer provenance; keep schema-2 receipts
-  separate from the frozen 0.1.23/0.1.25 evaluator. Qualify short requests and
-  long prefill independently; collector output alone is no packet.
+  cleanup supervision and aggregate/per-arm power. Freeze the X1 device family
+  in the reviewed preparation. The original-PQ2/Orca evaluator's workload differs
+  from the collector in pinned Prism 0.1.41, so resolve collector and model
+  compatibility before selecting revisions. Qualify the evaluator's positive and
+  rejection controls and producer provenance. Keep schema-2 receipts separate
+  from the frozen 0.1.23/0.1.25 evaluator. Qualify short requests and long prefill
+  independently.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1506,7 +1509,8 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   final-source native/portable and feature-disabled arithmetic, adapter, failure
   and recovery controls, strict Release analysis/linking, codegen/resources and
   complete-model parity. Use a matching-candidate complete-request packet for
-  X1 benefit; the frozen X2 bundle lane and source work counts supply no verdict.
+  X1 benefit. An attribution run needs a baseline carrying the same collector
+  without the selected changes. The collector landed after both changes.
 - [ ] Qualify [head-scoped GDN decode and packed value result checks](docs/cpu-kernels.md#head-scoped-gdn-decode-and-packed-value-result-checks):
   compiled native/portable arithmetic and failure controls, feature-disabled
   fallback, strict ARM64 Release analysis/linking, codegen/resources,
@@ -1689,13 +1693,14 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
 - [ ] Qualify the implemented `HTP v73` X1 composite placement and telemetry in
   physical X1 hardware runs: Prism `bonsai-hexagon-native` (`HtpArchProfile::v73_default`,
   partial secondary arenas), `bonsai-hexagon-runtime` (`X1_V73_MAX_NPU_LAYERS = 27`,
-  `plan_x1_v73_three_processor_placement` partitioning `168` NPU `Q2_0` + `232`
+  nominal `plan_x1_v73_three_processor_placement` partitioning `168` NPU `Q2_0` + `232`
   GPU `Q2_0` projections), `CompositeProjectionExecutor`, `CompositeTelemetry`,
   `HybridPrefillCoordinator`, Runner `bonsai-broker` `"hexagon-native-q2-partial"`
   (`v73`/`v81`) startup readiness admission, Runner `1|4|8|12` row-worker admission
   with Snapdragon X1/X2 `8`-worker live host default, and Prism per-group
   `Transforms::project_group_into_with_executor` CPU sibling dispatch under partial
-  executors under [Hexagon policy](docs/hexagon.md).
+  executors under [Hexagon policy](docs/hexagon.md). Bind actual per-device
+  placement and executed-projection counts from the dynamic composite path.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation

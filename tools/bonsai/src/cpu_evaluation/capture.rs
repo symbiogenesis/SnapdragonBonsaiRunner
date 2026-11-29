@@ -1,4 +1,4 @@
-//! Original-deadline X2 capture policy and independent pair reconciliation.
+//! Observed Snapdragon planning, original-deadline X2 capture and pair reconciliation.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ fn external(path: &Path) -> crate::Result<()> {
 
 fn observed_plan(request: &Request, native: &Value) -> crate::Result<Value> {
     let [cim] = request.cim_processors.as_slice() else {
-        return Err("X2 screening requires one independent CIM processor observation.".into());
+        return Err("CPU screening requires one independent CIM processor observation.".into());
     };
     require(
         native["status"] == "observed"
@@ -81,6 +81,10 @@ fn observed_plan(request: &Request, native: &Value) -> crate::Result<Value> {
     let mut plan = super::run(
         json!({"operation":"plan", "dataDirectory":request.data_directory,
         "processorName":cim.name, "logicalProcessors":cim.logical_processors}),
+    )?;
+    require(
+        request.operation != "capture" || plan["Kind"] == "runner-x2-cpu-evaluation-plan",
+        "This capture lane requires an observed Snapdragon X2 Elite Extreme plan.",
     )?;
     plan["HostIdentity"] = native["host_identity"].clone();
     plan["InstrumentedAttribution"] = request.observe_output_progress.into();
