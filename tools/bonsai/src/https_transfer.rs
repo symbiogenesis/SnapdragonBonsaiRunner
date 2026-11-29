@@ -379,27 +379,31 @@ pub(crate) fn is_transient_ureq_error(error: &ureq::Error) -> bool {
     }
 }
 
-fn parse_http_date(value: &str) -> Option<u64> {
-    let words: Vec<_> = value.split_ascii_whitespace().collect();
-    if words.len() != 6 || words[5] != "GMT" {
-        return None;
-    }
-    let day: u64 = words[1].parse().ok()?;
+/// Parse an IMF-fixdate timestamp in Unix seconds. Only the presence of the weekday is checked.
+pub(crate) fn parse_http_date(value: &str) -> Option<u64> {
+    let mut fields = value.split_ascii_whitespace();
+    let _weekday = fields.next()?;
+    let day: u64 = fields.next()?.parse().ok()?;
+    let month_name = fields.next()?;
     let month = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ]
     .iter()
-    .position(|month| *month == words[2])?;
-    let year: u64 = words[3].parse().ok()?;
-    let clock: Vec<u64> = words[4]
-        .split(':')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let [hour, minute, second] = clock.as_slice() else {
+    .position(|month| *month == month_name)?;
+    let year: u64 = fields.next()?.parse().ok()?;
+    let mut clock = fields.next()?.split(':');
+    if fields.next() != Some("GMT") || fields.next().is_some() {
         return None;
-    };
-    if !(1970..=9999).contains(&year) || day == 0 || *hour > 23 || *minute > 59 || *second > 59 {
+    }
+    let hour: u64 = clock.next()?.parse().ok()?;
+    let minute: u64 = clock.next()?.parse().ok()?;
+    let second: u64 = clock.next()?.parse().ok()?;
+    if clock.next().is_some()
+        || !(1970..=9999).contains(&year)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
         return None;
     }
     let leap = |year: u64| {
@@ -419,7 +423,7 @@ fn parse_http_date(value: &str) -> Option<u64> {
         30,
         31,
     ];
-    if day > months[month] {
+    if !(1..=months[month]).contains(&day) {
         return None;
     }
     let leaps = |year: u64| year / 4 - year / 100 + year / 400;
@@ -722,6 +726,7 @@ pub(crate) fn metadata(
     )
 }
 
+#[cfg(windows)]
 pub(crate) fn metadata_no_redirects(
     uri: &str,
     timeout: Duration,
@@ -1968,6 +1973,7 @@ mod tests {
             std::io::ErrorKind::InvalidData
         )));
 
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:01 GMT"), Some(1));
         assert!(parse_http_date("Thu, 29 Feb 2024 12:34:56 GMT").is_some());
         assert!(parse_http_date("Sat, 29 Feb 2025 12:34:56 GMT").is_none());
         assert!(parse_http_date("Mon, 29 Feb 2100 12:34:56 GMT").is_none());
@@ -1975,6 +1981,8 @@ mod tests {
         assert!(parse_http_date("Thu, 01 Foo 2024 12:34:56 GMT").is_none());
         assert!(parse_http_date("Thu, 01 Jan 2024 25:00:00 GMT").is_none());
         assert!(parse_http_date("Thu, 01 Jan 2024 12:34:56 UTC").is_none());
+        assert!(parse_http_date("Thu, 01 Jan 2024 12:34:56:00 GMT").is_none());
+        assert!(parse_http_date("Thu, 01 Jan 2024 12:34:56 GMT extra").is_none());
         assert!(parse_retry_after("Wed, 01 Jan 2099 00:00:00 GMT").is_some_and(|d| !d.is_zero()));
 
         // run_with_retry_budget cancellation during chunked 50ms sleep wakes promptly

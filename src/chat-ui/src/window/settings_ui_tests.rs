@@ -650,6 +650,23 @@ fn memory_settings_and_advanced_cognitive_controls_round_trip() {
     }
 
     select_page(&mut chat, "Memory");
+    assert!(!chat.state().app.memory.search_conversations);
+    chat.state_mut().app.recovery_dirty = false;
+    chat.get_by_role_and_label(
+        egui::Role::CheckBox,
+        "Let the model search other conversations",
+    )
+    .click();
+    chat.run();
+    assert!(chat.state().app.memory.search_conversations);
+    assert!(chat.state().app.recovery_dirty);
+    chat.get_by_role_and_label(
+        egui::Role::CheckBox,
+        "Let the model search other conversations",
+    )
+    .click();
+    chat.run();
+    assert!(!chat.state().app.memory.search_conversations);
     assert!(chat.query_by_label("Persistent instructions").is_some());
     assert!(
         chat.query_by_role_and_label(egui::Role::Button, "Add card")

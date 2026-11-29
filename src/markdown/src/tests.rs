@@ -710,7 +710,7 @@ fn svg_policy_rejects_duplicate_ids_and_unbounded_filters() {
 }
 
 #[test]
-fn svg_parse_tree_cache_reuses_valid_trees_and_evicts_lru_after_four() -> io::Result<()> {
+fn svg_parse_tree_cache_reuses_valid_trees_and_evicts_lru_after_eight() -> io::Result<()> {
     use std::sync::Arc;
 
     let svg1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"#111\"/></svg>";

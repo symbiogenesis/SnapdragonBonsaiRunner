@@ -79,6 +79,7 @@ impl ModelLifecycle {
             }
             Event::Text(_)
             | Event::Reasoning(_)
+            | Event::SearchConversations(_)
             | Event::Continuing(_)
             | Event::Stage(_)
             | Event::Draft(_)

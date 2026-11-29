@@ -886,33 +886,26 @@ where
     ) -> Result<(Message, Completion)>,
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
-    let initial_request = serialize_request_with_options(pending, options)?;
-    let mut stitched_text = String::new();
-    let mut stitched_reasoning = String::new();
-
-    let (first_raw, first_completion) = {
-        let mut on_text = |delta: Cow<'_, str>| -> Result<()> {
-            stitched_text.push_str(&delta);
-            events.stream_text(delta, false, commands)
-        };
-        let mut on_reasoning = |delta: Cow<'_, str>| -> Result<()> {
-            stitched_reasoning.push_str(&delta);
-            events.stream_text(delta, true, commands)
-        };
-        generate(initial_request, &mut on_text, &mut on_reasoning)?
-    };
+    let mut options = options.clone();
+    let (first_raw, first_completion, ()) = super::conversation_search::first_pass(
+        pending,
+        &mut options,
+        commands,
+        events,
+        |request, on_text, on_reasoning| {
+            generate(request, on_text, on_reasoning)
+                .map(|(message, completion)| (message, completion, ()))
+        },
+    )?;
 
     if first_completion == Completion::Finished {
-        return Ok((
-            build_stitched_message(stitched_text, stitched_reasoning),
-            Completion::Finished,
-        ));
+        return Ok((first_raw, Completion::Finished));
     }
 
     continue_after_token_limit(
         pending,
         first_raw,
-        options,
+        &options,
         context_tokens,
         prompt_reuse,
         commands,
@@ -1276,6 +1269,7 @@ mod tests {
             reset_on_cancel: true,
             system_appendix: None,
             turn_appendix: None,
+            search_conversations: false,
             request_logprobs: false,
             temperature_nudge: 0.0,
             reasoning_budget_override: None,

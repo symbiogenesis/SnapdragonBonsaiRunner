@@ -170,59 +170,6 @@ fn decoded(bytes: &[u8], encoding: Option<&str>) -> crate::Result<Vec<u8>> {
     }
 }
 
-// GitHub documents numeric Retry-After. Also accept the standard IMF-fixdate
-// form without adding a date/time runtime or interpreting local timezone data.
-fn http_date(value: &str) -> Option<u64> {
-    let words: Vec<_> = value.split_ascii_whitespace().collect();
-    if words.len() != 6 || words[5] != "GMT" {
-        return None;
-    }
-    let day: u64 = words[1].parse().ok()?;
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|month| *month == words[2])?;
-    let year: u64 = words[3].parse().ok()?;
-    let clock: Vec<u64> = words[4]
-        .split(':')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
-    let [hour, minute, second] = clock.as_slice() else {
-        return None;
-    };
-    if !(1970..=9999).contains(&year) || day == 0 || *hour > 23 || *minute > 59 || *second > 59 {
-        return None;
-    }
-    let leap = |year: u64| {
-        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
-    };
-    let months = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if day > months[month] {
-        return None;
-    }
-    let leaps = |year: u64| year / 4 - year / 100 + year / 400;
-    let days = (year - 1970) * 365 + leaps(year - 1) - leaps(1969)
-        + months[..month].iter().sum::<u64>()
-        + day
-        - 1;
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
 const MAX_COOLDOWN_SECONDS: u64 = 86_400;
 
 fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -> u64 {
@@ -231,7 +178,7 @@ fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -
             .parse::<u64>()
             .ok()
             .map(|seconds| now.saturating_add(seconds))
-            .or_else(|| http_date(value))
+            .or_else(|| crate::https_transfer::parse_http_date(value))
     });
     let reset = (headers.get("x-ratelimit-remaining").map(String::as_str) == Some("0"))
         .then(|| {
@@ -420,39 +367,31 @@ fn fetch_metadata_resilient(
     url: &str,
     headers: &[(String, String)],
 ) -> crate::Result<crate::https_transfer::Response> {
+    const RETRIES: usize = 2;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last_error: Option<String> = None;
-    for attempt in 0..=2_usize {
+    let mut last_error = None;
+    for attempt in 0..=RETRIES {
         crate::startup_cancel::checkpoint()?;
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
         let timeout = remaining.min(Duration::from_secs(10));
-        match crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA) {
-            Ok(response) => {
-                if attempt < 2 && is_resilient_retry_status(response.status) {
-                    let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
-                    if !wait_resilient_backoff(delay, deadline)? {
-                        return Ok(response);
-                    }
-                    continue;
-                }
-                return Ok(response);
-            }
-            Err(error) => {
-                if attempt < 2 && is_resilient_retry_error(&error) {
-                    last_error = Some(error);
-                    let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
-                    if !wait_resilient_backoff(delay, deadline)? {
-                        break;
-                    }
-                    continue;
-                }
-                return Err(error);
-            }
+        let result = crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA);
+        let retry = attempt < RETRIES
+            && match &result {
+                Ok(response) => is_resilient_retry_status(response.status),
+                Err(error) => is_resilient_retry_error(error),
+            };
+        if !retry {
+            return result;
+        }
+        let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
+        if !wait_resilient_backoff(delay, deadline)? {
+            return result;
+        }
+        if let Err(error) = result {
+            last_error = Some(error);
         }
     }
     Err(last_error.unwrap_or_else(|| {
@@ -667,12 +606,15 @@ mod tests {
         assert_eq!(cooldown_delay(&BTreeMap::new(), 100, 0), 1000);
         assert_eq!(cooldown_delay(&BTreeMap::new(), 100, 1), 1900);
         assert_eq!(cooldown_delay(&BTreeMap::new(), 100, 30), 21_700);
-        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:01 GMT"), Some(1));
+        let mut dated =
+            BTreeMap::from([("retry-after".into(), "Sat, 29 Feb 2020 00:00:00 GMT".into())]);
+        let before_leap_day = 1_582_934_400 - 7_200;
+        assert_eq!(cooldown_delay(&dated, before_leap_day, 0), 1_582_934_400);
+        dated.insert("retry-after".into(), "Tue, 29 Feb 2022 00:00:00 GMT".into());
         assert_eq!(
-            http_date("Sat, 29 Feb 2020 00:00:00 GMT"),
-            Some(1_582_934_400)
+            cooldown_delay(&dated, before_leap_day, 0),
+            before_leap_day + 900
         );
-        assert!(http_date("Tue, 29 Feb 2022 00:00:00 GMT").is_none());
     }
 
     #[test]

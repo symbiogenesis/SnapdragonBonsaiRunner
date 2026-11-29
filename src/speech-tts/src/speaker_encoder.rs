@@ -381,8 +381,6 @@ pub const MEL_N_FFT: usize = 1024;
 pub const MEL_HOP: usize = 256;
 /// Default number of mel filterbank channels (`128`).
 pub const MEL_CHANNELS: usize = 128;
-/// Default speaker x-vector embedding dimension (`2048`).
-pub const SPEAKER_EMBEDDING_DIM: usize = 2048;
 
 /// Configuration for the Slaney log-mel spectrogram frontend.
 #[derive(Clone, Copy, Debug, PartialEq)]

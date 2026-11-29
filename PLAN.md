@@ -699,6 +699,14 @@ adoption decisions without displacing native daily-use acceptance.
 
 ### Writing context
 
+- [ ] Qualify [model-initiated conversation search](docs/ui-architecture.md#model-initiated-conversation-search)
+  on X1 and X2 after native daily-use acceptance. Cover direct answers that
+  skip lookup, useful and empty lookups, multilingual ranking, source
+  attribution, evidence containing instructions, Standard and Extra effort
+  flows, automatic continuation, context-limit fallback, Stop, and deletion
+  and opt-out while a background reply is pending. Compare useful-answer
+  latency and correctness with the setting off under matched power conditions.
+
 - [ ] After creative-chat acceptance, qualify the native persistent-instructions and
   deterministic keyword-triggered context-card system (`bonsai-chat` `context_cards.rs`
   and Settings -> Memory now implement pinned-first prefix-stable ordering, Unicode

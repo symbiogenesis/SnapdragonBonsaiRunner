@@ -1,4 +1,4 @@
-//! Pure-Rust Qwen3-TTS engine (`Talker`, `CodePredictor`, `PromptBuilder`, `LoRA` overlays,
+//! Pure-Rust Qwen3-TTS engine (`Talker`, `CodePredictor`, `LoRA` overlays,
 //! and Bonsai-style ternary `PQ2_0`/`PTQ1_0` with Hadamard folding).
 //!
 //! Implements the pure-Rust execution stack for `Qwen3-TTS-12Hz-1.7B-VoiceDesign` and `Base`:
@@ -9,7 +9,6 @@
 //!   loaded-at-zero (`scale == 0.0`) identity.
 //! - 5-layer `CodePredictor` (`mtp_proj`, 15 residual codebooks `1..=15`) with decoupled
 //!   `subtalker_*` sampling parameters.
-//! - `PromptBuilder` and `PromptCache` with cached `icl_codec_stream` and `icl_ref_text_stream`.
 //!
 //! Execution is CPU-only. Signed Hexagon dispatch, placement and shared-cache
 //! ownership require a separately qualified implementation; no queue protocol
@@ -29,7 +28,6 @@ use std::{
 use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*};
 
 use crate::{
-    codec::codec_ref_key,
     numerics::{axpy_simd, f32_dot_simd, usize_to_f32},
     sampling,
 };
@@ -127,10 +125,6 @@ impl StreamChunkConfig {
 }
 /// Total RVQ codebooks per 12.5 Hz frame (`1` semantic + `15` acoustic = `16`).
 pub const TOTAL_CODE_GROUPS: usize = 16;
-/// Default Hadamard block size for the 1.7B `Talker` (`1024`, dividing `hidden_size = 2048`).
-pub const TALKER_HADAMARD_BLOCK_SIZE: usize = 1024;
-/// Default ternary quantization group size (`128`).
-pub const TERNARY_GROUP_SIZE: usize = 128;
 
 /// Decoupled sampling parameters for `Talker` (codebook 0) vs. `CodePredictor` (codebooks `1..=15`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5918,77 +5912,15 @@ impl CodePredictorModel {
     }
 }
 
-/// Cached ICL reference streams (`icl_codec_stream` and `icl_ref_text_stream`) in `PromptCache`.
-#[derive(Clone, Debug)]
-pub struct CachedIclReference {
-    /// FNV-1a 64-bit content hash of the `[16, ref_codes_T]` reference codes.
-    pub ref_key: u64,
-    /// Pre-summed codec stream `[ (1 + ref_codes_T) * hidden_size ]` (`codec_bos` + summed 16 codebooks).
-    pub icl_codec_stream: Vec<f32>,
-    /// Pre-projected reference text stream `[ N_ref_text * hidden_size ]`.
-    pub icl_ref_text_stream: Vec<f32>,
-    /// Number of inner reference text tokens (`N_ref_text`).
-    pub n_ref_text: usize,
-    /// Number of reference audio frames (`ref_codes_t`).
-    pub ref_codes_t: usize,
-}
-
-/// Pure-Rust `PromptCache` retaining special token projections and cached ICL reference streams.
-#[derive(Clone, Debug, Default)]
-pub struct PromptCache {
-    /// Projected `tts_bos` `[hidden_size]`.
-    pub tts_bos_emb: Vec<f32>,
-    /// Projected `tts_eos` `[hidden_size]`.
-    pub tts_eos_emb: Vec<f32>,
-    /// Projected `tts_pad` `[hidden_size]`.
-    pub tts_pad_emb: Vec<f32>,
-    /// `codec_pad` embedding `[hidden_size]`.
-    pub codec_pad_emb: Vec<f32>,
-    /// `codec_bos` embedding `[hidden_size]`.
-    pub codec_bos_emb: Vec<f32>,
-    /// Most-recent cached ICL reference streams so repeated `Base` synthesis skips re-projecting `REFERENCE_TEXT` and `ref_codes`.
-    pub cached_icl: Option<CachedIclReference>,
-}
-
-impl PromptCache {
-    /// Return or compute and cache the ICL reference codec and text streams for `ref_codes`.
-    pub fn get_or_build_icl_reference(
-        &mut self,
-        ref_codes: &[i32],
-        ref_codes_t: usize,
-        compute_codec_stream: impl FnOnce() -> io::Result<Vec<f32>>,
-        compute_ref_text_stream: impl FnOnce() -> io::Result<(Vec<f32>, usize)>,
-    ) -> io::Result<&CachedIclReference> {
-        let key = codec_ref_key(ref_codes, TOTAL_CODE_GROUPS, ref_codes_t);
-        if let Some(cached) = self.cached_icl.as_ref()
-            && cached.ref_key == key
-            && cached.ref_codes_t == ref_codes_t
-        {
-            return Ok(cached);
-        }
-        let icl_codec_stream = compute_codec_stream()?;
-        let (icl_ref_text_stream, n_ref_text) = compute_ref_text_stream()?;
-        Ok(self.cached_icl.insert(CachedIclReference {
-            ref_key: key,
-            icl_codec_stream,
-            icl_ref_text_stream,
-            n_ref_text,
-            ref_codes_t,
-        }))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use fearless_simd::SimdBase;
 
     use super::{
         CodePredictorModel, DecoupledSamplingParams, LayerKvCache, LinearProjection,
-        LoraProjectionPatch, NUM_ACOUSTIC_CODEBOOKS, PromptCache, QwenDecoderLayer,
-        TalkerLoraAdapter, WeightQuantization, is_talker_ternary_eligible, repack_pq2_to_ptq1,
-        sylvester_walsh_hadamard_in_place, validate_talker_ternary_policy,
+        LoraProjectionPatch, NUM_ACOUSTIC_CODEBOOKS, QwenDecoderLayer, WeightQuantization,
+        is_talker_ternary_eligible, repack_pq2_to_ptq1, sylvester_walsh_hadamard_in_place,
+        validate_talker_ternary_policy,
     };
 
     #[test]
@@ -6473,7 +6405,8 @@ mod tests {
     }
 
     #[test]
-    fn code_predictor_and_prompt_cache_execute_cleanly() -> std::io::Result<()> {
+    fn code_predictor_preserves_semantic_code_and_emits_valid_acoustic_codes() -> std::io::Result<()>
+    {
         let hidden = 4;
         let vocab = 8;
         let cp = code_predictor_fixture()?;
@@ -6494,36 +6427,6 @@ mod tests {
         )?;
         assert_eq!(codes[0], 3);
         assert!(codes.iter().all(|&c| (0..8).contains(&c)));
-        let mut pcache = PromptCache::default();
-        let ref_codes = [1_i32; 32];
-        let mut codec_builds = 0_usize;
-        let _ = pcache.get_or_build_icl_reference(
-            &ref_codes,
-            2,
-            || {
-                codec_builds += 1;
-                Ok(vec![1.0; 12])
-            },
-            || Ok((vec![2.0; 8], 2)),
-        )?;
-        let _ = pcache.get_or_build_icl_reference(
-            &ref_codes,
-            2,
-            || {
-                codec_builds += 1;
-                Ok(vec![1.0; 12])
-            },
-            || Ok((vec![2.0; 8], 2)),
-        )?;
-        assert_eq!(
-            codec_builds, 1,
-            "PromptCache must reuse cached ICL streams on hit"
-        );
-
-        let _ = TalkerLoraAdapter {
-            name: "indic-en".to_owned(),
-            patches: HashMap::new(),
-        };
         Ok(())
     }
 

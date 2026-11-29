@@ -143,7 +143,7 @@ impl VerifiedArtifacts {
         };
         let (runtime_result, model_result) = std::thread::scope(|scope| {
             let runtime_handle = scope.spawn(|| VerifiedRuntime::verify(&spec));
-            let model_result = Self::verify_selected_model(data, profile);
+            let model_result = Self::verify_selected_model(data, &pins.model);
             let runtime_result = runtime_handle
                 .join()
                 .unwrap_or(Err(ArtifactError::Configuration));
@@ -158,22 +158,6 @@ impl VerifiedArtifacts {
             archive_path: spec.archive_path,
             #[cfg(windows)]
             runtime: Some(runtime),
-            _model: Some(model_guard),
-        })
-    }
-
-    #[cfg(all(test, windows))]
-    pub(crate) fn verify_model_for_profile(
-        data: &Path,
-        profile: LaunchProfile,
-    ) -> Result<Self, ArtifactError> {
-        let (model, model_guard) = Self::verify_selected_model(data, profile)?;
-        Ok(Self {
-            executable: PathBuf::new(),
-            model,
-            runtime_directory: PathBuf::new(),
-            archive_path: PathBuf::new(),
-            runtime: None,
             _model: Some(model_guard),
         })
     }
@@ -277,14 +261,13 @@ impl VerifiedArtifacts {
 
     fn verify_selected_model(
         data: &Path,
-        profile: LaunchProfile,
+        artifact: &ModelArtifact,
     ) -> Result<(PathBuf, VerifiedFile), ArtifactError> {
-        let pins = reviewed_pins(profile).map_err(|_| ArtifactError::Configuration)?;
         let model = data
             .join("models")
-            .join(&pins.model.revision)
-            .join(&pins.model.filename);
-        let guard = Self::verify_model_artifact(&model, &pins.model)?;
+            .join(&artifact.revision)
+            .join(&artifact.filename);
+        let guard = Self::verify_model_artifact(&model, artifact)?;
         Ok((model, guard))
     }
 
@@ -376,7 +359,7 @@ mod tests {
         // Identity, rather than Path, proves admission reached the model without
         // first opening a C++ archive or requiring its installed runtime tree.
         assert_eq!(
-            VerifiedArtifacts::verify_model_for_profile(data, profile).err(),
+            VerifiedArtifacts::verify_selected_model(data, &pins.model).err(),
             Some(ArtifactError::Identity)
         );
         assert!(!data.join("downloads").exists());

@@ -1146,11 +1146,17 @@ fn long_drafts_keep_transcript_and_actions_visible_and_editable() {
 fn oversized_composer_paste_keeps_selection_text_and_working_undo_redo() -> io::Result<()> {
     let mut chat = harness([1180.0, 860.0], false);
     let draft = "Keep café 🌱 and this exact draft.";
-    chat.state_mut().app.input = draft.into();
+    let older = "Older draft";
+    chat.state_mut().app.input = older.into();
     chat.run();
     chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
         .focus();
     chat.run();
+    chat.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    chat.run();
+    chat.event(egui::Event::Paste(draft.to_owned()));
+    chat.run();
+    assert_eq!(chat.state().app.input, draft);
     chat.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     chat.run();
     let id = chat
@@ -1158,21 +1164,9 @@ fn oversized_composer_paste_keeps_selection_text_and_working_undo_redo() -> io::
         .app
         .composer_id
         .ok_or_else(|| io::Error::other("Composer editor missing"))?;
-    let mut editor = egui::TextEdit::load_state(&chat.ctx, id)
-        .ok_or_else(|| io::Error::other("Composer state missing"))?;
-    let selection = editor
-        .cursor
-        .char_range()
+    let selection = egui::TextEdit::load_state(&chat.ctx, id)
+        .and_then(|state| state.cursor.char_range())
         .ok_or_else(|| io::Error::other("Selected draft missing"))?;
-    let older = (
-        egui::text::CCursorRange::one(egui::text::CCursor::new(0)),
-        "Older draft".to_owned(),
-    );
-    let mut undoer = egui::util::undoer::Undoer::default();
-    undoer.add_undo(&older);
-    undoer.add_undo(&(selection, draft.to_owned()));
-    editor.set_undoer(undoer);
-    editor.store(&chat.ctx, id);
     chat.event(egui::Event::Paste("x".repeat(INPUT_LIMIT + 1)));
     chat.run();
     assert_eq!(chat.state().app.input, draft);
@@ -1183,11 +1177,10 @@ fn oversized_composer_paste_keeps_selection_text_and_working_undo_redo() -> io::
     );
     assert!(chat.state().commands.try_recv().is_err());
 
-    // The original valid history survives rollback, and TextBuffer callbacks
-    // remain safe while egui holds its undo mutex during both operations.
+    // The earlier edit remains available in both directions after rejection.
     chat.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     chat.run();
-    assert_eq!(chat.state().app.input, "Older draft");
+    assert_eq!(chat.state().app.input, older);
     chat.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::Z,

@@ -329,49 +329,20 @@ impl LaunchPlan {
     ) -> Result<Self, PolicyError> {
         validate_environment(std::env::vars_os().map(|(name, _)| name))?;
         let pins = reviewed_pins(profile)?;
-        validate_external_path(data)?;
-        validate_external_path(key_file)?;
-        if backend_port < 1024 {
-            return Err(PolicyError::Port);
-        }
-        let runtime_directory = data.join("runtime").join(&pins.runtime.commit);
-        // The pinned release archive places the server at the archive root.
-        let executable = runtime_directory.join("llama-server.exe");
+        validate_launch_paths_and_port(data, key_file, backend_port)?;
         let model_path = data
             .join("models")
             .join(&pins.model.revision)
             .join(&pins.model.filename);
-        let archive_path = data.join("downloads").join(&pins.runtime.asset.filename);
-        for path in [&executable, &model_path, &archive_path] {
-            validate_external_path(path)?;
-        }
-        let arguments: Vec<OsString> = bonsai_cpu_policy::server::arguments(
-            model_path.to_str().ok_or(PolicyError::Path)?,
-            key_file.to_str().ok_or(PolicyError::Path)?,
+        Self::for_pinned_model(
+            data,
             backend_port,
-            profile.cpu_profile(),
-        )
-        .map_err(|_| PolicyError::Configuration)?
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        Ok(Self {
-            executable,
-            arguments,
+            key_file,
+            profile,
+            &pins.runtime,
             model_path,
-            mmproj: None,
-            daisyrose_lora: None,
-            residual_projection: None,
-            archive_path,
-            runtime_directory,
-            key_file: key_file.to_path_buf(),
-            required_available_bytes: profile.required_available_bytes(),
-            memory_limit_bytes: profile.memory_limit_bytes(),
-            working_set_limit_bytes: profile.memory_limit_bytes(),
-            context_tokens: crate::CONTEXT_TOKENS,
-            cpu_prefill: None,
-            cpu_speculation: None,
-        })
+            None,
+        )
     }
 
     /// Build a launch plan for an opt-in native `NariQ` `GGUF` variant (never selects Swift `mmproj`).
@@ -384,53 +355,13 @@ impl LaunchPlan {
         key_file: &Path,
         variant: bonsai_cpu_policy::NariqVariant,
     ) -> Result<Self, PolicyError> {
-        validate_environment(std::env::vars_os().map(|(name, _)| name))?;
-        validate_external_path(data)?;
-        validate_external_path(key_file)?;
-        if backend_port < 1024 {
-            return Err(PolicyError::Port);
-        }
-        let pins = reviewed_pins(LaunchProfile::SwiftPq2Assessment)?;
-        let nariq = bonsai_cpu_policy::nariq_model_artifact(data, variant)
-            .map_err(|_| PolicyError::Configuration)?;
-        let runtime_directory = data.join("runtime").join(&pins.runtime.commit);
-        let executable = runtime_directory.join("llama-server.exe");
-        let archive_path = data.join("downloads").join(&pins.runtime.asset.filename);
-        for path in [&executable, &nariq.path, &archive_path] {
-            validate_external_path(path)?;
-        }
-        let arguments: Vec<OsString> = bonsai_cpu_policy::server::arguments(
-            nariq.path.to_str().ok_or(PolicyError::Path)?,
-            key_file.to_str().ok_or(PolicyError::Path)?,
+        Self::for_swift_variant(
+            data,
             backend_port,
-            LaunchProfile::SwiftPq2Assessment.cpu_profile(),
+            key_file,
+            bonsai_cpu_policy::context::SwiftWeightPacking::from_nariq(variant),
+            || bonsai_cpu_policy::nariq_model_artifact(data, variant).map(|artifact| artifact.path),
         )
-        .map_err(|_| PolicyError::Configuration)?
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        let fixed_runtime = bonsai_cpu_policy::context::SwiftWeightPacking::from_nariq(variant)
-            .calibrated_fixed_runtime_bytes();
-        let memory_limit_bytes = usize::try_from(fixed_runtime)
-            .unwrap_or(LaunchProfile::SwiftPq2Assessment.memory_limit_bytes());
-        Ok(Self {
-            executable,
-            arguments,
-            model_path: nariq.path,
-            mmproj: None,
-            daisyrose_lora: None,
-            residual_projection: None,
-            archive_path,
-            runtime_directory,
-            key_file: key_file.to_path_buf(),
-            required_available_bytes: fixed_runtime
-                .saturating_add(bonsai_cpu_policy::context::HOST_RESERVE_BYTES),
-            memory_limit_bytes,
-            working_set_limit_bytes: memory_limit_bytes,
-            context_tokens: crate::CONTEXT_TOKENS,
-            cpu_prefill: None,
-            cpu_speculation: None,
-        })
     }
 
     /// Build a launch plan for a native `Ternary Bonsai 2.5 27B` `GGUF` variant (`pq2` or `ptq1`).
@@ -446,47 +377,90 @@ impl LaunchPlan {
         key_file: &Path,
         variant: bonsai_cpu_policy::Bonsai25Variant,
     ) -> Result<Self, PolicyError> {
+        Self::for_swift_variant(
+            data,
+            backend_port,
+            key_file,
+            bonsai_cpu_policy::context::SwiftWeightPacking::from_bonsai25(variant),
+            || {
+                bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
+                    .map(|artifact| artifact.path)
+            },
+        )
+    }
+
+    fn for_swift_variant(
+        data: &Path,
+        backend_port: u16,
+        key_file: &Path,
+        packing: bonsai_cpu_policy::context::SwiftWeightPacking,
+        resolve_model_path: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Result<Self, PolicyError> {
         validate_environment(std::env::vars_os().map(|(name, _)| name))?;
-        validate_external_path(data)?;
-        validate_external_path(key_file)?;
-        if backend_port < 1024 {
-            return Err(PolicyError::Port);
-        }
-        let pins = reviewed_pins(LaunchProfile::SwiftPq2Assessment)?;
-        let bonsai25 = bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
-            .map_err(|_| PolicyError::Configuration)?;
-        let runtime_directory = data.join("runtime").join(&pins.runtime.commit);
+        validate_launch_paths_and_port(data, key_file, backend_port)?;
+        let profile = LaunchProfile::SwiftPq2Assessment;
+        let pins = reviewed_pins(profile)?;
+        let model_path = resolve_model_path().map_err(|_| PolicyError::Configuration)?;
+        Self::for_pinned_model(
+            data,
+            backend_port,
+            key_file,
+            profile,
+            &pins.runtime,
+            model_path,
+            Some(packing),
+        )
+    }
+
+    fn for_pinned_model(
+        data: &Path,
+        backend_port: u16,
+        key_file: &Path,
+        profile: LaunchProfile,
+        runtime: &RuntimePin,
+        model_path: PathBuf,
+        packing: Option<bonsai_cpu_policy::context::SwiftWeightPacking>,
+    ) -> Result<Self, PolicyError> {
+        let runtime_directory = data.join("runtime").join(&runtime.commit);
+        // The pinned release archive places the server at the archive root.
         let executable = runtime_directory.join("llama-server.exe");
-        let archive_path = data.join("downloads").join(&pins.runtime.asset.filename);
-        for path in [&executable, &bonsai25.path, &archive_path] {
+        let archive_path = data.join("downloads").join(&runtime.asset.filename);
+        for path in [&executable, &model_path, &archive_path] {
             validate_external_path(path)?;
         }
-        let arguments: Vec<OsString> = bonsai_cpu_policy::server::arguments(
-            bonsai25.path.to_str().ok_or(PolicyError::Path)?,
+        let arguments = bonsai_cpu_policy::server::arguments(
+            model_path.to_str().ok_or(PolicyError::Path)?,
             key_file.to_str().ok_or(PolicyError::Path)?,
             backend_port,
-            LaunchProfile::SwiftPq2Assessment.cpu_profile(),
+            profile.cpu_profile(),
         )
         .map_err(|_| PolicyError::Configuration)?
         .into_iter()
         .map(OsString::from)
         .collect();
-        let fixed_runtime = bonsai_cpu_policy::context::SwiftWeightPacking::from_bonsai25(variant)
-            .calibrated_fixed_runtime_bytes();
-        let memory_limit_bytes = usize::try_from(fixed_runtime)
-            .unwrap_or(LaunchProfile::SwiftPq2Assessment.memory_limit_bytes());
+        let (memory_limit_bytes, required_available_bytes) = if let Some(packing) = packing {
+            let fixed_runtime = packing.calibrated_fixed_runtime_bytes();
+            (
+                usize::try_from(fixed_runtime).unwrap_or(profile.memory_limit_bytes()),
+                fixed_runtime.saturating_add(bonsai_cpu_policy::context::HOST_RESERVE_BYTES),
+            )
+        } else {
+            (
+                profile.memory_limit_bytes(),
+                profile.required_available_bytes(),
+            )
+        };
         Ok(Self {
             executable,
             arguments,
-            model_path: bonsai25.path,
+            model_path,
             mmproj: None,
             daisyrose_lora: None,
             residual_projection: None,
             archive_path,
             runtime_directory,
             key_file: key_file.to_path_buf(),
-            required_available_bytes: fixed_runtime
-                .saturating_add(bonsai_cpu_policy::context::HOST_RESERVE_BYTES),
+            required_available_bytes,
             memory_limit_bytes,
             working_set_limit_bytes: memory_limit_bytes,
             context_tokens: crate::CONTEXT_TOKENS,
@@ -494,6 +468,19 @@ impl LaunchPlan {
             cpu_speculation: None,
         })
     }
+}
+
+fn validate_launch_paths_and_port(
+    data: &Path,
+    key_file: &Path,
+    backend_port: u16,
+) -> Result<(), PolicyError> {
+    validate_external_path(data)?;
+    validate_external_path(key_file)?;
+    if backend_port < 1024 {
+        return Err(PolicyError::Port);
+    }
+    Ok(())
 }
 
 // Struct deserialization rejects duplicate and unknown fields. Object wrappers
@@ -630,7 +617,7 @@ struct RuntimePinFields<'a> {
     asset_digest_source: &'a str,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimePin {
     repository: String,
@@ -656,7 +643,7 @@ impl RuntimePin {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AssetPin {
     pub(crate) filename: String,
@@ -693,7 +680,6 @@ impl<T> std::ops::Deref for super::Object<T> {
     }
 }
 
-#[derive(Clone)]
 pub(crate) struct ReviewedPins {
     pub(crate) model: ModelArtifact,
     pub(crate) runtime: super::Object<RuntimePin>,
@@ -707,7 +693,7 @@ pub(crate) struct ModelArtifact {
     pub(crate) chunk_manifest: Option<(usize, Vec<String>)>,
 }
 
-pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<ReviewedPins, PolicyError> {
+pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<&'static ReviewedPins, PolicyError> {
     static REFERENCE_CPU: LazyLock<Result<ReviewedPins, PolicyError>> = LazyLock::new(|| {
         let pins = parse_pins(LOCK_JSON)?;
         validate_profile(PROFILE_JSON)?;
@@ -718,10 +704,11 @@ pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<ReviewedPins, Poli
     });
     static SWIFT_PQ2: LazyLock<Result<ReviewedPins, PolicyError>> =
         LazyLock::new(|| parse_swift_pins(SWIFT_LOCK_JSON));
-    match profile {
-        LaunchProfile::ReferenceCpu => REFERENCE_CPU.clone(),
-        LaunchProfile::SwiftPq2Assessment => SWIFT_PQ2.clone(),
-    }
+    let pins = match profile {
+        LaunchProfile::ReferenceCpu => &REFERENCE_CPU,
+        LaunchProfile::SwiftPq2Assessment => &SWIFT_PQ2,
+    };
+    pins.as_ref().map_err(|&error| error)
 }
 
 #[derive(Deserialize)]

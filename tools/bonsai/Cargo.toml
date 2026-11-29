@@ -76,9 +76,6 @@ ureq = { workspace = true, features = ["native-tls-no-default"] }
 [target.'cfg(not(windows))'.dependencies]
 ureq = { workspace = true, features = ["rustls"] }
 
-[target.'cfg(unix)'.dependencies]
-nix = { version = "=0.32.0", default-features = false, features = ["process", "signal"] }
-
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 

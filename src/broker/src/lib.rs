@@ -53,10 +53,10 @@ mod chat_controls;
 const IMAGE_VALIDATION_CACHE_CAPACITY: usize = 64;
 
 #[derive(Default)]
-pub(crate) struct ValidatedImageCache(Mutex<VecDeque<[u8; 32]>>);
+struct ValidatedImageCache(Mutex<VecDeque<[u8; 32]>>);
 
 impl ValidatedImageCache {
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self(Mutex::new(VecDeque::new()))
     }
 
@@ -94,7 +94,7 @@ impl ValidatedImageCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.0.lock().map(|order| order.len()).unwrap_or(0)
     }
 }
@@ -105,35 +105,22 @@ thread_local! {
 }
 
 struct ActiveImageCacheGuard {
-    active: bool,
     previous: Option<Arc<ValidatedImageCache>>,
 }
 
 impl ActiveImageCacheGuard {
-    fn enter(cache: Option<&Arc<ValidatedImageCache>>) -> Self {
-        let Some(cache) = cache else {
-            return Self {
-                active: false,
-                previous: None,
-            };
-        };
+    fn enter(cache: &Arc<ValidatedImageCache>) -> Self {
         let previous = ACTIVE_IMAGE_CACHE.with(|slot| {
             slot.try_borrow_mut()
                 .ok()
                 .and_then(|mut guard| guard.replace(Arc::clone(cache)))
         });
-        Self {
-            active: true,
-            previous,
-        }
+        Self { previous }
     }
 }
 
 impl Drop for ActiveImageCacheGuard {
     fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
         let previous = self.previous.take();
         ACTIVE_IMAGE_CACHE.with(|slot| {
             if let Ok(mut guard) = slot.try_borrow_mut() {
@@ -261,7 +248,7 @@ pub struct RequestPolicy {
     context_tokens: usize,
     pub(crate) vision: bool,
     pub(crate) cognitive_controls: bool,
-    image_cache: Option<Arc<ValidatedImageCache>>,
+    image_cache: Arc<ValidatedImageCache>,
 }
 
 impl Drop for RequestPolicy {
@@ -317,18 +304,13 @@ impl RequestPolicy {
             context_tokens: CONTEXT_TOKENS,
             vision: false,
             cognitive_controls: false,
-            image_cache: Some(Arc::new(ValidatedImageCache::new())),
+            image_cache: Arc::new(ValidatedImageCache::new()),
         })
-    }
-
-    pub(crate) fn with_shared_image_cache(mut self, cache: Arc<ValidatedImageCache>) -> Self {
-        self.image_cache = Some(cache);
-        self
     }
 
     #[cfg(test)]
     pub(crate) fn validated_image_cache_len(&self) -> usize {
-        self.image_cache.as_ref().map_or(0, |cache| cache.len())
+        self.image_cache.len()
     }
 
     /// Construct a policy for an already selected and verified model context.
@@ -485,7 +467,7 @@ impl RequestPolicy {
             context_tokens: self.context_tokens,
             vision: self.vision,
             cognitive_controls: self.cognitive_controls,
-            image_cache: self.image_cache.as_ref().map(Arc::clone),
+            image_cache: Arc::clone(&self.image_cache),
         })
     }
 }
@@ -579,7 +561,7 @@ pub struct AuthorizedHead {
     context_tokens: usize,
     vision: bool,
     cognitive_controls: bool,
-    image_cache: Option<Arc<ValidatedImageCache>>,
+    image_cache: Arc<ValidatedImageCache>,
 }
 
 impl AuthorizedHead {
@@ -593,7 +575,7 @@ impl AuthorizedHead {
         // Deserialize directly: maps/Value would silently erase duplicate keys.
         // Parser error strings can include private values; never propagate them.
         let Object(chat): Object<ClientChat<'_>> = {
-            let _guard = ActiveImageCacheGuard::enter(self.image_cache.as_ref());
+            let _guard = ActiveImageCacheGuard::enter(&self.image_cache);
             serde_json::from_slice(body).map_err(|_| Rejection::ChatSchema)?
         };
         self.prepare_chat(&chat)

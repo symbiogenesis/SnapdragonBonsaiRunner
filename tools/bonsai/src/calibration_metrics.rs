@@ -75,60 +75,6 @@ pub fn scaled_l2_norm(values: &[f64]) -> Result<f64> {
     scaled_l2_from_max(values, scale)
 }
 
-fn scaled_difference_norm(left: &[f64], right: &[f64], common_scale: f64) -> Result<f64> {
-    if left.len() != right.len() {
-        return Err("Calibration vectors must have matching dimensions.".into());
-    }
-    if common_scale == 0.0 {
-        return Ok(0.0);
-    }
-    let direct_safe = common_scale <= f64::MAX * 0.25;
-    let mut diff_scale = 0.0_f64;
-    for (&left_value, &right_value) in left.iter().zip(right) {
-        let term = if direct_safe {
-            (left_value - right_value).abs()
-        } else {
-            (0.5 * left_value - 0.5 * right_value).abs()
-        };
-        diff_scale = diff_scale.max(term);
-    }
-    if diff_scale == 0.0 {
-        return Ok(0.0);
-    }
-    let mut sum_sq = 0.0_f64;
-    for (&left_value, &right_value) in left.iter().zip(right) {
-        let diff = if direct_safe {
-            left_value - right_value
-        } else {
-            0.5 * left_value - 0.5 * right_value
-        };
-        let ratio = diff / diff_scale;
-        sum_sq += ratio * ratio;
-    }
-    let factor = if direct_safe {
-        diff_scale
-    } else {
-        2.0 * diff_scale
-    };
-    let norm = factor * sum_sq.sqrt();
-    if !norm.is_finite() {
-        return Err("Calibration difference norm overflows finite F64 bounds.".into());
-    }
-    Ok(norm)
-}
-
-/// Computes the scaled `f64` Euclidean (`L2`) distance between two vectors of equal dimension.
-///
-/// # Errors
-/// Returns an error on dimension mismatch, nonfinite inputs, or `f64` overflow of the distance.
-pub fn scaled_l2_distance(left: &[f64], right: &[f64]) -> Result<f64> {
-    if left.len() != right.len() {
-        return Err("Calibration vectors must have matching dimensions.".into());
-    }
-    let common_scale = validate_and_max_abs(left)?.max(validate_and_max_abs(right)?);
-    scaled_difference_norm(left, right, common_scale)
-}
-
 /// Computes clamped cosine similarity in `[-1.0, 1.0]`, returning `None` if either vector is zero.
 ///
 /// # Errors

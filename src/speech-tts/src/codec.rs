@@ -1,9 +1,8 @@
-//! Pure-Rust Qwen3-TTS 12 Hz / 48 kHz causal audio codec and streaming `CodecStateSnap` cache.
+//! Pure-Rust Qwen3-TTS 12 Hz / 48 kHz causal audio codec.
 //!
 //! Implements both the 24 kHz (`TOKENIZER_HOP_24K = 1920`) and 48 kHz
 //! (`takuma104/Qwen3-TTS-Tokenizer-12Hz-48kHz`, `TOKENIZER_HOP_48K = 3840`)
-//! causal `ConvNeXt`/`SnakeBeta` decoder pipelines, the stateful `CodecStateSnap`
-//! 8-slot LRU cache for zero-redecode ICL reference priming, and the `SEANet` +
+//! causal `ConvNeXt`/`SnakeBeta` decoder pipelines and the `SEANet` +
 //! Mimi transformer + RVQ reference encoder.
 #![forbid(unsafe_code)]
 #![expect(
@@ -3051,33 +3050,10 @@ fn rvq_argmin_simd<S: Simd>(
     Some(best_e)
 }
 
-/// Number of RVQ codebooks (`1` semantic + `15` acoustic).
-pub const TOKENIZER_NUM_CODEBOOKS: usize = 16;
 /// Samples per 12.5 Hz codec frame at 24 kHz (`1920`).
 pub const TOKENIZER_HOP_24K: usize = 1920;
 /// Samples per 12.5 Hz codec frame at 48 kHz (`3840`).
 pub const TOKENIZER_HOP_48K: usize = 3840;
-/// Number of LRU slots for primed ICL reference streaming states (`8`).
-pub const CODEC_SNAP_SLOTS: usize = 8;
-/// Default sliding window for the 8-layer codec pre-transformer (`72` frames).
-pub const CODEC_SLIDING_WINDOW: usize = 72;
-
-/// FNV-1a 64-bit content hash over `[K, T]` reference codes with `T` folded in,
-/// matching `pipeline_codec_ref_key` in `qwentts.cpp`.
-#[must_use]
-pub fn codec_ref_key(codes: &[i32], num_codebooks: usize, frames: usize) -> u64 {
-    const OFFSET_BASIS: u64 = 1_469_598_103_934_665_603;
-    const PRIME: u64 = 1_099_511_628_211;
-    let count = num_codebooks.saturating_mul(frames).min(codes.len());
-    let mut hash = OFFSET_BASIS;
-    for &code in &codes[..count] {
-        for byte in code.to_le_bytes() {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
-        }
-    }
-    let t_u64 = u64::try_from(frames).unwrap_or(0);
-    (hash ^ t_u64).wrapping_mul(PRIME)
-}
 
 /// Decimate a 48 kHz mono waveform 2:1 to 24 kHz (`ref_audio_24k`) for
 /// `VoiceDesign` reference extraction when a 48 kHz codec is active.
@@ -5359,104 +5335,6 @@ pub struct CodecStreamState {
     pub kv_v: Vec<f32>,
 }
 
-/// One slot in the 8-entry `CodecStateSnap` LRU cache.
-#[derive(Clone, Debug, Default)]
-pub struct CodecStateSnap {
-    /// FNV-1a 64-bit reference-code content key.
-    pub key: u64,
-    /// Monotonic LRU access stamp (`0` means empty).
-    pub stamp: u64,
-    /// Saved streaming decoder state after ICL reference priming.
-    pub state: CodecStreamState,
-}
-
-/// 8-slot LRU cache (`CODEC_SNAP_SLOTS = 8`) of primed ICL reference codec states.
-#[derive(Clone, Debug)]
-pub struct CodecStateCache {
-    slots: [CodecStateSnap; CODEC_SNAP_SLOTS],
-    stamp: u64,
-}
-
-impl Default for CodecStateCache {
-    fn default() -> Self {
-        Self {
-            slots: core::array::from_fn(|_| CodecStateSnap::default()),
-            stamp: 0,
-        }
-    }
-}
-
-impl CodecStateCache {
-    /// Create an empty 8-slot `CodecStateSnap` LRU cache.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Borrow the streaming state matching `key`, bumping its LRU stamp on hit.
-    pub fn get(&mut self, key: u64) -> Option<&CodecStreamState> {
-        for slot in &mut self.slots {
-            if slot.stamp != 0 && slot.key == key {
-                self.stamp = self.stamp.saturating_add(1);
-                slot.stamp = self.stamp;
-                return Some(&slot.state);
-            }
-        }
-        None
-    }
-
-    /// Borrow the cached streaming state for `key`, or compute and snapshot it on a miss.
-    pub fn get_or_prime(
-        &mut self,
-        key: u64,
-        prime: impl FnOnce() -> io::Result<CodecStreamState>,
-    ) -> io::Result<&CodecStreamState> {
-        if let Some(state) = self.get(key) {
-            return Ok(state);
-        }
-        let state = prime()?;
-        self.stamp = self.stamp.saturating_add(1);
-        let lru_idx = self
-            .slots
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, slot)| slot.stamp)
-            .map_or(0, |(idx, _)| idx);
-        self.slots[lru_idx] = CodecStateSnap {
-            key,
-            stamp: self.stamp,
-            state,
-        };
-        Ok(&self.slots[lru_idx].state)
-    }
-
-    /// Restore the streaming state matching `key`, bumping its LRU stamp on hit.
-    pub fn restore(&mut self, key: u64) -> Option<CodecStreamState> {
-        self.get(key).cloned()
-    }
-
-    /// Save `state` under `key`, evicting the least-recently-used slot when full.
-    pub fn snapshot(&mut self, key: u64, state: CodecStreamState) {
-        self.stamp = self.stamp.saturating_add(1);
-        if let Some(existing) = self.slots.iter_mut().find(|s| s.stamp != 0 && s.key == key) {
-            existing.state = state;
-            existing.stamp = self.stamp;
-            return;
-        }
-        let lru_idx = self
-            .slots
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, slot)| slot.stamp)
-            .map_or(0, |(idx, _)| idx);
-        self.slots[lru_idx] = CodecStateSnap {
-            key,
-            stamp: self.stamp,
-            state,
-        };
-    }
-}
-
 /// Complete DAC decoder supporting both 24 kHz (`4` blocks: `8/5/4/3`) and
 /// drop-in 48 kHz (`takuma104/Qwen3-TTS-Tokenizer-12Hz-48kHz`, `5` blocks: `8/5/4/3/2`).
 #[derive(Clone, Debug)]
@@ -5592,9 +5470,8 @@ impl DacDecoder {
 #[cfg(test)]
 mod tests {
     use super::{
-        CODEC_SNAP_SLOTS, CausalConv1d, CausalTransConv1d, CodecStateCache, CodecStreamState,
-        ConvNeXtBlock, DacBlock, DacDecoder, DacResUnit, PadMode, RvqDecoder, RvqEncodeSide,
-        RvqGroup, SnakeBeta, codec_ref_key, decimate_48k_to_24k,
+        CausalConv1d, CausalTransConv1d, CodecStreamState, ConvNeXtBlock, DacBlock, DacDecoder,
+        DacResUnit, PadMode, RvqDecoder, RvqEncodeSide, RvqGroup, SnakeBeta, decimate_48k_to_24k,
     };
     use crate::{SAMPLE_RATE, SAMPLE_RATE_48K};
 
@@ -5880,38 +5757,6 @@ mod tests {
     }
 
     #[test]
-    fn codec_state_cache_restores_and_evicts_lru_slot() {
-        let mut cache = CodecStateCache::new();
-        for i in 0..CODEC_SNAP_SLOTS {
-            let codes = [i32::try_from(i).unwrap_or(0); 16];
-            let key = codec_ref_key(&codes, 16, 1);
-            cache.snapshot(
-                key,
-                CodecStreamState {
-                    pos: i + 1,
-                    ..CodecStreamState::default()
-                },
-            );
-        }
-        // Touch slot 0 so slot 1 becomes the LRU victim.
-        let key0 = codec_ref_key(&[0_i32; 16], 16, 1);
-        let key1 = codec_ref_key(&[1_i32; 16], 16, 1);
-        assert_eq!(cache.restore(key0).map(|s| s.pos), Some(1));
-
-        let key_new = codec_ref_key(&[99_i32; 16], 16, 1);
-        cache.snapshot(
-            key_new,
-            CodecStreamState {
-                pos: 99,
-                ..CodecStreamState::default()
-            },
-        );
-        assert_eq!(cache.restore(key0).map(|s| s.pos), Some(1));
-        assert!(cache.restore(key1).is_none());
-        assert_eq!(cache.restore(key_new).map(|s| s.pos), Some(99));
-    }
-
-    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "Verifies both 4-block 24 kHz and 5-block 48 kHz DAC decode and 2:1 decimation in one test."
@@ -6118,29 +5963,6 @@ mod tests {
         }
         assert_eq!(cn_batch, cn_stream);
         assert_eq!(dw_all, dw_step);
-        Ok(())
-    }
-
-    #[test]
-    fn codec_state_cache_lends_and_primes_lru_slots() -> std::io::Result<()> {
-        let mut cache = CodecStateCache::new();
-        let make_state = |marker: f32| CodecStreamState {
-            pre_conv: vec![marker],
-            ..CodecStreamState::default()
-        };
-        assert_eq!(
-            cache.get_or_prime(10, || Ok(make_state(1.0)))?.pre_conv,
-            vec![1.0]
-        );
-        assert_eq!(
-            cache
-                .get_or_prime(10, || {
-                    Err(std::io::Error::other("cached hit must not recompute"))
-                })?
-                .pre_conv,
-            vec![1.0]
-        );
-        assert_eq!(cache.restore(10).map(|s| s.pre_conv), Some(vec![1.0]));
         Ok(())
     }
 

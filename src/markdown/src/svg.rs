@@ -105,15 +105,13 @@ struct CachedTree {
 }
 
 struct ParseTreeCache {
-    capacity: usize,
     entries: VecDeque<CachedTree>,
 }
 
 impl ParseTreeCache {
-    fn new(capacity: usize) -> Self {
+    fn new() -> Self {
         Self {
-            capacity,
-            entries: VecDeque::with_capacity(capacity),
+            entries: VecDeque::with_capacity(PARSE_TREE_CACHE_CAPACITY),
         }
     }
 
@@ -143,10 +141,7 @@ impl ParseTreeCache {
         if let Some(existing) = self.get(hash, svg) {
             return existing;
         }
-        if self.capacity == 0 {
-            return tree;
-        }
-        while self.entries.len() >= self.capacity {
+        if self.entries.len() == PARSE_TREE_CACHE_CAPACITY {
             let _ = self.entries.pop_front();
         }
         self.entries.push_back(CachedTree {
@@ -159,7 +154,7 @@ impl ParseTreeCache {
 }
 
 static PARSE_TREE_CACHE: LazyLock<Mutex<ParseTreeCache>> =
-    LazyLock::new(|| Mutex::new(ParseTreeCache::new(PARSE_TREE_CACHE_CAPACITY)));
+    LazyLock::new(|| Mutex::new(ParseTreeCache::new()));
 
 fn parse_validated_tree(trimmed: &str) -> Option<Arc<resvg::usvg::Tree>> {
     let xml = resvg::usvg::roxmltree::Document::parse_with_options(
@@ -183,11 +178,11 @@ fn parse_tree_with_cache(
     cache: &Mutex<ParseTreeCache>,
     svg: &str,
 ) -> Option<Arc<resvg::usvg::Tree>> {
+    if svg.len() > MAX_SVG_BYTES {
+        return None;
+    }
     let trimmed = svg.trim();
-    if trimmed.is_empty()
-        || svg.len() > MAX_SVG_BYTES
-        || trimmed.as_bytes().starts_with(&[0x1f, 0x8b])
-    {
+    if trimmed.is_empty() {
         return None;
     }
     let hash = ParseTreeCache::key_hash(trimmed);
@@ -214,7 +209,7 @@ fn parse_tree(svg: &str) -> Option<Arc<resvg::usvg::Tree>> {
 pub(crate) fn parse_tree_cache_for_test_roundtrip(
     svgs: &[&str],
 ) -> Vec<Option<Arc<resvg::usvg::Tree>>> {
-    let cache = Mutex::new(ParseTreeCache::new(PARSE_TREE_CACHE_CAPACITY));
+    let cache = Mutex::new(ParseTreeCache::new());
     svgs.iter()
         .map(|svg| parse_tree_with_cache(&cache, svg))
         .collect()

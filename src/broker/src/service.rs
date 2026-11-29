@@ -291,7 +291,9 @@ impl LocalChatService {
             return Err(ServiceError::Configuration);
         }
         // Validate every non-I/O input before binding a socket.
-        RequestPolicy::new(1024, frontend_key).map_err(|_| ServiceError::Configuration)?;
+        if !crate::configuration::valid_key(frontend_key.as_bytes()) {
+            return Err(ServiceError::Configuration);
+        }
         let gate = RequestGate::new(max_waiting).map_err(ServiceError::Gate)?;
         let socket = match reserved_socket {
             Some(socket) => socket,
@@ -305,8 +307,7 @@ impl LocalChatService {
         Ok(Self {
             listener,
             policy: RequestPolicy::new(port, frontend_key)
-                .map_err(|_| ServiceError::Configuration)?
-                .with_shared_image_cache(std::sync::Arc::new(crate::ValidatedImageCache::new())),
+                .map_err(|_| ServiceError::Configuration)?,
             backend,
             gate,
             port,

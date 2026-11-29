@@ -323,6 +323,22 @@ pub(super) struct Message {
     history_checks: std::cell::Cell<usize>,
 }
 
+impl Message {
+    pub(super) fn searchable_body(&self) -> (&'static str, &str) {
+        match self.role {
+            Role::User => ("user", &self.body),
+            Role::Assistant => (
+                "assistant",
+                if self.history_index.is_some() {
+                    &self.body
+                } else {
+                    ""
+                },
+            ),
+        }
+    }
+}
+
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "Serde skip_serializing_if predicates receive a reference to the field."
@@ -1049,13 +1065,7 @@ impl Message {
         response.clicked()
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "Convenience layout entry point is exercised by unit tests."
-        )
-    )]
+    #[cfg(test)]
     fn layout(
         &mut self,
         ui: &egui::Ui,

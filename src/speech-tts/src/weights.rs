@@ -248,13 +248,7 @@ fn map_tts_metadata(entry: bonsai_gguf::IndexValue) -> Metadata {
 struct ParsedWeightsIndex {
     metadata: BTreeMap<String, Metadata>,
     tensors: BTreeMap<String, Tensor>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retained for GGUF budget accounting assertions in unit tests."
-        )
-    )]
+    #[cfg(test)]
     remaining_budget: usize,
 }
 
@@ -483,6 +477,7 @@ fn parse_index(
     Ok(ParsedWeightsIndex {
         metadata,
         tensors,
+        #[cfg(test)]
         remaining_budget: parsed.remaining_budget,
     })
 }
