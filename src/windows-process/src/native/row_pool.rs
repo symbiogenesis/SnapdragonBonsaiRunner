@@ -125,7 +125,7 @@ struct Shared {
 }
 
 // SAFETY: `Shared` synchronizes chunk publication via each active worker's
-// `wake_slots[worker_id].wake_gen` (SeqCst/Acquire) and per-worker direct slot
+// `wake_slots[worker_id].wake_gen` (Release+fence(SeqCst)/Acquire) and per-worker direct slot
 // assignment or exclusive atomic chunk claims; each chunk descriptor is claimed
 // by at most one thread over disjoint mutable sub-slices, and `ScopeGuard` keeps
 // all referenced stack data alive until every active worker publishes
@@ -254,10 +254,12 @@ fn worker_loop(shared: &Shared, worker_id: usize) {
         }
         if current_gen == last_gen {
             let mut guard = lock_unpoisoned(&slot.park_mutex);
-            slot.parked.store(true, Ordering::SeqCst);
-            while !shared.shutdown.load(Ordering::SeqCst) {
-                current_gen = slot.wake_gen.load(Ordering::SeqCst);
+            slot.parked.store(true, Ordering::Release);
+            std::sync::atomic::fence(Ordering::SeqCst);
+            while !shared.shutdown.load(Ordering::Relaxed) {
+                current_gen = slot.wake_gen.load(Ordering::Relaxed);
                 if current_gen != last_gen {
+                    std::sync::atomic::fence(Ordering::Acquire);
                     break;
                 }
                 guard = wait_unpoisoned(&slot.park_cv, guard);
@@ -489,8 +491,11 @@ impl NativeRowWorkerPool {
 
         let wake_end = chunk_count.min(self.shared.worker_count);
         for slot in &self.shared.wake_slots[1..wake_end] {
-            slot.wake_gen.store(next_gen, Ordering::SeqCst);
-            if slot.parked.load(Ordering::SeqCst) {
+            slot.wake_gen.store(next_gen, Ordering::Release);
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        for slot in &self.shared.wake_slots[1..wake_end] {
+            if slot.parked.load(Ordering::Relaxed) {
                 let _park = lock_unpoisoned(&slot.park_mutex);
                 slot.park_cv.notify_one();
             }
@@ -896,6 +901,26 @@ mod tests {
             assert!(pool.shared.wake_slots[w].parked.load(Ordering::Acquire));
         }
         drop(pool);
+        Ok(())
+    }
+
+    #[test]
+    fn dekker_wake_park_stress_zero_spin_completes_every_generation() -> io::Result<()> {
+        let pool = NativeRowWorkerPool::new_with_spin(8, "test-dekker-stress", 0)?;
+        let mut out = vec![0_usize; 128];
+        let active_seq = [8_usize, 2, 7, 4, 8, 3, 6, 1];
+        for iter in 0..600_usize {
+            let active = active_seq[iter % active_seq.len()];
+            out.fill(0);
+            pool.run_slice_aligned(&mut out, active, 8, &|offset, slice| {
+                for (i, slot) in slice.iter_mut().enumerate() {
+                    *slot = offset + i + iter * 17 + active;
+                }
+            });
+            for (idx, &val) in out.iter().enumerate() {
+                assert_eq!(val, idx + iter * 17 + active, "iter={iter} idx={idx}");
+            }
+        }
         Ok(())
     }
 }
