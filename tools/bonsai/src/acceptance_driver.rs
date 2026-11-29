@@ -21,6 +21,8 @@ const REMOVED_CREDENTIALS: &[&str] = &[
     "GH_TOKEN",
     "ACTIONS_RUNNER_INPUT_TOKEN",
 ];
+const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
+const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
 
 fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static str> {
     if name != "pq2-no-adapter" && (extended || stalled) {
@@ -31,6 +33,7 @@ fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static 
     }
     Ok(match name {
         "pq2-no-adapter" => "pinned_native_model_streams_recovers_and_restarts_in_required_sandbox",
+        BONSAI25_PROFILE => BONSAI25_CASE,
         "ptq1-adapter" => "pinned_native_ptq1_adapter_starts_and_streams_within_device_budget",
         "ptq1-adapter-lifecycle" => {
             "pinned_native_ptq1_adapter_checks_scale_change_rejection_and_history"
@@ -208,6 +211,7 @@ fn apply_budget(report: &mut Value, limits: &Value, bridge: &Bridge) {
 fn carries_workload_verdict(profile: &str) -> bool {
     [
         "pq2-no-adapter",
+        BONSAI25_PROFILE,
         "pq2-adapter-lifecycle-row4",
         "pq2-adapter-service-row4",
         "ptq1-adapter-lifecycle",
@@ -302,6 +306,7 @@ mod tests {
             "pinned_native_model_streams_recovers_and_restarts_in_required_sandbox"
         );
         for profile_name in [
+            BONSAI25_PROFILE,
             "ptq1-adapter",
             "pq2-adapter-service-row4",
             "ptq1-pq2-complete-response-row4",
@@ -311,7 +316,9 @@ mod tests {
             assert!(profile(profile_name, false, false).is_ok());
         }
         assert!(profile("unknown", false, false).is_err());
+        assert_eq!(profile(BONSAI25_PROFILE, false, false)?, BONSAI25_CASE);
         assert!(carries_workload_verdict("pq2-no-adapter"));
+        assert!(carries_workload_verdict(BONSAI25_PROFILE));
         assert!(carries_workload_verdict("ptq1-adapter-boundaries-row4"));
         assert!(!carries_workload_verdict("pq2-adapter-speed"));
         assert!(!carries_workload_verdict("ptq1-pq2-complete-response-row4"));

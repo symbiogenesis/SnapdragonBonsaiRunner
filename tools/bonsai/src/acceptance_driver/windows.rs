@@ -58,7 +58,7 @@ fn write_json(path: &Path, value: &Value) -> crate::Result<()> {
 fn ci_guard() -> crate::Result<()> {
     for (name, expected) in [
         ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
         ("GITHUB_REF", "refs/heads/main"),
         ("RUNNER_OS", "Windows"),
         ("RUNNER_ARCH", "ARM64"),
