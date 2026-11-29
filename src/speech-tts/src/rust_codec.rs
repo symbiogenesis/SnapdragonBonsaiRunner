@@ -15,7 +15,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use fearless_simd::{Level, dispatch, f32x4, prelude::*};
+use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*};
 
 use crate::{
     SAMPLE_RATE, SAMPLE_RATE_48K,
@@ -2462,25 +2462,46 @@ impl Encoder {
 )]
 #[inline(always)]
 fn elu_slice_simd<S: Simd>(simd: S, values: &mut [f32]) {
+    const LN2_HI: f32 = f32::from_bits(0x3f31_7200);
+    const LN2_LO: f32 = f32::from_bits(0x35bf_be8e);
+
     let zero = f32x4::splat(simd, 0.0_f32);
     let one = f32x4::splat(simd, 1.0_f32);
-    let poly_limit = f32x4::splat(simd, -0.125_f32);
+    // exp(-18) is below half the spacing toward zero from -1 in f32.
+    let min_input = f32x4::splat(simd, -18.0_f32);
     let c2 = f32x4::splat(simd, 0.5_f32);
     let c3 = f32x4::splat(simd, 1.0_f32 / 6.0_f32);
     let c4 = f32x4::splat(simd, 1.0_f32 / 24.0_f32);
     let c5 = f32x4::splat(simd, 1.0_f32 / 120.0_f32);
+    let c6 = f32x4::splat(simd, 1.0_f32 / 720.0_f32);
+    let c7 = f32x4::splat(simd, 1.0_f32 / 5_040.0_f32);
+    let c8 = f32x4::splat(simd, 1.0_f32 / 40_320.0_f32);
 
     let (chunks, tail) = values.as_chunks_mut::<4>();
     for chunk in chunks {
         let x = f32x4::from_slice(simd, chunk);
-        let small = x.simd_gt(poly_limit);
-        let p = c5.mul_add(x, c4);
-        let p = p.mul_add(x, c3);
-        let p = p.mul_add(x, c2);
-        let poly_val = p.mul_add(x * x, x);
-        let exp_val = crate::engine::exp_f32x4(simd, x) - one;
-        let neg_val = small.select(poly_val, exp_val);
-        x.simd_lt(zero).select(neg_val, x).store_slice(chunk);
+        let negative = x.simd_lt(zero);
+        if (!negative).all_true() {
+            continue;
+        }
+        let z = negative.select(x.max(min_input), zero);
+        let k = (z * f32x4::splat(simd, std::f32::consts::LOG2_E)).round_ties_even();
+        let r = f32x4::splat(simd, -LN2_HI).mul_add(k, z);
+        let r = f32x4::splat(simd, -LN2_LO).mul_add(k, r);
+
+        // One polynomial covers the reduced interval |r| <= ln(2)/2. Degree eight
+        // bounds its Taylor truncation below 3e-10 there. Reconstruct expm1
+        // with an FMA so that the case k == 0 keeps the small polynomial result.
+        let p = c8.mul_add(r, c7);
+        let p = p.mul_add(r, c6);
+        let p = p.mul_add(r, c5);
+        let p = p.mul_add(r, c4);
+        let p = p.mul_add(r, c3);
+        let p = p.mul_add(r, c2);
+        let expm1 = p.mul_add(r * r, r);
+        let scale = ((i32x4::truncate_from(k) + 127) << 23_u32).bitcast::<f32x4<S>>();
+        let activation = expm1.mul_add(scale, scale - one);
+        negative.select(activation, x).store_slice(chunk);
     }
     for value in tail {
         if *value < 0.0 {
@@ -4468,6 +4489,52 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Round the independent f64 ELU oracle to the f32 output type before comparing bits."
+    )]
+    fn seanet_simd_elu_matches_f64_expm1_within_two_ulp() {
+        let mut samples = vec![0.0_f32, -0.0, f32::INFINITY, f32::NAN];
+        let saturation = -25.0 * std::f32::consts::LN_2;
+        samples.extend([
+            f32::NEG_INFINITY,
+            f32::MIN,
+            (-18.0_f32).next_up(),
+            saturation.next_down(),
+            saturation,
+            saturation.next_up(),
+            (-0.125_f32).next_down(),
+            -0.125,
+            (-0.125_f32).next_up(),
+            -1e-7,
+            -f32::MIN_POSITIVE,
+            -f32::from_bits(1),
+        ]);
+        samples.extend((1..=8192_u16).map(|i| -18.0 * f32::from(i) / 8192.0));
+        for i in 0..26_u16 {
+            let boundary = -(f32::from(i) + 0.5) * std::f32::consts::LN_2;
+            samples.extend([boundary.next_down(), boundary, boundary.next_up(), 2.0]);
+        }
+        samples.push(-0.1251);
+
+        let mut serial = samples.clone();
+        let mut parallel = samples.clone();
+        super::elu_in_place_parallel(&mut serial, 1);
+        super::elu_in_place_parallel(&mut parallel, 4);
+        for (&x, (&got, &worker)) in samples.iter().zip(serial.iter().zip(&parallel)) {
+            assert_eq!(got.to_bits(), worker.to_bits(), "ELU x={x}");
+            if x < 0.0 {
+                let want = libm::expm1(f64::from(x)) as f32;
+                assert!(got.is_sign_negative(), "ELU x={x} got={got}");
+                let ulp = got.to_bits().abs_diff(want.to_bits());
+                assert!(ulp <= 2, "ELU x={x} got={got} want={want} ulp={ulp}");
+            } else {
+                assert_eq!(got.to_bits(), x.to_bits(), "ELU x={x}");
+            }
+        }
+    }
+
+    #[test]
     fn simd_mimi_normalize_gelu_and_scaled_residual_match_scalar_and_overflow_controls()
     -> std::io::Result<()> {
         for len in [1_usize, 3, 4, 7, 64, 513] {
@@ -4553,7 +4620,7 @@ mod tests {
             samples.push(v);
         }
         let expected_gelu: Vec<f32> = samples.iter().copied().map(gelu_erf).collect();
-        let mut actual_gelu = samples.clone();
+        let mut actual_gelu = samples;
         super::gelu_erf_in_place(&mut actual_gelu);
         for (idx, (&got, &want)) in actual_gelu.iter().zip(&expected_gelu).enumerate() {
             if want.is_nan() {
@@ -4565,53 +4632,6 @@ mod tests {
                     (got - want).abs() <= 5e-7,
                     "gelu idx={idx} got={got} want={want}"
                 );
-            }
-        }
-
-        // ELU SIMD vs scalar exp_m1 within <= 2 ULP across small polynomial and exp branches
-        let mut elu_samples = samples;
-        for &edge in &[
-            -100.0_f32, -87.4, -87.0, -1.0, -0.5, -0.1251, -0.125, -0.1249, -0.05, -1e-4, -1e-7,
-            1e-7,
-        ] {
-            elu_samples.push(edge);
-        }
-        let expected_elu: Vec<f32> = elu_samples
-            .iter()
-            .copied()
-            .map(|v| if v < 0.0 { v.exp_m1() } else { v })
-            .collect();
-        let mut actual_elu_1 = elu_samples.clone();
-        let mut actual_elu_4 = elu_samples.clone();
-        super::elu_in_place_parallel(&mut actual_elu_1, 1);
-        super::elu_in_place_parallel(&mut actual_elu_4, 4);
-        assert_eq!(
-            actual_elu_1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            actual_elu_4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            "elu parallel vs serial must match bit-exact"
-        );
-        for (idx, (&x, (&got, &want))) in elu_samples
-            .iter()
-            .zip(actual_elu_1.iter().zip(&expected_elu))
-            .enumerate()
-        {
-            if want.is_nan() {
-                assert!(got.is_nan(), "elu idx={idx} x={x} got={got}");
-            } else if want.is_infinite() || want == 0.0 {
-                assert_eq!(got.to_bits(), want.to_bits(), "elu idx={idx} x={x}");
-            } else {
-                let err = (got - want).abs();
-                assert!(
-                    err <= 2e-7,
-                    "elu idx={idx} x={x} got={got} want={want} err={err}"
-                );
-                if x > -0.125 || x <= -0.7 {
-                    let ulp = got.to_bits().abs_diff(want.to_bits());
-                    assert!(
-                        ulp <= 2,
-                        "elu idx={idx} x={x} got={got} want={want} ulp={ulp}"
-                    );
-                }
             }
         }
 
