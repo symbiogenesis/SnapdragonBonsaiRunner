@@ -367,39 +367,31 @@ fn fetch_metadata_resilient(
     url: &str,
     headers: &[(String, String)],
 ) -> crate::Result<crate::https_transfer::Response> {
+    const RETRIES: usize = 2;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last_error: Option<String> = None;
-    for attempt in 0..=2_usize {
+    let mut last_error = None;
+    for attempt in 0..=RETRIES {
         crate::startup_cancel::checkpoint()?;
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
         let timeout = remaining.min(Duration::from_secs(10));
-        match crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA) {
-            Ok(response) => {
-                if attempt < 2 && is_resilient_retry_status(response.status) {
-                    let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
-                    if !wait_resilient_backoff(delay, deadline)? {
-                        return Ok(response);
-                    }
-                    continue;
-                }
-                return Ok(response);
-            }
-            Err(error) => {
-                if attempt < 2 && is_resilient_retry_error(&error) {
-                    last_error = Some(error);
-                    let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
-                    if !wait_resilient_backoff(delay, deadline)? {
-                        break;
-                    }
-                    continue;
-                }
-                return Err(error);
-            }
+        let result = crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA);
+        let retry = attempt < RETRIES
+            && match &result {
+                Ok(response) => is_resilient_retry_status(response.status),
+                Err(error) => is_resilient_retry_error(error),
+            };
+        if !retry {
+            return result;
+        }
+        let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
+        if !wait_resilient_backoff(delay, deadline)? {
+            return result;
+        }
+        if let Err(error) = result {
+            last_error = Some(error);
         }
     }
     Err(last_error.unwrap_or_else(|| {
