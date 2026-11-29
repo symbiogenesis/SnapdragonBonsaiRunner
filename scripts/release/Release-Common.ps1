@@ -65,22 +65,6 @@ function Resolve-ReleasePath {
         [ValidateSet('File','Directory')][string]$Kind='Directory', [switch]$AllowMissing)
     Invoke-NativeReleasePolicy @{operation='path';path=$Path;directory=($Kind -ceq 'Directory');allowMissing=[bool]$AllowMissing}
 }
-function Remove-ReleaseDirectory {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$ParentDirectory,
-        [Parameter(Mandatory)][string]$LeafName,[int]$TimeoutMilliseconds=5000,
-        [Management.Automation.ErrorRecord]$PrimaryFailure)
-    try {
-        $null = Invoke-NativeReleasePolicy @{operation='cleanup';path=$Path;parentDirectory=$ParentDirectory;leafName=$LeafName;timeoutMilliseconds=$TimeoutMilliseconds}
-    } catch {
-        if ($null -ne $PrimaryFailure) {
-            $PrimaryFailure.Exception.Data['ReleaseCleanupFailure']=$_.Exception.Message
-            [Console]::Error.WriteLine("Release cleanup also failed: $($_.Exception.Message)")
-            throw $PrimaryFailure
-        }
-        throw
-    }
-}
 function Invoke-ReleaseCommand {
     [CmdletBinding()]
     [OutputType([string])]

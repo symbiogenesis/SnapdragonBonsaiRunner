@@ -36,8 +36,6 @@ function ConvertFrom-ReferenceJson([byte[]]$Raw) { Invoke-ReferencePolicy @{oper
 function Read-ReferenceJson([string]$Path,[long]$Maximum=1048576) { Invoke-ReferencePolicy @{operation='read-json';path=$Path;maximum=$Maximum} }
 function Write-ReferenceJson([string]$Path,$Value) { [void](Invoke-ReferencePolicy @{operation='write-json';path=$Path;value=$Value}) }
 function Test-ReferenceEqual($Left,$Right) { (Invoke-ReferencePolicy @{operation='equal';left=$Left;right=$Right}).equal }
-function Assert-ReferenceKeys($Value,[string[]]$Keys) { [void](Invoke-ReferencePolicy @{operation='keys';value=$Value;keys=$Keys}) }
-function Test-ReferenceInteger($Value,[long]$Maximum) { (Invoke-ReferencePolicy @{operation='integer';value=$Value;maximum=$Maximum}).valid }
 function Get-ReferenceNumericTool([string]$ToolPath='') {
     if ($ToolPath) { return $ToolPath }; if ($env:BONSAI_REFERENCE_NUMERIC_TOOL) { return $env:BONSAI_REFERENCE_NUMERIC_TOOL }
     return (Get-Command bonsai-reference-numerics -CommandType Application -ErrorAction Stop).Source

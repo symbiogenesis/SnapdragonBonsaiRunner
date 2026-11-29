@@ -3,7 +3,6 @@
 param([Parameter(ValueFromRemainingArguments)][string[]]$Name=@())
 . (Join-Path $PSScriptRoot 'audit_public_reference.ps1')
 . (Join-Path $PSScriptRoot 'public_pack_reference.ps1')
-function Assert-Rejected([scriptblock]$Action){$rejected=$false;try{& $Action 2>$null|Out-Null}catch{$rejected=$true};Assert-Reference $rejected 'fixture expected rejection'}
 function Write-FixtureText([IO.BinaryWriter]$Writer,[string]$Text){$bytes=[Text.Encoding]::UTF8.GetBytes($Text);$Writer.Write([uint64]$bytes.Length);$Writer.Write($bytes)}
 function New-PublicReplayFixture([string]$Scratch) {
     $source=Join-Path $Scratch 'source';$evidence=Join-Path $Scratch 'evidence';[void][IO.Directory]::CreateDirectory($evidence)
@@ -37,10 +36,6 @@ function New-PublicReplayFixture([string]$Scratch) {
 function Copy-DirectoryTree([string]$Source,[string]$Destination){
     $stack=[Collections.Generic.Stack[string[]]]::new();$stack.Push(@($Source,$Destination))
     while($stack.Count -gt 0){$pair=$stack.Pop();$src=$pair[0];$dst=$pair[1];[void][IO.Directory]::CreateDirectory($dst);foreach($file in [IO.Directory]::GetFiles($src)){[IO.File]::Copy($file,(Join-Path $dst ([IO.Path]::GetFileName($file))),$true)};foreach($dir in [IO.Directory]::GetDirectories($src)){$stack.Push(@($dir,(Join-Path $dst ([IO.Path]::GetFileName($dir)))))}}
-}
-function Copy-PublicReplayFixture($Template,[string]$Destination){
-    Copy-DirectoryTree $Template.Root $Destination
-    return @{source=(Join-Path $Destination 'source');evidence=(Join-Path $Destination 'evidence');adapter=(Join-Path $Destination 'adapter');direction=(Join-Path $Destination 'direction');report=$Template.Report}
 }
 $runSingleCase = {
     param([string]$CaseName, [string]$ScriptDir, $Fixture)

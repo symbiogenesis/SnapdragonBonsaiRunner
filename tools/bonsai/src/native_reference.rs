@@ -403,22 +403,6 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         }
         "hash-file" => json!({"sha256":digest(&path(request,"path")?)?}),
         "equal" => json!({"equal":request["left"]==request["right"]}),
-        "keys" => {
-            let wanted = request["keys"].as_array().ok_or("invalid expected keys")?;
-            require(
-                request["value"].as_object().is_some_and(|object| {
-                    object.len() == wanted.len()
-                        && wanted
-                            .iter()
-                            .all(|key| key.as_str().is_some_and(|name| object.contains_key(name)))
-                }),
-                "reference object schema differs",
-            )?;
-            json!({"validated":true})
-        }
-        "integer" => {
-            json!({"valid":request["value"].as_u64().is_some_and(|n|request["maximum"].as_u64().is_some_and(|maximum|n<=maximum))})
-        }
         "public-hosted" => {
             public::hosted()?;
             json!({"validated":true})
