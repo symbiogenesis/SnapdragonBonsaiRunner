@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+pub(super) mod prepare;
+
 #[cfg(test)]
 mod tests;
 

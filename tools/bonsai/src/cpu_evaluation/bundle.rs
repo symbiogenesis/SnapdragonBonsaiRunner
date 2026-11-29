@@ -11,7 +11,7 @@ use std::{
 mod archive;
 #[cfg(windows)]
 mod owner;
-mod prepare;
+pub(super) mod prepare;
 #[cfg(test)]
 mod tests;
 
