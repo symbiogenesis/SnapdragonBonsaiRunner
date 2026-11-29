@@ -114,6 +114,7 @@ impl Transcript {
         attachments: Vec<crate::attachment_import::Attachment>,
         prefix: usize,
     ) {
+        self.history_limited = false;
         for message in &mut self.messages {
             message.retry_prefix = None;
         }
@@ -131,6 +132,7 @@ impl Transcript {
         let Some(index) = self.messages.iter().position(|message| message.id == id) else {
             return;
         };
+        self.history_limited = false;
         for message in self.messages.drain(index + 1..) {
             self.text_bytes = self.text_bytes.saturating_sub(message.text_bytes());
         }
@@ -162,7 +164,7 @@ impl Transcript {
         history: &mut Vec<client::Message>,
     ) -> bool {
         let prefix = history.len();
-        if prefix > 126 || !prefix.is_multiple_of(2) {
+        if prefix > client::MAX_STORED_HISTORY_MESSAGES || !prefix.is_multiple_of(2) {
             return false;
         }
         let Some(prompt_index) = self
@@ -217,6 +219,7 @@ impl Transcript {
         self.messages[prompt_index].history_index = Some(prefix);
         self.messages[answer_index].history_index = Some(prefix + 1);
         self.messages[answer_index].interrupted = true;
+        self.rebase_history(client::trim_stored_history(history));
         true
     }
 
@@ -231,7 +234,10 @@ impl Transcript {
         if self.adopt_interrupted(history) {
             return true;
         }
-        if answer_complete || last_answer.trim().is_empty() || history.len() > 126 {
+        if answer_complete
+            || last_answer.trim().is_empty()
+            || history.len() > client::MAX_STORED_HISTORY_MESSAGES
+        {
             return false;
         }
         let Some(answer_index) = self.messages.len().checked_sub(1) else {
@@ -348,8 +354,18 @@ impl Transcript {
         previous: &[client::Message],
         history: &[client::Message],
     ) {
-        if history.len() != previous.len().saturating_add(2)
-            || !history.iter().zip(previous).all(|(left, right)| {
+        let expanded_len = previous.len().saturating_add(2);
+        if !(2..=expanded_len.min(client::MAX_STORED_HISTORY_MESSAGES)).contains(&history.len())
+            || !history.len().is_multiple_of(2)
+            || !previous.len().is_multiple_of(2)
+        {
+            return;
+        }
+        let removed = expanded_len - history.len();
+        if !history
+            .iter()
+            .zip(&previous[removed..])
+            .all(|(left, right)| {
                 left.role == right.role
                     && left.content == right.content
                     && left.reasoning_content == right.reasoning_content
@@ -358,11 +374,13 @@ impl Transcript {
         {
             return;
         }
-        let prompt_index = previous.len();
+        let prompt_index = history.len() - 2;
         let answer_index = prompt_index + 1;
         if history[prompt_index].role != "user" || history[answer_index].role != "assistant" {
             return;
         }
+        self.clear_turn(previous.len());
+        self.rebase_history(removed);
         if let Some(prompt) = self
             .messages
             .iter_mut()
@@ -376,7 +394,23 @@ impl Transcript {
         {
             answer.history_index = Some(answer_index);
         }
-        self.clear_turn(prompt_index);
+    }
+
+    fn rebase_history(&mut self, removed: usize) {
+        if removed == 0 {
+            return;
+        }
+        for message in &mut self.messages {
+            message.history_index = message
+                .history_index
+                .and_then(|index| index.checked_sub(removed));
+            message.retry_prefix = message
+                .retry_prefix
+                .and_then(|index| index.checked_sub(removed));
+            message.turn_prefix = message
+                .turn_prefix
+                .and_then(|index| index.checked_sub(removed));
+        }
     }
 
     pub(in crate::window) fn from_committed(history: &[client::Message]) -> Self {
@@ -549,6 +583,81 @@ mod tests {
             None
         );
         Ok(())
+    }
+
+    fn full_stored_history() -> Vec<client::Message> {
+        (0..client::MAX_STORED_HISTORY_MESSAGES / 2)
+            .flat_map(|turn| {
+                [
+                    entry("user", &format!("Question {turn}")),
+                    entry("assistant", &format!("Answer {turn}")),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rolling_commit_rebases_transcript_after_validating_the_retained_prefix() {
+        let previous = full_stored_history();
+        for removed in [2, 6] {
+            let mut transcript = Transcript::from_committed(&previous);
+            transcript.start_turn("New question".into(), previous.len());
+            transcript.append("New answer", false);
+            let oldest_visible = transcript.messages[0].id;
+            let oldest_retained = transcript.messages[removed - 2].id;
+            let mut history = previous[removed..].to_vec();
+            history.extend([
+                entry("user", "New question"),
+                entry("assistant", "New answer"),
+            ]);
+
+            let mut changed = history.clone();
+            changed[0].content = "Different question".into();
+            transcript.bind_committed(&previous, &changed);
+            assert_eq!(
+                transcript.committed_index(oldest_visible, &previous),
+                Some(2)
+            );
+
+            transcript.bind_committed(&previous, &history);
+            assert_eq!(
+                transcript.committed_index(oldest_visible, &history),
+                2_usize.checked_sub(removed)
+            );
+            assert_eq!(
+                transcript.committed_index(oldest_retained, &history),
+                Some(0)
+            );
+            assert_eq!(transcript.messages[0].body, "Question 1");
+            let len = transcript.messages.len();
+            let prompt = &transcript.messages[len - 2];
+            let answer = &transcript.messages[len - 1];
+            assert_eq!(prompt.committed_index(&history), Some(history.len() - 2));
+            assert_eq!(answer.committed_index(&history), Some(history.len() - 1));
+            assert!(prompt.turn_prefix.is_none() && answer.turn_prefix.is_none());
+        }
+    }
+
+    #[test]
+    fn rolling_interruption_preserves_the_newest_partial_and_rebases_history() {
+        let mut history = full_stored_history();
+        let mut transcript = Transcript::from_committed(&history);
+        transcript.start_turn("New question".into(), history.len());
+        transcript.append("Partial answer", false);
+        let oldest_visible = transcript.messages[0].id;
+        assert!(transcript.adopt_interrupted(&mut history));
+
+        assert_eq!(history.len(), client::MAX_STORED_HISTORY_MESSAGES);
+        assert_eq!(history[0].content.as_ref(), "Question 1");
+        assert_eq!(
+            transcript.committed_index(oldest_visible, &history),
+            Some(0)
+        );
+        assert!(transcript.latest_interrupted(&history));
+        let answer = &transcript.messages[transcript.messages.len() - 1];
+        assert_eq!(answer.retry_prefix(&history), Some(history.len() - 2));
+        assert!(answer.can_continue(&history));
+        assert!(!transcript.adopt_interrupted(&mut history));
     }
 
     #[test]

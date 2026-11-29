@@ -436,7 +436,7 @@ impl State {
             && !self.model.is_ready()
             && !self.warning
             && self.setup.error.is_none();
-        if show_dictation || show_generating || show_status {
+        if show_dictation || show_generating || show_status || self.transcript.history_limited {
             ui.add_space(4.0);
         }
         if show_dictation {
@@ -449,6 +449,13 @@ impl State {
         } else if show_status {
             let preview = truncate_chars(&self.status, 320);
             ui.add(egui::Label::new(RichText::new(preview).small().weak()).truncate());
+        }
+        if self.transcript.history_limited {
+            ui.label(
+                RichText::new("Recent turns were used to fit the model’s input limits.")
+                    .small()
+                    .weak(),
+            );
         }
     }
 }

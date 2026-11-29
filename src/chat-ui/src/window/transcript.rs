@@ -373,6 +373,8 @@ pub(super) struct SerializedTranscript {
 #[derive(Default, serde::Serialize)]
 pub(super) struct Transcript {
     pub(super) messages: Vec<Message>,
+    #[serde(skip)]
+    pub(super) history_limited: bool,
     // All production text mutations go through this type. Keep the running
     // total out of recovery data and rebuild it when messages are restored.
     #[serde(skip)]
@@ -583,6 +585,7 @@ impl Transcript {
         self.history_revision = self.history_revision.wrapping_add(1);
         self.structural_revision = self.structural_revision.wrapping_add(1);
         self.messages.clear();
+        self.history_limited = false;
         self.text_bytes = 0;
         self.search = search::Search::default();
         self.viewport = layout::Viewport::default();

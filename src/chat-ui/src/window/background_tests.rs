@@ -668,3 +668,20 @@ fn deleting_conversation_prunes_its_queue_and_recovery_never_persists_queue() ->
     assert_eq!(state.queued_messages[0].conversation_id, owner);
     Ok(())
 }
+
+#[test]
+fn context_limit_notice_stays_with_the_request_owner_until_its_next_send() {
+    let (mut state, commands, _events, owner) = background();
+    state.model_event(Event::HistoryLimited);
+    state.model_event(Event::Text("Finished answer".into()));
+    state.model_event(Event::Complete(Completion::Finished));
+    state.model_event(Event::HistoryLimited);
+    assert!(!state.transcript.history_limited);
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(_))));
+    state.switch_conversation(owner);
+    assert!(state.transcript.history_limited);
+    assert!(matches!(commands.try_recv(), Ok(Command::RestoreChat(_))));
+    state.submit();
+    assert!(!state.transcript.history_limited);
+    assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
+}

@@ -1871,6 +1871,7 @@ impl State {
                 self.reject(&message, &text, retry_required);
                 self.recovery_flush_now = true;
             }
+            Event::HistoryLimited => self.transcript.history_limited = true,
             Event::Stage(label) => {
                 self.replace_streaming_stage();
                 self.stage = Some(label);
