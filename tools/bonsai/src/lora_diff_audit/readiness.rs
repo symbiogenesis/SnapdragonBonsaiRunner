@@ -1558,6 +1558,37 @@ pub(super) struct BlindResponseEntry {
     pub(super) candidate_text: String,
 }
 
+impl BlindResponseEntry {
+    pub(super) fn verify_text(
+        &self,
+        prompt_id: &str,
+        prompt_sha256: &str,
+        baseline_sha256: &str,
+        candidate_sha256: &str,
+    ) -> crate::Result<()> {
+        if self
+            .prompt_text
+            .as_ref()
+            .is_some_and(|text| crate::identity::sha256(text.as_bytes()) != prompt_sha256)
+        {
+            return Err(format!(
+                "DR-G2 prompt text SHA-256 mismatch for '{prompt_id}'."
+            ));
+        }
+        if crate::identity::sha256(self.baseline_text.as_bytes()) != baseline_sha256 {
+            return Err(format!(
+                "DR-G2 baseline text SHA-256 mismatch for '{prompt_id}'."
+            ));
+        }
+        if crate::identity::sha256(self.candidate_text.as_bytes()) != candidate_sha256 {
+            return Err(format!(
+                "DR-G2 candidate text SHA-256 mismatch for '{prompt_id}'."
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn deserialize_present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1656,6 +1687,14 @@ impl BlindReviewItem {
             Self::Multimodal(item) => &item.arm_b,
         }
     }
+
+    fn category_and_prompt(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::ThinkingOn(item) => (&item.category, item.prompt_text.as_deref()),
+            Self::ThinkingOff(item) => (&item.category, item.prompt_text.as_deref()),
+            Self::Multimodal(item) => (&item.category, item.prompt_text.as_deref()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1672,6 +1711,8 @@ struct BlindReviewPacket {
 struct BlindKeyEntry {
     prompt_id: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_text_sha256: Option<String>,
     arm_a_role: String,
     arm_b_role: String,
     baseline_response_sha256: String,
@@ -1760,7 +1801,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         return Err("blindConfig.blindKeyPath must differ from outputPath.".into());
     }
 
-    let evidence = read_dr_g2_evidence(evidence_path)?;
+    let (evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
     let _contract_scope = validate_evidence_header(&evidence)?;
     let responses_bytes = crate::bounded_input::read_regular_file(
         &config.responses_path,
@@ -1785,6 +1826,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
 
     let mut build_arms = |prompt_id: &str,
                           kind: &str,
+                          prompt_sha: &str,
                           base_sha: &str,
                           cand_sha: &str|
      -> crate::Result<(Option<String>, String, String, BlindKeyEntry)> {
@@ -1795,6 +1837,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         let resp = responses
             .get(prompt_id)
             .ok_or_else(|| format!("responsesPath is missing entry for promptId '{prompt_id}'."))?;
+        resp.verify_text(prompt_id, prompt_sha, base_sha, cand_sha)?;
         let swap = blind_swap_arm_a_is_candidate(
             &evidence.contract_sha256,
             prompt_id,
@@ -1824,6 +1867,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
             BlindKeyEntry {
                 prompt_id: prompt_id.to_owned(),
                 kind: kind.to_owned(),
+                prompt_text_sha256: resp.prompt_text.as_ref().map(|_| prompt_sha.to_owned()),
                 arm_a_role,
                 arm_b_role,
                 baseline_response_sha256: base_sha.to_owned(),
@@ -1838,6 +1882,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
             &pair.prompt_id,
             "thinking-on",
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -1862,6 +1907,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
             &pair.prompt_id,
             "thinking-off",
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -1884,6 +1930,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
             &pair.prompt_id,
             "multimodal",
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -1938,6 +1985,8 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         "operation": "dr-g2-blind-packet",
         "status": "blind-packet-written",
         "contractSha256": evidence.contract_sha256,
+        "evidenceSha256": evidence_sha256,
+        "responsesSha256": crate::identity::sha256(&responses_bytes),
         "itemCount": packet.items.len(),
         "packetSha256": packet_sha256,
         "blindKeySha256": key_sha256,
@@ -1966,7 +2015,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         .as_ref()
         .ok_or("dr-g2-apply-reviews requires applyConfig.")?;
 
-    let mut evidence = read_dr_g2_evidence(evidence_path)?;
+    let (mut evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
     let _contract_scope = validate_evidence_header(&evidence)?;
 
     let key_bytes = crate::bounded_input::read_regular_file(
@@ -2038,9 +2087,11 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
 
     let verify_binding = |prompt_id: &str,
                           expected_kind: &str,
+                          expected_category: &str,
+                          prompt_sha: &str,
                           base_sha: &str,
                           cand_sha: &str|
-     -> crate::Result<(&BlindKeyEntry, &BlindReviewItem, bool)> {
+     -> crate::Result<(&BlindReviewItem, bool)> {
         let entry = key_by_id
             .get(prompt_id)
             .copied()
@@ -2066,20 +2117,41 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             .get(prompt_id)
             .copied()
             .ok_or_else(|| format!("DR-G2 review packet is missing promptId '{prompt_id}'."))?;
-        if crate::identity::sha256(item.arm_a().as_bytes()) != entry.arm_a_text_sha256
-            || crate::identity::sha256(item.arm_b().as_bytes()) != entry.arm_b_text_sha256
+        let (category, prompt_text) = item.category_and_prompt();
+        let prompt_text_sha = prompt_text.map(|text| crate::identity::sha256(text.as_bytes()));
+        if category != expected_category
+            || prompt_text_sha
+                .as_deref()
+                .is_some_and(|sha| sha != prompt_sha)
+            || (entry.prompt_text_sha256.is_some() && entry.prompt_text_sha256 != prompt_text_sha)
+        {
+            return Err(format!(
+                "DR-G2 review packet prompt or category for '{prompt_id}' disagrees with evidence."
+            ));
+        }
+        let (arm_a_sha, arm_b_sha) = if a_is_candidate {
+            (cand_sha, base_sha)
+        } else {
+            (base_sha, cand_sha)
+        };
+        if entry.arm_a_text_sha256 != arm_a_sha
+            || entry.arm_b_text_sha256 != arm_b_sha
+            || crate::identity::sha256(item.arm_a().as_bytes()) != arm_a_sha
+            || crate::identity::sha256(item.arm_b().as_bytes()) != arm_b_sha
         {
             return Err(format!(
                 "DR-G2 review packet text for '{prompt_id}' was modified after blinding."
             ));
         }
-        Ok((entry, item, a_is_candidate))
+        Ok((item, a_is_candidate))
     };
 
     for pair in &mut evidence.thinking_on_prompts {
-        let (_entry, item, a_is_candidate) = verify_binding(
+        let (item, a_is_candidate) = verify_binding(
             &pair.prompt_id,
             "thinking-on",
+            &pair.category,
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2125,9 +2197,11 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
     }
 
     for pair in &mut evidence.thinking_off_prompts {
-        let (_entry, item, a_is_candidate) = verify_binding(
+        let (item, a_is_candidate) = verify_binding(
             &pair.prompt_id,
             "thinking-off",
+            &pair.category,
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2170,9 +2244,13 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
     }
 
     for pair in &mut evidence.multimodal_prompts {
-        let (_entry, item, a_is_candidate) = verify_binding(
+        let (item, a_is_candidate) = verify_binding(
             &pair.prompt_id,
             "multimodal",
+            pair.category
+                .as_deref()
+                .unwrap_or(MULTIMODAL_DEFAULT_CATEGORY),
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2224,6 +2302,9 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         "operation": "dr-g2-apply-reviews",
         "status": "reviews-applied",
         "promptCount": expected_total,
+        "evidenceSha256": evidence_sha256,
+        "blindKeySha256": crate::identity::sha256(&key_bytes),
+        "reviewSha256": crate::identity::sha256(&review_bytes),
         "updatedEvidenceSha256": updated_evidence_sha256,
         "drG2Passed": scoring["drG2Passed"],
         "scoring": scoring,
@@ -2631,30 +2712,30 @@ mod tests {
             "trainingPromptSha256s": [train_sha],
             "thinkingOnPrompts": [
                 {
-                    "promptId": "code-1", "promptSha256": "11".repeat(32), "category": "coding",
-                    "baseline": { "scale": 0.0, "responseSha256": "a1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": "b1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 420, "hit4096Truncation": false, "loopDetected": false }
+                    "promptId": "code-1", "promptSha256": crate::identity::sha256(b"Write Rust code."), "category": "coding",
+                    "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base code"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
+                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand code"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 420, "hit4096Truncation": false, "loopDetected": false }
                 },
                 {
                     "promptId": "reason-1", "promptSha256": "12".repeat(32), "category": "reasoning",
-                    "baseline": { "scale": 0.0, "responseSha256": "c1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": "d1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 410, "hit4096Truncation": false, "loopDetected": false }
+                    "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base reason"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
+                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand reason"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 410, "hit4096Truncation": false, "loopDetected": false }
                 },
                 {
                     "promptId": "if-1", "promptSha256": "13".repeat(32), "category": "instruction-following",
-                    "baseline": { "scale": 0.0, "responseSha256": "e1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 300, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": "f1".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 310, "hit4096Truncation": false, "loopDetected": false }
+                    "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base if"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 300, "hit4096Truncation": false, "loopDetected": false },
+                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand if"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 310, "hit4096Truncation": false, "loopDetected": false }
                 }
             ],
             "thinkingOffPrompts": [{
-                "promptId": "creative-1", "promptSha256": "14".repeat(32), "category": "creative-prose",
-                "baseline": { "scale": 0.0, "responseSha256": "21".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false },
-                "candidate": { "scale": 0.25, "responseSha256": "31".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false }
+                "promptId": "creative-1", "promptSha256": crate::identity::sha256(b"Write a poem."), "category": "creative-prose",
+                "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base prose"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false },
+                "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand prose"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false }
             }],
             "multimodalPrompts": [{
-                "promptId": "mm-1", "promptSha256": "15".repeat(32), "imageSha256": "88".repeat(32),
-                "baseline": { "scale": 0.0, "responseSha256": "41".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false },
-                "candidate": { "scale": 0.25, "responseSha256": "51".repeat(32), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false }
+                "promptId": "mm-1", "promptSha256": crate::identity::sha256(b"Describe the image."), "imageSha256": "88".repeat(32),
+                "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base vision"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false },
+                "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand vision"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false }
             }],
             "zeroScaleControls": [{
                 "promptId": "z-1", "promptSha256": "16".repeat(32),
@@ -2684,6 +2765,29 @@ mod tests {
 
         let packet_path = scratch.join("blind-packet.json");
         let blind_key_path = scratch.join("blind-key.json");
+        let mismatched_responses_path = scratch.join("mismatched-responses.json");
+        let mut mismatched_responses = responses.clone();
+        mismatched_responses["code-1"]["candidateText"] = json!("a different response");
+        crate::bounded_input::write_pretty_json_new(
+            &mismatched_responses_path,
+            &mismatched_responses,
+        )?;
+        let rejected_packet = run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-blind-packet",
+            "evidencePath": evidence_path,
+            "outputPath": packet_path,
+            "blindConfig": {
+                "responsesPath": mismatched_responses_path,
+                "blindKeyPath": blind_key_path,
+                "blindSalt": "deterministic-salt"
+            }
+        }));
+        assert!(
+            matches!(rejected_packet, Err(error) if error.contains("candidate text SHA-256 mismatch"))
+        );
+        assert!(!packet_path.exists());
+        assert!(!blind_key_path.exists());
         let blind_receipt = run(json!({
             "schemaVersion": 1,
             "operation": "dr-g2-blind-packet",
@@ -2697,6 +2801,8 @@ mod tests {
         }))?;
         assert_eq!(blind_receipt["status"], "blind-packet-written");
         assert_eq!(blind_receipt["itemCount"], 5);
+        let (_, evidence_sha) = read_dr_g2_evidence_with_sha256(&evidence_path)?;
+        assert_eq!(blind_receipt["evidenceSha256"], evidence_sha);
 
         let packet_text = fs::read_to_string(&packet_path).map_err(|e| e.to_string())?;
         assert!(!packet_text.contains("baseline"));
@@ -2768,6 +2874,8 @@ mod tests {
         }))?;
         assert_eq!(applied["status"], "reviews-applied");
         assert_eq!(applied["drG2Passed"], true);
+        assert_eq!(applied["evidenceSha256"], evidence_sha);
+        assert_eq!(applied["blindKeySha256"], blind_receipt["blindKeySha256"]);
         assert_eq!(
             applied["scoring"]["gates"]["multimodalPreservation"]["passed"],
             true
@@ -2780,6 +2888,29 @@ mod tests {
         }))?;
         assert_eq!(scored["drG2Passed"], true);
         assert_eq!(scored["gates"]["multimodalPreservation"]["passed"], true);
+
+        for (label, field, value) in [
+            ("changed-prompt", "promptText", json!("Different prompt.")),
+            ("removed-prompt", "promptText", Value::Null),
+            ("changed-category", "category", json!("reasoning")),
+        ] {
+            let mut changed_review = packet.clone();
+            changed_review["items"][0][field] = value;
+            let changed_review_path = scratch.join(format!("{label}.json"));
+            crate::bounded_input::write_pretty_json_new(&changed_review_path, &changed_review)?;
+            let rejected = run(json!({
+                "schemaVersion": 1,
+                "operation": "dr-g2-apply-reviews",
+                "evidencePath": evidence_path,
+                "outputPath": rejected_out,
+                "applyConfig": {
+                    "reviewPath": changed_review_path,
+                    "blindKeyPath": blind_key_path
+                }
+            }));
+            assert!(matches!(rejected, Err(error) if error.contains("prompt or category")));
+            assert!(!rejected_out.exists());
+        }
 
         // Verify multimodal failure modes (lost grounding, score < 3.0, split overlap, empty multimodal).
         let mut applied_val: Value =

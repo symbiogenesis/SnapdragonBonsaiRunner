@@ -1024,22 +1024,19 @@ fn validate_and_merge_supplement_prompts(
 fn verify_prior_response_pair(
     responses: &BTreeMap<String, BlindResponseEntry>,
     prompt_id: &str,
+    expected_prompt_sha256: &str,
     expected_baseline_sha256: &str,
     expected_candidate_sha256: &str,
 ) -> crate::Result<BlindResponseEntry> {
     let entry = responses.get(prompt_id).ok_or_else(|| {
         format!("supplementResponsesPath is missing entry for promptId '{prompt_id}'.")
     })?;
-    if crate::identity::sha256(entry.baseline_text.as_bytes()) != expected_baseline_sha256 {
-        return Err(format!(
-            "supplementResponsesPath baseline SHA-256 mismatch for promptId '{prompt_id}'."
-        ));
-    }
-    if crate::identity::sha256(entry.candidate_text.as_bytes()) != expected_candidate_sha256 {
-        return Err(format!(
-            "supplementResponsesPath candidate SHA-256 mismatch for promptId '{prompt_id}'."
-        ));
-    }
+    entry.verify_text(
+        prompt_id,
+        expected_prompt_sha256,
+        expected_baseline_sha256,
+        expected_candidate_sha256,
+    )?;
     Ok(entry.clone())
 }
 
@@ -1070,6 +1067,7 @@ fn load_and_verify_supplement_responses(
         let entry = verify_prior_response_pair(
             &raw_responses,
             &pair.prompt_id,
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -1079,6 +1077,7 @@ fn load_and_verify_supplement_responses(
         let entry = verify_prior_response_pair(
             &raw_responses,
             &pair.prompt_id,
+            &pair.prompt_sha256,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
