@@ -28,6 +28,8 @@ fn synthetic_launched_service(
         credentials,
         _artifacts: VerifiedArtifacts::synthetic_for_test(),
         _daisyrose: None,
+        _residual_projection: None,
+        residual_projection_sha256: None,
         _mmproj: None,
         _native_executable: None,
         memory_limit_bytes: PROBE_MEMORY,

@@ -67,6 +67,8 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--no-mmproj] (disable multimodal vision projector; Swift only)\n",
     "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native Swift only; request scale 0..2, default 0.0 unless promoted lock)\n",
     "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native Swift only)\n",
+    "  [--residual-direction <absolute-bin>] (Orca runtime residual output-projection direction; native Swift v0.1.42+ only; request residual_projection.scale 0..2)\n",
+    "  [--no-residual-direction] (disable automatic Orca residual output projection; native Swift only)\n",
     "  [--nariq 2.5bpw|3.0bpw|2.0bpw|--bonsai-2-5 pq2|ptq1] (mutually exclusive weight selections; native Swift only)\n",
     "  [--max-waiting <0..8>] [--check-only]\n",
     "Default: reference-cpu. Only compiled model/runtime pins and fixed CPU policies are accepted.\n",
@@ -163,6 +165,8 @@ pub struct LaunchConfig {
     no_mmproj: bool,
     daisyrose_lora: Option<PathBuf>,
     no_daisyrose_lora: bool,
+    residual_direction: Option<PathBuf>,
+    no_residual_direction: bool,
     weight_representation: WeightRepresentation,
 }
 
@@ -196,10 +200,35 @@ impl VerifiedDaisyRose {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ResidualProjectionSelection {
+    Explicit {
+        path: PathBuf,
+        default_enabled: bool,
+        default_scale_tenths: u8,
+        default_norm_preserving: bool,
+    },
+    Pinned {
+        artifact: Box<bonsai_cpu_policy::ResidualProjectionArtifact>,
+        default_enabled: bool,
+        explicitly_passed: bool,
+    },
+}
+
+struct VerifiedResidualProjection {
+    guard: bonsai_artifacts::VerifiedFile,
+    bytes: u64,
+    sha256: String,
+    default_enabled: bool,
+    default_scale_tenths: u8,
+    default_norm_preserving: bool,
+}
+
 struct VerifiedLaunchGuards {
     native_executable: Option<(PathBuf, bonsai_artifacts::VerifiedFile)>,
     artifacts: VerifiedArtifacts,
     daisyrose: Option<VerifiedDaisyRose>,
+    residual_projection: Option<VerifiedResidualProjection>,
     mmproj: Option<(
         bonsai_cpu_policy::SwiftMmprojArtifact,
         bonsai_artifacts::VerifiedFile,
@@ -321,9 +350,15 @@ impl LaunchConfig {
             (None, None, None, None);
         let (mut spec_type, mut draft_max, mut cpu_family, mut hexagon_arena_cache) =
             (None, None, None, None);
-        let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora) = (false, false, false);
-        let (mut daisyrose_lora, mut nariq_variant, mut bonsai25_variant, mut profile) =
-            (None, None, None, None);
+        let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora, mut no_residual_direction) =
+            (false, false, false, false);
+        let (
+            mut daisyrose_lora,
+            mut residual_direction,
+            mut nariq_variant,
+            mut bonsai25_variant,
+            mut profile,
+        ) = (None, None, None, None, None);
         let (mut data, mut evidence_parent) = (None, None);
         let (mut frontend_port, mut backend_port, mut max_waiting) = (None, None, None);
         let take_path = |v: Option<OsString>| v.map(PathBuf::from).ok_or(LaunchError::Arguments);
@@ -392,6 +427,10 @@ impl LaunchConfig {
                 Some("--no-mmproj") => set_flag(&mut no_mmproj)?,
                 Some("--daisyrose-lora") => take_once(&mut daisyrose_lora, &mut args, take_path)?,
                 Some("--no-daisyrose-lora") => set_flag(&mut no_daisyrose_lora)?,
+                Some("--residual-direction") => {
+                    take_once(&mut residual_direction, &mut args, take_path)?;
+                }
+                Some("--no-residual-direction") => set_flag(&mut no_residual_direction)?,
                 Some("--nariq") => take_once(&mut nariq_variant, &mut args, |v| {
                     v.and_then(|s| s.into_string().ok())
                         .and_then(|s| s.parse::<bonsai_cpu_policy::NariqVariant>().ok())
@@ -497,6 +536,8 @@ impl LaunchConfig {
             no_mmproj,
             daisyrose_lora,
             no_daisyrose_lora,
+            residual_direction,
+            no_residual_direction,
             weight_representation: if let Some(variant) = nariq_variant {
                 WeightRepresentation::NariQ(variant)
             } else if let Some(variant) = bonsai25_variant {
@@ -561,6 +602,17 @@ impl LaunchConfig {
     }
 
     fn validate_selection(&self, explicit_weight: bool) -> Result<(), LaunchError> {
+        self.validate_selection_with(
+            explicit_weight,
+            crate::inference::supports_residual_projection_cli(),
+        )
+    }
+
+    fn validate_selection_with(
+        &self,
+        explicit_weight: bool,
+        cli_supported: bool,
+    ) -> Result<(), LaunchError> {
         let swift = self.profile == LaunchProfile::SwiftPq2Assessment;
         let is_nariq = self.nariq_variant().is_some();
         let is_bonsai25 = self.bonsai25_variant().is_some();
@@ -596,6 +648,8 @@ impl LaunchConfig {
             || (self.no_mmproj && !swift)
             || (self.daisyrose_lora.is_some() && (!swift || !self.native_engine))
             || (self.no_daisyrose_lora && (!swift || self.daisyrose_lora.is_some()))
+            || (self.residual_direction.is_some() && (!swift || !self.native_engine))
+            || (self.no_residual_direction && (!swift || self.residual_direction.is_some()))
             || (self.hexagon_arena_cache.is_some()
                 && (!swift
                     || !self.native_engine
@@ -614,6 +668,9 @@ impl LaunchConfig {
             || (explicit_weight && !swift)
         {
             return Err(LaunchError::Arguments);
+        }
+        if self.residual_direction.is_some() && !cli_supported {
+            return Err(LaunchError::NativeRuntime);
         }
         Ok(())
     }
@@ -1083,6 +1140,168 @@ impl LaunchConfig {
         }
     }
 
+    fn resolve_residual_projection_selection(
+        &self,
+    ) -> Result<Option<ResidualProjectionSelection>, LaunchError> {
+        let pinned = bonsai_cpu_policy::pinned_residual_projection_artifact(&self.data)
+            .map_err(|_| LaunchError::Policy)?;
+        Ok(self.resolve_residual_projection_selection_with(
+            Some(pinned),
+            crate::inference::supports_residual_projection_cli(),
+        ))
+    }
+
+    fn resolve_residual_projection_selection_with(
+        &self,
+        pinned: Option<bonsai_cpu_policy::ResidualProjectionArtifact>,
+        cli_supported: bool,
+    ) -> Option<ResidualProjectionSelection> {
+        if !cli_supported
+            || self.no_residual_direction
+            || !self.native_engine
+            || self.profile != LaunchProfile::SwiftPq2Assessment
+        {
+            return None;
+        }
+        let is_nariq = self.nariq_variant().is_some();
+        let default_enabled_for = |artifact: &bonsai_cpu_policy::ResidualProjectionArtifact| {
+            if is_nariq {
+                artifact.default_enabled_for_nariq()
+            } else {
+                artifact.default_enabled
+            }
+        };
+        if let Some(explicit) = &self.residual_direction {
+            if let Some(artifact) = pinned
+                .as_ref()
+                .filter(|artifact| paths_match(explicit, &artifact.path))
+                .cloned()
+            {
+                let default_enabled = default_enabled_for(&artifact);
+                return Some(ResidualProjectionSelection::Pinned {
+                    artifact: Box::new(artifact),
+                    default_enabled,
+                    explicitly_passed: true,
+                });
+            }
+            return Some(ResidualProjectionSelection::Explicit {
+                path: explicit.clone(),
+                default_enabled: false,
+                default_scale_tenths: pinned
+                    .as_ref()
+                    .map_or(10, |artifact| artifact.default_scale_tenths),
+                default_norm_preserving: pinned
+                    .as_ref()
+                    .is_none_or(|artifact| artifact.default_norm_preserving),
+            });
+        }
+        pinned.map(|artifact| {
+            let default_enabled = default_enabled_for(&artifact);
+            ResidualProjectionSelection::Pinned {
+                artifact: Box::new(artifact),
+                default_enabled,
+                explicitly_passed: false,
+            }
+        })
+    }
+
+    fn verify_residual_projection_selection(
+        selection: &ResidualProjectionSelection,
+    ) -> Result<Option<VerifiedResidualProjection>, LaunchError> {
+        fn verify_raw_direction_bytes(path: &std::path::Path) -> Result<String, LaunchError> {
+            let bytes = std::fs::read(path).map_err(|_| LaunchError::Adapter)?;
+            if u64::try_from(bytes.len()).ok() != Some(bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES)
+            {
+                return Err(LaunchError::Adapter);
+            }
+            let (chunks, remainder) = bytes.as_chunks::<4>();
+            if !remainder.is_empty() || chunks.len() != 5_120 {
+                return Err(LaunchError::Adapter);
+            }
+            let mut norm_sq = 0.0_f64;
+            for &word in chunks {
+                let value = f32::from_le_bytes(word);
+                if !value.is_finite() {
+                    return Err(LaunchError::Adapter);
+                }
+                let val_f64 = f64::from(value);
+                norm_sq += val_f64 * val_f64;
+            }
+            if !norm_sq.is_finite() || (norm_sq.sqrt() - 1.0).abs() > 1e-3 {
+                return Err(LaunchError::Adapter);
+            }
+            let digest = bonsai_windows_credentials::Sha256::digest_bytes(&bytes)
+                .map_err(|_| LaunchError::Adapter)?;
+            let mut sha256 = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write as _;
+                let _ = write!(sha256, "{byte:02x}");
+            }
+            Ok(sha256)
+        }
+
+        match selection {
+            ResidualProjectionSelection::Explicit {
+                path,
+                default_enabled,
+                default_scale_tenths,
+                default_norm_preserving,
+            } => {
+                validate_external_path(path).map_err(|_| LaunchError::Path)?;
+                match std::fs::symlink_metadata(path) {
+                    Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_file() => {}
+                    _ => return Err(LaunchError::Adapter),
+                }
+                let sha256 = verify_raw_direction_bytes(path)?;
+                let guard = bonsai_artifacts::VerifiedFile::verify(
+                    path,
+                    bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
+                    &sha256,
+                )
+                .map_err(|_| LaunchError::Adapter)?;
+                Ok(Some(VerifiedResidualProjection {
+                    guard,
+                    bytes: bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
+                    sha256,
+                    default_enabled: *default_enabled,
+                    default_scale_tenths: *default_scale_tenths,
+                    default_norm_preserving: *default_norm_preserving,
+                }))
+            }
+            ResidualProjectionSelection::Pinned {
+                artifact,
+                default_enabled,
+                explicitly_passed,
+            } => {
+                validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
+                match std::fs::symlink_metadata(&artifact.path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && !explicitly_passed => {
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(LaunchError::Adapter),
+                    Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                        return Err(LaunchError::Adapter);
+                    }
+                    Ok(_) => {}
+                }
+                let guard = bonsai_artifacts::VerifiedFile::verify(
+                    &artifact.path,
+                    artifact.bytes,
+                    &artifact.sha256,
+                )
+                .map_err(|_| LaunchError::Adapter)?;
+                Ok(Some(VerifiedResidualProjection {
+                    guard,
+                    bytes: artifact.bytes,
+                    sha256: artifact.sha256.clone(),
+                    default_enabled: *default_enabled,
+                    default_scale_tenths: artifact.default_scale_tenths,
+                    default_norm_preserving: artifact.default_norm_preserving,
+                }))
+            }
+        }
+    }
+
     fn mmproj_guard(
         &self,
         workers: usize,
@@ -1169,6 +1388,7 @@ impl LaunchConfig {
     ) -> Result<VerifiedLaunchGuards, LaunchError> {
         let verify_vision = self.runtime_supports_vision();
         let daisyrose_selection = self.resolve_daisyrose_selection()?;
+        let residual_selection = self.resolve_residual_projection_selection()?;
         let total_workers = crate::artifacts::default_chunk_workers();
         let exe_workers = usize::from(self.native_engine);
         let lora_workers = if daisyrose_selection.is_some() { 2 } else { 0 };
@@ -1181,6 +1401,11 @@ impl LaunchConfig {
             0
         };
         let model_workers = remaining.saturating_sub(mmproj_workers).max(1);
+        let residual_projection = residual_selection
+            .as_ref()
+            .map(Self::verify_residual_projection_selection)
+            .transpose()?
+            .flatten();
         std::thread::scope(|scope| {
             let native_handle = self.native_engine.then(|| {
                 std::thread::Builder::new()
@@ -1207,6 +1432,7 @@ impl LaunchConfig {
                 native_executable: native_executable?,
                 artifacts: artifacts_result?,
                 daisyrose: daisyrose?,
+                residual_projection,
                 mmproj: mmproj?,
             })
         })
@@ -1220,6 +1446,12 @@ impl LaunchConfig {
             }
         }
         if let Some(path) = &self.daisyrose_lora {
+            validate_external_path(path).map_err(|_| LaunchError::Path)?;
+            if !path.is_file() {
+                return Err(LaunchError::Adapter);
+            }
+        }
+        if let Some(path) = &self.residual_direction {
             validate_external_path(path).map_err(|_| LaunchError::Path)?;
             if !path.is_file() {
                 return Err(LaunchError::Adapter);
@@ -1348,6 +1580,23 @@ impl LaunchConfig {
                 daisyrose.sha256.as_str(),
             );
         }
+        if let Some(residual) = &plan.residual_projection {
+            push_arg(
+                &mut arguments,
+                "--residual-direction",
+                residual.path.as_os_str(),
+            );
+            push_num(
+                &mut arguments,
+                "--residual-direction-bytes",
+                residual.bytes,
+            );
+            push_arg(
+                &mut arguments,
+                "--residual-direction-sha256",
+                residual.sha256.as_str(),
+            );
+        }
         if let Some(mmproj) = &plan.mmproj {
             push_arg(&mut arguments, "--mmproj", mmproj.path.as_os_str());
             push_num(
@@ -1397,6 +1646,7 @@ impl LaunchConfig {
         executable: &std::path::Path,
         artifacts: &VerifiedArtifacts,
         daisyrose: Option<&bonsai_artifacts::VerifiedMultiRankAdapter>,
+        residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
         mmproj: Option<&bonsai_artifacts::VerifiedFile>,
         credentials: &PrivateCredentials,
         broker_pipe: bool,
@@ -1415,6 +1665,7 @@ impl LaunchConfig {
             readonly_paths.push(credentials.backend_path().to_owned());
         }
         readonly_paths.extend(daisyrose.map(|file| file.path().to_owned()));
+        readonly_paths.extend(residual_projection.map(|file| file.path().to_owned()));
         readonly_paths.extend(mmproj.map(|file| file.path().to_owned()));
         readonly_paths.sort();
         readonly_paths.dedup();
@@ -1426,6 +1677,7 @@ impl LaunchConfig {
         specification: &ProcessSpec,
         artifacts: &VerifiedArtifacts,
         daisyrose: Option<&bonsai_artifacts::VerifiedMultiRankAdapter>,
+        residual_projection: Option<&bonsai_artifacts::VerifiedFile>,
         mmproj: Option<&bonsai_artifacts::VerifiedFile>,
         credentials: &PrivateCredentials,
         broker_pipe: bool,
@@ -1452,6 +1704,7 @@ impl LaunchConfig {
             &specification.executable,
             artifacts,
             daisyrose,
+            residual_projection,
             mmproj,
             credentials,
             broker_pipe,
@@ -1571,6 +1824,7 @@ impl LaunchConfig {
             native_executable,
             artifacts,
             daisyrose,
+            residual_projection,
             mmproj,
         } = self.verify_launch_artifacts(&preliminary)?;
         let daisyrose_reserve_bytes = daisyrose
@@ -1699,6 +1953,17 @@ impl LaunchConfig {
                 })
                 .map_err(|_| LaunchError::Policy)?;
             }
+            if let Some(rp) = &residual_projection {
+                plan.enable_residual_projection(crate::launch_policy::ResidualProjectionPlan {
+                    path: rp.guard.path().to_path_buf(),
+                    bytes: rp.bytes,
+                    sha256: rp.sha256.clone(),
+                    default_enabled: rp.default_enabled,
+                    default_scale_tenths: rp.default_scale_tenths,
+                    default_norm_preserving: rp.default_norm_preserving,
+                })
+                .map_err(|_| LaunchError::Policy)?;
+            }
             if let Some(artifact) = &active_mmproj {
                 plan.enable_swift_mmproj(artifact.clone())
                     .map_err(|_| LaunchError::Policy)?;
@@ -1731,6 +1996,7 @@ impl LaunchConfig {
                 &specification,
                 &artifacts,
                 active_daisyrose.map(|d| &d.guard),
+                residual_projection.as_ref().map(|rp| &rp.guard),
                 active_mmproj_guard,
                 &credentials,
                 broker_pipe,
@@ -1828,6 +2094,7 @@ impl LaunchConfig {
                     context_tokens,
                     vision_enabled,
                     active_daisyrose.map(|d| (d.guard.sha256(), d.guard.max_rank())),
+                    residual_projection.as_ref().map(|rp| rp.sha256.as_str()),
                     cpu_prefill,
                     cpu_speculation,
                 )?;
@@ -1836,6 +2103,17 @@ impl LaunchConfig {
                 !self.native_engine || identity::native_supports_cognitive_controls(&models);
             startup_timing.phase(StartupPhase::FrontendBinding);
             let daisyrose_default_scale_tenths = active_daisyrose.map(|d| d.default_scale_tenths);
+            let residual_defaults = residual_projection.as_ref().map(|rp| {
+                (
+                    rp.default_enabled,
+                    rp.default_scale_tenths,
+                    rp.default_norm_preserving,
+                )
+            });
+            let (residual_guard, residual_sha256) = match residual_projection {
+                Some(rp) => (Some(rp.guard), Some(rp.sha256)),
+                None => (None, None),
+            };
             let service = self
                 .bind_frontend(
                     &process,
@@ -1843,6 +2121,7 @@ impl LaunchConfig {
                     frontend_reservation.take(),
                     pipe_backend,
                     daisyrose_default_scale_tenths,
+                    residual_defaults,
                     context_tokens,
                     vision_enabled,
                     cognitive_controls,
@@ -1859,6 +2138,8 @@ impl LaunchConfig {
                 } else {
                     None
                 },
+                _residual_projection: residual_guard,
+                residual_projection_sha256: residual_sha256,
                 _mmproj: vision_enabled.then_some(mmproj_file).flatten(),
                 _native_executable: native_executable,
                 memory_limit_bytes: specification.memory_limit_bytes,
@@ -1886,6 +2167,7 @@ impl LaunchConfig {
         reserved_socket: Option<tokio::net::TcpSocket>,
         pipe_backend: Option<crate::pipe_transport::PipeBackend>,
         daisyrose_default_scale_tenths: Option<u8>,
+        residual_defaults: Option<(bool, u8, bool)>,
         context_tokens: usize,
         vision_enabled: bool,
         cognitive_controls: bool,
@@ -1925,6 +2207,18 @@ impl LaunchConfig {
             {
                 return Err(LaunchError::Service);
             }
+            if let Some((default_enabled, default_scale_tenths, default_norm_preserving)) =
+                residual_defaults
+                && service
+                    .enable_residual_projection(
+                        default_enabled,
+                        default_scale_tenths,
+                        default_norm_preserving,
+                    )
+                    .is_err()
+            {
+                return Err(LaunchError::Service);
+            }
             if vision_enabled {
                 service.enable_vision();
             }
@@ -1944,6 +2238,10 @@ impl LaunchConfig {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Compares every immutable startup capability against native /v1/models readiness."
+    )]
     fn confirm_native_identity(
         &self,
         process: &OwnedProcess,
@@ -1951,6 +2249,7 @@ impl LaunchConfig {
         context_tokens: usize,
         vision_enabled: bool,
         daisyrose: Option<(&str, u16)>,
+        residual_projection: Option<&str>,
         cpu_prefill: Option<(u8, usize)>,
         cpu_speculation: Option<(u8, usize, usize)>,
     ) -> Result<(), LaunchError> {
@@ -1964,6 +2263,7 @@ impl LaunchConfig {
                 prompt_reuse_checkpoints: self.prompt_reuse_checkpoints.unwrap_or(1),
                 vision: vision_enabled,
                 daisyrose,
+                residual_projection,
                 kv_cache: self.kv_cache,
                 cpu_prefill,
                 cpu_prefill_gdn_wy_f32: self
@@ -2306,6 +2606,8 @@ pub struct LaunchedService {
     credentials: PrivateCredentials,
     _artifacts: VerifiedArtifacts,
     _daisyrose: Option<bonsai_artifacts::VerifiedMultiRankAdapter>,
+    _residual_projection: Option<bonsai_artifacts::VerifiedFile>,
+    residual_projection_sha256: Option<String>,
     _mmproj: Option<bonsai_artifacts::VerifiedFile>,
     _native_executable: Option<bonsai_artifacts::VerifiedFile>,
     memory_limit_bytes: usize,
@@ -2364,6 +2666,35 @@ impl LaunchedService {
                     .as_ref()
                     .map(bonsai_artifacts::VerifiedMultiRankAdapter::sha256)
             })
+            .flatten()
+    }
+
+    /// Whether the Orca residual output-projection direction is active.
+    pub const fn residual_projection_enabled(&self) -> bool {
+        self.service.residual_projection_enabled()
+    }
+
+    /// Whether Orca residual projection defaults to active on omitted request config.
+    pub const fn residual_projection_default_enabled(&self) -> bool {
+        self.service.residual_projection_default_enabled()
+    }
+
+    /// Default Orca residual projection scale in tenths (`0..=20`), or `0` when unavailable.
+    pub const fn residual_projection_default_scale_tenths(&self) -> u8 {
+        self.service.residual_projection_default_scale_tenths()
+    }
+
+    /// Whether Orca residual projection defaults to exact L2 norm preservation.
+    pub const fn residual_projection_default_norm_preserving(&self) -> bool {
+        self.service.residual_projection_default_norm_preserving()
+    }
+
+    /// Verified lowercase 64-hex `SHA-256` digest of the active Orca residual direction, if loaded.
+    #[must_use]
+    pub fn residual_projection_sha256(&self) -> Option<&str> {
+        self.service
+            .residual_projection_enabled()
+            .then_some(self.residual_projection_sha256.as_deref())
             .flatten()
     }
 
@@ -6033,6 +6364,7 @@ mod tests {
                 &artifacts,
                 Some(&verified.guard),
                 None,
+                None,
                 &creds,
                 true,
             );
@@ -6395,6 +6727,121 @@ mod tests {
             super::LAST_SCRUB_ALL_ZERO.with(|cell| cell.get()),
             Some(true)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn residual_projection_flags_v0141_guard_and_native_child_arguments() -> Result<(), LaunchError>
+    {
+        let data = std::env::temp_dir().join("Bonsai-residual-args");
+        let key = data.join("backend.key");
+        let dir_path = std::env::temp_dir().join("refusal_dir_fp32.bin");
+        let dir_sha = "06ab5afef2529d9302748507c85913d55dff53b7b739ccc98d8db7716ebd36b2";
+        let dir_flag = dir_path.to_string_lossy().into_owned();
+
+        // Pinned v0.1.41 rejects explicit --residual-direction as unsupported runtime,
+        // while --no-residual-direction is admitted for forwards compatibility.
+        let explicit_v041 = args_with(&[
+            "--profile",
+            "swift-pq2-assessment",
+            "--native-engine",
+            "--residual-direction",
+            &dir_flag,
+        ]);
+        assert_eq!(
+            LaunchConfig::parse(explicit_v041).err(),
+            Some(LaunchError::NativeRuntime)
+        );
+
+        let conflict = args_with(&[
+            "--profile",
+            "swift-pq2-assessment",
+            "--native-engine",
+            "--residual-direction",
+            &dir_flag,
+            "--no-residual-direction",
+        ]);
+        assert_eq!(
+            LaunchConfig::parse(conflict).err(),
+            Some(LaunchError::Arguments)
+        );
+
+        let no_rp = LaunchConfig::parse(args_with(&[
+            "--profile",
+            "swift-pq2-assessment",
+            "--native-engine",
+            "--no-residual-direction",
+        ]))?;
+        assert!(no_rp.no_residual_direction);
+
+        let mut cfg = LaunchConfig::parse(args_with(&[
+            "--profile",
+            "swift-pq2-assessment",
+            "--native-engine",
+        ]))?;
+        let artifact = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)
+            .map_err(|_| LaunchError::Policy)?;
+        // v0.1.41 auto-selection omits residual direction completely.
+        assert_eq!(
+            cfg.resolve_residual_projection_selection_with(Some(artifact.clone()), false),
+            None
+        );
+        // v0.1.42+ auto-selection attaches pinned artifact cleanly with NariQ opt-in false.
+        let selected_b25 =
+            cfg.resolve_residual_projection_selection_with(Some(artifact.clone()), true);
+        assert!(matches!(
+            selected_b25,
+            Some(super::ResidualProjectionSelection::Pinned {
+                default_enabled: false,
+                explicitly_passed: false,
+                ..
+            })
+        ));
+        cfg.weight_representation =
+            super::WeightRepresentation::NariQ(bonsai_cpu_policy::NariqVariant::Bpw2_5);
+        let selected_nariq = cfg.resolve_residual_projection_selection_with(Some(artifact), true);
+        assert!(matches!(
+            selected_nariq,
+            Some(super::ResidualProjectionSelection::Pinned {
+                default_enabled: false,
+                explicitly_passed: false,
+                ..
+            })
+        ));
+        assert_eq!(no_rp.resolve_residual_projection_selection_with(None, true), None);
+
+        let mut plan = swift_plan_for(&data, &key)?;
+        plan.enable_residual_projection(crate::launch_policy::ResidualProjectionPlan {
+            path: dir_path.clone(),
+            bytes: 20_480,
+            sha256: dir_sha.to_owned(),
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+        })
+        .map_err(|_| LaunchError::Policy)?;
+        let pipe_args = cfg.native_arguments(&plan, None);
+        // --verified-sections stays 1 (residual direction is not added to verified-sections count).
+        assert!(has_flag_pair(
+            &pipe_args,
+            "--verified-sections",
+            std::ffi::OsStr::new("1")
+        ));
+        assert!(has_flag_pair(
+            &pipe_args,
+            "--residual-direction",
+            dir_path.as_os_str()
+        ));
+        assert!(has_flag_pair(
+            &pipe_args,
+            "--residual-direction-bytes",
+            std::ffi::OsStr::new("20480")
+        ));
+        assert!(has_flag_pair(
+            &pipe_args,
+            "--residual-direction-sha256",
+            std::ffi::OsStr::new(dir_sha)
+        ));
         Ok(())
     }
 }

@@ -243,6 +243,13 @@ pub enum Rejection {
     ContextLimit,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ResidualProjectionPolicy {
+    pub(crate) default_enabled: bool,
+    pub(crate) default_scale_tenths: u8,
+    pub(crate) default_norm_preserving: bool,
+}
+
 /// No Debug/Serialize implementation: credentials must not enter diagnostics.
 pub struct RequestPolicy {
     authority: String,
@@ -250,6 +257,7 @@ pub struct RequestPolicy {
     authorization: [u8; 71], // "Bearer " + 64 lowercase hex characters
     daisyrose_lora: bool,
     daisyrose_default_scale_tenths: u8,
+    pub(crate) residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     pub(crate) vision: bool,
     pub(crate) cognitive_controls: bool,
@@ -305,6 +313,7 @@ impl RequestPolicy {
             authorization,
             daisyrose_lora: false,
             daisyrose_default_scale_tenths: 0,
+            residual_projection: None,
             context_tokens: CONTEXT_TOKENS,
             vision: false,
             cognitive_controls: false,
@@ -472,6 +481,7 @@ impl RequestPolicy {
             length,
             daisyrose_lora: self.daisyrose_lora,
             daisyrose_default_scale_tenths: self.daisyrose_default_scale_tenths,
+            residual_projection: self.residual_projection,
             context_tokens: self.context_tokens,
             vision: self.vision,
             cognitive_controls: self.cognitive_controls,
@@ -565,6 +575,7 @@ pub struct AuthorizedHead {
     length: usize,
     daisyrose_lora: bool,
     daisyrose_default_scale_tenths: u8,
+    residual_projection: Option<ResidualProjectionPolicy>,
     context_tokens: usize,
     vision: bool,
     cognitive_controls: bool,
@@ -629,6 +640,10 @@ impl AuthorizedHead {
         }
         let controls = validate_cognitive_chat_controls(chat, self.cognitive_controls)?;
         let lora = (!loras.is_empty()).then_some(loras);
+        let residual_projection = validate_client_residual_projection(
+            chat.residual_projection.as_ref().map(|Object(spec)| spec),
+            self.residual_projection,
+        )?;
         let max_completion_tokens = chat.max_completion_tokens;
         let body = request_buffer::serialize_with_hint_and_limit(
             &BackendChat {
@@ -636,6 +651,7 @@ impl AuthorizedHead {
                 max_completion_tokens,
                 stream: chat.stream,
                 lora,
+                residual_projection,
                 n: 1,
                 cache_prompt: false,
                 n_cache_reuse: 0,
@@ -801,6 +817,8 @@ struct ClientChat<'a> {
     enable_thinking: bool,
     #[serde(default, deserialize_with = "deserialize_lora_scale")]
     daisyrose_scale: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    residual_projection: Option<Object<ClientResidualProjection>>,
     #[serde(default, borrow, deserialize_with = "deserialize_present_text")]
     reasoning_effort: Option<Cow<'a, str>>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -843,6 +861,60 @@ fn deserialize_lora_scale<'de, D: Deserializer<'de>>(
         return Err(de::Error::custom("unsupported daisyrose scale"));
     }
     Ok(Some(scale))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientResidualProjection {
+    scale: f64,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    norm_preserving: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    layer_min: Option<usize>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    layer_max: Option<usize>,
+}
+
+fn validate_client_residual_projection(
+    raw: Option<&ClientResidualProjection>,
+    policy: Option<ResidualProjectionPolicy>,
+) -> Result<Option<PinnedResidualProjection>, Rejection> {
+    let Some(policy) = policy else {
+        return match raw {
+            Some(_) => Err(Rejection::ChatSchema),
+            None => Ok(None),
+        };
+    };
+    let Some(spec) = raw else {
+        let default_scale = if policy.default_enabled {
+            f64::from(policy.default_scale_tenths) / 10.0
+        } else {
+            0.0
+        };
+        return Ok(Some(PinnedResidualProjection {
+            scale: default_scale,
+            norm_preserving: Some(policy.default_norm_preserving),
+            layer_min: None,
+            layer_max: None,
+        }));
+    };
+    if !spec.scale.is_finite() || !(0.0..=2.0).contains(&spec.scale) {
+        return Err(Rejection::ChatSchema);
+    }
+    if spec.layer_min.is_some_and(|lo| lo >= 64) || spec.layer_max.is_some_and(|hi| hi >= 64) {
+        return Err(Rejection::ChatSchema);
+    }
+    if let (Some(lo), Some(hi)) = (spec.layer_min, spec.layer_max)
+        && lo > hi
+    {
+        return Err(Rejection::ChatSchema);
+    }
+    Ok(Some(PinnedResidualProjection {
+        scale: if spec.scale == 0.0 { 0.0 } else { spec.scale },
+        norm_preserving: Some(spec.norm_preserving.unwrap_or(false)),
+        layer_min: spec.layer_min,
+        layer_max: spec.layer_max,
+    }))
 }
 
 const fn default_cap() -> u32 {
@@ -1356,6 +1428,8 @@ struct BackendChat<'a, 'b> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     lora: Option<Vec<PinnedLora>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    residual_projection: Option<PinnedResidualProjection>,
     n: u8,
     cache_prompt: bool,
     n_cache_reuse: u8,
@@ -1388,6 +1462,17 @@ struct BackendChat<'a, 'b> {
 struct PinnedLora {
     id: u8,
     scale: f64,
+}
+
+#[derive(Serialize)]
+struct PinnedResidualProjection {
+    scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    norm_preserving: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_min: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layer_max: Option<usize>,
 }
 
 #[derive(Serialize)]

@@ -171,6 +171,95 @@ fn legacy_abliteration_scale_is_rejected_even_with_daisyrose_enabled() -> Result
     Ok(())
 }
 
+#[test]
+fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_with_daisyrose()
+-> Result<(), Rejection> {
+    fn prepare_rp(
+        body: &[u8],
+        daisyrose_enabled: bool,
+        rp: Option<crate::ResidualProjectionPolicy>,
+    ) -> Result<Value, Rejection> {
+        let key = "a".repeat(64);
+        let mut policy = RequestPolicy::new(8080, &key)?;
+        policy.daisyrose_lora = daisyrose_enabled;
+        policy.daisyrose_default_scale_tenths = 10;
+        policy.residual_projection = rp;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("host", "127.0.0.1:8080")
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .header("content-length", body.len())
+            .body(())
+            .map_err(|_| Rejection::Configuration)?;
+        let pending = policy.check_head(&request.into_parts().0)?.prepare(body)?;
+        let admitted = pending.admit(|_| Ok(1))?;
+        serde_json::from_slice(admitted.backend_body()).map_err(|_| Rejection::ChatSchema)
+    }
+
+    // Unconfigured rejects explicit residual_projection and emits nothing when omitted.
+    let explicit_rp = br#"{"messages":[{"role":"user","content":"Write a scene."}],"residual_projection":{"scale":1.0,"norm_preserving":true,"layer_min":46,"layer_max":63}}"#;
+    assert_eq!(
+        prepare_rp(explicit_rp, true, None).err(),
+        Some(Rejection::ChatSchema)
+    );
+    assert!(prepare_rp(CHAT, false, None)?.get("residual_projection").is_none());
+
+    // Configured with default_enabled = false emits 0.0 when omitted and forwards norm_preserving/band when specified.
+    let rp_off_default = Some(crate::ResidualProjectionPolicy {
+        default_enabled: false,
+        default_scale_tenths: 10,
+        default_norm_preserving: true,
+    });
+    let defaulted_off = prepare_rp(CHAT, true, rp_off_default)?;
+    assert_eq!(
+        defaulted_off["residual_projection"],
+        json!({ "scale": 0.0, "norm_preserving": true })
+    );
+    assert_eq!(defaulted_off["lora"], json!([{ "id": 0, "scale": 1.0 }]));
+
+    let overridden = prepare_rp(explicit_rp, true, rp_off_default)?;
+    assert_eq!(
+        overridden["residual_projection"],
+        json!({ "scale": 1.0, "norm_preserving": true, "layer_min": 46, "layer_max": 63 })
+    );
+    assert_eq!(overridden["lora"], json!([{ "id": 0, "scale": 1.0 }]));
+
+    // Configured with default_enabled = true emits 1.0 when omitted, while explicit -0.0 normalizes to 0.0.
+    let rp_on_default = Some(crate::ResidualProjectionPolicy {
+        default_enabled: true,
+        default_scale_tenths: 10,
+        default_norm_preserving: true,
+    });
+    assert_eq!(
+        prepare_rp(CHAT, false, rp_on_default)?["residual_projection"],
+        json!({ "scale": 1.0, "norm_preserving": true })
+    );
+    let neg_zero = br#"{"messages":[{"role":"user","content":"Write a scene."}],"residual_projection":{"scale":-0.0}}"#;
+    assert_eq!(
+        prepare_rp(neg_zero, false, rp_on_default)?["residual_projection"],
+        json!({ "scale": 0.0, "norm_preserving": false })
+    );
+
+    // Invalid scales, unknown keys, nulls, out-of-range layer bounds, and inverted bands reject.
+    for bad in [
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":null}"#.as_slice(),
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":[]}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":2.01}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":-0.1}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":64}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_max":64}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"layer_min":30,"layer_max":20}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0,"unknown":1}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"abliteration_scale":1.0}"#,
+    ] {
+        assert_eq!(prepare_rp(bad, false, rp_on_default).err(), Some(Rejection::ChatSchema));
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 mod transport {
     #![expect(clippy::unwrap_used, reason = "Transport fixtures must fail loudly.")]

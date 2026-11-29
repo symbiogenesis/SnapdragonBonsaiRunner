@@ -347,6 +347,28 @@ fn pinned_release() -> Result<&'static ReleasePin, LaunchError> {
     PINNED_RELEASE.as_ref().map_err(|_| LaunchError::Artifacts)
 }
 
+pub(super) fn version_supports_residual_projection_cli(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(patch) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    parts.next().is_none() && (major, minor, patch) >= (0, 1, 42)
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.42`) accepts
+/// `--residual-direction*` child flags.
+pub(super) fn supports_residual_projection_cli() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| version_supports_residual_projection_cli(&release.version))
+}
+
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
     parse_enum(value, &[("8", 8), ("16", 16), ("32", 32), ("64", 64)])
 }
@@ -692,5 +714,15 @@ mod tests {
             Err(LaunchError::Arguments)
         );
         Ok(())
+    }
+
+    #[test]
+    fn residual_projection_cli_support_gates_at_v0_1_42() {
+        assert!(!supports_residual_projection_cli());
+        assert!(!version_supports_residual_projection_cli("0.1.41"));
+        assert!(!version_supports_residual_projection_cli("0.1.41-rc1"));
+        assert!(version_supports_residual_projection_cli("0.1.42"));
+        assert!(version_supports_residual_projection_cli("0.2.0"));
+        assert!(version_supports_residual_projection_cli("1.0.0"));
     }
 }

@@ -127,6 +127,23 @@ impl DaisyRoseLoraPlan {
     }
 }
 
+/// Verified Orca residual output-projection direction selected for a native Swift launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidualProjectionPlan {
+    /// Verified external filesystem path to the direction binary (`20_480` bytes).
+    pub path: PathBuf,
+    /// Exact byte length of the verified direction binary.
+    pub bytes: u64,
+    /// Lowercase 64-hex `SHA-256` digest of the verified direction binary.
+    pub sha256: String,
+    /// Whether this launch enables non-zero projection by default.
+    pub default_enabled: bool,
+    /// Recommended inference strength in tenths (`0..=20`, where `10` = `1.0`).
+    pub default_scale_tenths: u8,
+    /// Whether exact L2 norm preservation is enabled by default.
+    pub default_norm_preserving: bool,
+}
+
 /// Fixed, separately tokenized backend invocation; callers cannot add arguments.
 #[derive(Debug)]
 pub struct LaunchPlan {
@@ -140,6 +157,8 @@ pub struct LaunchPlan {
     pub mmproj: Option<bonsai_cpu_policy::SwiftMmprojArtifact>,
     /// Optional verified stackable DaisyRose multi-rank adapter plan.
     pub daisyrose_lora: Option<DaisyRoseLoraPlan>,
+    /// Optional verified Orca residual output-projection direction plan (no memory reserve delta).
+    pub residual_projection: Option<ResidualProjectionPlan>,
     /// Pinned archive path verified before launch.
     pub archive_path: PathBuf,
     /// Complete installed runtime directory.
@@ -203,6 +222,24 @@ impl LaunchPlan {
         validate_external_path(&adapter.path)?;
         let _path_text = adapter.path.to_str().ok_or(PolicyError::Path)?;
         self.daisyrose_lora = Some(adapter);
+        Ok(())
+    }
+
+    /// Record a verified Orca residual output-projection direction on this launch plan.
+    ///
+    /// # Errors
+    /// Rejects duplicate registration, unsafe external paths, or out-of-range scales.
+    #[cfg(windows)]
+    pub(crate) fn enable_residual_projection(
+        &mut self,
+        plan: ResidualProjectionPlan,
+    ) -> Result<(), PolicyError> {
+        if self.residual_projection.is_some() || plan.default_scale_tenths > 20 {
+            return Err(PolicyError::Configuration);
+        }
+        validate_external_path(&plan.path)?;
+        let _path_text = plan.path.to_str().ok_or(PolicyError::Path)?;
+        self.residual_projection = Some(plan);
         Ok(())
     }
 
@@ -324,6 +361,7 @@ impl LaunchPlan {
             model_path,
             mmproj: None,
             daisyrose_lora: None,
+            residual_projection: None,
             archive_path,
             runtime_directory,
             key_file: key_file.to_path_buf(),
@@ -381,6 +419,7 @@ impl LaunchPlan {
             model_path: nariq.path,
             mmproj: None,
             daisyrose_lora: None,
+            residual_projection: None,
             archive_path,
             runtime_directory,
             key_file: key_file.to_path_buf(),
@@ -442,6 +481,7 @@ impl LaunchPlan {
             model_path: bonsai25.path,
             mmproj: None,
             daisyrose_lora: None,
+            residual_projection: None,
             archive_path,
             runtime_directory,
             key_file: key_file.to_path_buf(),

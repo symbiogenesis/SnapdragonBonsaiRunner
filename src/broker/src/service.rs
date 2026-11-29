@@ -348,6 +348,39 @@ impl LocalChatService {
         }
     }
 
+    /// Whether the Orca residual output-projection direction is loaded on this service.
+    #[must_use]
+    pub const fn residual_projection_enabled(&self) -> bool {
+        self.policy.residual_projection.is_some()
+    }
+
+    /// Whether non-zero Orca residual projection defaults to active on omitted request config.
+    #[must_use]
+    pub const fn residual_projection_default_enabled(&self) -> bool {
+        match self.policy.residual_projection {
+            Some(policy) => policy.default_enabled,
+            None => false,
+        }
+    }
+
+    /// Default Orca residual projection scale in tenths (`0..=20`), or `0` when unavailable.
+    #[must_use]
+    pub const fn residual_projection_default_scale_tenths(&self) -> u8 {
+        match self.policy.residual_projection {
+            Some(policy) => policy.default_scale_tenths,
+            None => 0,
+        }
+    }
+
+    /// Whether Orca residual projection defaults to exact L2 norm preservation.
+    #[must_use]
+    pub const fn residual_projection_default_norm_preserving(&self) -> bool {
+        match self.policy.residual_projection {
+            Some(policy) => policy.default_norm_preserving,
+            None => false,
+        }
+    }
+
     /// Enable bounded multimodal image parts on this service's frontend policy.
     pub const fn enable_vision(&mut self) {
         self.policy.vision = true;
@@ -404,6 +437,28 @@ impl LocalChatService {
         }
         self.policy.daisyrose_lora = true;
         self.policy.daisyrose_default_scale_tenths = default_scale_tenths;
+        Ok(())
+    }
+
+    /// Only the owned launcher can enable the already verified Orca residual projection direction.
+    ///
+    /// # Errors
+    /// Rejects default scales outside `0..=20` tenths (`0.0..=2.0`).
+    #[cfg(windows)]
+    pub(crate) const fn enable_residual_projection(
+        &mut self,
+        default_enabled: bool,
+        default_scale_tenths: u8,
+        default_norm_preserving: bool,
+    ) -> Result<(), ServiceError> {
+        if default_scale_tenths > 20 {
+            return Err(ServiceError::Configuration);
+        }
+        self.policy.residual_projection = Some(crate::ResidualProjectionPolicy {
+            default_enabled,
+            default_scale_tenths,
+            default_norm_preserving,
+        });
         Ok(())
     }
 

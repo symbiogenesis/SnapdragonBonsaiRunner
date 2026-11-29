@@ -159,13 +159,37 @@ fn launched(args: Vec<OsString>) -> ExitCode {
         } else {
             "unavailable".to_owned()
         };
+        let residual_status = if owner.residual_projection_enabled() {
+            let enabled_label = if owner.residual_projection_default_enabled() {
+                "on"
+            } else {
+                "off"
+            };
+            let tenths = owner.residual_projection_default_scale_tenths();
+            let np_label = if owner.residual_projection_default_norm_preserving() {
+                "on"
+            } else {
+                "off"
+            };
+            let sha_part = owner
+                .residual_projection_sha256()
+                .map(|sha| format!(", sha256 {sha}"))
+                .unwrap_or_default();
+            format!(
+                "available, default {enabled_label}, default scale {}.{tx}, norm preserving {np_label}{sha_part}",
+                tenths / 10,
+                tx = tenths % 10
+            )
+        } else {
+            "unavailable".to_owned()
+        };
         let cognitive_status = if owner.cognitive_controls_enabled() {
             "available"
         } else {
             "unavailable"
         };
         let notice = format!(
-            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nDaisyRose adapter: {daisyrose_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
+            "DEVELOPMENT ONLY: owned {profile_name} backend ready; listening on http://127.0.0.1:{}.\nContext tokens: {}\nInput modalities: {modalities}\nDaisyRose adapter: {daisyrose_status}\nOrca residual projection: {residual_status}\nCognitive controls: {cognitive_status}\nProtected credentials and technical evidence: {}\n{containment} Ctrl-C stops the complete owned Job.\n",
             owner.port(), owner.context_tokens(), owner.evidence_directory().display()
         );
         let notified = std::io::stdout().write_all(notice.as_bytes()).is_ok();

@@ -56,6 +56,7 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) cpu_speculation: Option<(u8, usize, usize)>,
     pub(super) placement: crate::inference::Placement,
     pub(super) daisyrose: Option<(&'a str, u16)>,
+    pub(super) residual_projection: Option<&'a str>,
 }
 
 impl<'a> WorkerReadiness<'a> {
@@ -73,6 +74,7 @@ impl<'a> WorkerReadiness<'a> {
             cpu_speculation: None,
             placement: crate::inference::Placement::Auto,
             daisyrose: None,
+            residual_projection: None,
         }
     }
 
@@ -140,6 +142,12 @@ struct NativeModel<'a> {
     daisyrose_adapter_sha256: Option<Text<'a>>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
     daisyrose_adapter_max_rank: Option<u16>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    supports_residual_projection: Option<bool>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    residual_projection_scale_range: Option<[u8; 2]>,
+    #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
+    residual_projection_sha256: Option<Text<'a>>,
     #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
     prompt_reuse: Option<Text<'a>>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
@@ -310,7 +318,7 @@ fn cache_identity_matches(
     } else {
         format!("kv-{}-d256-rht3-v1", policy.name())
     };
-    let mut prefix = format!(
+    let prefix = format!(
         "{}:qwen35-text-v1:nonflash-f16:{cache}:gdn-f32:prism-arm64-fused-v1{}",
         &*model.model_sha256,
         if is_nariq { ":trellis-v1" } else { "" }
@@ -336,11 +344,11 @@ fn cache_identity_matches(
     let Some(observed) = model.startup_graph_identity.as_deref() else {
         return false;
     };
+    let Some(mut remaining) = observed.strip_prefix(&prefix) else {
+        return false;
+    };
     if workers.daisyrose.is_some() {
-        let Some(after_prefix) = observed.strip_prefix(&prefix) else {
-            return false;
-        };
-        let Some(after_tag) = after_prefix.strip_prefix(":multi-rank-lora-v1:") else {
+        let Some(after_tag) = remaining.strip_prefix(":multi-rank-lora-v1:") else {
             return false;
         };
         let Some((hex_part, after_hex)) = after_tag.split_at_checked(64) else {
@@ -355,11 +363,27 @@ fn cache_identity_matches(
         let Some(after_scale) = after_hex.strip_prefix(":00000000") else {
             return false;
         };
-        after_scale == suffix.as_str()
-    } else {
-        prefix.push_str(&suffix);
-        observed == prefix.as_str()
+        remaining = after_scale;
     }
+    if workers.residual_projection.is_some() {
+        let Some(after_tag) = remaining.strip_prefix(":residual-proj-v1:") else {
+            return false;
+        };
+        let Some((hex_part, after_hex)) = after_tag.split_at_checked(64) else {
+            return false;
+        };
+        if !hex_part
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return false;
+        }
+        let Some(after_cfg) = after_hex.strip_prefix(":00000000:0f:all:all") else {
+            return false;
+        };
+        remaining = after_cfg;
+    }
+    remaining == suffix.as_str()
 }
 
 pub(super) fn validate_native_identity_for_representation(
@@ -429,6 +453,21 @@ pub(super) fn validate_native_identity_for_representation(
         }
     };
     if !daisyrose_matches {
+        return Err(NativeIdentityError::Adapter);
+    }
+    let residual_matches = match workers.residual_projection {
+        Some(expected_sha) => {
+            model.supports_residual_projection == Some(true)
+                && model.residual_projection_scale_range == Some([0, 2])
+                && model.residual_projection_sha256.as_deref() == Some(expected_sha)
+        }
+        None => {
+            model.supports_residual_projection.is_none()
+                && model.residual_projection_scale_range.is_none()
+                && model.residual_projection_sha256.is_none()
+        }
+    };
+    if !residual_matches {
         return Err(NativeIdentityError::Adapter);
     }
     if !cache_identity_matches(model, workers, is_nariq) {
@@ -2121,6 +2160,98 @@ mod context_tests {
                 Err(NativeIdentityError::KvCacheGraph)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn residual_projection_identity_validates_stacked_daisyrose_and_rejects_drift()
+    -> Result<(), String> {
+        use super::NativeIdentityError;
+        use serde_json::json;
+        let model_sha = Bonsai25Variant::Pq2.sha256();
+        let daisy_sha = "cd".repeat(32);
+        let rp_sha = "ef".repeat(32);
+        let wire = |v: &serde_json::Value| {
+            crate::test_util::http_models_response(v).map_err(|err| format!("{err:?}"))
+        };
+        let stacked_identity = format!(
+            "{model_sha}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1:multi-rank-lora-v1:{}:00000000:residual-proj-v1:{}:00000000:0f:all:all:cpu-tiled-ffn-v1:16",
+            "ab".repeat(32),
+            "ef".repeat(32),
+        );
+        let payload = json!({
+            "id": Bonsai25Variant::Pq2.model_id(),
+            "object": "model",
+            "model_sha256": model_sha,
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 32_768,
+            "seed": 42,
+            "row_workers": 4,
+            "prefill_row_workers": 4,
+            "weight_representation": Bonsai25Variant::Pq2.representation_name(),
+            "supports_daisyrose_scale": true,
+            "daisyrose_scale_range": [0, 2],
+            "daisyrose_adapter_sha256": daisy_sha,
+            "daisyrose_adapter_max_rank": 16,
+            "supports_residual_projection": true,
+            "residual_projection_scale_range": [0, 2],
+            "residual_projection_sha256": rp_sha,
+            "kv_cache": "rsq4",
+            "startup_graph_identity": stacked_identity,
+            "cpu_prefill_tokens": 16,
+            "cpu_prefill_scratch_bytes": 1,
+            "placement": "cpu",
+            "projection_backend": "cpu",
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": "cpu",
+                "effective": "cpu",
+                "identity": null,
+                "resident_tensors": 0,
+                "resident_weight_bytes": 0,
+                "host_metadata_bytes": 0,
+            },
+        });
+        let policy = WorkerReadiness {
+            kv_cache: Some(crate::inference::KvCache::Rsq4),
+            context_tokens: 32_768,
+            cpu_prefill: Some((16, 1)),
+            placement: crate::inference::Placement::Cpu,
+            daisyrose: Some((daisy_sha.as_str(), 16)),
+            residual_projection: Some(rp_sha.as_str()),
+            ..WorkerReadiness::new(4)
+        };
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Ok(())
+        );
+
+        let mut wrong_sha = payload.clone();
+        wrong_sha["residual_projection_sha256"] = json!("01".repeat(32));
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&wrong_sha)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                WorkerReadiness {
+                    residual_projection: None,
+                    ..policy
+                },
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
         Ok(())
     }
 }
