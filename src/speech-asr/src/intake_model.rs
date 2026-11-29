@@ -1,13 +1,13 @@
 //! Source-bound Qwen3-ASR metadata, tokenizer and tensor catalog checks.
 
-use super::{Index, LINEAR_TYPES, Value, invalid};
+use super::{AsrGgufIndex, AsrMetadataValue, LINEAR_TYPES, invalid};
 use crate::{protocol::PromptTokens, tokenizer::Tokenizer};
 use std::io;
 
-impl Index {
+impl AsrGgufIndex {
     pub(super) fn integer(&self, key: &str) -> io::Result<u64> {
         match self.metadata.get(key) {
-            Some(Value::Integer { value, .. }) => Ok(*value),
+            Some(AsrMetadataValue::Integer { value, .. }) => Ok(*value),
             _ => Err(invalid()),
         }
     }
@@ -26,14 +26,16 @@ impl Index {
     )]
     pub(super) fn scalar(&self, prefix: &str, suffix: &str) -> io::Result<f32> {
         match self.metadata.get(&format!("{prefix}.{suffix}")) {
-            Some(Value::Float { kind: 6, value }) if value.is_finite() => Ok(*value as f32),
+            Some(AsrMetadataValue::Float { kind: 6, value }) if value.is_finite() => {
+                Ok(*value as f32)
+            }
             _ => Err(invalid()),
         }
     }
 
     fn uint(&self, key: &str) -> io::Result<u64> {
         match self.metadata.get(key) {
-            Some(Value::Integer { kind: 4, value })
+            Some(AsrMetadataValue::Integer { kind: 4, value })
                 if *value <= u64::from(i32::MAX.unsigned_abs()) =>
             {
                 Ok(*value)
@@ -53,14 +55,14 @@ impl Index {
 
     pub(super) fn text(&self, key: &str) -> io::Result<&str> {
         match self.metadata.get(key) {
-            Some(Value::Text(value)) => Ok(value),
+            Some(AsrMetadataValue::Text(value)) => Ok(value),
             _ => Err(invalid()),
         }
     }
 
     pub(super) fn float(&self, key: &str) -> io::Result<f64> {
         match self.metadata.get(key) {
-            Some(Value::Float { kind: 6, value }) if value.is_finite() => Ok(*value),
+            Some(AsrMetadataValue::Float { kind: 6, value }) if value.is_finite() => Ok(*value),
             _ => Err(invalid()),
         }
     }
@@ -68,14 +70,14 @@ impl Index {
     pub(super) fn boolean(&self, key: &str, default: bool) -> io::Result<bool> {
         match self.metadata.get(key) {
             None => Ok(default),
-            Some(Value::Boolean(value)) => Ok(*value),
+            Some(AsrMetadataValue::Boolean(value)) => Ok(*value),
             _ => Err(invalid()),
         }
     }
 
     fn strings(&self, key: &str) -> io::Result<&[String]> {
         match self.metadata.get(key) {
-            Some(Value::Strings(values)) => Ok(values),
+            Some(AsrMetadataValue::Strings(values)) => Ok(values),
             _ => Err(invalid()),
         }
     }
@@ -96,7 +98,7 @@ impl Index {
     }
 }
 
-pub(super) fn validate(index: &Index) -> io::Result<()> {
+pub(super) fn validate(index: &AsrGgufIndex) -> io::Result<()> {
     if index.text("general.architecture")? != "qwen3_asr"
         || index.text("stt.variant")? != "qwen3-asr-1.7b"
     {
@@ -107,7 +109,7 @@ pub(super) fn validate(index: &Index) -> io::Result<()> {
     validate_catalog(index)
 }
 
-pub(super) fn validate_tokenizer(index: &Index) -> io::Result<()> {
+pub(super) fn validate_tokenizer(index: &AsrGgufIndex) -> io::Result<()> {
     if index.text("tokenizer.ggml.model")? != "gpt2" {
         return Err(invalid());
     }
@@ -145,7 +147,7 @@ pub(super) fn validate_tokenizer(index: &Index) -> io::Result<()> {
         ("tokenizer.ggml.token_type", 5),
     ] {
         if let Some(value) = index.metadata.get(key)
-            && !matches!(value, Value::Array {kind: actual, count} if *actual == kind && *count == vocabulary)
+            && !matches!(value, AsrMetadataValue::Array {kind: actual, count} if *actual == kind && *count == vocabulary)
         {
             return Err(invalid());
         }
@@ -168,10 +170,10 @@ pub(super) fn validate_tokenizer(index: &Index) -> io::Result<()> {
         "tokenizer.ggml.blank_token_id",
     ] {
         match index.metadata.get(key) {
-            None | Some(Value::UnsetToken) if key != "tokenizer.ggml.eos_token_id" => {}
-            Some(Value::Integer { kind: 4, value })
+            None | Some(AsrMetadataValue::UnsetToken) if key != "tokenizer.ggml.eos_token_id" => {}
+            Some(AsrMetadataValue::Integer { kind: 4, value })
                 if *value == u64::from(u32::MAX) && key != "tokenizer.ggml.eos_token_id" => {}
-            Some(Value::Integer { kind: 4 | 5, value })
+            Some(AsrMetadataValue::Integer { kind: 4 | 5, value })
                 if *value < u64::try_from(vocabulary).map_err(|_| invalid())? => {}
             _ => return Err(invalid()),
         }
@@ -189,7 +191,10 @@ pub(super) fn validate_tokenizer(index: &Index) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn prompt_tokens(index: &Index, tokenizer: &Tokenizer) -> io::Result<PromptTokens> {
+pub(super) fn prompt_tokens(
+    index: &AsrGgufIndex,
+    tokenizer: &Tokenizer,
+) -> io::Result<PromptTokens> {
     let id = |piece| tokenizer.find(piece).ok_or_else(invalid);
     let audio = |key| u32::try_from(index.uint(key)?).map_err(|_| invalid());
     // Chat pieces retain the native tokenizer's first occurrence, while the
@@ -213,7 +218,7 @@ pub(super) fn prompt_tokens(index: &Index, tokenizer: &Tokenizer) -> io::Result<
     )
 }
 
-fn validate_frontend(index: &Index) -> io::Result<()> {
+fn validate_frontend(index: &AsrGgufIndex) -> io::Result<()> {
     if index.text("stt.frontend.type")? != "mel"
         || index.positive("stt.frontend.sample_rate")? != 16_000
         || index.positive("stt.frontend.num_mels")?
@@ -246,11 +251,11 @@ fn validate_frontend(index: &Index) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_catalog(index: &Index) -> io::Result<()> {
+fn validate_catalog(index: &AsrGgufIndex) -> io::Result<()> {
     validate_decoder(index, validate_encoder(index)?)
 }
 
-fn validate_encoder(index: &Index) -> io::Result<u64> {
+fn validate_encoder(index: &AsrGgufIndex) -> io::Result<u64> {
     let encoder = |key: &str| index.positive(&format!("stt.qwen3_asr.encoder.{key}"));
     let enc_layers = encoder("n_layers")?;
     let d = encoder("d_model")?;
@@ -320,7 +325,7 @@ fn validate_encoder(index: &Index) -> io::Result<u64> {
     Ok(output)
 }
 
-fn validate_decoder(index: &Index, encoder_output: u64) -> io::Result<()> {
+fn validate_decoder(index: &AsrGgufIndex, encoder_output: u64) -> io::Result<()> {
     let decoder = |key: &str| index.positive(&format!("stt.qwen3_asr.decoder.{key}"));
     let layers = decoder("n_layers")?;
     let hidden = decoder("hidden_size")?;

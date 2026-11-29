@@ -1,7 +1,7 @@
 //! Source-bound CNN/encoder and exact supported frontend metadata intake.
 
 use super::{
-    Index,
+    AsrGgufIndex,
     decoder::{BlockLoader, CancellableLoader, Loader},
     invalid,
 };
@@ -16,7 +16,7 @@ use std::io::{self, Read, Seek};
     clippy::float_cmp,
     reason = "Admit only exact fixed frontend metadata values, never approximate a different model frontend."
 )]
-fn frontend_metadata(index: &Index) -> io::Result<()> {
+fn frontend_metadata(index: &AsrGgufIndex) -> io::Result<()> {
     for (key, expected) in [
         ("type", "mel"),
         ("window", "hann_periodic"),
@@ -91,7 +91,7 @@ fn load_encoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
 }
 
 pub(super) fn load<R: Read + Seek>(
-    index: &Index,
+    index: &AsrGgufIndex,
     source: &mut R,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<(Encoder, Frontend)> {
@@ -117,7 +117,7 @@ pub(super) fn load<R: Read + Seek>(
 
 #[cfg(all(windows, feature = "rust-qualification"))]
 pub(super) fn load_mapped(
-    index: &Index,
+    index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<(Encoder, Frontend)> {
@@ -275,7 +275,7 @@ pub(super) fn load_mapped(
     Ok((Encoder::new(c, weights)?, frontend))
 }
 
-fn validate_encoder_geometry(index: &Index) -> io::Result<(Config, usize)> {
+fn validate_encoder_geometry(index: &AsrGgufIndex) -> io::Result<(Config, usize)> {
     frontend_metadata(index)?;
     let count = |suffix| index.count("stt.qwen3_asr.encoder", suffix);
     let c = Config {
@@ -308,7 +308,7 @@ fn validate_encoder_geometry(index: &Index) -> io::Result<(Config, usize)> {
 }
 
 fn load_encoder_prefix<R: Read + Seek>(
-    index: &Index,
+    index: &AsrGgufIndex,
     loader: &mut Loader<'_, R>,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<(Config, usize, Frontend, [Linear; 3])> {

@@ -32,7 +32,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancel() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -610,7 +610,7 @@ impl Projection {
             self.output.div_ceil(4096)
         };
         for _ in 0..polls {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         packed::multiply_single_into(self.as_weight_matrix(), input, workers, out);
         finite(out)
@@ -634,7 +634,7 @@ impl Projection {
             self.output.div_ceil(4096)
         };
         for _ in 0..polls {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         let best = packed::multiply_single_argmax(self.as_weight_matrix(), input, workers)
             .ok_or_else(invalid)?;
@@ -701,7 +701,7 @@ impl Projection {
             finite(raw_input)?;
         }
         for _ in 0..(batch + self.output) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         if !packed::multiply_batch_prepared_biased_into(
             self.as_weight_matrix(),
@@ -739,7 +739,7 @@ impl Projection {
             return Err(invalid());
         }
         for _ in 0..(batch + self.output) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         packed::multiply_batch_channel_major_into(
             self.as_weight_matrix(),
@@ -771,7 +771,7 @@ impl Projection {
         }
         finite(raw_input)?;
         for _ in 0..(batch + self.output) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         packed::multiply_batch_channel_major_into(
             self.as_weight_matrix(),
@@ -800,7 +800,7 @@ impl Projection {
         }
         finite(input)?;
         for _ in 0..checks {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         let mut targets = pairs.map(|(p, out)| (p.as_weight_matrix(), out));
         packed::multiply_single_group_into(&mut targets, input, workers, scratch);
@@ -833,7 +833,7 @@ impl Projection {
             checks += batch + p.output;
         }
         for _ in 0..checks {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         let mut targets = pairs.map(|(p, bias, out)| (p.as_weight_matrix(), bias, out));
         if !packed::multiply_batch_group_biased_into(
@@ -1705,7 +1705,7 @@ impl Session {
         logits: LogitsTarget<'_>,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let c = self.model.config;
         if self.position >= c.context {
             return Err(invalid());
@@ -1760,7 +1760,7 @@ impl Session {
     ) -> io::Result<()> {
         let model = &self.model;
         let c = model.config;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let kv_width = c.kv_heads * c.head_dim;
         let q_width = c.heads * c.head_dim;
         let ws = &mut self.workspace;
@@ -1797,7 +1797,7 @@ impl Session {
         );
 
         for (layer_idx, (block, state)) in model.blocks.iter().zip(&self.layers).enumerate() {
-            check(cancel)?;
+            check_cancellation(cancel)?;
             forward_into(
                 block,
                 state,
@@ -1842,7 +1842,7 @@ impl Session {
                         .multiply_argmax_into(&ws.single_norm, lm_workers, cancel)?;
             }
         }
-        check(cancel)?;
+        check_cancellation(cancel)?;
         for state in &mut self.layers {
             state.reserve_extra(kv_width)?;
         }
@@ -2032,7 +2032,7 @@ impl Session {
         logits: LogitsTarget<'_>,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let saved_pos = self.position;
         let model = Arc::clone(&self.model);
         let c = model.config;
@@ -2076,7 +2076,7 @@ impl Session {
         rows: usize,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let saved_pos = self.position;
         let model = Arc::clone(&self.model);
         let c = model.config;
@@ -2183,7 +2183,7 @@ fn prefill_rows_inner(
         PrefillSource::Prompt { prompt, audio } => {
             let range = prompt.audio_rows();
             for (pos, &id) in prompt.ids().iter().enumerate() {
-                check(cancel)?;
+                check_cancellation(cancel)?;
                 let dst = &mut ws.batch_a[pos * hidden..(pos + 1) * hidden];
                 if range.contains(&pos) {
                     let start = (pos - range.start) * hidden;
@@ -2196,14 +2196,14 @@ fn prefill_rows_inner(
         }
         PrefillSource::Tokens(ids) => {
             for (pos, &id) in ids.iter().enumerate() {
-                check(cancel)?;
+                check_cancellation(cancel)?;
                 let dst = &mut ws.batch_a[pos * hidden..(pos + 1) * hidden];
                 let token_id = usize::try_from(id).map_err(|_| invalid())?;
                 model.embedding.row_into(token_id, dst)?;
             }
         }
         PrefillSource::Audio { audio, .. } => {
-            check(cancel)?;
+            check_cancellation(cancel)?;
             ws.batch_a[..total * hidden].copy_from_slice(audio);
         }
     }
@@ -2234,7 +2234,7 @@ fn prefill_rows_inner(
         &mut ws.rope_cos,
     );
     for (layer_idx, (block, state)) in model.blocks.iter().zip(layers.iter_mut()).enumerate() {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         rms_batch(
             &ws.batch_a,
             &mut ws.batch_norm,
@@ -2288,7 +2288,7 @@ fn prefill_rows_inner(
         );
 
         for _ in 0..(total * c.heads) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         prefill_causal_attention_hm(
             &ws.batch_q,
@@ -2412,7 +2412,7 @@ fn prefill_rows_inner(
                 .multiply_argmax_into(&ws.single_norm, workers, cancel)?;
         }
     }
-    check(cancel)?;
+    check_cancellation(cancel)?;
     Ok(())
 }
 
@@ -3224,7 +3224,7 @@ fn attend_into(
     }
     if workers > 1 && c.kv_heads > 1 && position >= 32 {
         for _ in 0..c.heads {
-            check(cancel)?;
+            check_cancellation(cancel)?;
         }
         row_workers::try_run_aligned(output, workers, group_width, &|elem_off, out_chunk| {
             let kv_start = elem_off / group_width;
@@ -3254,12 +3254,12 @@ fn attend_into(
                 Ok(())
             })
         })?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
     } else {
         let row_scores = scores.get_mut(..group_scores_len).ok_or_else(invalid)?;
         for kv_head in 0..c.kv_heads {
             for _ in 0..gqa_group {
-                check(cancel)?;
+                check_cancellation(cancel)?;
             }
             let offset = kv_head * c.head_dim;
             let q_group = &query[kv_head * group_width..(kv_head + 1) * group_width];

@@ -1,6 +1,6 @@
 //! Independently assembled GGUF wire/layout cases; no native engine or model.
 
-use super::{Index, Tensor, Value, invalid, model, validate};
+use super::{AsrGgufIndex, AsrMetadataValue, TensorEntry, invalid, model, validate};
 use std::io::{self, Cursor};
 
 fn text(output: &mut Vec<u8>, value: &str) {
@@ -70,7 +70,7 @@ fn wire(
     output
 }
 
-fn parse(bytes: Vec<u8>) -> io::Result<Index> {
+fn parse(bytes: Vec<u8>) -> io::Result<AsrGgufIndex> {
     let length = u64::try_from(bytes.len()).map_err(|_| invalid())?;
     super::read_index(&mut Cursor::new(bytes), length, &mut || false)
 }
@@ -151,7 +151,7 @@ fn rust_asr_intake_cancellation_interrupts_buffered_metadata_and_allows_fresh_in
     assert_eq!(polls, 50);
     let index = super::read_index(&mut source, length, &mut || false)?;
     assert!(
-        matches!(index.metadata.get("tokens"), Some(Value::Strings(tokens)) if tokens.len() == 200)
+        matches!(index.metadata.get("tokens"), Some(AsrMetadataValue::Strings(tokens)) if tokens.len() == 200)
     );
     assert_eq!(index.tensors["weight"].bytes, 4);
     Ok(())
@@ -233,7 +233,7 @@ fn rust_asr_intake_rejects_invalid_utf8_nested_arrays_and_boolean_values() {
     }
 }
 
-fn tokenizer() -> io::Result<Index> {
+fn tokenizer() -> io::Result<AsrGgufIndex> {
     let tokens = [
         "<|im_start|>",
         "<|im_end|>",
@@ -272,24 +272,27 @@ fn rust_asr_intake_checks_tokenizer_ids_table_types_and_merge_boundaries() -> io
     for (key, value) in [
         (
             "tokenizer.ggml.eos_token_id",
-            Value::Integer { kind: 4, value: 13 },
+            AsrMetadataValue::Integer { kind: 4, value: 13 },
         ),
         (
             "tokenizer.ggml.eos_token_id",
-            Value::Integer { kind: 10, value: 1 },
+            AsrMetadataValue::Integer { kind: 10, value: 1 },
         ),
-        ("tokenizer.ggml.scores", Value::Array { kind: 5, count: 13 }),
+        (
+            "tokenizer.ggml.scores",
+            AsrMetadataValue::Array { kind: 5, count: 13 },
+        ),
         (
             "tokenizer.ggml.token_type",
-            Value::Array { kind: 5, count: 12 },
+            AsrMetadataValue::Array { kind: 5, count: 12 },
         ),
         (
             "tokenizer.ggml.merges",
-            Value::Strings(vec!["nosplit".into()]),
+            AsrMetadataValue::Strings(vec!["nosplit".into()]),
         ),
         (
             "stt.qwen3_asr.audio_token_id",
-            Value::Integer { kind: 4, value: 7 },
+            AsrMetadataValue::Integer { kind: 4, value: 7 },
         ),
     ] {
         let before = index.metadata.insert(key.into(), value);
@@ -306,7 +309,8 @@ fn rust_asr_intake_checks_tokenizer_ids_table_types_and_merge_boundaries() -> io
 fn rust_asr_intake_prompt_preserves_declared_audio_ids_with_duplicate_spellings() -> io::Result<()>
 {
     let mut index = tokenizer()?;
-    let Some(Value::Strings(tokens)) = index.metadata.get_mut("tokenizer.ggml.tokens") else {
+    let Some(AsrMetadataValue::Strings(tokens)) = index.metadata.get_mut("tokenizer.ggml.tokens")
+    else {
         return Err(invalid());
     };
     tokens.extend(
@@ -328,7 +332,7 @@ fn rust_asr_intake_prompt_preserves_declared_audio_ids_with_duplicate_spellings(
     ] {
         index
             .metadata
-            .insert(key.into(), Value::Integer { kind: 4, value });
+            .insert(key.into(), AsrMetadataValue::Integer { kind: 4, value });
     }
     model::validate_tokenizer(&index)?;
     // Native build_prompt_tokens uses metadata audio IDs, while chat-role
@@ -397,12 +401,14 @@ fn rust_asr_intake_complete_validation_rejects_partial_and_non_qwen_models() -> 
     let length = u64::try_from(bytes.len()).map_err(|_| invalid())?;
     assert!(validate(&mut Cursor::new(bytes), length).is_err());
     let mut index = tokenizer()?;
-    index
-        .metadata
-        .insert("general.architecture".into(), Value::Text("whisper".into()));
-    index
-        .metadata
-        .insert("stt.variant".into(), Value::Text("qwen3-asr-1.7b".into()));
+    index.metadata.insert(
+        "general.architecture".into(),
+        AsrMetadataValue::Text("whisper".into()),
+    );
+    index.metadata.insert(
+        "stt.variant".into(),
+        AsrMetadataValue::Text("qwen3-asr-1.7b".into()),
+    );
     assert!(model::validate(&index).is_err());
     Ok(())
 }
@@ -410,13 +416,15 @@ fn rust_asr_intake_complete_validation_rejects_partial_and_non_qwen_models() -> 
 #[test]
 fn rust_asr_intake_accepts_signed_unset_optional_token_without_weakening_eos() -> io::Result<()> {
     let mut index = tokenizer()?;
-    index
-        .metadata
-        .insert("tokenizer.ggml.unknown_token_id".into(), Value::UnsetToken);
+    index.metadata.insert(
+        "tokenizer.ggml.unknown_token_id".into(),
+        AsrMetadataValue::UnsetToken,
+    );
     model::validate_tokenizer(&index)?;
-    index
-        .metadata
-        .insert("tokenizer.ggml.eos_token_id".into(), Value::UnsetToken);
+    index.metadata.insert(
+        "tokenizer.ggml.eos_token_id".into(),
+        AsrMetadataValue::UnsetToken,
+    );
     assert!(model::validate_tokenizer(&index).is_err());
     Ok(())
 }
@@ -449,7 +457,7 @@ fn rust_asr_intake_declared_tensor_blocks_have_independent_byte_sizes() -> io::R
     Ok(())
 }
 
-fn catalog_metadata(index: &mut Index) {
+fn catalog_metadata(index: &mut AsrGgufIndex) {
     for (key, value) in [
         ("general.architecture", "qwen3_asr"),
         ("stt.variant", "qwen3-asr-1.7b"),
@@ -459,7 +467,9 @@ fn catalog_metadata(index: &mut Index) {
         ("stt.frontend.window", "hann_periodic"),
         ("stt.frontend.normalize", "per_utterance"),
     ] {
-        index.metadata.insert(key.into(), Value::Text(value.into()));
+        index
+            .metadata
+            .insert(key.into(), AsrMetadataValue::Text(value.into()));
     }
     for (key, value) in [
         ("encoder.n_layers", 1),
@@ -486,7 +496,7 @@ fn catalog_metadata(index: &mut Index) {
     ] {
         index.metadata.insert(
             format!("stt.qwen3_asr.{key}"),
-            Value::Integer { kind: 4, value },
+            AsrMetadataValue::Integer { kind: 4, value },
         );
     }
     for (key, value) in [
@@ -498,7 +508,7 @@ fn catalog_metadata(index: &mut Index) {
     ] {
         index.metadata.insert(
             format!("stt.frontend.{key}"),
-            Value::Integer { kind: 4, value },
+            AsrMetadataValue::Integer { kind: 4, value },
         );
     }
     for (key, value) in [
@@ -511,11 +521,11 @@ fn catalog_metadata(index: &mut Index) {
     ] {
         index
             .metadata
-            .insert(key.into(), Value::Float { kind: 6, value });
+            .insert(key.into(), AsrMetadataValue::Float { kind: 6, value });
     }
 }
 
-fn complete_catalog() -> io::Result<Index> {
+fn complete_catalog() -> io::Result<AsrGgufIndex> {
     let mut index = tokenizer()?;
     catalog_metadata(&mut index);
     // One miniature source-catalog case with hand-selected dimensions. It is
@@ -566,7 +576,7 @@ fn complete_catalog() -> io::Result<Index> {
     ] {
         index.tensors.insert(
             name.into(),
-            Tensor {
+            TensorEntry {
                 shape: shape.to_vec(),
                 kind: 0,
                 offset: 0,
@@ -595,16 +605,16 @@ fn rust_asr_intake_catalog_checks_complete_shapes_types_and_cross_field_state() 
     }
     index.metadata.insert(
         "stt.qwen3_asr.decoder.n_kv_heads".into(),
-        Value::Integer { kind: 4, value: 3 },
+        AsrMetadataValue::Integer { kind: 4, value: 3 },
     );
     assert!(model::validate(&index).is_err());
     index.metadata.insert(
         "stt.qwen3_asr.decoder.n_kv_heads".into(),
-        Value::Integer { kind: 4, value: 1 },
+        AsrMetadataValue::Integer { kind: 4, value: 1 },
     );
     index.metadata.insert(
         "stt.qwen3_asr.decoder.tie_word_embeddings".into(),
-        Value::Boolean(false),
+        AsrMetadataValue::Boolean(false),
     );
     assert!(model::validate(&index).is_err());
     Ok(())

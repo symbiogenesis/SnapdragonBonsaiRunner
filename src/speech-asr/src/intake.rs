@@ -32,7 +32,7 @@ fn invalid() -> io::Error {
 }
 
 #[derive(Debug)]
-enum Value {
+enum AsrMetadataValue {
     Integer { kind: u32, value: u64 },
     Float { kind: u32, value: f64 },
     Boolean(bool),
@@ -44,21 +44,21 @@ enum Value {
 }
 
 #[derive(Debug)]
-struct Tensor {
+struct TensorEntry {
     shape: Vec<u64>,
     kind: u32,
     offset: u64,
     bytes: u64,
 }
 
-struct Index {
-    metadata: BTreeMap<String, Value>,
-    tensors: BTreeMap<String, Tensor>,
+struct AsrGgufIndex {
+    metadata: BTreeMap<String, AsrMetadataValue>,
+    tensors: BTreeMap<String, TensorEntry>,
 }
 
 const LINEAR_TYPES: &[u32] = &[0, 1, 2, 3, 6, 7, 8, 12, 13, 14, 30];
 
-fn check_cancel(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
+fn check_cancellation(cancel: &mut (impl FnMut() -> bool + ?Sized)) -> io::Result<()> {
     if cancel() {
         Err(io::Error::from(io::ErrorKind::Interrupted))
     } else {
@@ -96,48 +96,51 @@ const fn asr_index_policy(metadata_budget: usize) -> bonsai_gguf::IndexPolicy<'s
     }
 }
 
-fn signed(kind: u32, value: i64) -> Value {
+fn map_signed_metadata(kind: u32, value: i64) -> AsrMetadataValue {
     if kind == 5 && value == -1 {
-        return Value::UnsetToken;
+        return AsrMetadataValue::UnsetToken;
     }
-    u64::try_from(value).map_or(Value::Other, |value| Value::Integer { kind, value })
+    u64::try_from(value).map_or(AsrMetadataValue::Other, |value| AsrMetadataValue::Integer {
+        kind,
+        value,
+    })
 }
 
-fn map_index_value(entry: bonsai_gguf::IndexValue) -> Value {
+fn map_index_value(entry: bonsai_gguf::IndexValue) -> AsrMetadataValue {
     use bonsai_gguf::{IndexValue, MetadataArray, MetadataValue};
     match entry {
         IndexValue::Metadata(meta) => match meta {
-            MetadataValue::U8(v) => Value::Integer {
+            MetadataValue::U8(v) => AsrMetadataValue::Integer {
                 kind: 0,
                 value: u64::from(v),
             },
-            MetadataValue::I8(v) => signed(1, i64::from(v)),
-            MetadataValue::U16(v) => Value::Integer {
+            MetadataValue::I8(v) => map_signed_metadata(1, i64::from(v)),
+            MetadataValue::U16(v) => AsrMetadataValue::Integer {
                 kind: 2,
                 value: u64::from(v),
             },
-            MetadataValue::I16(v) => signed(3, i64::from(v)),
-            MetadataValue::U32(v) => Value::Integer {
+            MetadataValue::I16(v) => map_signed_metadata(3, i64::from(v)),
+            MetadataValue::U32(v) => AsrMetadataValue::Integer {
                 kind: 4,
                 value: u64::from(v),
             },
-            MetadataValue::I32(v) => signed(5, i64::from(v)),
-            MetadataValue::F32(v) => Value::Float {
+            MetadataValue::I32(v) => map_signed_metadata(5, i64::from(v)),
+            MetadataValue::F32(v) => AsrMetadataValue::Float {
                 kind: 6,
                 value: f64::from(v),
             },
-            MetadataValue::Bool(v) => Value::Boolean(v),
-            MetadataValue::String(v) => Value::Text(v),
-            MetadataValue::U64(v) => Value::Integer { kind: 10, value: v },
-            MetadataValue::I64(v) => signed(11, v),
-            MetadataValue::F64(v) => Value::Float { kind: 12, value: v },
-            MetadataValue::Array(MetadataArray::String(v)) => Value::Strings(v),
-            MetadataValue::Array(_) => Value::Other,
+            MetadataValue::Bool(v) => AsrMetadataValue::Boolean(v),
+            MetadataValue::String(v) => AsrMetadataValue::Text(v),
+            MetadataValue::U64(v) => AsrMetadataValue::Integer { kind: 10, value: v },
+            MetadataValue::I64(v) => map_signed_metadata(11, v),
+            MetadataValue::F64(v) => AsrMetadataValue::Float { kind: 12, value: v },
+            MetadataValue::Array(MetadataArray::String(v)) => AsrMetadataValue::Strings(v),
+            MetadataValue::Array(_) => AsrMetadataValue::Other,
         },
         IndexValue::SkippedArray {
             element_type_id,
             count,
-        } => Value::Array {
+        } => AsrMetadataValue::Array {
             kind: element_type_id,
             count,
         },
@@ -153,7 +156,7 @@ fn read_index(
     source: &mut (impl Read + Seek),
     length: u64,
     cancel: &mut impl FnMut() -> bool,
-) -> io::Result<Index> {
+) -> io::Result<AsrGgufIndex> {
     read_index_with_budget(source, length, MAX_METADATA, cancel)
 }
 
@@ -172,11 +175,11 @@ fn assert_zero_range(
     if length == 0 {
         return Ok(());
     }
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     source.seek(SeekFrom::Start(start))?;
     let mut buf = [0_u8; 4096];
     while length > 0 {
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         let take = usize::try_from(length.min(4096)).map_err(|_| invalid())?;
         source.read_exact(&mut buf[..take])?;
         if buf[..take].iter().any(|&byte| byte != 0) {
@@ -249,7 +252,7 @@ fn gguf_descriptors_end(
     alignment: u64,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<u64> {
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     source.seek(SeekFrom::Start(0))?;
     let mut cursor = HeaderCursor {
         reader: io::BufReader::new(source),
@@ -260,7 +263,7 @@ fn gguf_descriptors_end(
     let tensor_count = cursor.read_u64()?;
     let kv_count = cursor.read_u64()?;
     for _ in 0..kv_count {
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         cursor.skip_str()?;
         let kind = cursor.read_u32()?;
         match kind {
@@ -270,7 +273,7 @@ fn gguf_descriptors_end(
                 let count = cursor.read_u64()?;
                 if elem == 8 {
                     for _ in 0..count {
-                        check_cancel(cancel)?;
+                        check_cancellation(cancel)?;
                         cursor.skip_str()?;
                     }
                 } else {
@@ -286,7 +289,7 @@ fn gguf_descriptors_end(
         }
     }
     for _ in 0..tensor_count {
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         cursor.skip_str()?;
         let n_dims = u64::from(cursor.read_u32()?);
         let tail = n_dims
@@ -359,7 +362,7 @@ fn read_index_with_budget(
     length: u64,
     budget: usize,
     cancel: &mut impl FnMut() -> bool,
-) -> io::Result<Index> {
+) -> io::Result<AsrGgufIndex> {
     let parsed =
         bonsai_gguf::read_index_cancellable(source, length, &asr_index_policy(budget), cancel)
             .map_err(|err| {
@@ -381,7 +384,7 @@ fn read_index_with_budget(
         .map(|(name, tensor)| {
             (
                 name,
-                Tensor {
+                TensorEntry {
                     shape: tensor.dimensions,
                     kind: tensor.type_id,
                     offset: tensor.offset,
@@ -390,7 +393,7 @@ fn read_index_with_budget(
             )
         })
         .collect();
-    Ok(Index { metadata, tensors })
+    Ok(AsrGgufIndex { metadata, tensors })
 }
 
 pub(super) fn decoder(
@@ -401,7 +404,7 @@ pub(super) fn decoder(
 ) -> io::Result<crate::decoder::Model> {
     let index = read_index(source, length, cancel)?;
     model::validate(&index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     decoder::load(&index, source, precision, cancel)
 }
 
@@ -412,7 +415,7 @@ pub(super) fn encoder(
 ) -> io::Result<(crate::encoder::Encoder, crate::frontend::Frontend)> {
     let index = read_index(source, length, cancel)?;
     model::validate(&index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     encoder::load(&index, source, cancel)
 }
 
@@ -423,7 +426,7 @@ pub(super) fn tokenizer(
 ) -> io::Result<(crate::tokenizer::Tokenizer, crate::protocol::PromptTokens)> {
     let mut index = read_index(source, length, cancel)?;
     model::validate(&index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     load_tokenizer(&mut index, cancel)
 }
 
@@ -442,11 +445,11 @@ pub(super) fn load_artifacts(
 )> {
     let mut index = read_index(source, length, cancel)?;
     model::validate(&index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let (tokenizer, prompt_tokens) = load_tokenizer(&mut index, cancel)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let (encoder, frontend) = encoder::load(&index, source, cancel)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let decoder = decoder::load(&index, source, precision, cancel)?;
     Ok((tokenizer, prompt_tokens, encoder, frontend, decoder))
 }
@@ -467,9 +470,9 @@ pub(super) fn load_artifacts_mapped(
     let mut cursor = io::Cursor::new(mapping.as_slice());
     let mut index = read_index(&mut cursor, length, cancel)?;
     model::validate(&index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let (tokens, merges, eos) = take_tokenizer_inputs(&mut index)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let cancelled = std::sync::atomic::AtomicBool::new(false);
     let (tokenizer_res, encoder_res, decoder_res) = std::thread::scope(|scope| {
         let tokenizer_handle =
@@ -493,7 +496,7 @@ pub(super) fn load_artifacts_mapped(
             .unwrap_or_else(|_| Err(io::Error::other("ASR encoder intake thread panicked.")));
         (tokenizer_res, encoder_res, decoder_res)
     });
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let tokenizer = tokenizer_res?;
     let (encoder, frontend) = encoder_res?;
     let decoder = decoder_res?;
@@ -501,19 +504,21 @@ pub(super) fn load_artifacts_mapped(
     Ok((tokenizer, prompt_tokens, encoder, frontend, decoder))
 }
 
-fn take_tokenizer_inputs(index: &mut Index) -> io::Result<(Vec<String>, Vec<String>, u32)> {
-    if let Some(Value::Text(pre)) = index.metadata.get("tokenizer.ggml.pre")
+fn take_tokenizer_inputs(index: &mut AsrGgufIndex) -> io::Result<(Vec<String>, Vec<String>, u32)> {
+    if let Some(AsrMetadataValue::Text(pre)) = index.metadata.get("tokenizer.ggml.pre")
         && !matches!(pre.as_str(), "" | "qwen2")
     {
         return Err(invalid());
     }
-    let Some(Value::Strings(tokens)) = index.metadata.remove("tokenizer.ggml.tokens") else {
+    let Some(AsrMetadataValue::Strings(tokens)) = index.metadata.remove("tokenizer.ggml.tokens")
+    else {
         return Err(invalid());
     };
-    let Some(Value::Strings(merges)) = index.metadata.remove("tokenizer.ggml.merges") else {
+    let Some(AsrMetadataValue::Strings(merges)) = index.metadata.remove("tokenizer.ggml.merges")
+    else {
         return Err(invalid());
     };
-    let Some(Value::Integer { value: eos, .. }) =
+    let Some(AsrMetadataValue::Integer { value: eos, .. }) =
         index.metadata.remove("tokenizer.ggml.eos_token_id")
     else {
         return Err(invalid());
@@ -522,12 +527,12 @@ fn take_tokenizer_inputs(index: &mut Index) -> io::Result<(Vec<String>, Vec<Stri
 }
 
 fn load_tokenizer(
-    index: &mut Index,
+    index: &mut AsrGgufIndex,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<(crate::tokenizer::Tokenizer, crate::protocol::PromptTokens)> {
     let (tokens, merges, eos) = take_tokenizer_inputs(index)?;
     let tokenizer = crate::tokenizer::Tokenizer::from_tables(tokens, merges, eos)?;
-    check_cancel(cancel)?;
+    check_cancellation(cancel)?;
     let prompt = model::prompt_tokens(index, &tokenizer)?;
     Ok((tokenizer, prompt))
 }

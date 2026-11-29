@@ -2,7 +2,9 @@
 
 use std::io::{self, BufWriter, Write};
 
-use super::{Binding, Tolerance, Tolerances, WireSink, check_cancel, invalid, valid_header_inputs};
+use super::{
+    Binding, Tolerance, Tolerances, WireSink, check_cancellation, invalid, valid_header_inputs,
+};
 use crate::{
     engine::{LayerKvCache, TOTAL_CODE_GROUPS},
     observation::{Observation, Phase, PredictorObservation, TalkerObservation},
@@ -419,9 +421,9 @@ impl<W: Write> CaptureWriter<W> {
         }
         let stage = self.stage;
         self.stage = Stage::Failed;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         let next = self.event(stage, event, cancel)?;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         self.events = self.events.checked_add(1).ok_or_else(invalid)?;
         self.stage = next;
         Ok(())
@@ -446,11 +448,11 @@ impl<W: Write> CaptureWriter<W> {
             return Err(invalid());
         }
         self.stage = Stage::Failed;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         self.output.write_all(&[255])?;
         self.number(self.events)?;
         self.output.flush()?;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         self.output
             .into_inner()
             .map_err(io::IntoInnerError::into_error)
@@ -635,7 +637,7 @@ impl<W: Write> CaptureWriter<W> {
                     return Err(invalid());
                 }
                 for chunk in samples.chunks(4096) {
-                    check_cancel(cancel)?;
+                    check_cancellation(cancel)?;
                     if chunk.iter().any(|value| !value.is_finite()) {
                         return Err(invalid());
                     }
@@ -698,7 +700,7 @@ impl<W: Write> CaptureWriter<W> {
         let values = positions.checked_mul(layout.kv_width).ok_or_else(invalid)?;
         self.number(cache.len())?;
         for index in 0..cache.len() {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             self.number(index)?;
             self.number(positions)?;
             match cache.view(index) {
@@ -745,13 +747,13 @@ impl<W: Write> CaptureWriter<W> {
         match rows {
             Rows::Contiguous { values, .. } => {
                 for row in values.chunks(width) {
-                    check_cancel(cancel)?;
+                    check_cancellation(cancel)?;
                     self.floats(row, cancel)?;
                 }
             }
             Rows::Rust(rows) => {
                 for row in rows {
-                    check_cancel(cancel)?;
+                    check_cancellation(cancel)?;
                     self.floats(row, cancel)?;
                 }
             }

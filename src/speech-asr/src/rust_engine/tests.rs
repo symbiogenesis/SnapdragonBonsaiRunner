@@ -575,7 +575,7 @@ fn live_capture_becomes_sticky_failed_after_chunk_error() -> io::Result<()> {
     let mut capture = rec.begin_live_capture(&mut || false)?;
     let total_samples = super::LIVE_CHUNK_SAMPLES + super::MIN_TAIL_SAMPLES;
     let pcm = vec![0.0_f32; total_samples];
-    // Compute how many `check(cancel)` calls happen before entering chunk processing
+    // Compute how many `check_cancellation(cancel)` calls happen before entering chunk processing
     // (1 at start of `push_pcm` + `ceil(total_samples / 4096)` during PCM range validation).
     let validation_checks = 1 + total_samples.div_ceil(4096);
     let mut calls = 0_usize;

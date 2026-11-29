@@ -157,7 +157,7 @@ impl Request {
     }
 }
 
-fn input(bytes: Vec<u8>, maximum: usize) -> io::Result<String> {
+fn parse_request_text(bytes: Vec<u8>, maximum: usize) -> io::Result<String> {
     let text = String::from_utf8(bytes).map_err(|_| invalid())?;
     if text.trim().is_empty()
         || text.contains('\0')
@@ -224,8 +224,8 @@ fn prepare_case(
     let text_guard = request.verify(&case.text)?;
     let voice_guard = request.verify(&case.voice)?;
     let packet_guard = request.verify(&case.packet)?;
-    let text = input(bounded_bytes(text_guard.path(), 8192)?, 2048)?;
-    let voice = input(bounded_bytes(voice_guard.path(), 4096)?, 1024)?;
+    let text = parse_request_text(bounded_bytes(text_guard.path(), 8192)?, 2048)?;
+    let voice = parse_request_text(bounded_bytes(voice_guard.path(), 4096)?, 1024)?;
     let binding = Binding {
         reference: request.reference.provider()?,
         candidate: request.candidate.provider()?,

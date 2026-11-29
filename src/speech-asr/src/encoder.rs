@@ -39,7 +39,7 @@ fn invalid() -> io::Error {
 fn finite(values: &[f32]) -> io::Result<()> {
     packed::ensure_finite(values, invalid)
 }
-fn check(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancel() {
         Err(io::Error::from(io::ErrorKind::Interrupted))
     } else {
@@ -519,7 +519,7 @@ impl Encoder {
             return Err(invalid());
         }
         finite(mel)?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let mut rows = zeros(layout.audio_rows * c.hidden)?;
         let mut conv_scratch = Vec::new();
         let mut prepared = PreparedBatch::default();
@@ -539,7 +539,7 @@ impl Encoder {
             .clamp(1, 8)
             .min(layout.chunks);
         for chunk_start in (0..layout.chunks).step_by(chunk_batch) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
             let g_chunks = (layout.chunks - chunk_start).min(chunk_batch);
             ensure_buffer(&mut image_a, g_chunks * c.mel_bins * layout.mel_per_chunk)?;
             for g in 0..g_chunks {
@@ -601,7 +601,7 @@ impl Encoder {
                     let chunk_flat =
                         &mut flat_in[row_offset * flat_dim..(row_offset + retained) * flat_dim];
                     for time in 0..retained {
-                        check(cancel)?;
+                        check_cancellation(cancel)?;
                         let dst = &mut chunk_flat[time * flat_dim..(time + 1) * flat_dim];
                         for (cf, slot) in dst.iter_mut().enumerate() {
                             let ch = cf / height;
@@ -1265,7 +1265,7 @@ fn convolve_batch_into_with_threads(
         .ok_or_else(invalid)?;
     let patch_width = 9 * channels;
     for _ in 0..total_patches {
-        check(cancel)?;
+        check_cancellation(cancel)?;
     }
     let hw = height.checked_mul(width).ok_or_else(invalid)?;
     let input_len = channels
@@ -1319,7 +1319,7 @@ fn convolve_batch_into_with_threads(
         let out_used = &mut output[..out_channels * total_patches];
 
         for tile_start in (0..total_patches).step_by(CONV_TILE_PATCHES) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
             let tile_len = (total_patches - tile_start).min(CONV_TILE_PATCHES);
             let tile_buf = &mut scratch[..tile_len * ic_row_stride];
             if patch_width > 0 {
@@ -1651,7 +1651,7 @@ fn transform_block(
     workers: usize,
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<()> {
-    check(cancel)?;
+    check_cancellation(cancel)?;
     block
         .attention_norm
         .apply_batch(rows, norm_buf, c.hidden, workers)?;
@@ -1677,7 +1677,7 @@ fn transform_block(
     )?;
 
     for _ in 0..(num_rows * c.heads) {
-        check(cancel)?;
+        check_cancellation(cancel)?;
     }
     let (q_ref, kv_ref) = qkv.split_at(part);
     let (k_ref, v_ref) = kv_ref.split_at(part);
@@ -1785,7 +1785,7 @@ fn attention(
     let mut output = zeros(row_width)?;
     let mut scores = zeros(num_rows)?;
     for head in 0..heads {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let offset = head * head_dim;
         attention_head_bidirectional(
             &query[offset..offset + head_dim],

@@ -1,7 +1,8 @@
 //! Admission controls use literal model identities and budget boundaries; no model executes.
 
 use super::{
-    Request, arguments, hexadecimal, input, model_artifacts, request_digest, retained_schedule,
+    Request, arguments, hexadecimal, model_artifacts, parse_request_text, request_digest,
+    retained_schedule,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -150,16 +151,16 @@ fn rust_tts_consumer_binds_literal_q8_q4_models_and_lossless_private_input() -> 
     assert_ne!(q4_lock, lock);
     assert_eq!(q4[2].sha256, models[2].sha256);
     let text = "  日本語\n🙂  ";
-    assert_eq!(input(text.as_bytes().to_vec(), 2048)?, text);
+    assert_eq!(parse_request_text(text.as_bytes().to_vec(), 2048)?, text);
     for bytes in [
         vec![],
         vec![0xff],
         b" \r\n ".to_vec(),
         b"hello\0voice".to_vec(),
     ] {
-        assert!(input(bytes, 2048).is_err());
+        assert!(parse_request_text(bytes, 2048).is_err());
     }
-    assert!(input("🙂".repeat(1025).into_bytes(), 1024).is_err());
+    assert!(parse_request_text("🙂".repeat(1025).into_bytes(), 1024).is_err());
     // Literal length-prefixed byte stream: u64(1), 'a', u64(2), 'bc'.
     let original = vec![
         1, 0, 0, 0, 0, 0, 0, 0, b'a', 2, 0, 0, 0, 0, 0, 0, 0, b'b', b'c',

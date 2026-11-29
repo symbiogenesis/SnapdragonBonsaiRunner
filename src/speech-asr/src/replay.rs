@@ -139,7 +139,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancel(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancel() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -229,7 +229,7 @@ trait WireSink {
     ) -> io::Result<()> {
         self.number(values.len())?;
         for (chunk_index, chunk) in values.chunks(4096).enumerate() {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             self.float_chunk(chunk, tolerance, chunk_index * 4096)?;
         }
         Ok(())
@@ -343,7 +343,7 @@ impl<R: Read> Replay<R> {
                 self.number(words.len())?;
                 let mut widened = [0.0_f32; 4096];
                 for (chunk_index, chunk) in words.chunks(4096).enumerate() {
-                    check_cancel(cancel)?;
+                    check_cancellation(cancel)?;
                     let slice = &mut widened[..chunk.len()];
                     crate::packed::widen_f16_slice(chunk, slice);
                     self.float_chunk(slice, tolerance, chunk_index * 4096)?;
@@ -448,21 +448,21 @@ impl<R: Read> Replay<R> {
     }
 
     fn finish(mut self, transcript: &str, cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         if self.stage != Stage::Decoder || self.generation == 0 || transcript.len() > MAX_TEXT {
             return Err(invalid());
         }
         self.bytes(&[5])?;
         self.number(self.generation)?;
         self.number(transcript.len())?;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         for chunk in transcript.as_bytes().chunks(1024) {
             self.bytes(chunk)?;
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
         }
         let mut tail = [0];
         let tail_bytes = self.input.read(&mut tail)?;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         if tail_bytes != 0 {
             return Err(invalid());
         }

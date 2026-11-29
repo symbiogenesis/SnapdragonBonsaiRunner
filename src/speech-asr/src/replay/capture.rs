@@ -6,7 +6,8 @@ use std::{
 };
 
 use super::{
-    Binding, Stage, Tolerance, Tolerances, WireSink, check_cancel, invalid, valid_header_inputs,
+    Binding, Stage, Tolerance, Tolerances, WireSink, check_cancellation, invalid,
+    valid_header_inputs,
 };
 
 /// Independently reviewed model geometry, supplied before any observation.
@@ -162,7 +163,7 @@ impl<W: Write> CaptureWriter<W> {
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
         self.record(Stage::Frontend, |capture| {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             if !(1..=3000).contains(&frames) || values.len() != frames * crate::frontend::MEL_BINS {
                 return Err(invalid());
             }
@@ -185,7 +186,7 @@ impl<W: Write> CaptureWriter<W> {
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
         self.record(Stage::Encoder, |capture| {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             if !(1..=8192).contains(&rows) || values.len() != rows * capture.layout.encoder_width {
                 return Err(invalid());
             }
@@ -211,7 +212,7 @@ impl<W: Write> CaptureWriter<W> {
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
         self.record(Stage::Prompt, |capture| {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             if ids.is_empty()
                 || ids.len() > 8192 - 256
                 || audio.start >= audio.end
@@ -226,7 +227,7 @@ impl<W: Write> CaptureWriter<W> {
             capture.output.write_all(&[3])?;
             capture.number(ids.len())?;
             for chunk in ids.chunks(4096) {
-                check_cancel(cancel)?;
+                check_cancellation(cancel)?;
                 for id in chunk {
                     capture.output.write_all(&id.to_le_bytes())?;
                 }
@@ -250,7 +251,7 @@ impl<W: Write> CaptureWriter<W> {
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
         self.record(Stage::Decoder, |capture| {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             let positions = capture
                 .prompt_positions
                 .checked_add(capture.generation)
@@ -292,7 +293,7 @@ impl<W: Write> CaptureWriter<W> {
                 capture.cache_values(layer.keys, cancel)?;
                 capture.cache_values(layer.values, cancel)?;
             }
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             capture.eos = snapshot.token == capture.layout.eos_token;
             capture.generation += 1;
             Ok(())
@@ -316,7 +317,7 @@ impl<W: Write> CaptureWriter<W> {
     ) -> io::Result<W> {
         let transcript = result?;
         self.record(Stage::Decoder, |capture| {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             if !capture.eos || capture.generation == 0 {
                 return Err(invalid());
             }
@@ -325,11 +326,11 @@ impl<W: Write> CaptureWriter<W> {
             capture.number(capture.generation)?;
             capture.number(transcript.len())?;
             for chunk in transcript.as_bytes().chunks(1024) {
-                check_cancel(cancel)?;
+                check_cancellation(cancel)?;
                 capture.output.write_all(chunk)?;
             }
             capture.output.flush()?;
-            check_cancel(cancel)
+            check_cancellation(cancel)
         })?;
         self.output
             .into_inner()
@@ -368,7 +369,7 @@ impl<W: Write> CaptureWriter<W> {
             CacheValues::F16(words) => {
                 self.number(words.len())?;
                 for chunk in words.chunks(4096) {
-                    check_cancel(cancel)?;
+                    check_cancellation(cancel)?;
                     for &word in chunk {
                         self.bytes(&bonsai_ternary::half_to_float(word).to_bits().to_le_bytes())?;
                     }

@@ -160,7 +160,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn check_cancel(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancel() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -247,7 +247,7 @@ trait WireSink {
         self.bytes(&[9])?;
         self.number(frames.len())?;
         for frame in frames {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             self.codes(frame)?;
         }
         Ok(())
@@ -261,7 +261,7 @@ trait WireSink {
     ) -> io::Result<()> {
         self.number(values.len())?;
         for chunk in values.chunks(4096) {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             for &value in chunk {
                 self.float(value, tolerance)?;
             }
@@ -278,7 +278,7 @@ trait WireSink {
         self.number(values.len())?;
         let mut widened = [0.0_f32; 256];
         for chunk in values.chunks(256) {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             crate::engine::widen_f16_slice(chunk, &mut widened[..chunk.len()]);
             for &value in &widened[..chunk.len()] {
                 self.float(value, tolerance)?;
@@ -357,7 +357,7 @@ impl<R: Read> Replay<R> {
     ) -> io::Result<()> {
         let _ = crate::bounded_input(text, crate::MAX_TEXT)?;
         let profile = crate::bounded_input(voice, crate::MAX_VOICE)?;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         let retained = synthesizer
             .voices
             .selected
@@ -386,7 +386,7 @@ impl<R: Read> Replay<R> {
     fn rows(&mut self, actual: &[Vec<f32>], cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
         self.number(actual.len())?;
         for row in actual {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             self.floats(row, self.tolerance.prompt, cancel)?;
         }
         Ok(())
@@ -399,7 +399,7 @@ impl<R: Read> Replay<R> {
     ) -> io::Result<()> {
         self.number(actual.len())?;
         for (index, layer) in actual.iter().enumerate() {
-            check_cancel(cancel)?;
+            check_cancellation(cancel)?;
             self.number(index)?;
             self.number(layer.seq_len)?;
             self.floats_f16(&layer.k, self.tolerance.cache, cancel)?;
@@ -418,7 +418,7 @@ impl<R: Read> Replay<R> {
         }
         // Set before I/O/callbacks so refusal and unwind make failure sticky.
         self.failed = true;
-        check_cancel(cancel)?;
+        check_cancellation(cancel)?;
         self.event(event, cancel)?;
         self.events = self.events.checked_add(1).ok_or_else(invalid)?;
         self.failed = false;
@@ -452,10 +452,10 @@ impl<R: Read> Replay<R> {
                 self.bytes(&sample_rate.to_le_bytes())?;
                 self.bytes(&[255])?;
                 self.number(self.events.checked_add(1).ok_or_else(invalid)?)?;
-                check_cancel(cancel)?;
+                check_cancellation(cancel)?;
                 let mut tail = [0];
                 let count = self.input.read(&mut tail)?;
-                check_cancel(cancel)?;
+                check_cancellation(cancel)?;
                 if count != 0 {
                     return Err(invalid());
                 }

@@ -60,7 +60,7 @@ fn invalid() -> io::Error {
         "Invalid or incomplete Rust Qwen3-ASR recognition.",
     )
 }
-fn check(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
+fn check_cancellation(cancel: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancel() {
         Err(io::Error::from(io::ErrorKind::Interrupted))
     } else {
@@ -124,7 +124,7 @@ impl RustRecognizer {
         threads: Option<usize>,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Self> {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         if !path.is_absolute() {
             return Err(invalid());
         }
@@ -172,13 +172,13 @@ impl RustRecognizer {
             cancel,
         )?;
         let encoder = encoder.with_threads(batch_threads)?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let model = model.with_threads(decode_threads, batch_threads)?;
         let (hidden, vocabulary, context) = model.dimensions();
         if encoder.output_width() != hidden || tokenizer.vocabulary_size() != vocabulary {
             return Err(invalid());
         }
-        check(cancel)?;
+        check_cancellation(cancel)?;
         Ok(Self {
             frontend,
             frontend_scratch: FrontendScratch::default(),
@@ -217,17 +217,17 @@ impl RustRecognizer {
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let mel = self.frontend.compute_with_scratch(
             pcm,
             self.batch_threads,
             &mut self.frontend_scratch,
             &mut *cancel,
         )?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let audio = self.encoder.encode(&mel, cancel)?;
         drop(mel);
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let prompt = self
             .prompt_tokens
             .automatic_prompt(audio.rows(), self.context)?;
@@ -258,7 +258,7 @@ impl RustRecognizer {
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let mel = self.frontend.compute_with_scratch(
             pcm,
             self.batch_threads,
@@ -266,11 +266,11 @@ impl RustRecognizer {
             &mut *cancel,
         )?;
         observe(Observation::Frontend(&mel))?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let audio = self.encoder.encode(&mel, cancel)?;
         drop(mel);
         observe(Observation::Encoder(&audio))?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         decode_audio(
             guard.0,
             &self.tokenizer,
@@ -297,7 +297,7 @@ impl RustRecognizer {
     ) -> io::Result<String> {
         self.decoder.reset();
         let guard = ClearSession(&mut self.decoder);
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let system_tokens = if pcm.len() <= SHORT_CLIP_HINT_MAX_SAMPLES
             && let Some(lang) = options.short_clip_language
         {
@@ -315,10 +315,10 @@ impl RustRecognizer {
             &mut self.frontend_scratch,
             &mut *cancel,
         )?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let audio = self.encoder.encode(&mel, cancel)?;
         drop(mel);
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let prompt =
             self.prompt_tokens
                 .prompt_with_system(&system_tokens, audio.rows(), self.context)?;
@@ -384,7 +384,7 @@ impl LiveCapture<'_> {
         if self.failed {
             return Err(invalid());
         }
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let max_samples = SAMPLE_RATE * MAX_CLIP_SECONDS;
         let next_total = self
             .total_samples
@@ -394,7 +394,7 @@ impl LiveCapture<'_> {
             return Err(invalid());
         }
         for chunk in samples.chunks(4096) {
-            check(cancel)?;
+            check_cancellation(cancel)?;
             if !crate::packed::pcm_in_unit_range(chunk) {
                 return Err(invalid());
             }
@@ -445,7 +445,7 @@ impl LiveCapture<'_> {
         if self.failed {
             return Err(invalid());
         }
-        check(cancel)?;
+        check_cancellation(cancel)?;
         if self.pending_pcm.len() < MIN_TAIL_SAMPLES {
             return Err(invalid());
         }
@@ -514,7 +514,7 @@ fn decode_audio(
     let prompt = tokens.automatic_prompt(audio.rows(), context)?;
     let budget = decode_budget(audio.rows(), prompt.ids().len(), context)?;
     observe(Observation::Prompt(&prompt))?;
-    check(cancel)?;
+    check_cancellation(cancel)?;
     session.prefill_into(&prompt, audio.values(), logits, cancel)?;
     decode_from_logits(session, tokenizer, logits, budget, false, cancel, observe)
 }
@@ -537,7 +537,7 @@ fn finish_stop(
     } else {
         completed_transcript(&raw, stop)?.to_owned()
     };
-    check(cancel)?;
+    check_cancellation(cancel)?;
     Ok(transcript)
 }
 
@@ -583,8 +583,8 @@ fn decode_greedy_argmax(
         .try_reserve_exact(budget)
         .map_err(io::Error::other)?;
     for index in 0..budget {
-        check(cancel)?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
+        check_cancellation(cancel)?;
         if let StepAction::Finish(transcript) =
             accept_token(tokenizer, &mut generated, token, trim_on_stop, cancel)?
         {
@@ -615,7 +615,7 @@ fn decode_from_logits(
         .try_reserve_exact(budget)
         .map_err(io::Error::other)?;
     for index in 0..budget {
-        check(cancel)?;
+        check_cancellation(cancel)?;
         let token = argmax(logits)?;
         observe(Observation::Decoder {
             generation_index: index,
@@ -623,7 +623,7 @@ fn decode_from_logits(
             token,
             state: session,
         })?;
-        check(cancel)?;
+        check_cancellation(cancel)?;
         if let StepAction::Finish(transcript) =
             accept_token(tokenizer, &mut generated, token, trim_on_stop, cancel)?
         {

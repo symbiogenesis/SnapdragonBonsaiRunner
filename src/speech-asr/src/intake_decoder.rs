@@ -1,6 +1,6 @@
 //! Decode admitted source-bound tensor ranges into the independent Rust decoder.
 
-use super::{Index, invalid};
+use super::{AsrGgufIndex, invalid};
 use crate::decoder::{Block, CachePrecision, Config, Model, Projection, WeightBytes};
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -49,7 +49,7 @@ pub(super) fn decode_f16_bytes_into(bytes: &[u8], values: &mut Vec<f32>) -> io::
     Ok(())
 }
 
-fn projection_dims(index: &Index, name: &str) -> io::Result<(usize, usize, u32)> {
+fn projection_dims(index: &AsrGgufIndex, name: &str) -> io::Result<(usize, usize, u32)> {
     let tensor = index.tensors.get(name).ok_or_else(invalid)?;
     let input = usize::try_from(tensor.shape[0]).map_err(|_| invalid())?;
     // GGML fills omitted trailing dimensions with one. The common model
@@ -63,7 +63,10 @@ fn projection_dims(index: &Index, name: &str) -> io::Result<(usize, usize, u32)>
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
-fn mapped_tensor_range(tensor: &super::Tensor, mapping_len: usize) -> io::Result<(usize, usize)> {
+fn mapped_tensor_range(
+    tensor: &super::TensorEntry,
+    mapping_len: usize,
+) -> io::Result<(usize, usize)> {
     let offset = usize::try_from(tensor.offset).map_err(|_| invalid())?;
     let len = usize::try_from(tensor.bytes).map_err(|_| invalid())?;
     let end = offset.checked_add(len).ok_or_else(invalid)?;
@@ -213,7 +216,7 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
 }
 
 pub(super) struct Loader<'a, R> {
-    pub(super) index: &'a Index,
+    pub(super) index: &'a AsrGgufIndex,
     pub(super) source: &'a mut R,
     pub(super) remaining: u64,
     #[cfg(all(windows, feature = "rust-qualification"))]
@@ -221,11 +224,11 @@ pub(super) struct Loader<'a, R> {
 }
 
 impl<'a, R: Read + Seek> Loader<'a, R> {
-    pub(super) const fn new(index: &'a Index, source: &'a mut R) -> Self {
+    pub(super) const fn new(index: &'a AsrGgufIndex, source: &'a mut R) -> Self {
         Self::with_limit(index, source, 8 * 1024 * 1024 * 1024)
     }
 
-    const fn with_limit(index: &'a Index, source: &'a mut R, remaining: u64) -> Self {
+    const fn with_limit(index: &'a AsrGgufIndex, source: &'a mut R, remaining: u64) -> Self {
         Self {
             index,
             source,
@@ -237,7 +240,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
 
     #[cfg(all(windows, feature = "rust-qualification"))]
     pub(super) const fn new_mapped(
-        index: &'a Index,
+        index: &'a AsrGgufIndex,
         source: &'a mut R,
         mapping: &'a std::sync::Arc<bonsai_windows_process::MappedFile>,
     ) -> Self {
@@ -413,7 +416,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     }
 }
 
-fn convolution_dims(index: &Index, name: &str) -> io::Result<(usize, usize, u32)> {
+fn convolution_dims(index: &AsrGgufIndex, name: &str) -> io::Result<(usize, usize, u32)> {
     let tensor = index.tensors.get(name).ok_or_else(invalid)?;
     if tensor.shape.first() != Some(&3)
         || tensor.shape.get(1) != Some(&3)
@@ -442,14 +445,14 @@ fn decode_f16(bits: u16) -> io::Result<f32> {
 
 #[cfg(all(windows, feature = "rust-qualification"))]
 pub(super) struct MappedSliceLoader<'a> {
-    index: &'a Index,
+    index: &'a AsrGgufIndex,
     mapping: &'a std::sync::Arc<bonsai_windows_process::MappedFile>,
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
 impl<'a> MappedSliceLoader<'a> {
     pub(super) const fn new(
-        index: &'a Index,
+        index: &'a AsrGgufIndex,
         mapping: &'a std::sync::Arc<bonsai_windows_process::MappedFile>,
     ) -> Self {
         Self { index, mapping }
@@ -571,7 +574,7 @@ fn load_decoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
 }
 
 pub(super) fn load<R: Read + Seek>(
-    index: &Index,
+    index: &AsrGgufIndex,
     source: &mut R,
     precision: CachePrecision,
     cancel: &mut impl FnMut() -> bool,
@@ -591,7 +594,7 @@ pub(super) fn load<R: Read + Seek>(
 
 #[cfg(all(windows, feature = "rust-qualification"))]
 pub(super) fn load_mapped(
-    index: &Index,
+    index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
     precision: CachePrecision,
     cancel: &mut impl FnMut() -> bool,
@@ -692,8 +695,8 @@ fn validate_decoder_geometry<R: Read + Seek>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Index, Loader, Projection};
-    use crate::intake::Tensor;
+    use super::{AsrGgufIndex, Loader, Projection};
+    use crate::intake::TensorEntry;
     use std::{
         collections::BTreeMap,
         io::{self, Cursor},
@@ -724,7 +727,7 @@ mod tests {
         ] {
             tensors.insert(
                 name.into(),
-                Tensor {
+                TensorEntry {
                     shape,
                     kind,
                     offset,
@@ -733,7 +736,7 @@ mod tests {
             );
         }
         let mut source = Cursor::new(bytes);
-        let index = Index {
+        let index = AsrGgufIndex {
             metadata: BTreeMap::new(),
             tensors,
         };
@@ -775,7 +778,7 @@ mod tests {
         let tensors = BTreeMap::from([
             (
                 "q4k".into(),
-                Tensor {
+                TensorEntry {
                     shape: vec![256, 1],
                     kind: 12,
                     offset: 0,
@@ -784,7 +787,7 @@ mod tests {
             ),
             (
                 "q6k".into(),
-                Tensor {
+                TensorEntry {
                     shape: vec![256, 1],
                     kind: 14,
                     offset: 144,
@@ -792,7 +795,7 @@ mod tests {
                 },
             ),
         ]);
-        let index = Index {
+        let index = AsrGgufIndex {
             metadata: BTreeMap::new(),
             tensors,
         };
@@ -813,12 +816,12 @@ mod tests {
         Ok(())
     }
 
-    fn one_tensor(shape: &[u64], kind: u32, bytes: u64) -> Index {
-        Index {
+    fn one_tensor(shape: &[u64], kind: u32, bytes: u64) -> AsrGgufIndex {
+        AsrGgufIndex {
             metadata: BTreeMap::new(),
             tensors: BTreeMap::from([(
                 "weight".into(),
-                Tensor {
+                TensorEntry {
                     shape: shape.to_vec(),
                     kind,
                     offset: 0,
