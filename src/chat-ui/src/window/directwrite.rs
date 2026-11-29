@@ -1541,7 +1541,6 @@ mod tests {
             clusters.push(ShapedCluster {
                 byte_start,
                 byte_end: byte_start + ch.len_utf8(),
-                is_cjk: false,
                 shape,
             });
         }
