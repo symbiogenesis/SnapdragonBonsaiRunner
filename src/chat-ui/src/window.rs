@@ -101,6 +101,20 @@ const MAX_DIAGNOSTIC_CHARS: usize = 4_096;
 pub(super) const MAX_QUEUED_MESSAGES: usize = 8;
 pub(super) const CONVERSATION_DELETED_NOTICE_DURATION: Duration = Duration::from_secs(4);
 const DIALOG_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const STARTER_PROMPTS: [(&str, &str); 3] = [
+    (
+        "Find the right words",
+        "Help me write a clear, thoughtful message about ",
+    ),
+    ("Explore an idea", "Help me think through an idea: "),
+    ("Make a plan", "Help me create a practical plan for "),
+];
+const STARTER_CHIP_PADDING: egui::Vec2 = egui::vec2(14.0, 7.0);
+const STARTER_CHIP_ICON_SIZE: f32 = 15.0;
+const STARTER_CHIP_ICON_GAP: f32 = 8.0;
+const STARTER_CHIP_MIN_HEIGHT: f32 = 36.0;
+const STARTER_CHIP_FONT_SIZE: f32 = 13.5;
+const STARTER_CHIP_SPACING: egui::Vec2 = egui::vec2(8.0, 8.0);
 
 #[derive(Clone)]
 pub(super) struct QueuedMessage {
@@ -2972,65 +2986,106 @@ impl State {
             } else {
                 ui.visuals().extreme_bg_color
             };
-            let chips_width = ui.available_width().min(540.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(chips_width, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center)
-                    .with_main_wrap(true)
-                    .with_main_align(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    for (index, (title, prompt)) in [
-                        (
-                            "Find the right words",
-                            "Help me write a clear, thoughtful message about ",
-                        ),
-                        ("Explore an idea", "Help me think through an idea: "),
-                        ("Make a plan", "Help me create a practical plan for "),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let response = ui
-                            .scope(|ui| {
-                                ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
-                                let visuals = ui.visuals_mut();
-                                let stroke = visuals.widgets.inactive.bg_stroke;
-                                visuals.widgets.hovered.bg_stroke = stroke;
-                                visuals.widgets.active.bg_stroke = stroke;
-                                visuals.widgets.hovered.expansion = 0.0;
-                                visuals.widgets.active.expansion = 0.0;
-                                let icon =
-                                    egui::Atom::paint(egui::Vec2::splat(15.0), move |ui, args| {
+            let max_row_width = ui.available_width().min(self.appearance.column_width());
+            let stroke = ui.visuals().widgets.inactive.bg_stroke;
+            let chip_frame = egui::Frame::new()
+                .inner_margin(egui::Margin::from(STARTER_CHIP_PADDING))
+                .apply_stroke_and_expansion_without_layout_shift(stroke, 0.0);
+            let chip_widths: [f32; 3] = std::array::from_fn(|index| {
+                let (title, _) = STARTER_PROMPTS[index];
+                let text_width =
+                    egui::WidgetText::from(RichText::new(title).size(STARTER_CHIP_FONT_SIZE))
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Body,
+                        )
+                        .size()
+                        .x;
+                STARTER_CHIP_ICON_SIZE
+                    + STARTER_CHIP_ICON_GAP
+                    + text_width
+                    + chip_frame.total_margin().sum().x
+            });
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = STARTER_CHIP_SPACING;
+                let mut row_start = 0;
+                while row_start < STARTER_PROMPTS.len() {
+                    let mut row_end = row_start + 1;
+                    let mut row_width = chip_widths[row_start];
+                    while row_end < STARTER_PROMPTS.len() {
+                        let next_width = row_width + STARTER_CHIP_SPACING.x + chip_widths[row_end];
+                        if next_width > max_row_width {
+                            break;
+                        }
+                        row_width = next_width;
+                        row_end += 1;
+                    }
+                    let wrap_single = row_end - row_start == 1 && row_width > max_row_width;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(row_width.min(max_row_width), 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing = STARTER_CHIP_SPACING;
+                            ui.spacing_mut().button_padding = STARTER_CHIP_PADDING;
+                            let visuals = ui.visuals_mut();
+                            visuals.widgets.hovered.bg_stroke = stroke;
+                            visuals.widgets.active.bg_stroke = stroke;
+                            visuals.widgets.hovered.expansion = 0.0;
+                            visuals.widgets.active.expansion = 0.0;
+                            for (index, (title, prompt)) in STARTER_PROMPTS
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .take(row_end)
+                                .skip(row_start)
+                            {
+                                let icon = egui::Atom::paint(
+                                    egui::Vec2::splat(STARTER_CHIP_ICON_SIZE),
+                                    move |ui, args| {
                                         paint_starter_icon(
                                             ui,
                                             args.rect,
                                             index,
                                             args.fallback_text_color,
                                         );
-                                    });
-                                ui.add(
-                                    egui::Button::new((icon, RichText::new(title).size(13.5)))
-                                        .gap(8.0)
-                                        .min_size(egui::vec2(0.0, 36.0))
+                                    },
+                                );
+                                let response = ui
+                                    .add(
+                                        egui::Button::new((
+                                            icon,
+                                            RichText::new(title).size(STARTER_CHIP_FONT_SIZE),
+                                        ))
+                                        .gap(STARTER_CHIP_ICON_GAP)
+                                        .min_size(egui::vec2(0.0, STARTER_CHIP_MIN_HEIGHT))
                                         .fill(card_fill)
                                         .stroke(stroke)
-                                        .corner_radius(18),
-                                )
-                                .accessible_name(title)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            })
-                            .inner;
-                        if response.clicked() {
-                            prompt.clone_into(&mut self.input);
-                            self.input_revision = self.input_revision.wrapping_add(1);
-                            self.place_composer_cursor(self.input.chars().count());
-                            self.touch_conversation(self.active_conversation);
-                            self.focus_composer = true;
-                        }
-                    }
-                },
-            );
+                                        .corner_radius(18)
+                                        .wrap_mode(
+                                            if wrap_single {
+                                                egui::TextWrapMode::Wrap
+                                            } else {
+                                                egui::TextWrapMode::Extend
+                                            },
+                                        ),
+                                    )
+                                    .accessible_name(title)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if response.clicked() {
+                                    prompt.clone_into(&mut self.input);
+                                    self.input_revision = self.input_revision.wrapping_add(1);
+                                    self.place_composer_cursor(self.input.chars().count());
+                                    self.touch_conversation(self.active_conversation);
+                                    self.focus_composer = true;
+                                }
+                            }
+                        },
+                    );
+                    row_start = row_end;
+                }
+            });
             ui.add_space(20.0);
         });
     }

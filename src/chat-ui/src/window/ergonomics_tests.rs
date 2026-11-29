@@ -872,3 +872,154 @@ fn ergonomics_capture_when_requested() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ergonomics_empty_state_starter_prompts_align_horizontally_with_heading() {
+    fn assert_starter_rows_centered(
+        chat: &Harness<'_, Fixture>,
+        size: [f32; 2],
+        min_rows: usize,
+        max_rows: usize,
+        context: &str,
+    ) {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::from(size));
+        let heading = chat.get_by_label("What’s on your mind?").rect();
+        let subtitle = chat
+            .get_by_label("Write, explore, or work through an idea together.")
+            .rect();
+        assert!(
+            (heading.center().x - subtitle.center().x).abs() <= 1.0,
+            "{context}: heading ({}) and subtitle ({}) centers diverged",
+            heading.center().x,
+            subtitle.center().x
+        );
+
+        let chip_rects: Vec<egui::Rect> =
+            ["Find the right words", "Explore an idea", "Make a plan"]
+                .into_iter()
+                .map(|label| {
+                    let rect = chat.get_by_role_and_label(egui::Role::Button, label).rect();
+                    assert!(
+                        bounds.contains_rect(rect),
+                        "{context}: chip `{label}` {rect:?} overflowed window bounds {bounds:?}"
+                    );
+                    rect
+                })
+                .collect();
+
+        let mut rows: Vec<Vec<egui::Rect>> = Vec::new();
+        for rect in chip_rects {
+            if let Some(last_row) = rows.last_mut()
+                && (last_row[0].center().y - rect.center().y).abs() <= 1.0
+            {
+                last_row.push(rect);
+            } else {
+                rows.push(vec![rect]);
+            }
+        }
+
+        assert!(
+            (min_rows..=max_rows).contains(&rows.len()),
+            "{context}: expected between {min_rows} and {max_rows} starter rows, got {}",
+            rows.len()
+        );
+
+        for (row_index, row) in rows.iter().enumerate() {
+            for pair in row.windows(2) {
+                assert!(
+                    pair[0].right() < pair[1].left(),
+                    "{context}: row {row_index} chips overlapped horizontally: {:?} vs {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            let row_left = row
+                .iter()
+                .map(|rect| rect.left())
+                .fold(f32::INFINITY, f32::min);
+            let row_right = row
+                .iter()
+                .map(|rect| rect.right())
+                .fold(f32::NEG_INFINITY, f32::max);
+            let row_center_x = (row_left + row_right) * 0.5;
+            assert!(
+                (row_center_x - heading.center().x).abs() <= 1.0,
+                "{context}: row {row_index} horizontal center {row_center_x} did not match heading center {} (row span {row_left}..{row_right})",
+                heading.center().x
+            );
+            assert!(
+                (row_center_x - subtitle.center().x).abs() <= 1.0,
+                "{context}: row {row_index} horizontal center {row_center_x} did not match subtitle center {}",
+                subtitle.center().x
+            );
+        }
+
+        for row_pair in rows.windows(2) {
+            let prev_bottom = row_pair[0]
+                .iter()
+                .map(|rect| rect.bottom())
+                .fold(f32::NEG_INFINITY, f32::max);
+            let next_top = row_pair[1]
+                .iter()
+                .map(|rect| rect.top())
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                prev_bottom < next_top,
+                "{context}: successive starter rows overlapped vertically: {prev_bottom} >= {next_top}"
+            );
+        }
+    }
+
+    for (theme, size, sidebar_visible, text_size, min_rows, max_rows) in [
+        (appearance::Theme::Dark, [1080.0, 780.0], true, 16_u16, 1, 1),
+        (
+            appearance::Theme::Dark,
+            [1080.0, 780.0],
+            false,
+            16_u16,
+            1,
+            1,
+        ),
+        (appearance::Theme::Dark, [480.0, 480.0], false, 16_u16, 1, 3),
+        (appearance::Theme::Dark, [340.0, 480.0], false, 16_u16, 2, 3),
+        (
+            appearance::Theme::Light,
+            [1080.0, 780.0],
+            true,
+            24_u16,
+            1,
+            1,
+        ),
+    ] {
+        let preferences = appearance::Preferences {
+            theme,
+            sidebar_visible,
+            text_size,
+            ..appearance::Preferences::default()
+        };
+        let mut chat = harness_with_preferences(size, false, preferences);
+        chat.state_mut().app.transcript.clear();
+        chat.state().app.appearance.apply(&chat.ctx);
+
+        let context = format!(
+            "theme={theme:?}, size={size:?}, sidebar_visible={sidebar_visible}, text_size={text_size}"
+        );
+        chat.run();
+        assert_starter_rows_centered(
+            &chat,
+            size,
+            min_rows,
+            max_rows,
+            &format!("{context} (first frame)"),
+        );
+
+        chat.run_steps(2);
+        assert_starter_rows_centered(
+            &chat,
+            size,
+            min_rows,
+            max_rows,
+            &format!("{context} (settled)"),
+        );
+    }
+}
