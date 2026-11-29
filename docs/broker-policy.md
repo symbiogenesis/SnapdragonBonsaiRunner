@@ -269,8 +269,11 @@ chunk metadata.
 Chunk extensions/trailers are rejected; the pinned server emits neither.
 Immediately ready metadata work yields after bounded steps. Short bodies,
 malformed delimiters or incomplete termination return sticky I/O errors and
-drop the stream after any already-yielded payload. Framed completion does not
-wait for socket EOF; surplus is discarded and the connection is never reused.
+drop the stream after any already-yielded payload. Oversized SSE framing lets
+the decoder yield the full permitted prefix before reporting overflow and
+closing the stream without waiting for advertised surplus. Framed completion
+does not wait for socket EOF; surplus is discarded and the connection is never
+reused.
 
 ## One-response writer
 

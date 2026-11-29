@@ -378,6 +378,7 @@ where
         BackendBody {
             reader: Some(reader),
             framing,
+            streaming,
             remaining_budget: MAX_RESPONSE_BYTES,
             metadata_bytes: 0,
             deadline,
@@ -491,7 +492,7 @@ fn parse_head(
     let framing = match (length, transfer) {
         (Some(bytes), None) => {
             let length = wire::content_length(bytes).map_err(|_| BackendError::Framing)?;
-            if length > MAX_RESPONSE_BYTES {
+            if !streaming && length > MAX_RESPONSE_BYTES {
                 return Err(BackendError::Body);
             }
             Framing::Length(length)
@@ -564,6 +565,7 @@ enum Framing {
 pub struct BackendBody<S> {
     reader: Option<BufReader<S>>,
     framing: Framing,
+    streaming: bool,
     remaining_budget: usize,
     metadata_bytes: usize,
     deadline: RequestDeadline,
@@ -669,12 +671,17 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
             match this.framing {
                 Framing::Length(0) | Framing::Complete => return Poll::Ready(Ok(0)),
                 Framing::Length(remaining) | Framing::Data(remaining) => {
-                    return Poll::Ready(Ok(remaining));
+                    // SSE can deliver the permitted prefix of an oversized body.
+                    // Stop before waiting for advertised surplus bytes.
+                    let allowed = remaining.min(this.remaining_budget);
+                    if allowed == 0 || (!this.streaming && allowed < remaining) {
+                        return this.fail(io::ErrorKind::InvalidData);
+                    }
+                    return Poll::Ready(Ok(allowed));
                 }
                 _ => {}
             }
             let current_framing = this.framing;
-            let remaining_budget = this.remaining_budget;
             let available = ready!(this.poll_available(cx))?;
             let step = match current_framing {
                 Framing::Size {
@@ -692,9 +699,7 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
                                 let has_lf = available.get(cr_pos + 1) == Some(&b'\n');
                                 let consumed = cr_pos + 1 + usize::from(has_lf);
                                 if has_lf {
-                                    if new_value > remaining_budget {
-                                        Err(io::ErrorKind::InvalidData)
-                                    } else if new_value == 0 {
+                                    if new_value == 0 {
                                         Ok((consumed, Framing::EndCr))
                                     } else {
                                         Ok((consumed, Framing::Data(new_value)))
@@ -747,9 +752,7 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
                             digits: _,
                             cr: true,
                         } if byte == b'\n' => {
-                            if value > remaining_budget {
-                                Err(io::ErrorKind::InvalidData)
-                            } else if value == 0 {
+                            if value == 0 {
                                 Ok((1, Framing::EndCr))
                             } else {
                                 Ok((1, Framing::Data(value)))
@@ -841,7 +844,10 @@ impl<S: AsyncRead + Unpin> AsyncBufRead for BackendBody<S> {
         if let Some(reader) = &mut this.reader {
             // AsyncBufRead callers may consume only the slice just exposed.
             // Clamp defensively so misuse cannot eat framing or underflow caps.
-            let count = amount.min(remaining).min(reader.buffer().len());
+            let count = amount
+                .min(remaining)
+                .min(this.remaining_budget)
+                .min(reader.buffer().len());
             Pin::new(reader).consume(count);
             this.advance_payload(count);
         }

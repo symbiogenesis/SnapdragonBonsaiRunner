@@ -165,6 +165,7 @@ fn borrowed_payloads_exclude_framing_and_interoperate_with_direct_reads() -> io:
                 } else {
                     Framing::Length(4)
                 },
+                streaming: true,
                 remaining_budget: MAX_RESPONSE_BYTES,
                 metadata_bytes: 0,
                 deadline: (Instant::now() + Duration::from_mins(1)).into(),
@@ -238,6 +239,7 @@ fn chunk_header_slice_scan_matches_line_bounds_and_handles_fragmentation() -> io
                 digits: 0,
                 cr: false,
             },
+            streaming: true,
             remaining_budget: MAX_RESPONSE_BYTES,
             metadata_bytes: 0,
             deadline: (Instant::now() + Duration::from_mins(1)).into(),
@@ -263,6 +265,7 @@ fn chunk_header_slice_scan_matches_line_bounds_and_handles_fragmentation() -> io
                     digits: 0,
                     cr: false,
                 },
+                streaming: true,
                 remaining_budget: MAX_RESPONSE_BYTES,
                 metadata_bytes: 0,
                 deadline: (Instant::now() + Duration::from_mins(1)).into(),
