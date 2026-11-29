@@ -129,9 +129,7 @@ fn header(
                             appearance::apply_primary_button_visuals(ui.visuals_mut());
                             ui.add(
                                 egui::Button::new(
-                                    RichText::new("Send next")
-                                        .size(13.0)
-                                        .strong()
+                                    controls::strong_text(ui, "Send next", 13.0)
                                         .color(ui.visuals().selection.stroke.color),
                                 )
                                 .corner_radius(8)
@@ -161,7 +159,7 @@ fn header(
                             ui.visuals().text_color(),
                             ui.visuals().weak_text_color(),
                         );
-                        ui.label(RichText::new(heading).size(14.5).strong());
+                        ui.label(controls::strong_text(ui, heading, 14.5));
                         if paused {
                             paused_pill(ui);
                         }
@@ -182,7 +180,7 @@ fn paused_pill(ui: &mut egui::Ui) {
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new("Paused").size(12.0).strong().color(warn));
+            ui.label(controls::strong_text(ui, "Paused", 12.0).color(warn));
         });
 }
 
@@ -389,12 +387,7 @@ fn up_next_eyebrow(ui: &mut egui::Ui, paused: bool) {
         let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
         ui.painter()
             .circle_filled(dot_rect.center(), 3.0, dot_color);
-        ui.label(
-            RichText::new("Up next")
-                .size(11.5)
-                .strong()
-                .color(text_color),
-        );
+        ui.label(controls::strong_text(ui, "Up next", 11.5).color(text_color));
     });
 }
 

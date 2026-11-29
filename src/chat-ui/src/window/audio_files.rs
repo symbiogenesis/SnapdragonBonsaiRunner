@@ -468,9 +468,11 @@ impl State {
                                     paint_audio_level_meter(ui, metrics.level());
                                 }
                                 ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new("Recording voice").strong(),
-                                    )
+                                    egui::Label::new(super::controls::strong_text(
+                                        ui,
+                                        "Recording voice",
+                                        14.0,
+                                    ))
                                     .truncate(),
                                 );
                                 if let Some((range, _)) = &progress_info {
@@ -489,8 +491,10 @@ impl State {
                                     "Transcribing voice"
                                 };
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(label).strong())
-                                        .truncate(),
+                                    egui::Label::new(super::controls::strong_text(
+                                        ui, label, 14.0,
+                                    ))
+                                    .truncate(),
                                 );
                                 if let Some((range, _)) = &progress_info {
                                     ui.add(
@@ -592,7 +596,7 @@ impl State {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         let content_top = ui.cursor().top();
-        ui.label(egui::RichText::new("Audio transcript").strong().size(22.0));
+        ui.label(super::controls::strong_text(ui, "Audio transcript", 22.0));
         ui.label(egui::RichText::new("Session only. Copy the text to keep it.").weak());
         if self.transcription_active() {
             notice_frame(ui).show(ui, |ui| {
@@ -601,11 +605,11 @@ impl State {
             });
         }
         ui.add_space(4.0);
-        let label = ui.label(
-            egui::RichText::new("Transcript text (read only)")
-                .small()
-                .strong(),
-        );
+        let label = ui.label(super::controls::strong_text(
+            ui,
+            "Transcript text (read only)",
+            12.0,
+        ));
         // Header wrapping and text scaling consume real space. Reserve both
         // possible footer rows, document/frame insets and screen margins.
         let header_height = ui.cursor().top() - content_top;

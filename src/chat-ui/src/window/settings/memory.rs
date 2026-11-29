@@ -1,5 +1,5 @@
 //! Native Settings surface for persistent instructions and deterministic context cards.
-use super::{RichText, State, egui, settings_card};
+use super::{RichText, State, controls, egui, settings_card};
 use crate::context_cards::{
     CardDecision, MAX_CARD_CONTENT_CHARS, MAX_CARD_TITLE_CHARS, MAX_INSTRUCTIONS_CHARS,
     MAX_TOKEN_BUDGET, MIN_TOKEN_BUDGET, ResolvedMemory,
@@ -72,7 +72,7 @@ impl State {
         ui.add_space(8.0);
 
         settings_card(ui, |ui| {
-            let instr_label = ui.label(RichText::new("Persistent instructions").strong());
+            let instr_label = ui.label(controls::strong_text(ui, "Persistent instructions", 15.0));
             ui.add_space(6.0);
             let instr_response = ui
                 .add(
@@ -129,7 +129,7 @@ impl State {
 
         ui.add_space(8.0);
         settings_card(ui, |ui| {
-            ui.label(RichText::new("Context cards").strong());
+            ui.label(controls::strong_text(ui, "Context cards", 15.0));
             ui.add_space(6.0);
             let mut remove_id = None;
             let mut cards_changed = false;
@@ -201,7 +201,7 @@ impl State {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
-            ui.label(RichText::new("Add context card").strong());
+            ui.label(controls::strong_text(ui, "Add context card", 15.0));
             ui.add_space(4.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.memory_draft.title)

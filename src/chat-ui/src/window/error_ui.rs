@@ -376,9 +376,11 @@ impl State {
                                         .on_hover_text(selected.title());
                                     } else {
                                         egui::ComboBox::from_id_salt("alert-selector")
-                                            .selected_text(
-                                                RichText::new(selected.title()).strong(),
-                                            )
+                                            .selected_text(super::controls::strong_text(
+                                                ui,
+                                                selected.title(),
+                                                14.0,
+                                            ))
                                             .width(ui.available_width())
                                             .truncate()
                                             .show_ui(ui, |ui| {

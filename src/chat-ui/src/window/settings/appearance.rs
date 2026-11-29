@@ -13,7 +13,7 @@ impl State {
 fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Preferences) -> bool {
     let before = *preferences;
     settings_card(ui, |ui| {
-        ui.label(RichText::new("Theme").strong());
+        ui.label(controls::strong_text(ui, "Theme", 15.0));
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for theme in appearance::Theme::ALL {
@@ -39,7 +39,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
     });
     ui.add_space(8.0);
     settings_card(ui, |ui| {
-        ui.label(RichText::new("Reading comfort").strong());
+        ui.label(controls::strong_text(ui, "Reading comfort", 15.0));
         ui.add_space(12.0);
         ui.label("Text size");
         ui.add(

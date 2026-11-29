@@ -1826,11 +1826,11 @@ fn render_attachments_grid(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
-        text_ui.label(
-            RichText::new(super::attachments::truncate_name(attachment.name(), 28))
-                .small()
-                .strong(),
-        );
+        text_ui.label(super::controls::strong_text(
+            &text_ui,
+            super::attachments::truncate_name(attachment.name(), 28),
+            12.0,
+        ));
         text_ui.label(
             RichText::new(super::attachments::attachment_summary(attachment))
                 .small()

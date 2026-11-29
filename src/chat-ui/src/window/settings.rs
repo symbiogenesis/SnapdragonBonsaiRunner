@@ -68,18 +68,14 @@ impl View {
                     if page == Page::Appearance {
                         ui.add_space(12.0);
                     }
-                    ui.label(
-                        controls::strong_text(
-                            ui,
-                            if page == Page::Response {
-                                "CONVERSATION"
-                            } else {
-                                "ON THIS DEVICE"
-                            },
-                            11.0,
-                        )
-                        .weak(),
-                    );
+                    ui.label(controls::section_label(
+                        ui,
+                        if page == Page::Response {
+                            "CONVERSATION"
+                        } else {
+                            "ON THIS DEVICE"
+                        },
+                    ));
                 }
                 let selected = self.page == page;
                 let response = ui

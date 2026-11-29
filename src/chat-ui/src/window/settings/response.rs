@@ -37,7 +37,7 @@ impl State {
             )
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.label(RichText::new("Thinking").strong().size(16.0));
+                ui.label(controls::strong_text(ui, "Thinking", 16.0));
                 ui.label(RichText::new("For this conversation").small().weak());
                 ui.add_space(10.0);
                 ui.separator();
@@ -153,7 +153,7 @@ fn reply_preferences(
     auto_continue: &mut bool,
     editable: bool,
 ) -> bool {
-    ui.label(RichText::new("Reply length").strong());
+    ui.label(controls::strong_text(ui, "Reply length", 15.0));
     ui.add_space(8.0);
     let before_budget = *output_budget;
     let before_continue = *auto_continue;
@@ -216,7 +216,7 @@ fn daisyrose_preferences(
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
-    ui.label(RichText::new("DaisyRose multi-rank LoRA").strong());
+    ui.label(controls::strong_text(ui, "DaisyRose multi-rank LoRA", 15.0));
     ui.label(
         RichText::new(
             "Optional stackable NpuFriendly adapter applied alongside the pinned adapter when enabled.",
@@ -277,7 +277,7 @@ fn cognitive_preferences(
     use crate::client::{ExtraEffortStrategy, ReasoningEffort, SamplingPreset, ThinkingBudgetMode};
 
     ui.add_space(8.0);
-    ui.label(RichText::new("Cognitive & sampling controls").strong());
+    ui.label(controls::strong_text(ui, "Cognitive & sampling controls", 15.0));
     ui.add_space(6.0);
     let before = *cognitive;
     ui.add_enabled_ui(editable, |ui| {

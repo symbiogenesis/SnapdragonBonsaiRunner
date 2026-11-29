@@ -1,6 +1,6 @@
 //! Conversation dialog views emit decisions; the controller applies mutations.
 use super::State;
-use crate::window::{RichText, egui};
+use crate::window::egui;
 
 enum Decision {
     Pending,
@@ -136,7 +136,7 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading("Delete conversation?");
             ui.add_space(12.0);
-            ui.label(RichText::new(title).strong());
+            ui.label(crate::window::controls::strong_text(ui, title, 14.5));
             ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
             ui.add_space(16.0);
             ui.horizontal(|ui| {

@@ -85,10 +85,12 @@ impl Row<'_> {
                                 ui.visuals().text_color()
                             };
                             button.right_text(
-                                RichText::new(format!("{} queued", self.queued_count))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(badge_color),
+                                controls::strong_text(
+                                    ui,
+                                    format!("{} queued", self.queued_count),
+                                    12.0,
+                                )
+                                .color(badge_color),
                             )
                         } else {
                             button.right_text(())

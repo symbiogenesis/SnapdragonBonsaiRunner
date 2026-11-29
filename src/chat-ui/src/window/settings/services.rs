@@ -1,6 +1,6 @@
 //! Voice and application Settings pages.
 use super::super::VOICE_LIMIT;
-use super::{RichText, State, egui, settings_card};
+use super::{RichText, State, controls, egui, settings_card};
 
 impl State {
     pub(super) fn voice_preferences(&mut self, ui: &mut egui::Ui) {
@@ -15,14 +15,15 @@ impl State {
         });
         ui.add_space(8.0);
         settings_card(ui, |ui| {
-            ui.label(
-                RichText::new(if self.speech_output {
+            ui.label(controls::strong_text(
+                ui,
+                if self.speech_output {
                     "Read aloud is available"
                 } else {
                     "Read aloud becomes available after speech preparation."
-                })
-                .strong(),
-            );
+                },
+                15.0,
+            ));
             if ui.button("Read aloud setup").clicked() {
                 self.settings_view.voice_help = !self.settings_view.voice_help;
             }
@@ -34,7 +35,7 @@ impl State {
         if self.setup.speech_error.is_some() {
             ui.add_space(8.0);
             settings_card(ui, |ui| {
-                ui.label(RichText::new("Speech setup needs attention").strong());
+                ui.label(controls::strong_text(ui, "Speech setup needs attention", 15.0));
                 if let Some(error) = self.setup.speech_error.as_deref() {
                     super::super::error_ui::summary(ui, error);
                 }
@@ -71,7 +72,7 @@ impl State {
                 .weak(),
         );
         let copied = ui.make_persistent_id("diagnostics-copy");
-        super::super::controls::CopyButton::new("Copy diagnostics", copied)
+        controls::CopyButton::new("Copy diagnostics", copied)
             .source(egui::Id::unique((
                 "diagnostics-copy-source",
                 self.diagnostics_revision,
@@ -108,7 +109,7 @@ impl State {
 }
 
 fn voice_profile(ui: &mut egui::Ui, profile: &mut String, speaking: bool) -> bool {
-    let label = ui.label(RichText::new("Voice profile").strong());
+    let label = ui.label(controls::strong_text(ui, "Voice profile", 15.0));
     ui.add_space(8.0);
     let changed = ui
         .add_enabled(

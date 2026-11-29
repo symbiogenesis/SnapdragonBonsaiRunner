@@ -1292,9 +1292,7 @@ fn offline_alert(ui: &mut egui::Ui, message: &str) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(
-                    egui::RichText::new("Offline")
-                        .small()
-                        .strong()
+                    super::controls::strong_text(ui, "Offline", 12.0)
                         .color(ui.visuals().warn_fg_color),
                 );
                 ui.label(egui::RichText::new(message).small());
@@ -1303,7 +1301,11 @@ fn offline_alert(ui: &mut egui::Ui, message: &str) {
 }
 
 fn update_header(ui: &mut egui::Ui) {
-    ui.label(egui::RichText::new(concat!("Swift · Version ", env!("CARGO_PKG_VERSION"))).strong());
+    ui.label(super::controls::strong_text(
+        ui,
+        concat!("Swift · Version ", env!("CARGO_PKG_VERSION")),
+        15.0,
+    ));
     ui.add_space(4.0);
 }
 
