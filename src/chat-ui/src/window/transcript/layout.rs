@@ -14,7 +14,6 @@ const LAYOUT_BYTES_PER_FRAME: usize = 256 * 1024;
 const ACTIVE_SCROLL_MAX_SPARE_LAYOUTS: usize = 2;
 const ACTIVE_SCROLL_MAX_SPARE_BYTES: usize = 32 * 1024;
 const OFFSET_SETTLE_EPSILON: f32 = 0.01;
-const SCROLL_COOLDOWN_SECS: f64 = 0.15;
 
 #[derive(Default)]
 struct Budget {
@@ -32,8 +31,12 @@ impl Budget {
         }
     }
 
+    const fn full(&self) -> bool {
+        self.layouts >= MAX_LAYOUTS_PER_FRAME
+    }
+
     const fn admit(&mut self, bytes: usize) -> bool {
-        if self.layouts >= MAX_LAYOUTS_PER_FRAME
+        if self.full()
             || (self.layouts != 0 && self.bytes.saturating_add(bytes) > LAYOUT_BYTES_PER_FRAME)
         {
             return false;
@@ -67,10 +70,14 @@ pub(super) struct Viewport {
     observation: Option<Observation>,
     budget: Budget,
     last_scroll_dir: f32,
-    last_scroll_time: Option<f64>,
     pub(super) rows: Vec<Row>,
-    priorities: Vec<(usize, bool)>,
-    queued: Vec<bool>,
+}
+
+struct ViewportSlice {
+    offset: f32,
+    height: f32,
+    gap: f32,
+    anchor: usize,
 }
 
 pub(super) struct Row {
@@ -124,11 +131,10 @@ impl Transcript {
             .observation
             .as_ref()
             .map_or(0.0, |previous| offset - previous.offset);
-        let (input_scrolling, smooth_y, now) = ui.input(|input| {
+        let (input_scrolling, smooth_y) = ui.input(|input| {
             (
                 input.is_scrolling() || input.smooth_scroll_delta().y != 0.0,
                 input.smooth_scroll_delta().y,
-                input.time,
             )
         });
         if scroll_delta.abs() >= OFFSET_SETTLE_EPSILON {
@@ -136,16 +142,8 @@ impl Transcript {
         } else if smooth_y != 0.0 {
             self.viewport.last_scroll_dir = (-smooth_y).signum();
         }
-        let scrolling_up = smooth_y > 0.0;
+        let scrolling_up = scroll_delta < -OFFSET_SETTLE_EPSILON || smooth_y > 0.0;
         let active_scroll = input_scrolling || scroll_delta.abs() >= OFFSET_SETTLE_EPSILON;
-        if active_scroll {
-            self.viewport.last_scroll_time = Some(now);
-        }
-        let throttle_spare = active_scroll
-            || self
-                .viewport
-                .last_scroll_time
-                .is_some_and(|t| now >= t && (now - t) < SCROLL_COOLDOWN_SECS);
         let old_total = position(rows, rows.len(), gap);
         let anchor = self.layout_anchor(rows, offset, viewport_height, gap);
         let follow_bottom = offset > 0.0
@@ -160,29 +158,18 @@ impl Transcript {
                     previous.bottom
                 });
         let navigating = self.search.target.is_some() || self.search.latest;
-        let mut priorities = std::mem::take(&mut self.viewport.priorities);
-        let mut queued = std::mem::take(&mut self.viewport.queued);
-        self.layout_priorities(
-            rows,
-            offset,
-            viewport_height,
-            gap,
-            anchor.0,
-            &mut priorities,
-            &mut queued,
-        );
         self.measure_rows(
             ui,
             style,
             rows,
-            &priorities,
-            throttle_spare,
-            anchor.0,
-            self.viewport.last_scroll_dir >= 0.0,
+            ViewportSlice {
+                offset,
+                height: viewport_height,
+                gap,
+                anchor: anchor.0,
+            },
+            active_scroll,
         );
-        priorities.clear();
-        self.viewport.priorities = priorities;
-        self.viewport.queued = queued;
         let total = position(rows, rows.len(), gap);
         let anchor_position = position(rows, anchor.0, gap)
             + self
@@ -283,68 +270,149 @@ impl Transcript {
             })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Row measurement threads style, priority list, scroll cooldown, anchor and direction."
-    )]
+    fn measure_row(
+        &mut self,
+        ui: &egui::Ui,
+        style: super::LayoutStyleKey,
+        rows: &mut [Row],
+        index: usize,
+        spare_cap: Option<&mut (usize, usize)>,
+    ) -> bool {
+        let row = &mut rows[index];
+        if row.ready {
+            return true;
+        }
+        let message = &mut self.messages[index];
+        row.ready = message.layout_current(style, row.highlights, row.selected.as_ref());
+        if row.ready {
+            return true;
+        }
+        let bytes = message
+            .body
+            .len()
+            .saturating_add(if message.show_reasoning {
+                message.reasoning.len()
+            } else {
+                0
+            });
+        if let Some(&(spare_layouts, spare_bytes)) = spare_cap.as_deref()
+            && (spare_layouts >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS
+                || bytes > ACTIVE_SCROLL_MAX_SPARE_BYTES
+                || (spare_layouts > 0
+                    && spare_bytes.saturating_add(bytes) > ACTIVE_SCROLL_MAX_SPARE_BYTES))
+        {
+            return false;
+        }
+        if !self.viewport.budget.admit(bytes) {
+            return false;
+        }
+        if let Some((spare_layouts, spare_bytes)) = spare_cap {
+            *spare_layouts += 1;
+            *spare_bytes = spare_bytes.saturating_add(bytes);
+        }
+        message.layout_with_style(
+            ui,
+            style,
+            &self.search.matches[row.matches.clone()],
+            row.highlights,
+            row.selected.as_ref(),
+        );
+        let height = message.height();
+        message.measured_height = Some(height);
+        row.height = height + row.extra_height;
+        row.ready = true;
+        true
+    }
+
     fn measure_rows(
         &mut self,
         ui: &egui::Ui,
         style: super::LayoutStyleKey,
         rows: &mut [Row],
-        priorities: &[(usize, bool)],
-        throttle_spare: bool,
-        anchor: usize,
-        scroll_down: bool,
+        slice: ViewportSlice,
+        active_scroll: bool,
     ) {
         let mut pending = false;
-        let mut spare_layouts = 0_usize;
-        let mut spare_bytes = 0_usize;
-        for &(index, required) in priorities {
-            let message = &mut self.messages[index];
-            let row = &mut rows[index];
-            row.ready = message.layout_current(style, row.highlights, row.selected.as_ref());
-            if row.ready {
-                continue;
-            }
-            let bytes = message
-                .body
-                .len()
-                .saturating_add(if message.show_reasoning {
-                    message.reasoning.len()
-                } else {
-                    0
-                });
-            if !required
-                && throttle_spare
-                && ((scroll_down && index < anchor)
-                    || spare_layouts >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS
-                    || bytes > ACTIVE_SCROLL_MAX_SPARE_BYTES
-                    || (spare_layouts > 0
-                        && spare_bytes.saturating_add(bytes) > ACTIVE_SCROLL_MAX_SPARE_BYTES))
-            {
-                continue;
-            }
-            if !self.viewport.budget.admit(bytes) {
-                pending |= required;
-                continue;
-            }
-            if !required {
-                spare_layouts += 1;
-                spare_bytes = spare_bytes.saturating_add(bytes);
-            }
-            message.layout_with_style(
-                ui,
-                style,
-                &self.search.matches[row.matches.clone()],
-                row.highlights,
-                row.selected.as_ref(),
-            );
-            let height = message.height();
-            message.measured_height = Some(height);
-            row.height = height + row.extra_height;
-            row.ready = true;
+        // Find has one exact target. It shares the budget and cannot trigger
+        // eager remeasurement of the entire estimated prefix before scrolling.
+        if let Some(target) = &self.search.target
+            && let Some(index) = self
+                .messages
+                .iter()
+                .position(|message| message.id == target.message)
+        {
+            pending |= !self.measure_row(ui, style, rows, index, None);
         }
+        if self.search.latest {
+            pending |= !self.measure_row(ui, style, rows, rows.len() - 1, None);
+        }
+        pending |= !self.measure_row(ui, style, rows, slice.anchor, None);
+
+        let mut top = 0.0;
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis: Option<usize> = None;
+        for index in 0..rows.len() {
+            let row_height = rows[index].height;
+            if top + row_height >= slice.offset && top <= slice.offset + slice.height {
+                pending |= !self.measure_row(ui, style, rows, index, None);
+                first_vis.get_or_insert(index);
+                last_vis = Some(index);
+            }
+            top += row_height + slice.gap;
+        }
+
+        // Pre-warm upcoming rows nearest the viewport without keeping an idle
+        // window awake or disturbing rows behind the active scroll direction.
+        let vis_start = first_vis.unwrap_or(slice.anchor);
+        let vis_end = last_vis.unwrap_or(slice.anchor);
+        let scroll_down = self.viewport.last_scroll_dir >= 0.0;
+        if active_scroll {
+            let mut spare = (0_usize, 0_usize);
+            if scroll_down {
+                for index in (vis_end + 1)..rows.len() {
+                    let _ = self.measure_row(ui, style, rows, index, Some(&mut spare));
+                    if spare.0 >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS || self.viewport.budget.full() {
+                        break;
+                    }
+                }
+            } else {
+                for index in (0..vis_start).rev() {
+                    let _ = self.measure_row(ui, style, rows, index, Some(&mut spare));
+                    if spare.0 >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS || self.viewport.budget.full() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let mut above = vis_start;
+            let mut below = vis_end + 1;
+            while (above > 0 || below < rows.len()) && !self.viewport.budget.full() {
+                if scroll_down {
+                    for _ in 0..2 {
+                        if below < rows.len() {
+                            let _ = self.measure_row(ui, style, rows, below, None);
+                            below += 1;
+                        }
+                    }
+                    if above > 0 {
+                        above -= 1;
+                        let _ = self.measure_row(ui, style, rows, above, None);
+                    }
+                } else {
+                    for _ in 0..2 {
+                        if above > 0 {
+                            above -= 1;
+                            let _ = self.measure_row(ui, style, rows, above, None);
+                        }
+                    }
+                    if below < rows.len() {
+                        let _ = self.measure_row(ui, style, rows, below, None);
+                        below += 1;
+                    }
+                }
+            }
+        }
+
         if pending {
             ui.ctx().request_repaint();
         }
@@ -403,89 +471,6 @@ impl Transcript {
                 height: message.height() + extra_height,
                 ready: false,
             });
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Priority builder reuses Viewport scratch vectors across frames."
-    )]
-    fn layout_priorities(
-        &self,
-        rows: &[Row],
-        offset: f32,
-        viewport_height: f32,
-        gap: f32,
-        anchor: usize,
-        priorities: &mut Vec<(usize, bool)>,
-        queued: &mut Vec<bool>,
-    ) {
-        priorities.clear();
-        priorities.reserve(rows.len());
-        queued.clear();
-        queued.resize(rows.len(), false);
-        let mut push = |index: usize, required| {
-            if !queued[index] {
-                queued[index] = true;
-                priorities.push((index, required));
-            }
-        };
-        // Find has one exact target. It shares the budget and cannot trigger
-        // eager remeasurement of the entire estimated prefix before scrolling.
-        if let Some(target) = &self.search.target
-            && let Some(index) = self
-                .messages
-                .iter()
-                .position(|message| message.id == target.message)
-        {
-            push(index, true);
-        }
-        if self.search.latest {
-            push(rows.len() - 1, true);
-        }
-        push(anchor, true);
-        let mut top = 0.0;
-        let mut first_vis: Option<usize> = None;
-        let mut last_vis: Option<usize> = None;
-        for (index, row) in rows.iter().enumerate() {
-            if top + row.height >= offset && top <= offset + viewport_height {
-                push(index, true);
-                first_vis.get_or_insert(index);
-                last_vis = Some(index);
-            }
-            top += row.height + gap;
-        }
-        // Radiate outward from the viewport biased toward the scroll direction
-        // so upcoming rows are pre-warmed first without disturbing above-viewport rows.
-        let vis_start = first_vis.unwrap_or(anchor);
-        let vis_end = last_vis.unwrap_or(anchor);
-        let mut above = vis_start;
-        let mut below = vis_end + 1;
-        let scroll_down = self.viewport.last_scroll_dir >= 0.0;
-        while above > 0 || below < rows.len() {
-            if scroll_down {
-                for _ in 0..2 {
-                    if below < rows.len() {
-                        push(below, false);
-                        below += 1;
-                    }
-                }
-                if above > 0 {
-                    above -= 1;
-                    push(above, false);
-                }
-            } else {
-                for _ in 0..2 {
-                    if above > 0 {
-                        above -= 1;
-                        push(above, false);
-                    }
-                }
-                if below < rows.len() {
-                    push(below, false);
-                    below += 1;
-                }
-            }
         }
     }
 }
@@ -851,67 +836,53 @@ mod tests {
     }
 
     #[test]
-    fn layout_priorities_radiate_outward_from_viewport_biased_by_scroll_direction() {
-        let mut transcript = Transcript::default();
-        for index in 0..20 {
-            transcript.push(Role::User, format!("Row {index}"));
+    fn spare_prewarming_prefers_upcoming_rows_in_scroll_direction() {
+        for scroll_down in [true, false] {
+            let mut chat = harness();
+            settle(&mut chat, 5);
+            let target_offset = top(chat.state(), 10) + 10.0;
+            chat.state_mut().requested_offset = Some(target_offset);
+            settle(&mut chat, 2);
+
+            chat.set_size(egui::vec2(360.0, 320.0));
+            chat.state_mut().transcript.viewport.last_scroll_dir =
+                if scroll_down { 1.0 } else { -1.0 };
+            chat.hover_at(egui::pos2(200.0, 160.0));
+            let before: Vec<usize> = chat
+                .state()
+                .transcript
+                .messages
+                .iter()
+                .map(|message| message.body_layouts)
+                .collect();
+            chat.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, if scroll_down { -2.0 } else { 2.0 }),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+                modifiers: egui::Modifiers::NONE,
+            });
+            chat.step();
+
+            let deltas: Vec<usize> = chat
+                .state()
+                .transcript
+                .messages
+                .iter()
+                .zip(before.iter())
+                .map(|(message, prev)| message.body_layouts - prev)
+                .collect();
+            if scroll_down {
+                assert_eq!(deltas[9], 0, "scrolling down must skip rows above viewport");
+                assert!(deltas[11..].iter().any(|&d| d > 0));
+            } else {
+                assert_eq!(
+                    deltas[9], 1,
+                    "scrolling up must pre-warm row above viewport"
+                );
+                assert_eq!(deltas[23], 0);
+            }
         }
-        let rows = (0..20)
-            .map(|_| Row {
-                matches: 0..0,
-                highlights: HighlightKey {
-                    query_revision: 0,
-                    count: 0,
-                },
-                selected: None,
-                extra_height: 0.0,
-                height: 100.0,
-                ready: false,
-            })
-            .collect::<Vec<_>>();
-        let mut priorities = Vec::new();
-        let mut queued = Vec::new();
-
-        // Viewport covers rows 8..=10; scrolling downward pre-warms 11, 12 before 7 and long before 0.
-        transcript.viewport.last_scroll_dir = 1.0;
-        transcript.layout_priorities(
-            &rows,
-            896.0,
-            250.0,
-            MESSAGE_GAP,
-            8,
-            &mut priorities,
-            &mut queued,
-        );
-        let spare: Vec<usize> = priorities
-            .iter()
-            .filter(|&&(_, req)| !req)
-            .map(|&(idx, _)| idx)
-            .collect();
-        assert_eq!(spare[0], 11);
-        assert_eq!(spare[1], 12);
-        assert_eq!(spare[2], 7);
-        assert_eq!(spare.len() + 3, rows.len());
-
-        // Scrolling upward pre-warms 7, 6 before 11.
-        transcript.viewport.last_scroll_dir = -1.0;
-        transcript.layout_priorities(
-            &rows,
-            896.0,
-            250.0,
-            MESSAGE_GAP,
-            8,
-            &mut priorities,
-            &mut queued,
-        );
-        let spare_up: Vec<usize> = priorities
-            .iter()
-            .filter(|&&(_, req)| !req)
-            .map(|&(idx, _)| idx)
-            .collect();
-        assert_eq!(spare_up[0], 7);
-        assert_eq!(spare_up[1], 6);
-        assert_eq!(spare_up[2], 11);
     }
 
     #[test]
