@@ -48,10 +48,12 @@ fn synthetic_low_rank_matrix(rows: usize, cols: usize, rank: usize, seed: usize)
     let mut out = vec![0.0_f32; rows * cols];
     for k in 0..rank {
         let scale = 1.0 / usize_to_f64(k + 1);
+        let columns: Vec<_> = (0..cols)
+            .map(|c| (usize_to_f64((c + 1) * (k + 5) + seed * 7) * 0.371).cos() * scale)
+            .collect();
         for r in 0..rows {
             let u = ((usize_to_f64((r + 1) * (k + 3) + seed) * 0.713).sin()) * scale;
-            for c in 0..cols {
-                let v = ((usize_to_f64((c + 1) * (k + 5) + seed * 7) * 0.371).cos()) * scale;
+            for (c, &v) in columns.iter().enumerate() {
                 out[r * cols + c] += f64_to_f32(u * v);
             }
         }
@@ -192,7 +194,7 @@ fn hf_to_gguf_mapping_covers_all_851_swift_tensors_bijectively() -> crate::Resul
 
 fn write_safetensors_dir(
     dir: &Path,
-    shards: &[(&str, Vec<(&str, Vec<usize>, Vec<u8>)>)],
+    shards: &[(&str, Vec<(String, Vec<usize>, Vec<u8>)>)],
 ) -> crate::Result<()> {
     let mut weight_map = BTreeMap::new();
     for (shard_name, tensors) in shards {
@@ -203,14 +205,14 @@ fn write_safetensors_dir(
             payload.extend_from_slice(bytes);
             let end = u64::try_from(payload.len()).map_err(|e| e.to_string())?;
             header_map.insert(
-                (*name).to_owned(),
+                name.clone(),
                 json!({
                     "dtype": "BF16",
                     "shape": shape,
                     "data_offsets": [begin, end],
                 }),
             );
-            weight_map.insert((*name).to_owned(), (*shard_name).to_owned());
+            weight_map.insert(name.clone(), (*shard_name).to_owned());
         }
         let header_bytes =
             serde_json::to_vec(&Value::Object(header_map)).map_err(|e| e.to_string())?;
@@ -240,19 +242,19 @@ fn encode_bf16_tensor(values: &[f32]) -> Vec<u8> {
     out
 }
 
-fn build_fixture_pair(
-    base_dir: &Path,
-    cand_dir: &Path,
-    high_rank_linear: bool,
-    dominant_norm: bool,
-) -> crate::Result<()> {
-    let inventory = swift_tensor_inventory();
-    let mut base_shard0 = Vec::new();
-    let mut cand_shard0 = Vec::new();
-    let mut base_shard1 = Vec::new();
-    let mut cand_shard1 = Vec::new();
+enum AuditFixture {
+    Baseline,
+    LowRank,
+    HighRank,
+    DominantNorm,
+}
 
-    for spec in inventory {
+fn build_audit_fixture(dir: &Path, variant: AuditFixture) -> crate::Result<()> {
+    fs::create_dir(dir).map_err(|e| e.to_string())?;
+    let mut first_shard = Vec::new();
+    let mut second_shard = Vec::new();
+
+    for spec in swift_tensor_inventory() {
         let include = spec.layer.is_none_or(|l| l == 0 || l == 3);
         if !include {
             continue;
@@ -272,71 +274,59 @@ fn build_fixture_pair(
             }
             TensorCategory::VocabMatrix => vec![128, 64],
         };
-        let count: usize = shape.iter().product();
-        let base_vals = vec![1.0_f32; count];
-        let delta_vals = match spec.category {
-            TensorCategory::NonMatrix => {
-                if dominant_norm {
-                    vec![2.0_f32; count]
-                } else {
-                    vec![0.001_f32; count]
-                }
+        let count = shape.iter().product();
+        let bytes = match (&variant, spec.category) {
+            (AuditFixture::Baseline, _) => f32_to_bf16_le(1.0).repeat(count),
+            (AuditFixture::DominantNorm, TensorCategory::NonMatrix) => {
+                f32_to_bf16_le(1.0 + 2.0).repeat(count)
             }
-            TensorCategory::GdnSmallMatrix => synthetic_low_rank_matrix(shape[0], shape[1], 2, 3)
-                .into_iter()
-                .map(|v| v * 0.05)
-                .collect(),
-            TensorCategory::LinearMatrix => {
-                if high_rank_linear {
-                    synthetic_flat_spectrum_matrix(shape[0], shape[1], 1.0)
-                } else if spec.family == "ffn_down" || spec.family == "attn_output" {
-                    synthetic_low_rank_matrix(shape[0], shape[1], 2, 13)
-                } else {
-                    synthetic_low_rank_matrix(shape[0], shape[1], 2, 19)
-                        .into_iter()
-                        .map(|v| v * 0.1)
-                        .collect()
-                }
+            (_, TensorCategory::NonMatrix) => f32_to_bf16_le(1.0 + 0.001).repeat(count),
+            (_, TensorCategory::GdnSmallMatrix) => {
+                synthetic_low_rank_matrix(shape[0], shape[1], 2, 3)
+                    .into_iter()
+                    .flat_map(|v| f32_to_bf16_le(1.0 + v * 0.05))
+                    .collect()
             }
-            TensorCategory::VocabMatrix => synthetic_low_rank_matrix(shape[0], shape[1], 2, 23)
-                .into_iter()
-                .map(|v| v * 0.05)
-                .collect(),
+            (AuditFixture::HighRank, TensorCategory::LinearMatrix) => {
+                synthetic_flat_spectrum_matrix(shape[0], shape[1], 1.0)
+                    .into_iter()
+                    .flat_map(|v| f32_to_bf16_le(1.0 + v))
+                    .collect()
+            }
+            (_, TensorCategory::LinearMatrix)
+                if matches!(spec.family, "ffn_down" | "attn_output") =>
+            {
+                synthetic_low_rank_matrix(shape[0], shape[1], 2, 13)
+                    .into_iter()
+                    .flat_map(|v| f32_to_bf16_le(1.0 + v))
+                    .collect()
+            }
+            (_, TensorCategory::LinearMatrix) => {
+                synthetic_low_rank_matrix(shape[0], shape[1], 2, 19)
+                    .into_iter()
+                    .flat_map(|v| f32_to_bf16_le(1.0 + v * 0.1))
+                    .collect()
+            }
+            (_, TensorCategory::VocabMatrix) => {
+                synthetic_low_rank_matrix(shape[0], shape[1], 2, 23)
+                    .into_iter()
+                    .flat_map(|v| f32_to_bf16_le(1.0 + v * 0.05))
+                    .collect()
+            }
         };
-        let cand_vals: Vec<f32> = base_vals
-            .iter()
-            .zip(&delta_vals)
-            .map(|(&b, &d)| b + d)
-            .collect();
-        let b_bytes = encode_bf16_tensor(&base_vals);
-        let c_bytes = encode_bf16_tensor(&cand_vals);
-        if spec.layer == Some(3) {
-            base_shard1.push((spec.hf_name.clone(), shape.clone(), b_bytes));
-            cand_shard1.push((spec.hf_name, shape, c_bytes));
+        let shard = if spec.layer == Some(3) {
+            &mut second_shard
         } else {
-            base_shard0.push((spec.hf_name.clone(), shape.clone(), b_bytes));
-            cand_shard0.push((spec.hf_name, shape, c_bytes));
-        }
+            &mut first_shard
+        };
+        shard.push((spec.hf_name, shape, bytes));
     }
 
-    fn to_refs(items: &[(String, Vec<usize>, Vec<u8>)]) -> Vec<(&str, Vec<usize>, Vec<u8>)> {
-        items
-            .iter()
-            .map(|(n, s, b)| (n.as_str(), s.clone(), b.clone()))
-            .collect()
-    }
     write_safetensors_dir(
-        base_dir,
+        dir,
         &[
-            ("model-00001-of-00002.safetensors", to_refs(&base_shard0)),
-            ("model-00002-of-00002.safetensors", to_refs(&base_shard1)),
-        ],
-    )?;
-    write_safetensors_dir(
-        cand_dir,
-        &[
-            ("model-00001-of-00002.safetensors", to_refs(&cand_shard0)),
-            ("model-00002-of-00002.safetensors", to_refs(&cand_shard1)),
+            ("model-00001-of-00002.safetensors", first_shard),
+            ("model-00002-of-00002.safetensors", second_shard),
         ],
     )
 }
@@ -345,13 +335,12 @@ fn build_fixture_pair(
 fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_fixtures()
 -> crate::Result<()> {
     let scratch = ScratchDir::new("Bonsai-LoraDiffAudit")?;
+    let baseline = scratch.join("baseline");
+    build_audit_fixture(&baseline, AuditFixture::Baseline)?;
     std::thread::scope(|scope| -> crate::Result<()> {
         let h_pass = scope.spawn(|| -> crate::Result<()> {
-            let base_pass = scratch.join("base_pass");
             let cand_pass = scratch.join("cand_pass");
-            fs::create_dir(&base_pass).map_err(|e| e.to_string())?;
-            fs::create_dir(&cand_pass).map_err(|e| e.to_string())?;
-            build_fixture_pair(&base_pass, &cand_pass, false, false)?;
+            build_audit_fixture(&cand_pass, AuditFixture::LowRank)?;
 
             let out_file = scratch.join("pass-receipt.json");
             let pass_report = run(json!({
@@ -360,7 +349,7 @@ fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_
                 "source": {
                     "kind": "local-directories",
                     "candidateDirectory": cand_pass,
-                    "baseDirectory": base_pass,
+                    "baseDirectory": baseline,
                 },
                 "scope": {
                     "layers": [0, 3],
@@ -396,18 +385,15 @@ fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_
         });
 
         let h_hr = scope.spawn(|| -> crate::Result<()> {
-            let base_hr = scratch.join("base_hr");
             let cand_hr = scratch.join("cand_hr");
-            fs::create_dir(&base_hr).map_err(|e| e.to_string())?;
-            fs::create_dir(&cand_hr).map_err(|e| e.to_string())?;
-            build_fixture_pair(&base_hr, &cand_hr, true, false)?;
+            build_audit_fixture(&cand_hr, AuditFixture::HighRank)?;
             let hr_report = run(json!({
                 "schemaVersion": 1,
                 "operation": "audit",
                 "source": {
                     "kind": "local-directories",
                     "candidateDirectory": cand_hr,
-                    "baseDirectory": base_hr,
+                    "baseDirectory": baseline,
                 },
                 "scope": {
                     "layers": [0, 3],
@@ -425,18 +411,15 @@ fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_
         });
 
         let h_norm = scope.spawn(|| -> crate::Result<()> {
-            let base_norm = scratch.join("base_norm");
             let cand_norm = scratch.join("cand_norm");
-            fs::create_dir(&base_norm).map_err(|e| e.to_string())?;
-            fs::create_dir(&cand_norm).map_err(|e| e.to_string())?;
-            build_fixture_pair(&base_norm, &cand_norm, false, true)?;
+            build_audit_fixture(&cand_norm, AuditFixture::DominantNorm)?;
             let norm_report = run(json!({
                 "schemaVersion": 1,
                 "operation": "audit",
                 "source": {
                     "kind": "local-directories",
                     "candidateDirectory": cand_norm,
-                    "baseDirectory": base_norm,
+                    "baseDirectory": baseline,
                 },
                 "scope": {
                     "layers": [0, 3],
@@ -465,7 +448,7 @@ fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_
                 &[(
                     "model-00001-of-00001.safetensors",
                     vec![(
-                        "model.language_model.norm.weight",
+                        "model.language_model.norm.weight".into(),
                         vec![4],
                         vec![0xc0, 0x7f, 0, 0, 0, 0, 0, 0],
                     )],
@@ -478,7 +461,7 @@ fn local_directory_audit_passes_low_rank_and_rejects_high_rank_or_norm_dominant_
                 &[(
                     "model-00001-of-00001.safetensors",
                     vec![(
-                        "model.language_model.norm.weight",
+                        "model.language_model.norm.weight".into(),
                         vec![4],
                         vec![0, 0, 0, 0, 0, 0, 0, 0],
                     )],
@@ -930,24 +913,18 @@ fn export_denoised_and_verify_adapter_roundtrip_f32_and_f16() -> crate::Result<(
             cand_s1.push((spec.hf_name, vec![rows, cols], c_bytes));
         }
     }
-    fn to_refs(items: &[(String, Vec<usize>, Vec<u8>)]) -> Vec<(&str, Vec<usize>, Vec<u8>)> {
-        items
-            .iter()
-            .map(|(n, s, b)| (n.as_str(), s.clone(), b.clone()))
-            .collect()
-    }
     write_safetensors_dir(
         &base_dir,
         &[
-            ("model-00001-of-00002.safetensors", to_refs(&base_s0)),
-            ("model-00002-of-00002.safetensors", to_refs(&base_s1)),
+            ("model-00001-of-00002.safetensors", base_s0),
+            ("model-00002-of-00002.safetensors", base_s1),
         ],
     )?;
     write_safetensors_dir(
         &cand_dir,
         &[
-            ("model-00001-of-00002.safetensors", to_refs(&cand_s0)),
-            ("model-00002-of-00002.safetensors", to_refs(&cand_s1)),
+            ("model-00001-of-00002.safetensors", cand_s0),
+            ("model-00002-of-00002.safetensors", cand_s1),
         ],
     )?;
 
