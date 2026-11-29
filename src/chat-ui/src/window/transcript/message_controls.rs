@@ -22,7 +22,8 @@ impl Message {
                     .add_enabled(
                         controls.can_send,
                         egui::Button::new("Continue response")
-                            .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
+                            .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE))
+                            .corner_radius(8),
                     )
                     .on_hover_text(
                         "Ask Swift to continue from where this response stopped. Keeps your unsent draft.",
@@ -32,6 +33,7 @@ impl Message {
                     } else {
                         "Wait for the model to finish preparing or stopping before continuing."
                     })
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             {
                 action = Some(MessageAction::Continue(self.id));
@@ -63,12 +65,15 @@ impl Message {
                 if ui
                     .add_enabled(
                         retry_enabled,
-                        egui::Button::new(label).min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
+                        egui::Button::new(label)
+                            .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE))
+                            .corner_radius(8),
                     )
                     .on_hover_text(help)
                     .on_disabled_hover_text(
                         "Wait for the model to finish preparing or stopping before retrying.",
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     action = Some(MessageAction::Retry(self.id));
@@ -88,27 +93,33 @@ impl Message {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.set_min_height(MESSAGE_ACTION_SIZE);
-            let (avatar, name) = if self.role == Role::User {
-                ("●", "You")
+            let (avatar_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+            if ui.is_rect_visible(avatar_rect) {
+                if self.role == Role::Assistant {
+                    crate::window::branding::paint_seedling_badge(ui, avatar_rect, 6.0);
+                } else {
+                    paint_user_badge(ui, avatar_rect);
+                }
+            }
+            let name = if self.role == Role::User {
+                "You"
             } else {
-                ("B", "Swift Bonsai")
+                "Swift Bonsai"
             };
-            ui.label(
-                RichText::new(avatar)
-                    .color(ui.visuals().selection.bg_fill)
-                    .size(18.0),
-            );
             ui.label(RichText::new(name).strong().size(14.0));
             if self.interrupted {
-                ui.label(RichText::new("Interrupted").small().weak())
-                    .on_hover_text(
-                        "This partial response is included in the conversation context.",
-                    );
+                status_pill(
+                    ui,
+                    "Interrupted",
+                    "This partial response is included in the conversation context.",
+                );
             } else if self.token_limit {
-                ui.label(RichText::new("Max length").small().weak())
-                    .on_hover_text(
-                        "This response reached the selected reply length limit and is included in the conversation context.",
-                    );
+                status_pill(
+                    ui,
+                    "Max length",
+                    "This response reached the selected reply length limit and is included in the conversation context.",
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(controls) = controls {
@@ -223,4 +234,41 @@ impl Message {
         }
         action
     }
+}
+
+fn paint_user_badge(ui: &egui::Ui, rect: egui::Rect) {
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect(
+        rect,
+        6.0,
+        visuals.widgets.inactive.weak_bg_fill,
+        visuals.widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let icon_color = visuals.weak_text_color();
+    let center = rect.center();
+    painter.circle_filled(center + egui::vec2(0.0, -3.2), 3.0, icon_color);
+    painter.rect_filled(
+        egui::Rect::from_center_size(center + egui::vec2(0.0, 4.4), egui::vec2(10.5, 5.8)),
+        egui::CornerRadius {
+            nw: 5,
+            ne: 5,
+            sw: 2,
+            se: 2,
+        },
+        icon_color,
+    );
+}
+
+fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str) {
+    egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).small().weak())
+                .on_hover_text(hover_text);
+        });
 }

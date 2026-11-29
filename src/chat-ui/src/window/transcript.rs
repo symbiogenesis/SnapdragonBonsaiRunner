@@ -799,10 +799,18 @@ impl Transcript {
             egui::pos2(viewport.center().x, viewport.bottom() - 30.0),
             size,
         );
+        ui.painter().add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
         let response = ui
-            .place(rect, egui::Button::new(()).min_size(size).corner_radius(18))
+            .place(
+                rect,
+                egui::Button::new(())
+                    .min_size(size)
+                    .corner_radius(18)
+                    .stroke(ui.visuals().window_stroke),
+            )
             .accessible_name("Latest")
-            .on_hover_text("Jump to the latest message");
+            .on_hover_text("Jump to the latest message")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let center = response.rect.center();
         let stroke = ui.style().interact(&response).fg_stroke;
         let painter = ui.painter_at(response.rect);
@@ -1610,7 +1618,13 @@ impl Message {
         } else {
             ui.visuals().extreme_bg_color
         };
-        ui.painter().rect_filled(rect, 12.0, fill);
+        ui.painter().rect(
+            rect,
+            14.0,
+            fill,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("message", self.id))
@@ -1873,13 +1887,15 @@ fn render_text_segment(
                 text.code_panels
                     .iter()
                     .map(|panel| {
-                        egui::Shape::rect_filled(
+                        egui::Shape::Rect(egui::epaint::RectShape::new(
                             panel
                                 .translate(response.rect.min.to_vec2())
                                 .expand2(egui::vec2(6.0, 3.0)),
-                            6.0,
+                            8.0,
                             ui.visuals().code_bg_color,
-                        )
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                            egui::StrokeKind::Inside,
+                        ))
                     })
                     .collect(),
             ),

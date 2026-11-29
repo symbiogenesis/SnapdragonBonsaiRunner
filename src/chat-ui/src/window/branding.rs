@@ -119,19 +119,25 @@ static UNIT_LEAVES: LazyLock<[Vec<Vec2>; 2]> = LazyLock::new(|| {
     ]
 });
 
-fn mark(ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), BRAND_NAME));
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-
+pub(super) fn paint_seedling_badge(ui: &egui::Ui, rect: egui::Rect, corner_radius: f32) {
     let painter = ui.painter_at(rect);
-    // Theme ink keeps the small silhouette crisp, including Windows contrast themes.
-    let ink = ui.visuals().text_color();
-    let scale = rect.width() / 24.0;
-    let point = |x, y| rect.min + egui::vec2(x, y) * scale;
+    let visuals = ui.visuals();
+    let border = if super::appearance::is_high_contrast(visuals) {
+        visuals.selection.stroke
+    } else {
+        Stroke::new(1.0, visuals.selection.stroke.color.gamma_multiply(0.18))
+    };
+    painter.rect(
+        rect,
+        corner_radius,
+        visuals.selection.bg_fill,
+        border,
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(rect.width() * 0.16);
+    let ink = visuals.selection.stroke.color;
+    let scale = inner.width() / 24.0;
+    let point = |x, y| inner.min + egui::vec2(x, y) * scale;
     painter.add(CubicBezierShape::from_points_stroke(
         [
             point(12.0, 21.0),
@@ -141,15 +147,25 @@ fn mark(ui: &mut egui::Ui) {
         ],
         false,
         Color32::TRANSPARENT,
-        Stroke::new(1.8, ink),
+        Stroke::new((scale * 1.9).clamp(1.2, 3.2), ink),
     ));
     for unit_outline in UNIT_LEAVES.iter() {
         let outline: Vec<Pos2> = unit_outline
             .iter()
-            .map(|offset| rect.min + *offset * scale)
+            .map(|offset| inner.min + *offset * scale)
             .collect();
         painter.add(egui::Shape::convex_polygon(outline, ink, Stroke::NONE));
     }
+}
+
+fn mark(ui: &mut egui::Ui) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), BRAND_NAME));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    paint_seedling_badge(ui, rect, 7.0);
 }
 
 #[cfg(test)]

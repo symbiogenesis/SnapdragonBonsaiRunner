@@ -190,6 +190,12 @@ fn configure_style(ctx: &egui::Context) {
     Preferences::default().apply(ctx);
 }
 
+pub(super) fn is_high_contrast(visuals: &egui::Visuals) -> bool {
+    visuals.panel_fill == visuals.window_fill
+        && visuals.faint_bg_color == visuals.panel_fill
+        && visuals.extreme_bg_color == visuals.panel_fill
+}
+
 fn palette(theme: egui::Theme) -> egui::Visuals {
     let mut visuals = theme.default_visuals();
     if theme == egui::Theme::Dark {

@@ -2864,26 +2864,38 @@ impl State {
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         ui.add_space((ui.available_height() * 0.18).max(20.0));
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("B")
-                    .size(44.0)
-                    .color(ui.visuals().selection.bg_fill),
-            );
-            ui.add_space(12.0);
+            let (badge_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(56.0), egui::Sense::hover());
+            if ui.is_rect_visible(badge_rect) {
+                branding::paint_seedling_badge(ui, badge_rect, 16.0);
+            }
+            ui.add_space(16.0);
             ui.label(RichText::new("What’s on your mind?").strong().size(30.0));
             ui.add_space(8.0);
             ui.label(RichText::new("Write, explore, or work through an idea together.").weak());
             ui.add_space(28.0);
-            for (title, prompt) in [
+            for (index, (title, prompt)) in [
                 (
                     "Find the right words",
                     "Help me write a clear, thoughtful message about ",
                 ),
                 ("Explore an idea", "Help me think through an idea: "),
                 ("Make a plan", "Help me create a practical plan for "),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index > 0 {
+                    ui.add_space(4.0);
+                }
                 if ui
-                    .add(egui::Button::new(title).min_size(egui::vec2(280.0, 42.0)))
+                    .add(
+                        egui::Button::new(title)
+                            .min_size(egui::vec2(280.0, 42.0))
+                            .corner_radius(12)
+                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     prompt.clone_into(&mut self.input);
