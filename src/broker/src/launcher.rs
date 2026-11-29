@@ -94,7 +94,7 @@ pub enum LaunchError {
     Artifacts,
     /// The selected native Rust runtime is missing, changed or unsafe to open.
     NativeRuntime,
-    /// The pinned abliteration adapter is missing, altered or unsafe to open.
+    /// The selected adapter is missing, altered or unsafe to open.
     Adapter,
     /// Protected credential provisioning failed.
     Credentials,
@@ -1102,42 +1102,54 @@ impl LaunchConfig {
             DaisyRoseSelection::Promoted {
                 artifact,
                 explicitly_passed,
-            } => {
-                validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
-                match std::fs::symlink_metadata(&artifact.path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound && !explicitly_passed => {
-                        return Ok(None);
-                    }
-                    Err(_) => return Err(LaunchError::Adapter),
-                    Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                        return Err(LaunchError::Adapter);
-                    }
-                    Ok(_) => {}
-                }
-                if artifact.envelope != "npu-friendly" {
-                    return Err(LaunchError::Policy);
-                }
-                let guard = bonsai_artifacts::verify_multi_rank_lora_gguf(
-                    &artifact.path,
-                    artifact.max_rank,
-                    artifact.bytes,
-                    bonsai_artifacts::MultiRankEnvelope::NpuFriendly,
-                )
-                .map_err(|_| LaunchError::Adapter)?;
-                if guard.bytes() != artifact.bytes
-                    || guard.sha256() != artifact.sha256
-                    || guard.max_rank() > artifact.max_rank
-                    || guard.target_count() != artifact.target_count
+            } => match Self::verify_pinned_daisyrose(artifact, *explicitly_passed) {
+                Err(LaunchError::Adapter | LaunchError::Path)
+                    if !explicitly_passed && !artifact.has_remote_source() =>
                 {
-                    return Err(LaunchError::Adapter);
+                    Ok(None)
                 }
-                Ok(Some(VerifiedDaisyRose {
-                    guard,
-                    default_scale_tenths: artifact.effective_default_scale_tenths(),
-                    sheddable: true,
-                }))
-            }
+                result => result,
+            },
         }
+    }
+
+    fn verify_pinned_daisyrose(
+        artifact: &bonsai_cpu_policy::DaisyRoseLoraArtifact,
+        explicitly_passed: bool,
+    ) -> Result<Option<VerifiedDaisyRose>, LaunchError> {
+        validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
+        match std::fs::symlink_metadata(&artifact.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !explicitly_passed => {
+                return Ok(None);
+            }
+            Err(_) => return Err(LaunchError::Adapter),
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(LaunchError::Adapter);
+            }
+            Ok(_) => {}
+        }
+        if artifact.envelope != "npu-friendly" {
+            return Err(LaunchError::Policy);
+        }
+        let guard = bonsai_artifacts::verify_multi_rank_lora_gguf(
+            &artifact.path,
+            artifact.max_rank,
+            artifact.bytes,
+            bonsai_artifacts::MultiRankEnvelope::NpuFriendly,
+        )
+        .map_err(|_| LaunchError::Adapter)?;
+        if guard.bytes() != artifact.bytes
+            || guard.sha256() != artifact.sha256
+            || guard.max_rank() > artifact.max_rank
+            || guard.target_count() != artifact.target_count
+        {
+            return Err(LaunchError::Adapter);
+        }
+        Ok(Some(VerifiedDaisyRose {
+            guard,
+            default_scale_tenths: artifact.effective_default_scale_tenths(),
+            sheddable: true,
+        }))
     }
 
     fn resolve_residual_projection_selection(
@@ -3957,15 +3969,14 @@ mod tests {
     }
 
     #[test]
-    fn daisyrose_promoted_verification_enforces_exact_lock_digest_and_missing_semantics()
-    -> std::io::Result<()> {
+    fn daisyrose_pinned_verification_recovers_optional_local_copy() -> std::io::Result<()> {
         let dir = crate::test_util::TempDir::new("Bonsai-daisyrose-verify")?;
         let gguf_path = dir.path().join("daisy-test.gguf");
         let sha256 = build_test_daisyrose_gguf(&gguf_path, 4)?;
         let bytes = std::fs::metadata(&gguf_path)?.len();
 
         let promoted = bonsai_cpu_policy::DaisyRoseLoraArtifact {
-            path: gguf_path,
+            path: gguf_path.clone(),
             bytes,
             sha256: sha256.clone(),
             base_model_sha256: "b".repeat(64),
@@ -4010,14 +4021,34 @@ mod tests {
             assert_eq!(verify(candidate, false).err(), Some(LaunchError::Adapter));
         }
 
-        let mut missing = promoted;
-        missing.path = dir.path().join("missing.gguf");
-        assert!(
-            verify(missing.clone(), false)
+        let mut local = promoted.clone();
+        local.url.clear();
+        for explicit in [false, true] {
+            let verified = verify(local.clone(), explicit)
                 .map_err(|error| std::io::Error::other(format!("{error:?}")))?
-                .is_none()
+                .ok_or_else(|| std::io::Error::other("Expected verified local DaisyRose"))?;
+            assert_eq!(verified.default_scale_tenths, 10);
+            assert_eq!(verified.guard.sha256(), sha256);
+            assert!(verified.sheddable);
+        }
+
+        // Change a finite factor value in the final aligned tensor, retaining the file length.
+        let mut corrupted = std::fs::read(&gguf_path)?;
+        corrupted
+            .last_chunk_mut::<32>()
+            .ok_or_else(|| std::io::Error::other("Missing final fixture tensor"))?[0] = 1;
+        std::fs::write(&gguf_path, &corrupted)?;
+        assert!(matches!(verify(local.clone(), false), Ok(None)));
+        assert_eq!(
+            verify(local.clone(), true).err(),
+            Some(LaunchError::Adapter)
         );
-        assert_eq!(verify(missing, true).err(), Some(LaunchError::Adapter));
+        assert_eq!(verify(promoted, false).err(), Some(LaunchError::Adapter));
+        assert_eq!(std::fs::read(&gguf_path)?, corrupted);
+
+        std::fs::remove_file(&gguf_path)?;
+        assert!(matches!(verify(local.clone(), false), Ok(None)));
+        assert_eq!(verify(local, true).err(), Some(LaunchError::Adapter));
         Ok(())
     }
 

@@ -1939,68 +1939,35 @@ fn sandbox_preflight_stops_before_downloads_and_formats_reboot_and_update_guidan
 }
 
 #[test]
-fn effective_daisyrose_path_respects_promotion_opt_out_and_explicit_override() -> crate::Result<()>
-{
-    let fixture = fixture("effective-daisyrose")?;
-    let mut req: Request = serde_json::from_value(fixture.request).map_err(|e| e.to_string())?;
-    req.native_engine = true;
+fn packaged_launch_leaves_cached_daisyrose_selection_to_broker() -> crate::Result<()> {
+    let fixture = fixture("cached-daisyrose")?;
+    let mut request: Request =
+        serde_json::from_value(fixture.request).map_err(|error| error.to_string())?;
+    let variant = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+    request.native_engine = true;
+    request.bonsai25_variant = Some(variant);
 
-    let data = fixture.root.join("data");
-    let lock = json!({
-        "schemaVersion": 1,
-        "envelope": "npu-friendly",
-        "dtype": "f16",
-        "maxRank": 16,
-        "targetCount": 128,
-        "bytes": 67_108_864_u64,
-        "sha256": "a".repeat(64),
-        "baseModelSha256": bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256(),
-        "source": {
-            "host": "huggingface",
-            "repository": "symbiogenesis/DaisyRose-Swift-LoRA",
-            "revision": "0123456789abcdef0123456789abcdef01234567",
-            "path": "gguf/daisyrose.gguf",
-            "filename": "daisyrose.gguf",
-            "url": "https://huggingface.co/symbiogenesis/DaisyRose-Swift-LoRA/resolve/0123456789abcdef0123456789abcdef01234567/gguf/daisyrose.gguf",
-            "license": "Apache-2.0"
-        },
-        "defaultEnabled": true,
-        "defaultScaleTenths": 10
-    });
-    let promoted = bonsai_cpu_policy::DaisyRoseLoraArtifact::for_bonsai25_lock(
-        &data,
-        bonsai_cpu_policy::Bonsai25Variant::Pq2,
-        &lock.to_string(),
-    )?;
-    let mut swift_pq2_lock = lock;
-    swift_pq2_lock["baseModelSha256"] =
-        json!("5912bb739217cf25b4283a098c7b893d9baff36bdf2e72d3dbf4cb999d5633d5");
-    let swift_promoted =
-        bonsai_cpu_policy::daisyrose_lora_artifact_from_lock(&data, &swift_pq2_lock.to_string())?;
-    let mut unpromoted = promoted.clone();
-    unpromoted.default_enabled = false;
+    let lock = bonsai_cpu_policy::parse_daisyrose_lora_lock(include_str!(
+        "../../../../config/daisyrose-lora.lock.json"
+    ))?;
+    let adapters = request.data_directory.join("adapters").join(lock.sha256);
+    fs::create_dir_all(&adapters).map_err(|error| error.to_string())?;
+    let cached = adapters.join("daisyrose-npu-r16-drw1.gguf");
+    fs::write(&cached, b"unverified cached adapter").map_err(|error| error.to_string())?;
+    let pinned = bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
+        &request.data_directory,
+        variant.sha256(),
+    )?
+    .ok_or("Expected a local cached DaisyRose selection.")?;
+    assert_eq!(pinned.path, cached);
 
-    assert_eq!(effective_daisyrose_lora_path(&req, None), None);
-    assert_eq!(effective_daisyrose_lora_path(&req, Some(&unpromoted)), None);
-    assert_eq!(
-        effective_daisyrose_lora_path(&req, Some(&swift_promoted)),
-        None
+    let arguments = launch_arguments(&request, None, false, false, &fixture.working)?;
+    assert!(
+        arguments
+            .array_windows::<2>()
+            .any(|pair| pair[0] == "--bonsai-2-5" && pair[1] == "pq2")
     );
-    assert_eq!(
-        effective_daisyrose_lora_path(&req, Some(&promoted)),
-        Some(promoted.path.clone())
-    );
-
-    req.native_engine = false;
-    assert_eq!(effective_daisyrose_lora_path(&req, Some(&promoted)), None);
-
-    req.native_engine = true;
-    let explicit = fixture.root.join("explicit.gguf");
-    req.daisyrose_lora = Some(explicit.clone());
-    assert_eq!(
-        effective_daisyrose_lora_path(&req, Some(&promoted)),
-        Some(explicit)
-    );
+    assert!(!arguments.iter().any(|value| value == "--daisyrose-lora"));
 
     fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
 }
