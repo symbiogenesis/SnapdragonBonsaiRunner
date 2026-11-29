@@ -282,7 +282,7 @@ impl GlyphAtlas {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlyphDrawRequest {
     pub(super) face_id: u32,
     pub(super) glyph_id: u16,
@@ -1366,6 +1366,144 @@ mod tests {
         assert_eq!(
             atlas.pixels.len(),
             usize::try_from(atlas.width * 4096 * 4).unwrap_or(0)
+        );
+    }
+
+    #[test]
+    fn large_coalesced_callback_grows_staging_buffers_without_extra_locks() {
+        let Some(mut engine) = DirectWriteEngine::new(None) else {
+            return;
+        };
+        let shaped = engine.shape_run(
+            FontSlot::Proportional,
+            "Coalesced Batch Glyph",
+            18.0,
+            400.0,
+            18.0,
+            false,
+        );
+        let mut base_requests = Vec::new();
+        let mut cursor_x = 8.0_f32;
+        for cluster in shaped.clusters.iter() {
+            if let ClusterShape::Glyphs {
+                face_id,
+                em_size_px,
+                glyph_start,
+                glyph_end,
+            } = cluster.shape
+            {
+                let em_q8 = quantize_q8(em_size_px);
+                for g in shaped.cluster_glyphs(glyph_start, glyph_end) {
+                    let (x_int, bin) = SubpixelBin::from_pos(cursor_x + g.x_offset_px);
+                    base_requests.push(GlyphDrawRequest {
+                        face_id,
+                        glyph_id: g.glyph_id,
+                        em_size_q8: em_q8,
+                        bin,
+                        x_int_px: x_int,
+                        y_int_px: 24,
+                        color: Color32::WHITE,
+                    });
+                    cursor_x += g.advance_px;
+                }
+            }
+        }
+        assert!(!base_requests.is_empty());
+
+        // Replicate into a large >2000-glyph coalesced callback exceeding INITIAL_VERTEX_CAPACITY.
+        let mut large_requests = Vec::with_capacity(2_200);
+        for row in 0..120_i32 {
+            for req in &base_requests {
+                let mut r = *req;
+                r.y_int_px += row * 20;
+                large_requests.push(r);
+            }
+        }
+        assert!(large_requests.len() > INITIAL_VERTEX_CAPACITY / 4);
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Some(Ok(adapter)) =
+            block_on_ready(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
+            return;
+        };
+        let dual_src_supported = adapter
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let required_features = if dual_src_supported {
+            wgpu::Features::DUAL_SOURCE_BLENDING
+        } else {
+            wgpu::Features::empty()
+        };
+        let Some(Ok((device, queue))) =
+            block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("dwrite_gpu_large_batch_device"),
+                required_features,
+                ..Default::default()
+            }))
+        else {
+            return;
+        };
+
+        let engine_arc = Arc::new(Mutex::new(engine));
+        let resources = DirectWriteGpuResources::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8Unorm,
+            1,
+            None,
+            engine_arc,
+            None,
+        );
+        let initial_v_cap = resources.vertex_capacity_bytes;
+        let initial_i_cap = resources.index_capacity_bytes;
+        let mut cb_resources = egui_wgpu::CallbackResources::default();
+        cb_resources.insert(resources);
+
+        let callback = DirectWritePaintCallback {
+            frame_id: 1,
+            batch_id: 0,
+            is_high_contrast: false,
+            glyphs: Arc::from(large_requests),
+        };
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [800, 600],
+            pixels_per_point: 1.0,
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("dwrite_large_batch_encoder"),
+        });
+        let _ = callback.prepare(
+            &device,
+            &queue,
+            &screen_desc,
+            &mut encoder,
+            &mut cb_resources,
+        );
+        let _ = callback.finish_prepare(&device, &queue, &mut encoder, &mut cb_resources);
+
+        let Some(res) = cb_resources.get::<DirectWriteGpuResources>() else {
+            assert!(false, "Expected DirectWriteGpuResources");
+            return;
+        };
+        assert!(res.vertex_capacity_bytes > initial_v_cap);
+        assert!(res.index_capacity_bytes > initial_i_cap);
+        let Some(range) = res.batch_ranges.get(&0) else {
+            assert!(false, "Expected batch 0 range");
+            return;
+        };
+        assert!(!range.is_empty());
+        assert_eq!(
+            usize::try_from(range.end - range.start).unwrap_or(0) * 4,
+            res.index_upload_bytes.len()
         );
     }
 }
