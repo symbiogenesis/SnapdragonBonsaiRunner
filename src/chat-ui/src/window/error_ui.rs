@@ -32,7 +32,7 @@ pub(super) fn summary(ui: &mut egui::Ui, message: &str) {
         ui.available_width().max(1.0),
     );
     job.wrap.max_rows = 2;
-    job.wrap.break_anywhere = true;
+    job.wrap.break_anywhere = false;
     ui.add(egui::Label::new(job));
 }
 
@@ -357,11 +357,28 @@ impl State {
                                     } else {
                                         std::borrow::Cow::Owned(format!("{} alerts", alerts.len()))
                                     };
-                                    ui.label(
-                                        RichText::new(count.as_ref())
-                                            .small()
-                                            .color(ui.visuals().warn_fg_color),
-                                    );
+                                    let warn = ui.visuals().warn_fg_color;
+                                    let high_contrast =
+                                        super::appearance::is_high_contrast(ui.visuals());
+                                    let pill_stroke = if high_contrast {
+                                        ui.visuals().widgets.noninteractive.bg_stroke
+                                    } else {
+                                        egui::Stroke::new(1.0, warn.gamma_multiply(0.45))
+                                    };
+                                    egui::Frame::new()
+                                        .fill(if high_contrast {
+                                            egui::Color32::TRANSPARENT
+                                        } else {
+                                            warn.gamma_multiply(0.14)
+                                        })
+                                        .stroke(pill_stroke)
+                                        .corner_radius(8)
+                                        .inner_margin(egui::Margin::symmetric(7, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(count.as_ref()).small().color(warn),
+                                            );
+                                        });
                                     if alerts.len() == 1 {
                                         ui.add(
                                             egui::Label::new(

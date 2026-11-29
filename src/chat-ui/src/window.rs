@@ -3235,7 +3235,8 @@ impl State {
                     }),
             )
             .show(ui, |ui| {
-                horizontal_inset(ui, horizontal_margin, "workspace-notices", |ui| {
+                let notice_top = if find_open { 0.0 } else { 10.0 };
+                horizontal_and_top_inset(ui, horizontal_margin, notice_top, "workspace-notices", |ui| {
                     self.application_notices(ui);
                 });
                 settle_panel_height(
@@ -3421,15 +3422,29 @@ fn horizontal_inset<R>(
     id_salt: &'static str,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    horizontal_and_top_inset(ui, margin, 0.0, id_salt, add_contents)
+}
+
+fn horizontal_and_top_inset<R>(
+    ui: &mut egui::Ui,
+    margin: i8,
+    top_margin: f32,
+    id_salt: &'static str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let mut bounds = ui.available_rect_before_wrap();
+    let start_y = bounds.min.y;
     let inset = f32::from(margin);
     bounds.min.x += inset;
     bounds.max.x = (bounds.max.x - inset).max(bounds.min.x);
+    bounds.min.y = (bounds.min.y + top_margin).min(bounds.max.y);
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id_salt).max_rect(bounds));
     let result = add_contents(&mut child);
     let used = child.min_rect();
     if used.height() > 0.0 {
-        ui.allocate_rect(used, egui::Sense::empty());
+        let mut allocated = used;
+        allocated.min.y = start_y;
+        ui.allocate_rect(allocated, egui::Sense::empty());
     }
     result
 }
