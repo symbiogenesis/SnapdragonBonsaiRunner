@@ -67,8 +67,9 @@ fn pinned_plan_uses_independent_tokens_and_fixed_memory_budget() {
     assert_eq!(plan.required_available_bytes, REQUIRED_AVAILABLE_BYTES);
     assert_eq!(MEMORY_LIMIT_BYTES, 18 * 1024 * 1024 * 1024);
     assert_eq!(REQUIRED_AVAILABLE_BYTES, 22 * 1024 * 1024 * 1024);
+    assert!(plan.reference_backend.is_some());
     let Some(reference) = plan.reference_backend.as_ref() else {
-        panic!("Reference plan lacked a verified runtime location");
+        return;
     };
     assert_eq!(
         reference.executable,

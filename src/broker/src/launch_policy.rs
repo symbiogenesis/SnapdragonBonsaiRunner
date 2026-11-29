@@ -456,61 +456,50 @@ fn validate_chunk_manifest(
     Ok(manifest)
 }
 
-macro_rules! define_model_pin {
-    ($vis:vis struct $name:ident $(($fvis:vis))? { $($extra:tt)* }) => {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        $vis struct $name {
-            repository: String,
-            $($fvis)? revision: String,
-            $($fvis)? filename: String,
-            $($fvis)? bytes: u64,
-            $($fvis)? sha256: String,
-            digest_source: String,
-            license: String,
-            architecture: String,
-            #[serde(default)]
-            chunk_bytes: Option<usize>,
-            #[serde(default)]
-            chunk_sha256s: Option<Vec<String>>,
-            $($extra)*
-        }
-
-        impl $name {
-            fn fields(&self) -> ModelPinFields<'_> {
-                ModelPinFields {
-                    repository: &self.repository,
-                    revision: &self.revision,
-                    filename: &self.filename,
-                    bytes: self.bytes,
-                    sha256: &self.sha256,
-                    digest_source: &self.digest_source,
-                    license: &self.license,
-                    architecture: &self.architecture,
-                }
-            }
-
-            fn into_artifact(self) -> Result<ModelArtifact, PolicyError> {
-                let chunk_manifest =
-                    validate_chunk_manifest(self.bytes, self.chunk_bytes, self.chunk_sha256s)?;
-                Ok(ModelArtifact {
-                    revision: self.revision,
-                    filename: self.filename,
-                    bytes: self.bytes,
-                    sha256: self.sha256,
-                    chunk_manifest,
-                })
-            }
-        }
-    };
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModelPin {
+    repository: String,
+    revision: String,
+    filename: String,
+    bytes: u64,
+    sha256: String,
+    digest_source: String,
+    license: String,
+    architecture: String,
+    #[serde(default)]
+    chunk_bytes: Option<usize>,
+    #[serde(default)]
+    chunk_sha256s: Option<Vec<String>>,
+    expected_metadata: super::Object<Metadata>,
 }
 
-define_model_pin!(
-    struct ModelPinCommon {}
-);
-define_model_pin!(pub(crate) struct ModelPin (pub(crate)) {
-    expected_metadata: super::Object<Metadata>,
-});
+impl ModelPin {
+    fn fields(&self) -> ModelPinFields<'_> {
+        ModelPinFields {
+            repository: &self.repository,
+            revision: &self.revision,
+            filename: &self.filename,
+            bytes: self.bytes,
+            sha256: &self.sha256,
+            digest_source: &self.digest_source,
+            license: &self.license,
+            architecture: &self.architecture,
+        }
+    }
+
+    fn into_artifact(self) -> Result<ModelArtifact, PolicyError> {
+        let chunk_manifest =
+            validate_chunk_manifest(self.bytes, self.chunk_bytes, self.chunk_sha256s)?;
+        Ok(ModelArtifact {
+            revision: self.revision,
+            filename: self.filename,
+            bytes: self.bytes,
+            sha256: self.sha256,
+            chunk_manifest,
+        })
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
