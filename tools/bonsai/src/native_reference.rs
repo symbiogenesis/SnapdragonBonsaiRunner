@@ -8,6 +8,7 @@ use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 mod audit;
+mod daisyrose;
 mod formats;
 mod native;
 mod public;
@@ -334,6 +335,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         })
         .transpose()?;
     let report = match text(request, "operation")? {
+        "daisyrose-compare" => daisyrose::compare(request)?,
         "native-compare" => native::compare(request)?,
         "row-compare" => row::compare(request)?,
         "native-components" => native::components(

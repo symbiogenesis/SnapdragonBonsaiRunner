@@ -126,7 +126,7 @@ fn compare(actual: &[u8], expected: &[u8], digest: &str) -> crate::Result<Value>
     Ok(json!({"Status": "matched", "ObservationCount": expected.len()}))
 }
 
-fn validate_checker_capability(receipt: &Value, row_workers: u8) -> crate::Result<()> {
+pub(super) fn validate_checker_capability(receipt: &Value, row_workers: u8) -> crate::Result<()> {
     let accepted = match receipt["SchemaVersion"].as_u64() {
         Some(2) => {
             row_workers == 1
@@ -147,7 +147,7 @@ fn validate_checker_capability(receipt: &Value, row_workers: u8) -> crate::Resul
     Ok(())
 }
 
-fn validate_binary_inventory(receipt: &Value) -> crate::Result<()> {
+pub(super) fn validate_binary_inventory(receipt: &Value) -> crate::Result<()> {
     let files = receipt["Files"]
         .as_array()
         .ok_or("Capture receipt requires its exact binary inventory.")?;
