@@ -3,6 +3,7 @@ use super::{
     Conversation, Duration, Instant, MAX_DIAGNOSTIC_CHARS, OUTPUT_TOKENS, RichText, State,
     Transcript, VOICE_LIMIT, client, egui, io, workspace::ConversationSnapshot,
 };
+use crate::recovery::MAX_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct SalvageReport {
@@ -27,7 +28,7 @@ pub(super) fn deserialize_history<'de, D>(deserializer: D) -> Result<Vec<client:
 where
     D: serde::Deserializer<'de>,
 {
-    deserialize_bounded_sequence(deserializer, 128)
+    deserialize_bounded_sequence(deserializer, client::MAX_STORED_HISTORY_MESSAGES)
 }
 
 pub(super) fn deserialize_transcript_messages<'de, D>(
@@ -183,21 +184,18 @@ struct WorkspaceSnapshotJob {
 
 impl WorkspaceSnapshotJob {
     fn encode(self) -> io::Result<Vec<u8>> {
-        self.serialize_workspace().map_err(|error| {
+        self.serialize_workspace(MAX_BYTES).map_err(|error| {
             if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
-                io::Error::other(
-                    "Conversation recovery reached its 8 MiB limit. Delete older conversations or disable saving.",
-                )
+                recovery_size_error()
             } else {
                 io::Error::other(error)
             }
         })
     }
 
-    fn serialize_workspace(self) -> Result<Vec<u8>, serde_json::Error> {
-        const LIMIT: usize = 8 * 1024 * 1024;
+    fn serialize_workspace(self, limit: usize) -> Result<Vec<u8>, serde_json::Error> {
         let mut writer =
-            crate::bounded_json::BoundedWriter::with_capacity(LIMIT, self.initial_capacity)
+            crate::bounded_json::BoundedWriter::with_capacity(limit, self.initial_capacity)
                 .map_err(serde_json::Error::io)?;
         writer.write_raw(br#"{"version":1,"conversations":["#)?;
         for (index, conversation) in self.conversations.iter().enumerate() {
@@ -244,8 +242,9 @@ fn recovery_limit_error() -> io::Error {
 }
 
 fn recovery_size_error() -> io::Error {
-    io::Error::other(
-        "Conversation recovery reached its 8 MiB limit. Delete older conversations or disable saving.",
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        "Conversation recovery reached its 64 MiB limit. Unsaved work remains in this window.",
     )
 }
 
@@ -356,7 +355,6 @@ impl State {
     }
 
     fn prepare_workspace_snapshot_job(&self) -> io::Result<WorkspaceSnapshotJob> {
-        const LIMIT: usize = 8 * 1024 * 1024;
         if !client::valid_daisyrose_scale(self.daisyrose_scale)
             || !client::valid_residual_projection_scale(self.residual_projection.scale)
             || !self.memory.valid()
@@ -394,7 +392,7 @@ impl State {
                         return Err(recovery_limit_error());
                     }
                     let encoded =
-                        crate::bounded_json::to_vec_with_capacity(conversation, LIMIT, 4096)
+                        crate::bounded_json::to_vec_with_capacity(conversation, MAX_BYTES, 4096)
                             .map_err(|error| {
                                 if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
                                     recovery_size_error()
@@ -433,7 +431,7 @@ impl State {
             .last_workspace_bytes
             .get()
             .max(estimated_bytes)
-            .clamp(4096, LIMIT);
+            .clamp(4096, MAX_BYTES);
         Ok(WorkspaceSnapshotJob {
             initial_capacity,
             conversations,
@@ -467,7 +465,7 @@ impl State {
     }
 
     pub(super) fn restore_workspace(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if bytes.len() > 8 * 1024 * 1024 {
+        if bytes.len() > MAX_BYTES {
             return Err(io::Error::other("Saved workspace is too large."));
         }
         let saved: SavedWorkspace = serde_json::from_slice(bytes).map_err(io::Error::other)?;
@@ -522,7 +520,7 @@ impl State {
     }
 
     fn salvage_workspace_data(&self, bytes: &[u8]) -> io::Result<(SavedWorkspace, SalvageReport)> {
-        if bytes.len() > 8 * 1024 * 1024 {
+        if bytes.len() > MAX_BYTES {
             return Err(io::Error::other("Saved workspace is too large."));
         }
         let root: serde_json::Value = serde_json::from_slice(bytes).map_err(io::Error::other)?;
@@ -865,13 +863,8 @@ fn valid_parts(
         && status.len() <= MAX_DIAGNOSTIC_CHARS * 4
         && last_answer.len() <= 4 * 1024 * 1024
         && retained_draft.len() <= 4 * 1024 * 1024
-        && committed.len() <= 128
+        && committed.len() <= client::MAX_STORED_HISTORY_MESSAGES
         && committed.len().is_multiple_of(2)
-        && committed
-            .iter()
-            .map(|message| message.images.len())
-            .fold(0_usize, usize::saturating_add)
-            <= client::MAX_REQUEST_IMAGES
         && committed.iter().enumerate().all(|(index, message)| {
             let expected_role = if index.is_multiple_of(2) {
                 "user"
@@ -880,6 +873,7 @@ fn valid_parts(
             };
             message.role == expected_role
                 && (message.role == "user" || message.images.is_empty())
+                && message.images.len() <= client::MAX_REQUEST_IMAGES
                 && message.content.len() <= 1024 * 1024
                 && message
                     .reasoning_content
@@ -943,8 +937,7 @@ fn salvage_committed(value: &serde_json::Value) -> Vec<client::Message> {
         return Vec::new();
     };
     let mut committed = Vec::new();
-    let mut total_images = 0_usize;
-    for item in items.iter().take(128) {
+    for item in items.iter().take(client::MAX_STORED_HISTORY_MESSAGES) {
         let expected_role = if committed.len().is_multiple_of(2) {
             "user"
         } else {
@@ -984,11 +977,10 @@ fn salvage_committed(value: &serde_json::Value) -> Vec<client::Message> {
                 .reasoning_content
                 .as_ref()
                 .is_some_and(|text| text.len() > 1024 * 1024)
-            || total_images.saturating_add(message.images.len()) > client::MAX_REQUEST_IMAGES
+            || message.images.len() > client::MAX_REQUEST_IMAGES
         {
             break;
         }
-        total_images = total_images.saturating_add(message.images.len());
         committed.push(message);
     }
     if !committed.len().is_multiple_of(2) {
@@ -1655,7 +1647,7 @@ mod tests {
         original.input = "Keep this draft after an oversized restore.".to_owned();
         let accepted = original.workspace_bytes()?;
         let error = original
-            .restore_workspace(&vec![b' '; 8 * 1024 * 1024 + 1])
+            .restore_workspace(&vec![b' '; MAX_BYTES + 1])
             .err()
             .ok_or_else(|| io::Error::other("Expected recovery byte limit."))?;
         assert!(error.to_string().contains("too large"));
@@ -1689,7 +1681,11 @@ mod tests {
                 } else {
                     &mut saved["active"]
                 };
-                let limit: usize = if transcript { 512 } else { 128 };
+                let limit = if transcript {
+                    super::super::transcript::MAX_MESSAGES
+                } else {
+                    client::MAX_STORED_HISTORY_MESSAGES
+                };
                 let messages =
                     if transcript {
                         (0..limit)
@@ -1777,22 +1773,72 @@ mod tests {
     fn recovery_bounds_escaped_json_before_retaining_an_oversized_workspace() -> io::Result<()> {
         let mut original = state();
         // This is valid retained text, but its JSON escapes alone exceed the
-        // recovery limit. The encoder must stop rather than build that body.
-        original.last_answer = "\0".repeat(2 * 1024 * 1024);
+        // chosen limit. The encoder must stop rather than build that body.
+        let limit = 8192;
+        original.last_answer = "\0".repeat(limit / 2);
         let error = original
-            .workspace_bytes()
+            .prepare_workspace_snapshot_job()?
+            .serialize_workspace(limit)
             .err()
             .ok_or_else(|| io::Error::other("Expected recovery byte rejection."))?;
-        assert!(error.to_string().contains("8 MiB limit"));
+        assert_eq!(error.io_error_kind(), Some(io::ErrorKind::FileTooLarge));
         original.last_answer = "A recovered answer: 雨 🌱\n\"quoted\"".to_owned();
         let bytes = original.workspace_bytes()?;
-        assert!(bytes.capacity() <= 8 * 1024 * 1024);
+        assert!(bytes.capacity() <= MAX_BYTES);
         let mut restored = state();
         restored.restore_workspace(&bytes)?;
         assert_eq!(restored.last_answer, original.last_answer);
         assert!(restored.committed.is_empty());
         assert!(!restored.model.is_generating() && !restored.speaking);
         Ok(())
+    }
+
+    #[test]
+    fn large_encrypted_workspace_preserves_history_and_draft_across_reopen() -> io::Result<()> {
+        use std::sync::Arc;
+
+        let directory = recovery_directory("large-workspace")?;
+        let mut original = state();
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.input = "Draft 雨 🌱".to_owned();
+        let prompt: Arc<str> = "雨".repeat(16 * 1024).into();
+        let answer: Arc<str> = "a".repeat(2 * 1024).into();
+        let image = Arc::from("data:image/png;base64,AAAA");
+        for _ in 0..client::MAX_STORED_HISTORY_MESSAGES / 2 {
+            original.committed.extend([
+                client::Message {
+                    role: "user",
+                    content: Arc::clone(&prompt),
+                    reasoning_content: None,
+                    images: Arc::from([Arc::clone(&image)]),
+                },
+                client::Message {
+                    role: "assistant",
+                    content: Arc::clone(&answer),
+                    reasoning_content: None,
+                    images: Arc::default(),
+                },
+            ]);
+        }
+        drop(original);
+
+        let encrypted_size = std::fs::metadata(directory.join("chat-recovery.dpapi"))?.len();
+        assert!(encrypted_size > 8 * 1024 * 1024);
+        let mut restored = state();
+        restored.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(restored.input, "Draft 雨 🌱");
+        assert_eq!(
+            restored.committed.len(),
+            client::MAX_STORED_HISTORY_MESSAGES
+        );
+        for pair in restored.committed.chunks_exact(2) {
+            assert_eq!(pair[0].content, prompt);
+            assert_eq!(&*pair[0].images, &[Arc::clone(&image)]);
+            assert_eq!(pair[1].content, answer);
+        }
+        assert!(!restored.model.is_generating());
+        drop(restored);
+        remove_recovery_directory(&directory)
     }
 
     #[test]

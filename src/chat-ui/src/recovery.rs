@@ -17,8 +17,12 @@ use std::{
     thread::JoinHandle,
 };
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_SEALED: u64 = 8 * 1024 * 1024 + 65_536;
+mod envelope;
+
+use envelope::MAX_SEALED;
+
+/// Maximum encoded plaintext for a single recovery workspace.
+pub(crate) const MAX_BYTES: usize = envelope::MAX_BYTES;
 
 enum Command {
     Save(u64, crate::scrub::ScrubbingBytes, SnapshotSlot, bool),
@@ -85,6 +89,9 @@ impl Failure {
     }
 
     pub(crate) fn notice(&self) -> String {
+        if self.kind == io::ErrorKind::FileTooLarge {
+            return "The saved workspace would exceed 64 MiB. Unsaved work remains in this window. Saving will retry after the workspace is reduced.".to_owned();
+        }
         let advice = match self.windows_code {
             Some(32 | 33) => {
                 "Another program is holding the saved file open. The update will retry automatically."
@@ -486,16 +493,8 @@ fn read(path: &Path) -> io::Result<Option<crate::scrub::ScrubbingBytes>> {
     let Some(file) = crate::bounded_file::open_regular_optional(path)? else {
         return Ok(None);
     };
-    if file.metadata()?.len() > MAX_SEALED {
-        return Err(io::Error::other(
-            "Saved conversations exceed their storage bound.",
-        ));
-    }
-    let sealed = crate::bounded_file::read(file, MAX_SEALED)?
-        .ok_or_else(|| io::Error::other("Saved conversations exceed their storage bound."))?;
-    bonsai_windows_credentials::unprotect_private_data(&sealed)
-        .map(crate::scrub::ScrubbingBytes::new)
-        .map(Some)
+    let len = file.metadata()?.len();
+    envelope::read(file, len).map(Some)
 }
 
 #[expect(
@@ -544,7 +543,9 @@ fn save_with_rotation_with_sleep(
         preserved_path,
         quarantine_existing,
         bytes,
-        MAX_SEALED,
+        u64::try_from(MAX_SEALED).map_err(|error| {
+            Failure::at("checking the saved-state limit", &io::Error::other(error))
+        })?,
         retry_sleep,
     )
 }
@@ -561,13 +562,11 @@ fn save_with_rotation_limits(
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Failure::at(
             "checking the saved-state limit",
-            &io::Error::other("Saved conversations exceed their storage bound."),
+            &io::Error::from(io::ErrorKind::FileTooLarge),
         ));
     }
     bonsai_windows_credentials::validate_external_path(path)
         .map_err(|error| Failure::at("checking the storage path", &error))?;
-    let sealed = bonsai_windows_credentials::protect_private_data(bytes)
-        .map_err(|error| Failure::at("encrypting the workspace", &error))?;
     if quarantine_existing {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -589,16 +588,7 @@ fn save_with_rotation_limits(
                 }
                 if metadata.len() > 0 {
                     if metadata.len() <= max_sealed {
-                        let existing = crate::bounded_file::read_regular_optional(path, max_sealed)
-                            .and_then(|opt| {
-                                opt.ok_or_else(|| {
-                                    io::Error::other("Could not read previous encrypted snapshot.")
-                                })
-                            })
-                            .map_err(|error| {
-                                Failure::at("preserving the previous encrypted snapshot", &error)
-                            })?;
-                        crate::window::atomic_file::replace(preserved_path, &existing).map_err(
+                        copy_snapshot(path, preserved_path, max_sealed, retry_sleep).map_err(
                             |error| {
                                 Failure::at("preserving the previous encrypted snapshot", &error)
                             },
@@ -634,21 +624,16 @@ fn save_with_rotation_limits(
                 }
             }
         }
-    } else if let Ok(Some(existing)) = crate::bounded_file::read_regular_optional(path, max_sealed)
-        && !existing.is_empty()
-    {
-        let _rotated = crate::window::atomic_file::replace(backup_path, &existing);
+    } else {
+        let _rotated = copy_snapshot(path, backup_path, max_sealed, retry_sleep);
     }
     // A unique create-new sibling receives ciphertext only; atomic replacement
     // preserves the prior snapshot on any write/sync/revalidation failure.
-    #[cfg(test)]
-    let replaced =
-        crate::window::atomic_file::replace_staged_with_sleep(path, &sealed, retry_sleep);
-    #[cfg(not(test))]
-    let replaced = {
-        let _ = retry_sleep;
-        crate::window::atomic_file::replace_staged(path, &sealed)
-    };
+    let replaced = crate::window::atomic_file::replace_staged_with_writer(
+        path,
+        |file| envelope::write(file, bytes),
+        retry_sleep,
+    );
     replaced.map_err(|failure| {
         use crate::window::atomic_file::Stage;
         let stage = match failure.stage {
@@ -660,6 +645,31 @@ fn save_with_rotation_limits(
         };
         Failure::at(stage, &failure.error)
     })
+}
+
+fn copy_snapshot(
+    source: &Path,
+    target: &Path,
+    limit: u64,
+    retry_sleep: fn(std::time::Duration),
+) -> io::Result<()> {
+    let input =
+        crate::bounded_file::open_regular_optional(source)?.ok_or(io::ErrorKind::NotFound)?;
+    let len = input.metadata()?.len();
+    if len == 0 || len > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    crate::window::atomic_file::replace_staged_with_writer(
+        target,
+        |output| {
+            if io::copy(&mut input.take(len + 1), output)? != len {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        },
+        retry_sleep,
+    )
+    .map_err(|failure| failure.error)
 }
 
 fn erase(path: &Path) -> io::Result<()> {

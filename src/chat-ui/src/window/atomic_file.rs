@@ -242,7 +242,7 @@ fn replace_with(
 ) -> Result<(), StagedError> {
     replace_with_sleep(
         path,
-        bytes,
+        |file| file.write_all(bytes),
         validate_target,
         validate_temp,
         revalidate_target,
@@ -252,7 +252,7 @@ fn replace_with(
 
 fn replace_with_sleep(
     path: &Path,
-    bytes: &[u8],
+    write: impl FnOnce(&mut File) -> io::Result<()>,
     validate_target: fn(&Path) -> io::Result<()>,
     validate_temp: fn(&Path) -> io::Result<()>,
     revalidate_target: fn(&Path) -> io::Result<()>,
@@ -267,7 +267,7 @@ fn replace_with_sleep(
                 stage: Stage::CreateTemporary,
                 error,
             })?;
-        file.write_all(bytes)
+        write(&mut file)
             .and_then(|()| file.sync_all())
             .map_err(|error| StagedError {
                 stage: Stage::WriteTemporary,
@@ -299,27 +299,15 @@ fn replace_with_sleep(
     result
 }
 
-/// Validates strict external path containment and atomically replaces `path`, reporting stage.
-// Serialization, encryption and storage limits belong to the individual stores.
-pub(crate) fn replace_staged(path: &Path, bytes: &[u8]) -> Result<(), StagedError> {
-    replace_with(
-        path,
-        bytes,
-        bonsai_windows_credentials::validate_external_path,
-        bonsai_windows_credentials::validate_external_path,
-        bonsai_windows_credentials::validate_external_path,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn replace_staged_with_sleep(
+/// Writes a synced sibling and publishes it only after `write` succeeds.
+pub(crate) fn replace_staged_with_writer(
     path: &Path,
-    bytes: &[u8],
+    write: impl FnOnce(&mut File) -> io::Result<()>,
     sleep: impl FnMut(Duration),
 ) -> Result<(), StagedError> {
     replace_with_sleep(
         path,
-        bytes,
+        write,
         bonsai_windows_credentials::validate_external_path,
         bonsai_windows_credentials::validate_external_path,
         bonsai_windows_credentials::validate_external_path,
@@ -327,9 +315,19 @@ pub(crate) fn replace_staged_with_sleep(
     )
 }
 
+#[cfg(test)]
+fn replace_staged_with_sleep(
+    path: &Path,
+    bytes: &[u8],
+    sleep: impl FnMut(Duration),
+) -> Result<(), StagedError> {
+    replace_staged_with_writer(path, |file| file.write_all(bytes), sleep)
+}
+
 /// Validates strict external path containment and atomically writes `bytes` to `path`.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_staged(path, bytes).map_err(|failure| failure.error)
+    replace_staged_with_writer(path, |file| file.write_all(bytes), thread::sleep)
+        .map_err(|failure| failure.error)
 }
 
 /// Atomically writes user-chosen Save Dialog exports without triggering strict app-private path
