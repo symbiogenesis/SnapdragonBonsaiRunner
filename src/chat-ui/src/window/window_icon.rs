@@ -205,10 +205,16 @@ fn load_resource_icon(cx: i32, cy: i32) -> Option<IconHandle> {
 
 fn load_embedded_icon(cx: i32, cy: i32) -> Option<IconHandle> {
     let frame = select_ico_frame(EMBEDDED_ICO, cx.max(cy))?;
-    // SAFETY: `frame` is a bounded PNG slice embedded at compile time; `CreateIconFromResourceEx`
-    // reads it synchronously and returns a freshly owned HICON.
+    // ICO frames have arbitrary byte offsets, while the Win32 resource API requires DWORD alignment.
+    let alignment = align_of::<u32>();
+    let mut storage = vec![0; frame.len().checked_add(alignment - 1)?];
+    let start = storage.as_ptr().align_offset(alignment);
+    let resource = storage.get_mut(start..start.checked_add(frame.len())?)?;
+    resource.copy_from_slice(frame);
+    // SAFETY: `resource` is DWORD-aligned and contains a complete embedded PNG frame.
+    // `CreateIconFromResourceEx` reads it synchronously and returns a freshly owned HICON.
     let handle =
-        unsafe { CreateIconFromResourceEx(frame, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR) }
+        unsafe { CreateIconFromResourceEx(resource, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR) }
             .ok()?;
     (!handle.0.is_null()).then_some(IconHandle::Owned(handle))
 }
@@ -341,6 +347,16 @@ mod tests {
         assert!(select_ico_frame(&[0, 0, 2, 0, 1, 0], 32).is_none());
         assert!(select_ico_frame(&[0, 0, 1, 0, 1, 0], 32).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn embedded_icon_fallback_loads_frames_at_different_dword_offsets() {
+        for size in [16, 48] {
+            assert!(matches!(
+                load_embedded_icon(size, size),
+                Some(IconHandle::Owned(handle)) if !handle.0.is_null()
+            ));
+        }
     }
 
     unsafe extern "system" fn test_wnd_proc(
