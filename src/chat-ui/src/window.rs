@@ -2583,6 +2583,7 @@ impl State {
                 top: 8,
                 bottom: 0,
             },
+            true,
             |ui| self.sidebar_footer(ui),
         );
         ui.add_space(4.0);
@@ -3069,12 +3070,16 @@ impl State {
         let horizontal_margin = if narrow { 6 } else { 12 };
         let find_open = self.transcript.find_open();
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 0,
-                right: 0,
-                top: if find_open { 12 } else { 0 },
-                bottom: 12,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: if find_open { 12 } else { 0 },
+                        bottom: 12,
+                    }),
+            )
             .show(ui, |ui| {
                 horizontal_inset(ui, horizontal_margin, "workspace-notices", |ui| {
                     self.application_notices(ui);
@@ -3088,6 +3093,7 @@ impl State {
                         top: 12,
                         bottom: 4,
                     },
+                    false,
                     |ui| self.composer(ui),
                 );
                 let empty = self.transcript.messages.is_empty();
@@ -3283,11 +3289,13 @@ fn settle_panel_height(
     ui: &mut egui::Ui,
     id: &'static str,
     margin: egui::Margin,
+    show_separator: bool,
     content: impl FnOnce(&mut egui::Ui),
 ) {
     let previous = egui::containers::panel::PanelState::load(ui.ctx(), ui.make_persistent_id(id))
         .map(|state| state.size().y);
     let panel = egui::Panel::bottom(id)
+        .show_separator_line(show_separator)
         .frame(egui::Frame::new().inner_margin(margin))
         .show(ui, content);
     // Settle the measured bottom anchor after first layout or a notice change.

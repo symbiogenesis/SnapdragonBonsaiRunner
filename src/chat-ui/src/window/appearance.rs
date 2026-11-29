@@ -194,33 +194,95 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
     let mut visuals = theme.default_visuals();
     if theme == egui::Theme::Dark {
         visuals.panel_fill = Color32::from_rgb(20, 25, 24);
-        visuals.window_fill = Color32::from_rgb(27, 33, 31);
+        visuals.window_fill = Color32::from_rgb(26, 32, 30);
         visuals.extreme_bg_color = Color32::from_rgb(24, 30, 28);
-        visuals.faint_bg_color = Color32::from_rgb(35, 43, 39);
-        visuals.code_bg_color = Color32::from_rgb(35, 43, 40);
+        visuals.faint_bg_color = Color32::from_rgb(33, 41, 37);
+        visuals.code_bg_color = Color32::from_rgb(35, 44, 40);
+        visuals.weak_text_color = Some(Color32::from_rgb(154, 166, 156));
         visuals.selection.bg_fill = Color32::from_rgb(154, 182, 150);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(17, 31, 21));
+        visuals.widgets.noninteractive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(46, 56, 51));
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 47, 42);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 51, 46);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(58, 71, 62);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 62, 55);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 70, 61);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(98, 120, 102));
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 76, 65);
         visuals.widgets.active.bg_fill = Color32::from_rgb(66, 84, 70);
+        visuals.widgets.active.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(138, 166, 136));
+        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 62, 55);
+        visuals.widgets.open.bg_fill = Color32::from_rgb(56, 70, 61);
+        visuals.widgets.open.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
+        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(52, 63, 57));
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(85),
+        };
+        visuals.warn_fg_color = Color32::from_rgb(232, 182, 92);
         visuals.error_fg_color = Color32::from_rgb(246, 145, 145);
+        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(154, 182, 150));
     } else {
         visuals.panel_fill = Color32::from_rgb(250, 248, 242);
-        visuals.window_fill = Color32::from_rgb(242, 241, 232);
-        visuals.extreme_bg_color = Color32::from_rgb(255, 254, 249);
-        visuals.faint_bg_color = Color32::from_rgb(235, 239, 228);
-        visuals.code_bg_color = Color32::from_rgb(228, 234, 222);
+        visuals.window_fill = Color32::from_rgb(243, 241, 233);
+        visuals.extreme_bg_color = Color32::from_rgb(255, 254, 250);
+        visuals.faint_bg_color = Color32::from_rgb(237, 241, 231);
+        visuals.code_bg_color = Color32::from_rgb(230, 236, 224);
         visuals.weak_text_color = Some(Color32::from_rgb(94, 106, 92));
         visuals.selection.bg_fill = Color32::from_rgb(203, 222, 191);
-        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(30, 57, 33));
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(230, 235, 222);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(217, 229, 207);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(199, 219, 187);
+        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(28, 54, 31));
         visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(213, 218, 204));
+            egui::Stroke::new(1.0, Color32::from_rgb(216, 220, 208));
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 235, 224);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(225, 231, 217);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(219, 229, 210);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(214, 226, 204);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(202, 219, 191);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(196, 216, 184);
+        visuals.widgets.active.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(92, 124, 88));
+        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(219, 229, 210);
+        visuals.widgets.open.bg_fill = Color32::from_rgb(214, 226, 204);
+        visuals.widgets.open.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
+        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(210, 215, 202));
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(32),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(22),
+        };
         visuals.warn_fg_color = Color32::from_rgb(130, 77, 15);
         visuals.error_fg_color = Color32::from_rgb(164, 48, 48);
+        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(56, 94, 58));
     }
+    let radius = egui::CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = radius;
+    visuals.widgets.inactive.corner_radius = radius;
+    visuals.widgets.hovered.corner_radius = radius;
+    visuals.widgets.active.corner_radius = radius;
+    visuals.widgets.open.corner_radius = radius;
+    visuals.widgets.hovered.expansion = 0.0;
+    visuals.widgets.active.expansion = 0.0;
     // A global text override also overrides the contrasting selection ink on
     // selectable buttons, including dropdown entries. Theme ordinary widget ink
     // instead, so selected controls can use their own foreground/background pair.
