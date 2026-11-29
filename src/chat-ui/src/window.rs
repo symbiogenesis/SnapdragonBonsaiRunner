@@ -2951,7 +2951,7 @@ impl State {
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space((ui.available_height() * 0.18).max(20.0));
+        ui.add_space((ui.available_height() * 0.14).clamp(12.0, 96.0));
         ui.vertical_centered(|ui| {
             let (badge_rect, _) =
                 ui.allocate_exact_size(egui::Vec2::splat(56.0), egui::Sense::hover());
@@ -2975,7 +2975,7 @@ impl State {
             ui.label(controls::strong_text(ui, "What’s on your mind?", 30.0));
             ui.add_space(8.0);
             ui.label(RichText::new("Write, explore, or work through an idea together.").weak());
-            ui.add_space(28.0);
+            ui.add_space(24.0);
             let card_fill = if appearance::is_high_contrast(ui.visuals()) {
                 ui.visuals().widgets.inactive.weak_bg_fill
             } else if ui.visuals().dark_mode {
@@ -2983,6 +2983,7 @@ impl State {
             } else {
                 ui.visuals().extreme_bg_color
             };
+            let high_contrast = appearance::is_high_contrast(ui.visuals());
             let card_width = 304.0_f32.min(ui.available_width());
             for (index, (title, prompt)) in [
                 (
@@ -2998,28 +2999,45 @@ impl State {
                 if index > 0 {
                     ui.add_space(6.0);
                 }
-                let icon = egui::Atom::paint(egui::Vec2::splat(15.0), move |ui, args| {
-                    paint_starter_icon(ui, args.rect, index, args.fallback_text_color);
-                });
                 let response = ui
-                    .add(
-                        egui::Button::new((icon, RichText::new(title)))
-                            .gap(10.0)
-                            .min_size(egui::vec2(card_width, 44.0))
-                            .fill(card_fill)
-                            .corner_radius(12),
-                    )
-                    .accessible_name(title);
-                let chevron_color = if response.hovered() || response.has_focus() {
-                    ui.visuals().text_color()
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                let chevron_rect = egui::Rect::from_center_size(
-                    egui::pos2(response.rect.right() - 16.0, response.rect.center().y),
-                    egui::Vec2::splat(10.0),
-                );
-                controls::paint_chevron(ui, chevron_rect, chevron_color, false);
+                    .scope(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(14.0, 8.0);
+                        let icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
+                            paint_starter_icon(ui, args.rect, index, args.fallback_text_color);
+                        });
+                        let chevron =
+                            egui::Atom::paint(egui::Vec2::splat(12.0), move |ui, args| {
+                                let color = if high_contrast {
+                                    args.fallback_text_color
+                                } else {
+                                    args.fallback_text_color.gamma_multiply(0.65)
+                                };
+                                icons::paint_chevron(ui, args.rect, color, icons::ChevronDir::Right);
+                            });
+                        let shadow_slot = (!high_contrast).then(|| ui.painter().add(egui::Shape::Noop));
+                        let response = ui
+                            .add(
+                                egui::Button::new((
+                                    icon,
+                                    RichText::new(title),
+                                    egui::Atom::grow(),
+                                    chevron,
+                                ))
+                                .gap(10.0)
+                                .min_size(egui::vec2(card_width, 44.0))
+                                .fill(card_fill)
+                                .corner_radius(12),
+                            )
+                            .accessible_name(title);
+                        if let Some(slot) = shadow_slot {
+                            ui.painter().set(
+                                slot,
+                                appearance::card_shadow(ui.visuals()).as_shape(response.rect, 12.0),
+                            );
+                        }
+                        response
+                    })
+                    .inner;
                 if response.clicked() {
                     prompt.clone_into(&mut self.input);
                     self.input_revision = self.input_revision.wrapping_add(1);
@@ -3028,6 +3046,7 @@ impl State {
                     self.focus_composer = true;
                 }
             }
+            ui.add_space(20.0);
         });
     }
 
