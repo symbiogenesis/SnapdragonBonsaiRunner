@@ -31,33 +31,36 @@ pub(super) fn toolchain(root: &Path) -> Result<String> {
 }
 
 #[cfg(any(windows, test))]
-fn groups(arguments: &[OsString], workers: usize) -> Result<Vec<Vec<OsString>>> {
+fn handoff(arguments: &[OsString]) -> Result<(&[OsString], &[OsString])> {
     let suffix = arguments
         .len()
         .checked_sub(3)
         .filter(|count| (1..=4096).contains(count))
         .ok_or("Invalid Cargo Rustfmt check handoff.")?;
-    if arguments[suffix] != "--edition"
-        || !matches!(
-            arguments[suffix + 1].to_str(),
-            Some("2015" | "2018" | "2021" | "2024")
-        )
-        || arguments[suffix + 2] != "--check"
-        || arguments[..suffix]
+    let (roots, flags) = arguments.split_at(suffix);
+    if flags[0] != "--edition"
+        || !matches!(flags[1].to_str(), Some("2015" | "2018" | "2021" | "2024"))
+        || flags[2] != "--check"
+        || roots
             .iter()
             .any(|argument| !Path::new(argument).is_absolute())
     {
         return Err("Unsupported Cargo Rustfmt check handoff; no input was skipped.".into());
     }
-    let count = workers.clamp(1, 4).min(suffix);
+    Ok((roots, flags))
+}
+
+#[cfg(any(windows, test))]
+fn groups(roots: &[OsString], flags: &[OsString], workers: usize) -> Vec<Vec<OsString>> {
+    let count = workers.clamp(1, 4).min(roots.len());
     let mut grouped = vec![Vec::new(); count];
-    for (index, argument) in arguments[..suffix].iter().enumerate() {
+    for (index, argument) in roots.iter().enumerate() {
         grouped[index % count].push(argument.clone());
     }
     for group in &mut grouped {
-        group.extend_from_slice(&arguments[suffix..]);
+        group.extend_from_slice(flags);
     }
-    Ok(grouped)
+    grouped
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
@@ -98,6 +101,7 @@ fn execute(image: &Path, arguments: &[OsString], milliseconds: u64) -> Result<St
     {
         return Err("Invalid native Rustfmt image or remaining allowance.".into());
     }
+    let (roots, flags) = handoff(arguments)?;
     let work_limit = Duration::from_millis(milliseconds - 5000);
     let temporary = super::push_sanity::canonical_path(std::env::temp_dir())?;
     let nonce = SystemTime::now()
@@ -108,14 +112,14 @@ fn execute(image: &Path, arguments: &[OsString], milliseconds: u64) -> Result<St
     let working = super::push_sanity::canonical_path(
         std::env::current_dir().map_err(|error| error.to_string())?,
     )?;
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     // Preserve Rustfmt's single-session ordering for external targets or local
     // configuration overrides. The normal workspace shares its root config.
-    let groups = if shared_configuration(arguments, &working) {
-        groups(arguments, workers)?
+    let workers = if shared_configuration(roots, &working) {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
     } else {
-        groups(arguments, 1)?
+        1
     };
+    let groups = groups(roots, flags, workers);
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let mut jobs = Vec::<(OwnedProcess, PathBuf, PathBuf, Option<u32>)>::new();
     let result: Result<()> = (|| {
@@ -285,9 +289,9 @@ fn combine_format_result(output: Result<String>, cleanup: Result<()>) -> Result<
 }
 
 #[cfg(windows)]
-fn shared_configuration(arguments: &[OsString], working: &Path) -> bool {
+fn shared_configuration(roots: &[OsString], working: &Path) -> bool {
     let mut clean_dirs = std::collections::BTreeSet::new();
-    arguments[..arguments.len() - 3].iter().all(|argument| {
+    roots.iter().all(|argument| {
         let Ok(root) = super::push_sanity::canonical_path(PathBuf::from(argument)) else {
             return false;
         };
@@ -328,7 +332,8 @@ mod tests {
             .collect();
         let mut arguments = roots.clone();
         arguments.extend(["--edition".into(), "2024".into(), "--check".into()]);
-        let planned = groups(&arguments, 12)?;
+        let (inputs, flags) = handoff(&arguments)?;
+        let planned = groups(inputs, flags, 12);
         assert_eq!(planned.len(), 4);
         let mut observed = Vec::new();
         for group in planned {
@@ -342,18 +347,16 @@ mod tests {
         for option in ["--emit=files", "--skip-children", "--help"] {
             let mut poisoned = arguments.clone();
             poisoned.push(option.into());
-            assert!(groups(&poisoned, 4).is_err());
+            assert!(handoff(&poisoned).is_err());
         }
+        assert!(handoff(&arguments[..1]).is_err());
         assert!(
-            groups(
-                &[
-                    "relative.rs".into(),
-                    "--edition".into(),
-                    "2024".into(),
-                    "--check".into()
-                ],
-                4
-            )
+            handoff(&[
+                "relative.rs".into(),
+                "--edition".into(),
+                "2024".into(),
+                "--check".into()
+            ])
             .is_err()
         );
         Ok(())

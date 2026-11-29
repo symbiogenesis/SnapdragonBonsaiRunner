@@ -225,19 +225,21 @@ fn push_format_preserves_cargo_path_dependencies_configs_and_child_rejection() -
                 write_fixture_workspace(&dir, pin).map_err(|e| e.to_string())?;
                 let broken = "pub fn external( ){ }\n";
                 write(&dir, "external/src/lib.rs", broken).map_err(|e| e.to_string())?;
-                let (code, output) = invoke(
-                    &dir,
-                    &adapter,
+                let input = dir.join("external/src/lib.rs").into_os_string();
+                for arguments in [
+                    vec![input.clone()],
                     vec![
-                        dir.join("external/src/lib.rs").into_os_string(),
+                        input,
                         "--edition".into(),
                         "2024".into(),
                         "--emit=files".into(),
                     ],
-                    environment.clone(),
-                )
-                .map_err(|e| e.to_string())?;
-                assert_ne!(code, 0, "{output}");
+                ] {
+                    let (code, output) = invoke(&dir, &adapter, arguments, environment.clone())
+                        .map_err(|e| e.to_string())?;
+                    assert_ne!(code, 0, "{output}");
+                    assert!(output.contains("Cargo Rustfmt check handoff"), "{output}");
+                }
                 assert_eq!(
                     fs::read_to_string(dir.join("external/src/lib.rs"))
                         .map_err(|e| e.to_string())?,

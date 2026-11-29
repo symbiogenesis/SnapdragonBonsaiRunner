@@ -79,6 +79,7 @@ fn member_matches(name: &str, pattern: &str) -> bool {
     let name: Vec<_> = name.chars().collect();
     let pattern: Vec<_> = pattern.chars().collect();
     let mut previous = vec![false; name.len() + 1];
+    let mut next = vec![false; previous.len()];
     previous[0] = true;
     let mut index = 0;
     while index < pattern.len() {
@@ -95,7 +96,6 @@ fn member_matches(name: &str, pattern: &str) -> bool {
         } else {
             None
         };
-        let mut next = vec![false; previous.len()];
         next[0] = character == '*' && previous[0];
         for (position, &actual) in name.iter().enumerate() {
             next[position + 1] = match (character, class_end) {
@@ -108,7 +108,7 @@ fn member_matches(name: &str, pattern: &str) -> bool {
             };
         }
         index = class_end.map_or(index + 1, |end| end + 1);
-        previous = next;
+        std::mem::swap(&mut previous, &mut next);
     }
     previous[name.len()]
 }
@@ -119,8 +119,9 @@ fn children(directory: &Path) -> crate::Result<Vec<PathBuf>> {
         std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
     {
         let entry = entry.map_err(|error| error.to_string())?;
-        if entry.path().is_dir() {
-            result.push(entry.path());
+        let path = entry.path();
+        if path.is_dir() {
+            result.push(path);
         }
     }
     result.sort();

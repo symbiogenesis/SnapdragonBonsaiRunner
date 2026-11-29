@@ -120,7 +120,7 @@ impl Drop for WorkspaceCase {
 #[test]
 fn implicit_workspace_path_members_are_discovered_recursively() -> TestResult {
     let fixture = WorkspaceCase::new()?;
-    fixture.workspace(&["app", "other"], "", false)?;
+    fixture.workspace(&["a[pt]?", "oth*"], "", false)?;
     fixture.manifest(
         "app",
         "app",
@@ -136,6 +136,7 @@ fn implicit_workspace_path_members_are_discovered_recursively() -> TestResult {
     let plan = fixture.plan(&["leaf/src/lib.rs"])?;
     assert_eq!(plan.packages, ["app", "leaf", "middle"]);
     assert!(!plan.full);
+    assert_eq!(fixture.plan(&["other/src/lib.rs"])?.packages, ["other"]);
     Ok(())
 }
 

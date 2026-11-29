@@ -60,9 +60,8 @@ Rust owns the pinned XZ/tar inventory, strict JSON and identity validation,
 C/IDL lexical and declaration analysis, CMake token review, legal text decoding,
 bounded excerpts and final receipt. Its separate exact dependency lock uses a pure Rust XZ decoder, with a
 256 MiB decoder-memory limit and fixed archive-entry, byte and selection bounds.
-The native inventory consumes selected bytes directly; it extracts no SDK paths
-and executes no SDK code. The legacy two-argument reader still emits the bounded
-data stream. Hosted inventory builds it with `cargo build --locked`
+The native inventory consumes selected bytes directly without extracting SDK paths
+or executing SDK code. Hosted inventory builds it with `cargo build --locked`
 into external runner scratch. `-Reader` can select an already prepared executable;
 the receipt records that executable's bytes and digest. Source/compiler identity
 and hosted replay remain required for a new acceptance claim. `bonsai-tools`
