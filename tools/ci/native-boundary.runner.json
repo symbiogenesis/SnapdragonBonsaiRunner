@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "71a88bbe6a2ffdd97d616baf3dea06edc51e3961",
+  "sourceRevision": "0502054e45bb2a16afd11d199c2d86ba364d1cd8",
   "exclusions": [
     {
       "path": ".git",
@@ -81,50 +81,50 @@
   "edges": [
     {
       "path": ".cargo/config.toml",
-      "bytes": 470,
-      "sha256": "03223e2bf0db6230cca63416d41090c09415b4cf561efa125408210e50cf6b9f",
+      "bytes": 464,
+      "sha256": "93306e043c3a1e4e526bce0155becf954cbc0a4c6ac6a782944c771d78319ea0",
       "family": "msvc-unwind"
     },
     {
       "path": ".github/actions/native-speech/action.yml",
-      "bytes": 871,
-      "sha256": "e9b89a26f8ceb37a8fe7c185f87e1ae867c0240f7aefcbda909a140aa85782ee",
+      "bytes": 851,
+      "sha256": "aed8c979bb10fb64e3a2c9e6b6c0be2bdcd28486c6f978f049686142a76b19d5",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/hexagon-qualification.yml",
-      "bytes": 31184,
-      "sha256": "4fb9c40ac50762786298150491fdbca5a6832d331f47cd2dda0e69ac12b3053d",
+      "bytes": 30643,
+      "sha256": "0840facf27a2d96a59670a736563dd91648318ad752f489ac3cf3a0386190068",
       "family": "hexagon-windows-abi"
     },
     {
       "path": "Cargo.lock",
-      "bytes": 137066,
-      "sha256": "8a2cd73795d1b2854be511eda9b993ab19996c2e3cc068ec8c0529b27a5b36ce",
+      "bytes": 131703,
+      "sha256": "d97630a06498cbb9c4b38300e3315b78367390de0a06c6717a06b746962e8522",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
-      "bytes": 5674,
-      "sha256": "eee4a4a0ffb3c97e08f47e3af12b403bf8412bf07e068838fabd4097c746c98a",
+      "bytes": 5514,
+      "sha256": "ddf5fd314612892983e2cf8e67fc9e67cdfdc61787ef0f81ed3dd0c057297e73",
       "family": "msvc-unwind"
     },
     {
       "path": "config/native-speech.lock.json",
-      "bytes": 1821,
-      "sha256": "f3cb40c1088e1e8dbcbe7210aca2f1a51debc7a6fcc93a90747c39b282816b48",
+      "bytes": 1784,
+      "sha256": "c10dfa889455b7b6a695894dad741f39af5c0c1efd8e8791289396eb0c59e8cc",
       "family": "compiler-provisioning"
     },
     {
       "path": "config/profiles/reference-cpu.json",
-      "bytes": 931,
-      "sha256": "90cf0b15f431eac31362ef8d1e8f854d095849f168e258a6727dc05686189f37",
+      "bytes": 907,
+      "sha256": "866b028dbe0a8162f662e6caa5d31d2719308a14f24035280c0325579ac0814a",
       "family": "publisher-runtime"
     },
     {
       "path": "config/runtime.lock.json",
-      "bytes": 2153,
-      "sha256": "218cae1ecc5d8878494b15be6ad6139392ccfd84d21b078447c7c7c6274c512b",
+      "bytes": 2098,
+      "sha256": "f78e2125bdacfb2d1fa4a10e90624ec569241e7f1d7ac9a48d76e5080a8a12ac",
       "family": "publisher-runtime"
     },
     {
@@ -135,38 +135,38 @@
     },
     {
       "path": "src/speech-asr/Cargo.toml",
-      "bytes": 2002,
-      "sha256": "a5cb842a726bb3310c853f52e067d3cd590c169f610ff2af04e4bc0c8f6e2c7e",
+      "bytes": 1941,
+      "sha256": "1f06fb7f3a3bf14d9f5b7d1849bd0406cdf178b91bf7350a0ca1b38d8b23301c",
       "family": "native-asr"
     },
     {
       "path": "src/speech-asr/model.lock.json",
-      "bytes": 10496,
-      "sha256": "e7d8faedb08db21a2e49a705b7db752572db12140d70cc92c3a625438e61fc0a",
+      "bytes": 10340,
+      "sha256": "147a0ba42f11fe10f7c3f28365dbf4aa8550b05222d77fbc7afc607275e7e69a",
       "family": "native-asr"
     },
     {
       "path": "src/speech-asr/native-sources.json",
-      "bytes": 312619,
-      "sha256": "1b7147da6a06e7bcf7f9f9df8fba6bf91fc3920250996a678f20d9eeec22b17e",
+      "bytes": 304012,
+      "sha256": "1434de2c6549b1e6f19547592fd0171a97acaf2b56bc57a53e18f904150c3ae6",
       "family": "native-asr"
     },
     {
       "path": "src/speech-asr/src/native.rs",
-      "bytes": 13765,
-      "sha256": "08f2c0c07b79c68199f15471f6a20f4e3caaa2c546af0d60603a8821e543b345",
+      "bytes": 13402,
+      "sha256": "5437d634ce898193678fd59c0b47f45cc0f70b070d78f7ea973655fbf2a0fdbe",
       "family": "native-asr"
     },
     {
       "path": "tools/bonsai/src/build_tools/capture.rs",
-      "bytes": 14153,
-      "sha256": "03ecb728ddf1c892ac24513a3434d35314e26e85faa6d0b062f3e842894beee2",
+      "bytes": 13812,
+      "sha256": "f66d3f68c9381683a8c4badf50c4164ab11d07000d010bd82bd9e0287f8438bc",
       "family": "compiler-provisioning"
     },
     {
       "path": "tools/bonsai/src/build_tools/engine.rs",
-      "bytes": 16288,
-      "sha256": "c9eb2fc7c5904b49a2af645759e382fe2862d27efea0d88c7615bb951c70c99b",
+      "bytes": 15835,
+      "sha256": "43044ef1fecd898324ec5df81fc7be7cbdc383b8f22dccb8ec1fbc84165821c8",
       "family": "compiler-provisioning"
     },
     {
@@ -177,14 +177,14 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/mod.rs",
-      "bytes": 17710,
-      "sha256": "ad0931ff25f5487eea270964dac9e5875c2032b51ea676a982619b1af6e97352",
+      "bytes": 17233,
+      "sha256": "b44ab178b68f7483e50d59627a09fd60f873a32c20a899c2c7f7750e1ae9a45d",
       "family": "hexagon-qaic"
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/retained.rs",
-      "bytes": 10621,
-      "sha256": "84be294047194ca9d5dd1c20fae932018a158077d4a123c86e75dec522e7bf5b",
+      "bytes": 10376,
+      "sha256": "2d0b183b94d71e9e816303105d59647a5f66f83fc412ee28ff720216f374f909",
       "family": "hexagon-qaic"
     },
     {
@@ -195,32 +195,32 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/wire.rs",
-      "bytes": 4027,
-      "sha256": "de6097dee719afe8e90b9bd2c996ff0024a6dd87b5dd8b44b221c4174280b955",
+      "bytes": 3919,
+      "sha256": "47b982a49fd4690b32ba22c29ed2cb741a423b269d146bb4d0d55b044ddfbde5",
       "family": "hexagon-qaic"
     },
     {
       "path": "tools/bonsai/src/native_startup.rs",
-      "bytes": 38128,
-      "sha256": "56d299fcf007c8efd71134a2af67c09a83ffc09aa0bae38983ad59567e731191",
+      "bytes": 37073,
+      "sha256": "a6e77254eca9b7ce9423596f8047088b01328b273ff01b57531a93f94f721ab2",
       "family": "compiler-provisioning"
     },
     {
       "path": "tools/bonsai/src/native_startup/asr_cpu.rs",
-      "bytes": 3927,
-      "sha256": "797591d3f9770a8bdb2041816579871de20224d25e6b4bb4b2e564044497a050",
+      "bytes": 3833,
+      "sha256": "b083c75017d0dd60adc7381cd9e41e1b0136a2afbf49cffcf37a33b8079a8105",
       "family": "compiler-provisioning"
     },
     {
       "path": "tools/bonsai/src/ptq1_capture.rs",
-      "bytes": 20980,
-      "sha256": "2a80439bbf9c9142b150f9a83be6513a8267eb536050ba04b9a5ce54911831c4",
+      "bytes": 20430,
+      "sha256": "20871ae46ab07bb5687b06e58fecce5b67f3e0acf6b62d482298cdfd76fdca36",
       "family": "publisher-runtime"
     },
     {
       "path": "tools/bonsai/src/speech_build.rs",
-      "bytes": 11279,
-      "sha256": "041dcc6886cdc72207bd1dabb6215a4692265df8b87dc574116318049dd2b696",
+      "bytes": 10952,
+      "sha256": "d54a1f38398bce329b8dbd54a85e6584c9ce076d73a85ef71b237cab716fe588",
       "family": "compiler-provisioning"
     },
     {
@@ -231,8 +231,8 @@
     },
     {
       "path": "tools/hexagon/public-qaic.lock.json",
-      "bytes": 3123,
-      "sha256": "9ebf6fcaab02e1f1944886b687dd1cb9d8ce1271af9801d1dbc1f4c06f5831bc",
+      "bytes": 3041,
+      "sha256": "babef82c7b7c707c135e212dc3e7af47889dc01eee1ef50c55f9e712bab8e13b",
       "family": "hexagon-qaic"
     },
     {

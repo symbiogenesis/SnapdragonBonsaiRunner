@@ -23,7 +23,30 @@ tools/hexagon/public_idl_control.rs text eol=lf
 tools/hexagon/windows_queue_abi.* text eol=lf
 tools/hexagon/windows-queue-abi.lock.json text eol=lf
 
-# Preserve the reviewed native-boundary identity across Windows checkouts.
+# Use the same reviewed native-boundary bytes in checkouts and Git archives.
+.cargo/config.toml text eol=lf
+.github/actions/native-speech/action.yml text eol=lf
+.github/workflows/hexagon-qualification.yml text eol=lf
+/Cargo.lock text eol=lf
+/Cargo.toml text eol=lf
+config/native-speech.lock.json text eol=lf
+config/profiles/reference-cpu.json text eol=lf
+config/runtime.lock.json text eol=lf
 src/cpu-policy/src/lib.rs text eol=lf
+src/speech-asr/Cargo.toml text eol=lf
+src/speech-asr/model.lock.json text eol=lf
+src/speech-asr/native-sources.json text eol=lf
+src/speech-asr/src/native.rs text eol=lf
+tools/bonsai/src/build_tools/capture.rs text eol=lf
+tools/bonsai/src/build_tools/engine.rs text eol=lf
 tools/bonsai/src/build_tools/headless.rs text eol=lf
+tools/bonsai/src/hexagon_tools/public_control/mod.rs text eol=lf
+tools/bonsai/src/hexagon_tools/public_control/retained.rs text eol=lf
 tools/bonsai/src/hexagon_tools/public_control/windows.rs text eol=lf
+tools/bonsai/src/hexagon_tools/public_control/wire.rs text eol=lf
+tools/bonsai/src/native_startup.rs text eol=lf
+tools/bonsai/src/native_startup/asr_cpu.rs text eol=lf
+tools/bonsai/src/ptq1_capture.rs text eol=lf
+tools/bonsai/src/speech_build.rs text eol=lf
+tools/ci/native-boundary.runner.json text eol=lf
+tools/hexagon/public-qaic.lock.json text eol=lf
