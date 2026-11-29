@@ -2945,8 +2945,8 @@ impl State {
         }
     }
 
-    fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space((ui.available_height() * 0.14).clamp(12.0, 96.0));
+    fn empty_state(&mut self, ui: &mut egui::Ui, viewport_height: f32) {
+        ui.add_space((viewport_height * 0.14).clamp(12.0, 96.0));
         ui.vertical_centered(|ui| {
             let (badge_rect, _) =
                 ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
@@ -3257,7 +3257,7 @@ impl State {
                     .show_viewport(ui, |ui, viewport| {
                         let content_top = ui.next_widget_position().y;
                         if empty {
-                            self.empty_state(ui);
+                            self.empty_state(ui, viewport.height());
                         } else {
                             ui.add_space(transcript::MESSAGE_GAP);
                             let width = ui.available_width().min(self.appearance.column_width());
