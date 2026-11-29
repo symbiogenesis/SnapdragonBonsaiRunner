@@ -313,28 +313,46 @@ pub(super) fn paint_lock(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_brain(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 16.0);
-    let outer_stroke = g.stroke(1.3, color);
-    let inner_stroke = g.stroke(1.15, color);
+    let g = Grid::fit(rect, 18.0);
+    let outer_stroke = g.stroke(1.25, color);
+    let inner_stroke = g.stroke(1.1, color);
     let painter = ui.painter_at(rect);
-    painter.line_segment([g.pt(8.0, 3.0), g.pt(8.0, 13.0)], inner_stroke);
+    painter.line_segment([g.pt(8.0, 3.4), g.pt(8.0, 12.4)], inner_stroke);
+
     for mirror in [false, true] {
         let px = |x: f32, y: f32| g.pt(if mirror { 16.0 - x } else { x }, y);
-        for [start, c1, c2, end] in [
-            [px(8.0, 3.0), px(7.6, 1.3), px(3.8, 1.4), px(3.6, 4.4)],
-            [px(3.6, 4.4), px(1.0, 4.9), px(0.9, 9.6), px(3.3, 10.4)],
-            [px(3.3, 10.4), px(2.2, 14.2), px(6.6, 15.2), px(8.0, 13.0)],
+        let mut cortex = Vec::with_capacity(34);
+        for (cx, cy, radius, start_deg, end_deg, steps) in [
+            (6.0_f32, 3.4_f32, 2.0_f32, 0.0_f32, -175.0_f32, 8_u8),
+            (4.4, 5.7, 2.5, -99.0, -221.0, 8),
+            (4.3, 9.2, 2.65, -134.0, -243.3, 8),
+            (5.55, 12.0, 2.48, -170.0, -350.7, 10),
         ] {
-            painter.add(CubicBezierShape::from_points_stroke(
-                [start, c1, c2, end],
-                false,
-                Color32::TRANSPARENT,
-                outer_stroke,
-            ));
+            let start = start_deg.to_radians();
+            let span = (end_deg - start_deg).to_radians();
+            let first = u8::from(!cortex.is_empty());
+            for step in first..=steps {
+                let t = f32::from(step) / f32::from(steps);
+                let (sin, cos) = span.mul_add(t, start).sin_cos();
+                cortex.push(px(radius.mul_add(cos, cx), radius.mul_add(sin, cy)));
+            }
         }
+        painter.add(Shape::line(cortex, outer_stroke));
+
         for [start, c1, c2, end] in [
-            [px(3.6, 4.4), px(4.8, 4.7), px(5.7, 5.4), px(6.0, 6.4)],
-            [px(8.0, 8.9), px(6.4, 8.9), px(5.3, 9.8), px(5.0, 11.0)],
+            [
+                px(4.01, 3.23),
+                px(3.98, 3.85),
+                px(4.20, 4.38),
+                px(4.65, 4.78),
+            ],
+            [px(8.0, 6.0), px(7.9, 7.4), px(7.0, 8.3), px(5.7, 8.7)],
+            [
+                px(3.11, 11.57),
+                px(3.75, 11.45),
+                px(4.35, 11.20),
+                px(4.85, 10.85),
+            ],
         ] {
             painter.add(CubicBezierShape::from_points_stroke(
                 [start, c1, c2, end],
@@ -564,6 +582,52 @@ pub(super) fn paint_settings_page(
                 g.len(1.2),
                 stroke,
                 egui::StrokeKind::Middle,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape_bounds(shape: &Shape) -> Option<Rect> {
+        match shape {
+            Shape::Noop => None,
+            Shape::Vec(shapes) => shapes.iter().filter_map(shape_bounds).reduce(Rect::union),
+            Shape::LineSegment { points, .. } => Some(Rect::from_points(points)),
+            Shape::Path(path) => Some(Rect::from_points(&path.points)),
+            Shape::CubicBezier(bezier) => Some(Rect::from_points(&bezier.points)),
+            _ => Some(shape.visual_bounding_rect()),
+        }
+    }
+
+    #[test]
+    fn brain_icon_stays_within_target_rect_and_is_taller_than_wide() {
+        let ctx = egui::Context::default();
+        let target = Rect::from_min_size(Pos2::new(10.0, 12.0), egui::vec2(18.0, 18.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_brain(ui, target, Color32::WHITE);
+        });
+        output.textures_delta.clear();
+        let bounds = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| shape_bounds(&clipped.shape))
+            .reduce(Rect::union);
+        assert!(bounds.is_some(), "paint_brain should emit vector shapes");
+        if let Some(bounds) = bounds {
+            assert!(
+                target.expand(1.5).contains_rect(bounds),
+                "brain geometry escaped target rect: {bounds:?} vs {target:?}"
+            );
+            assert!(
+                bounds.height() > bounds.width(),
+                "brain silhouette should be slightly taller than wide: {bounds:?}"
+            );
+            assert!(
+                (bounds.center().x - target.center().x).abs() < 0.2,
+                "brain should be horizontally symmetric around target center: {bounds:?}"
             );
         }
     }
