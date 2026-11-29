@@ -9,22 +9,21 @@ admission, state transitions and promotion for both Vulkan and OpenCL.
 
 ## Backend and device boundaries
 
-The publisher C++ Vulkan backend is a reference for independent Rust GPU work.
-PQ2 and [current-weight PTQ1](swift-memory.md#current-weight-ptq1-option) qualify
-separately. The [backend audit][prism-audit] identifies packed scalar, coopmat1
-and integer-dot paths, without a direct coopmat2 decoder. Source support does
-not establish Adreno execution.
+The historical publisher C++ Vulkan backend supplies source references for
+independent Rust GPU work. Current [Bonsai 2.5 PQ2 and PTQ1](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+qualify separately. The [backend audit][prism-audit] identifies packed scalar,
+coopmat1 and integer-dot paths. Device execution requires its own evidence.
 
 | Repository fact | Execution boundary |
 | --- | --- |
-| [Rust release lock](../config/prism-inference.lock.json): Prism 0.1.34, source `c64c9648f85ac4c99ff8d57f709871b31e785370` | CPU inference, separate X2 Hexagon policy, and opt-in `--placement vulkan`/`composite` (`VULKAN_PLACEMENT_RELEASE`); no default Adreno inference |
-| [Assessment lock](../config/swift-assessment.lock.json): 6.71 GiB PQ2, publisher Prism `73bfe6cc485554822f80c473a3c0c4f25e80f41b`, `win-cpu-arm64` | Explicit publisher rollback remains a CPU reference |
-| [Publisher baseline build](../tools/bonsai/src/build_tools/engine.rs) and [overlay build][overlay] disable Vulkan/OpenCL | These publisher CPU recipes do not produce a GPU runtime |
-| Publisher [completion](../src/cpu-policy/src/lib.rs), [server](../tools/bonsai/src/server.rs) and [broker](../src/broker/src/launch_policy.rs) use `--gpu-layers 0` / `--device none` | Drivers do not activate publisher GPU offload; its server policy also disables KV/operation offload |
+| [Rust release lock](../config/prism-inference.lock.json) | CPU inference, separate X2 Hexagon policy, and opt-in `--placement vulkan`/`composite` under the reviewed runtime gate. Adreno acceptance remains open. |
+| [Original Swift assessment lock](../config/swift-assessment.lock.json) | Historical 6.71 GiB PQ2 and its matching `win-cpu-arm64` publisher engine. Replay uses the original revision. |
+| Historical [publisher baseline build](../tools/bonsai/src/build_tools/engine.rs) and [overlay build][overlay] | The CPU recipes disable Vulkan and OpenCL. |
+| Qwen reference [server policy](../tools/bonsai/src/server.rs) | The separate planned CPU reference uses `--gpu-layers 0` and `--device none`, with KV and operation offload disabled. |
 | Rust [Doctor](hardware-capabilities.md#host-inventory) reports GPU identity/driver | Inventory does not establish loader/ICD, API features, kernels or budgets |
 
-[OpenCL access and source coverage](#opencl-access-and-source-audit) remain unqualified for Swift;
-X2 prebuilt-kernel claims do not qualify X1-85. [DirectML][directml]/Windows ML needs faithful
+[OpenCL access and source coverage](#opencl-access-and-source-audit) remain unqualified.
+X1-85 needs independent evidence from X2 prebuilt-kernel claims. [DirectML][directml]/Windows ML needs faithful
 model/runtime integration rather than a GGUF switch. Conversion/custom DX12 is a separate route
 requiring a measured limitation; Hexagon discovery is independent of Vulkan.
 
@@ -53,10 +52,11 @@ fallback/rejection belong to packed-kernel acceptance. Whole-model scope include
 logits and KV/GDN state, tokenizer/template/sampler, prefixes, edits, reset, cancellation and
 recovery; no-LoRA and approved-adapter basis/forward execution are separate lanes.
 
-The pinned [Qwen35 graph][prism-graph] and [Vulkan guards][prism-vulkan] disable row-indexed
-recurrent reads and raw-gate fusion. The gathered-state/activated-gate route is the numerical
-control. Swift's `[5120, 248320]` embedding has about 322.07 MiB PQ2 payload or 265.23 MiB PTQ1;
-heap space alone does not prove descriptor limits or indexing can address it. Forced-limit overrides
+The historical pinned [Qwen35 graph][prism-graph] and [Vulkan guards][prism-vulkan]
+disable row-indexed recurrent reads and raw-gate fusion. The gathered-state/activated-gate
+route is the numerical control. The original Swift `[5120, 248320]` embedding has about
+322.07 MiB PQ2 payload or 265.23 MiB PTQ1. Descriptor limits and indexing need
+their own evidence. Forced-limit overrides
 are outside the observed capability contract. [LoRA sharing][lora-pool] admits CPU buffers only; its
 2.5 MiB storage saving does not establish device allocations, basis or adapter execution.
 
@@ -264,9 +264,8 @@ contracts.
 
 ### Immutable public source audit
 
-The audit uses Runner's existing C++ runtime revision `73bfe6cc485554822f80c473a3c0c4f25e80f41b` in
-`PrismML-Eng/llama.cpp`. The immutable links below identify the reviewed files; this reference code
-is not an application dependency.
+The historical audit uses C++ runtime revision `73bfe6cc485554822f80c473a3c0c4f25e80f41b`
+in `PrismML-Eng/llama.cpp`. Its files remain an independent source reference.
 
 | Checked source | Result |
 | --- | --- |
@@ -274,8 +273,9 @@ is not an application dependency.
 | [Build recipe](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-opencl/CMakeLists.txt) | The external upstream recipe embeds kernels using an OpenCL SDK and a Python generator. Runner must replace any adopted generation step with Rust; this recipe is not an approved project build path. No accelerated Runner binary is built in this screen. |
 | [Backend documentation](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/docs/backend/OPENCL.md) | Windows ARM64 and X2-90 are listed, but optional Qualcomm prebuilt kernels are a separate manually provisioned library for selected other formats. They are excluded from this public-source comparison. |
 
-The publisher rollback remains the CPU archive in `config/swift-assessment.lock.json`; the
-application default uses the separate Rust release lock.
+Bonsai 2.5 CPU placement uses the pinned native Prism runtime. Recovery from a
+Prism engine regression uses a verified previous portable release. The original
+publisher archive pin remains available for source-bound historical replay.
 
 Local Prism `bonsai-hexagon-runtime` also provides `plan_three_processor_placement`
 (`HeterogeneousPlacementPlan`, `AdrenoQ2KernelKind::WgslSubgroupShuffle` /

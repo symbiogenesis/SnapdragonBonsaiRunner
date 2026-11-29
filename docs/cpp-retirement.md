@@ -175,7 +175,7 @@ bytes, not Git revision provenance, external archives or compiled/link closure.
 | --- | --- |
 | TTS | Serving executes GGUF intake, Talker/CodePredictor, codec and speaker graphs in Rust on CPU. Preserve immutable controls and qualify Q8/Q4 model parity, listening, state/lifecycle and resources; native-linked results do not qualify Rust serving. |
 | ASR | `transcribe-cpp` / `transcribe-cpp-sys` bundles Qwen3-ASR/GGML. A replacement must preserve verification, audio/token contracts, cancellation/state, output quality and device resources. |
-| Publisher runtime and PTQ1 collector | The collector uses pinned native inference DLLs. A Rust driver does not replace that engine. Retire publisher locks, builders, capture routes and patches only after replacement/fallback and distribution gates pass. |
+| Publisher runtime and original Swift PTQ1 collector | Native chat retired the Swift publisher path. Historical collectors used pinned inference DLLs and replay with their producing revisions. The separate Qwen reference tooling retains its own runtime gates. Preserve original locks, archive identities and required evidence for independent replay. |
 | Hexagon | Pure Rust model/codec execution and signed `hexagon-native-rpc` replace GGML host engines. Review vendor FastRPC separately: DriverStore `libcdsprpc.dll` (`qcnspmcdm`), `remote_handle64_*`, `rpcmem_*`, `dspqueue_*` and signed `libggml-htp-v73.so` / `libggml-htp-v81.so` DSP skels. |
 
 Expand external families to exact pinned source files before porting. Prism's
@@ -277,10 +277,10 @@ restores the exact native tuple from its parent: 39,423,279 bytes/SHA-256
 `5ee8738706229e84e85db7051d7a40797c91e22a7ffa8f4bfb8fea4bf2cb0293`, also retained
 in the earlier [headless source record](runtime-candidates/headless-ucrt-argv.json).
 Native Git commit/header identities and the current Rust source pin are unchanged.
-The historical 404 receipt retains its actual failed URL and pin; its workload
-stays closed. No archive intake was repeated. Fresh original-byte verification
-and file inventory under the restored pin remain owning-CI gates; a corrected
-URL or equal Git commit text supplies neither verdict.
+The historical 404 receipt retains its actual failed URL and pin, with the
+original workload closed. Independent native-reference replay still requires
+owning-CI verification of the archive bytes and file inventory under the
+restored source pin.
 
 Rust ASR exposes borrowed mel, encoder rows, prompt IDs, each full logits/greedy
 decision and all-layer committed KV through EOS, before its state resets.

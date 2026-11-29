@@ -1,25 +1,24 @@
 # Swift artifacts, memory and PTQ1
 
-**Original PQ2 on native Rust Prism 0.1.35 is the development default**, with eight
-CPU row workers on Snapdragon X1 and Snapdragon X2 Elite Extreme (`X2`; four when
-the host family is unknown or in fixed-four qualification controls), standard adapter
-scale 1.3, default `calibrated-cow` Job-commit admission, and [X2 NPU placement](hexagon.md) when initialization
-succeeds. `--publisher-engine` explicitly selects rollback; PTQ1 and opt-in
-[Ternary Bonsai 2.5 27B](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
-(`--bonsai-2-5 pq2|ptq1`) remain explicit opt-ins (see
-[Bonsai 2.5 X2 vetting](evidence/bonsai-2-5-x2-vet.md) for the `-1.173 GiB` `PTQ1_0` Peak WS vs `PQ2_0` decode latency trade-off),
-and explicit `--cpu-prefill-tokens 8|16|32` enables CPU tiled FFN prefill with
-exact `--cpu-prefill-scratch-bytes` reservation.
-Creative quality, performance and daily-service isolation remain unqualified.
-The [Qwen reference](model-selection.md) has a separate
-lock/profile; no local training or fine-tuning is planned.
+Native chat selects [Ternary Bonsai 2.5 27B](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+PQ2 or PTQ1 by cache and memory. `--bonsai-2-5 pq2|ptq1` selects one explicitly.
+A verified local DaisyRose adapter attaches to the matching PQ2 base at scale
+`1.0`. Native Prism uses `calibrated-cow` Job admission, eight CPU row workers
+on X1/X2 (four when the host family is unknown) and [X2 NPU placement](hexagon.md)
+when initialization succeeds. The [bounded X2 vetting](evidence/bonsai-2-5-x2-vet.md)
+records separate PQ2/PTQ1 observations and qualification limits.
 
-This guide covers artifacts, resource policy, lossless packing/allocation and
-separately labelled approximation research. [PLAN.md](../PLAN.md) owns qualification.
+The [serving-context policy](#memory-selected-serving-context) applies to current
+native selections. Original Swift Bonsai 2 and its publisher engine were retired
+from chat. The assessment, repack and Orca procedures document their original
+artifacts and reproducibility boundaries. [PLAN.md](../PLAN.md) owns current
+qualification and recovery. The [Qwen reference](model-selection.md) has its
+own lock and profile.
 
 ## Pinned artifacts
 
-[swift-assessment.lock.json](../config/swift-assessment.lock.json) pins
+[swift-assessment.lock.json](../config/swift-assessment.lock.json) preserves the
+original assessment pin for
 `Swift-Bonsai-2-PQ2_0.gguf` at revision `a3bdac086bbb6b04d87d0108d18943b5f63868f7`:
 **7,206,168,928 bytes (6.71 GiB)**. File size is not peak RAM or speed. Sources: [publisher](https://ukisai.com/swift-bonsai-2) and [immutable
 metadata](https://huggingface.co/api/models/ukisai/Swift-Bonsai-2-GGUF/revision/a3bdac086bbb6b04d87d0108d18943b5f63868f7?blobs=true).
@@ -63,28 +62,27 @@ PTQ1 uses Q8_0 activations; PQ2 uses Q8_K. Equal weights do not prove equal logi
 text or speed: see [numerical evidence](#numerical-and-admission-boundaries).
 The [packing decision](#packing-decision) excludes BITCOS.
 
-Either packing can use the experimental [LoRA](swift-lora.md) at app scale 1.3;
-its behavior, runtime cost and standard-profile qualification are independent.
+The historical [Orca study](swift-lora.md) used scale `1.3` with both packings.
+Its behavior and execution cost require separate evidence.
 
 ## Release decision
 
-PTQ1 remains an experimental opt-in. Exact reconstructed weights establish
-lossless packing, not identical activation arithmetic, answers or performance.
-Promotion needs current-source application and adapter-basis acceptance, full
-context/output and recovery checks, independent quality review, eligible measured
-benefit, resource/comfort acceptance and original-PQ2 rollback. All nineteen
-PTQ1 promotion gates must pass for one frozen candidate; missing evidence leaves
-promotion pending. [PLAN.md](../PLAN.md) owns that work.
+The original Swift PTQ1 decision required all nineteen gates for one frozen
+candidate. Those included application and adapter-basis acceptance, full
+context/output and recovery, independent quality, eligible performance,
+resource/comfort and original-PQ2 rollback. The historical score still uses this
+contract. Current Bonsai 2.5 PTQ1 acceptance follows P2–P5 in [PLAN.md](../PLAN.md).
 
 ### Vetting the CPU option
 
-Freeze the Runner revision, released runtime/source identities, model/export
+For original-model replay, use the producing Runner revision and its evaluator.
+Freeze the released runtime/source identities, model/export
 receipt, adapter at 1.3, backend, worker count, cache, placement and prefix policy
 before collecting acceptance. Keep X1 and X2 results separate. A later source or
 settings change needs a new evidence envelope; historical captures remain bound
 to their original candidate and closed allowance.
 
-The existing [promotion policy](native-rust-engine.md#default-runtime-promotion)
+The historical [promotion policy](native-rust-engine.md#default-runtime-promotion)
 describes the CPU/FP16 reference profile with request state reset. It does not
 qualify the development K4/V4 cache, prefix reuse, memory-selected long contexts
 or automatic X2 NPU placement. Qualify those selected production settings
@@ -101,11 +99,11 @@ failing experiment:
    loaded-zero/no-adapter identity, nonzero effect, scale/history changes,
    prefix reuse and authenticated adapter basis remain distinct requirements.
    The one-supplied-token smoke cannot close full-context acceptance.
-3. Qualify the released service and original-PQ2 rollback with the application
-   profiles in [validation](validation.md#actual-model-application-acceptance),
-   including rejection, interruption, fresh-owner replay, owned cleanup and
-   final original-file verification. Short tree-name responses establish only
-   their declared sequence.
+3. Bind the original service and rollback to the historical profiles in
+   [validation](validation.md#actual-model-application-acceptance), including
+   rejection, interruption, fresh-owner replay, owned cleanup and final original
+   file verification. Short tree-name responses establish only their declared
+   sequence.
 4. Compare PTQ1 and original PQ2 with explicit CPU placement, the same cache,
    worker/backend/adapter policy and complete requests. Retain cold startup,
    prefill, decode, end-to-end latency, separate memory domains and losing
@@ -116,8 +114,9 @@ failing experiment:
    Require the reviewed benefit gate: at least 10% lower end-to-end latency, or
    a capacity/energy benefit within accepted latency and quality limits.
 
-Inspect the numerical selection and promotion envelope without loading a model,
-using a trusted prebuilt `bonsai-tools.exe` selected as `$maintenanceExecutable`:
+Use the producing revision's verified `bonsai-tools.exe` as
+`$maintenanceExecutable` to inspect the original numerical and promotion envelope.
+These operations load no model.
 
 ```powershell
 & $maintenanceExecutable native-qualification --json (@{
@@ -185,7 +184,7 @@ Preserving PQ2's Q8_K route would require a separately qualified PTQ1×Q8_K kern
 
 ## Packing decision
 
-Current-weight PTQ1 is the supported lossless packing option.
+The original Swift PTQ1 repack is the verified lossless packing control.
 [BITCOS](https://arxiv.org/abs/2609.16338v1) (2026-09-14 preprint) is not supported.
 Swift's 32.76154% zero-symbol rate falls below BITCOS's 37.5% ideal same-scale PTQ1
 break-even before offsets, padding or indexes. Its proposed layout would occupy
@@ -197,26 +196,25 @@ it does not establish a universal BITCOS limit or a device-performance verdict.
 
 ## Supported selection and resource policy
 
-`bonsai-tools chat --use-repacked-ptq1` selects only this verified artifact with the
-default native Rust engine. `--publisher-engine` selects the explicit publisher CPU
-rollback; direct app/broker launches also accept `--use-repacked-ptq1`. The artifact
-handle stays verified/held through owned teardown. Arbitrary paths, checkpoint
-substitutions and missing-file fallback are unsupported. Service implementation
-alone does not establish release qualification. Live native chat defaults
-to eight row workers on Snapdragon X1 and Snapdragon X2 Elite Extreme (four otherwise),
-with explicit `1|4|8|12` selection. Publisher rollback keeps
-its separate fixed four-thread CPU policy. Separate source-checker evidence does not qualify app TPS.
-The default NPU placement selects original PQ2 projections, not PTQ1 tensors.
+`bonsai-tools chat --bonsai-2-5 ptq1` selects the publisher's pinned Bonsai 2.5
+PTQ1 file through the native Prism engine. Its complete identity differs from
+the original Swift repack above. The following command selects adapter-free
+CPU recovery.
 
-Both packings retain the [CPU resource policy](#memory-selected-serving-context), context, retry
-and recovery. Serialized savings alone do not lower admission or promote PTQ1.
+```powershell
+bonsai-tools chat --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora
+```
+
+An engine regression uses a verified previous portable release with its pinned
+runtime. The broker holds verified artifact handles through owned teardown.
+Admission follows the selected packing, context and runtime reservation below.
 
 ## Reproduce the assessment
 
-Use native ARM64 PowerShell 7.6, the existing owner-selected external data directory and
-a new external report path. Select a trusted prebuilt maintenance executable from the
-evaluated main revision, replacing the example tool path below. These are explicit
-publisher CPU assessment commands; they do not change the native Swift chat default.
+These commands document the original publisher CPU assessment. Use native ARM64
+PowerShell 7.6, the owner-selected external data directory and a new external
+report path. Select the verified prebuilt maintenance executable from the
+producing revision and work from that revision's checkout.
 Provisioning, census, export and each model check are separate substantial operations:
 select and predeclare only work that fits one aggregate owner allowance. The blocks
 below are a command reference, not a single admitted laptop workload:
@@ -264,8 +262,15 @@ leave the gate pending if setup, work and cleanup cannot fit the owner budget.
 
 Context is selected once at model launch from available physical memory. Retry
 samples memory again; an active model keeps its capacity. Readiness, counting,
-generation and the UI share that value. The planner in
-`bonsai-cpu-policy::context` charges:
+generation and the UI share that value. Native admission uses
+`SwiftContextPlan::for_calibrated_execution`, with exact model bytes, fixed
+runtime headroom, active state, copy-on-write cache, checkpoint and scratch
+charges. The fixed allowance derives headroom from the original Swift case and
+substitutes the selected model's weight bytes. Admission also reserves verified
+adapter and projector bytes when selected.
+
+The following baseline figures describe the original fixed-allowance controls.
+The planner in `bonsai-cpu-policy::context` charged:
 
 - 11 GiB fixed allowance for weights, adapters, recurrent state, transforms and
   runtime headroom, with no PTQ1 discount.
@@ -274,7 +279,7 @@ generation and the UI share that value. The planner in
 
 | Sizing profile | One KV copy, bytes/token | Process growth, bytes/token | State ceiling, tokens |
 | --- | ---: | ---: | ---: |
-| Publisher FP16 | 65,536 | 137,344 | 62,720 |
+| Historical publisher FP16 | 65,536 | 137,344 | 62,720 |
 | Native FP16 recovery | 65,536 | 131,296 | 62,720 |
 | Native K4/V4 | 16,896 | 34,016 | 262,144 |
 | K4/V3 capacity candidate | 14,848 | 29,920 | 262,144 |
@@ -301,7 +306,7 @@ K4/V4 allowance is 4,644,798,464 bytes, requiring the exact model identity and
 geometry: 16 attention and 48 recurrent layers. Generic graph constructors,
 FP16 and individual allocation/scratch ceilings retain their own limits.
 
-At 20 GiB available, the calculated capacities are 37,120 publisher-FP16 tokens,
+At 20 GiB available, these controls calculate 37,120 publisher-FP16 tokens,
 149,760 K4/V4 tokens and 170,240 K4/V3 tokens. K4/V4 reaches the model ceiling at
 24 GiB available. These are conservative admission calculations, not measured
 usable capacities, peaks or long-context quality results. Unknown/insufficient
@@ -344,8 +349,8 @@ and `M1`–`M3` Job-commit measurements land:
    reporting while retaining conservative `2×` rollback admission until eviction/rollback
    qualification closes.
 
-Publisher serving receives `--ctx-size`. Native serving receives paired
-`--context-tokens` and `--memory-limit-bytes` (plus `--cpu-prefill-tokens` and
+Native serving receives paired `--context-tokens` and `--memory-limit-bytes`
+(plus `--cpu-prefill-tokens` and
 `--cpu-prefill-scratch-bytes` when CPU tiled prefill is selected). Runner enables cache-aware sizing,
 full-context K4/V4, live-host eight-worker defaults on X1/X2, tiled prefill, and
 latest-prefix capabilities only for the
@@ -378,10 +383,10 @@ a logits/state failure. The FP16 reference bound is
 approximate-cache quality and resource packet.
 
 Service acceptance also requires loaded-zero/no-adapter identity, nonzero adapter
-application, full-context trajectories, complete answers, cancellation/recovery
-and same-release original-PQ2 rollback. Narrow numerical checks cannot supply
-those independent gates. The [runtime contract](native-rust-engine.md) defines the
-provisioned release and supported subset.
+application, full-context trajectories, complete answers and cancellation/recovery.
+Bonsai 2.5 PTQ1 service recovers through explicit native PQ2 in the current P3
+gate. The [runtime contract](native-rust-engine.md) defines the provisioned
+release and supported subset.
 
 File savings do not reduce admission or the Job ceiling by themselves. Keep
 mapped residency, private commit and device allocations separate and preserve
@@ -391,10 +396,10 @@ charges the chosen context and cache independently.
 
 ## Bounded decision-screen interface
 
-Native `qualification` operation `screen-plan` inspects the fixed contract without
-model execution. Capture remains pending: the fourteen-process matrix has no
-demonstrated complete five-minute owner bound, and native capture rejects
-self-hosted/owner execution.
+This is the original Swift/Orca screen. Use its producing revision to inspect
+the fixed contract and score retained captures. `qualification` operation
+`screen-plan` loads no model. The fourteen-process matrix had no demonstrated
+five-minute owner bound, and its capture rejected self-hosted/owner execution.
 Native `qualification` operation `screen-run` prepares verified external artifacts
 from `dataDirectory` and requires a credential-free hosted ARM64 Snapdragon target.
 Its fixed workload is one creative prompt, both
@@ -404,9 +409,9 @@ The native capture rejects Actions credentials in the evaluation process tree. B
 model admission or artifact hashing, the verified completion executable must pass
 a retained, model-free `--version` preflight under the ordinary headless worker
 policy: ten seconds, 512 MiB Job, unchanged admission and physical reserve.
-Failure stops the screen and records no PTQ1 suitability verdict; the pinned
-publisher runtime's known X2 DLL startup failure is tracked under
-[headless startup](cpu-kernels.md#headless-startup-prerequisite).
+Failure ends the historical screen before any PTQ1 suitability verdict. The
+[headless startup record](cpu-kernels.md#headless-startup-prerequisite) covers the
+original X2 publisher DLL failure.
 
 Inspect its plan without loading a model:
 

@@ -1,28 +1,22 @@
 # Swift LoRA: artifact, basis and qualification
 
-Native Rust chat (`--native-engine`) defaults to **Orca-free `Ternary-Bonsai-2.5-27B-PQ2_0`**
-(+ local-verified `DaisyRose` `r = 16 @ 1.0`, [model selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations)):
-Orca (`bonsai-abliterate-lora.gguf`) was authored from original Ternary Bonsai 2 PTQ1
-(`4.58%–12.08%` trit drift vs Bonsai 2.5, `relW = 0.26–0.42`), leaves grouped `ssm_out`
-channel ordering unresolved (`prism.hadamard.gdn_v_grouped=true`), and Bonsai 2.5 +
-DaisyRose Orca-free produced `0` unwanted refusals across `DR-G2` captures.
+Native chat uses [Bonsai 2.5](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+and can attach verified local DaisyRose (`r = 16`) to the matching PQ2 base at
+scale `1.0`. The original rank-one Orca LoRA `bonsai-abliterate-lora.gguf`
+retired from application use. Independent [residual projection](#orca-runtime-residual-projection-opt-in)
+retains its own runtime and qualification boundary.
 
-`bonsai-tools chat --use-abliterate-lora` (`Start-Chat.ps1 -AbliterateLora on`) remains
-available as an explicit Orca opt-in on Bonsai 2.5 (defaulting to scale **1.3** when
-enabled), while explicit `Swift-Bonsai-2-PQ2_0` rollback (`--use-original-pq2` or
-`--publisher-engine`) retains Orca `1.3` with `--no-abliterate-lora`
-(`Start-Chat.ps1 -AbliterateLora off`) opt-out; `Start-Chat.ps1` defaults to
-`-AbliterateLora auto`, delegating the default to the selected model/engine profile. When
-Orca is active, Settings accepts `0` to `2` in `0.1` steps for the next response and
-every Extra effort pass without reloading weights; `0.0` disables the correction while
-retaining the loaded adapter. The broker exposes an explicit development option; no local
-training is needed.
+The original Orca factors derive from Ternary Bonsai 2 PTQ1. The historical
+review found `4.58%–12.08%` trit drift against Bonsai 2.5, `relW = 0.26–0.42`,
+and unresolved grouped `ssm_out` ordering (`prism.hadamard.gdn_v_grouped=true`).
+The recorded Bonsai 2.5 DaisyRose `DR-G2` captures reported `0` unwanted refusals
+without the Orca LoRA. [The X2 evidence](evidence/bonsai-2-5-x2-vet.md) records the
+limits of those captures.
 
-**Swift basis correctness, effectiveness, quality and standard/daily-service
-acceptance remain unqualified**.
-No optimal scale is established. The [compiled runtime lock](../config/prism-inference.lock.json)
-identifies the selected release.
-[PLAN.md](../PLAN.md#creative-quality-adapters-and-memory) owns remaining work.
+Use the producing revision and tooling to replay original Swift/Orca evidence.
+Basis correctness, effectiveness and full qualification remained open for that
+combination. [PLAN.md](../PLAN.md#creative-quality-adapters-and-memory) retains
+offline research into a smaller Orca adapter on its original compatible base.
 
 ## Artifact and published evidence
 
@@ -38,7 +32,8 @@ describes rank 1, alpha 1 and testing on original Ternary Bonsai **PTQ1**; it le
 repository's `swift/` directory is Apple-language code, not evidence about the Swift
 Bonsai model.
 
-Provision or reverify the fixed artifact:
+Use the original maintenance tool to provision or reverify the fixed research
+artifact:
 
 ```powershell
 bonsai-tools provision --json (@{ operation = 'adapter'; dataDirectory = "$env:LOCALAPPDATA/SwiftBonsai2" } | ConvertTo-Json -Compress)
@@ -207,13 +202,14 @@ no-adapter controls below retain their separate standard-profile purpose.
 
 ## Standard-profile qualification
 
-Standard-profile acceptance requires **decode throughput and output quality each to
-match or improve on the same model without the adapter**. Target-device evaluation,
-native correctness evidence and independent human review remain pending. The fixed
-scale-one/512-token harness below does not qualify app scale 1.3, broader creative
-quality, comfort or daily service.
+The original Swift standard-profile contract required **decode throughput and
+output quality each to match or improve on the same model without the adapter**.
+Target-device evaluation, native correctness and independent human review
+remained open. The fixed scale-one/512-token harness covered only its declared
+settings. App scale `1.3`, creative quality, comfort and daily service had
+separate gates. Replay this contract with its producing revision and validator.
 
-A separate opt-in [app-scale contract](../config/swift-lora.app-qualification.json)
+A separate historical [app-scale contract](../config/swift-lora.app-qualification.json)
 uses **scale 1.3** with the same four prompts, 24 paired samples, four zero-scale
 controls, greedy sampler and **512-token output cap**. Its distinct contract digest
 binds captures, nonzero-logits proof and independent complete-answer reviews;
@@ -263,9 +259,9 @@ bind captures to the compiled process policy and contract hash; mismatches rejec
 
 ### Capture on the target device
 
-The native planning command downloads no model weights and schedules no
-owner-device capture. PQ2 is the default. The exact current-weight PTQ1 export is
-a separate fixed comparison because its activation quantization differs.
+The original hosted capture workflow is retired. Its native planning command
+loads no model. The historical default was original Swift PQ2. Its exact PTQ1
+repack was a separate fixed comparison with different activation quantization.
 
 Inspect the plan locally without model loading or benchmarking:
 
@@ -275,13 +271,12 @@ Inspect the plan locally without model loading or benchmarking:
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
 ```
 
-Native `qualification` operation `run` constructs and verifies the complete capture
-envelope from `dataDirectory`, optional `useRepackedPtq1` and `qualificationProfile`.
-It requires credential-free, main-branch hosted CI on an actual Snapdragon X/X2 Elite.
-Both the front door and low-level capture reject owner/self-hosted execution.
-The 24 paired samples plus four loaded-at-zero controls have no demonstrated complete
-five-minute bound. Capture remains pending a suitable hosted target; do not split
-the matrix across repeated owner jobs.
+On the original revision, `qualification` operation `run` constructed and
+verified the capture envelope from `dataDirectory`, optional `useRepackedPtq1`
+and `qualificationProfile`. It required credential-free, main-branch hosted CI
+on an actual Snapdragon X/X2 Elite. Both capture entry points rejected
+owner/self-hosted execution. The 24 paired samples plus four loaded-at-zero
+controls had no demonstrated complete five-minute bound.
 
 | Capture component | Contract |
 | --- | --- |
@@ -351,12 +346,13 @@ gates remain separate.
 
 ## Orca runtime residual projection (opt-in)
 
-Rather than merging static rank-1 LoRA weights into `Bonsai 2.5` (which suffers `4.58%–12.08%`
-ternary trit drift and grouped `ssm_out` mismatch), native Rust inference (`Prism v0.1.42+`)
-supports Orca's unit `5120`-dim direction (`directions/refusal_dir_fp32.bin`, `20,480` bytes,
+Native Rust inference gates output projection on Prism `0.1.42+`. It uses Orca's
+unit `5120`-dim direction (`directions/refusal_dir_fp32.bin`, `20,480` bytes,
 Apache-2.0, pinned in [swift-lora.direction.json](../config/swift-lora.direction.json)) as a
-zero-weight-edit runtime output projection `y' = y - alpha * (y · d) * d` with optional exact L2
-norm preservation, stacking orthogonally atop `DaisyRose` (`MultiRankAdapter`) and `NariQ`.
+zero-weight-edit runtime output projection `y' = y - alpha * (y · d) * d` with optional
+exact L2 norm preservation. Its options support co-use with DaisyRose or with
+NariQ when the runtime, base and direction verify. The current release lock must
+meet the runtime gate before application use.
 
 - **Opt-in default:** `runtimeProjection` keeps `defaultEnabled: false` (`Bonsai 2.5`) and
   `defaultEnabledNariq: false` (`NariQ`), with opt-in defaults `defaultScaleTenths: 10` (`alpha = 1.0`)
@@ -372,14 +368,15 @@ norm preservation, stacking orthogonally atop `DaisyRose` (`MultiRankAdapter`) a
 - **X2 vetting & open gates:** X2 Trial #1 passed `0.0` bit-exact parity (`8/8` digests, `maxAbsDiff = 0.0`),
   64-layer direction probe (late peak `L58 = 0.022814`), and `:1.0:np` rollback (`4/4` tokens),
   while Arm 4 was blocked at startup `stage=memory` (`11.2 GiB` avail vs `14.1 GiB` `vmmemWSL`); see
-  [orca-residual-projection-x2-vet](evidence/orca-residual-projection-x2-vet.md). Promoting to default-on
-  requires pinning `v0.1.42+` and completing Arm 4 + blind `DR-G2` A/B qualification with `>= 16 GiB` free RAM.
+  [orca-residual-projection-x2-vet](evidence/orca-residual-projection-x2-vet.md). The original workload
+  is closed. [PLAN.md](../PLAN.md) requires a new bounded workload after the runtime gate opens,
+  with compiled, memory and independent blind quality checks before any promotion.
 
 ## Future native low-rank steering adapters
 
-While legacy `bonsai-abliterate-lora.gguf` is off by default on Bonsai 2.5, the same
-rank-1 / tiny-rank (`r = 1..4`) residual-stream projection mechanism stays viable for
-**opt-in behavioral steering** (`< 10 MiB` F16/F32 payload, live `0.0–2.0` per-request
+Rank-one or tiny-rank (`r = 1..4`) residual-stream projection remains an
+**opt-in behavioral steering** research direction (`< 10 MiB` F16/F32 payload,
+live `0.0–2.0` per-request
 scaling with bit-exact `0.0` bypass, shared-`B` layout reuse, and orthogonal stacking
 alongside `DaisyRose` `r = 16`):
 

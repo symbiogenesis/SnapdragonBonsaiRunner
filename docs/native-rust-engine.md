@@ -6,58 +6,56 @@ app, broker, provisioning and release integration. The
 [compiled release lock](../config/prism-inference.lock.json) is authoritative for
 the runtime version, source, archive and installed file identities.
 
-The development default is Prism **0.1.34**, original Swift PQ2, eight CPU row
-workers on Snapdragon X1 and Snapdragon X2 Elite Extreme (four when the host
-family is unknown or in fixed-four qualification controls), `calibrated-cow`
-default admission, K4/V4 cache and the standard adapter at scale 1.3. Supported
-X2 workers attempt [resident Hexagon `native-q2`](hexagon.md), retaining CPU
-execution when accelerator initialization is unavailable. Trusted `--placement cpu`
-explicitly selects CPU execution, and explicit `--cpu-prefill-tokens 8|16|32`
-(`-CpuPrefillTokens` / `cpuPrefillTokens`) enables CPU tiled FFN prefill with
-exact `--cpu-prefill-scratch-bytes` and `:cpu-tiled-ffn-v1:{tokens}` readiness
-verification on Prism 0.1.34 (keeping mixed-phase Hexagon decode available when
-`--spec-type suffix` is absent); `--cpu-prefill-gdn sequential|wy-f32`,
-`--spec-type none|suffix`, `--draft-max 1..=8`, `--cpu-family x1|x2`, and
-`--prompt-reuse disabled|latest|prompt-end-and-latest`
-(`--prompt-reuse-checkpoints 1..=8` / `--prompt-reuse-checkpoint-bytes`) are
-exposed end-to-end. These placement choices preserve the engine and weights;
-`--publisher-engine` separately selects the pinned publisher rollback. Failures
-never silently switch engines, weights or cache precision.
+Native chat uses the pinned Prism runtime and selects [Bonsai 2.5 PQ2 or PTQ1](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+by cache and available memory. A verified local DaisyRose adapter can attach to
+the matching PQ2 base at scale `1.0`. Native chat uses eight CPU row workers on
+Snapdragon X1/X2 and four when the host family is unknown, `calibrated-cow`
+admission and K4/V4 cache. On supported X2 configurations the automatic
+placement attempts [resident Hexagon `native-q2`](hexagon.md) and retains CPU
+execution when accelerator initialization is unavailable.
+
+The desktop launcher selects 16-token CPU tiled FFN prefill, `wy-f32` prefill
+and `prompt-end-and-latest` reuse when suffix speculation is disabled and the
+caller omits the options. Direct broker launches may supply the same options
+explicitly. The worker verifies exact `--cpu-prefill-scratch-bytes` and
+`:cpu-tiled-ffn-v1:{tokens}` readiness. `--prompt-reuse-checkpoints 1..=8`,
+`--prompt-reuse-checkpoint-bytes`, `--spec-type none|suffix`, `--draft-max 1..=8`
+and `--cpu-family x1|x2` remain explicit choices. Use explicit adapter-free
+Bonsai 2.5 PQ2 on CPU for model or placement recovery. Engine regression
+recovery uses a verified previous portable release and its pinned runtime.
 
 Development defaults do not establish full-context, creative-quality,
 performance, daily-isolation or clean-machine acceptance. Those gates remain in
-[PLAN.md](../PLAN.md) and the [promotion contract](#default-runtime-promotion).
-PTQ1 remains opt-in. The [native Rust UI](ui-architecture.md) is a broker client;
-UI availability does not qualify inference.
+[PLAN.md](../PLAN.md). The [native Rust UI](ui-architecture.md) is a broker
+client. Native inference has its own acceptance gates.
 
 ## Swift CPU supported subset
+
+The Swift-named runtime APIs also serve the current native models.
 
 | Area | Contract |
 | --- | --- |
 | Platform | Native Windows ARM64 on Snapdragon X and X2; other device profiles require independent acceptance |
-| Model | Exact original PQ2 from the [assessment lock](../config/swift-assessment.lock.json), or explicitly selected [current-weight PTQ1 export](../config/swift.ptq1-export.json); length, SHA-256 and metadata are mandatory |
-| Weights | Dense `qwen35`; [851 tensors](../config/swift.metadata.json): 353 F32, 96 BF16 and 402 PQ2_0 or PTQ1_0 |
+| Model | Pinned [Bonsai 2.5 PQ2/PTQ1](../config/bonsai-2-5-27b.lock.json) or opt-in [Qwen3.8 NariQ](../config/nariq-qwen38.lock.json). Length, SHA-256 and metadata are mandatory. |
+| Weights | Bonsai 2.5 is dense `qwen35` with 449 F32 tensors and 402 PQ2_0 or PTQ1_0 tensors. NariQ has separate trellis packing and CPU/text limits. |
 | Execution | Scalar or eligible NEON CPU kernels, with the explicit [X2 placement subset](hexagon.md); unsupported operations reject |
 | State | One active conversation; 16 full-attention and 48 recurrent blocks; [K4/V4](quantized-kv.md) by default, explicit FP16 recovery, F32 recurrent/convolution state |
 | Capacity | Context selected once at launch from available RAM under [cache-aware memory accounting](swift-memory.md#memory-selected-serving-context); readiness, counting and generation share that capacity |
 | Input/output | Verified embedded template, exact prompt tokens, supplied reasoning history, declared stops and incremental text |
 | Generation | [Inference defaults](inference-defaults.md), optional Thinking and production MT19937 draw ordering/native sampler ties; total completion cap 4,096 tokens |
 | Lifecycle | Verified readiness, canonical count/generation requests, one active generation, authentication, streaming, cancellation, deadlines, reset and recovery |
-| Admission | Selected context and Job budget, 4 GiB running physical reserve and startup margin; the fixed 8K/11.5 GiB Job/15.5 GiB admission profile remains a separate qualification control |
+| Admission | Selected context and Job budget, 4 GiB running physical reserve and startup margin. Historical fixed 8K controls bind an 11.5 GiB Job limit and 15.5 GiB admission threshold. |
 
-The verified runtime source is
-`c64c9648f85ac4c99ff8d57f709871b31e785370`. Runtime and exact-source numerical
-capture locks advance together. A version string alone grants no capability;
-archive and installed file digests must match their compiled locks. Publishing
-the public runtime crate does not publish the private server or replace Runner's
-binary lock.
+The runtime and exact-source numerical capture locks advance together.
+Reviewed capabilities require the matching source, archive and installed file
+digests. Publishing the public runtime crate and publishing the private server
+are separate release operations.
 
-The service supports the selected PQ2/PTQ1 profile with or without the exact
-approved rank-one adapter. Canonical count/generation requests bind its single
-adapter slot and finite scale in `[0, 2]`. The default policy resets graph state
-at the sealed scale before each request. Explicit [latest-prefix reuse](#latest-prefix-reuse)
-can retain a complete committed prefix; scale changes invalidate its provenance.
-Successful requests preserve sampler progression; explicit reset reseeds it.
+The service supports standalone inference and an exact, base-matched multi-rank
+adapter. Canonical count/generation requests bind the DaisyRose slot and a finite
+scale in `[0, 2]` when attached. [Prefix reuse](#latest-prefix-reuse) can retain
+a complete committed prefix. Changing the scale invalidates its provenance.
+Successful requests preserve sampler progression. Explicit reset reseeds it.
 
 Private readiness must identify the instantiated row-worker budget and every
 selected capability. Missing, duplicate, coerced, unsupported or mismatched
@@ -75,28 +73,28 @@ recurrent and convolution state within `1e-3 + 1e-3 * abs(reference)` against
 pinned native execution. This does not qualify K4/V4's different numerical and
 state identity; it needs its [independent packet](quantized-kv.md#first-practical-promotion-packet).
 Exact prompt/tokenizer and sampler fixtures belong to Prism. Runner's serving
-subset excludes speculation (including deferred `#35` shared drafter
-embeddings/head and `#38` transactional grammar speculation), delayed recurrent
-checkpoint replay (`#37`), partial-file tensor unmapping (`#18`) and
-client-selected cache, worker or backend overrides. See the
+subset exposes explicit suffix speculation under the runtime's supported options.
+Shared drafter embeddings/head (`#35`), transactional grammar speculation
+(`#38`), delayed recurrent checkpoint replay (`#37`) and partial-file tensor
+unmapping (`#18`) remain research. Cache, worker and backend selection are fixed
+for an owned session. See the
 [screening ledger](research-register.md#august-to-november-2026-screening-ledger) and
 [memory ledger](swift-memory.md#memory-selected-serving-context) for how pinned runtime
 source controls (`#2`–`#7`, `#9`–`#13`, `#15`, `#19`–`#20`, `#22`, `#26`, `#28`,
 `#30`–`#34`, `#36`) and `#14` execution-shape accounting retain compiled CI and X1/X2
 device qualification gates.
 
-The opt-in [owned request-attribution mode](validation.md#bounded-source-request-attribution)
-uses the pinned checker from a hosted source-bound package, with retained
-parent/Job ownership, admission, deadline and cleanup reserve. Its one-token
-public request supplies attribution only, not released-service or performance acceptance.
+The historical [owned request-attribution mode](validation.md#bounded-source-request-attribution)
+binds the original Swift model, tools and hosted source-bound package. A current
+Bonsai 2.5 collector and receipt contract remain pending in [PLAN.md](../PLAN.md).
 
 ## Numerical and replacement boundaries
 
 Preserve model/adapter identities, decoded scales, activation/cache precision,
-transforms, attention topology, sampler and ordinary decoding. PQ2, verified
-current-weight PTQ1 and Qwen are separate controls; lossless weights do not imply
-identical activation arithmetic. Generic PQ2's fourth symbol remains valid despite
-Swift's ternary census.
+transforms, attention topology, sampler and ordinary decoding. Bind each Bonsai
+2.5 representation, NariQ source, and Qwen reference separately. A lossless
+repack preserves weights while activation arithmetic can differ. Generic PQ2
+continues to support a fourth symbol after the historical Swift ternary census.
 
 Lossless layout changes, SIMD, tiling, buffer reuse, fusion and scheduling use the same
 arithmetic contract. Reassociation and altered reductions/FMA need declared numerical
@@ -158,9 +156,9 @@ benefit.
 Matvec activation preparation is call-scoped and shared only for matching input,
 basis/permutation, width and quantizer; mixed Q8_K/Q8_0 or transformed/plain inputs stay
 separate. Under the FP16 reference policy, full-attention state stores exact
-binary16 bits and widens them before scalar products. The Swift development
-policy instead retains the selected K4/V4 packed representation; its checkpoints
-must preserve those exact packed bytes and scale bits. Convolution/GDN stays FP32.
+binary16 bits and widens them before scalar products. The K4/V4 development
+policy checkpoints its exact packed bytes and scale bits. Convolution/GDN stays
+FP32.
 Snapshot budgets conservatively charge every referenced sealed 64-token KV page, page
 table, mutable-tail capacity and recurrent state per snapshot, without depending on
 sharing for admission.
@@ -169,8 +167,9 @@ sharing for admission.
 
 `bonsai-tools chat --prompt-reuse latest` (PowerShell
 `Start-Chat.ps1 -PromptReuse latest`) selects the native runtime's latest
-committed prefix. Omission or `disabled` resets every request. Selection survives
-preparation and Retry; publisher serving rejects `latest`. The compiled
+committed prefix. Explicit `disabled` resets each request, as does omission by a
+direct broker caller. The desktop launcher defaults to `prompt-end-and-latest`
+without suffix speculation. Selection survives preparation and Retry. The compiled
 capability guard requires reviewed source/file identities and authenticated
 readiness `"prompt_reuse":"latest"`, omitted when disabled. Any mismatch rejects
 startup without fallback.
@@ -199,11 +198,11 @@ extend reuse across edited, regenerated and switched branches.
 
 ### Long-request runtime deadline
 
-Runner's ordinary chat path and the pinned Prism 0.1.34 private server impose
+Runner's ordinary chat path and the pinned Prism private server impose
 no total generation deadline, including prefill. Explicit diagnostic deadlines,
 Stop/cancellation, bounded header/body intake and per-write limits remain in
-force. The verified source-bound release is documented in the
-[delivery record](evidence/prism-0.1.34-release.md).
+force. The original change is documented in the historical
+[Prism 0.1.34 delivery record](evidence/prism-0.1.34-release.md).
 
 The previous 0.1.27 private server imposed a ten-minute cutoff that could surface
 as `backend_generation_failed` before response headers. Older empty backend logs
@@ -213,16 +212,15 @@ virtual-time controls and a release do not qualify them.
 
 The [conformance contract](prism-upstream-tests.md) preserves original source inputs,
 assertions, tolerances, unsupported results and production bridges. Full source
-conformance, generic APIs and accelerator coverage exceed the bounded Swift subset.
+conformance, generic APIs and accelerator coverage exceed the bounded chat subset.
 The [lock-update procedure](development-guide.md#prepare-a-runtime-lock-update)
 separately reviews source, immutable released bytes and Runner integration.
 
 [Validation policy](validation.md) permits local builds, analyzers, assembly inspection
-and focused correctness checks; full suites and benchmarks are CI-only. The [promotion
-contract](#default-runtime-promotion) requires reviewed main-only target-device evidence,
-native fallback, independent standard-LoRA TPS/quality and no material correctness,
-quality, security or resource regression. Hosted ARM64 results cannot establish
-Snapdragon performance. Backend changes also require complete-state phase handoff and
+and focused correctness checks. Full suites and benchmarks are CI-only. Current
+Bonsai 2.5 and DaisyRose promotion depends on the exact candidates, recovery and
+independent quality gates in [PLAN.md](../PLAN.md). Snapdragon performance needs
+device evidence. Backend changes also require complete-state phase handoff and
 compatible state/numerical identity.
 
 ## Runtime work and storage contracts
@@ -274,11 +272,10 @@ gate pending; a longer ceiling alone does not make the workload eligible.
 
 ## Default-runtime promotion
 
-The Rust `runtime-promotion` command reports the reviewed requirements for full
-runtime qualification with the pinned LoRA at scale 1.3. Its policy and scoring
-remain unchanged by the owner-directed Rust/PQ2 development default. Pending gates
-stay pending; the development disclaimer and manual publisher rollback remain in
-place. A default selection alone cannot produce `promotionReady: true`.
+The Rust `runtime-promotion` command preserves the reviewed legacy Swift/Orca
+policy, including its scale `1.3` proofs and standard-profile qualification
+requirements. Use the producing revision and validator to replay retained
+results. The Bonsai 2.5 release and recovery requirements live in [PLAN.md](../PLAN.md).
 The evaluator's existing full-context numerical gate still names the FP16
 reference contract; it does not score or qualify K4/V4 cache quality. That
 approximate cache needs its [independent packet](quantized-kv.md#first-practical-promotion-packet).
@@ -289,15 +286,14 @@ Runner revision. Omitting `weightRepresentation`, or explicitly selecting
 receipt, exact derived model and original PQ2 rollback identities. It retains all
 seventeen runtime/application gates and adds independently reviewed lossless-packing
 and actual-device original-PQ2 rollback gates. Its paired benefit gate compares
-PQ2 and PTQ1 on the same released engine with CPU placement, FP16 cache and request
-reset. This reference policy does not qualify the development default's K4/V4,
-prefix reuse or automatic X2 NPU placement; those need their independent production
-acceptance packets. Scoring changes no launch default.
+PQ2 and PTQ1 on the same reviewed engine with CPU placement, FP16 cache and
+request reset. K4/V4, prefix reuse and automatic X2 NPU placement each need an
+independent production acceptance packet.
 
 ### Inspect the policy
 
 ```powershell
-$revision = git rev-parse main
+$revision = '<full Runner revision recorded for the historical candidate>'
 $plan = & $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
     operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 1
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
@@ -344,9 +340,8 @@ relative `reportFile` and service `harness.packageFile` for archive retrieval;
 pending attachments expose no unverified retrieval path, report digest, execution,
 runtime or reviewer provenance. Their review note remains visible. Archive the original
 manifest and those files with the score.
-Independently review CI/source/report/reviewer identities and require `promotionReady:
-true` before claiming full qualification or promoting PTQ1; command success alone
-cannot authorize that promotion. The development default is a separate owner choice.
+Independently review CI, source, report and reviewer identities and require
+`promotionReady: true` for a full legacy qualification verdict.
 
 `serviceHarnessRevision` defaults to the pinned runtime source; explicitly select a
 reviewed Prism or Runner main revision when its owning checker tests a separately

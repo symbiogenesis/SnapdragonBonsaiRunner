@@ -2,9 +2,9 @@
 
 `src/broker/` owns authenticated text-chat admission, exact context counting,
 bounded HTTP I/O and single-slot scheduling. Its Windows launcher owns the pinned
-Qwen reference or Swift assessment backend. The client is [native Rust](ui-architecture.md);
-there is no browser UI. `server-plan` prepares policy only; the native app and
-explicit development launcher start services. Daily-service security and
+native Prism chat backend and a separate Qwen reference policy. The
+[native Rust client](ui-architecture.md) uses the broker to start services.
+`server-plan` prepares reference policy only. Daily-service security and
 actual-model qualification remain pending.
 
 The transport follows [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) and
@@ -90,22 +90,24 @@ send unsupported fields; it does not claim full OpenAI SDK compatibility:
 | `messages` | Optional first system message, then alternating user/assistant turns ending on user, avoiding pinned-runtime assistant prefill. |
 | Message `content` | String or 1-128 text parts with exactly `type: "text"` and string `text`. Parts concatenate without separators before counting/generation. |
 | Assistant `reasoning_content` | Optional string, preserved/countable even when thinking is off; omitted stays omitted. Rejected on user/system messages. |
-| `abliteration_scale` | Optional numeric 0-2, default 1.3, only for the owned Swift launcher with verified pinned adapter (`--use-abliterate-lora`). Zero disables that request's correction. |
+| `daisyrose_scale` | Optional finite number from 0 to 2 when the broker has a verified DaisyRose adapter. Omission uses the configured scale. Zero disables the adapter's correction for that request. |
+| `residual_projection` | Optional object when the verified direction and runtime expose it. Requires finite `scale` from 0 to 2 and accepts `norm_preserving`, `layer_min` and `layer_max`. |
 
 Null, wrong types, duplicate/unknown fields at every schema level, empty part
-arrays and unknown part types reject. Scale rejects for reference,
-no-adapter and independently bound services; it maps only to pinned adapter slot
-0 in identical canonical count/generation requests, without model restart.
-The verified native Rust Swift service supports the same approved adapter.
+arrays and unknown part types reject. A DaisyRose scale maps to the pinned adapter
+slot in identical canonical count/generation requests, without model restart.
+Services without DaisyRose reject an explicit scale. The retired
+`abliteration_scale` field fails request validation.
 Fully received, authenticated schema rejections return framed HTTP 400
 `invalid_chat_request` and preserve broker admission. Control-token rejections
 use the separate code below.
 
 Before counting/backend contact, caller content and assistant reasoning reject
-the exact 33 control/user-defined spellings in the pinned Swift vocabulary,
-including role/turn, reasoning/tool and media/TTS markers. The independently
-extracted [inventory](../src/broker/tests/fixtures/swift-control-tokens.json) binds
-IDs/types to the locked model and raw tokenizer-metadata digest. Validation follows
+33 exact control spellings, including role/turn, reasoning/tool and media/TTS
+markers. The [original Swift inventory](../src/broker/tests/fixtures/swift-control-tokens.json)
+binds their provenance to that tokenizer and its raw metadata digest. Exact
+Bonsai 2.5 and NariQ tokenizer parity remains an open gate in [PLAN.md](../PLAN.md).
+Validation follows
 JSON decoding and part concatenation, covering escapes/split parts; it never
 normalizes or strips text, and preserves literal lookalikes. This is a narrow
 model-control boundary, not general natural-language prompt-injection protection.
@@ -351,7 +353,7 @@ Once generation connection is attempted, failed delivery, disconnect, expiry or
 external cancellation permanently closes admission before releasing the active
 permit by default. Clean framed completion disarms the latch. When the caller
 explicitly enables `LocalChatService::enable_reset_on_cancel` (via
-`--reset-on-cancel` on reviewed native Swift releases), a client-initiated
+`--reset-on-cancel` on reviewed native Prism releases), a client-initiated
 disconnect during generation drops the generation socket and issues an
 authenticated private `POST /reset` while still holding the active permit; only
 a framed `200 OK` `{"status":"ok"}` acknowledgement disarms the latch before any
@@ -394,18 +396,20 @@ See [commands](development-guide.md#explicit-development-broker).
 `--launch-development` with exactly one of `--require-native-sandbox` or
 `--allow-unisolated-backend` selects `launcher::LaunchConfig`.
 Only compiled-in pins and fixed arguments are accepted; reject arbitrary
-executables, models, profile JSON and overrides. The default is `reference-cpu`;
-`--profile swift-pq2-assessment` selects Swift's separate model/runtime lock.
+executables, models, profile JSON and overrides. A direct broker command defaults
+to the separate Qwen `reference-cpu` development policy. `server-plan` for that
+reference remains launch-disabled. Use `--profile native-chat` for the native
+application. The historical
+`swift-pq2-assessment` alias selects `native-chat`.
 
 | Launcher option | Boundary |
 | --- | --- |
-| Default weights | Original PQ2; no format substitution. |
-| Swift engine | Native Rust by development default; `--publisher-engine` selects manual publisher rollback and `--native-engine` remains accepted. Reference stays on its publisher runtime. Engine options are mutually exclusive. |
-| `--native-row-workers 1\|4\|8\|12` | Swift Rust defaults to eight on Snapdragon X1/X2 and four when the host family is unknown (overridable via `--cpu-family x1\|x2`); explicit one remains available. Publisher/reference defaults to one and rejects parallel counts. Readiness must match the selected worker count. |
-| `--use-repacked-ptq1` | Only the pinned current-weight export; missing/altered bytes reject. Publisher and native Rust Swift support are explicit; full end-to-end qualification remains separate. |
-| `--use-abliterate-lora` | Only the pinned adapter on publisher or native Rust Swift; enables bounded per-request scale with verified readiness. Reject for reference. The app requests it by default (`bonsai-tools chat --no-abliterate-lora` opts out); direct broker launch omits it. |
-| `--reset-on-cancel` | Opt-in in-place `POST /reset` recovery on client-cancelled generation; reviewed native Rust Swift releases only. Default omits it so direct broker callers still close admission on abandoned generation. |
-| `--require-broker-pipe` | Require offline anonymous `(stdin, stdout)` pipe transport between broker and sandboxed native Rust Swift worker (`--require-native-sandbox` and native Rust Swift engine only). Pinned on `0.1.34` via `BROKER_PIPE_RELEASE`; uses `PrivateCredentials::create_frontend_only` with no `backend.key` file on disk, `SB2PIPE1`/`SB2OKAY1` authenticated pipe framing, `KIND_VERIFIED_SECTION` (`--verified-sections`) read-only section inheritance, `/health` and `/v1/models` readiness, optional `KIND_RESET` stream recovery with `--reset-on-cancel`, and `64 MiB` / `1_024`-entry private storage monitoring. |
+| Model weights | `native-chat` selects Bonsai 2.5 PQ2/PTQ1 by cache and memory unless `--bonsai-2-5 pq2\|ptq1` or `--nariq 2.5bpw\|3.0bpw\|2.0bpw` pins a variant. |
+| Engine | `native-chat` runs pinned native Prism and accepts `--native-engine` as confirmation. `--publisher-engine` is accepted only as confirmation on the independent Qwen `reference-cpu` profile. |
+| `--native-row-workers 1\|4\|8\|12` | Native chat defaults to eight on Snapdragon X1/X2 and four when the host family is unknown (overridable via `--cpu-family x1\|x2`). Readiness must match the selected budget. |
+| `--daisyrose-lora`, `--no-daisyrose-lora` | Require an explicitly supplied compatible verified adapter or disable discovery. Automatic discovery uses a verified local copy for the matching Bonsai 2.5 PQ2 base at the locked scale. |
+| `--reset-on-cancel` | Opt-in in-place `POST /reset` recovery on client-cancelled generation on reviewed native Prism releases. Direct broker launches close admission on abandoned generation when the option is omitted. |
+| `--require-broker-pipe` | Require offline anonymous `(stdin, stdout)` pipe transport with `--require-native-sandbox` and `native-chat`. Uses frontend-only credentials, authenticated `SB2PIPE1`/`SB2OKAY1` framing, read-only `KIND_VERIFIED_SECTION` inheritance, authenticated readiness, optional `KIND_RESET` recovery, and `64 MiB` / `1_024`-entry private storage monitoring. |
 | `--check-only` | Verify policy/artifacts and report admission without credentials or a process. |
 
 [Runtime selection](development-guide.md#runtime-selection) lists app options.
@@ -417,7 +421,8 @@ Windows/profile environment variables are preserved.
 paths/expansion, exact installed runtime contents and ARM64 PE images. Retained
 Windows handles deny write/delete access to artifacts and ancestors during use.
 When selected, the adapter's pinned size/SHA-256 is also verified and its handle
-retained through backend shutdown; missing or altered files fail startup.
+retained through backend shutdown. Missing or altered explicitly requested files
+fail startup. Failed auto-discovery leaves the standalone base available.
 Artifact verification attests neither source-to-binary builds nor restricted execution.
 
 Safe broker code delegates Win32 ownership to `bonsai-windows-process` and protected
@@ -426,22 +431,22 @@ only `frontend.key` when a frontend-only broker-pipe session avoids writing
 `backend.key` on disk; `startup-diagnostics` treats a missing `backend.key` as
 optional while still rejecting malformed, oversized or reparse `backend.key`
 files) and stdout/stderr. Reference admission is 22 GiB available / 18 GiB service.
-Swift serving uses the [memory-selected launch budget](swift-memory.md#memory-selected-serving-context);
-the separate fixed-8K qualification controls use 15.5 / 11.5 GiB.
-All paths retain 4 GiB physical reserve. Batch/microbatch is 256/128
-for reference, 128/64 for Swift. Suspended creation applies kill-on-close Job,
+Native chat uses the [memory-selected launch budget](swift-memory.md#memory-selected-serving-context).
+Historical fixed-8K qualification controls use 15.5 / 11.5 GiB. Both retain a
+4 GiB physical reserve. Batch/microbatch is 256/128 for reference and 128/64 for
+native chat. Suspended creation applies kill-on-close Job,
 commit/process-one/no-breakaway bounds and standard-handle attributes before
 execution; Job handles are noninheritable. The external evidence directory is cwd.
 See [Windows ownership and storage](sandboxing.md) for retained-handle, identity
 and containment contracts.
 
-No frontend opens before a ten-minute startup deadline, complete bounded health
-response, authenticated `/v1/models` checks and listener PID matching the owned
-process. Publisher `/health` is public while native `/health` requires the bearer
-key, so readiness authenticates `/health` and requires `/v1/models` to reject a
-missing key and accept the generated key. Probes have bounded headers/body,
-strict framing and short absolute I/O deadlines. Count/generation connections
-check the listener PID before and after connecting. Same-user/admin interference
+The frontend opens only after the native worker passes bounded health and
+`/v1/models` readiness within the ten-minute startup deadline. Readiness
+authenticates native `/health` and requires `/v1/models` to reject a missing key
+and accept the generated key. The independent Qwen reference has public
+`/health` and retains authenticated model readiness. TCP readiness, count and generation check that the
+listener PID matches the owned process. Probes have bounded headers/body,
+strict framing and short absolute I/O deadlines. Same-user/admin interference
 remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the
