@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use base64ct::{Base64, Encoding as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::com_dialog::{
@@ -125,7 +125,7 @@ impl PrehashedPng {
     /// Wraps `bytes` alongside its precomputed FNV-1a content hash and Base64 text.
     pub(crate) fn new(bytes: Arc<[u8]>) -> Self {
         let hash = crate::window::fnv1a64(&bytes);
-        let base64 = Arc::from(Base64::encode_string(&bytes));
+        let base64 = Arc::from(STANDARD.encode(&bytes));
         Self {
             bytes,
             base64,
@@ -655,7 +655,7 @@ mod base64_bytes {
         deserializer: D,
     ) -> Result<PrehashedPng, D::Error> {
         let encoded = String::deserialize(deserializer)?;
-        let decoded = Base64::decode_vec(&encoded).map_err(D::Error::custom)?;
+        let decoded = STANDARD.decode(&encoded).map_err(D::Error::custom)?;
         Ok(PrehashedPng::from(decoded))
     }
 }
@@ -666,7 +666,6 @@ mod tests {
         Attachment, FileCategory, MAX_TOTAL_TEXT_ATTACHMENT_BYTES, MediaKind, Outcome, PickerKind,
         PrehashedPng, Shared, VideoFrame, classify_path, format_user_turn, import_selected_paths,
     };
-    use base64ct::Encoding as _;
     use std::{fs, io, path::Path, sync::Arc};
 
     #[test]
@@ -721,7 +720,11 @@ mod tests {
             assert_eq!(thumb.base64(), "iVBORw==");
         }
         let png = PrehashedPng::from([0x89_u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(png.base64(), base64ct::Base64::encode_string(png.as_ref()));
+        assert_eq!(png.base64(), "iVBORw0KGgo=");
+        for invalid in ["iVBORw", "iVBORx==", "iVBORw=Z", "iVBO Rw=="] {
+            let invalid_json = json.replace("iVBORw==", invalid);
+            assert!(serde_json::from_str::<Vec<Attachment>>(&invalid_json).is_err());
+        }
         Ok(())
     }
 

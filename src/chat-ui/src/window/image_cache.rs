@@ -3,7 +3,7 @@
 
 use super::egui;
 use crate::markdown_service::{self, Admission, MAX_RASTER_DIMENSION, Service, Status, Ticket};
-use base64ct::{Base64, Encoding as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{io::Cursor, sync::Arc, time::Duration};
 
 const MAX_TEXTURES: usize = 24;
@@ -384,7 +384,7 @@ impl ImageCache {
         };
         self.cached_png(key, || {
             let encoded = data_url.strip_prefix("data:image/png;base64,")?;
-            let decoded = Base64::decode_vec(encoded).ok()?;
+            let decoded = STANDARD.decode(encoded).ok()?;
             decode_png_texture(ctx, &decoded)
         })
     }
@@ -794,10 +794,7 @@ mod tests {
                 ])
                 .map_err(std::io::Error::other)?;
         }
-        let data_url = format!(
-            "data:image/png;base64,{}",
-            Base64::encode_string(&png_bytes)
-        );
+        let data_url = format!("data:image/png;base64,{}", STANDARD.encode(&png_bytes));
         let mut harness = Harness::builder()
             .with_size([160.0, 120.0])
             .with_context_setup(super::super::configure)

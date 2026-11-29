@@ -527,7 +527,7 @@ dependencies = [
 name = "bonsai-chat"
 version = "0.3.15"
 dependencies = [
- "base64ct",
+ "base64 0.23.1",
  "bonsai-audio",
  "bonsai-markdown",
  "bonsai-windows-credentials",
@@ -676,7 +676,7 @@ checksum = "8c4c3b8fefc200983893328c163d2b0536bedf15b848ec8ad4ac7b04fd9ff1ad"
 name = "bonsai-tools"
 version = "0.3.15"
 dependencies = [
- "base64ct",
+ "base64 0.23.1",
  "bonsai-artifacts",
  "bonsai-audio",
  "bonsai-cpu-policy",

@@ -1,6 +1,6 @@
 //! Locked source notice selection and exact immutable upstream fallback policy.
 use super::{Result, bytes, path, read_json, resolve, text};
-use base64ct::{Base64, Encoding as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::{
@@ -182,7 +182,9 @@ fn base64(source: &str) -> Result<Vec<u8>> {
     if cleaned.len() > 6 * 1024 * 1024 {
         return Err("Invalid notice base64 extent.".into());
     }
-    Base64::decode_vec(&cleaned).map_err(|_| "Invalid notice base64.".into())
+    STANDARD
+        .decode(&cleaned)
+        .map_err(|_| "Invalid notice base64.".into())
 }
 
 pub(super) fn blob(value: &Value) -> Result<Value> {

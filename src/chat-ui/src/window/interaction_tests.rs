@@ -2078,7 +2078,7 @@ fn conversation_history_ui_updates_recency_on_draft_edit_starter_prompt_and_rena
 }
 
 fn test_png_payload(rgba: [u8; 4]) -> io::Result<(Arc<[u8]>, Arc<str>)> {
-    use base64ct::{Base64, Encoding as _};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     let mut png_bytes = Vec::new();
     {
@@ -2095,7 +2095,7 @@ fn test_png_payload(rgba: [u8; 4]) -> io::Result<(Arc<[u8]>, Arc<str>)> {
     }
     let data_url: Arc<str> = Arc::from(format!(
         "data:image/png;base64,{}",
-        Base64::encode_string(&png_bytes)
+        STANDARD.encode(&png_bytes)
     ));
     let thumbnail_png: Arc<[u8]> = Arc::from(png_bytes);
     Ok((thumbnail_png, data_url))
