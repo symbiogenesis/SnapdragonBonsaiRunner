@@ -294,18 +294,19 @@ impl State {
     }
 
     fn recover_corrupt_primary(&mut self, primary: Option<&[u8]>, load_failed: bool) {
-        let primary_salvage = primary.and_then(|bytes| self.salvage_workspace_data(bytes).ok());
-        if let Some((saved, report)) = primary_salvage
-            && report.dropped_conversations == 0
-        {
-            self.apply_saved_workspace(saved);
-            self.save_conversations = true;
-            self.recovery_dirty = true;
-            self.recovery_flush_now = true;
-            "Recovered conversations from a modified or newer save format."
-                .clone_into(&mut self.recovery_notice);
-            return;
-        }
+        let primary_salvage =
+            match primary.and_then(|bytes| self.salvage_workspace_data(bytes).ok()) {
+                Some((saved, report)) if report.dropped_conversations == 0 => {
+                    self.apply_saved_workspace(saved);
+                    self.save_conversations = true;
+                    self.recovery_dirty = true;
+                    self.recovery_flush_now = true;
+                    "Recovered conversations from a modified or newer save format."
+                        .clone_into(&mut self.recovery_notice);
+                    return;
+                }
+                partial => partial,
+            };
         let backup_bytes = self
             .recovery
             .as_ref()
@@ -319,9 +320,7 @@ impl State {
             "Restored conversations from your previous encrypted backup because the latest file could not be read.".clone_into(&mut self.recovery_notice);
             return;
         }
-        if let Some((saved, report)) =
-            primary.and_then(|bytes| self.salvage_workspace_data(bytes).ok())
-        {
+        if let Some((saved, report)) = primary_salvage {
             self.apply_saved_workspace(saved);
             self.save_conversations = true;
             self.recovery_dirty = true;
@@ -347,6 +346,24 @@ impl State {
                     report.recovered_conversations, report.dropped_conversations
                 )
             };
+            return;
+        }
+        drop(backup_bytes);
+        let preserved_bytes = self
+            .recovery
+            .as_ref()
+            .and_then(|recovery| recovery.read_preserved().ok().flatten());
+        if let Some(preserved) = preserved_bytes.as_deref()
+            && self.restore_workspace(preserved).is_ok()
+        {
+            self.save_conversations = true;
+            self.recovery_dirty = true;
+            self.recovery_flush_now = true;
+            // Ordinary rotation always leaves the recovered copy intact,
+            // including if an external program recreates the primary.
+            self.recovery_quarantine_primary = false;
+            "Restored conversations from a preserved encrypted checkpoint."
+                .clone_into(&mut self.recovery_notice);
             return;
         }
         if load_failed {
@@ -2589,6 +2606,36 @@ mod tests {
 
         assert!(primary.exists());
         assert_eq!(std::fs::read(&backup)?, backup_bytes);
+        remove_recovery_directory(&directory)
+    }
+
+    #[test]
+    fn missing_primary_restores_preserved_copy_when_backup_is_unreadable() -> io::Result<()> {
+        let directory = recovery_directory("preserved-only")?;
+        let primary = directory.join("chat-recovery.dpapi");
+        let backup = directory.join("chat-recovery.backup.dpapi");
+        let preserved = directory.join("chat-recovery.preserved.dpapi");
+        let mut original = state();
+        original.attach_recovery(crate::recovery::Recovery::open(&directory));
+        original.input = "Preserved draft 雨".to_owned();
+        drop(original);
+        std::fs::rename(&primary, &preserved)?;
+        let preserved_bytes = std::fs::read(&preserved)?;
+        std::fs::write(&backup, b"Unreadable backup")?;
+
+        let mut recovered = state();
+        recovered.attach_recovery(crate::recovery::Recovery::open(&directory));
+        assert_eq!(recovered.input, "Preserved draft 雨");
+        assert!(recovered.save_conversations && recovered.recovery_flush_now);
+        assert!(
+            recovered
+                .recovery_notice
+                .contains("preserved encrypted checkpoint")
+        );
+        drop(recovered);
+
+        assert!(primary.exists());
+        assert_eq!(std::fs::read(&preserved)?, preserved_bytes);
         remove_recovery_directory(&directory)
     }
 
