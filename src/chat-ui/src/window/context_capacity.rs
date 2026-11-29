@@ -286,7 +286,8 @@ impl State {
         ui.add_space(8.0);
         egui::Grid::new("context-breakdown")
             .num_columns(2)
-            .spacing([18.0, 6.0])
+            .min_row_height(20.0)
+            .spacing([18.0, 4.0])
             .show(ui, |ui| {
                 for (label, amount, approximate) in [
                     ("Completed history & reasoning", estimate.history, true),
@@ -302,14 +303,16 @@ impl State {
                         continue;
                     }
                     ui.label(RichText::new(label).small());
-                    ui.label(
-                        RichText::new(format!(
-                            "{}{}",
-                            if approximate { "~" } else { "" },
-                            tokens(amount)
-                        ))
-                        .small(),
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}{}",
+                                if approximate { "~" } else { "" },
+                                tokens(amount)
+                            ))
+                            .small(),
+                        );
+                    });
                     ui.end_row();
                 }
             });
@@ -390,7 +393,9 @@ impl State {
         if ui
             .add_enabled(
                 self.model.workspace_available(),
-                egui::Button::new("Start fresh").small(),
+                egui::Button::new(RichText::new("Start fresh").small())
+                    .min_size(egui::vec2(0.0, 26.0))
+                    .corner_radius(7),
             )
             .on_hover_text("Open a new conversation. This conversation and its draft are kept.")
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -416,7 +421,7 @@ fn context_button(ui: &mut egui::Ui, estimate: Estimate, pending: bool) -> egui:
         );
     });
     let response =
-        controls::toolbar_action(ui, (RichText::new("Context:").size(13.0), ring), false)
+        controls::toolbar_action(ui, (RichText::new("Context").size(13.0), ring), false)
             .accessible_name("Context");
     let description = if estimate.capacity.is_none() {
         "Context capacity is available after the model starts. Open for details.".to_owned()
@@ -443,12 +448,10 @@ fn context_ring(
         egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
     );
     if pending {
-        // An unfilled ring with a dash means the unfinished turn is not yet
-        // counted. Do not display a stale fraction or animate an idle widget.
-        ui.painter().line_segment(
-            [center - egui::vec2(2.0, 0.0), center + egui::vec2(2.0, 0.0)],
-            egui::Stroke::new(1.5, ui.visuals().weak_text_color()),
-        );
+        // An unfilled ring with a subtle center dot means the unfinished turn is
+        // not yet counted. Do not display a stale fraction or animate an idle widget.
+        ui.painter()
+            .circle_filled(center, 1.5, ui.visuals().weak_text_color());
         return;
     }
     let color = if pressure == Pressure::Comfortable {
@@ -483,8 +486,13 @@ fn capacity_meter(ui: &mut egui::Ui, estimate: Estimate) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    ui.painter()
-        .rect_filled(rect, 3.0, ui.visuals().faint_bg_color);
+    ui.painter().rect(
+        rect,
+        3.0,
+        ui.visuals().faint_bg_color,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
     let Some(capacity) = estimate.capacity else {
         return;
     };
