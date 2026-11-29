@@ -441,11 +441,16 @@ fn effort_answers_original_task_when_early_working_material_exceeds_context() ->
                 calls += 1;
                 let document: serde_json::Value = serde_json::from_slice(&request)
                     .map_err(|_| Failure::Message("Invalid test request"))?;
-                let prompt = document["messages"][0]["content"]
-                    .as_str()
-                    .ok_or(Failure::Message("Missing test prompt"))?;
+                let prompt = document["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .filter(|message| message["role"] == "user")
+                    .and_then(|message| message["content"].as_str())
+                    .ok_or(Failure::Message("Missing test user prompt"))?;
                 if calls == failed_stage {
+                    assert!(prompt.starts_with("Original task"));
                     assert!(prompt.contains("[Extra effort workflow]"));
+                    assert_eq!(prompt.contains("[Working: Plan]"), failed_stage == 2);
                     return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
                 }
                 if calls == failed_stage + 1 {
