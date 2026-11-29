@@ -41,7 +41,7 @@ impl PromptReuse {
         !matches!(self, Self::Disabled)
     }
 
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
             Self::Latest => "latest",
@@ -58,7 +58,7 @@ enum CpuPrefillGdn {
 }
 
 impl CpuPrefillGdn {
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Sequential => "sequential",
             Self::WyF32 => "wy-f32",
@@ -74,7 +74,7 @@ enum SpeculationType {
 }
 
 impl SpeculationType {
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Suffix => "suffix",
@@ -90,7 +90,7 @@ enum CpuFamily {
 }
 
 impl CpuFamily {
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::X1 => "x1",
             Self::X2 => "x2",
@@ -114,7 +114,7 @@ enum KvCache {
 }
 
 impl KvCache {
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::F16 => "f16",
             Self::Rsq4 => "rsq4",
@@ -134,7 +134,7 @@ enum Placement {
 }
 
 impl Placement {
-    const fn name(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Cpu => "cpu",
@@ -594,8 +594,8 @@ struct Plan {
     request: Request,
     own_canary: bool,
     own_tts: bool,
-    model_selection: Option<&'static str>,
-    native_selection: Option<&'static str>,
+    speech_model_selection: Option<&'static str>,
+    speech_service_selection: Option<&'static str>,
     app_packages: Vec<&'static str>,
 }
 
@@ -832,12 +832,12 @@ fn prepare_for_host(
             "A prebuilt speech executable requires automatic setup for that service.".into(),
         );
     }
-    let model_selection = if request.speech_models_only {
+    let speech_model_selection = if request.speech_models_only {
         Some("All")
     } else {
         selection(own_canary, own_tts)
     };
-    let native_selection = selection(
+    let speech_service_selection = selection(
         own_canary && request.asr_path.is_none(),
         own_tts && request.tts_path.is_none(),
     );
@@ -852,55 +852,66 @@ fn prepare_for_host(
         request,
         own_canary,
         own_tts,
-        model_selection,
-        native_selection,
+        speech_model_selection,
+        speech_service_selection,
         app_packages,
     })
 }
 
-trait Operations {
+trait LaunchOperations {
     fn check_sandbox(&mut self, _request: &Request) -> crate::Result<()> {
         Ok(())
     }
-    fn artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()>;
-    fn inference(&mut self, request: &Request, working: &Path) -> crate::Result<()>;
-    fn inference_and_artifacts(
+    fn prepare_model_artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()>;
+    fn prepare_inference_runtime(&mut self, request: &Request, working: &Path)
+    -> crate::Result<()>;
+    fn prepare_runtime_and_model_artifacts(
         &mut self,
         request: &Request,
         working: &Path,
-        run_inference: bool,
-        run_artifacts: bool,
+        prepare_runtime: bool,
+        prepare_artifacts: bool,
     ) -> crate::Result<()> {
-        if run_inference {
-            self.inference(request, working)?;
+        if prepare_runtime {
+            self.prepare_inference_runtime(request, working)?;
         }
-        if run_artifacts {
-            self.artifacts(request, working)?;
+        if prepare_artifacts {
+            self.prepare_model_artifacts(request, working)?;
         }
         Ok(())
     }
-    fn model_apps(
+    fn prepare_runtime_and_build_apps(
         &mut self,
         request: &Request,
         packages: &[&str],
         working: &Path,
     ) -> crate::Result<Option<Value>> {
-        self.inference(request, working)?;
+        self.prepare_inference_runtime(request, working)?;
         if packages.is_empty() {
             Ok(None)
         } else {
-            self.apps(request, packages, working).map(Some)
+            self.build_chat_apps(request, packages, working).map(Some)
         }
     }
-    fn models(&mut self, request: &Request, model: &str, working: &Path) -> crate::Result<Value>;
-    fn apps(
+    fn prepare_speech_models(
+        &mut self,
+        request: &Request,
+        model: &str,
+        working: &Path,
+    ) -> crate::Result<Value>;
+    fn build_chat_apps(
         &mut self,
         request: &Request,
         packages: &[&str],
         working: &Path,
     ) -> crate::Result<Value>;
-    fn native(&mut self, request: &Request, model: &str, working: &Path) -> crate::Result<Value>;
-    fn keys(&mut self, parent: &Path) -> crate::Result<PathBuf>;
+    fn build_speech_services(
+        &mut self,
+        request: &Request,
+        model: &str,
+        working: &Path,
+    ) -> crate::Result<Value>;
+    fn create_frontend_key(&mut self, parent: &Path) -> crate::Result<PathBuf>;
     fn launch(
         &mut self,
         executable: &Path,
@@ -910,7 +921,7 @@ trait Operations {
     ) -> crate::Result<u32>;
 }
 
-struct Native;
+struct NativeLaunchOperations;
 
 fn field<'a>(value: &'a Value, key: &str) -> crate::Result<&'a str> {
     value[key]
@@ -938,7 +949,7 @@ fn sandbox_preflight_error(error: &std::io::Error, reboot_pending: bool) -> Stri
     }
 }
 
-impl Operations for Native {
+impl LaunchOperations for NativeLaunchOperations {
     fn check_sandbox(&mut self, request: &Request) -> crate::Result<()> {
         if request.speech_models_only {
             return Ok(());
@@ -959,7 +970,7 @@ impl Operations for Native {
             // Only probe a throwaway PSEC container on first-run setup before
             // downloading multi-gigabyte model/runtime artifacts. Cached launches
             // admit the real broker policy once without extra preflight overhead.
-            if setup::kind(request)? == "first-run" {
+            if setup::model_setup_kind(request)? == "first-run" {
                 bonsai_windows_process::native_sandbox_offline_available().map_err(|error| {
                     sandbox_preflight_error(
                         &error,
@@ -973,46 +984,50 @@ impl Operations for Native {
         Ok(())
     }
 
-    fn artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-        setup::prepare(request, working)
+    fn prepare_model_artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
+        setup::prepare_model_artifacts(request, working)
     }
 
-    fn inference(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-        let kind = setup::kind(request)?;
-        setup::runtime_status(
+    fn prepare_inference_runtime(
+        &mut self,
+        request: &Request,
+        working: &Path,
+    ) -> crate::Result<()> {
+        let kind = setup::model_setup_kind(request)?;
+        setup::write_runtime_progress(
             working,
             kind,
             crate::startup_download::RepairActivity::Publishing,
             None,
         )?;
-        crate::provision::prepare_chat_runtime_observed(inference_request(request, working),
-            &mut |phase, artifact| setup::runtime_status(working, kind, phase, artifact))
+        crate::provision::prepare_chat_runtime_observed(runtime_provision_request(request, working),
+            &mut |phase, artifact| setup::write_runtime_progress(working, kind, phase, artifact))
             .map(|_| ())
             .map_err(|error| format!("The selected Rust runtime could not be prepared in {}: {error}. Check available disk space and folder permissions, then select Retry setup.", request.data_directory.display()))
     }
 
-    fn inference_and_artifacts(
+    fn prepare_runtime_and_model_artifacts(
         &mut self,
         request: &Request,
         working: &Path,
-        run_inference: bool,
-        run_artifacts: bool,
+        prepare_runtime: bool,
+        prepare_artifacts: bool,
     ) -> crate::Result<()> {
-        if run_inference && run_artifacts && setup::kind(request)? == "existing" {
+        if prepare_runtime && prepare_artifacts && setup::model_setup_kind(request)? == "existing" {
             // Cached verification checks independent runtime and model artifacts.
-            // Suppress routine runtime progress writes while `setup::prepare` owns
+            // Suppress routine runtime progress writes while `setup::prepare_model_artifacts` owns
             // `chat-setup-progress.json` so concurrent status renames cannot race.
             parallel_model_preparation(
                 || {
                     crate::provision::prepare_chat_runtime_observed(
-                        inference_request(request, working),
+                        runtime_provision_request(request, working),
                         &mut |phase, artifact| {
                             if matches!(
                                 phase,
                                 crate::startup_download::RepairActivity::Downloading { .. }
                                     | crate::startup_download::RepairActivity::VerifyingDownloaded
                             ) {
-                                setup::runtime_status(working, "existing", phase, artifact)
+                                setup::write_runtime_progress(working, "existing", phase, artifact)
                             } else {
                                 Ok(())
                             }
@@ -1026,9 +1041,12 @@ impl Operations for Native {
                         )
                     })
                 },
-                || Self.artifacts(request, working).map(|()| Value::Null),
+                || {
+                    Self.prepare_model_artifacts(request, working)
+                        .map(|()| Value::Null)
+                },
             )?;
-            return setup::status(
+            return setup::write_setup_progress(
                 working,
                 "ready",
                 "Starting your local model\u{2026}",
@@ -1037,38 +1055,43 @@ impl Operations for Native {
                 None,
             );
         }
-        if run_inference {
-            self.inference(request, working)?;
+        if prepare_runtime {
+            self.prepare_inference_runtime(request, working)?;
         }
-        if run_artifacts {
-            self.artifacts(request, working)?;
+        if prepare_artifacts {
+            self.prepare_model_artifacts(request, working)?;
         }
         Ok(())
     }
 
-    fn model_apps(
+    fn prepare_runtime_and_build_apps(
         &mut self,
         request: &Request,
         packages: &[&str],
         working: &Path,
     ) -> crate::Result<Option<Value>> {
         if packages.is_empty() {
-            self.inference(request, working)?;
+            self.prepare_inference_runtime(request, working)?;
             Ok(None)
         } else {
             // The broker build consumes the release lock, not the installed
             // runtime. Neither operation needs the other's output. Join both
             // before handing the broker to the UI; a failure cancels its peer.
             parallel_model_preparation(
-                || Self.inference(request, working),
-                || Self.apps(request, packages, working),
+                || Self.prepare_inference_runtime(request, working),
+                || Self.build_chat_apps(request, packages, working),
             )
             .map(Some)
         }
     }
 
-    fn models(&mut self, request: &Request, model: &str, working: &Path) -> crate::Result<Value> {
-        crate::native_startup::models(
+    fn prepare_speech_models(
+        &mut self,
+        request: &Request,
+        model: &str,
+        working: &Path,
+    ) -> crate::Result<Value> {
+        crate::native_startup::prepare_speech_models(
             &request.data_directory,
             model,
             &request.tts_quantization,
@@ -1081,7 +1104,7 @@ impl Operations for Native {
         )
     }
 
-    fn apps(
+    fn build_chat_apps(
         &mut self,
         request: &Request,
         packages: &[&str],
@@ -1094,8 +1117,13 @@ impl Operations for Native {
         }))
     }
 
-    fn native(&mut self, request: &Request, model: &str, working: &Path) -> crate::Result<Value> {
-        crate::native_startup::build(
+    fn build_speech_services(
+        &mut self,
+        request: &Request,
+        model: &str,
+        working: &Path,
+    ) -> crate::Result<Value> {
+        crate::native_startup::build_speech_services(
             &request.repository_root,
             &request.data_directory,
             working,
@@ -1104,7 +1132,7 @@ impl Operations for Native {
         )
     }
 
-    fn keys(&mut self, parent: &Path) -> crate::Result<PathBuf> {
+    fn create_frontend_key(&mut self, parent: &Path) -> crate::Result<PathBuf> {
         path_field(
             &crate::credentials::run(json!({"parentDirectory": parent}))?,
             "FrontendKeyFile",
@@ -1203,7 +1231,7 @@ fn parallel_model_preparation(
     built
 }
 
-fn inference_request(request: &Request, working: &Path) -> Value {
+fn runtime_provision_request(request: &Request, working: &Path) -> Value {
     let mut provision = json!({
         "operation": "inference", "dataDirectory": request.data_directory,
         "workingDirectory": working,
@@ -1256,12 +1284,12 @@ fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
         request.native_row_workers().to_string(),
     );
     if let Some(family) = request.cpu_family {
-        argument(arguments, "--cpu-family", family.name());
+        argument(arguments, "--cpu-family", family.as_str());
     }
     if let Some(prompt_reuse) = request.prompt_reuse
         && prompt_reuse.enabled()
     {
-        argument(arguments, "--prompt-reuse", prompt_reuse.name());
+        argument(arguments, "--prompt-reuse", prompt_reuse.as_str());
     }
     if let Some(checkpoints) = request.prompt_reuse_checkpoints {
         argument(
@@ -1278,22 +1306,22 @@ fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
         );
     }
     if let Some(policy) = request.kv_cache {
-        argument(arguments, "--kv-cache", policy.name());
+        argument(arguments, "--kv-cache", policy.as_str());
     }
     if let Some(tokens) = request.cpu_prefill_tokens {
         argument(arguments, "--cpu-prefill-tokens", tokens.to_string());
     }
     if let Some(gdn) = request.cpu_prefill_gdn {
-        argument(arguments, "--cpu-prefill-gdn", gdn.name());
+        argument(arguments, "--cpu-prefill-gdn", gdn.as_str());
     }
     if let Some(spec_type) = request.spec_type {
-        argument(arguments, "--spec-type", spec_type.name());
+        argument(arguments, "--spec-type", spec_type.as_str());
     }
     if let Some(draft_max) = request.draft_max {
         argument(arguments, "--draft-max", draft_max.to_string());
     }
     if let Some(placement) = request.placement {
-        argument(arguments, "--placement", placement.name());
+        argument(arguments, "--placement", placement.as_str());
     }
 }
 
@@ -1392,15 +1420,15 @@ fn launch_arguments(
 
 fn prepare_backend(
     plan: Plan,
-    operations: &mut impl Operations,
+    operations: &mut impl LaunchOperations,
     working: &Path,
 ) -> crate::Result<Value> {
     let Plan {
         mut request,
         mut own_canary,
         mut own_tts,
-        mut model_selection,
-        mut native_selection,
+        mut speech_model_selection,
+        mut speech_service_selection,
         app_packages,
     } = plan;
     let stage = request.preparation_stage;
@@ -1409,8 +1437,8 @@ fn prepare_backend(
         // External speech configurations also attach only with the speech stage.
         own_canary = false;
         own_tts = false;
-        model_selection = None;
-        native_selection = None;
+        speech_model_selection = None;
+        speech_service_selection = None;
         request.canary_key_file = None;
         request.tts_key_file = None;
     }
@@ -1422,26 +1450,31 @@ fn prepare_backend(
     })?;
     external(&request.data_directory)?;
     operations.check_sandbox(&request)?;
-    let model_apps = if stage == PreparationStage::Model
+    let early_app_build = if stage == PreparationStage::Model
         && !request.speech_models_only
         && !app_packages.is_empty()
     {
-        operations.model_apps(&request, &app_packages, working)?
+        operations.prepare_runtime_and_build_apps(&request, &app_packages, working)?
     } else {
         None
     };
-    let run_inference = !request.speech_models_only
+    let prepare_runtime = !request.speech_models_only
         && (stage == PreparationStage::All
             || (stage == PreparationStage::Model && app_packages.is_empty()));
-    let run_artifacts = stage != PreparationStage::Speech && !request.speech_models_only;
-    if run_inference || run_artifacts {
+    let prepare_artifacts = stage != PreparationStage::Speech && !request.speech_models_only;
+    if prepare_runtime || prepare_artifacts {
         // Run only in the owned preparation worker after the first UI frame.
         // Setup checks the exact release inventory and hashes and restores only
         // the selected pinned runtime before any model handoff.
-        operations.inference_and_artifacts(&request, working, run_inference, run_artifacts)?;
+        operations.prepare_runtime_and_model_artifacts(
+            &request,
+            working,
+            prepare_runtime,
+            prepare_artifacts,
+        )?;
     }
-    let models = if let Some(model) = model_selection {
-        Some(operations.models(&request, model, working)?)
+    let models = if let Some(model) = speech_model_selection {
+        Some(operations.prepare_speech_models(&request, model, working)?)
     } else {
         None
     };
@@ -1449,10 +1482,10 @@ fn prepare_backend(
         return models.ok_or_else(|| "Missing explicit speech provisioning result.".into());
     }
     if stage != PreparationStage::Speech && !app_packages.is_empty() {
-        let built = if let Some(built) = model_apps {
+        let built = if let Some(built) = early_app_build {
             built
         } else {
-            operations.apps(&request, &app_packages, working)?
+            operations.build_chat_apps(&request, &app_packages, working)?
         };
         if request.chat_path.is_none() {
             request.chat_path = Some(path_field(&built, "ChatPath")?);
@@ -1461,8 +1494,8 @@ fn prepare_backend(
             request.broker_path = Some(path_field(&built, "BrokerPath")?);
         }
     }
-    if let Some(model) = native_selection {
-        let built = operations.native(&request, model, working)?;
+    if let Some(model) = speech_service_selection {
+        let built = operations.build_speech_services(&request, model, working)?;
         if own_canary && request.asr_path.is_none() {
             request.asr_path = Some(path_field(&built, "AsrPath")?);
         }
@@ -1477,7 +1510,7 @@ fn prepare_backend(
         if owned {
             let parent = working.join(format!("{name}-credentials"));
             fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
-            *key = Some(operations.keys(&parent)?);
+            *key = Some(operations.create_frontend_key(&parent)?);
         }
     }
     let arguments = launch_arguments(&request, models.as_ref(), own_canary, own_tts, working)?;
@@ -1494,7 +1527,7 @@ fn prepare_backend(
 
 fn launch_pending(
     mut request: Request,
-    operations: &mut impl Operations,
+    operations: &mut impl LaunchOperations,
     working: &Path,
     tool: &Path,
 ) -> crate::Result<Value> {
@@ -1509,7 +1542,7 @@ fn launch_pending(
         packages.push("bonsai-broker");
     }
     if !packages.is_empty() {
-        let built = operations.apps(&request, &packages, working)?;
+        let built = operations.build_chat_apps(&request, &packages, working)?;
         if request.chat_path.is_none() {
             request.chat_path = Some(path_field(&built, "ChatPath")?);
         }
@@ -1700,10 +1733,10 @@ pub fn run(value: Value) -> crate::Result<Value> {
     )?;
     let working = working_directory(plan.request.working_directory.as_deref())?;
     if plan.request.speech_models_only {
-        return prepare_backend(plan, &mut Native, &working);
+        return prepare_backend(plan, &mut NativeLaunchOperations, &working);
     }
     let tool = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut result = launch_pending(plan.request, &mut Native, &working, &tool)?;
+    let mut result = launch_pending(plan.request, &mut NativeLaunchOperations, &working, &tool)?;
     let handoff = result
         .as_object_mut()
         .and_then(|object| object.remove("UpdateHandoff"))
@@ -1739,7 +1772,7 @@ pub fn prepare_run(value: Value) -> crate::Result<Value> {
         return Err("Chat preparation requires the already launched chat executable.".into());
     }
     let working = working_directory(plan.request.working_directory.as_deref())?;
-    prepare_backend(plan, &mut Native, &working)
+    prepare_backend(plan, &mut NativeLaunchOperations, &working)
 }
 
 #[cfg(test)]

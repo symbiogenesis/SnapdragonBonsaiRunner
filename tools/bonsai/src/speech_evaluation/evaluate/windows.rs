@@ -75,7 +75,7 @@ fn prepare<'a>(
     } else {
         report["Phase"] = json!("native-build");
         save(&evidence.join("tts-evaluation.json"), report)?;
-        let build = crate::native_startup::build(
+        let build = crate::native_startup::build_speech_services(
             &request.repository_root,
             &request.data_directory,
             evidence,
@@ -106,7 +106,7 @@ fn prepare<'a>(
     // Download and validate both arms before timing either fresh-process trial.
     for quantization in ["Q8_0", "Q4_K_M"] {
         crate::startup_cancel::checkpoint()?;
-        crate::native_startup::models(
+        crate::native_startup::prepare_speech_models(
             &request.data_directory,
             "QwenTts",
             quantization,

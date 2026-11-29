@@ -11,17 +11,17 @@ use std::{
     sync::Mutex,
 };
 
-pub(super) struct Model {
+pub(super) struct ModelArtifact {
     pub(super) path: PathBuf,
     pub(super) bytes: u64,
     pub(super) sha256: String,
     pub(super) url: String,
 }
 
-pub(super) fn model(request: &Request) -> crate::Result<Model> {
+pub(super) fn select_model_artifact(request: &Request) -> crate::Result<ModelArtifact> {
     if let Some(variant) = request.nariq_variant {
         let selected = bonsai_cpu_policy::nariq_model_artifact(&request.data_directory, variant)?;
-        return Ok(Model {
+        return Ok(ModelArtifact {
             path: selected.path,
             bytes: selected.bytes,
             sha256: selected.sha256,
@@ -32,7 +32,7 @@ pub(super) fn model(request: &Request) -> crate::Result<Model> {
         .effective_bonsai25_variant()
         .ok_or("Missing native model selection.")?;
     let selected = bonsai_cpu_policy::bonsai25_model_artifact(&request.data_directory, variant)?;
-    Ok(Model {
+    Ok(ModelArtifact {
         path: selected.path,
         bytes: selected.bytes,
         sha256: selected.sha256,
@@ -42,7 +42,7 @@ pub(super) fn model(request: &Request) -> crate::Result<Model> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct StatusReport<'a> {
+struct SetupProgress<'a> {
     schema_version: u8,
     stage: &'a str,
     message: &'a str,
@@ -54,9 +54,9 @@ struct StatusReport<'a> {
     expected_bytes: Option<u64>,
 }
 
-static STATUS_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static SETUP_PROGRESS_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-pub(super) fn status(
+pub(super) fn write_setup_progress(
     working: &Path,
     stage: &str,
     message: &str,
@@ -64,7 +64,7 @@ pub(super) fn status(
     activity: &str,
     artifact: Option<(&Path, u64)>,
 ) -> crate::Result<()> {
-    let _write_guard = STATUS_WRITE_LOCK
+    let _write_guard = SETUP_PROGRESS_WRITE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     external(working)?;
@@ -85,7 +85,7 @@ pub(super) fn status(
         Some((artifact_path, expected_bytes)) => (Some(artifact_path), Some(expected_bytes)),
         None => (None, None),
     };
-    let report = StatusReport {
+    let report = SetupProgress {
         schema_version: 2,
         stage,
         message,
@@ -110,7 +110,11 @@ pub(super) fn status(
     Ok(())
 }
 
-fn preflight(data: &Path, model: &Model, model_exists: bool) -> crate::Result<()> {
+fn check_model_setup_disk_space(
+    data: &Path,
+    model: &ModelArtifact,
+    model_exists: bool,
+) -> crate::Result<()> {
     if model_exists {
         return Ok(());
     }
@@ -150,8 +154,8 @@ fn preflight(data: &Path, model: &Model, model_exists: bool) -> crate::Result<()
 }
 
 // Availability describes this selected model, not a persistent first-launch receipt.
-pub(super) fn kind(request: &Request) -> crate::Result<&'static str> {
-    let selected = model(request)?;
+pub(super) fn model_setup_kind(request: &Request) -> crate::Result<&'static str> {
+    let selected = select_model_artifact(request)?;
     Ok(if selected.path.exists() {
         "existing"
     } else {
@@ -159,7 +163,7 @@ pub(super) fn kind(request: &Request) -> crate::Result<&'static str> {
     })
 }
 
-fn prepare_cached_or_receive(
+fn reuse_or_download_artifact(
     url: &str,
     path: &Path,
     bytes: u64,
@@ -177,9 +181,9 @@ fn prepare_cached_or_receive(
     receive(url, path, bytes, hash, working)
 }
 
-pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
+pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crate::Result<()> {
     crate::startup_cancel::checkpoint()?;
-    let selected = model(request)?;
+    let selected = select_model_artifact(request)?;
     let model_exists = selected.path.exists();
     let kind = if model_exists {
         "existing"
@@ -234,9 +238,9 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
             } else {
                 "adapter"
             };
-            prepare_cached_or_receive(url, path, bytes, hash, working, |u, p, b, h, w| {
+            reuse_or_download_artifact(url, path, bytes, hash, working, |u, p, b, h, w| {
                 crate::startup_download::receive_repair_observed(u, p, b, h, w, &mut |activity| {
-                    artifact_status(working, stage, kind, p, b, activity)
+                    write_artifact_progress(working, stage, kind, p, b, activity)
                 })
             })
         },
@@ -249,7 +253,7 @@ fn prepare_weights(
     working: &Path,
     receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
-    let selected = model(request)?;
+    let selected = select_model_artifact(request)?;
     let model_exists = selected.path.exists();
     let kind = if model_exists {
         "existing"
@@ -298,7 +302,7 @@ fn emit_checking_status_unless_cached(
     if kind == "existing" && crate::startup_download::verify_length(path, bytes).is_ok() {
         return Ok(());
     }
-    status(
+    write_setup_progress(
         working,
         stage,
         message,
@@ -315,7 +319,7 @@ fn emit_checking_status_unless_cached(
 fn prepare_weights_with(
     request: &Request,
     working: &Path,
-    selected: &Model,
+    selected: &ModelArtifact,
     model_exists: bool,
     kind: &str,
     mmproj: Option<&bonsai_cpu_policy::SwiftMmprojArtifact>,
@@ -323,7 +327,7 @@ fn prepare_weights_with(
     residual_direction: Option<&bonsai_cpu_policy::ResidualProjectionArtifact>,
     mut receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
-    preflight(&request.data_directory, selected, model_exists)?;
+    check_model_setup_disk_space(&request.data_directory, selected, model_exists)?;
     emit_checking_status_unless_cached(
         working,
         "model",
@@ -400,7 +404,7 @@ fn prepare_weights_with(
             )
         })?;
     }
-    status(
+    write_setup_progress(
         working,
         "ready",
         "Starting your local model\u{2026}",
@@ -410,7 +414,7 @@ fn prepare_weights_with(
     )
 }
 
-pub(super) fn runtime_status(
+pub(super) fn write_runtime_progress(
     working: &Path,
     kind: &str,
     phase: crate::startup_download::RepairActivity,
@@ -428,10 +432,10 @@ pub(super) fn runtime_status(
         }
         RepairActivity::Publishing => ("preparing", "Preparing the runtime\u{2026}"),
     };
-    status(working, "runtime", message, kind, activity, artifact)
+    write_setup_progress(working, "runtime", message, kind, activity, artifact)
 }
 
-fn artifact_status(
+fn write_artifact_progress(
     working: &Path,
     stage: &str,
     kind: &str,
@@ -461,7 +465,7 @@ fn artifact_status(
         }
         RepairActivity::Publishing => ("preparing", format!("Preparing verified {name}…")),
     };
-    status(
+    write_setup_progress(
         working,
         stage,
         &message,
@@ -926,7 +930,7 @@ mod tests {
         let artifact = working.join("cached.gguf");
 
         let mut repairs = 0_usize;
-        prepare_cached_or_receive(
+        reuse_or_download_artifact(
             "https://huggingface.co/example/resolve/main/cached.gguf",
             &artifact,
             5,
@@ -943,7 +947,7 @@ mod tests {
         );
 
         fs::write(&artifact, b"hello").map_err(|error| error.to_string())?;
-        prepare_cached_or_receive(
+        reuse_or_download_artifact(
             "https://huggingface.co/example/resolve/main/cached.gguf",
             &artifact,
             5,
@@ -960,7 +964,7 @@ mod tests {
         );
 
         fs::write(&artifact, b"hell").map_err(|error| error.to_string())?;
-        prepare_cached_or_receive(
+        reuse_or_download_artifact(
             "https://huggingface.co/example/resolve/main/cached.gguf",
             &artifact,
             5,
@@ -999,7 +1003,7 @@ mod tests {
 
         let cached_file = working.join("cached-model.gguf");
         fs::write(&cached_file, b"123456").map_err(|error| error.to_string())?;
-        let selected = Model {
+        let selected = ModelArtifact {
             path: cached_file.clone(),
             bytes: 6,
             sha256: "a".repeat(64),
@@ -1033,7 +1037,7 @@ mod tests {
         assert_eq!(progress["Activity"], "ready");
         assert!(progress.get("ArtifactPath").is_none());
 
-        status(
+        write_setup_progress(
             &working,
             "model",
             "Checking model files…",
@@ -1055,7 +1059,7 @@ mod tests {
             for index in 0..4 {
                 let dir = &working;
                 handles.push(scope.spawn(move || {
-                    status(
+                    write_setup_progress(
                         dir,
                         "model",
                         &format!("Concurrent update {index}"),

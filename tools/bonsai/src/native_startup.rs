@@ -435,7 +435,7 @@ fn packages(model: &str) -> crate::Result<Vec<String>> {
 }
 
 /// Reuses checked native outputs before provisioning any compiler or sources.
-pub(crate) fn build(
+pub(crate) fn build_speech_services(
     repo: &Path,
     data: &Path,
     working: &Path,
@@ -594,7 +594,7 @@ fn build_configured(
 }
 
 /// Provisions selected speech models, deferring cached hashes only for launch use.
-pub(crate) fn models(
+pub(crate) fn prepare_speech_models(
     data: &Path,
     model: &str,
     quantization: &str,
@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(packages("QwenAsr"), packages("Canary"));
         assert!(packages("other").is_err());
         assert!(
-            models(
+            prepare_speech_models(
                 Path::new("relative"),
                 "All",
                 "Q8_0",

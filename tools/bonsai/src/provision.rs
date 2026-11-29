@@ -1695,7 +1695,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
         Operation::Mmproj => mmproj(&request, &working),
         Operation::Engine => engine(&request, &working),
         Operation::Inference => inference(&request, &working),
-        Operation::Speech => crate::native_startup::models(
+        Operation::Speech => crate::native_startup::prepare_speech_models(
             &request.data_directory,
             &request.model,
             &request.tts_quantization,

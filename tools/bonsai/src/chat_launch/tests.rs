@@ -109,7 +109,11 @@ fn model_preparation_unwind_cancels_and_joins_the_other_arm() {
 
 // Exercise backend selection/argument policy independently of the early window
 // handoff. This records the fully prepared launch without a real UI or model.
-fn execute(plan: Plan, operations: &mut impl Operations, working: &Path) -> crate::Result<Value> {
+fn execute(
+    plan: Plan,
+    operations: &mut impl LaunchOperations,
+    working: &Path,
+) -> crate::Result<Value> {
     let chat = plan.request.chat_path.clone();
     let models_only = plan.request.speech_models_only;
     let environment = graphics_environment(plan.request.graphics_backend);
@@ -184,8 +188,8 @@ impl Recorder {
     }
 }
 
-impl Operations for Recorder {
-    fn artifacts(&mut self, request: &Request, _working: &Path) -> crate::Result<()> {
+impl LaunchOperations for Recorder {
+    fn prepare_model_artifacts(&mut self, request: &Request, _working: &Path) -> crate::Result<()> {
         // Deferred setup starts after the early UI opens, before the prepared
         // broker handoff. A startup-request launch is that early window only.
         assert!(
@@ -203,16 +207,26 @@ impl Operations for Recorder {
         Ok(())
     }
 
-    fn inference(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-        self.events
-            .push(Event::Inference(inference_request(request, working)));
+    fn prepare_inference_runtime(
+        &mut self,
+        request: &Request,
+        working: &Path,
+    ) -> crate::Result<()> {
+        self.events.push(Event::Inference(runtime_provision_request(
+            request, working,
+        )));
         if self.fail_inference {
             return Err("Deliberate inference preparation failure.".into());
         }
         Ok(())
     }
 
-    fn models(&mut self, request: &Request, model: &str, _working: &Path) -> crate::Result<Value> {
+    fn prepare_speech_models(
+        &mut self,
+        request: &Request,
+        model: &str,
+        _working: &Path,
+    ) -> crate::Result<Value> {
         self.events
             .push(Event::Models(model.into(), request.speech_models_only));
         Ok(json!({
@@ -224,7 +238,7 @@ impl Operations for Recorder {
         }))
     }
 
-    fn apps(
+    fn build_chat_apps(
         &mut self,
         request: &Request,
         packages: &[&str],
@@ -240,7 +254,12 @@ impl Operations for Recorder {
         }))
     }
 
-    fn native(&mut self, request: &Request, model: &str, _working: &Path) -> crate::Result<Value> {
+    fn build_speech_services(
+        &mut self,
+        request: &Request,
+        model: &str,
+        _working: &Path,
+    ) -> crate::Result<Value> {
         self.events
             .push(Event::Native(model.into(), request.force_build));
         if self.fail_native {
@@ -252,7 +271,7 @@ impl Operations for Recorder {
         }))
     }
 
-    fn keys(&mut self, parent: &Path) -> crate::Result<PathBuf> {
+    fn create_frontend_key(&mut self, parent: &Path) -> crate::Result<PathBuf> {
         self.events.push(Event::Keys(parent.into()));
         Ok(parent.join("frontend.key"))
     }
@@ -726,7 +745,7 @@ fn native_window_handoff_prepares_images_before_model_downloads_and_keys() -> cr
         );
         let mut deferred = prepare(request, true)?;
         assert!(deferred.app_packages.is_empty());
-        assert_eq!(deferred.native_selection, Some("All"));
+        assert_eq!(deferred.speech_service_selection, Some("All"));
         deferred.request.preparation_stage = PreparationStage::Model;
         prepare_backend(deferred, &mut recorder, &fixture.working)?;
         let Some(Event::Inference(runtime)) = recorder.events.last() else {
@@ -1856,45 +1875,53 @@ fn sandbox_preflight_stops_before_downloads_and_formats_reboot_and_update_guidan
 
     struct FailingSandbox(Recorder);
 
-    impl Operations for FailingSandbox {
+    impl LaunchOperations for FailingSandbox {
         fn check_sandbox(&mut self, _request: &Request) -> crate::Result<()> {
             Err(
                 "Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending."
                     .into(),
             )
         }
-        fn artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-            self.0.artifacts(request, working)
+        fn prepare_model_artifacts(
+            &mut self,
+            request: &Request,
+            working: &Path,
+        ) -> crate::Result<()> {
+            self.0.prepare_model_artifacts(request, working)
         }
-        fn inference(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-            self.0.inference(request, working)
+        fn prepare_inference_runtime(
+            &mut self,
+            request: &Request,
+            working: &Path,
+        ) -> crate::Result<()> {
+            self.0.prepare_inference_runtime(request, working)
         }
-        fn models(
+        fn prepare_speech_models(
             &mut self,
             request: &Request,
             model: &str,
             working: &Path,
         ) -> crate::Result<Value> {
-            self.0.models(request, model, working)
+            self.0.prepare_speech_models(request, model, working)
         }
-        fn apps(
+        fn build_chat_apps(
             &mut self,
             request: &Request,
             packages: &[&str],
             working: &Path,
         ) -> crate::Result<Value> {
-            self.0.apps(request, packages, working)
+            self.0.build_chat_apps(request, packages, working)
         }
-        fn native(
+        fn build_speech_services(
             &mut self,
             request: &Request,
             model: &str,
             working: &Path,
         ) -> crate::Result<Value> {
-            self.0.native(request, model, working)
+            self.0.build_speech_services(request, model, working)
         }
-        fn keys(&mut self, parent: &Path) -> crate::Result<PathBuf> {
-            self.0.keys(parent)
+        fn create_frontend_key(&mut self, parent: &Path) -> crate::Result<PathBuf> {
+            self.0.create_frontend_key(parent)
         }
         fn launch(
             &mut self,
@@ -1903,7 +1930,7 @@ fn sandbox_preflight_stops_before_downloads_and_formats_reboot_and_update_guidan
             working: &Path,
             environment: &BTreeMap<String, String>,
         ) -> crate::Result<u32> {
-            <Recorder as Operations>::launch(
+            <Recorder as LaunchOperations>::launch(
                 &mut self.0,
                 executable,
                 arguments,
@@ -2194,69 +2221,78 @@ fn dynamic_first_load_selects_ptq1_under_memory_constraint_and_preserves_cache_o
 fn staged_model_with_prebuilt_binaries_enters_inference_and_artifacts() -> crate::Result<()> {
     struct StageSpy {
         inner: Recorder,
-        model_apps_calls: usize,
+        runtime_and_build_calls: usize,
         inference_and_artifacts_calls: Vec<(bool, bool)>,
     }
 
-    impl Operations for StageSpy {
-        fn artifacts(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-            self.inner.artifacts(request, working)
-        }
-        fn inference(&mut self, request: &Request, working: &Path) -> crate::Result<()> {
-            self.inner.inference(request, working)
-        }
-        fn inference_and_artifacts(
+    impl LaunchOperations for StageSpy {
+        fn prepare_model_artifacts(
             &mut self,
             request: &Request,
             working: &Path,
-            run_inference: bool,
-            run_artifacts: bool,
+        ) -> crate::Result<()> {
+            self.inner.prepare_model_artifacts(request, working)
+        }
+        fn prepare_inference_runtime(
+            &mut self,
+            request: &Request,
+            working: &Path,
+        ) -> crate::Result<()> {
+            self.inner.prepare_inference_runtime(request, working)
+        }
+        fn prepare_runtime_and_model_artifacts(
+            &mut self,
+            request: &Request,
+            working: &Path,
+            prepare_runtime: bool,
+            prepare_artifacts: bool,
         ) -> crate::Result<()> {
             self.inference_and_artifacts_calls
-                .push((run_inference, run_artifacts));
-            if run_inference {
-                self.inner.inference(request, working)?;
+                .push((prepare_runtime, prepare_artifacts));
+            if prepare_runtime {
+                self.inner.prepare_inference_runtime(request, working)?;
             }
-            if run_artifacts {
-                self.inner.artifacts(request, working)?;
+            if prepare_artifacts {
+                self.inner.prepare_model_artifacts(request, working)?;
             }
             Ok(())
         }
-        fn model_apps(
+        fn prepare_runtime_and_build_apps(
             &mut self,
             request: &Request,
             packages: &[&str],
             working: &Path,
         ) -> crate::Result<Option<Value>> {
-            self.model_apps_calls += 1;
-            self.inner.model_apps(request, packages, working)
+            self.runtime_and_build_calls += 1;
+            self.inner
+                .prepare_runtime_and_build_apps(request, packages, working)
         }
-        fn models(
+        fn prepare_speech_models(
             &mut self,
             request: &Request,
             model: &str,
             working: &Path,
         ) -> crate::Result<Value> {
-            self.inner.models(request, model, working)
+            self.inner.prepare_speech_models(request, model, working)
         }
-        fn apps(
+        fn build_chat_apps(
             &mut self,
             request: &Request,
             packages: &[&str],
             working: &Path,
         ) -> crate::Result<Value> {
-            self.inner.apps(request, packages, working)
+            self.inner.build_chat_apps(request, packages, working)
         }
-        fn native(
+        fn build_speech_services(
             &mut self,
             request: &Request,
             model: &str,
             working: &Path,
         ) -> crate::Result<Value> {
-            self.inner.native(request, model, working)
+            self.inner.build_speech_services(request, model, working)
         }
-        fn keys(&mut self, parent: &Path) -> crate::Result<PathBuf> {
-            self.inner.keys(parent)
+        fn create_frontend_key(&mut self, parent: &Path) -> crate::Result<PathBuf> {
+            self.inner.create_frontend_key(parent)
         }
         fn launch(
             &mut self,
@@ -2265,7 +2301,7 @@ fn staged_model_with_prebuilt_binaries_enters_inference_and_artifacts() -> crate
             working: &Path,
             environment: &BTreeMap<String, String>,
         ) -> crate::Result<u32> {
-            <Recorder as Operations>::launch(
+            <Recorder as LaunchOperations>::launch(
                 &mut self.inner,
                 executable,
                 arguments,
@@ -2280,11 +2316,11 @@ fn staged_model_with_prebuilt_binaries_enters_inference_and_artifacts() -> crate
     prebuilt.request["PreparationStage"] = json!("model");
     let mut spy = StageSpy {
         inner: Recorder::new(prebuilt.root.clone()),
-        model_apps_calls: 0,
+        runtime_and_build_calls: 0,
         inference_and_artifacts_calls: Vec::new(),
     };
     prepare_backend(plan(prebuilt.request)?, &mut spy, &prebuilt.working)?;
-    assert_eq!(spy.model_apps_calls, 0);
+    assert_eq!(spy.runtime_and_build_calls, 0);
     assert_eq!(spy.inference_and_artifacts_calls, vec![(true, true)]);
     fs::remove_dir_all(prebuilt.root).map_err(|error| error.to_string())
 }

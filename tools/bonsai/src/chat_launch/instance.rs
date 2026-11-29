@@ -509,7 +509,7 @@ fn acquire_contended(
             )
             .map_err(|error| {
                 format!(
-                    "Swift Bonsai 2 found an older running instance (PID {}), but could not stop it: {error}",
+                    "Bonsai Runner found an older running instance (PID {}), but could not stop it: {error}",
                     holder.pid
                 )
             })?;
@@ -528,7 +528,7 @@ fn acquire_contended(
         return write_metadata_and_guard(lock, meta_path, current).map(Some);
     }
     Err(format!(
-        "Stopped an older running Swift Bonsai 2 instance, but could not acquire {} within {} seconds.",
+        "Stopped an older running Bonsai Runner instance, but could not acquire {} within {} seconds.",
         lock_path.display(),
         REPLACE_ALLOWANCE.as_secs()
     ))

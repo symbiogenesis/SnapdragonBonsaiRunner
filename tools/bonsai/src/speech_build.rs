@@ -100,7 +100,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
             tts_quantization,
             verify_only,
             defer_cached_verification,
-        } => crate::native_startup::models(
+        } => crate::native_startup::prepare_speech_models(
             &data_directory,
             &model,
             &tts_quantization,
