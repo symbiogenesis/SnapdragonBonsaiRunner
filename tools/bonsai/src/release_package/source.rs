@@ -52,7 +52,7 @@ fn plan(
     let channel = crate::source_build::channel(&repository)?;
     let output = resolve(
         &output.map_or_else(
-            || data.join("build/distribution/SwiftBonsai2Runner.exe"),
+            || data.join("build/distribution/SnapdragonBonsaiRunner.exe"),
             Path::to_owned,
         ),
         false,
@@ -354,6 +354,11 @@ mod tests {
                 require(
                     plan.version == "0.2.2",
                     "Workspace version was replaced by helper version.",
+                )?;
+                require(
+                    plan.output
+                        .ends_with(Path::new("build/distribution/SnapdragonBonsaiRunner.exe")),
+                    "Default source build executable name changed.",
                 )?;
                 let mut calls = Vec::new();
                 build_with(&plan, |operation, request| {

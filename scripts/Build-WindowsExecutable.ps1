@@ -11,7 +11,7 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$false
 if ($PSCmdlet.ParameterSetName -eq 'Package') {
     $tool=Join-Path $PackageDirectory 'bin/bonsai-tools.exe'
-    $selectedOutput=if($OutputPath){$OutputPath}else{Join-Path $DataDirectory 'build/distribution/SwiftBonsai2Runner.exe'}
+    $selectedOutput=if($OutputPath){$OutputPath}else{Join-Path $DataDirectory 'build/distribution/SnapdragonBonsaiRunner.exe'}
     $request=@{operation='create';packageDirectory=$PackageDirectory;manifestSha256=$ManifestSha256;outputPath=$selectedOutput}
     & $tool chat-bundle --json (ConvertTo-Json -InputObject $request -Compress)
     exit $LASTEXITCODE

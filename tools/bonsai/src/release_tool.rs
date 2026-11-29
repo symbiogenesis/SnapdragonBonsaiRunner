@@ -77,6 +77,10 @@ pub(crate) fn version(tag: &str, revision: &str) -> Result<String> {
     Ok(version.into())
 }
 
+pub(crate) fn portable_executable_name(version: &str) -> String {
+    format!("SnapdragonBonsaiRunner-{version}-windows-arm64.exe")
+}
+
 /// Execute one offline release check or explicitly requested contributor command.
 ///
 /// # Errors

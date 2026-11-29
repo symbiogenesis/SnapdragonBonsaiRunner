@@ -97,7 +97,7 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
     }
     if arguments.len() == 1 && arguments[0] == "--help" {
         return Ok(serde_json::json!({
-            "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine|--publisher-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SwiftBonsai2Runner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
+            "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine|--publisher-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SnapdragonBonsaiRunner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
             "Commands": bonsai_tools::COMMANDS,
             "Chat": "Development default: Rust engine, Bonsai 2.5 PQ2, and four (or eight on X1/X2) row workers. Full release qualification is pending; --publisher-engine selects manual rollback. All options are documented in tools/bonsai/README.md."
         }));

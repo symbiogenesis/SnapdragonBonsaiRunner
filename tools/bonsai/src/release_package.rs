@@ -2,7 +2,7 @@
 
 use crate::{
     Result,
-    release_tool::{bytes, resolve, version},
+    release_tool::{bytes, portable_executable_name, resolve, version},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -256,7 +256,7 @@ fn package(
             creation["ManifestSha256"] == manifest,
             "Package creation receipt differs from manifest.",
         )?;
-        let bundle = output.join(format!("SwiftBonsai2Runner-{version}-windows-arm64.exe"));
+        let bundle = output.join(portable_executable_name(&version));
         crate::chat_package::bundle::run(
             json!({"operation":"create","packageDirectory":package,"manifestSha256":manifest,"outputPath":bundle}),
         )?;

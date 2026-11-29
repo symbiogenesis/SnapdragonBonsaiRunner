@@ -91,8 +91,8 @@ speech prerequisites, run this from the checkout:
 
 The script builds or reuses all five native application executables, collects
 the complete locked-dependency notices and writes one
-`%LOCALAPPDATA%\SnapdragonBonsai\build\distribution\SwiftBonsai2Runner.exe`.
-Use `-OutputPath C:\Bonsai\SwiftBonsai2Runner.exe` for another absolute output.
+`%LOCALAPPDATA%\SnapdragonBonsai\build\distribution\SnapdragonBonsaiRunner.exe`.
+Use `-OutputPath C:\Bonsai\SnapdragonBonsaiRunner.exe` for another absolute output.
 Existing outputs are never overwritten; choose a new path or explicitly remove
 an earlier local build first. `-RepositoryRoot` and `-DataDirectory` select an
 alternate checkout or local data/cache root. Existing source-launch caches remain
@@ -119,7 +119,7 @@ To bundle an already reviewed schema-2 package without compiling or collecting
 notices again:
 
 ```powershell
-./scripts/Build-WindowsExecutable.ps1 -PackageDirectory C:\BonsaiPackages\0.3.0 -ManifestSha256 $reviewedDigest -OutputPath C:\Bonsai\SwiftBonsai2Runner.exe
+./scripts/Build-WindowsExecutable.ps1 -PackageDirectory C:\BonsaiPackages\0.3.0 -ManifestSha256 $reviewedDigest -OutputPath C:\Bonsai\SnapdragonBonsaiRunner.exe
 ```
 
 The same package-to-executable helper runs in Windows Release. Local builds

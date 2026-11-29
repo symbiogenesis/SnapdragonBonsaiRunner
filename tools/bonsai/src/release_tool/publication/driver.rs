@@ -1,6 +1,6 @@
 //! Resumable publication with one mutation attempt and authoritative readback.
 use super::{Result, response, text, validate};
-use crate::release_tool::{assets, path, process, resolve, version};
+use crate::release_tool::{assets, path, portable_executable_name, process, resolve, version};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -358,7 +358,7 @@ pub(super) fn publish(value: &Value) -> Result<Value> {
     let mut identities = BTreeMap::new();
     let mut guards = Vec::new();
     for name in [
-        format!("SwiftBonsai2Runner-{version}-windows-arm64.exe"),
+        portable_executable_name(&version),
         "release-manifest.json".into(),
         "SHA256SUMS.txt".into(),
     ] {

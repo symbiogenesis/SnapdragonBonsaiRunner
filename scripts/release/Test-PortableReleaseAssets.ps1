@@ -10,7 +10,7 @@ $fixture = Join-Path ([IO.Path]::GetTempPath()) ('SwiftBonsai-Asset-Controls-' +
 [void][IO.Directory]::CreateDirectory($fixture)
 $tag = 'v0.2.0'
 $source = 'a' * 40
-$name = 'SwiftBonsai2Runner-0.2.0-windows-arm64.exe'
+$name = 'SnapdragonBonsaiRunner-0.2.0-windows-arm64.exe'
 $executable = Join-Path $fixture $name
 $manifestPath = Join-Path $fixture 'release-manifest.json'
 $checksumPath = Join-Path $fixture 'SHA256SUMS.txt'
@@ -55,19 +55,25 @@ function Assert-RejectedAssets {
 try {
     Set-FixtureExecutable $bytes
     Write-AssetFixture (New-AssetManifest)
+    if ((Get-PortableReleaseAssetNames '0.2.0')[0] -cne $name) { throw 'Portable release asset name helper changed.' }
     $accepted = Assert-PortableReleaseAssets -AssetDirectory $fixture -Tag $tag -SourceRevision $source
     if ($accepted.distribution -cne 'portable-executable' -or @($accepted.assets).Count -ne 1) { throw 'The valid portable inventory changed.' }
     $rejected = 0
     foreach ($extension in @('msi', 'zip')) {
-        $extra = Join-Path $fixture "SwiftBonsai2Runner-0.2.0-windows-arm64.$extension"
+        $extra = Join-Path $fixture "SnapdragonBonsaiRunner-0.2.0-windows-arm64.$extension"
         [IO.File]::WriteAllBytes($extra, $bytes)
         try { Assert-RejectedAssets; $rejected++ }
         finally { Remove-Item -LiteralPath $extra -Force }
     }
+    $legacyExtra = Join-Path $fixture 'SwiftBonsai2Runner-0.2.0-windows-arm64.exe'
+    [IO.File]::WriteAllBytes($legacyExtra, $bytes)
+    try { Assert-RejectedAssets; $rejected++ }
+    finally { Remove-Item -LiteralPath $legacyExtra -Force }
     foreach ($change in @(
         { param($m) $m.distribution = 'msi' }
         { param($m) $m.sourceRevision = ('d' * 40) }
-        { param($m) $m.assets[0].name = 'SwiftBonsai2Runner-0.2.0-windows-arm64.msi' }
+        { param($m) $m.assets[0].name = 'SnapdragonBonsaiRunner-0.2.0-windows-arm64.msi' }
+        { param($m) $m.assets[0].name = 'SwiftBonsai2Runner-0.2.0-windows-arm64.exe' }
         { param($m) $m.assets[0].bytes++ }
         { param($m) $m.builds[0].sourceRevision = ('e' * 40) }
         { param($m) $m.builds[0].lane = 'Maintenance' }

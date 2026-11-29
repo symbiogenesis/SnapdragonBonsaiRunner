@@ -14,7 +14,7 @@ laptops. A publication contains three assets:
 
 | Asset | Purpose |
 | --- | --- |
-| `SwiftBonsai2Runner-<version>-windows-arm64.exe` | Five application tools, package metadata and notices |
+| `SnapdragonBonsaiRunner-<version>-windows-arm64.exe` | Five application tools, package metadata and notices |
 | `SHA256SUMS.txt` | Executable and manifest checksums |
 | `release-manifest.json` | Version, source, build identities and executable digest |
 

@@ -2,7 +2,7 @@
 # Exact portable release inventory is validated by the native release tool.
 Set-StrictMode -Version Latest
 function Get-PortableReleaseAssetNames([string]$Version) {
-    @("SwiftBonsai2Runner-$Version-windows-arm64.exe", 'release-manifest.json', 'SHA256SUMS.txt')
+    @("SnapdragonBonsaiRunner-$Version-windows-arm64.exe", 'release-manifest.json', 'SHA256SUMS.txt')
 }
 function Assert-PortableReleaseAssets {
     [CmdletBinding()]
