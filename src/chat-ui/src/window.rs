@@ -1123,7 +1123,6 @@ impl State {
             text,
             attachments,
         });
-        self.queue_paused = false;
         self.attachment_notice = None;
         self.input.clear();
         self.input_revision = self.input_revision.wrapping_add(1);
@@ -1193,7 +1192,7 @@ impl State {
                     }
                 }
             });
-            if let Some(undispatched) = deferred {
+            if let Some(undispatched) = deferred.or(item_slot) {
                 self.queued_messages.push_front(undispatched);
                 self.queue_paused = true;
             }
@@ -1522,6 +1521,9 @@ impl State {
     }
 
     fn fail(&mut self, message: &str) {
+        if !self.queued_messages.is_empty() {
+            self.queue_paused = true;
+        }
         if matches!(
             self.model,
             ModelLifecycle::Generating
@@ -1553,10 +1555,15 @@ impl State {
         self.model = ModelLifecycle::Unavailable;
         self.transcript.remove_empty_response();
         if !adopted && !self.transcript.latest_interrupted(&self.committed) {
-            self.retain_draft();
+            if mutating_turn {
+                self.restore_rejected_draft_into_active(None);
+            } else {
+                self.retain_draft();
+            }
         }
         if mutating_turn {
             self.touch_conversation(self.active_or_routed_conversation());
+            self.recovery_flush_now = true;
         }
         self.set_status(message, true);
     }
@@ -1584,7 +1591,7 @@ impl State {
                         &mut attachment_revision,
                         &saved.transcript,
                         saved.committed.len(),
-                        text,
+                        Some(text),
                     );
                 }
                 if restored {
@@ -1609,7 +1616,7 @@ impl State {
                 self.model = ModelLifecycle::AwaitingTeardown;
             }
             if !adopted {
-                self.restore_rejected_draft_into_active(text);
+                self.restore_rejected_draft_into_active(Some(text));
             }
             return;
         }
@@ -1627,7 +1634,7 @@ impl State {
         };
         self.transcript.remove_empty_response();
         if !adopted {
-            self.restore_rejected_draft_into_active(text);
+            self.restore_rejected_draft_into_active(Some(text));
         }
         self.set_status(
             if adopted {
@@ -1991,7 +1998,7 @@ impl State {
         };
         let adopted = self.adopt_interrupted();
         if !adopted {
-            self.restore_rejected_draft_into_active(text);
+            self.restore_rejected_draft_into_active(Some(text));
         }
         self.transcript.remove_empty_response();
         self.set_status(
@@ -2033,7 +2040,7 @@ impl State {
         }
     }
 
-    fn restore_rejected_draft_into_active(&mut self, wire_text: &str) {
+    fn restore_rejected_draft_into_active(&mut self, wire_text: Option<&str>) {
         if restore_rejected_draft_for(
             &mut self.input,
             &mut self.input_revision,
@@ -2674,34 +2681,34 @@ fn restore_rejected_draft_for(
     draft_attachments_revision: &mut u64,
     transcript: &Transcript,
     prefix: usize,
-    wire_text: &str,
+    wire_text: Option<&str>,
 ) -> bool {
-    if let Some(turn_user) = transcript
+    if !input.is_empty() || !draft_attachments.is_empty() {
+        return false;
+    }
+    let turn = transcript
         .messages
         .iter()
-        .rfind(|message| message.role == Role::User && message.matches_turn_prefix(prefix))
-        && !turn_user.attachments.is_empty()
-    {
-        let mut restored = false;
-        if input.is_empty() && !turn_user.body.is_empty() && draft_buffer::fits(&turn_user.body) {
-            turn_user.body.clone_into(input);
-            *input_revision = input_revision.wrapping_add(1);
-            restored = true;
-        }
-        if draft_attachments.is_empty() {
-            draft_attachments.clone_from(&turn_user.attachments);
-            *draft_attachments_revision = draft_attachments_revision.wrapping_add(1);
-            restored = true;
-        }
-        return restored;
+        .rfind(|message| message.role == Role::User && message.matches_turn_prefix(prefix));
+    let text = turn
+        .map(|message| message.body.as_str())
+        .or(wire_text)
+        .unwrap_or_default();
+    if !draft_buffer::fits(text) {
+        return false;
     }
-    if input.is_empty() && draft_buffer::fits(wire_text) {
-        wire_text.clone_into(input);
+    let mut restored = false;
+    if !text.is_empty() {
+        text.clone_into(input);
         *input_revision = input_revision.wrapping_add(1);
-        true
-    } else {
-        false
+        restored = true;
     }
+    if let Some(turn) = turn.filter(|message| !message.attachments.is_empty()) {
+        draft_attachments.clone_from(&turn.attachments);
+        *draft_attachments_revision = draft_attachments_revision.wrapping_add(1);
+        restored = true;
+    }
+    restored
 }
 
 fn configure(ctx: &egui::Context) {

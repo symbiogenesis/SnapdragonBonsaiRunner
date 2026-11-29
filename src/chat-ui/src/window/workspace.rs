@@ -358,6 +358,7 @@ impl State {
             self.pending_cursor,
             self.focus_composer,
         );
+        let draft_revisions = (self.input_revision, self.draft_attachments_revision);
         self.swap_conversation(&mut saved);
         let previous = (
             self.model,
@@ -395,6 +396,7 @@ impl State {
             self.pending_cursor,
             self.focus_composer,
         ) = cursor;
+        (self.input_revision, self.draft_attachments_revision) = draft_revisions;
         if let Some((status, warning, detail)) = global_status {
             self.status = status;
             self.status_detail = detail;

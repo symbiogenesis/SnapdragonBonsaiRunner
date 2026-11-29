@@ -89,6 +89,7 @@ fn background_completion_preserves_browsing_drafts_and_restores_selected_history
     state.focus_composer = false;
     state.place_composer_cursor(3);
     let cursor = (state.composer_cursor, state.pending_cursor);
+    let draft_revisions = (state.input_revision, state.draft_attachments_revision);
     assert!(commands.try_recv().is_err());
 
     state.model_event(Event::Stage("Draft"));
@@ -101,6 +102,10 @@ fn background_completion_preserves_browsing_drafts_and_restores_selected_history
     assert_eq!(state.active_conversation, selected);
     assert_eq!(state.input, "Browsing draft 🌱");
     assert_eq!((state.composer_cursor, state.pending_cursor), cursor);
+    assert_eq!(
+        (state.input_revision, state.draft_attachments_revision),
+        draft_revisions
+    );
     assert!(!state.focus_composer);
     assert!(commands.try_recv().is_err());
     state.remove_conversation(owner);
@@ -239,6 +244,86 @@ fn background_disconnect_cleans_up_the_owner_and_preserves_browsed_content() {
     assert_eq!(state.transcript.messages.len(), 1);
     assert_eq!(state.input, "Owner's next draft");
     assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn background_worker_disconnect_keeps_pending_work_with_its_owner() {
+    for partial in [false, true] {
+        let (mut state, commands, events, owner) = background();
+        let selected = state.active_conversation;
+        state.switch_conversation(owner);
+        state.input.clear();
+        state.switch_conversation(selected);
+        state.queue_draft();
+        state.input = "New selected draft".into();
+        if partial {
+            state.model_event(Event::Text("Owner’s partial answer".into()));
+        }
+        state.recovery_flush_now = false;
+
+        drop(events);
+        state.drain_events();
+        assert_eq!(state.model, ModelLifecycle::Unavailable);
+        assert!(state.queue_paused && state.recovery_flush_now);
+        assert_eq!(state.queued_messages[0].text, "Browsing draft 🌱");
+        assert_eq!(state.queued_messages[0].conversation_id, selected);
+        assert_eq!(state.input, "New selected draft");
+        assert!(commands.try_recv().is_err());
+
+        state.switch_conversation(owner);
+        if partial {
+            assert_eq!(
+                state.committed[1].content.as_ref(),
+                "Owner’s partial answer"
+            );
+            assert!(state.transcript.latest_interrupted(&state.committed));
+            assert!(state.input.is_empty());
+        } else {
+            assert_eq!(state.input, "Original question");
+            assert!(state.committed.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rejected_turn_restores_attachments_only_into_an_empty_composer() {
+    use crate::attachment_import::Attachment;
+
+    for (new_text, new_attachment) in [("", false), ("New draft", false), ("", true)] {
+        let (commands, incoming) = mpsc::channel();
+        let (_events, incoming_events) = client::event_channel();
+        let mut state = State::create(commands, incoming_events, None, None);
+        state.preview = false;
+        state.model = ModelLifecycle::Ready;
+        state.input = "Original question".into();
+        state.set_draft_attachments(vec![Attachment::Text {
+            name: "original.txt".into(),
+            text: "Original context".into(),
+        }]);
+        state.submit();
+        assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+        new_text.clone_into(&mut state.input);
+        if new_attachment {
+            state.set_draft_attachments(vec![Attachment::Text {
+                name: "new.txt".into(),
+                text: "New context".into(),
+            }]);
+        }
+        state.model_event(Event::Rejected {
+            message: "Context limit".into(),
+            text: "Original question and formatted attachment".into(),
+            retry_required: false,
+        });
+        let draft_attachment = state.draft_attachments.first().map(Attachment::name);
+        if new_attachment || !new_text.is_empty() {
+            assert_eq!(state.input, new_text);
+            assert_eq!(draft_attachment, new_attachment.then_some("new.txt"));
+        } else {
+            assert_eq!(state.input, "Original question");
+            assert_eq!(draft_attachment, Some("original.txt"));
+        }
+        assert_eq!(state.transcript.messages[0].attachments.len(), 1);
+    }
 }
 
 #[test]
@@ -579,6 +664,47 @@ fn non_finished_outcomes_pause_queue_without_replaying_items() {
         assert_eq!(state.queued_messages.len(), 1);
         assert!(incoming.try_recv().is_err());
     }
+}
+
+#[test]
+fn adding_a_followup_does_not_resume_an_interrupted_queue() {
+    let (commands, incoming) = mpsc::channel();
+    let (_events, incoming_events) = client::event_channel();
+    let mut state = State::create(commands, incoming_events, None, None);
+    state.preview = false;
+    state.model = ModelLifecycle::Ready;
+    state.input = "First question".into();
+    state.submit();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+    state.input = "First queued followup".into();
+    state.queue_draft();
+    state.model_event(Event::Rejected {
+        message: "Context limit".into(),
+        text: "First question".into(),
+        retry_required: false,
+    });
+    assert!(state.queue_paused);
+
+    state.input = "Original question".into();
+    state.submit();
+    assert!(matches!(incoming.try_recv(), Ok(Command::Send { .. })));
+    state.input = "Second queued followup".into();
+    state.queue_draft();
+    state.model_event(Event::Reasoning("Reasoning".into()));
+    state.model_event(Event::Text("Finished answer".into()));
+    state.model_event(Event::Committed(completed_history()));
+    state.model_event(Event::Complete(Completion::Finished));
+    assert!(state.queue_paused);
+    assert_eq!(state.queued_messages.len(), 2);
+    assert!(incoming.try_recv().is_err());
+
+    state.send_next_queued_for_active();
+    assert!(!state.queue_paused);
+    assert!(matches!(
+        incoming.try_recv(),
+        Ok(Command::Send { text, .. }) if text == "First queued followup"
+    ));
+    assert_eq!(state.queued_messages[0].text, "Second queued followup");
 }
 
 #[test]
