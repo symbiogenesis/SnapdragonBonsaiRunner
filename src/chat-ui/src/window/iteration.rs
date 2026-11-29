@@ -67,7 +67,7 @@ pub(super) struct EditMessage {
     pub(super) message: u64,
     pub(super) original_text: String,
     pub(super) text: String,
-    pub(super) attachments: Vec<crate::attachment_import::Attachment>,
+    pub(super) attachments: Vec<Attachment>,
     focus: bool,
     limit_notice: bool,
 }
@@ -243,7 +243,7 @@ impl State {
     fn with_temporary_draft(
         &mut self,
         prompt: String,
-        attachments: Vec<crate::attachment_import::Attachment>,
+        attachments: Vec<Attachment>,
         action: impl FnOnce(&mut Self),
     ) {
         let draft = std::mem::replace(&mut self.input, prompt);
@@ -396,10 +396,7 @@ impl State {
             return;
         };
         if !self.vision_available
-            && (edit
-                .attachments
-                .iter()
-                .any(crate::attachment_import::Attachment::is_media)
+            && (edit.attachments.iter().any(Attachment::is_media)
                 || self.history_has_media_up_to(prefix))
         {
             self.set_status(
@@ -1029,7 +1026,7 @@ fn build_diff_layout_job(diff: &UnicodeDiff, ui: &egui::Ui) -> (egui::text::Layo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{client, window::mpsc};
+    use crate::window::mpsc;
 
     fn fixture() -> (State, mpsc::Receiver<Command>) {
         let (commands, incoming) = mpsc::channel();

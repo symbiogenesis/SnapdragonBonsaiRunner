@@ -439,6 +439,11 @@ impl PrimaryButton<'_> {
         self.0 = self.0.min_size(min_size);
         self
     }
+
+    pub(super) fn corner_radius(mut self, corner_radius: impl Into<egui::CornerRadius>) -> Self {
+        self.0 = self.0.corner_radius(corner_radius);
+        self
+    }
 }
 
 impl egui::Widget for PrimaryButton<'_> {
