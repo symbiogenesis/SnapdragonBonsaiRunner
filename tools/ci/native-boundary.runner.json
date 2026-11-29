@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "1fdd59ddfaa3b61d23ec54d1fe131c3af719d8fe",
+  "sourceRevision": "c2a577e32162ebd348ad523682f67a38c4bcef66",
   "exclusions": [
     {
       "path": ".git",
@@ -49,7 +49,7 @@
     {
       "id": "publisher-runtime",
       "obligations": [
-        "Preserve immutable publisher source/DLL/archive identities, rollback profiles, PTQ1 capture inputs and independent exact numerical/state controls.",
+        "Preserve the Qwen reference engine, immutable historical Swift publisher inputs, PTQ1 capture identities and independent numerical/state controls.",
         "Failed exact-source archive HTTP 404 intake remains closed; no substitution or implicit fallback."
       ],
       "retirementQualified": false
@@ -129,8 +129,8 @@
     },
     {
       "path": "src/cpu-policy/src/lib.rs",
-      "bytes": 42013,
-      "sha256": "8bf5c9e5b30d1d6d861b72a8575a70c920a2dd5c60179d46f9b428a415f9d03b",
+      "bytes": 36042,
+      "sha256": "3f9bd7c7f5fb7812caf6b6da2997bc469b21c21184df15083b2cc79061d0cb12",
       "family": "msvc-unwind"
     },
     {
@@ -215,18 +215,6 @@
       "path": "tools/bonsai/src/ptq1_capture.rs",
       "bytes": 20980,
       "sha256": "2a80439bbf9c9142b150f9a83be6513a8267eb536050ba04b9a5ce54911831c4",
-      "family": "publisher-runtime"
-    },
-    {
-      "path": "tools/bonsai/src/publisher_startup.rs",
-      "bytes": 13191,
-      "sha256": "92fa661c38b147292d5c244d517f046bc6cf09519c0025d55b5677f78ea0ceb6",
-      "family": "publisher-runtime"
-    },
-    {
-      "path": "tools/bonsai/src/publisher_startup/windows.rs",
-      "bytes": 13475,
-      "sha256": "cde0381892703e5a678805f2e795aa1b3a70f37a3f0ec7c6f9b1a2953ac13356",
       "family": "publisher-runtime"
     },
     {
