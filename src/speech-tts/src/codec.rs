@@ -457,7 +457,7 @@ fn scatter_transposed_to_time_first(
     }
 }
 
-const CONV_F_TILE: usize = 60;
+const CONV_F_TILE: usize = 120;
 
 #[inline]
 fn gemm_16oc_ic_tiled(
