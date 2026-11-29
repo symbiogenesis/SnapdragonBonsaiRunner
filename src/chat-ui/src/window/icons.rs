@@ -5,7 +5,6 @@ use super::egui::{self, Color32, Pos2, Rect, Shape, Stroke, epaint::CubicBezierS
 use std::f32::consts::FRAC_1_SQRT_2;
 
 #[derive(Clone, Copy)]
-#[allow(dead_code, reason = "Up chevron wired in Step 6 Find bar.")]
 pub(super) enum ChevronDir {
     Up,
     Down,

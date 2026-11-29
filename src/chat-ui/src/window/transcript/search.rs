@@ -354,7 +354,7 @@ impl Search {
         let close = ui
             .scope(|ui| {
                 ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
-                ui.spacing_mut().interact_size.y = 30.0;
+                ui.spacing_mut().interact_size.y = 32.0;
                 ui.horizontal_wrapped(|ui| {
                     let field_id = ui.make_persistent_id("find-query");
                     if accepts_input {
@@ -398,23 +398,62 @@ impl Search {
                             ui.visuals().text_color(),
                         )
                     };
-                    ui.label(
-                        egui::RichText::new(label.as_ref())
-                            .small()
-                            .color(label_color),
-                    );
-                    let previous = ui.add_enabled(
-                        count > 0,
-                        egui::Button::new("Previous match")
-                            .min_size(egui::vec2(0.0, 30.0))
-                            .corner_radius(8),
-                    );
-                    let next = ui.add_enabled(
-                        count > 0,
-                        egui::Button::new("Next match")
-                            .min_size(egui::vec2(0.0, 30.0))
-                            .corner_radius(8),
-                    );
+                    let pill_fill = if count > 0 && !self.query.is_empty() {
+                        ui.visuals().faint_bg_color
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    let pill_stroke = if count > 0 && !self.query.is_empty() {
+                        ui.visuals().widgets.noninteractive.bg_stroke
+                    } else {
+                        egui::Stroke::NONE
+                    };
+                    egui::Frame::new()
+                        .fill(pill_fill)
+                        .stroke(pill_stroke)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(label.as_ref())
+                                    .small()
+                                    .color(label_color),
+                            );
+                        });
+                    let up_icon = egui::Atom::paint(egui::Vec2::splat(11.0), |ui, args| {
+                        crate::window::icons::paint_chevron(
+                            ui,
+                            args.rect,
+                            args.fallback_text_color,
+                            crate::window::icons::ChevronDir::Up,
+                        );
+                    });
+                    let down_icon = egui::Atom::paint(egui::Vec2::splat(11.0), |ui, args| {
+                        crate::window::icons::paint_chevron(
+                            ui,
+                            args.rect,
+                            args.fallback_text_color,
+                            crate::window::icons::ChevronDir::Down,
+                        );
+                    });
+                    let previous = ui
+                        .add_enabled(
+                            count > 0,
+                            egui::Button::new((up_icon, "Previous match"))
+                                .gap(5.0)
+                                .min_size(egui::vec2(0.0, 32.0))
+                                .corner_radius(8),
+                        )
+                        .accessible_name("Previous match");
+                    let next = ui
+                        .add_enabled(
+                            count > 0,
+                            egui::Button::new((down_icon, "Next match"))
+                                .gap(5.0)
+                                .min_size(egui::vec2(0.0, 32.0))
+                                .corner_radius(8),
+                        )
+                        .accessible_name("Next match");
                     let nav = if previous.clicked() {
                         Some(true)
                     } else if next.clicked() {

@@ -812,6 +812,7 @@ impl Transcript {
                 egui::Button::new(())
                     .min_size(size)
                     .fill(fill)
+                    .stroke(ui.visuals().widgets.inactive.bg_stroke)
                     .corner_radius(18),
             )
             .accessible_name("Latest")
@@ -1670,12 +1671,17 @@ impl Message {
                         expanded,
                     );
                 });
-                if child
-                    .add(
-                        super::controls::quiet_button((chevron, label))
-                            .gap(6.0)
-                            .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
-                    )
+                let toggle_response = child
+                    .scope(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
+                        ui.add(
+                            super::controls::quiet_button((chevron, label))
+                                .gap(6.0)
+                                .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
+                        )
+                    })
+                    .inner;
+                if toggle_response
                     .accessible_name(label)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
