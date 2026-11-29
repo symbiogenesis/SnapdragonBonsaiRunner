@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize as _;
 
 #[allow(
@@ -254,7 +255,7 @@ impl PrivateCredentials {
         } else {
             (random_hex_secret()?, None)
         };
-        if hash::constant_time_diff(&frontend_key.0, &backend_key.0) == 0 {
+        if bool::from(frontend_key.0.as_slice().ct_eq(backend_key.0.as_slice())) {
             return Err(io::Error::other(
                 "The random source returned duplicate credentials.",
             ));
@@ -464,7 +465,9 @@ fn create_key(path: &Path, security: &native::Security) -> io::Result<(Secret<64
     let mut actual = Secret::<64>::new();
     reader.read_exact(&mut *actual.0)?;
     let mut extra = Secret::<1>::new();
-    if hash::constant_time_diff(&actual.0, &secret.0) != 0 || reader.read(&mut *extra.0)? != 0 {
+    if bool::from(actual.0.as_slice().ct_ne(secret.0.as_slice()))
+        || reader.read(&mut *extra.0)? != 0
+    {
         return Err(io::Error::other(
             "Credential content changed before publication.",
         ));

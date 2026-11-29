@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use subtle::{Choice, ConstantTimeEq as _};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY,
     PrefetchVirtualMemory, UnmapViewOfFile, WIN32_MEMORY_RANGE_ENTRY,
@@ -223,14 +223,6 @@ fn validate_chunk_bytes(chunk_bytes: usize) -> io::Result<u64> {
 
 fn cancelled_error() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Chunked hashing was cancelled.")
-}
-
-pub(crate) fn constant_time_diff<const N: usize>(lhs: &[u8; N], rhs: &[u8; N]) -> u8 {
-    let mut diff = 0_u8;
-    for (&a, &b) in lhs.iter().zip(rhs.iter()) {
-        diff |= std::hint::black_box(a ^ b);
-    }
-    diff
 }
 
 fn hash_mapped_chunk(
@@ -510,11 +502,11 @@ pub fn try_verify_locked_file_chunk_digests_mapped_with(
             "Computed chunk digest count differed from expected chunk count.",
         ));
     }
-    let mut diff = 0_u8;
+    let mut matched = Choice::from(1);
     for (actual, expected) in actual_digests.iter().zip(expected_digests.iter()) {
-        diff |= constant_time_diff(actual, expected);
+        matched &= actual.as_slice().ct_eq(expected.as_slice());
     }
-    Ok(Some(diff == 0))
+    Ok(Some(bool::from(matched)))
 }
 
 /// Verify a read-locked regular file's fixed-chunk SHA-256 manifest via a
@@ -551,8 +543,7 @@ pub fn try_verify_locked_file_chunk_digests_mapped(
 
 /// A streaming SHA-256 hash using Windows' CPU-dispatched CNG implementation.
 ///
-/// Streaming delegates to [`bonsai_native_hash::Hasher`]; one-shot slice hashing
-/// uses stateless `BCryptHash`.
+/// Streaming and one-shot slice hashing delegate to `bonsai-native-hash`.
 pub struct Sha256(bonsai_native_hash::Hasher);
 
 impl Sha256 {
@@ -580,47 +571,20 @@ impl Sha256 {
         self.0.finish()
     }
 
-    /// Compute the 32-byte SHA-256 digest of a slice in one call via Windows CNG.
+    /// Compute the 32-byte SHA-256 digest of a slice via Windows CNG.
     ///
     /// # Errors
     /// Returns a provider allocation, update or finalization failure.
     pub fn digest_bytes(bytes: &[u8]) -> io::Result<[u8; 32]> {
-        if let Ok(length) = u32::try_from(bytes.len()) {
-            let mut digest = [0_u8; 32];
-            let input = if bytes.is_empty() {
-                ptr::null()
-            } else {
-                bytes.as_ptr()
-            };
-            // SAFETY: BCRYPT_SHA256_ALG_HANDLE is the OS SHA-256 pseudo-handle,
-            // input is readable for length bytes (or null when empty), and
-            // digest is writable for the exact 32-byte SHA-256 output size.
-            check(unsafe {
-                BCryptHash(
-                    BCRYPT_SHA256_ALG_HANDLE,
-                    ptr::null(),
-                    0,
-                    input,
-                    length,
-                    digest.as_mut_ptr(),
-                    32,
-                )
-            })?;
-            return Ok(digest);
+        if u32::try_from(bytes.len()).is_ok() {
+            return bonsai_native_hash::hash_bytes(bytes);
         }
+        // Retain the existing 1 GiB CNG update bound for oversized slices.
         let mut hasher = Self::new()?;
         for chunk in bytes.chunks(0x4000_0000) {
             hasher.update(chunk)?;
         }
         hasher.finish()
-    }
-}
-
-fn check(status: i32) -> io::Result<()> {
-    if status >= 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other("Windows SHA-256 operation failed."))
     }
 }
 
