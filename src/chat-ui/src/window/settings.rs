@@ -112,36 +112,41 @@ impl View {
                     });
                     let response = ui
                         .scope(|ui| {
-                            ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);
-                            ui.add(
-                                controls::choice_button_atoms(
-                                    (
-                                        icon,
-                                        controls::choice_text(ui, page.label(), selected),
-                                        egui::Atom::grow(),
-                                    ),
-                                    selected,
-                                )
-                                .gap(8.0)
-                                .min_size(egui::vec2(button_width, 34.0))
-                                .wrap_mode(egui::TextWrapMode::Extend),
+                            let high_contrast = super::appearance::is_high_contrast(ui.visuals());
+                            if !high_contrast {
+                                let visuals = ui.visuals_mut();
+                                visuals.selection.bg_fill = if visuals.dark_mode {
+                                    visuals.faint_bg_color
+                                } else {
+                                    visuals.widgets.hovered.weak_bg_fill
+                                };
+                                visuals.selection.stroke =
+                                    egui::Stroke::new(0.0, visuals.text_color());
+                            }
+                            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+                            let label = if high_contrast {
+                                controls::choice_text(ui, page.label(), selected)
+                            } else if selected {
+                                controls::strong_text(ui, page.label(), 14.0)
+                                    .color(ui.visuals().text_color())
+                            } else {
+                                RichText::new(page.label()).color(ui.visuals().text_color())
+                            };
+                            let mut button = controls::choice_button_atoms(
+                                (icon, label, egui::Atom::grow()),
+                                selected,
                             )
+                            .gap(8.0)
+                            .min_size(egui::vec2(button_width, 34.0))
+                            .wrap_mode(egui::TextWrapMode::Extend);
+                            if !selected && !high_contrast {
+                                button = button.frame_when_inactive(false);
+                            }
+                            ui.add(button)
                         })
                         .inner
                         .accessible_name(page.label())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if selected {
-                        let rect = response.rect;
-                        let indicator = egui::Rect::from_center_size(
-                            egui::pos2(rect.left() + 5.0, rect.center().y),
-                            egui::vec2(2.5, 18.0),
-                        );
-                        ui.painter_at(rect).rect_filled(
-                            indicator,
-                            1.5,
-                            super::appearance::accent_color(ui.visuals()),
-                        );
-                    }
                     response
                 };
                 if self.focus && selected {
@@ -198,7 +203,7 @@ impl State {
         let frame = egui::Frame::new()
             .fill(window_fill)
             .stroke(window_stroke)
-            .corner_radius(20)
+            .corner_radius(16)
             .inner_margin(margin)
             .shadow(window_shadow);
         let mut done = false;

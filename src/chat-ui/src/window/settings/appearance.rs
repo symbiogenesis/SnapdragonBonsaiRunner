@@ -32,9 +32,11 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                 ui.horizontal_wrapped(|ui| {
                     for theme in appearance::Theme::ALL {
                         let selected = preferences.theme == theme;
+                        let high_contrast = appearance::is_high_contrast(ui.visuals());
                         if ui
                             .add(
                                 controls::choice_button(ui, theme.label(), selected)
+                                    .frame_when_inactive(selected || high_contrast)
                                     .min_size(egui::vec2(78.0, 34.0)),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)

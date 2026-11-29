@@ -71,9 +71,9 @@ pub(super) fn logo(ui: &mut egui::Ui) {
 fn wording(ui: &egui::Ui, separator: &str) -> egui::text::LayoutJob {
     let mut text = egui::text::LayoutJob::default();
     for span in [
-        super::controls::strong_text(ui, BRAND_NAME, 14.0),
+        super::controls::strong_text(ui, BRAND_NAME, 13.5),
         egui::RichText::new(format!("{separator}{BRAND_TAGLINE}"))
-            .size(12.0)
+            .size(11.5)
             .weak(),
     ] {
         span.append_to(
@@ -159,13 +159,13 @@ pub(super) fn paint_seedling_badge(ui: &egui::Ui, rect: egui::Rect, corner_radiu
 }
 
 fn mark(ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), BRAND_NAME));
     if !ui.is_rect_visible(rect) {
         return;
     }
-    paint_seedling_badge(ui, rect, 7.0);
+    paint_seedling_badge(ui, rect, 12.0);
 }
 
 #[cfg(test)]

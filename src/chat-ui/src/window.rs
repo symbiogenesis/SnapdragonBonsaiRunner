@@ -2650,29 +2650,21 @@ impl State {
         ui.add_space(4.0);
         branding::logo(ui);
         ui.add_space(8.0);
-        let new_chat_fill = if appearance::is_high_contrast(ui.visuals()) {
-            ui.visuals().widgets.inactive.weak_bg_fill
-        } else if ui.visuals().dark_mode {
-            ui.visuals().faint_bg_color
-        } else {
-            ui.visuals().extreme_bg_color
-        };
         let new_chat_clicked = ui
             .scope(|ui| {
-                ui.spacing_mut().button_padding = egui::vec2(10.0, 8.0);
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
                 let plus_icon = egui::Atom::paint(egui::Vec2::splat(16.0), |ui, args| {
                     icons::paint_plus(ui, args.rect, args.fallback_text_color);
                 });
                 ui.add_enabled(
                     self.model.workspace_available(),
-                    egui::Button::new((
+                    controls::quiet_button((
                         plus_icon,
-                        controls::strong_text(ui, "New conversation", 14.0),
+                        RichText::new("New conversation").size(14.0),
                         egui::Atom::grow(),
                     ))
                     .gap(8.0)
-                    .min_size(egui::vec2(ui.available_width(), 42.0))
-                    .fill(new_chat_fill)
+                    .min_size(egui::vec2(ui.available_width(), 36.0))
                     .corner_radius(8),
                 )
                 .accessible_name("+ New conversation")
@@ -2702,7 +2694,7 @@ impl State {
             });
             let response = ui
                 .add(
-                    egui::Button::new((settings_icon, "Settings"))
+                    controls::quiet_button((settings_icon, "Settings"))
                         .gap(7.0)
                         .min_size(egui::vec2(ui.available_width(), 36.0))
                         .corner_radius(8),
@@ -2957,28 +2949,15 @@ impl State {
         ui.add_space((ui.available_height() * 0.14).clamp(12.0, 96.0));
         ui.vertical_centered(|ui| {
             let (badge_rect, _) =
-                ui.allocate_exact_size(egui::Vec2::splat(56.0), egui::Sense::hover());
+                ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
             if ui.is_rect_visible(badge_rect) {
-                if !appearance::is_high_contrast(ui.visuals()) {
-                    let accent = appearance::accent_color(ui.visuals());
-                    ui.painter().rect_filled(
-                        badge_rect.expand(12.0),
-                        28.0,
-                        accent.gamma_multiply(0.05),
-                    );
-                    ui.painter().rect_filled(
-                        badge_rect.expand(6.0),
-                        22.0,
-                        accent.gamma_multiply(0.11),
-                    );
-                }
-                branding::paint_seedling_badge(ui, badge_rect, 16.0);
+                branding::paint_seedling_badge(ui, badge_rect, 20.0);
             }
-            ui.add_space(16.0);
-            ui.label(controls::strong_text(ui, "What’s on your mind?", 30.0));
-            ui.add_space(8.0);
+            ui.add_space(12.0);
+            ui.label(controls::strong_text(ui, "What’s on your mind?", 26.0));
+            ui.add_space(6.0);
             ui.label(RichText::new("Write, explore, or work through an idea together.").weak());
-            ui.add_space(24.0);
+            ui.add_space(20.0);
             let card_fill = if appearance::is_high_contrast(ui.visuals()) {
                 ui.visuals().widgets.inactive.weak_bg_fill
             } else if ui.visuals().dark_mode {
@@ -2986,75 +2965,65 @@ impl State {
             } else {
                 ui.visuals().extreme_bg_color
             };
-            let high_contrast = appearance::is_high_contrast(ui.visuals());
-            let card_width = 304.0_f32.min(ui.available_width());
-            for (index, (title, prompt)) in [
-                (
-                    "Find the right words",
-                    "Help me write a clear, thoughtful message about ",
-                ),
-                ("Explore an idea", "Help me think through an idea: "),
-                ("Make a plan", "Help me create a practical plan for "),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if index > 0 {
-                    ui.add_space(6.0);
-                }
-                let response = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(14.0, 8.0);
-                        let icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
-                            paint_starter_icon(ui, args.rect, index, args.fallback_text_color);
-                        });
-                        let chevron =
-                            egui::Atom::paint(egui::Vec2::splat(12.0), move |ui, args| {
-                                let color = if high_contrast {
-                                    args.fallback_text_color
-                                } else {
-                                    args.fallback_text_color.gamma_multiply(0.65)
-                                };
-                                icons::paint_chevron(
-                                    ui,
-                                    args.rect,
-                                    color,
-                                    icons::ChevronDir::Right,
-                                );
-                            });
-                        let shadow_slot =
-                            (!high_contrast).then(|| ui.painter().add(egui::Shape::Noop));
+            let chips_width = ui.available_width().min(540.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(chips_width, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center)
+                    .with_main_wrap(true)
+                    .with_main_align(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    for (index, (title, prompt)) in [
+                        (
+                            "Find the right words",
+                            "Help me write a clear, thoughtful message about ",
+                        ),
+                        ("Explore an idea", "Help me think through an idea: "),
+                        ("Make a plan", "Help me create a practical plan for "),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         let response = ui
-                            .add(
-                                egui::Button::new((
-                                    icon,
-                                    RichText::new(title),
-                                    egui::Atom::grow(),
-                                    chevron,
-                                ))
-                                .gap(10.0)
-                                .min_size(egui::vec2(card_width, 44.0))
-                                .fill(card_fill)
-                                .corner_radius(12),
-                            )
-                            .accessible_name(title);
-                        if let Some(slot) = shadow_slot {
-                            ui.painter().set(
-                                slot,
-                                appearance::card_shadow(ui.visuals()).as_shape(response.rect, 12.0),
-                            );
+                            .scope(|ui| {
+                                ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
+                                let visuals = ui.visuals_mut();
+                                let stroke = visuals.widgets.inactive.bg_stroke;
+                                visuals.widgets.hovered.bg_stroke = stroke;
+                                visuals.widgets.active.bg_stroke = stroke;
+                                visuals.widgets.hovered.expansion = 0.0;
+                                visuals.widgets.active.expansion = 0.0;
+                                let icon =
+                                    egui::Atom::paint(egui::Vec2::splat(15.0), move |ui, args| {
+                                        paint_starter_icon(
+                                            ui,
+                                            args.rect,
+                                            index,
+                                            args.fallback_text_color,
+                                        );
+                                    });
+                                ui.add(
+                                    egui::Button::new((icon, RichText::new(title).size(13.5)))
+                                        .gap(8.0)
+                                        .min_size(egui::vec2(0.0, 36.0))
+                                        .fill(card_fill)
+                                        .stroke(stroke)
+                                        .corner_radius(18),
+                                )
+                                .accessible_name(title)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            })
+                            .inner;
+                        if response.clicked() {
+                            prompt.clone_into(&mut self.input);
+                            self.input_revision = self.input_revision.wrapping_add(1);
+                            self.place_composer_cursor(self.input.chars().count());
+                            self.touch_conversation(self.active_conversation);
+                            self.focus_composer = true;
                         }
-                        response
-                    })
-                    .inner;
-                if response.clicked() {
-                    prompt.clone_into(&mut self.input);
-                    self.input_revision = self.input_revision.wrapping_add(1);
-                    self.place_composer_cursor(self.input.chars().count());
-                    self.touch_conversation(self.active_conversation);
-                    self.focus_composer = true;
-                }
-            }
+                    }
+                },
+            );
             ui.add_space(20.0);
         });
     }
