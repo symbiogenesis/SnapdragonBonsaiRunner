@@ -269,7 +269,13 @@ fn collect(
         )?);
         crate::startup_cache::assert_arm64(executable)?;
     }
-    let _messages = verify(&messages, messages_bytes, &packet.messages.sha256, clock, intake)?;
+    let _messages = verify(
+        &messages,
+        messages_bytes,
+        &packet.messages.sha256,
+        clock,
+        intake,
+    )?;
     let _model = verify(
         &request.model_path,
         Bonsai25Variant::Pq2.weight_bytes(),
