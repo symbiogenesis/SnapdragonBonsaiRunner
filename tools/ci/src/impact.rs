@@ -88,6 +88,17 @@ fn tokens(pattern: &str) -> Vec<Token> {
 /// matches one Unicode character other than `/`.
 #[must_use]
 pub fn matches(path: &str, pattern: &str) -> bool {
+    let Some(wildcard) = pattern.find(['*', '?']) else {
+        return path == pattern;
+    };
+    let (prefix, pattern) = pattern.split_at(wildcard);
+    let Some(path) = path.strip_prefix(prefix) else {
+        return false;
+    };
+    if pattern == "**" {
+        // The recursive wildcard crosses path separators but cannot consume LF.
+        return !path.contains('\n');
+    }
     let characters: Vec<_> = path.chars().collect();
     let mut previous = vec![false; characters.len() + 1];
     previous[0] = true;
@@ -303,4 +314,33 @@ pub fn select(
         paths,
         reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches;
+
+    #[test]
+    fn glob_prefix_fast_paths_preserve_wildcard_semantics() {
+        for (path, pattern, expected) in [
+            ("", "", true),
+            ("café\n.json", "café\n.json", true),
+            ("CAFE.json", "cafe.json", false),
+            ("docs", "docs/**", false),
+            ("docs/", "docs/**", true),
+            ("docs/sub/readme.md", "docs/**", true),
+            ("docs/non\nstandard.md", "docs/**", false),
+            ("docs\n/sub/readme.md", "docs\n/**", true),
+            ("café/é.rs", "café/?.rs", true),
+            ("café/.rs", "café/?.rs", false),
+            ("café/é.rs", "café/**/*.rs", true),
+            ("café/sub/é.rs", "café/**/*.rs", true),
+            ("café/sub/é.rs", "café/*.rs", false),
+            ("café/\n.rs", "café/*.rs", true),
+            ("anything/anywhere", "**", true),
+            ("anything/\nanywhere", "**", false),
+        ] {
+            assert_eq!(matches(path, pattern), expected, "{path:?} vs {pattern:?}");
+        }
+    }
 }
