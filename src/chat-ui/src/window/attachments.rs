@@ -233,7 +233,8 @@ impl State {
                     .corner_radius(8),
             )
             .accessible_name("Add attachment")
-            .on_hover_text("Attach audio, text, or image and video files");
+            .on_hover_text("Attach audio, text, or image and video files")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
 
         let opening = response.clicked()
             && !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
@@ -374,6 +375,7 @@ impl State {
                                     if ui
                                         .add(name_button)
                                         .accessible_name(format!("Inspect {}", attachment.name()))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         inspect_index = Some(index);
@@ -386,12 +388,17 @@ impl State {
                                 }
                                 ui.label(RichText::new(summary).small().weak());
                             });
-                            if ui
-                                .add(controls::quiet_button("×"))
+                            let remove = ui
+                                .add(
+                                    controls::quiet_button("")
+                                        .min_size(egui::Vec2::splat(24.0)),
+                                )
                                 .accessible_name(format!("Remove {}", attachment.name()))
                                 .on_hover_text("Remove attachment")
-                                .clicked()
-                            {
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let icon_color = ui.style().interact(&remove).fg_stroke.color;
+                            controls::paint_close_icon(ui, remove.rect, icon_color);
+                            if remove.clicked() {
                                 remove_index = Some(index);
                             }
                         });
@@ -468,6 +475,7 @@ fn attachment_option_button(
             .corner_radius(8),
     )
     .accessible_name(label)
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn paint_attachment_option_icon(

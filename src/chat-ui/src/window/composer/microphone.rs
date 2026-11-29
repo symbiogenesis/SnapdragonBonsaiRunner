@@ -26,23 +26,27 @@ pub(super) fn button(ui: &mut egui::Ui, phase: Phase, enabled: bool) -> egui::Re
         )
         .accessible_name("Microphone")
         .on_hover_text(hover_text)
-        .on_disabled_hover_text(hover_text);
+        .on_disabled_hover_text(hover_text)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let center = response.rect.center();
-    let stroke = if active && response.enabled() {
+    let mut stroke = if active && response.enabled() {
         ui.visuals().selection.stroke
     } else {
         ui.style().interact(&response).fg_stroke
     };
+    stroke.width = 1.5;
     if matches!(phase, Phase::Preparing | Phase::Finishing) {
-        egui::Spinner::new().color(stroke.color).paint_at(
-            ui,
-            egui::Rect::from_center_size(center, egui::Vec2::splat(20.0)),
-        );
+        controls::ThrottledSpinner::new()
+            .color(stroke.color)
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(center, egui::Vec2::splat(20.0)),
+            );
     } else if phase == Phase::Recording {
         let painter = ui.painter_at(response.rect);
         painter.rect_filled(
             egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
-            2.0,
+            2.5,
             stroke.color,
         );
     } else {

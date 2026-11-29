@@ -2918,13 +2918,34 @@ impl State {
             let (badge_rect, _) =
                 ui.allocate_exact_size(egui::Vec2::splat(56.0), egui::Sense::hover());
             if ui.is_rect_visible(badge_rect) {
+                if !appearance::is_high_contrast(ui.visuals()) {
+                    let accent = appearance::accent_color(ui.visuals());
+                    ui.painter().rect_filled(
+                        badge_rect.expand(12.0),
+                        28.0,
+                        accent.gamma_multiply(0.05),
+                    );
+                    ui.painter().rect_filled(
+                        badge_rect.expand(6.0),
+                        22.0,
+                        accent.gamma_multiply(0.11),
+                    );
+                }
                 branding::paint_seedling_badge(ui, badge_rect, 16.0);
             }
             ui.add_space(16.0);
-            ui.label(RichText::new("What’s on your mind?").strong().size(30.0));
+            ui.label(controls::strong_text("What’s on your mind?", 30.0));
             ui.add_space(8.0);
             ui.label(RichText::new("Write, explore, or work through an idea together.").weak());
             ui.add_space(28.0);
+            let card_fill = if appearance::is_high_contrast(ui.visuals()) {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            } else if ui.visuals().dark_mode {
+                ui.visuals().faint_bg_color
+            } else {
+                ui.visuals().extreme_bg_color
+            };
+            let card_width = 304.0_f32.min(ui.available_width());
             for (index, (title, prompt)) in [
                 (
                     "Find the right words",
@@ -2937,18 +2958,33 @@ impl State {
             .enumerate()
             {
                 if index > 0 {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                 }
-                if ui
+                let icon = egui::Atom::paint(egui::Vec2::splat(15.0), move |ui, args| {
+                    paint_starter_icon(ui, args.rect, index, args.fallback_text_color);
+                });
+                let response = ui
                     .add(
-                        egui::Button::new(title)
-                            .min_size(egui::vec2(280.0, 42.0))
+                        egui::Button::new((icon, RichText::new(title)))
+                            .gap(10.0)
+                            .min_size(egui::vec2(card_width, 44.0))
+                            .fill(card_fill)
                             .corner_radius(12)
                             .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                    .accessible_name(title)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let chevron_color = if response.hovered() || response.has_focus() {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let chevron_rect = egui::Rect::from_center_size(
+                    egui::pos2(response.rect.right() - 16.0, response.rect.center().y),
+                    egui::Vec2::splat(10.0),
+                );
+                controls::paint_chevron(ui, chevron_rect, chevron_color, false);
+                if response.clicked() {
                     prompt.clone_into(&mut self.input);
                     self.input_revision = self.input_revision.wrapping_add(1);
                     self.place_composer_cursor(self.input.chars().count());
@@ -3316,6 +3352,54 @@ impl State {
 
 /// Apply symmetric horizontal margins without advancing the parent's vertical
 /// cursor when no child widgets allocate height.
+fn paint_starter_icon(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    index: usize,
+    color: egui::Color32,
+) {
+    let painter = ui.painter_at(rect);
+    let stroke = egui::Stroke::new(1.35, color);
+    let point = |x, y| rect.min + egui::vec2(x, y);
+    match index {
+        0 => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    point(2.5, 12.5),
+                    point(2.8, 9.5),
+                    point(10.2, 2.1),
+                    point(12.9, 4.8),
+                    point(5.5, 12.2),
+                ],
+                stroke,
+            ));
+            painter.line_segment([point(8.6, 3.7), point(11.3, 6.4)], stroke);
+        }
+        1 => {
+            let c = rect.center();
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    c + egui::vec2(0.0, -6.0),
+                    c + egui::vec2(1.8, -1.8),
+                    c + egui::vec2(6.0, 0.0),
+                    c + egui::vec2(1.8, 1.8),
+                    c + egui::vec2(0.0, 6.0),
+                    c + egui::vec2(-1.8, 1.8),
+                    c + egui::vec2(-6.0, 0.0),
+                    c + egui::vec2(-1.8, -1.8),
+                ],
+                stroke,
+            ));
+        }
+        _ => {
+            for y in [3.8_f32, 7.5, 11.2] {
+                painter.circle_filled(point(3.2, y), 1.1, color);
+                painter.line_segment([point(6.0, y), point(13.0, y)], stroke);
+            }
+        }
+    }
+}
+
 fn horizontal_inset<R>(
     ui: &mut egui::Ui,
     margin: i8,

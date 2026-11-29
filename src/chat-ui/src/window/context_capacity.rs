@@ -393,6 +393,7 @@ impl State {
                 egui::Button::new("Start fresh").small(),
             )
             .on_hover_text("Open a new conversation. This conversation and its draft are kept.")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             self.new_chat();
@@ -451,7 +452,7 @@ fn context_ring(
         return;
     }
     let color = if pressure == Pressure::Comfortable {
-        ui.visuals().text_color()
+        super::appearance::accent_color(ui.visuals())
     } else {
         ui.visuals().warn_fg_color
     };

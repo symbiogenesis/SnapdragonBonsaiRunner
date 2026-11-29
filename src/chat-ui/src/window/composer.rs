@@ -72,17 +72,24 @@ impl State {
                 if response.clicked() {
                     self.queue_draft();
                 }
-                if self.active_conversation_busy()
-                    && ui
+                if self.active_conversation_busy() {
+                    let stop_icon = egui::Atom::paint(egui::Vec2::splat(10.0), |ui, args| {
+                        ui.painter()
+                            .rect_filled(args.rect, 2.0, args.fallback_text_color);
+                    });
+                    if ui
                         .add(
-                            egui::Button::new("Stop")
+                            egui::Button::new((stop_icon, controls::strong_text("Stop", 14.0)))
+                                .gap(7.0)
                                 .min_size(egui::vec2(0.0, 36.0))
                                 .corner_radius(10),
                         )
+                        .accessible_name("Stop")
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
-                {
-                    self.stop_generation();
+                    {
+                        self.stop_generation();
+                    }
                 }
             } else {
                 let has_content =
@@ -163,8 +170,15 @@ impl State {
                     self.audio_file_status(ui);
                 }
                 self.composer_queued_messages(ui);
+                let fill = if ui.visuals().dark_mode
+                    || super::appearance::is_high_contrast(ui.visuals())
+                {
+                    ui.visuals().faint_bg_color
+                } else {
+                    ui.visuals().extreme_bg_color
+                };
                 let frame_response = egui::Frame::new()
-                    .fill(ui.visuals().faint_bg_color)
+                    .fill(fill)
                     .shadow(ui.visuals().popup_shadow)
                     .corner_radius(14)
                     .inner_margin(14)
@@ -173,11 +187,37 @@ impl State {
                         self.composer_attachments(ui);
                         let response = self.composer_editor(ui, label.id);
                         self.composer_enter(ui, &response);
+                        let divider_rect = ui
+                            .allocate_exact_size(
+                                egui::vec2(ui.available_width(), 1.0),
+                                egui::Sense::hover(),
+                            )
+                            .0;
+                        let divider_color = if super::appearance::is_high_contrast(ui.visuals()) {
+                            ui.visuals().widgets.noninteractive.bg_stroke.color
+                        } else {
+                            ui.visuals()
+                                .widgets
+                                .noninteractive
+                                .bg_stroke
+                                .color
+                                .gamma_multiply(0.55)
+                        };
+                        ui.painter().line_segment(
+                            [divider_rect.left_center(), divider_rect.right_center()],
+                            egui::Stroke::new(1.0, divider_color),
+                        );
+                        ui.add_space(2.0);
                         self.composer_actions(ui);
                         response.has_focus()
                     });
-                let border = if frame_response.inner {
-                    ui.visuals().widgets.active.bg_stroke
+                let focused = frame_response.inner;
+                let border = if focused {
+                    let mut stroke = ui.visuals().widgets.active.bg_stroke;
+                    if !super::appearance::is_high_contrast(ui.visuals()) {
+                        stroke.width = 1.5;
+                    }
+                    stroke
                 } else {
                     ui.visuals().widgets.noninteractive.bg_stroke
                 };
@@ -187,6 +227,17 @@ impl State {
                     border,
                     egui::StrokeKind::Inside,
                 );
+                if focused && !super::appearance::is_high_contrast(ui.visuals()) {
+                    ui.painter().rect_stroke(
+                        frame_response.response.rect.expand(1.0),
+                        15.0,
+                        egui::Stroke::new(
+                            2.0,
+                            super::appearance::accent_color(ui.visuals()).gamma_multiply(0.18),
+                        ),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 self.composer_feedback(ui);
             });
         });
@@ -370,18 +421,24 @@ impl State {
     fn composer_feedback(&self, ui: &mut egui::Ui) {
         // Text-only status should grow with its contents, without
         // reserving the horizontal helper's button-height row.
-        if self.dictation_requested
+        let show_dictation = self.dictation_requested
             && (self.audio_file_notice.is_none() || !self.transcription_active())
             && !self.speech_notice
-            && self.help.is_none()
-        {
+            && self.help.is_none();
+        let show_busy = self.model.busy();
+        let show_status =
+            !show_busy && !self.model.ready() && !self.warning && self.setup.error.is_none();
+        if show_dictation || show_busy || show_status {
+            ui.add_space(4.0);
+        }
+        if show_dictation {
             error_ui::summary(ui, &self.speech_status);
         }
-        if self.model.busy() {
+        if show_busy {
             let status = self.generation_status();
             let preview = truncate_chars(&status, 320);
             ui.add(egui::Label::new(RichText::new(preview).small().weak()).truncate());
-        } else if !self.model.ready() && !self.warning && self.setup.error.is_none() {
+        } else if show_status {
             let preview = truncate_chars(&self.status, 320);
             ui.add(egui::Label::new(RichText::new(preview).small().weak()).truncate());
         }
