@@ -26,7 +26,7 @@ pub(super) fn navigation_toggle(ui: &mut egui::Ui, label: &str) -> egui::Respons
 pub(super) fn settings_icon_button(ui: &mut egui::Ui, pending: bool) -> egui::Response {
     let response = ui
         .add(
-            controls::quiet_button("")
+            egui::Button::new("")
                 .min_size(egui::Vec2::splat(NAV_BUTTON_SIZE))
                 .corner_radius(8),
         )

@@ -2793,7 +2793,7 @@ impl State {
             });
             let response = ui
                 .add(
-                    controls::quiet_button((settings_icon, "Settings"))
+                    egui::Button::new((settings_icon, "Settings"))
                         .gap(7.0)
                         .min_size(egui::vec2(ui.available_width(), 36.0))
                         .corner_radius(8),
