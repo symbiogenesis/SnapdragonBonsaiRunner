@@ -213,52 +213,81 @@ impl State {
                 ))
     }
 
-    pub(super) fn context_toolbar(&mut self, ui: &mut egui::Ui) -> egui::Response {
+    pub(super) fn context_ring_button(&mut self, ui: &mut egui::Ui) {
         let estimate = self.context_estimate();
         let pending = self.context_pending();
-        let label = ui
-            .push_id(("context-capacity", self.active_conversation), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let label = ui.label(RichText::new("Message").small().weak());
-                    let response = context_button(ui, estimate, pending);
-                    let frame = egui::Frame::popup(ui.style())
-                        .corner_radius(14)
-                        .inner_margin(14);
-                    // Keep details above both toolbar actions. An unconstrained
-                    // tall popup can be moved down by viewport containment and
-                    // intercept the neighboring Thinking button's pointer input.
-                    let detail_height = (response.rect.top()
-                        - ui.ctx().content_rect().top()
-                        - frame.total_margin().sum().y
-                        - 6.0)
-                        .max(0.0);
-                    egui::Popup::menu(&response)
-                        .accessible_name("Context details")
-                        .align(egui::RectAlign::TOP_START)
-                        .align_alternatives(&[egui::RectAlign::TOP_END])
-                        .width(320.0)
-                        .gap(6.0)
-                        .frame(frame)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("context-details")
-                                .max_height(detail_height)
-                                .min_scrolled_height(0.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| self.context_details(ui, estimate, pending));
-                        });
-                    self.thinking_button(ui);
-                    label
+        let fraction = estimate
+            .capacity
+            .map_or(0.0, |capacity| fraction(estimate.total, capacity));
+        ui.push_id(("context-capacity", self.active_conversation), |ui| {
+            let response = ui
+                .scope(|ui| {
+                    ui.spacing_mut().interact_size = egui::Vec2::splat(32.0);
+                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                    ui.add(
+                        controls::quiet_button(())
+                            .min_size(egui::Vec2::splat(32.0))
+                            .corner_radius(16),
+                    )
                 })
                 .inner
-            })
-            .inner;
+                .accessible_name("Context");
+            let description = if estimate.capacity.is_none() {
+                "Context capacity is available after the model starts. Open for details.".to_owned()
+            } else if pending {
+                "Context updates when this response finishes. Open for details.".to_owned()
+            } else {
+                let percent = estimate.total.saturating_mul(100) / estimate.capacity.unwrap_or(1);
+                format!(
+                    "About {percent}% of context reserved, including the next reply. Open for details."
+                )
+            };
+            let response = response
+                .on_hover_text(description)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            context_ring(
+                ui,
+                response.rect.center(),
+                fraction,
+                estimate.pressure(),
+                pending,
+            );
+            let frame = egui::Frame::popup(ui.style())
+                .corner_radius(14)
+                .inner_margin(14);
+            // Keep details above both toolbar actions. An unconstrained
+            // tall popup can be moved down by viewport containment and
+            // intercept the neighboring Thinking button's pointer input.
+            let detail_height = (response.rect.top()
+                - ui.ctx().content_rect().top()
+                - frame.total_margin().sum().y
+                - 6.0)
+                .max(0.0);
+            egui::Popup::menu(&response)
+                .accessible_name("Context details")
+                .align(egui::RectAlign::TOP_START)
+                .align_alternatives(&[egui::RectAlign::TOP_END])
+                .width(320.0)
+                .gap(6.0)
+                .frame(frame)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("context-details")
+                        .max_height(detail_height)
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.context_details(ui, estimate, pending));
+                });
+        });
+    }
+
+    pub(super) fn context_guidance_if_needed(&mut self, ui: &mut egui::Ui) {
+        let estimate = self.context_estimate();
+        let pending = self.context_pending();
         if !pending && estimate.pressure() != Pressure::Comfortable {
             self.context_guidance(ui, estimate);
         }
-        label
     }
 
     fn context_details(&mut self, ui: &mut egui::Ui, estimate: Estimate, pending: bool) {
@@ -405,32 +434,6 @@ impl State {
             egui::Popup::close_all(ui.ctx());
         }
     }
-}
-
-fn context_button(ui: &mut egui::Ui, estimate: Estimate, pending: bool) -> egui::Response {
-    let fraction = estimate
-        .capacity
-        .map_or(0.0, |capacity| fraction(estimate.total, capacity));
-    let ring = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
-        context_ring(
-            ui,
-            args.rect.center(),
-            fraction,
-            estimate.pressure(),
-            pending,
-        );
-    });
-    let response = controls::toolbar_action(ui, (RichText::new("Context").size(13.0), ring), false)
-        .accessible_name("Context");
-    let description = if estimate.capacity.is_none() {
-        "Context capacity is available after the model starts. Open for details.".to_owned()
-    } else if pending {
-        "Context updates when this response finishes. Open for details.".to_owned()
-    } else {
-        let percent = estimate.total.saturating_mul(100) / estimate.capacity.unwrap_or(1);
-        format!("About {percent}% of context reserved, including the next reply. Open for details.")
-    };
-    response.on_hover_text(description)
 }
 
 fn context_ring(

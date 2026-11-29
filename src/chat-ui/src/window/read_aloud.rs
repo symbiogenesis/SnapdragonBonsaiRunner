@@ -106,12 +106,22 @@ impl State {
 
     pub(super) fn read_aloud_controls(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 36.0;
+            ui.spacing_mut().interact_size.y = 32.0;
             let mut enabled = self.streaming_read_aloud;
+            let label_color = if enabled {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
             if ui
                 .add_enabled(
                     self.speech_output || enabled,
-                    egui::Checkbox::new(&mut enabled, "Always Read Aloud"),
+                    egui::Checkbox::new(
+                        &mut enabled,
+                        egui::RichText::new("Always Read Aloud")
+                            .size(12.5)
+                            .color(label_color),
+                    ),
                 )
                 .on_hover_text("Read new responses in short chunks using your Voice profile. Speaker buttons can replay completed responses at any time.")
                 .changed()

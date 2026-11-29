@@ -198,19 +198,31 @@ impl State {
             .as_ref()
             .is_some_and(super::updates::Updates::installing);
         let enabled = !updates_installing && self.audio_import.is_none();
-        let plus_icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
-            super::icons::paint_plus(ui, args.rect, args.fallback_text_color);
-        });
         let response = ui
-            .add_enabled(
-                enabled,
-                egui::Button::new(plus_icon)
-                    .min_size(egui::vec2(36.0, 36.0))
-                    .corner_radius(8),
-            )
+            .scope(|ui| {
+                ui.spacing_mut().interact_size = egui::Vec2::splat(34.0);
+                ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                ui.add_enabled(
+                    enabled,
+                    controls::quiet_button(())
+                        .min_size(egui::Vec2::splat(34.0))
+                        .corner_radius(17),
+                )
+            })
+            .inner
             .accessible_name("Add attachment")
             .on_hover_text("Attach audio, text, or image and video files")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let icon_color = if super::appearance::is_high_contrast(ui.visuals()) {
+            ui.style().interact(&response).fg_stroke.color
+        } else if response.enabled() && (response.hovered() || response.has_focus()) {
+            ui.visuals().text_color()
+        } else if response.enabled() {
+            ui.visuals().weak_text_color()
+        } else {
+            ui.visuals().weak_text_color().gamma_multiply(0.5)
+        };
+        super::icons::paint_plus(ui, response.rect, icon_color);
 
         let opening = response.clicked()
             && !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));

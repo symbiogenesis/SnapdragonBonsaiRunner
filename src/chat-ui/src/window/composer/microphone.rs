@@ -18,12 +18,19 @@ pub(super) fn button(ui: &mut egui::Ui, phase: Phase, enabled: bool) -> egui::Re
         Phase::Idle => "Record a voice message · Qwen3-ASR 1.7B",
     };
     let response = ui
-        .add_enabled(
-            enabled,
-            controls::action_button("")
-                .min_size(egui::Vec2::splat(36.0))
-                .selected(active),
-        )
+        .scope(|ui| {
+            ui.spacing_mut().interact_size = egui::Vec2::splat(34.0);
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+            ui.add_enabled(
+                enabled,
+                controls::quiet_button(())
+                    .min_size(egui::Vec2::splat(34.0))
+                    .corner_radius(17)
+                    .frame_when_inactive(active)
+                    .selected(active),
+            )
+        })
+        .inner
         .accessible_name("Microphone")
         .on_hover_text(hover_text)
         .on_disabled_hover_text(hover_text)

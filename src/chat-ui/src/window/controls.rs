@@ -467,7 +467,7 @@ pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static
     )
 }
 
-/// Primary action with a trailing vector icon (used by Send and Queue).
+/// Primary action with a trailing vector icon (used by Queue).
 pub(super) fn primary_icon_button(
     ui: &egui::Ui,
     text: &str,
@@ -482,6 +482,54 @@ pub(super) fn primary_icon_button(
             .gap(6.0)
             .corner_radius(18),
     )
+}
+
+/// Circular primary icon button (used by Send and Stop in the floating composer).
+pub(super) fn primary_circle_icon_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    size: f32,
+    radius: u8,
+    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let high_contrast = appearance::is_high_contrast(ui.visuals());
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size = egui::Vec2::splat(size);
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+            if enabled || high_contrast {
+                appearance::apply_primary_button_visuals(ui.visuals_mut());
+            } else {
+                let visuals = ui.visuals_mut();
+                let muted = visuals.widgets.inactive.weak_bg_fill;
+                let stroke = visuals.widgets.noninteractive.bg_stroke;
+                let fg = visuals.weak_text_color().gamma_multiply(0.5);
+                for widget in [
+                    &mut visuals.widgets.noninteractive,
+                    &mut visuals.widgets.inactive,
+                ] {
+                    widget.weak_bg_fill = muted;
+                    widget.bg_fill = muted;
+                    widget.bg_stroke = stroke;
+                    widget.fg_stroke.color = fg;
+                }
+            }
+            ui.add_enabled(
+                enabled,
+                egui::Button::new(())
+                    .min_size(egui::Vec2::splat(size))
+                    .corner_radius(radius),
+            )
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let icon_color = if enabled || high_contrast {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.5)
+    };
+    paint_icon(ui, response.rect, icon_color);
+    response
 }
 
 /// Use the current theme's paired selection colors for a primary action with a throttled loading indicator.
@@ -549,16 +597,19 @@ pub(super) fn toolbar_action<'a>(
     active: bool,
 ) -> egui::Response {
     ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 32.0;
         ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
-        ui.add(
-            egui::Button::new(contents)
-                .gap(7.0)
-                .corner_radius(16)
-                .min_size(egui::vec2(0.0, 32.0))
-                // Highlight the setting represented by the opener. Its action
-                // still opens a popup rather than directly toggling a setting.
-                .with_class_if(egui::Button::CLASS_SELECTED, active),
-        )
+        let mut button = egui::Button::new(contents)
+            .gap(7.0)
+            .corner_radius(16)
+            .min_size(egui::vec2(0.0, 32.0))
+            // Highlight the setting represented by the opener. Its action
+            // still opens a popup rather than directly toggling a setting.
+            .with_class_if(egui::Button::CLASS_SELECTED, active);
+        if !active {
+            button = button.frame_when_inactive(false);
+        }
+        ui.add(button)
     })
     .inner
 }

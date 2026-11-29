@@ -28,12 +28,14 @@ impl State {
     }
     fn composer_send_controls(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             if self.model == super::ModelLifecycle::Stopped {
                 let can_reload = !self.preview && !self.updates_installing();
                 if ui
                     .add_enabled(
                         can_reload,
                         controls::primary_button(ui, "Reload model")
+                            .corner_radius(18)
                             .min_size(egui::vec2(0.0, 36.0)),
                     )
                     .clicked()
@@ -76,22 +78,19 @@ impl State {
                 if response.clicked() {
                     self.queue_draft();
                 }
-                if self.active_conversation_busy() {
-                    let stop_icon = egui::Atom::paint(egui::Vec2::splat(13.0), |ui, args| {
-                        super::icons::paint_stop_square(ui, args.rect, args.fallback_text_color);
-                    });
-                    if ui
-                        .add(
-                            egui::Button::new((stop_icon, controls::strong_text(ui, "Stop", 14.0)))
-                                .gap(7.0)
-                                .min_size(egui::vec2(0.0, 36.0))
-                                .corner_radius(10),
-                        )
-                        .accessible_name("Stop")
-                        .clicked()
-                    {
-                        self.stop_generation();
-                    }
+                if self.active_conversation_busy()
+                    && controls::primary_circle_icon_button(
+                        ui,
+                        true,
+                        36.0,
+                        18,
+                        super::icons::paint_stop_square,
+                    )
+                    .accessible_name("Stop")
+                    .on_hover_text("Stop response · Escape")
+                    .clicked()
+                {
+                    self.stop_generation();
                 }
             } else {
                 let has_content =
@@ -99,14 +98,15 @@ impl State {
                 let vision_ok = !self.has_unsent_or_history_media() || self.vision_available;
                 let can_send =
                     self.model == super::ModelLifecycle::Ready && has_content && vision_ok;
-                let response = ui
-                    .add_enabled(
-                        can_send,
-                        controls::primary_icon_button(ui, "Send", super::icons::paint_arrow_up)
-                            .min_size(egui::vec2(0.0, 36.0)),
-                    )
-                    .accessible_name("Send  ↑")
-                    .on_hover_text("Send message · Enter");
+                let response = controls::primary_circle_icon_button(
+                    ui,
+                    can_send,
+                    36.0,
+                    18,
+                    super::icons::paint_arrow_up,
+                )
+                .accessible_name("Send  ↑")
+                .on_hover_text("Send message · Enter");
                 let response =
                     if self.model == super::ModelLifecycle::Ready && has_content && !vision_ok {
                         response.on_disabled_hover_text(
@@ -183,34 +183,14 @@ impl State {
                 let frame_response = egui::Frame::new()
                     .fill(fill)
                     .shadow(ui.visuals().popup_shadow)
-                    .corner_radius(14)
+                    .corner_radius(22)
                     .inner_margin(14)
                     .show(ui, |ui| {
-                        let label = self.context_toolbar(ui);
                         self.composer_attachments(ui);
-                        let response = self.composer_editor(ui, label.id);
+                        let response = self.composer_editor(ui);
                         self.composer_enter(ui, &response);
-                        let divider_rect = ui
-                            .allocate_exact_size(
-                                egui::vec2(ui.available_width(), 1.0),
-                                egui::Sense::hover(),
-                            )
-                            .0;
-                        let divider_color = if super::appearance::is_high_contrast(ui.visuals()) {
-                            ui.visuals().widgets.noninteractive.bg_stroke.color
-                        } else {
-                            ui.visuals()
-                                .widgets
-                                .noninteractive
-                                .bg_stroke
-                                .color
-                                .gamma_multiply(0.55)
-                        };
-                        ui.painter().line_segment(
-                            [divider_rect.left_center(), divider_rect.right_center()],
-                            egui::Stroke::new(1.0, divider_color),
-                        );
-                        ui.add_space(2.0);
+                        self.context_guidance_if_needed(ui);
+                        ui.add_space(4.0);
                         self.composer_actions(ui);
                         response.has_focus()
                     });
@@ -226,26 +206,15 @@ impl State {
                 };
                 ui.painter().rect_stroke(
                     frame_response.response.rect,
-                    14.0,
+                    22.0,
                     border,
                     egui::StrokeKind::Inside,
                 );
-                if focused && !super::appearance::is_high_contrast(ui.visuals()) {
-                    ui.painter().rect_stroke(
-                        frame_response.response.rect.expand(1.0),
-                        15.0,
-                        egui::Stroke::new(
-                            2.0,
-                            super::appearance::accent_color(ui.visuals()).gamma_multiply(0.18),
-                        ),
-                        egui::StrokeKind::Outside,
-                    );
-                }
                 self.composer_feedback(ui);
             });
         });
     }
-    fn composer_editor(&mut self, ui: &mut egui::Ui, label: egui::Id) -> egui::Response {
+    fn composer_editor(&mut self, ui: &mut egui::Ui) -> egui::Response {
         // A pasted manuscript must not push the transcript and
         // Send/Stop controls outside the window. TextEdit keeps
         // the caret visible within this native scroll area.
@@ -254,7 +223,7 @@ impl State {
             .max_height((ui.ctx().content_rect().height() * 0.24).clamp(64.0, 160.0))
             .show(ui, |ui| {
                 let output = self.composer_text_edit(ui);
-                self.track_composer_editor(ui, output, label)
+                self.track_composer_editor(ui, output)
             });
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
@@ -280,7 +249,7 @@ impl State {
             )))
             .id(id)
             .hint_text(hint)
-            .desired_rows(3)
+            .desired_rows(2)
             .desired_width(f32::INFINITY)
             .frame(egui::Frame::NONE)
             .return_key(Some(egui::KeyboardShortcut::new(
@@ -321,9 +290,8 @@ impl State {
         &mut self,
         ui: &egui::Ui,
         mut output: egui::text_edit::TextEditOutput,
-        label: egui::Id,
     ) -> (egui::Response, Option<egui::Rect>) {
-        let response = output.response.response.labelled_by(label);
+        let response = output.response.response.accessible_name("Message");
         if response.changed() {
             self.touch_conversation(self.active_conversation);
         }
@@ -404,13 +372,16 @@ impl State {
         // Keep the send group out of a narrow remainder beside
         // the audio controls, including with the collapsed rail.
         let separate_send_row = ui.available_width()
-            < if self.active_conversation_busy() {
-                480.0
-            } else {
+            < if self.active_conversation_busy() || self.speaking {
                 420.0
+            } else {
+                360.0
             };
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             self.attachment_menu_button(ui);
+            self.thinking_button(ui);
+            self.context_ring_button(ui);
             self.read_aloud_controls(ui);
             if !separate_send_row {
                 self.composer_send_controls(ui);
