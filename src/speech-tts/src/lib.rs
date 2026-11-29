@@ -517,12 +517,12 @@ impl Synthesizer {
             .map_err(|error| SynthesisStage::BaseModel.failure(error))
     }
 
-    fn voice<C, O>(
+    fn acquire_voice<C, O>(
         &mut self,
         profile: &str,
         cancel: &std::cell::RefCell<C>,
         observe: Option<&std::cell::RefCell<&mut O>>,
-    ) -> io::Result<&mut Voice>
+    ) -> io::Result<(&mut Voice, &mut rust_codec::Codec)>
     where
         C: FnMut() -> io::Result<()>,
         O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
@@ -536,7 +536,7 @@ impl Synthesizer {
             threads: encoded_threads,
         } = self;
         let (threads, explicit_threads) = decode_synthesizer_threads(*encoded_threads);
-        voices.get_or_acquire(
+        let voice = voices.get_or_acquire(
             profile,
             design,
             || {
@@ -638,7 +638,8 @@ impl Synthesizer {
                 )?;
                 Ok(voice_parts)
             },
-        )
+        )?;
+        Ok((voice, codec))
     }
 
     /// Generate a complete clip using the voice selected by its description.
@@ -814,15 +815,8 @@ impl Synthesizer {
         };
         let synthesizer = &mut *guard.synthesizer;
         let result = (|| {
-            let _ = synthesizer.voice(profile, &cancel_ref, observe)?;
-            let Self {
-                voices,
-                codec,
-                threads: encoded_threads,
-                ..
-            } = synthesizer;
-            let (_, explicit_threads) = decode_synthesizer_threads(*encoded_threads);
-            let (_, voice) = voices.selected.as_mut().ok_or_else(invalid_audio)?;
+            let (_, explicit_threads) = decode_synthesizer_threads(synthesizer.threads);
+            let (voice, codec) = synthesizer.acquire_voice(profile, &cancel_ref, observe)?;
             (cancel_ref.borrow_mut())()
                 .map_err(|error| SynthesisStage::CodecPriming.failure(error))?;
             if let Some(observe) = observe {

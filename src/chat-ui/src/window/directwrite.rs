@@ -114,42 +114,39 @@ impl GalleyRowIndexCache {
         let key = Arc::as_ptr(galley).addr();
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let hit = self.entries.get_mut(&key).is_some_and(|(used, weak, _)| {
-            let alive = weak
+        if let Some((used, weak, starts)) = self.entries.get_mut(&key)
+            && weak
                 .upgrade()
-                .is_some_and(|strong| Arc::ptr_eq(&strong, galley));
-            if alive {
-                *used = tick;
-            }
-            alive
-        });
-        if !hit {
-            prune_weak_cache(
-                &mut self.entries,
-                MAX_GALLEY_INDEX_ENTRIES,
-                tick,
-                |(_, weak, _)| weak.strong_count() > 0,
-                |(used, _, _)| *used,
-            );
-            let mut starts = Vec::with_capacity(galley.rows.len());
-            let mut byte_offset = 0_usize;
-            for placed_row in &galley.rows {
-                starts.push(byte_offset);
-                for glyph in &placed_row.glyphs {
-                    byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
-                }
-                if placed_row.ends_with_newline {
-                    byte_offset = byte_offset.saturating_add(1);
-                }
-            }
-            self.entries.insert(
-                key,
-                (tick, Arc::downgrade(galley), starts.into_boxed_slice()),
-            );
+                .is_some_and(|strong| Arc::ptr_eq(&strong, galley))
+        {
+            *used = tick;
+            return starts;
         }
-        self.entries
-            .get(&key)
-            .map_or(&[], |(_, _, starts)| starts.as_ref())
+
+        prune_weak_cache(
+            &mut self.entries,
+            MAX_GALLEY_INDEX_ENTRIES,
+            tick,
+            |(_, weak, _)| weak.strong_count() > 0,
+            |(used, _, _)| *used,
+        );
+        let mut starts = Vec::with_capacity(galley.rows.len());
+        let mut byte_offset = 0_usize;
+        for placed_row in &galley.rows {
+            starts.push(byte_offset);
+            for glyph in &placed_row.glyphs {
+                byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
+            }
+            if placed_row.ends_with_newline {
+                byte_offset = byte_offset.saturating_add(1);
+            }
+        }
+        let (_, _, starts) = self
+            .entries
+            .entry(key)
+            .insert_entry((tick, Arc::downgrade(galley), starts.into_boxed_slice()))
+            .into_mut();
+        starts
     }
 }
 
@@ -203,48 +200,36 @@ impl GalleyLayoutCache {
     ) -> &mut CachedGalleyLayout {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let hit = self.entries.get_mut(&key).is_some_and(|entry| {
-            let alive = entry
+        if let Some(entry) = self.entries.get_mut(&key)
+            && entry
                 .galley
                 .upgrade()
-                .is_some_and(|strong| Arc::ptr_eq(&strong, galley));
-            if alive {
-                entry.last_used_tick = tick;
-            }
-            alive
-        });
-        if !hit {
-            self.entries.remove(&key);
-            prune_weak_cache(
-                &mut self.entries,
-                MAX_GALLEY_LAYOUT_ENTRIES,
-                tick,
-                |entry| entry.galley.strong_count() > 0,
-                |entry| entry.last_used_tick,
-            );
-            let rows: Vec<Option<CachedRowLayout>> = (0..galley.rows.len()).map(|_| None).collect();
-            return &mut self
-                .entries
-                .entry(key)
-                .or_insert_with(|| GalleyLayoutEntry {
-                    last_used_tick: tick,
-                    galley: Arc::downgrade(galley),
-                    layout: CachedGalleyLayout {
-                        rows: rows.into_boxed_slice(),
-                    },
-                })
-                .layout;
+                .is_some_and(|strong| Arc::ptr_eq(&strong, galley))
+        {
+            entry.last_used_tick = tick;
+            return &mut entry.layout;
         }
+
+        self.entries.remove(&key);
+        prune_weak_cache(
+            &mut self.entries,
+            MAX_GALLEY_LAYOUT_ENTRIES,
+            tick,
+            |entry| entry.galley.strong_count() > 0,
+            |entry| entry.last_used_tick,
+        );
+        let rows: Vec<Option<CachedRowLayout>> = (0..galley.rows.len()).map(|_| None).collect();
         &mut self
             .entries
             .entry(key)
-            .or_insert_with(|| GalleyLayoutEntry {
+            .insert_entry(GalleyLayoutEntry {
                 last_used_tick: tick,
                 galley: Arc::downgrade(galley),
                 layout: CachedGalleyLayout {
-                    rows: Box::default(),
+                    rows: rows.into_boxed_slice(),
                 },
             })
+            .into_mut()
             .layout
     }
 }
