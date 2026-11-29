@@ -15,10 +15,10 @@ const FIXTURES: &str = "tools/native-reference/fixtures";
 const PIN_MISMATCH: &str = "Hosted capture tools differ from reviewed source/revision pins.";
 const BINARY_NAMES: [&str; 2] = ["swift-ptq1-reference.exe", "swift_model_check.exe"];
 const BINARY_LIMIT: u64 = 134_217_728;
-const COMPILER_VERSION: &str = "rustc 1.102.0-nightly (6c709eb42 2026-11-25)\n\
+const COMPILER_VERSION: &str = "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\n\
 binary: rustc\n\
-commit-hash: 6c709eb428d472a3c3d93681c1ba37d44a1c27cf\n\
-commit-date: 2026-11-25\n\
+commit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\n\
+commit-date: 2026-11-28\n\
 host: aarch64-pc-windows-msvc\n\
 release: 1.102.0-nightly\n\
 LLVM version: 23.1.6";
@@ -202,7 +202,7 @@ fn receipt(
         || receipt["RunnerRevision"] != revision
         || receipt["CollectorLanguage"] != "rust"
         || receipt["CollectorSourcePath"] != COLLECTOR
-        || receipt["RustToolchain"] != "nightly-2026-11-26-aarch64-pc-windows-msvc"
+        || receipt["RustToolchain"] != "nightly-2026-11-29-aarch64-pc-windows-msvc"
     {
         return Err(PIN_MISMATCH.into());
     }
@@ -327,7 +327,7 @@ mod tests {
             let original = json!({
                 "SchemaVersion":3, "RunnerRevision":revision, "CollectorLanguage":"rust", "CollectorSourcePath":super::COLLECTOR,
                 "BuildFeatures":["parallel-rows"], "CheckerFeatures":["parallel-rows"], "SupportedRowWorkers":[1,4],
-                "RustToolchain":"nightly-2026-11-26-aarch64-pc-windows-msvc", "NativeSource":pins["nativeSource"], "RustSource":pins["rustSource"],
+                "RustToolchain":"nightly-2026-11-29-aarch64-pc-windows-msvc", "NativeSource":pins["nativeSource"], "RustSource":pins["rustSource"],
                 "CollectorSourceSha256":sha256(source), "AbiControlSha256":sha256(abi), "AbiProvenanceSha256":sha256(provenance),
                 "Files":binary_inventory(),
                 "Compiler":{"RustcVerbose":super::COMPILER_VERSION,"Sha256":"b".repeat(64),"LinkerSha256":"c".repeat(64)}
@@ -460,7 +460,7 @@ mod tests {
             ),
             (
                 "RustcVerbose",
-                json!(super::COMPILER_VERSION.replace("6c709eb42", "000000000")),
+                json!(super::COMPILER_VERSION.replace("6181cc4f0", "000000000")),
             ),
             (
                 "RustcVerbose",

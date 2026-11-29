@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "775443f07ab60a3ed9e7880cd1eb3f5b33d4bbec",
+  "sourceRevision": "39cd7efe76e3b93db8d6da0ae135f888ee5842a2",
   "exclusions": [
     {
       "path": ".git",
@@ -94,7 +94,7 @@
     {
       "path": ".github/workflows/hexagon-qualification.yml",
       "bytes": 31184,
-      "sha256": "7ec8c6c1227310a6f589b73e05a7c1a97be2d5fcd4fb52caae27c279ce84199f",
+      "sha256": "4fb9c40ac50762786298150491fdbca5a6832d331f47cd2dda0e69ac12b3053d",
       "family": "hexagon-windows-abi"
     },
     {
@@ -202,7 +202,7 @@
     {
       "path": "tools/bonsai/src/native_startup.rs",
       "bytes": 38082,
-      "sha256": "f051215ae7831f8d12103d9de34031f465ab3861fbe644f81898dfd896515f26",
+      "sha256": "89e148235aa78d76a9ea060dac6524d0c1aa39bbb565649f499e613eb8c0b6c7",
       "family": "compiler-provisioning"
     },
     {
@@ -214,7 +214,7 @@
     {
       "path": "tools/bonsai/src/ptq1_capture.rs",
       "bytes": 20958,
-      "sha256": "971e621a0e6ea1ede37ce76516c6ede1a743f086b2e34d7f77aacdb295ccbc93",
+      "sha256": "82e5193e174b66a450887352c8c4657effecac9c928732e6a7687e144da22896",
       "family": "publisher-runtime"
     },
     {
@@ -244,7 +244,7 @@
     {
       "path": "tools/hexagon/public-qaic.lock.json",
       "bytes": 3123,
-      "sha256": "8ec6a841d0a04a4f0cc798947e995e31e820bf0961335392a954b158b203da99",
+      "sha256": "9ebf6fcaab02e1f1944886b687dd1cb9d8ce1271af9801d1dbc1f4c06f5831bc",
       "family": "hexagon-qaic"
     },
     {
