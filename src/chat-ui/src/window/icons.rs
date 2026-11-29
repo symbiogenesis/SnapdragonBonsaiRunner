@@ -153,30 +153,30 @@ pub(super) fn paint_sidebar_toggle(ui: &egui::Ui, rect: Rect, color: Color32, hi
 }
 
 pub(super) fn paint_settings_gear(ui: &egui::Ui, rect: Rect, color: Color32) {
-    const DIRECTIONS: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
-        (0.0, 1.0),
-        (-FRAC_1_SQRT_2, FRAC_1_SQRT_2),
-        (-1.0, 0.0),
-        (-FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
-        (0.0, -1.0),
-        (FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
-    ];
     let g = Grid::fit(rect, 16.0);
     let painter = ui.painter_at(rect);
     let center = g.pt(8.0, 8.0);
-    let ring_stroke = g.stroke(1.35, color);
-    let tooth_stroke = g.stroke(1.65, color);
-    painter.circle_stroke(center, g.len(2.15), ring_stroke);
-    painter.circle_stroke(center, g.len(4.65), ring_stroke);
-    for (dx, dy) in DIRECTIONS {
-        let dir = egui::vec2(dx, dy);
-        painter.line_segment(
-            [center + dir * g.len(4.65), center + dir * g.len(6.6)],
-            tooth_stroke,
-        );
+    let stroke = g.stroke(1.3, color);
+    painter.circle_stroke(center, g.len(2.15), stroke);
+
+    let r_inner = g.len(4.8);
+    let r_outer = g.len(6.7);
+    let mut points = Vec::with_capacity(30);
+    for tooth in 0..6_u8 {
+        let base =
+            -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (f32::from(tooth) / 6.0);
+        for (offset_deg, radius) in [
+            (-30.0_f32, r_inner),
+            (-16.5, r_inner),
+            (-11.5, r_outer),
+            (11.5, r_outer),
+            (16.5, r_inner),
+        ] {
+            let (sin, cos) = (base + offset_deg.to_radians()).sin_cos();
+            points.push(center + egui::vec2(cos, sin) * radius);
+        }
     }
+    painter.add(Shape::closed_line(points, stroke));
 }
 
 pub(super) fn paint_speaker(ui: &egui::Ui, rect: Rect, color: Color32) {
@@ -290,24 +290,89 @@ pub(super) fn paint_history_calendar(
     }
 }
 
-pub(super) fn paint_lock(ui: &egui::Ui, rect: Rect, color: Color32, body_fill: Color32) {
+pub(super) fn paint_lock(ui: &egui::Ui, rect: Rect, color: Color32) {
     let g = Grid::fit(rect, 14.0);
     let stroke = g.stroke(1.3, color);
     let painter = ui.painter_at(rect);
     painter.rect_stroke(
-        g.rect(4.6, 1.8, 11.4, 8.4),
-        g.len(3.4),
+        g.rect(2.8, 7.2, 13.2, 14.2),
+        g.len(1.8),
         stroke,
         egui::StrokeKind::Middle,
     );
-    painter.rect(
-        g.rect(3.0, 6.8, 13.0, 14.0),
-        g.len(1.8),
-        body_fill,
-        stroke,
-        egui::StrokeKind::Inside,
+    let mut shackle = Vec::with_capacity(15);
+    shackle.push(g.pt(5.2, 7.2));
+    for step in 0..=12_u8 {
+        let angle = std::f32::consts::PI + std::f32::consts::PI * (f32::from(step) / 12.0);
+        let (sin, cos) = angle.sin_cos();
+        shackle.push(g.pt(2.8_f32.mul_add(cos, 8.0), 2.8_f32.mul_add(sin, 4.8)));
+    }
+    shackle.push(g.pt(10.8, 7.2));
+    painter.add(Shape::line(shackle, stroke));
+    painter.circle_filled(g.pt(8.0, 10.1), g.len(0.9), color);
+    painter.line_segment(
+        [g.pt(8.0, 10.8), g.pt(8.0, 12.1)],
+        g.stroke(1.15, color),
     );
-    painter.circle_filled(g.pt(8.0, 10.4), g.len(1.0), color);
+}
+
+pub(super) fn paint_brain(ui: &egui::Ui, rect: Rect, color: Color32) {
+    let g = Grid::fit(rect, 16.0);
+    let outer_stroke = g.stroke(1.3, color);
+    let inner_stroke = g.stroke(1.15, color);
+    let painter = ui.painter_at(rect);
+    painter.line_segment([g.pt(8.0, 3.0), g.pt(8.0, 13.0)], inner_stroke);
+    for mirror in [false, true] {
+        let px = |x: f32, y: f32| g.pt(if mirror { 16.0 - x } else { x }, y);
+        for [start, c1, c2, end] in [
+            [
+                px(8.0, 3.0),
+                px(7.6, 1.3),
+                px(3.8, 1.4),
+                px(3.6, 4.4),
+            ],
+            [
+                px(3.6, 4.4),
+                px(1.0, 4.9),
+                px(0.9, 9.6),
+                px(3.3, 10.4),
+            ],
+            [
+                px(3.3, 10.4),
+                px(2.2, 14.2),
+                px(6.6, 15.2),
+                px(8.0, 13.0),
+            ],
+        ] {
+            painter.add(CubicBezierShape::from_points_stroke(
+                [start, c1, c2, end],
+                false,
+                Color32::TRANSPARENT,
+                outer_stroke,
+            ));
+        }
+        for [start, c1, c2, end] in [
+            [
+                px(3.6, 4.4),
+                px(4.8, 4.7),
+                px(5.7, 5.4),
+                px(6.0, 6.4),
+            ],
+            [
+                px(8.0, 8.9),
+                px(6.4, 8.9),
+                px(5.3, 9.8),
+                px(5.0, 11.0),
+            ],
+        ] {
+            painter.add(CubicBezierShape::from_points_stroke(
+                [start, c1, c2, end],
+                false,
+                Color32::TRANSPARENT,
+                inner_stroke,
+            ));
+        }
+    }
 }
 
 pub(super) fn paint_pencil(ui: &egui::Ui, rect: Rect, color: Color32) {

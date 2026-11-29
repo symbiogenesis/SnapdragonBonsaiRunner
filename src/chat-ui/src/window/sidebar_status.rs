@@ -262,11 +262,6 @@ fn privacy_icon(ui: &mut egui::Ui) -> egui::Response {
     if !ui.is_rect_visible(lock) {
         return response;
     }
-    super::icons::paint_lock(
-        ui,
-        lock,
-        ui.visuals().weak_text_color(),
-        ui.visuals().window_fill,
-    );
+    super::icons::paint_lock(ui, lock, ui.visuals().weak_text_color());
     response
 }
