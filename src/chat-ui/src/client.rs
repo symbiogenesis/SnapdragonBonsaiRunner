@@ -28,6 +28,7 @@ use std::{
 #[cfg(test)]
 mod cancellation_tests;
 mod continuation;
+mod conversation_search;
 mod effort;
 mod event_queue;
 #[cfg(test)]
@@ -35,6 +36,7 @@ mod memory_tests;
 mod owner_control;
 mod sse;
 
+pub(crate) use conversation_search::SearchSnapshot;
 pub(crate) use event_queue::{
     EventReceiver, EventSender, channel as event_channel,
     channel_with_repaint as event_channel_with_repaint,
@@ -629,6 +631,7 @@ pub(crate) enum Command {
         cognitive: CognitiveOptions,
         system_appendix: Option<Arc<str>>,
         turn_appendix: Option<Arc<str>>,
+        search_conversations: bool,
     },
     NewChat,
     RestoreChat(Vec<Message>),
@@ -638,7 +641,7 @@ pub(crate) enum Command {
     Shutdown,
 }
 
-/// Text-only notifications; no credentials or raw HTTP diagnostics cross this boundary.
+/// Local worker notifications. Credentials and raw HTTP diagnostics stay in the worker.
 #[derive(Clone)]
 pub(crate) enum Event {
     Starting,
@@ -651,6 +654,7 @@ pub(crate) enum Event {
     Ready,
     Text(String),
     Reasoning(String),
+    SearchConversations(std::sync::mpsc::SyncSender<SearchSnapshot>),
     Continuing(u32),
     Complete(Completion),
     Committed(Vec<Message>),
@@ -931,6 +935,7 @@ struct ResponseOptions {
     reset_on_cancel: bool,
     system_appendix: Option<Arc<str>>,
     turn_appendix: Option<Arc<str>>,
+    search_conversations: bool,
     request_logprobs: bool,
     temperature_nudge: f32,
     reasoning_budget_override: Option<u32>,
@@ -1324,6 +1329,7 @@ fn serve_broker(
                 cognitive,
                 system_appendix,
                 turn_appendix,
+                search_conversations,
             }) => {
                 if text.trim().is_empty() && images.is_empty() {
                     continue;
@@ -1342,7 +1348,7 @@ fn serve_broker(
                 });
                 let daisyrose_scale = daisyrose_available.then_some(daisyrose_scale);
                 let residual_projection = residual_available.then_some(residual_projection);
-                let options = ResponseOptions {
+                let mut options = ResponseOptions {
                     max_completion_tokens,
                     enable_thinking,
                     daisyrose_scale,
@@ -1352,6 +1358,7 @@ fn serve_broker(
                     reset_on_cancel: config.native_engine,
                     system_appendix,
                     turn_appendix,
+                    search_conversations,
                     request_logprobs: false,
                     temperature_nudge: 0.0,
                     reasoning_budget_override: None,
@@ -1387,16 +1394,25 @@ fn serve_broker(
                         Some(broker),
                     )
                 } else {
-                    serialize_request_with_options(&pending, &options).and_then(|request| {
-                        generate_with_broker(
-                            config.frontend_port,
-                            key.as_hex(),
-                            request,
-                            commands,
-                            events,
-                            Some(broker),
-                        )
-                    })
+                    conversation_search::first_pass(
+                        &pending,
+                        &mut options,
+                        commands,
+                        events,
+                        |request, on_text, on_reasoning| {
+                            generate_with_stream_hooks(
+                                config.frontend_port,
+                                key.as_hex(),
+                                request,
+                                false,
+                                commands,
+                                Some(broker),
+                                on_text,
+                                on_reasoning,
+                            )
+                        },
+                    )
+                    .map(|(answer, completion, _)| (answer, completion))
                 };
                 finish_turn(
                     history,
@@ -2315,41 +2331,17 @@ fn generate(
     commands: &Receiver<Command>,
     events: &EventSender,
 ) -> Result<(Message, Completion)> {
-    generate_with_broker(port, key, request, commands, events, None)
-}
-
-fn generate_with_broker(
-    port: u16,
-    key: &str,
-    request: Vec<u8>,
-    commands: &Receiver<Command>,
-    events: &EventSender,
-    broker: Option<&OwnedProcess>,
-) -> Result<(Message, Completion)> {
-    let (message, completion, _) =
-        generate_with_options(port, key, request, false, commands, events, broker)?;
-    Ok((message, completion))
-}
-
-fn generate_with_options(
-    port: u16,
-    key: &str,
-    request: Vec<u8>,
-    stop_on_collapse: bool,
-    commands: &Receiver<Command>,
-    events: &EventSender,
-    broker: Option<&OwnedProcess>,
-) -> Result<(Message, Completion, Option<sse::ConfidenceSummary>)> {
     generate_with_stream_hooks(
         port,
         key,
         request,
-        stop_on_collapse,
+        false,
         commands,
-        broker,
+        None,
         &mut |text| events.stream_text(text, false, commands),
         &mut |reasoning| events.stream_text(reasoning, true, commands),
     )
+    .map(|(message, completion, _)| (message, completion))
 }
 
 fn generate_with_stream_hooks(
@@ -4000,6 +3992,7 @@ mod tests {
                     cognitive: super::CognitiveOptions::default(),
                     system_appendix: None,
                     turn_appendix: None,
+                    search_conversations: false,
                 })
                 .is_ok()
         );

@@ -1,4 +1,4 @@
-//! Native Settings surface for persistent instructions and deterministic context cards.
+//! Native Settings surface for conversation search, persistent instructions and context cards.
 use super::{RichText, State, controls, egui, settings_card};
 use crate::context_cards::{
     CardDecision, MAX_CARD_CONTENT_CHARS, MAX_CARD_TITLE_CHARS, MAX_INSTRUCTIONS_CHARS,
@@ -125,6 +125,24 @@ impl State {
                 self.recovery_dirty = true;
                 self.memory_revision = self.memory_revision.wrapping_add(1);
             }
+        });
+
+        ui.add_space(8.0);
+        settings_card(ui, |ui| {
+            self.recovery_dirty |= ui
+                .checkbox(
+                    &mut self.memory.search_conversations,
+                    "Let the model search other conversations",
+                )
+                .changed();
+            ui.label(
+                RichText::new(
+                    "The model can look up useful messages from other conversations in this \
+                     workspace. Searches run on this device.",
+                )
+                .small()
+                .weak(),
+            );
         });
 
         ui.add_space(8.0);

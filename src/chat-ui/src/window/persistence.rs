@@ -1110,6 +1110,10 @@ fn salvage_memory(value: &serde_json::Value) -> crate::context_cards::MemoryStor
         cards,
         token_budget,
         next_card_id,
+        search_conversations: value
+            .get("search_conversations")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or_default(),
     };
     if store.valid() {
         store
@@ -2544,6 +2548,7 @@ mod tests {
     fn salvage_recovers_newer_schema_fields_and_quarantines_original_file() -> io::Result<()> {
         let mut original = state();
         original.input = "Draft from future schema".to_owned();
+        original.memory.search_conversations = true;
         original.transcript.push(Role::User, "Hello".to_owned());
         original
             .transcript
@@ -2562,6 +2567,7 @@ mod tests {
         future["active"]["transcript"]["messages"][0]["future_msg_field"] =
             serde_json::json!("meta");
         future["active"]["committed"][0]["future_wire_field"] = serde_json::json!(123);
+        future["memory"]["future_memory_field"] = serde_json::json!(true);
         let future_bytes = serde_json::to_vec(&future).map_err(io::Error::other)?;
 
         // Strict restore still rejects unknown fields.
@@ -2579,6 +2585,7 @@ mod tests {
         recovered.attach_recovery(crate::recovery::Recovery::open(&directory));
         assert!(recovered.save_conversations);
         assert!(recovered.recovery_quarantine_primary);
+        assert!(recovered.memory.search_conversations);
         assert_eq!(recovered.input, "Draft from future schema");
         assert_eq!(recovered.committed.len(), 2);
         assert!(recovered.transcript.plain_text().contains("Hi there"));

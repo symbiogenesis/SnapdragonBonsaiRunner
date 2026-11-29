@@ -236,6 +236,32 @@ Installed upgrade/rollback acceptance is independent of portable updates.
 | Response controls | Per-conversation settings lock during generation. The composer popup exposes Thinking/Extra effort; advanced reply/adapter controls live in Settings. [Application controls](development-guide.md#conversations-and-response-settings) own defaults and actions. |
 | Stop/retry | No generation elapsed-time cutoff. Response Stop freezes queued updates, wakes network/backpressure waits, and restores readiness without raising a model alert (resetting the warm native session in place via authenticated `/reset`, or automatically restarting a fresh warm instance after confirmed Job teardown on publisher rollback). Explicit model teardown (`StopModel`, such as before installing an update) parks cleanly until `Reload model` or shutdown. Retry/reload requires acknowledged teardown, fresh credentials/diagnostics and repeated artifact/identity/memory admission. Preserve completed turns/newer drafts; never replay or reduce the profile automatically. Completion winning the Stop race must leave transcript and history consistent. |
 | Rejections | Only the exact [broker recovery errors](broker-policy.md#native-client-completion-and-recovery) retain readiness and restore input. Other disconnects require explicit Retry and identify no token/memory cause. |
+
+### Model-initiated conversation search
+
+Enable **Let the model search other conversations** in **Settings → Memory**.
+The setting starts off and follows encrypted workspace saving. When enabled,
+the model may request one keyword lookup before answering or during the first
+Extra effort pass. A reply that needs no search uses the usual number of model
+passes. The lookup is read-only and runs on this device.
+
+Search uses visible sent messages and committed replies in the current
+workspace, including restored conversations. It excludes the conversation
+that owns the request, even when generation continues in the background.
+Drafts, deleted conversations, attachments, intermediate work and hidden
+reasoning are outside the search corpus.
+
+The worker ranks Unicode keyword matches by nearby term coverage and title
+relevance. It examines up to 8 MiB across 32,768 recent message candidates
+and takes the beginning and end of messages over 64 KiB. It can return up to
+four 640-byte excerpts, with at most two per conversation, labeled with the
+conversation title, local ID, message number and role. No persistent index
+is created. A verified complete lookup command is handled privately by the
+client, using the existing chat request format. Excerpts go into a temporary
+user-message appendix as quoted evidence. The query and appendix stay out of
+committed history. The final answer is committed normally and may cite or
+quote that evidence. A context or request-size rejection introduced by search
+lets the original request proceed without the added context.
 | Alerts | One shared native panel selects among setup/model/saving/speech/audio/update failures. Each has a two-line summary, an `×` dismiss control and source-specific actions. Details provides a bounded scrollable modal; Copy error copies the complete message. Successful progress stays separate. Offline or no-internet update failures are excluded from this shared panel and appear only as a small inline notice inside the Settings update area. |
 
 Markdown parsing and offline SVG rasterization use the same persistent [offline native sandbox worker](sandboxing.md#markdown-parser-worker),

@@ -1,9 +1,11 @@
 //! Bounded opt-in planning, drafting and review above the unchanged broker API.
 
+#[cfg(test)]
+use super::serialize_request_with_options;
 use super::{
     Command, Completion, Event, EventSender, ExtraEffortStrategy, Failure, MAX_REQUEST, Message,
     PromptReuse, ResponseOptions, Result, check_commands, generate_with_stream_hooks, notify,
-    request_byte_limit, serialize_request_with_options, sse::ConfidenceSummary,
+    request_byte_limit, sse::ConfidenceSummary,
 };
 use bonsai_windows_process::OwnedProcess;
 use std::{borrow::Cow, sync::mpsc::Receiver};
@@ -221,7 +223,7 @@ fn run_with_detailed(
 }
 
 struct EffortRunner<'a, G, S> {
-    options: &'a ResponseOptions,
+    options: ResponseOptions,
     auto_continue: bool,
     context_tokens: usize,
     prompt_reuse: PromptReuse,
@@ -265,20 +267,26 @@ where
     fn run_stage(
         &mut self,
         stage_messages: &[Message],
-        stage_options: &ResponseOptions,
+        mut stage_options: ResponseOptions,
         stop_on_collapse: bool,
         allow_continue: bool,
     ) -> Result<(Message, Completion, Option<ConfidenceSummary>)> {
-        let request = serialize_request_with_options(stage_messages, stage_options)?;
-        let (msg, completion, conf) = {
-            let commands = self.commands;
-            let events = self.events;
-            let mut on_text =
-                |delta: Cow<'_, str>| -> Result<()> { events.stream_text(delta, false, commands) };
-            let mut on_reasoning =
-                |delta: Cow<'_, str>| -> Result<()> { events.stream_text(delta, true, commands) };
-            (self.generate)(request, stop_on_collapse, &mut on_text, &mut on_reasoning)?
-        };
+        let (msg, completion, conf) = super::conversation_search::first_pass(
+            stage_messages,
+            &mut stage_options,
+            self.commands,
+            self.events,
+            |request, on_text, on_reasoning| {
+                (self.generate)(request, stop_on_collapse, on_text, on_reasoning)
+            },
+        )?;
+        self.options.search_conversations = false;
+        self.options
+            .system_appendix
+            .clone_from(&stage_options.system_appendix);
+        self.options
+            .turn_appendix
+            .clone_from(&stage_options.turn_appendix);
         if !allow_continue || completion != Completion::TokenLimit {
             return Ok((msg, completion, conf));
         }
@@ -287,7 +295,7 @@ where
         let (stitched, cont_completion) = super::continuation::continue_after_token_limit(
             stage_messages,
             msg,
-            stage_options,
+            &stage_options,
             self.context_tokens,
             self.prompt_reuse,
             self.commands,
@@ -310,7 +318,8 @@ where
              approaches. Use at most 300 words of visible notes. Do not write the final answer yet.",
             &[],
         )?;
-        let (plan, completion, _) = self.run_stage(&plan_messages, self.options, false, false)?;
+        let (plan, completion, _) =
+            self.run_stage(&plan_messages, self.options.clone(), false, false)?;
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             notify(
@@ -338,8 +347,12 @@ where
                 body: plan.content.as_ref(),
             }],
         )?;
-        let (draft, completion, _) =
-            self.run_stage(&draft_messages, self.options, false, self.auto_continue)?;
+        let (draft, completion, _) = self.run_stage(
+            &draft_messages,
+            self.options.clone(),
+            false,
+            self.auto_continue,
+        )?;
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             return self.retain_answer(
@@ -373,8 +386,12 @@ where
                 },
             ],
         )?;
-        let (revision, completion, _) =
-            self.run_stage(&review_messages, self.options, false, self.auto_continue)?;
+        let (revision, completion, _) = self.run_stage(
+            &review_messages,
+            self.options.clone(),
+            false,
+            self.auto_continue,
+        )?;
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             return self.retain_answer(
@@ -405,7 +422,7 @@ where
             ..self.options.clone()
         };
         let (draft_a, comp_a, conf_a) =
-            self.run_stage(pending, &opt_a, false, self.auto_continue)?;
+            self.run_stage(pending, opt_a, false, self.auto_continue)?;
         check_commands(self.commands)?;
         if draft_a.content.trim().is_empty() {
             return Err(Failure::Rejected(
@@ -432,7 +449,7 @@ where
             ..self.options.clone()
         };
         let stop_b = self.options.cognitive_controls && self.options.reset_on_cancel;
-        let draft_b_outcome = match self.run_stage(pending, &opt_b, stop_b, false) {
+        let draft_b_outcome = match self.run_stage(pending, opt_b, stop_b, false) {
             Ok((draft_b, comp_b, conf_b)) => {
                 check_commands(self.commands)?;
                 if comp_b == Completion::Finished
@@ -488,7 +505,7 @@ where
             ],
         )?;
         let (synthesis, comp_s, _) =
-            self.run_stage(&synth_messages, &opt_synth, false, self.auto_continue)?;
+            self.run_stage(&synth_messages, opt_synth, false, self.auto_continue)?;
         check_commands(self.commands)?;
         if comp_s == Completion::TokenLimit || synthesis.content.trim().is_empty() {
             return self.retain_answer(
@@ -526,7 +543,7 @@ where
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
     EffortRunner {
-        options,
+        options: options.clone(),
         auto_continue,
         context_tokens,
         prompt_reuse,

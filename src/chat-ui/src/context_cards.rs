@@ -53,7 +53,7 @@ impl ContextCard {
     }
 }
 
-/// Persisted instructions and bounded card deck shared across conversations on this device.
+/// Device workspace memory preferences, standing instructions and bounded card deck.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MemoryStore {
@@ -65,6 +65,8 @@ pub(crate) struct MemoryStore {
     pub(crate) token_budget: usize,
     #[serde(default)]
     pub(crate) next_card_id: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) search_conversations: bool,
 }
 
 impl Default for MemoryStore {
@@ -74,6 +76,7 @@ impl Default for MemoryStore {
             cards: Vec::new(),
             token_budget: DEFAULT_TOKEN_BUDGET,
             next_card_id: 0,
+            search_conversations: false,
         }
     }
 }
@@ -178,6 +181,7 @@ impl MemoryStore {
             && self.cards.is_empty()
             && self.token_budget == DEFAULT_TOKEN_BUDGET
             && self.next_card_id == 0
+            && !self.search_conversations
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -253,6 +257,10 @@ impl MemoryStore {
     }
 
     pub(crate) fn resolve(&self, history: &[Message], draft: &str) -> ResolvedMemory {
+        if self.persistent_instructions.is_empty() && self.cards.is_empty() {
+            return ResolvedMemory::default();
+        }
+
         let mut resolved = ResolvedMemory {
             reports: vec![
                 CardReport {
@@ -393,6 +401,30 @@ mod tests {
         assert_eq!(resolved.triggered_appendix, None);
         assert_eq!(resolved.estimated_tokens, 0);
         assert!(!resolved.instructions_included);
+    }
+
+    #[test]
+    fn conversation_search_is_opt_in_and_does_not_resolve_as_memory() -> serde_json::Result<()> {
+        let old = serde_json::json!({"persistent_instructions": "", "token_budget": 1024});
+        let mut store: MemoryStore = serde_json::from_value(old)?;
+        assert!(!store.search_conversations);
+        assert!(
+            serde_json::to_value(&store)?
+                .get("search_conversations")
+                .is_none()
+        );
+
+        store.search_conversations = true;
+        assert!(!store.is_default_empty());
+        assert_eq!(
+            store.resolve(&[user_msg("earlier message")], "draft"),
+            ResolvedMemory::default()
+        );
+        assert_eq!(
+            serde_json::from_value::<MemoryStore>(serde_json::to_value(&store)?)?,
+            store
+        );
+        Ok(())
     }
 
     #[test]
