@@ -105,20 +105,27 @@ impl State {
     }
 
     pub(super) fn read_aloud_controls(&mut self, ui: &mut egui::Ui) {
-        let mut enabled = self.streaming_read_aloud;
-        if ui
-            .add_enabled(
-                self.speech_output || enabled,
-                egui::Checkbox::new(&mut enabled, "Always Read Aloud"),
-            )
-            .on_hover_text("Read new responses in short chunks using your Voice profile. Speaker buttons can replay completed responses at any time.")
-            .changed()
-        {
-            self.toggle_streaming_read_aloud();
-        }
-        if self.speaking && ui.button("Stop speech").clicked() {
-            self.stop_speech();
-        }
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 36.0;
+            let mut enabled = self.streaming_read_aloud;
+            if ui
+                .add_enabled(
+                    self.speech_output || enabled,
+                    egui::Checkbox::new(&mut enabled, "Always Read Aloud"),
+                )
+                .on_hover_text("Read new responses in short chunks using your Voice profile. Speaker buttons can replay completed responses at any time.")
+                .changed()
+            {
+                self.toggle_streaming_read_aloud();
+            }
+            if self.speaking
+                && ui
+                    .add(super::controls::action_button("Stop speech"))
+                    .clicked()
+            {
+                self.stop_speech();
+            }
+        });
     }
 }
 

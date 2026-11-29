@@ -380,7 +380,6 @@ pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static
 }
 
 /// Primary action with a trailing vector icon (used by Send and Queue).
-#[allow(dead_code, reason = "Wired in Step 5 composer buttons.")]
 pub(super) fn primary_icon_button(
     ui: &egui::Ui,
     text: &str,

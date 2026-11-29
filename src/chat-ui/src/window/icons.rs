@@ -81,7 +81,6 @@ pub(super) fn paint_plus(ui: &egui::Ui, rect: Rect, color: Color32) {
     painter.line_segment([g.pt(8.0, 3.0), g.pt(8.0, 13.0)], stroke);
 }
 
-#[allow(dead_code, reason = "Wired in Step 3/5 primary icon buttons.")]
 pub(super) fn paint_arrow_up(ui: &egui::Ui, rect: Rect, color: Color32) {
     let g = Grid::fit(rect, 14.0);
     let stroke = g.stroke(1.65, color);

@@ -53,8 +53,10 @@ impl State {
                 let response = ui
                     .add_enabled(
                         can_queue,
-                        controls::primary_button(ui, "Queue  ↑").min_size(egui::vec2(0.0, 36.0)),
+                        controls::primary_icon_button(ui, "Queue", super::icons::paint_arrow_up)
+                            .min_size(egui::vec2(0.0, 36.0)),
                     )
+                    .accessible_name("Queue  ↑")
                     .on_hover_text("Queue message · Enter");
                 let response = if queue_full && has_content {
                     response.on_disabled_hover_ui(|ui| {
@@ -75,9 +77,8 @@ impl State {
                     self.queue_draft();
                 }
                 if self.active_conversation_busy() {
-                    let stop_icon = egui::Atom::paint(egui::Vec2::splat(10.0), |ui, args| {
-                        ui.painter()
-                            .rect_filled(args.rect, 2.0, args.fallback_text_color);
+                    let stop_icon = egui::Atom::paint(egui::Vec2::splat(13.0), |ui, args| {
+                        super::icons::paint_stop_square(ui, args.rect, args.fallback_text_color);
                     });
                     if ui
                         .add(
@@ -101,8 +102,10 @@ impl State {
                 let response = ui
                     .add_enabled(
                         can_send,
-                        controls::primary_button(ui, "Send  ↑").min_size(egui::vec2(0.0, 36.0)),
+                        controls::primary_icon_button(ui, "Send", super::icons::paint_arrow_up)
+                            .min_size(egui::vec2(0.0, 36.0)),
                     )
+                    .accessible_name("Send  ↑")
                     .on_hover_text("Send message · Enter");
                 let response =
                     if self.model == super::ModelLifecycle::Ready && has_content && !vision_ok {
