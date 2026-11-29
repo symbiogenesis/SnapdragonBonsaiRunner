@@ -81,6 +81,11 @@ mod svg_fence;
 #[cfg(test)]
 mod tests;
 mod transcript;
+#[allow(
+    unsafe_code,
+    reason = "Audited UI-thread native Windows taskbar and window icon installation using borrowed eframe window handles."
+)]
+mod window_icon;
 
 mod updates;
 mod wheel_scroll;
@@ -259,6 +264,7 @@ struct State {
     conversation_notice: Option<ConversationNotice>,
     recovery: Option<crate::recovery::Recovery>,
     placement: Option<placement::Placement>,
+    window_icons: Option<window_icon::WindowIcons>,
     save_conversations: bool,
     recovery_dirty: bool,
     recovery_flush_now: bool,
@@ -453,6 +459,7 @@ impl State {
             conversation_notice: None,
             recovery: None,
             placement: None,
+            window_icons: None,
             save_conversations: false,
             recovery_dirty: false,
             recovery_flush_now: false,
@@ -3674,6 +3681,9 @@ impl eframe::App for State {
             self.repaint_ctx = Some(ctx.clone());
         }
         let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if let Some(icons) = &mut self.window_icons {
+            icons.sync_dpi(frame);
+        }
         self.poll_placement(frame, close_requested);
         let was_ready = self.model.ready();
         let was_busy = self.model.busy();
@@ -3763,20 +3773,20 @@ impl State {
     }
 }
 
-fn native_options() -> io::Result<eframe::NativeOptions> {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/bonsai.png"))
-        .map_err(io::Error::other)?;
+fn native_options() -> eframe::NativeOptions {
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     directwrite::configure_wgpu(&mut wgpu_options);
-    Ok(eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(icon)
+            // Keep an explicit empty IconData so eframe neither substitutes its built-in
+            // icon nor overwrites our DPI-scaled resource icons via GetActiveWindow().
+            .with_icon(egui::IconData::default())
             .with_inner_size([1080.0, 780.0])
             .with_min_inner_size([480.0, 480.0]),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
         ..eframe::NativeOptions::default()
-    })
+    }
 }
 
 fn open_persisted_stores(
@@ -3806,14 +3816,18 @@ fn run_native_window(
     appearance::prepare_fonts();
     eframe::run_native(
         title,
-        native_options()?,
+        native_options(),
         Box::new(move |cc| {
+            // Install taskbar and window icons before `build` can show the window via placement.
+            let window_icons = window_icon::WindowIcons::install(cc);
             graphics::install(cc);
             directwrite::install(cc);
             configure(&cc.egui_ctx);
             let (commands, _incoming) = mpsc::channel();
             let (_events, incoming_events) = client::event_channel();
-            Ok(Box::new(build(cc, commands, incoming_events)))
+            let mut state = build(cc, commands, incoming_events);
+            state.window_icons = window_icons;
+            Ok(Box::new(state))
         }),
     )
     .map_err(|error| io::Error::other(error.to_string()))

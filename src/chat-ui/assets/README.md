@@ -12,5 +12,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Update-ApplicationIc
 ```
 
 `bonsai.ico` contains 16, 24, 32, 48, 64, 128 and 256 pixel PNG frames for the
-Windows executable resources. `bonsai.png` supplies the same 256 pixel frame to
-the native window, including its taskbar and Alt+Tab icon.
+Windows executable resources and supplies the native window's DPI-scaled
+taskbar, Alt+Tab, and title-bar icons (with embedded ICO fallback). `bonsai.png`
+retains the matching 256 pixel PNG frame.
