@@ -2,7 +2,8 @@
 //! kernels with runtime CPU feature detection and exact portable fallbacks.
 
 pub use crate::native::quant_q8::{
-    Q8_0ActPanel8, Q8_KActPanel8, REPACKED_Q8_0_8_BLOCK_BYTES, RowMajorBand,
+    Q8_0ActPanel8, Q8_KActPanel8, REPACKED_Q6_K_8_BLOCK_BYTES, REPACKED_Q8_0_8_BLOCK_BYTES,
+    RowMajorBand,
 };
 pub use bonsai_neon_dot::kquants::{
     Arm64QuantCaps, Q4_K_BLOCK_BYTES, Q4_K_REPACK8_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES,
@@ -23,6 +24,16 @@ pub fn dot_q4_k_repacked8(caps: Arm64QuantCaps, strip: &[u8], act: &[Q8_KActBloc
     crate::native::quant_q8::dot_q4_k_repacked8(caps, strip, act)
 }
 
+/// Computes an 8-row repacked finite-scale `Q4_K` strip dot product (`0-ULP` vs `dot_q4_k_row`).
+#[must_use]
+pub fn dot_q4_k_repacked8_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    act: &[Q8_KActBlock],
+) -> [f32; 8] {
+    crate::native::quant_q8::dot_q4_k_repacked8_finite_scales(caps, strip, act)
+}
+
 /// Computes `strip_count` contiguous 8-row repacked `Q4_K` strips starting at `start_strip`
 /// for load-validated finite scales with cross-strip prefetching (`0-ULP` vs `dot_q4_k_row`).
 pub fn dot_q4_k_repacked8_finite_scales_strips(
@@ -34,6 +45,27 @@ pub fn dot_q4_k_repacked8_finite_scales_strips(
     out: &mut [f32],
 ) {
     crate::native::quant_q8::dot_q4_k_repacked8_finite_scales_strips(
+        caps,
+        data,
+        start_strip,
+        strip_count,
+        act,
+        out,
+    );
+}
+
+/// Computes `strip_count` contiguous 8-row repacked `Q4_K` strips starting at `start_strip`
+/// in 16-row `SDOT` pairs (sharing activations and `bsum` pairs across 16 rows and falling
+/// back to 8-row for an odd trailing strip) (`0-ULP` vs `dot_q4_k_row`).
+pub fn dot_q4_k_repacked16_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_KActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_q4_k_repacked16_finite_scales_strips(
         caps,
         data,
         start_strip,
@@ -216,6 +248,39 @@ pub fn gemm_q4_k_repacked8_8x4(
     acts: [&[Q8_KActBlock]; 4],
 ) -> [[f32; 4]; 8] {
     crate::native::quant_q8::gemm_q4_k_repacked8_8x4(caps, strip, acts)
+}
+
+/// Computes an 8-row by 8-token finite-scale repacked `Q4_K` strip GEMM tile using `I8MM` (`SMMLA`)
+/// + `vcvt_f32_f16` or exact fallback.
+#[must_use]
+pub fn gemm_q4_k_repacked8_8x8_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 8],
+) -> [[f32; 8]; 8] {
+    crate::native::quant_q8::gemm_q4_k_repacked8_8x8_finite_scales(caps, strip, acts)
+}
+
+/// Computes an 8-row by 4-token finite-scale repacked `Q4_K` strip GEMM tile using `I8MM` (`SMMLA`)
+/// + `vcvt_f32_f16` or exact fallback.
+#[must_use]
+pub fn gemm_q4_k_repacked8_8x4_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 4],
+) -> [[f32; 4]; 8] {
+    crate::native::quant_q8::gemm_q4_k_repacked8_8x4_finite_scales(caps, strip, acts)
+}
+
+/// Computes an 8-row by 2-token finite-scale repacked `Q4_K` strip GEMM tile using `I8MM` (`SMMLA`)
+/// + `vcvt_f32_f16` or exact fallback.
+#[must_use]
+pub fn gemm_q4_k_repacked8_8x2_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 2],
+) -> [[f32; 2]; 8] {
+    crate::native::quant_q8::gemm_q4_k_repacked8_8x2_finite_scales(caps, strip, acts)
 }
 
 /// Pre-packs `panel_count * 8` tokens of `Q8_KActBlock`s (`acts`) into `Q8_KActPanel8`s
@@ -756,6 +821,171 @@ pub fn gemm_q6_k_8x_panels_into_band<const FINITE_SCALES: bool>(
     crate::native::quant_q8::gemm_q6_k_8x_panels_into_band::<FINITE_SCALES>(
         caps,
         rows,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
+/// Repacks an 8-row-aligned `Q6_K` weight matrix (`out_dim % 8 == 0`, `in_dim % 256 == 0`)
+/// into contiguous 8-row strip blocks (`REPACKED_Q6_K_8_BLOCK_BYTES = 1680` bytes each).
+///
+/// Returns `None` if dimensions are unaligned, `src.len()` mismatches, or any `binary16`
+/// superblock `d` scale is non-finite.
+#[must_use]
+pub fn repack_q6_k_8rows(src: &[u8], in_dim: usize, out_dim: usize) -> Option<Vec<u8>> {
+    crate::native::quant_q8::repack_q6_k_8rows(src, in_dim, out_dim)
+}
+
+/// Computes an 8-row repacked finite-scale `Q6_K` strip dot product (`0-ULP` vs `dot_q6_k_row`).
+#[must_use]
+pub fn dot_repacked_q6_k_8_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    act: &[Q8_KActBlock],
+) -> [f32; 8] {
+    crate::native::quant_q8::dot_repacked_q6_k_8_finite_scales(caps, strip, act)
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q6_K` strips starting at
+/// `start_strip` with cross-strip prefetching (`0-ULP` vs `dot_q6_k_row`).
+pub fn dot_repacked_q6_k_8_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_KActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_repacked_q6_k_8_finite_scales_strips(
+        caps,
+        data,
+        start_strip,
+        strip_count,
+        act,
+        out,
+    );
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q6_K` strips starting at
+/// `start_strip` in 16-row `SDOT` pairs (sharing `ab.qs` across 16 rows and falling back to
+/// 8-row for an odd trailing strip) (`0-ULP` vs `dot_q6_k_row`).
+pub fn dot_repacked_q6_k_16_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    act: &[Q8_KActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_repacked_q6_k_16_finite_scales_strips(
+        caps,
+        data,
+        start_strip,
+        strip_count,
+        act,
+        out,
+    );
+}
+
+/// Computes an 8-row by 8-token finite-scale repacked `Q6_K` strip tile (`I8MM` `SMMLA` or exact fallback).
+#[must_use]
+pub fn gemm_repacked_q6_k_8_8x8_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 8],
+) -> [[f32; 8]; 8] {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x8_finite_scales(caps, strip, acts)
+}
+
+/// Computes an 8-row by 4-token finite-scale repacked `Q6_K` strip tile (`I8MM` `SMMLA` or exact fallback).
+#[must_use]
+pub fn gemm_repacked_q6_k_8_8x4_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 4],
+) -> [[f32; 4]; 8] {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x4_finite_scales(caps, strip, acts)
+}
+
+/// Computes an 8-row by 2-token finite-scale repacked `Q6_K` strip tile (`I8MM` `SMMLA` or exact fallback).
+#[must_use]
+pub fn gemm_repacked_q6_k_8_8x2_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    acts: [&[Q8_KActBlock]; 2],
+) -> [[f32; 2]; 8] {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x2_finite_scales(caps, strip, acts)
+}
+
+/// Computes an 8-row by `(panel_count * 8)`-token repacked finite-scale `Q6_K` GEMM
+/// over pre-packed `Q8_KActPanel8`s (`0-ULP` vs `dot_q6_k_row`).
+pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    out_rows: &mut [f32],
+    row_stride: usize,
+) {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x_panels_finite_scales(
+        caps,
+        strip,
+        panels,
+        panel_count,
+        blocks,
+        out_rows,
+        row_stride,
+    );
+}
+
+/// Computes an 8-row by `(panel_count * 8)`-token repacked finite-scale `Q6_K` GEMM,
+/// scattering directly into `[token * out_stride .. token * out_stride + 8]` with optional bias.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_scatter_biased(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    out_tokens: &mut [f32],
+    out_stride: usize,
+    bias: Option<[f32; 8]>,
+) -> bool {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x_panels_finite_scales_scatter_biased(
+        caps,
+        strip,
+        panels,
+        panel_count,
+        blocks,
+        out_tokens,
+        out_stride,
+        bias,
+    )
+}
+
+/// Computes an 8-row by `(panel_count * 8)`-token repacked finite-scale `Q6_K` GEMM
+/// into a disjoint `RowMajorBand` slice at `local_col` with optional bias.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
+    caps: Arm64QuantCaps,
+    strip: &[u8],
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<[f32; 8]>,
+) -> bool {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
+        caps,
+        strip,
         panels,
         panel_count,
         blocks,
