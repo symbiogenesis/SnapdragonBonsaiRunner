@@ -32,6 +32,7 @@ mod composer_insertion;
 mod composer_unicode_tests;
 mod context_capacity;
 mod controls;
+mod directwrite;
 mod draft_buffer;
 #[cfg(test)]
 mod ergonomics_tests;

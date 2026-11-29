@@ -24,11 +24,7 @@ fn mark_strong_font_ready(ctx: &egui::Context, ready: bool) {
     ctx.data_mut(|data| data.insert_temp(strong_font_ready_id(), ready));
 }
 
-fn named_font_or_proportional(
-    ctx: &egui::Context,
-    family: &Arc<str>,
-    size: f32,
-) -> FontId {
+fn named_font_or_proportional(ctx: &egui::Context, family: &Arc<str>, size: f32) -> FontId {
     let ready = ctx
         .data(|data| data.get_temp::<bool>(strong_font_ready_id()))
         .unwrap_or(false);
@@ -75,10 +71,7 @@ pub(super) fn has_native_code_italic() -> bool {
     fonts::has_native_code_italic()
 }
 
-#[allow(
-    dead_code,
-    reason = "Consumed by DirectWrite engine initialization."
-)]
+#[allow(dead_code, reason = "Consumed by DirectWrite engine initialization.")]
 pub(super) fn loaded_font_set() -> &'static fonts::LoadedFontSet {
     fonts::loaded_font_set()
 }
@@ -268,6 +261,7 @@ pub(super) fn text_size(ctx: &egui::Context) -> f32 {
 
 pub(super) fn configure(ctx: &egui::Context) {
     configure_fonts(ctx);
+    ctx.add_glyph_rasterizer(super::directwrite::emoji_rasterizer());
     configure_style(ctx);
 }
 
