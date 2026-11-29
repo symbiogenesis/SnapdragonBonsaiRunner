@@ -116,9 +116,7 @@ pub fn parse(kind: Kind, arguments: impl IntoIterator<Item = OsString>) -> io::R
             Some("--port") if port.is_none() => {
                 port = Some(parse_decimal_arg::<u16>(&mut arguments)?);
             }
-            Some("--threads")
-                if matches!(kind, Kind::Canary | Kind::QwenTts) && threads.is_none() =>
-            {
+            Some("--threads") if threads.is_none() => {
                 let count = parse_decimal_arg::<usize>(&mut arguments)?;
                 if !(1..=256).contains(&count) {
                     return Err(invalid_arguments());

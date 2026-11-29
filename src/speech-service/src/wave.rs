@@ -47,7 +47,7 @@ pub(super) fn pcm_into<'a>(samples: &[f32], bytes: &'a mut [u8]) -> io::Result<&
 #[cfg(test)]
 mod tests {
     use super::{decode, header, pcm_into};
-    use crate::{Audio, http::Error};
+    use crate::http::Error;
 
     #[test]
     fn recognition_decoding_reuses_storage_and_clears_failed_clips() -> Result<(), Error> {
@@ -99,11 +99,8 @@ mod tests {
 
     #[test]
     fn wave_header_validates_the_complete_clip_and_keeps_exact_lengths() {
-        let mut audio = Audio {
-            samples: vec![0.0; 2_880_000],
-            sample_rate: 24_000,
-        };
-        let bytes = header(&audio.samples, audio.sample_rate).ok();
+        let mut samples = vec![0.0; 2_880_000];
+        let bytes = header(&samples, 24_000).ok();
         assert_eq!(
             bytes.as_ref().map(|bytes| &bytes[..4]),
             Some(b"RIFF".as_slice())
@@ -116,15 +113,15 @@ mod tests {
             bytes.as_ref().map(|bytes| &bytes[40..44]),
             Some(5_760_000_u32.to_le_bytes().as_slice())
         );
-        audio.samples[2_879_999] = f32::NAN;
-        assert!(header(&audio.samples, audio.sample_rate).is_err());
-        audio.samples[2_879_999] = f32::INFINITY;
-        assert!(header(&audio.samples, audio.sample_rate).is_err());
-        audio.samples[2_879_999] = 0.0;
-        audio.samples.push(0.0);
-        assert!(header(&audio.samples, audio.sample_rate).is_err());
-        audio.samples.clear();
-        assert!(header(&audio.samples, audio.sample_rate).is_err());
+        samples[2_879_999] = f32::NAN;
+        assert!(header(&samples, 24_000).is_err());
+        samples[2_879_999] = f32::INFINITY;
+        assert!(header(&samples, 24_000).is_err());
+        samples[2_879_999] = 0.0;
+        samples.push(0.0);
+        assert!(header(&samples, 24_000).is_err());
+        samples.clear();
+        assert!(header(&samples, 24_000).is_err());
 
         // 48 kHz drop-in codec output is also accepted up to 120 seconds.
         let header_48k = header(&[0.0; 4], 48_000).ok();
