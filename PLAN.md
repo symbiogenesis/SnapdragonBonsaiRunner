@@ -17,11 +17,11 @@ comfort, then measured optimization. Task IDs identify related work across docs.
 The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#native-default-ternary-bonsai-25-27b-representations).
 Qualify explicit PQ2 and PTQ1 separately from automatic weight selection. Use
 adapter-free PQ2 as an independent baseline and qualify the locally verified
-DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 remains an
-explicit publisher-engine fallback and a historical assessment artifact. Bind
-historical native Swift and rank-one Orca evidence to its original source,
-weights and invocation. Names such as `swift_model_check` and
-`SwiftExecutionShape` still identify current code.
+DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 is reserved
+for historical assessment and offline research. Bind historical native Swift
+and rank-one Orca evidence to its producing revision, weights and invocation.
+Names such as `swift_model_check` and `SwiftExecutionShape` still identify
+current code.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
 [execution budgets](docs/validation.md) and
 [promotion criteria](docs/validation.md#promotion-criteria). Local checks leave
@@ -211,8 +211,8 @@ adoption decisions without displacing native daily-use acceptance.
   linking. Prepare an exact-source producer and owner handoff for the bounded
   `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
   readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
-  verified DaisyRose service separately, then exercise explicit publisher
-  fallback against its own locks.
+  verified DaisyRose service separately. Qualify the recovery options under
+  B25-1 before publishing the removal of the Swift publisher path.
 - [ ] Qualify acknowledged model/broker shutdown, descendant teardown, empty
   Jobs, released listeners and fresh-owner replay. Include startup timeout,
   failed-cleanup receipt retention and one shared absolute deadline. Qualify
@@ -226,8 +226,6 @@ adoption decisions without displacing native daily-use acceptance.
   and keep raw compiler captures out of presentation. Close the focused compiled
   controls and owning-lane checks; the [local workload](docs/evidence/daily-use-readiness.md)
   supplied no passing Rust-test verdict.
-- [ ] Diagnose explicit publisher PQ2 exits before HTTP readiness, including
-  missing backend exit codes and bounded diagnostics, before further timing work.
 - [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
   bounded parallel artifact preparation, runtime/broker overlap, peer cancellation
   and descendant cleanup. Measure cold and unchanged launches separately, including
@@ -341,9 +339,10 @@ adoption decisions without displacing native daily-use acceptance.
   changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
   listening and lifecycle gates.
 - [ ] Qualify [Bonsai 2.5 `mmproj`](config/bonsai-2-5-27b.lock.json)
-  verification and provisioning, the `768 MiB` reserve, and `--no-mmproj` across
-  X1/X2 memory configurations. Exercise image and video-keyframe turns and
-  advertised modalities in native PQ2/PTQ1 and the separate publisher fallback.
+  verification and provisioning, offline reuse of verified cached projectors,
+  the `768 MiB` reserve, and `--no-mmproj` across X1/X2 memory configurations.
+  Exercise image and video-keyframe turns and advertised modalities in native
+  PQ2/PTQ1.
   Cover projector suppression with suffix speculation and text-only profiles,
   composer loading state, draft staging during model preparation and encrypted
   attachment persistence.
@@ -442,8 +441,8 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Bind control-token inventories to the current model tokenizer identities.
   Qualify native Bonsai 2.5 and NariQ count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
-  canonical request parity. Use the existing 33-spelling Swift fixture for its
-  bound tokenizer and retain separate publisher/reference vocabulary controls.
+  canonical request parity. Retain the existing 33-spelling Swift fixture for
+  its bound tokenizer and keep the Qwen reference vocabulary controls independent.
   See the [token contract](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
 - [ ] Qualify load/allocation/backend-loss recovery, bounded restore attempts and
   unchanged workspace on failure, with no restart loops, silent profile changes,
@@ -609,8 +608,8 @@ adoption decisions without displacing native daily-use acceptance.
   `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Complete
   compiled CI, actual-model `fp64`/teacher-forced/WER/listening, and
   X1/X2 device qualification gates before promotion.
-- [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and publisher
-  native/DLL families
+- [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
+  reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
   codec/ABI, state and fallback obligations with independent controls, then remove
   compiler/provisioning/build paths. Prism has completed its **12 -> 0**
@@ -630,10 +629,10 @@ adoption decisions without displacing native daily-use acceptance.
   argument arrays at execution, with explicit outputs and complete dependencies.
   Do not rewrite shell command strings or historical relative-output databases
   into admitted evidence.
-  Inventory the restored original publisher archive identity in owning CI after
-  fresh exact-byte intake. Retain the failed `prism-engine` HTTP 404 outcome and
-  its original pin; do not substitute archive bytes or reopen that completed
-  intake workload. The source-lock correction alone supplies no archive inventory.
+  For independent native-reference replay, inventory the restored original
+  publisher archive after fresh exact-byte intake in owning CI. Preserve the
+  failed historical `prism-engine` HTTP 404 outcome and original pin under the
+  [evidence retention policy](docs/validation.md#evidence-retention).
 - [ ] Replace the [MSVC startup/panic runtime boundary](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
   with a qualified Rust provider while preserving preparation-peer recovery,
   worker draining and scoped cleanup. Static CRT linkage alone does not retire
@@ -884,9 +883,10 @@ derivation and held-out evidence.
 
 #### Chat and speech adapter improvements
 
-- [ ] **Shrink and refit the Orca abliteration LoRA to eliminate false rejections.**
-  Compare against the original adapter on its compatible base and require zero
-  false rejections on held-out benign prompts.
+- [ ] **Research a smaller Orca abliteration LoRA offline.** Refit on the
+  original compatible base, compare against the original adapter, and require
+  zero false rejections on held-out benign prompts. Use source-bound historical
+  tooling and retain the identities required for replay.
 - [ ] **Shrink the DaisyRose LoRA by pruning weight edits that add no value.**
   Use controlled comparisons to identify dispensable edits and verify that the
   smaller adapter preserves its existing capability gains.
@@ -942,11 +942,14 @@ derivation and held-out evidence.
   and cache. Verify text-only admission and unsupported-placement rejection.
   Compare quality, throughput and RAM against current Bonsai 2.5 PQ2, with owning
   CI and matched-power X1/X2 evidence.
-- [ ] **B25-1 — Qualify Bonsai 2.5 selection and fallback.** Cover explicit
-  PQ2/PTQ1, cached-only and memory-selected startup, interrupted and offline
-  preparation, and independent publisher rollback. Verify clean install,
-  authenticated representation and effective placement on X1/X2. Use P2–P5
-  for PTQ1 and DR-G2/DR-C1/DR-C2 for DaisyRose.
+- [ ] **B25-1 — Qualify Bonsai 2.5 selection and recovery.** Cover explicit
+  PQ2/PTQ1, cached-only and memory-selected startup, and interrupted and offline
+  preparation. Verify clean install, authenticated representation and effective
+  placement on X1/X2. Qualify explicit adapter-free PQ2 on CPU after a PTQ1,
+  adapter or accelerator failure. Verify that a previous portable release with
+  its exact pinned runtime and model can serve with the existing data directory
+  after an engine regression. Use P2–P5 for PTQ1 and DR-G2/DR-C1/DR-C2 for
+  DaisyRose.
 - [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
   source-bound native support for the single `nextn_predict_layers` draft block
   and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
