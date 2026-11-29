@@ -25,6 +25,11 @@ struct CachedBlob {
     modified_ns: u128,
 }
 
+struct OutgoingTip {
+    paths: Vec<String>,
+    blobs: Option<BTreeMap<String, String>>,
+}
+
 #[cfg(not(test))]
 const PUSH_CACHE_INCREMENTAL_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 #[cfg(not(test))]
@@ -221,6 +226,91 @@ impl Work {
             &arguments.iter().map(OsString::from).collect::<Vec<_>>(),
             BTreeMap::new(),
         )
+    }
+
+    fn peel_commit(&mut self, root: &Path, object: &str) -> Result<String> {
+        let raw = self.git(
+            root,
+            &["rev-parse", "--verify", &format!("{object}^{{commit}}")],
+        )?;
+        Ok(std::str::from_utf8(&raw)
+            .map_err(|error| error.to_string())?
+            .trim()
+            .to_owned())
+    }
+
+    fn outgoing_tips(
+        &mut self,
+        root: &Path,
+        updates: &[Update],
+        reuse_tree: bool,
+    ) -> Result<BTreeMap<String, OutgoingTip>> {
+        // Resolve required local tips before attempting optional remote bases.
+        let mut peeled = BTreeMap::new();
+        for update in updates {
+            if let std::collections::btree_map::Entry::Vacant(entry) = peeled.entry(&update.tip) {
+                entry.insert(Some(self.peel_commit(root, &update.tip)?));
+            }
+        }
+
+        let mut bases_by_commit = BTreeMap::<String, BTreeSet<Option<String>>>::new();
+        for update in updates {
+            let commit = peeled
+                .get(&update.tip)
+                .and_then(Option::as_ref)
+                .ok_or("Missing peeled local push tip.")?
+                .clone();
+            let base = peeled.entry(&update.base).or_insert_with(|| {
+                if update.base.bytes().all(|byte| byte == b'0') {
+                    None
+                } else {
+                    self.peel_commit(root, &update.base).ok()
+                }
+            });
+            let bases = bases_by_commit.entry(commit.clone()).or_default();
+            if base.as_ref() != Some(&commit) {
+                bases.insert(base.clone());
+            }
+        }
+
+        let mut tips = BTreeMap::new();
+        for (commit, bases) in bases_by_commit {
+            let mut changed = BTreeSet::new();
+            let mut blobs = None;
+            for base in bases {
+                if let Some(base) = base {
+                    // Even a tip with a full-tree scan needs deletions from known bases.
+                    let diff = self.git(
+                        root,
+                        &[
+                            "diff",
+                            "--no-renames",
+                            "--name-only",
+                            "-z",
+                            &base,
+                            &commit,
+                            "--",
+                        ],
+                    )?;
+                    changed.extend(paths(&diff)?);
+                } else if reuse_tree {
+                    let tree = self.commit_tree_blobs(root, &commit)?;
+                    changed.extend(tree.keys().cloned());
+                    blobs = Some(tree);
+                } else {
+                    let tree = self.git(root, &["ls-tree", "-r", "--name-only", "-z", &commit])?;
+                    changed.extend(paths(&tree)?);
+                }
+            }
+            tips.insert(
+                commit,
+                OutgoingTip {
+                    paths: changed.into_iter().collect(),
+                    blobs,
+                },
+            );
+        }
+        Ok(tips)
     }
 
     fn script(
@@ -674,14 +764,13 @@ impl Work {
         number: usize,
         target_dir: &Path,
         stable_source: &Path,
+        commit_blobs: &BTreeMap<String, String>,
     ) -> Result<()> {
         let state_path = target_dir.join(".bonsai-source-blobs.json");
         let cached: BTreeMap<String, CachedBlob> = fs::read(&state_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let commit_blobs = self.commit_tree_blobs(root, commit)?;
-
         let mut expected_dirs: BTreeMap<String, BTreeMap<OsString, bool>> = BTreeMap::new();
         expected_dirs.insert(String::new(), BTreeMap::new());
         for path in commit_blobs.keys() {
@@ -777,7 +866,7 @@ impl Work {
             let staged = self.snapshot(root, commit, number)?;
             Self::sync_tree(&staged, stable_source)?;
             Self::remove_entry(&staged)?;
-            verified = Self::record_stable_blobs(stable_source, &commit_blobs);
+            verified = Self::record_stable_blobs(stable_source, commit_blobs);
         } else if !dirty.is_empty() {
             fs::create_dir_all(stable_source).map_err(|error| error.to_string())?;
             let staged = self.directory.join(format!("source-{number}"));
@@ -1649,72 +1738,28 @@ pub(super) fn check(
         pruned_target_cache: false,
     };
     let result = (|| {
-        let mut commits = BTreeMap::<String, BTreeSet<String>>::new();
-        for update in updates {
-            let raw = work.git(
-                root,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    &format!("{}^{{commit}}", update.tip),
-                ],
-            )?;
-            let commit = std::str::from_utf8(&raw)
-                .map_err(|error| error.to_string())?
-                .trim()
-                .to_owned();
-            let base = if update.base.bytes().all(|byte| byte == b'0') {
-                None
-            } else {
-                work.git(
-                    root,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        &format!("{}^{{commit}}", update.base),
-                    ],
-                )
-                .ok()
-            };
-            let changed = if let Some(base) = base {
-                let base = std::str::from_utf8(&base)
-                    .map_err(|error| error.to_string())?
-                    .trim();
-                work.git(
-                    root,
-                    &[
-                        "diff",
-                        "--no-renames",
-                        "--name-only",
-                        "-z",
-                        base,
-                        &commit,
-                        "--",
-                    ],
-                )?
-            } else {
-                work.git(root, &["ls-tree", "-r", "--name-only", "-z", &commit])?
-            };
-            commits.entry(commit).or_default().extend(paths(&changed)?);
-        }
         let cache_target = std::env::var_os("BONSAI_PUSH_CARGO_TARGET_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        for (number, (commit, paths)) in commits.iter().enumerate() {
-            let changed_paths: Vec<String> = paths.iter().cloned().collect();
+        let commits = work.outgoing_tips(root, updates, cache_target.is_some())?;
+        let count = commits.len();
+        for (number, (commit, tip)) in commits.into_iter().enumerate() {
             if let Some(target_dir) = cache_target.as_ref() {
                 let _cache_lock = work.lock_source_cache(target_dir)?;
                 let stable_source = Work::stable_source_dir(target_dir)?;
-                work.sync_commit(root, commit, number, target_dir, &stable_source)?;
-                work.checks(policy, &stable_source, &changed_paths)?;
+                let blobs = match tip.blobs {
+                    Some(blobs) => blobs,
+                    None => work.commit_tree_blobs(root, &commit)?,
+                };
+                work.sync_commit(root, &commit, number, target_dir, &stable_source, &blobs)?;
+                work.checks(policy, &stable_source, &tip.paths)?;
             } else {
-                let staged = work.snapshot(root, commit, number)?;
-                work.checks(policy, &staged, &changed_paths)?;
+                let staged = work.snapshot(root, &commit, number)?;
+                work.checks(policy, &staged, &tip.paths)?;
             }
         }
         Ok(format!(
-            "Push sanity passed for {} immutable outgoing source tip(s); hosted compilation, tests and release acceptance remain separate.",
-            commits.len()
+            "Push sanity passed for {count} immutable outgoing source tip(s); hosted compilation, tests and release acceptance remain separate."
         ))
     })();
     let after = bonsai_windows_process::power_status();
@@ -2325,6 +2370,89 @@ mod tests {
     }
 
     #[test]
+    fn push_sanity_groups_tag_and_branch_updates_without_losing_deletions() -> Result<()> {
+        let temporary = super::super::canonical_path(std::env::temp_dir())?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let scratch = temporary.join(format!("bonsai-push-refs-{nonce}"));
+        let root = scratch.join("repo");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let mut work = Work {
+            directory: scratch,
+            started: Instant::now(),
+            sequence: 0,
+            pruned_target_cache: false,
+        };
+        work.git(&root, &["init", "--quiet"])?;
+        let identity = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        fs::write(root.join("removed.ps1"), "old").map_err(|error| error.to_string())?;
+        work.git(&root, &["add", "--all"])?;
+        work.git(
+            &root,
+            &[identity.as_slice(), &["commit", "-qm", "base"]].concat(),
+        )?;
+        let base = work.peel_commit(&root, "HEAD")?;
+        fs::remove_file(root.join("removed.ps1")).map_err(|error| error.to_string())?;
+        fs::write(root.join("kept.md"), "new").map_err(|error| error.to_string())?;
+        work.git(&root, &["add", "--all"])?;
+        work.git(
+            &root,
+            &[identity.as_slice(), &["commit", "-qm", "tip"]].concat(),
+        )?;
+        work.git(
+            &root,
+            &[identity.as_slice(), &["tag", "-am", "release", "release"]].concat(),
+        )?;
+        let tag = String::from_utf8(work.git(&root, &["rev-parse", "refs/tags/release"])?)
+            .map_err(|error| error.to_string())?;
+        let tag = tag.trim();
+        let tip = work.peel_commit(&root, "HEAD")?;
+        let make_update = |tip: &str, base: &str| Update {
+            tip: tip.into(),
+            base: base.into(),
+        };
+        let updates = [
+            make_update(&tip, &base),
+            make_update(tag, &base),
+            make_update(tag, &"f".repeat(tip.len())),
+            make_update(&tip, &"0".repeat(tip.len())),
+            make_update(&tip, &tip),
+        ];
+        let before = work.sequence;
+        let outgoing = work.outgoing_tips(&root, &updates, true)?;
+        assert_eq!(
+            work.sequence - before,
+            6,
+            "four peels, one diff and one tree"
+        );
+        assert_eq!(outgoing.len(), 1);
+        let plan = outgoing.get(&tip).ok_or("Missing grouped tip.")?;
+        assert_eq!(plan.paths, ["kept.md", "removed.ps1"]);
+        let blobs = plan.blobs.as_ref().ok_or("Missing reusable tree.")?;
+        assert_eq!(
+            blobs.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["kept.md"]
+        );
+        let invalid_tip = [
+            make_update(&tip, &updates[2].base),
+            make_update(&updates[2].base, &base),
+        ];
+        assert!(work.outgoing_tips(&root, &invalid_tip, true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn push_sanity_verify_hexagon_locks_rejects_unpinned_includes() -> Result<()> {
         let temporary = super::super::canonical_path(std::env::temp_dir())?;
         let nonce = SystemTime::now()
@@ -2692,7 +2820,8 @@ mod tests {
             sequence: 0,
             pruned_target_cache: false,
         };
-        work.sync_commit(&repo, &commit1, 1, &target_dir, &stable_source)?;
+        let blobs = work.commit_tree_blobs(&repo, &commit1)?;
+        work.sync_commit(&repo, &commit1, 1, &target_dir, &stable_source, &blobs)?;
         assert!(!stable_source.join("stale.txt").exists());
         assert_eq!(
             fs::read(stable_source.join("a.txt")).map_err(|e| e.to_string())?,
@@ -2713,7 +2842,8 @@ mod tests {
         fs::remove_file(&dst_a).map_err(|e| e.to_string())?;
         fs::create_dir(&dst_a).map_err(|e| e.to_string())?;
 
-        work.sync_commit(&repo, &commit2, 2, &target_dir, &stable_source)?;
+        let blobs = work.commit_tree_blobs(&repo, &commit2)?;
+        work.sync_commit(&repo, &commit2, 2, &target_dir, &stable_source, &blobs)?;
         assert!(dst_a.is_file());
         assert_eq!(fs::read(&dst_a).map_err(|e| e.to_string())?, b"alpha-v2");
 

@@ -828,6 +828,9 @@ policy in temporary storage, then checks the actual outgoing branch/tag objects 
 Each distinct commit is checked once, with the union of changes for every ref
 that sends it. Annotated tags resolve to their commits, deleted refs introduce
 no source, and an unavailable remote base selects the complete tree.
+Ref aliases share object lookups and diffs. A complete-tree selection supplies
+the same blob inventory used for cached source synchronization, and diffs
+against known bases still contribute paths deleted from the outgoing tree.
 A separate temporary Git index materializes each tip without changing the
 owner's index or working files. Unstaged fixes cannot conceal a broken commit.
 
