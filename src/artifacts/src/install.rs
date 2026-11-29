@@ -102,8 +102,8 @@ fn stage_runtime_inner(
     if staging == spec.runtime_directory || staging.parent() != spec.runtime_directory.parent() {
         return Err(ArtifactError::Path.into());
     }
-    absent(staging)?;
-    absent(&spec.runtime_directory)?;
+    require_absent_path(staging)?;
+    require_absent_path(&spec.runtime_directory)?;
 
     let mut archive_handles = Vec::new();
     let mut archive_held = BTreeSet::new();
@@ -141,7 +141,8 @@ fn stage_runtime_inner(
         )
     });
     let result = (|| {
-        let (files, _staging_handles) = extract(&mut zip, staging, &installation, &mut buffer)?;
+        let (files, _staging_handles) =
+            extract_runtime_files(&mut zip, staging, &installation, &mut buffer)?;
         verify_enumerated_tree(
             staging,
             &installation.files,
@@ -207,14 +208,14 @@ fn cleanup_staging(
     remove_dir_all_with_retry(staging).map_err(|_| ArtifactError::Installation)
 }
 
-fn absent(path: &Path) -> Result<(), ArtifactError> {
+fn require_absent_path(path: &Path) -> Result<(), ArtifactError> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(ArtifactError::Path),
     }
 }
 
-fn extract<R: Read + Seek>(
+fn extract_runtime_files<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     staging: &Path,
     installation: &Installation,
