@@ -2456,7 +2456,7 @@ impl Encoder {
     }
 }
 
-#[expect(
+#[allow(
     clippy::inline_always,
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
