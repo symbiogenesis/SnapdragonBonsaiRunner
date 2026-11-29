@@ -1,7 +1,7 @@
 //! Native Windows owner workflow execution without PowerShell child supervision.
 
 use super::{
-    Bridge, REMOVED_CREDENTIALS, apply_budget, bridge, carries_workload_verdict, number, profile,
+    BONSAI25_PROFILE, Bridge, REMOVED_CREDENTIALS, apply_budget, bridge, number, profile,
     startup_markers,
 };
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
@@ -386,82 +386,6 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
     })
 }
 
-fn ptq1() -> crate::Result<Value> {
-    let temporary = PathBuf::from(required("RUNNER_TEMP")?);
-    external(&temporary)?;
-    let report_path = temporary.join("ptq1-owner-budget.json");
-    github_env(
-        "BONSAI_PTQ1_OWNER_BUDGET",
-        report_path
-            .to_str()
-            .ok_or("Owner budget path must be Unicode.")?,
-    )?;
-    let capture_mode = required("BONSAI_PTQ1_CAPTURE_MODE")?;
-    let mut report = json!({"Revision":required("GITHUB_SHA")?,"RunId":required("GITHUB_RUN_ID")?,"RunAttempt":required("GITHUB_RUN_ATTEMPT")?,"Status":"preparing","CaptureMode":capture_mode,"WholeJobMaximumSeconds":300,"DefaultMayChange":false,"PowerBefore":crate::host_cpu::power_snapshot(),"PowerAfter":null,"PowerObservationScope":"Native driver entry/exit; pre-bootstrap setup power remains independently observed or unknown."});
-    write_json(&report_path, &report)?;
-    let result = (|| -> crate::Result<Value> {
-        let (snapshot, frequency, limits) = budget("BONSAI_PTQ1", 300)?;
-        let bridge = selected_bridge(&limits, snapshot, frequency)?;
-        report["Status"] = "budget-established".into();
-        report["Limits"] = limits;
-        report["WorkBudgetSeconds"] = bridge.case_seconds.into();
-        report["WorkDeadlineTick"] = bridge.work_deadline.into();
-        report["HardDeadlineTick"] = bridge.hard_deadline.into();
-        write_json(&report_path, &report)?;
-        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        let row_workers = required("BONSAI_PTQ1_ROW_WORKERS")?;
-        if !["1", "4"].contains(&row_workers.as_str()) {
-            return Err("Select one exact Rust capture row-worker count.".into());
-        }
-        let request = json!({"operation":"capture","kind":"ptq1","repositoryDirectory":required("GITHUB_WORKSPACE")?,"captureMode":capture_mode,"dataDirectory":crate::data_dir::default_data_directory().map_err(|_| "Required owner environment is missing: LOCALAPPDATA")?,"captureToolsDirectory":temporary.join("SwiftBonsai-Ptq1CaptureTools"),"workBudgetSeconds":bridge.case_seconds,"workDeadlineTick":bridge.work_deadline,"rustBackend":required("BONSAI_PTQ1_RUST_BACKEND")?,"rowWorkers":row_workers.parse::<u64>().map_err(|_|"Invalid row-worker count.")?,"adapterCondition":required("BONSAI_PTQ1_ADAPTER_CONDITION")?});
-        // The child's existing typed planner validates all capture controls before
-        // any model work. Its caller identity is this retained native supervisor.
-        crate::native_qualification::run(
-            json!({"operation":"plan","kind":"ptq1","repositoryDirectory":required("GITHUB_WORKSPACE")?,"captureMode":request["captureMode"],"rustBackend":request["rustBackend"],"rowWorkers":request["rowWorkers"],"adapterCondition":request["adapterCondition"]}),
-        )?;
-        let result = supervise(
-            &executable,
-            vec![
-                "native-qualification".into(),
-                "--json".into(),
-                serde_json::to_string(&request)
-                    .map_err(|error| error.to_string())?
-                    .into(),
-            ],
-            &temporary,
-            BTreeMap::new(),
-            bridge.hard_deadline,
-            frequency,
-        )?;
-        report["AcceptanceProcessExitCode"] = result.code.into();
-        if result.code != 0 {
-            return Err(child_failure(
-                "The selected PTQ1 capture failed; inspect retained evidence.",
-                &result,
-            ));
-        }
-        Ok(
-            json!({"Status":"completed-selected-capture","OwnerBudgetReceipt":report_path,"DefaultMayChange":false}),
-        )
-    })();
-    if result.is_err() {
-        report["Status"] = if report["Status"] == "preparing" {
-            "budget-rejected"
-        } else {
-            "capture-rejected"
-        }
-        .into();
-        report["AggregateBudgetExpired"] = report["HardDeadlineTick"]
-            .as_u64()
-            .map_or(Value::Null, |deadline| {
-                json!(ticks().is_ok_and(|(now, _)| now >= deadline))
-            });
-    }
-    report["PowerAfter"] = crate::host_cpu::power_snapshot();
-    write_json(&report_path, &report)?;
-    result
-}
-
 fn diagnostics(evidence: &Path, name: &str, report: &mut Value) -> crate::Result<()> {
     github_env("BONSAI_NATIVE_DIAGNOSTICS_READY", "false")?;
     let result = crate::startup_diagnostics::run(
@@ -470,9 +394,7 @@ fn diagnostics(evidence: &Path, name: &str, report: &mut Value) -> crate::Result
     let (ready, classification) = result.map_or_else(
         |_| (false, "collection-failed".into()),
         |diagnostics| {
-            if carries_workload_verdict(name)
-                && diagnostics["AllRequestedWorkloadsPassed"].is_boolean()
-            {
+            if name == BONSAI25_PROFILE && diagnostics["AllRequestedWorkloadsPassed"].is_boolean() {
                 report["AllRequestedWorkloadsPassed"] =
                     diagnostics["AllRequestedWorkloadsPassed"].clone();
             }
@@ -605,13 +527,9 @@ fn acceptance() -> crate::Result<Value> {
     result
 }
 
-pub(super) fn run(operation: &str) -> crate::Result<Value> {
+pub(super) fn run() -> crate::Result<Value> {
     ci_guard()?;
-    match operation {
-        "ptq1" => ptq1(),
-        "acceptance" => acceptance(),
-        _ => Err("Unknown native owner operation.".into()),
-    }
+    acceptance()
 }
 
 #[cfg(test)]

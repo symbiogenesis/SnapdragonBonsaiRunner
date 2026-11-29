@@ -25,49 +25,13 @@ const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
 const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
 
 fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static str> {
-    if name != "pq2-no-adapter" && (extended || stalled) {
-        return Err(
-            "The selected bounded profile does not admit extended_history or stalled_consumer."
-                .into(),
-        );
+    if name != BONSAI25_PROFILE {
+        return Err("Unknown actual-model acceptance profile. Use the producing revision for Swift Bonsai 2 cases.".into());
     }
-    Ok(match name {
-        "pq2-no-adapter" => "pinned_native_model_streams_recovers_and_restarts_in_required_sandbox",
-        BONSAI25_PROFILE => BONSAI25_CASE,
-        "ptq1-adapter" => "pinned_native_ptq1_adapter_starts_and_streams_within_device_budget",
-        "ptq1-adapter-lifecycle" => {
-            "pinned_native_ptq1_adapter_checks_scale_change_rejection_and_history"
-        }
-        "ptq1-adapter-lifecycle-row4" => {
-            "pinned_native_ptq1_adapter_row4_checks_scale_change_rejection_and_history"
-        }
-        "ptq1-adapter-boundaries-row4" => {
-            "adapter_boundaries::pinned_native_ptq1_adapter_row4_checks_scale_boundaries_and_reset"
-        }
-        "ptq1-adapter-service-row4" => {
-            "service_integration::pinned_native_ptq1_adapter_row4_checks_released_service_integration"
-        }
-        "ptq1-adapter-service-rollback-row4" => {
-            "service_rollback::pinned_native_ptq1_service_and_original_pq2_rollback_row4"
-        }
-        "pq2-adapter-row4" => {
-            "pinned_native_pq2_adapter_row4_starts_and_streams_within_device_budget"
-        }
-        "pq2-adapter-lifecycle-row4" => {
-            "pinned_native_pq2_adapter_row4_checks_scale_change_rejection_and_history"
-        }
-        "pq2-adapter-service-row4" => {
-            "service_integration::pinned_native_pq2_adapter_row4_checks_released_service_integration"
-        }
-        "pq2-adapter-speed" => "speed::pinned_native_pq2_adapter_compares_request_throughput",
-        "ptq1-pq2-complete-response" => {
-            "representation::pinned_native_ptq1_pq2_capture_complete_responses"
-        }
-        "ptq1-pq2-complete-response-row4" => {
-            "representation::pinned_native_ptq1_pq2_row4_capture_complete_responses"
-        }
-        _ => return Err("Unknown actual-model acceptance profile.".into()),
-    })
+    if extended || stalled {
+        return Err("The bounded Bonsai 2.5 case does not admit optional workloads.".into());
+    }
+    Ok(BONSAI25_CASE)
 }
 
 fn startup_markers(stderr: &str) -> Vec<String> {
@@ -208,21 +172,6 @@ fn apply_budget(report: &mut Value, limits: &Value, bridge: &Bridge) {
     report["TestProcessHardLimitSeconds"] = bridge.hard_seconds.into();
 }
 
-fn carries_workload_verdict(profile: &str) -> bool {
-    [
-        "pq2-no-adapter",
-        BONSAI25_PROFILE,
-        "pq2-adapter-lifecycle-row4",
-        "pq2-adapter-service-row4",
-        "ptq1-adapter-lifecycle",
-        "ptq1-adapter-lifecycle-row4",
-        "ptq1-adapter-boundaries-row4",
-        "ptq1-adapter-service-row4",
-        "ptq1-adapter-service-rollback-row4",
-    ]
-    .contains(&profile)
-}
-
 /// Run a source-bound native owner workflow or inspect its pure admission policy.
 ///
 /// # Errors
@@ -237,20 +186,20 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         Some("startup-markers") => Ok(
             json!({"markers":startup_markers(request["stderr"].as_str().ok_or("Missing startup stderr.")?)}),
         ),
-        Some("ptq1" | "acceptance") => {
+        Some("acceptance") => {
             #[cfg(windows)]
             {
-                windows::run(
-                    request["operation"]
-                        .as_str()
-                        .ok_or("Missing owner operation.")?,
-                )
+                windows::run()
             }
             #[cfg(not(windows))]
             {
                 Err("Owner acceptance requires native Windows ARM64.".into())
             }
         }
+        Some("ptq1") => Err(
+            "Swift Bonsai 2 PTQ1 capture has retired. Use the producing revision for historical replay."
+                .into(),
+        ),
         _ => Err("Unknown acceptance-driver operation.".into()),
     }
 }
@@ -301,28 +250,18 @@ mod tests {
     }
     #[test]
     fn profile_and_markers_require_exact_fixed_controls() -> crate::Result<()> {
-        assert_eq!(
-            profile("pq2-no-adapter", true, true)?,
-            "pinned_native_model_streams_recovers_and_restarts_in_required_sandbox"
-        );
-        for profile_name in [
-            BONSAI25_PROFILE,
+        assert_eq!(profile(BONSAI25_PROFILE, false, false)?, BONSAI25_CASE);
+        assert!(profile(BONSAI25_PROFILE, true, false).is_err());
+        assert!(profile(BONSAI25_PROFILE, false, true).is_err());
+        for retired in [
+            "pq2-no-adapter",
             "ptq1-adapter",
             "pq2-adapter-service-row4",
             "ptq1-pq2-complete-response-row4",
+            "unknown",
         ] {
-            assert!(profile(profile_name, true, false).is_err());
-            assert!(profile(profile_name, false, true).is_err());
-            assert!(profile(profile_name, false, false).is_ok());
+            assert!(profile(retired, false, false).is_err());
         }
-        assert!(profile("unknown", false, false).is_err());
-        assert_eq!(profile(BONSAI25_PROFILE, false, false)?, BONSAI25_CASE);
-        assert!(carries_workload_verdict("pq2-no-adapter"));
-        assert!(carries_workload_verdict(BONSAI25_PROFILE));
-        assert!(carries_workload_verdict("ptq1-adapter-boundaries-row4"));
-        assert!(!carries_workload_verdict("pq2-adapter-speed"));
-        assert!(!carries_workload_verdict("ptq1-pq2-complete-response-row4"));
-        assert!(!carries_workload_verdict("unknown"));
         let accepted = "Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000142";
         assert_eq!(
             startup_markers(&format!("{accepted}\r")),
