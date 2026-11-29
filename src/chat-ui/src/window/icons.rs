@@ -163,8 +163,7 @@ pub(super) fn paint_settings_gear(ui: &egui::Ui, rect: Rect, color: Color32) {
     let r_outer = g.len(6.7);
     let mut points = Vec::with_capacity(30);
     for tooth in 0..6_u8 {
-        let base =
-            -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (f32::from(tooth) / 6.0);
+        let base = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (f32::from(tooth) / 6.0);
         for (offset_deg, radius) in [
             (-30.0_f32, r_inner),
             (-16.5, r_inner),
@@ -310,10 +309,7 @@ pub(super) fn paint_lock(ui: &egui::Ui, rect: Rect, color: Color32) {
     shackle.push(g.pt(10.8, 7.2));
     painter.add(Shape::line(shackle, stroke));
     painter.circle_filled(g.pt(8.0, 10.1), g.len(0.9), color);
-    painter.line_segment(
-        [g.pt(8.0, 10.8), g.pt(8.0, 12.1)],
-        g.stroke(1.15, color),
-    );
+    painter.line_segment([g.pt(8.0, 10.8), g.pt(8.0, 12.1)], g.stroke(1.15, color));
 }
 
 pub(super) fn paint_brain(ui: &egui::Ui, rect: Rect, color: Color32) {
@@ -325,24 +321,9 @@ pub(super) fn paint_brain(ui: &egui::Ui, rect: Rect, color: Color32) {
     for mirror in [false, true] {
         let px = |x: f32, y: f32| g.pt(if mirror { 16.0 - x } else { x }, y);
         for [start, c1, c2, end] in [
-            [
-                px(8.0, 3.0),
-                px(7.6, 1.3),
-                px(3.8, 1.4),
-                px(3.6, 4.4),
-            ],
-            [
-                px(3.6, 4.4),
-                px(1.0, 4.9),
-                px(0.9, 9.6),
-                px(3.3, 10.4),
-            ],
-            [
-                px(3.3, 10.4),
-                px(2.2, 14.2),
-                px(6.6, 15.2),
-                px(8.0, 13.0),
-            ],
+            [px(8.0, 3.0), px(7.6, 1.3), px(3.8, 1.4), px(3.6, 4.4)],
+            [px(3.6, 4.4), px(1.0, 4.9), px(0.9, 9.6), px(3.3, 10.4)],
+            [px(3.3, 10.4), px(2.2, 14.2), px(6.6, 15.2), px(8.0, 13.0)],
         ] {
             painter.add(CubicBezierShape::from_points_stroke(
                 [start, c1, c2, end],
@@ -352,18 +333,8 @@ pub(super) fn paint_brain(ui: &egui::Ui, rect: Rect, color: Color32) {
             ));
         }
         for [start, c1, c2, end] in [
-            [
-                px(3.6, 4.4),
-                px(4.8, 4.7),
-                px(5.7, 5.4),
-                px(6.0, 6.4),
-            ],
-            [
-                px(8.0, 8.9),
-                px(6.4, 8.9),
-                px(5.3, 9.8),
-                px(5.0, 11.0),
-            ],
+            [px(3.6, 4.4), px(4.8, 4.7), px(5.7, 5.4), px(6.0, 6.4)],
+            [px(8.0, 8.9), px(6.4, 8.9), px(5.3, 9.8), px(5.0, 11.0)],
         ] {
             painter.add(CubicBezierShape::from_points_stroke(
                 [start, c1, c2, end],
