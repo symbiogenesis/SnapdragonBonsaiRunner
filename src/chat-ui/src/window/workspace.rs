@@ -197,7 +197,7 @@ impl State {
     }
 
     pub(super) fn clear_conversation(&mut self) {
-        self.wheel_smoother.cancel();
+        self.wheel_scroll.cancel();
         self.transcript.clear();
         self.committed.clear();
         self.context_history = None;
@@ -225,7 +225,7 @@ impl State {
     }
 
     pub(super) fn load_conversation(&mut self, snapshot: ConversationSnapshot) {
-        self.wheel_smoother.cancel();
+        self.wheel_scroll.cancel();
         self.transcript = snapshot.transcript;
         self.committed = snapshot.committed;
         self.context_history = snapshot.context_history;

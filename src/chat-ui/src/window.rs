@@ -324,7 +324,7 @@ struct State {
     retained_draft: String,
     stage: Option<&'static str>,
     last_theme_check: Instant,
-    wheel_smoother: wheel_scroll::WheelSmoother,
+    wheel_scroll: wheel_scroll::WheelScroll,
 }
 
 const BUFFER_HIGH_WATER_BYTES: usize = 64 * 1024;
@@ -516,7 +516,7 @@ impl State {
             retained_draft: String::new(),
             stage: None,
             last_theme_check: initial_theme_check(),
-            wheel_smoother: wheel_scroll::WheelSmoother::default(),
+            wheel_scroll: wheel_scroll::WheelScroll::default(),
         }
     }
 
@@ -3248,39 +3248,54 @@ impl State {
                     self.focus_composer = true;
                     ui.ctx().request_repaint();
                 }
-                let scroll = egui::ScrollArea::vertical()
-                    .id_salt(("conversation-scroll", self.active_conversation))
+                let scroll_salt = ("conversation-scroll", self.active_conversation);
+                let scroll_id = ui.make_persistent_id(egui::IdSalt::new(scroll_salt));
+                let same_frame = (!empty)
+                    .then(|| {
+                        consume_same_frame_wheel_scroll(
+                            ui,
+                            scroll_id,
+                            ui.available_rect_before_wrap(),
+                        )
+                    })
+                    .flatten();
+                let mut scroll_area = egui::ScrollArea::vertical()
+                    .id_salt(scroll_salt)
                     .animated(false)
-                    .stick_to_bottom(true)
+                    .stick_to_bottom(same_frame.is_none_or(|(_, stick)| stick))
                     .auto_shrink([false, false])
-                    .content_margin(egui::Margin::symmetric(horizontal_margin, 0))
-                    .show_viewport(ui, |ui, viewport| {
-                        let content_top = ui.next_widget_position().y;
-                        if empty {
-                            self.empty_state(ui, viewport.height());
-                        } else {
-                            ui.add_space(transcript::MESSAGE_GAP);
-                            let width = ui.available_width().min(self.appearance.column_width());
-                            let margin = ((ui.available_width() - width) * 0.5).max(0.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(margin);
-                                ui.vertical(|ui| {
-                                    ui.set_width(width);
-                                    ui.push_id(
-                                        ("conversation-text", self.active_conversation),
-                                        |ui| {
-                                            let viewport = viewport.translate(egui::vec2(
-                                                0.0,
-                                                content_top - ui.next_widget_position().y,
-                                            ));
-                                            self.show_transcript(ui, width, viewport);
-                                        },
-                                    );
+                    .content_margin(egui::Margin::symmetric(horizontal_margin, 0));
+                if let Some((offset_y, _)) = same_frame {
+                    scroll_area = scroll_area.vertical_scroll_offset(offset_y);
+                }
+                let scroll = scroll_area.show_viewport(ui, |ui, viewport| {
+                    let content_top = ui.next_widget_position().y;
+                    if empty {
+                        self.empty_state(ui, viewport.height());
+                    } else {
+                        ui.add_space(transcript::MESSAGE_GAP);
+                        let width = ui.available_width().min(self.appearance.column_width());
+                        let margin = ((ui.available_width() - width) * 0.5).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(margin);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                ui.push_id(("conversation-text", self.active_conversation), |ui| {
+                                    let viewport = viewport.translate(egui::vec2(
+                                        0.0,
+                                        content_top - ui.next_widget_position().y,
+                                    ));
+                                    self.show_transcript(ui, width, viewport);
                                 });
                             });
-                        }
-                        viewport.top()
-                    });
+                        });
+                    }
+                    viewport.top()
+                });
+                let max_offset = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(scroll.id.with("max_offset"), max_offset);
+                });
                 let final_offset = scroll.state.unclamped_offset().y;
                 if (scroll.inner - final_offset).abs() > 0.01 {
                     ui.ctx().request_repaint();
@@ -3469,12 +3484,43 @@ fn settle_panel_height(
     }
 }
 
+fn consume_same_frame_wheel_scroll(
+    ui: &egui::Ui,
+    scroll_id: egui::Id,
+    scroll_rect: egui::Rect,
+) -> Option<(f32, bool)> {
+    if !ui.is_enabled() || !ui.rect_contains_pointer(scroll_rect) {
+        return None;
+    }
+    let delta_y = ui.input(|input| input.smooth_scroll_delta().y);
+    if delta_y == 0.0 || !delta_y.is_finite() {
+        return None;
+    }
+    let state = egui::scroll_area::State::load(ui.ctx(), scroll_id)?;
+    if state.velocity().y != 0.0 || state.overscroll().y != 0.0 {
+        return None;
+    }
+    let max_offset = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(scroll_id.with("max_offset")))?
+        .max(0.0);
+    let prev = state.clamped_offset().y;
+    let can_scroll = (delta_y > 0.0 && prev > 0.0) || (delta_y < 0.0 && prev < max_offset);
+    if !can_scroll {
+        return None;
+    }
+    let next = (prev - delta_y).clamp(0.0, max_offset);
+    ui.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
+    Some((next, delta_y <= 0.0))
+}
+
 impl eframe::App for State {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.wheel_smoother.process_raw_input(ctx, raw_input);
+        self.wheel_scroll.capture(ctx, raw_input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.wheel_scroll.apply(ctx);
         if self.repaint_ctx.is_none() {
             self.repaint_ctx = Some(ctx.clone());
         }
@@ -3528,9 +3574,6 @@ impl eframe::App for State {
         // No frame-rate polling: wait between events when idle. While waiting for
         // the first token of an active turn, throttle to 125 ms (8 Hz) and let
         // `event_channel_with_repaint` wake the UI immediately on token arrival.
-        if self.wheel_smoother.is_active() {
-            ctx.request_repaint();
-        }
         ctx.request_repaint_after(self.next_repaint_delay());
     }
 

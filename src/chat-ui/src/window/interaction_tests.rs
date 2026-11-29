@@ -2561,3 +2561,41 @@ fn conversation_wheel_scroll_requests_repaint_until_settled_without_looping() {
             .is_none_or(|node| node.rect().min.y > before_y)
     );
 }
+
+#[test]
+fn conversation_wheel_scroll_moves_content_on_the_first_frame() {
+    let mut chat = harness([900.0, 760.0], false);
+    for index in 0..24 {
+        chat.state_mut().app.transcript.push(
+            Role::Assistant,
+            format!("Scrollable message {index}.\nLine 2.\nLine 3."),
+        );
+    }
+    chat.state_mut().app.transcript.remove_empty_response();
+    chat.run();
+
+    let target = chat.get_by_label("Scrollable message 23.\nLine 2.\nLine 3.");
+    let before_y = target.rect().min.y;
+    chat.hover_at(target.rect().center());
+    chat.step();
+
+    chat.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 6.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    chat.step();
+
+    let after_y = chat
+        .get_by_label("Scrollable message 23.\nLine 2.\nLine 3.")
+        .rect()
+        .min
+        .y;
+    assert!(
+        (after_y - (before_y + 6.0)).abs() < 0.5,
+        "expected immediate same-frame scroll from {before_y} to {}, got {after_y}",
+        before_y + 6.0
+    );
+}
