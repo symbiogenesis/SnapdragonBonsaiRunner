@@ -51,7 +51,7 @@ mod scrub;
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "Audited event-driven WASAPI playback boundary using owned COM interfaces and staging buffers."
+    reason = "Audited event-driven WASAPI playback and capture boundary using owned COM interfaces and staging buffers."
 )]
 mod speech;
 #[cfg(windows)]

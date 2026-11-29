@@ -28,6 +28,7 @@ mod input;
 mod pipeline;
 mod segmentation;
 mod stream;
+pub(crate) mod wasapi;
 
 use input::Input;
 use segmentation::segments;

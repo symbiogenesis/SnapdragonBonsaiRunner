@@ -1,27 +1,18 @@
 //! Bounded PCM playback with sequential model requests and audio prefetch.
 
+use super::wasapi::{DEVINTERFACE_AUDIO_RENDER_PATH, EventHandle, activate_audio_client};
 use super::{Arc, AtomicU64, JoinHandle, Ordering, Receiver, VecDeque, io, mpsc, thread, tts};
 use std::{
     sync::{
-        Condvar, Mutex,
         atomic::AtomicBool,
         mpsc::{SyncSender, TrySendError},
     },
     time::{Duration, Instant},
 };
-use windows::{
-    Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-        Media::Audio::{
-            AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, ActivateAudioInterfaceAsync,
-            IActivateAudioInterfaceCompletionHandler, IAudioClient, IAudioRenderClient,
-            WAVEFORMATEX,
-        },
-        System::Threading::{CreateEventW, WaitForSingleObject},
-    },
-    core::{HRESULT, Interface, PCWSTR, w},
+use windows::Win32::Media::Audio::{
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
+    IAudioRenderClient, WAVEFORMATEX,
 };
 
 const AUDIO_FAILURE: tts::Failure =
@@ -808,7 +799,6 @@ impl Buffered {
     }
 }
 
-const DEVINTERFACE_AUDIO_RENDER_PATH: PCWSTR = w!("{e6327cad-dcec-4949-ae8a-991e976a79d2}");
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WASAPI_BUFFER_HNS: i64 = 8_000_000;
 const WASAPI_STREAM_FLAGS: u32 = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -839,69 +829,6 @@ const fn float_wave_format(sample_rate: u32) -> WAVEFORMATEX {
 
 fn pcm16_to_f32(sample: [u8; 2]) -> f32 {
     f32::from(i16::from_le_bytes(sample)) * (1.0 / 32_768.0)
-}
-
-#[allow(
-    trivial_casts,
-    clippy::ref_as_ptr,
-    clippy::inline_always,
-    reason = "windows::core::implement macro expands COM vtable casts and inline methods."
-)]
-mod activation {
-    use std::sync::{Arc, Condvar, Mutex};
-    use windows::{
-        Win32::Media::Audio::{
-            IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-            IActivateAudioInterfaceCompletionHandler_Impl,
-        },
-        core::{Ref, Result as WinResult, implement},
-    };
-
-    #[implement(IActivateAudioInterfaceCompletionHandler)]
-    pub(super) struct Handler(Arc<(Mutex<bool>, Condvar)>);
-
-    impl Handler {
-        pub(super) fn new(state: Arc<(Mutex<bool>, Condvar)>) -> Self {
-            Self(state)
-        }
-    }
-
-    impl IActivateAudioInterfaceCompletionHandler_Impl for Handler_Impl {
-        fn ActivateCompleted(
-            &self,
-            _activateoperation: Ref<'_, IActivateAudioInterfaceAsyncOperation>,
-        ) -> WinResult<()> {
-            let (lock, cvar) = &*self.0;
-            if let Ok(mut done) = lock.lock() {
-                *done = true;
-            }
-            cvar.notify_all();
-            Ok(())
-        }
-    }
-}
-
-struct EventHandle(HANDLE);
-
-impl EventHandle {
-    fn new_auto_reset() -> Result<Self, tts::Failure> {
-        // SAFETY: Null security attributes and null name create a local auto-reset event.
-        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
-            .map(Self)
-            .map_err(|_| AUDIO_FAILURE)
-    }
-
-    fn wait(&self, timeout_ms: u32) -> bool {
-        // SAFETY: `self.0` stays a valid kernel event handle until `EventHandle::drop`.
-        unsafe { WaitForSingleObject(self.0, timeout_ms) == WAIT_OBJECT_0 }
-    }
-}
-
-impl Drop for EventHandle {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is an exclusively owned handle created by `CreateEventW`.
-        let _closed = unsafe { CloseHandle(self.0) };
-    }
 }
 
 enum StreamError {
@@ -1025,37 +952,7 @@ impl RenderStaging {
 }
 
 fn activate_default_render_client() -> Result<IAudioClient, tts::Failure> {
-    let state = Arc::new((Mutex::new(false), Condvar::new()));
-    let handler: IActivateAudioInterfaceCompletionHandler =
-        activation::Handler::new(Arc::clone(&state)).into();
-    // SAFETY: `DEVINTERFACE_AUDIO_RENDER_PATH` and `IAudioClient::IID` are static valid constants,
-    // and `handler` is an agile COM callback object kept alive through the call.
-    let operation = unsafe {
-        ActivateAudioInterfaceAsync(
-            DEVINTERFACE_AUDIO_RENDER_PATH,
-            &IAudioClient::IID,
-            None,
-            &handler,
-        )
-    }
-    .map_err(|_| AUDIO_FAILURE)?;
-    let (lock, cvar) = &*state;
-    let guard = lock.lock().map_err(|_| AUDIO_FAILURE)?;
-    let (guard, timeout) = cvar
-        .wait_timeout_while(guard, ACTIVATE_TIMEOUT, |done| !*done)
-        .map_err(|_| AUDIO_FAILURE)?;
-    if timeout.timed_out() && !*guard {
-        return Err(AUDIO_FAILURE);
-    }
-    let mut activate_result = HRESULT(0);
-    let mut unknown = None;
-    // SAFETY: Activation completed; both out-parameters are initialized writable slots.
-    unsafe { operation.GetActivateResult(&raw mut activate_result, &raw mut unknown) }
-        .map_err(|_| AUDIO_FAILURE)?;
-    activate_result.ok().map_err(|_| AUDIO_FAILURE)?;
-    unknown
-        .ok_or(AUDIO_FAILURE)?
-        .cast()
+    activate_audio_client(DEVINTERFACE_AUDIO_RENDER_PATH, ACTIVATE_TIMEOUT, || false)
         .map_err(|_| AUDIO_FAILURE)
 }
 
@@ -1071,7 +968,7 @@ impl WasapiStream {
     fn open(sample_rate: u32) -> Result<Self, tts::Failure> {
         // Declare `event` before `client` so reverse-order local drop on error
         // releases `IAudioClient` before closing `EventHandle`.
-        let event = EventHandle::new_auto_reset()?;
+        let event = EventHandle::new_auto_reset().map_err(|_| AUDIO_FAILURE)?;
         let client = activate_default_render_client()?;
         let format = float_wave_format(sample_rate);
         // SAFETY: `format` is a valid complete `WAVEFORMATEX` descriptor for shared-mode init.
