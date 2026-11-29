@@ -103,7 +103,6 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
                         crate::window::controls::primary_button(ui, "Save name")
                             .min_size(egui::vec2(0.0, 34.0)),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     decision = Decision::Confirm;
@@ -113,7 +112,6 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
                         crate::window::controls::action_button("Cancel")
                             .min_size(egui::vec2(0.0, 34.0)),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     decision = Decision::Cancel;
@@ -143,8 +141,10 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add(crate::window::controls::action_button("Keep conversation"))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .add(
+                        crate::window::controls::action_button("Keep conversation")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
                     .clicked()
                 {
                     decision = Decision::Cancel;
@@ -161,11 +161,10 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
                             crate::window::controls::strong_text(ui, "Delete conversation", 14.0)
                                 .color(ui.visuals().error_fg_color),
                         )
-                        .min_size(egui::vec2(0.0, 36.0))
+                        .min_size(egui::vec2(0.0, 34.0))
                         .corner_radius(8)
                         .stroke(delete_stroke),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     decision = Decision::Confirm;

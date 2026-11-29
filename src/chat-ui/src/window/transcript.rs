@@ -814,12 +814,10 @@ impl Transcript {
                 egui::Button::new(())
                     .min_size(size)
                     .fill(fill)
-                    .corner_radius(18)
-                    .stroke(ui.visuals().window_stroke),
+                    .corner_radius(18),
             )
             .accessible_name("Latest")
-            .on_hover_text("Jump to the latest message")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_text("Jump to the latest message");
         let center = response.rect.center();
         let mut stroke = ui.style().interact(&response).fg_stroke;
         stroke.width = 1.75;

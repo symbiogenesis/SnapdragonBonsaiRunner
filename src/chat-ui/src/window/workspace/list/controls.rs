@@ -94,7 +94,6 @@ impl Row<'_> {
                             button.right_text(())
                         };
                         ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT], button)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                     })
                     .inner;
                 if self.active && ui.is_rect_visible(response.rect) {
@@ -200,7 +199,7 @@ pub(super) fn search_field(
     } else if hovered {
         ui.visuals().widgets.hovered.bg_stroke
     } else {
-        ui.visuals().widgets.noninteractive.bg_stroke
+        ui.visuals().widgets.inactive.bg_stroke
     };
     let frame_stroke = egui::Stroke::new(1.0, stroke.color);
     let frame_response = egui::Frame::new()

@@ -32,7 +32,6 @@ impl State {
                         controls::primary_button(ui, "Reload model")
                             .min_size(egui::vec2(0.0, 36.0)),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.retry();
@@ -52,8 +51,7 @@ impl State {
                         can_queue,
                         controls::primary_button(ui, "Queue  ↑").min_size(egui::vec2(0.0, 36.0)),
                     )
-                    .on_hover_text("Queue message · Enter")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_text("Queue message · Enter");
                 let response = if queue_full && has_content {
                     response.on_disabled_hover_ui(|ui| {
                         ui.set_max_width(ui.spacing().tooltip_width);
@@ -85,7 +83,6 @@ impl State {
                                 .corner_radius(10),
                         )
                         .accessible_name("Stop")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         self.stop_generation();
@@ -102,8 +99,7 @@ impl State {
                         can_send,
                         controls::primary_button(ui, "Send  ↑").min_size(egui::vec2(0.0, 36.0)),
                     )
-                    .on_hover_text("Send message · Enter")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_text("Send message · Enter");
                 let response =
                     if self.model == super::ModelLifecycle::Ready && has_content && !vision_ok {
                         response.on_disabled_hover_text(

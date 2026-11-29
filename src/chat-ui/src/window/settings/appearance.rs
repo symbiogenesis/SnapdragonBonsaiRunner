@@ -64,6 +64,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                 .corner_radius(10)
                 .inner_margin(14)
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(controls::strong_text(
                         ui,
                         "A little space to think.",

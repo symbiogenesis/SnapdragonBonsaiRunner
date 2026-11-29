@@ -119,27 +119,28 @@ fn header(
                     )
                     .accessible_name("Clear queued messages")
                     .on_hover_text("Remove all queued messages for this conversation")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     *action = Some(Action::ClearAll);
                 }
                 if can_send_next
                     && ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Send next")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(ui.visuals().selection.stroke.color),
+                        .scope(|ui| {
+                            appearance::apply_primary_button_visuals(ui.visuals_mut());
+                            ui.add(
+                                egui::Button::new(
+                                    RichText::new("Send next")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(ui.visuals().selection.stroke.color),
+                                )
+                                .corner_radius(8)
+                                .min_size(egui::vec2(0.0, 30.0)),
                             )
-                            .fill(ui.visuals().selection.bg_fill)
-                            .corner_radius(8)
-                            .min_size(egui::vec2(0.0, 30.0)),
-                        )
+                        })
+                        .inner
                         .accessible_name("Send next queued message")
                         .on_hover_text("Send the first queued message now")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                 {
                     *action = Some(Action::SendNext);
@@ -303,8 +304,7 @@ fn card_actions(
                     .frame_when_inactive(false),
             )
             .accessible_name(format!("Remove queued message {position}"))
-            .on_hover_text("Remove from queue")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_text("Remove from queue");
         let remove_color = if remove_response.hovered() || remove_response.has_focus() {
             ui.visuals().error_fg_color
         } else {
@@ -330,8 +330,7 @@ fn card_actions(
             .on_hover_text("Move back to the message box to edit")
             .on_disabled_hover_text(
                 "Clear or queue your current draft before editing a queued message.",
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            );
         if edit_response.clicked() {
             *action = Some(Action::Edit(id));
         }

@@ -33,7 +33,6 @@ impl Message {
                     } else {
                         "Wait for the model to finish preparing or stopping before continuing."
                     })
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             {
                 action = Some(MessageAction::Continue(self.id));
@@ -73,7 +72,6 @@ impl Message {
                     .on_disabled_hover_text(
                         "Wait for the model to finish preparing or stopping before retrying.",
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     action = Some(MessageAction::Retry(self.id));

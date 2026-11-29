@@ -245,7 +245,7 @@ fn configure_style(ctx: &egui::Context) {
             .text_styles
             .insert(egui::TextStyle::Heading, strong_font(ctx, 19.0));
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 9.0);
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
         style.spacing.interact_size.y = 34.0;
         style.spacing.scroll.bar_width = 8.0;
         style.spacing.scroll.handle_min_length = 28.0;
@@ -259,6 +259,89 @@ pub(super) fn is_high_contrast(visuals: &egui::Visuals) -> bool {
     visuals.panel_fill == visuals.window_fill
         && visuals.faint_bg_color == visuals.panel_fill
         && visuals.extreme_bg_color == visuals.panel_fill
+}
+
+pub(super) fn accent_dot_color(visuals: &egui::Visuals) -> Color32 {
+    if is_high_contrast(visuals) {
+        visuals.text_color()
+    } else if visuals.dark_mode {
+        visuals.selection.bg_fill
+    } else {
+        visuals.selection.stroke.color
+    }
+}
+
+pub(super) fn apply_primary_button_visuals(visuals: &mut egui::Visuals) {
+    let text_color = visuals.selection.stroke.color;
+    if is_high_contrast(visuals) {
+        let fill = visuals.selection.bg_fill;
+        for widget in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.weak_bg_fill = fill;
+            widget.bg_fill = fill;
+            widget.fg_stroke.color = text_color;
+        }
+        return;
+    }
+    let dark = visuals.dark_mode;
+    let states = if dark {
+        [
+            (
+                &mut visuals.widgets.noninteractive,
+                Color32::from_rgb(154, 182, 150),
+                Color32::from_rgb(154, 182, 150),
+            ),
+            (
+                &mut visuals.widgets.inactive,
+                Color32::from_rgb(154, 182, 150),
+                Color32::from_rgb(166, 194, 162),
+            ),
+            (
+                &mut visuals.widgets.hovered,
+                Color32::from_rgb(170, 197, 166),
+                Color32::from_rgb(192, 216, 188),
+            ),
+            (
+                &mut visuals.widgets.active,
+                Color32::from_rgb(138, 168, 134),
+                Color32::from_rgb(192, 216, 188),
+            ),
+        ]
+    } else {
+        [
+            (
+                &mut visuals.widgets.noninteractive,
+                Color32::from_rgb(203, 222, 191),
+                Color32::from_rgb(186, 206, 175),
+            ),
+            (
+                &mut visuals.widgets.inactive,
+                Color32::from_rgb(203, 222, 191),
+                Color32::from_rgb(176, 198, 164),
+            ),
+            (
+                &mut visuals.widgets.hovered,
+                Color32::from_rgb(190, 213, 177),
+                Color32::from_rgb(132, 160, 122),
+            ),
+            (
+                &mut visuals.widgets.active,
+                Color32::from_rgb(176, 202, 162),
+                Color32::from_rgb(92, 124, 88),
+            ),
+        ]
+    };
+    for (widget, fill, stroke_color) in states {
+        widget.weak_bg_fill = fill;
+        widget.bg_fill = fill;
+        widget.bg_stroke = egui::Stroke::new(1.0, stroke_color);
+        widget.fg_stroke.color = text_color;
+    }
 }
 
 fn palette(theme: egui::Theme) -> egui::Visuals {
@@ -278,7 +361,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 43);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 53, 47);
         visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(53, 66, 59));
+            egui::Stroke::new(1.0, Color32::from_rgb(54, 66, 59));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 63, 56);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 71, 62);
         visuals.widgets.hovered.bg_stroke =
@@ -320,7 +403,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 235, 224);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(225, 231, 217);
         visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(206, 212, 198));
+            egui::Stroke::new(1.0, Color32::from_rgb(206, 213, 198));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(219, 229, 210);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(214, 226, 204);
         visuals.widgets.hovered.bg_stroke =
@@ -348,6 +431,8 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.error_fg_color = Color32::from_rgb(164, 48, 48);
         visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(56, 94, 58));
     }
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    visuals.slider_trailing_fill = true;
     let radius = egui::CornerRadius::same(8);
     visuals.widgets.noninteractive.corner_radius = radius;
     visuals.widgets.inactive.corner_radius = radius;
@@ -729,5 +814,92 @@ mod tests {
         assert!(is_high_contrast(&hc));
         assert_eq!(accent_color(&hc), Color32::WHITE);
         assert_eq!(card_shadow(&hc), egui::Shadow::NONE);
+    }
+
+    #[test]
+    fn button_palette_keeps_consistent_stroke_widths_and_primary_hover_feedback() {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let visuals = palette(theme);
+            assert_eq!(
+                visuals.widgets.inactive.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.hovered.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.active.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.open.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.interact_cursor,
+                Some(egui::CursorIcon::PointingHand)
+            );
+            assert!(visuals.slider_trailing_fill);
+            assert_ne!(
+                accent_dot_color(&visuals),
+                visuals.widgets.inactive.weak_bg_fill
+            );
+
+            let mut primary = visuals.clone();
+            apply_primary_button_visuals(&mut primary);
+            assert_ne!(
+                primary.widgets.inactive.bg_fill,
+                primary.widgets.hovered.bg_fill
+            );
+            assert_ne!(
+                primary.widgets.hovered.bg_fill,
+                primary.widgets.active.bg_fill
+            );
+            assert_eq!(
+                primary.widgets.inactive.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.hovered.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.active.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.inactive.fg_stroke.color,
+                visuals.selection.stroke.color
+            );
+        }
+
+        let mut high_contrast = egui::Visuals {
+            panel_fill: Color32::BLACK,
+            window_fill: Color32::BLACK,
+            faint_bg_color: Color32::BLACK,
+            extreme_bg_color: Color32::BLACK,
+            override_text_color: None,
+            ..egui::Visuals::dark()
+        };
+        high_contrast.widgets.hovered.bg_stroke.width = 2.0;
+        high_contrast.selection.bg_fill = Color32::from_rgb(34, 68, 102);
+        high_contrast.selection.stroke.color = Color32::YELLOW;
+        assert!(is_high_contrast(&high_contrast));
+        assert_eq!(accent_dot_color(&high_contrast), high_contrast.text_color());
+
+        apply_primary_button_visuals(&mut high_contrast);
+        assert_eq!(
+            high_contrast.widgets.hovered.bg_stroke.width.to_bits(),
+            2.0_f32.to_bits()
+        );
+        assert_eq!(
+            high_contrast.widgets.inactive.bg_fill,
+            high_contrast.selection.bg_fill
+        );
+        assert_eq!(
+            high_contrast.widgets.inactive.fg_stroke.color,
+            high_contrast.selection.stroke.color
+        );
     }
 }

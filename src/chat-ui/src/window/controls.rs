@@ -1,12 +1,13 @@
 //! Shared native control styling. Callers own availability, focus and actions.
-use super::{RichText, egui};
+use super::{RichText, appearance, egui};
+use egui::class::HasClasses as _;
 use std::time::Duration;
 
 pub(super) const MODAL_BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(145);
 
 pub(super) fn strong_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text)
-        .font(super::appearance::strong_font(ui.ctx(), size))
+        .font(appearance::strong_font(ui.ctx(), size))
         .strong()
 }
 
@@ -61,48 +62,6 @@ pub(super) fn paint_chevron(
         ]
     };
     painter.add(egui::Shape::line(points, stroke));
-}
-
-pub(super) fn paint_settings_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(1.35, color);
-    let left = rect.left() + 1.5;
-    let right = rect.right() - 1.5;
-    let top_y = rect.center().y - 3.2;
-    let bot_y = rect.center().y + 3.2;
-    let top_knob = rect.left() + rect.width() * 0.36;
-    let bot_knob = rect.left() + rect.width() * 0.64;
-    let radius = 2.0_f32;
-    painter.line_segment(
-        [
-            egui::pos2(left, top_y),
-            egui::pos2((top_knob - radius).max(left), top_y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2((top_knob + radius).min(right), top_y),
-            egui::pos2(right, top_y),
-        ],
-        stroke,
-    );
-    painter.circle_stroke(egui::pos2(top_knob, top_y), radius, stroke);
-    painter.line_segment(
-        [
-            egui::pos2(left, bot_y),
-            egui::pos2((bot_knob - radius).max(left), bot_y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2((bot_knob + radius).min(right), bot_y),
-            egui::pos2(right, bot_y),
-        ],
-        stroke,
-    );
-    painter.circle_stroke(egui::pos2(bot_knob, bot_y), radius, stroke);
 }
 
 /// A width-stable copy action whose caller owns content identity and production.
@@ -193,7 +152,7 @@ impl<'a> CopyButton<'a> {
         };
         let copied = until.is_some();
         let font = if self.primary {
-            super::appearance::strong_font(
+            appearance::strong_font(
                 ui.ctx(),
                 egui::TextStyle::Body.resolve(ui.style()).size,
             )
@@ -253,15 +212,20 @@ impl<'a> CopyButton<'a> {
         if let Some(radius) = self.corner_radius {
             button = button.corner_radius(radius);
         }
-        if self.primary {
-            button = button.fill(ui.visuals().selection.bg_fill);
-        } else if self.quiet {
-            button = button.frame_when_inactive(false);
+        let response = if self.primary {
+            ui.scope(|ui| {
+                appearance::apply_primary_button_visuals(ui.visuals_mut());
+                ui.add(button)
+            })
+            .inner
+        } else {
+            if self.quiet {
+                button = button.frame_when_inactive(false);
+            }
+            ui.add(button)
         }
-        let response = ui
-            .add(button)
-            .accessible_name(self.label)
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        .accessible_name(self.label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             ui.ctx().copy_text(contents());
             ui.ctx().data_mut(|data| {
@@ -393,35 +357,57 @@ pub(super) fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
         .inner_margin(20)
 }
 
-fn primary_stroke(visuals: &egui::Visuals) -> egui::Stroke {
-    if super::appearance::is_high_contrast(visuals) {
-        visuals.selection.stroke
-    } else {
-        egui::Stroke::new(1.0, visuals.selection.stroke.color.gamma_multiply(0.20))
+/// Theme-scoped primary action button with tactile hover/active feedback.
+#[must_use]
+pub(super) struct PrimaryButton<'a>(egui::Button<'a>);
+
+impl PrimaryButton<'_> {
+    pub(super) fn min_size(mut self, min_size: egui::Vec2) -> Self {
+        self.0 = self.0.min_size(min_size);
+        self
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Preserves egui::Button builder parity for primary controls."
+    )]
+    pub(super) fn corner_radius(mut self, corner_radius: impl Into<egui::CornerRadius>) -> Self {
+        self.0 = self.0.corner_radius(corner_radius);
+        self
+    }
+}
+
+impl egui::Widget for PrimaryButton<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        ui.scope(|ui| {
+            appearance::apply_primary_button_visuals(ui.visuals_mut());
+            ui.add(self.0)
+        })
+        .inner
     }
 }
 
 /// Use the current theme's paired selection colors for a primary action.
-pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
-    egui::Button::new(
-        strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color),
+pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static> {
+    PrimaryButton(
+        egui::Button::new(
+            strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color),
+        )
+        .corner_radius(10),
     )
-    .fill(ui.visuals().selection.bg_fill)
-    .stroke(primary_stroke(ui.visuals()))
-    .corner_radius(10)
 }
 
 /// Use the current theme's paired selection colors for a primary action with a throttled loading indicator.
-pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
+pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static> {
     let color = ui.visuals().selection.stroke.color;
     let spinner = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
         ThrottledSpinner::new().color(color).paint_at(ui, args.rect);
     });
-    egui::Button::new((spinner, strong_text(ui, text, 14.0).color(color)))
-        .gap(8.0)
-        .fill(ui.visuals().selection.bg_fill)
-        .stroke(primary_stroke(ui.visuals()))
-        .corner_radius(10)
+    PrimaryButton(
+        egui::Button::new((spinner, strong_text(ui, text, 14.0).color(color)))
+            .gap(8.0)
+            .corner_radius(10),
+    )
 }
 
 /// A choice announces its selected state, unlike a popup opener.
@@ -472,8 +458,6 @@ pub(super) fn toolbar_action<'a>(
     contents: impl egui::IntoAtoms<'a>,
     active: bool,
 ) -> egui::Response {
-    use egui::class::HasClasses as _;
-
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
         ui.add(
@@ -485,7 +469,6 @@ pub(super) fn toolbar_action<'a>(
                 // still opens a popup rather than directly toggling a setting.
                 .with_class_if(egui::Button::CLASS_SELECTED, active),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
 }
