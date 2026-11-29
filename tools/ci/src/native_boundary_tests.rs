@@ -191,7 +191,9 @@ fn verify_in_tree_reads_runner_manifest_and_rejects_tamper() -> TestResult {
 fn native_boundary_refresh_updates_only_cargo_identities() -> TestResult {
     let scratch = Scratch::new()?;
     let mut manifest = scratch.fixture()?;
-    for path in ["Cargo.lock", "Cargo.toml"] {
+    let cargo_paths = ["Cargo.lock", "Cargo.toml", "member/Cargo.toml"].map(str::to_owned);
+    fs::create_dir(scratch.0.join("member"))?;
+    for path in &cargo_paths {
         let mut edge = Entry {
             path: path.into(),
             bytes: 0,
@@ -209,7 +211,7 @@ fn native_boundary_refresh_updates_only_cargo_identities() -> TestResult {
     fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
     let parent = "b".repeat(40);
     assert_eq!(
-        super::refresh_runner_cargo_edges(&scratch.0, &parent, |file| {
+        super::refresh_runner_cargo_edges(&scratch.0, &parent, &cargo_paths, |file| {
             digest(&scratch.0.join(file), super::MAX_FILE)
         })?,
         super::RUNNER_MANIFEST

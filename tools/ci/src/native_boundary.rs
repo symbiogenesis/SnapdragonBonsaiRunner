@@ -249,6 +249,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
 pub(super) fn refresh_runner_cargo_edges(
     root: &Path,
     source_revision: &str,
+    paths: &[String],
     staged_digest: impl Fn(&str) -> Result<(u64, String)>,
 ) -> Result<&'static str> {
     const CARGO_EDGES: [&str; 2] = ["Cargo.lock", "Cargo.toml"];
@@ -263,17 +264,24 @@ pub(super) fn refresh_runner_cargo_edges(
         return Err("Release inventory refresh requires Runner and a full source revision.".into());
     }
     manifest.source_revision = source_revision.to_owned();
-    for cargo_path in CARGO_EDGES {
-        let mut matching = manifest
-            .edges
-            .iter_mut()
-            .filter(|entry| entry.path == cargo_path);
-        let (Some(edge), None) = (matching.next(), matching.next()) else {
-            return Err(format!(
-                "Runner native inventory must contain exactly one {cargo_path} edge."
-            ));
-        };
-        (edge.bytes, edge.sha256) = staged_digest(cargo_path)?;
+    let updated: BTreeSet<_> = paths.iter().map(String::as_str).collect();
+    if updated.len() != paths.len()
+        || !updated.iter().all(|path| {
+            ordinary_path(path)
+                && (*path == "Cargo.lock" || path.rsplit('/').next() == Some("Cargo.toml"))
+        })
+        || !CARGO_EDGES.into_iter().all(|path| {
+            updated.contains(path) && manifest.edges.iter().any(|edge| edge.path == path)
+        })
+    {
+        return Err(
+            "Runner inventory refresh requires the root Cargo edges and staged Cargo paths.".into(),
+        );
+    }
+    for edge in &mut manifest.edges {
+        if updated.contains(edge.path.as_str()) {
+            (edge.bytes, edge.sha256) = staged_digest(&edge.path)?;
+        }
     }
 
     let update = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;

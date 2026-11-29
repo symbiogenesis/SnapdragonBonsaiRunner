@@ -103,12 +103,16 @@ on `main`, run PowerShell 7.6 or later:
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11 -Publish
 ```
 
-The first command previews the patch bumps and exact source commits. Review all
-local `main` commits ahead of `origin` in both repositories before using `-Publish`.
+The first command records and previews the patch bumps and exact source commits.
+Review all local `main` commits ahead of `origin` in both repositories before
+using `-Publish`. If either checkout advances before preparation, use a new
+operation name and review the new plan.
 The command uses the logged-in `gh` account and Git credentials with permission
-to push both repositories and dispatch their release workflows. Configure the
-`crates-io` Actions environment in Prism with a crates.io `CARGO_REGISTRY_TOKEN`
-authorized to publish the workspace's public crates. Supply `-PrismRoot` when
+to push both repositories and dispatch their release workflows. Each public
+Prism crate must register `symbiogenesis/prism-inference`, workflow
+`publish-crates.yml` and environment `crates-io` in
+[crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing). Restrict
+that GitHub Actions environment to the `main` branch. Supply `-PrismRoot` when
 Prism is checked out somewhere other than the default sibling directory.
 
 The coordinator commits Prism's publishable package versions, matching internal
@@ -122,11 +126,13 @@ binary and its qualification lock have their own release process.
 
 Rerun `-Publish` with the same operation name after a network interruption or a
 failed stage. The operation is recorded under Runner's Git directory and reuses
-its prepared commits and existing exact-source workflow runs. A workflow failure
-reports its run ID. Resolve the failure and rerun the failed job from that same
-run before continuing. Prism accepts already uploaded versions when their Cargo
-provenance identifies the exact clean release commit. Use a new operation name
-for a new release.
+its prepared commits and exact-source GitHub run IDs. If dispatch was interrupted
+before GitHub returned an ID, the coordinator checks for the matching run before
+proceeding. Inspect the Actions run catalog if that outcome is still unknown.
+A workflow failure reports its run ID. Resolve the failure and rerun the failed
+job from that same run before continuing. Prism accepts already uploaded
+versions when their Cargo provenance identifies the exact clean release commit.
+Use a new operation name for a new release.
 
 ### Release Runner independently
 

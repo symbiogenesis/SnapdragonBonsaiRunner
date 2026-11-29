@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 
@@ -131,87 +132,172 @@ struct ReleaseSource<'a> {
     root: &'a Path,
     state: &'a Path,
     base: &'a str,
+    operation: &'a str,
     tag: String,
     kind: &'a str,
 }
 
+struct RemoteRefs {
+    main: String,
+    tag: Option<String>,
+}
+
+impl RemoteRefs {
+    fn parse(output: &str, tag_ref: &str, peeled_ref: &str) -> Result<Self> {
+        let (mut main, mut tag, mut peeled) = (None, None, None);
+        for line in output.lines() {
+            let (sha, name) = line.split_once('\t').ok_or("Malformed Git remote ref.")?;
+            let entry = match name {
+                "refs/heads/main" => &mut main,
+                name if name == tag_ref => &mut tag,
+                name if name == peeled_ref => &mut peeled,
+                _ => return Err(format!("Unexpected Git remote ref {name}.")),
+            };
+            if !is_lower_hex(sha, 40) || entry.replace(sha.to_owned()).is_some() {
+                return Err(format!("Unverifiable remote ref {name}."));
+            }
+        }
+        if tag.is_none() && peeled.is_some() {
+            return Err(format!("Remote returned a peeled tag without {tag_ref}."));
+        }
+        Ok(Self {
+            main: main.ok_or("Remote main is missing.")?,
+            tag: peeled.or(tag),
+        })
+    }
+}
+
+fn is_ancestor(root: &Path, ancestor: &str, head: &str) -> Result<bool> {
+    if ancestor == head {
+        return Ok(true);
+    }
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["merge-base", "--is-ancestor", ancestor, head])
+        .output()
+        .map_err(|error| error.to_string())?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "Could not compare {ancestor} and {head}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
 impl ReleaseSource<'_> {
+    fn recorded_ref(&self) -> String {
+        format!("refs/coordinated-releases/{}/{}", self.operation, self.kind)
+    }
+
     fn recorded_commit(&self) -> Result<Option<String>> {
-        let path = self.state.join(self.kind);
-        let Some(commit) = read_optional(&path)? else {
+        let reference = self.recorded_ref();
+        let line = git(
+            self.root,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                &reference,
+            ],
+        )?;
+        let durable = line.strip_prefix(&format!("{reference} "));
+        let legacy = read_optional(&self.state.join(self.kind))?;
+        if !line.is_empty() && durable.is_none()
+            || durable
+                .zip(legacy.as_deref())
+                .is_some_and(|(left, right)| left != right)
+        {
+            return Err(format!("Invalid recorded release source {reference}."));
+        }
+        let Some(commit) = durable.or(legacy.as_deref()) else {
             return Ok(None);
         };
-        if !is_lower_hex(&commit, 40)
-            || git(self.root, &["log", "-1", "--format=%P", &commit])? != self.base
+        if !is_lower_hex(commit, 40)
+            || git(self.root, &["log", "-1", "--format=%P", commit])? != self.base
         {
-            return Err(format!(
-                "Invalid recorded release commit: {}",
-                path.display()
-            ));
+            return Err(format!("Invalid recorded release commit {reference}."));
         }
-        Ok(Some(commit))
+        Ok(Some(commit.to_owned()))
     }
 
     fn check_main(&self, head: &str) -> Result<()> {
-        if head != self.base && self.recorded_commit()?.as_deref() != Some(head) {
+        if head == self.base {
+            return Ok(());
+        }
+        let Some(commit) = self.recorded_commit()? else {
             return Err(format!(
-                "{} main changed since this operation was recorded.",
+                "{} main changed since this operation was planned. Use a new operation name.",
+                self.kind
+            ));
+        };
+        if !is_ancestor(self.root, &commit, head)? {
+            return Err(format!(
+                "{} main has diverged from the recorded release commit.",
                 self.kind
             ));
         }
         Ok(())
     }
 
-    fn remote(&self, reference: &str) -> Result<Option<String>> {
-        let output = git(self.root, &["ls-remote", "origin", reference])?;
-        if output.is_empty() {
-            return Ok(None);
-        }
-        let (sha, name) = output.split_once('\t').ok_or("Malformed Git remote ref.")?;
-        if name != reference || !is_lower_hex(sha, 40) {
-            return Err(format!("Unverifiable remote ref {reference}."));
-        }
-        Ok(Some(sha.into()))
+    fn remote_refs(&self) -> Result<RemoteRefs> {
+        let tag_ref = format!("refs/tags/{}", self.tag);
+        let peeled_ref = format!("{tag_ref}^{{}}");
+        let output = git(
+            self.root,
+            &[
+                "ls-remote",
+                "origin",
+                "refs/heads/main",
+                &tag_ref,
+                &peeled_ref,
+            ],
+        )?;
+        RemoteRefs::parse(&output, &tag_ref, &peeled_ref)
     }
 
-    fn check_remote(&self, head: &str) -> Result<()> {
-        let main = self
-            .remote("refs/heads/main")?
-            .ok_or("Remote main is missing.")?;
-        run(
-            self.root,
-            "git",
-            &["merge-base", "--is-ancestor", &main, head],
-        )
-        .map_err(|error| {
-            format!(
-                "{} remote main has advanced or is unavailable locally. {error}",
+    fn check_remote(&self, remote: &RemoteRefs, commit: Option<&str>) -> Result<()> {
+        // Only fetch when a remote update hasn't been observed in this clone yet.
+        if remote.main != self.base
+            && Some(remote.main.as_str()) != commit
+            && revision(self.root, &format!("{}^{{commit}}", remote.main)).is_err()
+        {
+            run(self.root, "git", &["fetch", "--no-tags", "origin", "main"])?;
+        }
+        if let Some(tag) = remote.tag.as_deref() {
+            if Some(tag) != commit || !is_ancestor(self.root, tag, &remote.main)? {
+                return Err(format!(
+                    "Remote {} tag {} does not bind the recorded release on main.",
+                    self.kind, self.tag
+                ));
+            }
+        } else if !is_ancestor(self.root, &remote.main, commit.unwrap_or(self.base))? {
+            return Err(format!(
+                "{} remote main has advanced since this release was planned.",
                 self.kind
-            )
-        })?;
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_local_tag(&self, commit: Option<&str>) -> Result<()> {
         let tag_ref = format!("refs/tags/{}", self.tag);
         let local = git(self.root, &["tag", "--list", &self.tag])?;
-        let remote = self.remote(&tag_ref)?;
-        let commit = self.recorded_commit()?;
         if !local.is_empty()
-            && Some(revision(self.root, &format!("{tag_ref}^{{commit}}"))?.as_str())
-                != commit.as_deref()
+            && Some(revision(self.root, &format!("{tag_ref}^{{commit}}"))?.as_str()) != commit
         {
             return Err(format!(
                 "Local tag {} points at different source.",
                 self.tag
             ));
         }
-        if let Some(sha) = remote {
-            let peeled = self.remote(&format!("{tag_ref}^{{}}"))?.unwrap_or(sha);
-            if Some(peeled.as_str()) != commit.as_deref() {
-                return Err(format!(
-                    "Remote tag {} points at different source.",
-                    self.tag
-                ));
-            }
-        }
         Ok(())
+    }
+
+    fn preflight(&self) -> Result<()> {
+        let commit = self.recorded_commit()?;
+        self.check_local_tag(commit.as_deref())?;
+        self.check_remote(&self.remote_refs()?, commit.as_deref())
     }
 
     fn prepare(&self, edit: impl FnOnce(&Path) -> Result<Vec<String>>) -> Result<String> {
@@ -247,7 +333,7 @@ impl ReleaseSource<'_> {
             stage.extend(files.iter().map(String::as_str));
             run(&scratch, "git", &stage)?;
             if self.kind == "runner" {
-                let inventory = runner_source::update_inventory(&scratch, self.base)?;
+                let inventory = runner_source::update_inventory(&scratch, self.base, &files)?;
                 run(&scratch, "git", &["add", "--", &inventory])?;
             }
             run(&scratch, "git", &["diff", "--cached", "--check"])?;
@@ -255,7 +341,11 @@ impl ReleaseSource<'_> {
             run(&scratch, "git", &["commit", "-m", &message])?;
             clean(&scratch)?;
             let commit = revision(&scratch, "HEAD")?;
-            write_state(&self.state.join(self.kind), commit.as_bytes())?;
+            run(
+                self.root,
+                "git",
+                &["update-ref", &self.recorded_ref(), &commit, ""],
+            )?;
             Ok(commit)
         })();
         let cleanup = run(
@@ -271,10 +361,26 @@ impl ReleaseSource<'_> {
     }
 
     fn push(&self, commit: &str) -> Result<()> {
+        let remote = self.remote_refs()?;
+        self.check_remote(&remote, Some(commit))?;
+        self.check_local_tag(Some(commit))?;
+        if remote.tag.is_some() {
+            return Ok(());
+        }
         clean(self.root)?;
+        if git(self.root, &["symbolic-ref", "HEAD"])? != "refs/heads/main" {
+            return Err(format!(
+                "{} checkout moved off main during release preparation.",
+                self.kind
+            ));
+        }
         let head = revision(self.root, "HEAD")?;
-        self.check_main(&head)?;
-        self.check_remote(commit)?;
+        if head != self.base && head != commit {
+            return Err(format!(
+                "{} main moved during release preparation.",
+                self.kind
+            ));
+        }
         if head != commit {
             run(self.root, "git", &["merge", "--ff-only", commit])?;
         }
@@ -282,25 +388,21 @@ impl ReleaseSource<'_> {
         if git(self.root, &["tag", "--list", &self.tag])?.is_empty() {
             run(self.root, "git", &["tag", "--no-sign", &self.tag, commit])?;
         }
-        let remote_main = self.remote("refs/heads/main")?;
-        if remote_main.as_deref() != Some(commit) || self.remote(&tag_ref)?.is_none() {
-            let main = format!("{commit}:refs/heads/main");
-            let tag = format!("{tag_ref}:{tag_ref}");
-            run(
-                self.root,
-                "git",
-                &["push", "--atomic", "origin", &main, &tag],
-            )?;
-        }
-        if self.remote("refs/heads/main")?.as_deref() != Some(commit)
-            || self.remote(&tag_ref)?.is_none()
-        {
+        let main = format!("{commit}:refs/heads/main");
+        let tag = format!("{tag_ref}:{tag_ref}");
+        run(
+            self.root,
+            "git",
+            &["push", "--atomic", "origin", &main, &tag],
+        )?;
+        let remote = self.remote_refs()?;
+        if remote.tag.as_deref() != Some(commit) {
             return Err(format!(
-                "{} main and tag could not be verified after push.",
+                "{} tag could not be verified after push.",
                 self.kind
             ));
         }
-        self.check_remote(commit)
+        self.check_remote(&remote, Some(commit))
     }
 }
 
@@ -340,19 +442,29 @@ fn operation_name(name: &str) -> bool {
 }
 
 fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<()> {
-    prism.check_remote(&revision(prism.root, "HEAD")?)?;
-    runner.check_remote(&revision(runner.root, "HEAD")?)?;
-    run(
-        runner.root,
-        "gh",
-        &["auth", "status", "--hostname", "github.com"],
-    )?;
+    thread::scope(|scope| {
+        let prism_preflight = scope.spawn(|| prism.preflight());
+        let runner_preflight = scope.spawn(|| runner.preflight());
+        let auth = run(
+            runner.root,
+            "gh",
+            &["auth", "status", "--hostname", "github.com"],
+        );
+        prism_preflight
+            .join()
+            .map_err(|_| "Prism release preflight failed unexpectedly.")??;
+        runner_preflight
+            .join()
+            .map_err(|_| "Runner release preflight failed unexpectedly.")??;
+        auth
+    })?;
     let commit = prism.prepare(|root| manifests::edit_prism(root, plan))?;
     prism.push(&commit)?;
-    github::publish_prism(prism.root, &commit, &plan.prism_version)?;
+    github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state)?;
+    // The Runner lockfile resolves the exact new versions from crates.io.
     let commit = runner.prepare(|root| manifests::edit_runner(root, plan))?;
     runner.push(&commit)?;
-    github::release_runner(runner.root, &commit, &plan.runner_version)
+    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state)
 }
 
 pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
@@ -360,14 +472,14 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     cursor.skip_command()?;
     let runner = canonical_path(cursor.expect_path("--runner")?.to_path_buf())?;
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
-    let name = cursor.expect_value("--operation")?;
+    let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
     let publish = match cursor.next_flag()? {
         None => false,
         Some("--publish") => true,
         Some(_) => return Err(USAGE.into()),
     };
     cursor.finish()?;
-    if !operation_name(name) || runner == prism {
+    if !operation_name(&name) || runner == prism {
         return Err(USAGE.into());
     }
     if [
@@ -384,22 +496,25 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     let state_root = common_dir(&runner)?.join("coordinated-releases");
     let state = state_root.join(format!("operation-{name}"));
-    let _lock = if publish {
-        fs::create_dir_all(&state).map_err(|error| error.to_string())?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state_root.join("publish.lock"))
-            .map_err(|error| error.to_string())?;
-        lock.try_lock()
-            .map_err(|error| format!("Could not lock coordinated publication: {error}"))?;
-        Some(lock)
-    } else {
-        None
-    };
-    let prism_head = validate_checkout(&prism, PRISM)?;
-    let runner_head = validate_checkout(&runner, RUNNER)?;
+    fs::create_dir_all(&state).map_err(|error| error.to_string())?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(state_root.join("publish.lock"))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock()
+        .map_err(|error| format!("Could not lock coordinated publication: {error}"))?;
+    let (prism_head, runner_head) = thread::scope(|scope| {
+        let prism_head = scope.spawn(|| validate_checkout(&prism, PRISM));
+        let runner_head = validate_checkout(&runner, RUNNER);
+        Ok::<_, String>((
+            prism_head
+                .join()
+                .map_err(|_| "Prism checkout validation failed unexpectedly.")??,
+            runner_head?,
+        ))
+    })?;
     let plan_file = state.join("plan.json");
     let stored = read_optional(&plan_file)?;
     let plan: ReleasePlan = match &stored {
@@ -407,13 +522,11 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         None => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
     };
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
-    if !publish {
-        return Ok(summary);
-    }
     let prism = ReleaseSource {
         root: &prism,
         state: &state,
         base: &plan.prism_base,
+        operation: &name,
         tag: format!("v{}", plan.prism_version),
         kind: "prism",
     };
@@ -421,6 +534,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         root: &runner,
         state: &state,
         base: &plan.runner_base,
+        operation: &name,
         tag: format!("v{}", plan.runner_version),
         kind: "runner",
     };
@@ -428,6 +542,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     runner.check_main(&runner_head)?;
     if stored.is_none() {
         write_state(&plan_file, summary.as_bytes())?;
+    }
+    if !publish {
+        return Ok(summary);
     }
     log(&summary)?;
     deploy(&prism, &runner, &plan).map_err(|error| {
@@ -439,4 +556,32 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         "Published Prism crates {} and Runner {}.",
         plan.prism_version, plan.runner_version
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_snapshot_requires_exact_refs_and_peels_annotated_tags() -> Result<()> {
+        let tag = "refs/tags/v1.2.3";
+        let peeled = "refs/tags/v1.2.3^{}";
+        let main = "a".repeat(40);
+        let tag_object = "b".repeat(40);
+        let commit = "c".repeat(40);
+        let main_line = format!("{main}\trefs/heads/main");
+        let tag_line = format!("{tag_object}\t{tag}");
+        let peeled_line = format!("{commit}\t{peeled}");
+        let snapshot = RemoteRefs::parse(
+            &format!("{main_line}\n{tag_line}\n{peeled_line}"),
+            tag,
+            peeled,
+        )?;
+        assert_eq!(snapshot.main, main);
+        assert_eq!(snapshot.tag.as_deref(), Some(commit.as_str()));
+        assert!(RemoteRefs::parse(&format!("{main_line}\n{peeled_line}"), tag, peeled).is_err());
+        assert!(RemoteRefs::parse(&format!("{main_line}\n{main_line}"), tag, peeled).is_err());
+        assert!(RemoteRefs::parse(&tag_line, tag, peeled).is_err());
+        Ok(())
+    }
 }

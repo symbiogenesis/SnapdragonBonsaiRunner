@@ -1,4 +1,4 @@
-//! Refresh the two Cargo identities consumed by Runner's immutable push check.
+//! Refresh staged Cargo identities consumed by Runner's immutable push check.
 
 use std::{path::Path, process::Command};
 
@@ -6,8 +6,8 @@ use bonsai_native_hash::hash_bytes;
 
 use crate::Result;
 
-pub(super) fn update_inventory(root: &Path, parent: &str) -> Result<String> {
-    super::super::native_boundary::refresh_runner_cargo_edges(root, parent, |path| {
+pub(super) fn update_inventory(root: &Path, parent: &str, paths: &[String]) -> Result<String> {
+    super::super::native_boundary::refresh_runner_cargo_edges(root, parent, paths, |path| {
         // The push guard hashes a git checkout-index snapshot. Read the staged
         // object through the same checkout filters, including line endings.
         let output = Command::new("git")
