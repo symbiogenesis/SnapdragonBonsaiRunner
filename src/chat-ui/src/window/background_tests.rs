@@ -37,6 +37,50 @@ fn completed_history() -> Vec<client::Message> {
 }
 
 #[test]
+fn other_conversation_search_respects_the_background_owner_and_current_workspace() {
+    let (mut state, _commands, _events, owner) = background();
+    let selected = state.active_conversation;
+    state
+        .transcript
+        .push(Role::User, "Orchid from the selected chat".into());
+    state
+        .transcript
+        .push(Role::Assistant, "Orchid preliminary work".into());
+    state.input = "Orchid secret draft".into();
+    let (reply, incoming) = mpsc::sync_channel(1);
+    state.model_event(Event::SearchConversations(reply));
+    assert_eq!(
+        incoming.try_recv().err(),
+        Some(mpsc::TryRecvError::Disconnected)
+    );
+
+    state.memory.search_conversations = true;
+    let (reply, incoming) = mpsc::sync_channel(1);
+    state.model_event(Event::SearchConversations(reply));
+    let result = incoming
+        .try_recv()
+        .ok()
+        .and_then(|snapshot| snapshot.test_result_json("Orchid"));
+    assert!(result.is_some_and(|result| {
+        result.contains("Orchid from the selected chat")
+            && !result.contains("Orchid preliminary work")
+            && !result.contains("Orchid secret draft")
+    }));
+    assert_eq!(state.active_conversation, selected);
+    assert_eq!(state.input, "Orchid secret draft");
+    let result = state
+        .conversation_search_snapshot(owner)
+        .test_result_json("Original question");
+    assert_eq!(result.as_deref(), Some("[]"));
+
+    state.remove_conversation(selected);
+    let result = state
+        .conversation_search_snapshot(owner)
+        .test_result_json("Orchid");
+    assert_eq!(result.as_deref(), Some("[]"));
+}
+
+#[test]
 fn background_completion_preserves_browsing_drafts_and_restores_selected_history() {
     let (mut state, commands, _events, owner) = background();
     let selected = state.active_conversation;

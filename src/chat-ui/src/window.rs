@@ -1030,6 +1030,8 @@ impl State {
         let memory = self.memory.resolve(&self.committed, &wire_text);
         let system_appendix = memory.pinned_appendix.map(std::sync::Arc::<str>::from);
         let turn_appendix = memory.triggered_appendix.map(std::sync::Arc::<str>::from);
+        let conversation_id = self.active_or_routed_conversation();
+        let search_conversations = self.memory.search_conversations && self.conversations.len() > 1;
         self.daisyrose_customized = true;
         self.residual_projection.customized = true;
         if self
@@ -1046,13 +1048,13 @@ impl State {
                 cognitive: self.cognitive,
                 system_appendix,
                 turn_appendix,
+                search_conversations,
             })
             .is_err()
         {
             self.fail("The model worker stopped. Close and restart the app.");
             return Err(attachments);
         }
-        let conversation_id = self.active_or_routed_conversation();
         if let Some(conversation) = self
             .conversations
             .iter_mut()
@@ -1684,6 +1686,21 @@ impl State {
         if !self.model.accepts(&event) {
             return;
         }
+        if let Event::SearchConversations(reply) = event {
+            if self.memory.search_conversations
+                && let Some(owner) = self.request_conversation
+            {
+                // The actual selected transcript lives in State until routing
+                // swaps it out for a background request's transcript.
+                let snapshot = self.conversation_search_snapshot(owner);
+                if reply.try_send(snapshot).is_ok() {
+                    self.with_request_conversation(|state| {
+                        state.set_status("Searching conversations…", false);
+                    });
+                }
+            }
+            return;
+        }
         let finished = matches!(event, Event::Complete(Completion::Finished));
         let pauses_queue = matches!(
             event,
@@ -1716,9 +1733,41 @@ impl State {
         self.restore_selected_history();
     }
 
+    fn conversation_search_snapshot(&self, owner: u64) -> client::SearchSnapshot {
+        let mut snapshot = client::SearchSnapshot::default();
+        for conversation in self
+            .conversations
+            .iter()
+            .take(crate::conversation_retrieval::MAX_DOCUMENTS)
+            .filter(|conversation| conversation.id != owner)
+        {
+            let transcript = if conversation.id == self.active_conversation {
+                &self.transcript
+            } else if let Some(saved) = &conversation.saved {
+                &saved.transcript
+            } else {
+                continue;
+            };
+            let messages = transcript
+                .messages
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, message)| {
+                    let (role, body) = message.searchable_body();
+                    (index + 1, role, body)
+                });
+            if !snapshot.add_conversation(conversation.id, &conversation.title, messages) {
+                break;
+            }
+        }
+        snapshot
+    }
+
     fn apply_model_event(&mut self, event: Event) {
         self.recovery_dirty = true;
         match event {
+            Event::SearchConversations(_) => unreachable!("Search is routed before model events"),
             Event::Starting => {
                 self.awaiting_first_token = false;
                 self.reset_model_capabilities();
