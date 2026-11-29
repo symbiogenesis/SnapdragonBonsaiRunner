@@ -129,18 +129,24 @@ impl ThinkingPreferences<'_> {
                 thinking.request_focus();
             }
             let mut changed = thinking.changed();
-            ui.label(
-                RichText::new("Reason before answering. Uses part of the reply limit.")
-                    .small()
-                    .weak(),
-            );
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                ui.label(
+                    RichText::new("Reason before answering. Uses part of the reply limit.")
+                        .small()
+                        .weak(),
+                );
+            });
             ui.add_space(12.0);
             changed |= ui.checkbox(self.extra_effort, "Extra effort").changed();
-            ui.label(
-                RichText::new("Plan, draft and review. Experimental; takes longer and may not improve answers.")
-                    .small()
-                    .weak(),
-            );
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                ui.label(
+                    RichText::new("Plan, draft and review. Experimental; takes longer and may not improve answers.")
+                        .small()
+                        .weak(),
+                );
+            });
             changed
         })
         .inner
@@ -158,21 +164,26 @@ fn reply_preferences(
     let before_budget = *output_budget;
     let before_continue = *auto_continue;
     ui.add_enabled_ui(editable, |ui| {
-        ui.horizontal(|ui| {
-            let label = ui.label("Output cap");
-            egui::ComboBox::from_id_salt("output-cap")
-                .selected_text(format!(
-                    "{} tokens",
-                    OUTPUT_TOKENS.get(*output_budget).copied().unwrap_or(4096)
-                ))
-                .show_ui(ui, |ui| {
-                    for (index, tokens) in OUTPUT_TOKENS.iter().enumerate() {
-                        ui.selectable_value(output_budget, index, format!("{tokens} tokens"));
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
+        egui::Grid::new("reply-preferences-grid")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .min_row_height(32.0)
+            .show(ui, |ui| {
+                let label = ui.label("Output cap");
+                egui::ComboBox::from_id_salt("output-cap")
+                    .selected_text(format!(
+                        "{} tokens",
+                        OUTPUT_TOKENS.get(*output_budget).copied().unwrap_or(4096)
+                    ))
+                    .show_ui(ui, |ui| {
+                        for (index, tokens) in OUTPUT_TOKENS.iter().enumerate() {
+                            ui.selectable_value(output_budget, index, format!("{tokens} tokens"));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+                ui.end_row();
+            });
         ui.add_space(8.0);
         ui.checkbox(auto_continue, "Auto-continue long responses");
     });
@@ -280,53 +291,64 @@ fn cognitive_preferences(
     ui.label(controls::strong_text(ui, "Cognitive & sampling controls", 15.0));
     ui.add_space(6.0);
     let before = *cognitive;
-    ui.add_enabled_ui(editable, |ui| {
-        ui.horizontal(|ui| {
-            let label = ui.label("Extra effort strategy");
-            egui::ComboBox::from_id_salt("extra-effort-strategy")
-                .selected_text(cognitive.extra_effort_strategy.label())
-                .show_ui(ui, |ui| {
-                    for option in [
-                        ExtraEffortStrategy::PlanDraftReview,
-                        ExtraEffortStrategy::MultiDraftSynthesis,
-                    ] {
-                        ui.selectable_value(
-                            &mut cognitive.extra_effort_strategy,
-                            option,
-                            option.label(),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
-    });
-    ui.add_space(4.0);
-    ui.add_enabled_ui(editable && runtime_supported, |ui| {
-        ui.horizontal(|ui| {
-            let label = ui.label("Reasoning effort");
-            egui::ComboBox::from_id_salt("reasoning-effort")
-                .selected_text(cognitive.reasoning_effort.label())
-                .show_ui(ui, |ui| {
-                    for option in [
-                        ReasoningEffort::Low,
-                        ReasoningEffort::Medium,
-                        ReasoningEffort::XHigh,
-                    ] {
-                        ui.selectable_value(
-                            &mut cognitive.reasoning_effort,
-                            option,
-                            option.label(),
-                        );
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
-        ui.add_space(4.0);
-        ui.add_enabled_ui(thinking_enabled, |ui| {
-            ui.horizontal(|ui| {
-                let label = ui.label("Thinking budget");
+    let runtime_editable = editable && runtime_supported;
+    egui::Grid::new("cognitive-preferences-grid")
+        .num_columns(2)
+        .spacing([16.0, 6.0])
+        .min_row_height(32.0)
+        .show(ui, |ui| {
+            let label = ui
+                .add_enabled_ui(editable, |ui| ui.label("Extra effort strategy"))
+                .inner;
+            ui.add_enabled_ui(editable, |ui| {
+                egui::ComboBox::from_id_salt("extra-effort-strategy")
+                    .selected_text(cognitive.extra_effort_strategy.label())
+                    .show_ui(ui, |ui| {
+                        for option in [
+                            ExtraEffortStrategy::PlanDraftReview,
+                            ExtraEffortStrategy::MultiDraftSynthesis,
+                        ] {
+                            ui.selectable_value(
+                                &mut cognitive.extra_effort_strategy,
+                                option,
+                                option.label(),
+                            );
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.end_row();
+
+            let label = ui
+                .add_enabled_ui(runtime_editable, |ui| ui.label("Reasoning effort"))
+                .inner;
+            ui.add_enabled_ui(runtime_editable, |ui| {
+                egui::ComboBox::from_id_salt("reasoning-effort")
+                    .selected_text(cognitive.reasoning_effort.label())
+                    .show_ui(ui, |ui| {
+                        for option in [
+                            ReasoningEffort::Low,
+                            ReasoningEffort::Medium,
+                            ReasoningEffort::XHigh,
+                        ] {
+                            ui.selectable_value(
+                                &mut cognitive.reasoning_effort,
+                                option,
+                                option.label(),
+                            );
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.end_row();
+
+            let budget_enabled = runtime_editable && thinking_enabled;
+            let label = ui
+                .add_enabled_ui(budget_enabled, |ui| ui.label("Thinking budget"))
+                .inner;
+            ui.add_enabled_ui(budget_enabled, |ui| {
                 egui::ComboBox::from_id_salt("thinking-budget")
                     .selected_text(cognitive.thinking_budget.label())
                     .show_ui(ui, |ui| {
@@ -346,26 +368,29 @@ fn cognitive_preferences(
                     .response
                     .labelled_by(label.id);
             });
+            ui.end_row();
+
+            let label = ui
+                .add_enabled_ui(runtime_editable, |ui| ui.label("Sampling preset"))
+                .inner;
+            ui.add_enabled_ui(runtime_editable, |ui| {
+                egui::ComboBox::from_id_salt("sampling-preset")
+                    .selected_text(cognitive.sampling_preset.label())
+                    .show_ui(ui, |ui| {
+                        for option in [
+                            SamplingPreset::Canonical,
+                            SamplingPreset::Precise,
+                            SamplingPreset::BalancedDry,
+                            SamplingPreset::Creative,
+                        ] {
+                            ui.selectable_value(&mut cognitive.sampling_preset, option, option.label());
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.end_row();
         });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let label = ui.label("Sampling preset");
-            egui::ComboBox::from_id_salt("sampling-preset")
-                .selected_text(cognitive.sampling_preset.label())
-                .show_ui(ui, |ui| {
-                    for option in [
-                        SamplingPreset::Canonical,
-                        SamplingPreset::Precise,
-                        SamplingPreset::BalancedDry,
-                        SamplingPreset::Creative,
-                    ] {
-                        ui.selectable_value(&mut cognitive.sampling_preset, option, option.label());
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-        });
-    });
     if !runtime_supported {
         ui.add_space(4.0);
         ui.label(

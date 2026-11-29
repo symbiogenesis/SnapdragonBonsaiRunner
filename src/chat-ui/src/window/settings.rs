@@ -39,6 +39,17 @@ impl Page {
             Self::Application => "Application",
         }
     }
+
+    const fn icon(self) -> super::icons::SettingsPageIcon {
+        match self {
+            Self::Response => super::icons::SettingsPageIcon::Response,
+            Self::Appearance => super::icons::SettingsPageIcon::Appearance,
+            Self::Memory => super::icons::SettingsPageIcon::Memory,
+            Self::Voice => super::icons::SettingsPageIcon::Voice,
+            Self::Privacy => super::icons::SettingsPageIcon::Privacy,
+            Self::Application => super::icons::SettingsPageIcon::Application,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -68,23 +79,71 @@ impl View {
                     if page == Page::Appearance {
                         ui.add_space(12.0);
                     }
-                    ui.label(controls::section_label(
-                        ui,
-                        if page == Page::Response {
-                            "CONVERSATION"
-                        } else {
-                            "ON THIS DEVICE"
-                        },
-                    ));
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(controls::section_label(
+                            ui,
+                            if page == Page::Response {
+                                "CONVERSATION"
+                            } else {
+                                "ON THIS DEVICE"
+                            },
+                        ));
+                    });
                 }
                 let selected = self.page == page;
-                let response = ui
-                    .add(
+                let response = if horizontal {
+                    ui.add(
                         controls::choice_button(ui, page.label(), selected)
                             .min_size(egui::vec2(button_width, 34.0))
                             .wrap_mode(egui::TextWrapMode::Extend),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .accessible_name(page.label())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                } else {
+                    let page_icon = page.icon();
+                    let icon = egui::Atom::paint(egui::Vec2::splat(15.0), move |ui, args| {
+                        super::icons::paint_settings_page(
+                            ui,
+                            args.rect,
+                            page_icon,
+                            args.fallback_text_color,
+                        );
+                    });
+                    let response = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);
+                            ui.add(
+                                controls::choice_button_atoms(
+                                    (
+                                        icon,
+                                        controls::choice_text(ui, page.label(), selected),
+                                        egui::Atom::grow(),
+                                    ),
+                                    selected,
+                                )
+                                .gap(8.0)
+                                .min_size(egui::vec2(button_width, 34.0))
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            )
+                        })
+                        .inner
+                        .accessible_name(page.label())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if selected {
+                        let rect = response.rect;
+                        let indicator = egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 5.0, rect.center().y),
+                            egui::vec2(2.5, 18.0),
+                        );
+                        ui.painter_at(rect).rect_filled(
+                            indicator,
+                            1.5,
+                            super::appearance::accent_color(ui.visuals()),
+                        );
+                    }
+                    response
+                };
                 if self.focus && selected {
                     response.request_focus();
                     self.focus = false;

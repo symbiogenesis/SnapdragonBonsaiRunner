@@ -409,14 +409,25 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> PrimaryButton
     )
 }
 
-/// A choice announces its selected state, unlike a popup opener.
-pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::Button<'static> {
-    let label = if selected {
+pub(super) fn choice_text(ui: &egui::Ui, text: &str, selected: bool) -> RichText {
+    if selected {
         strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color)
     } else {
         RichText::new(text).color(ui.visuals().text_color())
-    };
-    egui::Button::selectable(selected, label).corner_radius(10)
+    }
+}
+
+/// An icon-and-label choice announcing its selected state.
+pub(super) fn choice_button_atoms<'a>(
+    contents: impl egui::IntoAtoms<'a>,
+    selected: bool,
+) -> egui::Button<'a> {
+    egui::Button::selectable(selected, contents).corner_radius(10)
+}
+
+/// A choice announces its selected state, unlike a popup opener.
+pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::Button<'static> {
+    choice_button_atoms(choice_text(ui, text, selected), selected)
 }
 
 /// De-emphasize secondary actions while retaining hover and keyboard feedback.

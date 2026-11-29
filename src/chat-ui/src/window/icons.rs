@@ -12,7 +12,6 @@ pub(super) enum ChevronDir {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code, reason = "Wired in Step 6 Settings navigation.")]
 pub(super) enum SettingsPageIcon {
     Response,
     Appearance,
@@ -459,7 +458,6 @@ pub(super) fn paint_user_avatar(ui: &egui::Ui, rect: Rect) {
     ));
 }
 
-#[allow(dead_code, reason = "Wired in Step 6 Settings navigation.")]
 pub(super) fn paint_settings_page(
     ui: &egui::Ui,
     rect: Rect,
