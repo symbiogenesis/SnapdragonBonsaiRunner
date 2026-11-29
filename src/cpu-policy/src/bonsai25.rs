@@ -111,9 +111,8 @@ impl std::str::FromStr for Bonsai25Variant {
     }
 }
 
-/// Maximum installed/OS-usable physical memory (`18 GiB`) classified as
-/// structurally super memory-constrained for `PQ2_0` on first load, catching
-/// `16 GiB` devices without affecting `24`/`32`/`48 GiB` machines.
+/// Maximum OS-usable physical memory (`18 GiB`) at which automatic selection
+/// favors `PTQ1_0` when both variants are eligible.
 pub const BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES: u64 = 18 * 1024 * 1024 * 1024;
 
 /// Host physical RAM snapshot used to select a default Bonsai 2.5 variant.
@@ -125,6 +124,40 @@ pub struct Bonsai25MemorySnapshot {
     pub available_physical_bytes: u64,
 }
 
+impl Bonsai25MemorySnapshot {
+    /// Whether automatic selection should favor `PTQ1_0` for this RAM snapshot.
+    ///
+    /// Returns `true` when total usable RAM is at most `18 GiB` or available
+    /// RAM cannot admit the minimum calibrated `PQ2_0` context. Invalid
+    /// calibrated option combinations return `false`.
+    #[must_use]
+    pub fn prefers_ptq1(
+        self,
+        profile: crate::context::SwiftContextProfile,
+        mut pq2_options: crate::context::SwiftCalibratedOptions,
+    ) -> bool {
+        pq2_options.weight_packing = crate::context::SwiftWeightPacking::Bonsai25Pq2;
+        if crate::context::SwiftContextPlan::for_calibrated_execution(
+            u64::MAX / 2,
+            profile,
+            pq2_options,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        if self.total_physical_bytes <= BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES {
+            return true;
+        }
+        crate::context::SwiftContextPlan::for_calibrated_execution(
+            self.available_physical_bytes,
+            profile,
+            pq2_options,
+        )
+        .is_err()
+    }
+}
+
 /// On-disk presence of pinned Bonsai 2.5 `GGUF` variants in the data folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bonsai25CachedVariants {
@@ -134,46 +167,22 @@ pub struct Bonsai25CachedVariants {
     pub ptq1_present: bool,
 }
 
-/// Returns whether a host RAM snapshot is super memory-constrained for `PQ2_0`
-/// under the selected native runtime profile and calibrated options.
-///
-/// Hosts with `<= 18 GiB` total usable RAM or insufficient currently available
-/// RAM to admit `PQ2_0`'s minimum calibrated context (`MIN_CONTEXT_TOKENS`)
-/// classify as super memory-constrained. Invalid option combinations never
-/// classify as memory pressure.
+/// Compatibility entry point for [`Bonsai25MemorySnapshot::prefers_ptq1`].
 #[must_use]
 pub fn is_super_memory_constrained_for_pq2(
     memory: Bonsai25MemorySnapshot,
     profile: crate::context::SwiftContextProfile,
-    mut pq2_options: crate::context::SwiftCalibratedOptions,
+    pq2_options: crate::context::SwiftCalibratedOptions,
 ) -> bool {
-    pq2_options.weight_packing = crate::context::SwiftWeightPacking::Bonsai25Pq2;
-    if crate::context::SwiftContextPlan::for_calibrated_execution(
-        u64::MAX / 2,
-        profile,
-        pq2_options,
-    )
-    .is_err()
-    {
-        return false;
-    }
-    if memory.total_physical_bytes <= BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES {
-        return true;
-    }
-    crate::context::SwiftContextPlan::for_calibrated_execution(
-        memory.available_physical_bytes,
-        profile,
-        pq2_options,
-    )
-    .is_err()
+    memory.prefers_ptq1(profile, pq2_options)
 }
 
 /// Selects the default Bonsai 2.5 variant when the user omitted `--bonsai-2-5`.
 ///
 /// Preserves an existing single-variant local cache so live memory changes
 /// never force a multi-gigabyte re-download, while first loads (or caches with
-/// both variants present) automatically select `Ptq1` when `memory` shows a
-/// super memory-constrained host and `Pq2` otherwise.
+/// both variants present) select `Ptq1` when `memory` favors it and `Pq2`
+/// otherwise.
 #[must_use]
 pub fn select_default_bonsai25_variant(
     memory: Option<Bonsai25MemorySnapshot>,
@@ -185,9 +194,7 @@ pub fn select_default_bonsai25_variant(
         (true, false) => Bonsai25Variant::Pq2,
         (false, true) => Bonsai25Variant::Ptq1,
         (false, false) | (true, true) => {
-            if memory.is_some_and(|snapshot| {
-                is_super_memory_constrained_for_pq2(snapshot, profile, pq2_options)
-            }) {
+            if memory.is_some_and(|snapshot| snapshot.prefers_ptq1(profile, pq2_options)) {
                 Bonsai25Variant::Ptq1
             } else {
                 Bonsai25Variant::Pq2
@@ -627,8 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_default_selects_ptq1_when_super_memory_constrained_and_respects_cache()
-    -> Result<(), String> {
+    fn automatic_selection_respects_memory_and_cached_variants() -> Result<(), String> {
         use crate::context::{
             SwiftCalibratedOptions, SwiftCalibratedReuse, SwiftContextPlan, SwiftContextProfile,
             SwiftWeightPacking,
