@@ -651,9 +651,6 @@ fn expand_runtime_memory(chat: &mut Harness<'_, Fixture>, footprint: &PlannerFoo
         format_gib_bytes(footprint.steady_state_physical_bytes)
     );
     chat.get_by_role_and_label(egui::Role::DisclosureTriangle, &header)
-        .scroll_to_me();
-    chat.run();
-    chat.get_by_role_and_label(egui::Role::DisclosureTriangle, &header)
         .click();
     chat.run();
 }
@@ -885,5 +882,166 @@ fn context_details_summary_shows_remaining_overflow_and_reply_limit_suggestion()
         chat.query_by_label("A 2,048-token reply limit in Settings frees 2,048 tokens.")
             .is_some()
     );
+    Ok(())
+}
+
+fn context_details_scroll_metrics(
+    chat: &Harness<'_, Fixture>,
+) -> Result<(egui::Vec2, egui::Vec2), &'static str> {
+    chat.ctx
+        .data(|data| data.get_temp(egui::Id::unique("context-details-scroll-metrics")))
+        .ok_or("context-details scroll metrics should be recorded")
+}
+
+fn assert_context_details_fits_without_scrollbar(
+    chat: &Harness<'_, Fixture>,
+    size: [f32; 2],
+    labels_inside: &[&str],
+) -> Result<(), &'static str> {
+    let (content_size, inner_size) = context_details_scroll_metrics(chat)?;
+    assert!(
+        content_size.y <= inner_size.y + 0.5,
+        "context details popup should not need a vertical scrollbar at {size:?}: content={content_size:?}, inner={inner_size:?}"
+    );
+    let details = context_details_rect(chat)?;
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+    assert!(bounds.contains_rect(details));
+    for label in ["Context", "Thinking"] {
+        let action = chat.get_by_role_and_label(egui::Role::Button, label).rect();
+        assert!(!details.intersects(action));
+    }
+    for label in labels_inside {
+        let matched = chat
+            .query_all_by_label(*label)
+            .any(|node| details.contains_rect(node.rect()));
+        assert!(
+            matched,
+            "expected {label:?} inside context details ({details:?}) at {size:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn context_details_fits_without_scrollbar_when_loaded_and_expanded() -> Result<(), &'static str> {
+    for size in [[1080.0, 780.0], [620.0, 640.0]] {
+        let mut chat = harness(size, &"word ".repeat(4_000));
+        chat.state_mut().app.context_tokens = Some(8_192);
+        chat.state_mut().app.output_budget = 3;
+        chat.state_mut().app.extra_effort = true;
+        chat.state_mut().app.memory.add_card(
+            "Rust",
+            "rust",
+            "Prefer zero-copy iterators.",
+            false,
+        )?;
+        chat.state_mut().app.memory_revision = chat.state().app.memory_revision.wrapping_add(1);
+        chat.state_mut().app.input = "rust draft".into();
+        chat.run();
+
+        let footprint = estimate_runtime_footprint(PlannerRuntimeShape {
+            context_tokens: 8_192,
+            weight_packing: WeightPacking::Pq2_0,
+            kv_layout: KvCacheLayout::Rsq4,
+            kv_sharing: KvSharingMode::CowRollback,
+            evictable_mapped_weight_bytes: WeightPacking::Pq2_0.weight_bytes(),
+            npu_resident_arena_bytes: 0,
+            npu_released_host_pq2_bytes: 0,
+            daisyrose_adapter_bytes: 0,
+            branch_checkpoints: 1,
+        })
+        .ok_or("valid footprint for 8k context")?;
+        let runtime_header = format!(
+            "Runtime memory · ~{}",
+            format_gib_bytes(footprint.steady_state_physical_bytes)
+        );
+        let diagnostic = format_footprint_diagnostic(&footprint);
+
+        chat.get_by_role_and_label(egui::Role::Button, "Context")
+            .click();
+        chat.run();
+        assert_context_details_fits_without_scrollbar(
+            &chat,
+            size,
+            &[
+                "Context window",
+                "A 2,048-token reply limit in Settings frees 2,048 tokens.",
+                "Start fresh",
+                runtime_header.as_str(),
+            ],
+        )?;
+
+        expand_runtime_memory(&mut chat, &footprint);
+        assert_context_details_fits_without_scrollbar(
+            &chat,
+            size,
+            &[
+                "Context window",
+                "A 2,048-token reply limit in Settings frees 2,048 tokens.",
+                "Start fresh",
+                runtime_header.as_str(),
+                diagnostic.as_str(),
+            ],
+        )?;
+    }
+
+    // Opening while capacity is pending and receiving ContextCapacity while open
+    // must grow the popup cleanly without triggering a scrollbar.
+    let size = [1080.0, 780.0];
+    let mut pending_to_loaded = harness(size, "Question");
+    pending_to_loaded.state_mut().app.model = ModelLifecycle::Preparing;
+    pending_to_loaded.state_mut().app.context_tokens = None;
+    pending_to_loaded.run();
+    pending_to_loaded
+        .get_by_role_and_label(egui::Role::Button, "Context")
+        .click();
+    pending_to_loaded.run();
+    assert_context_details_fits_without_scrollbar(&pending_to_loaded, size, &["Context window"])?;
+
+    pending_to_loaded
+        .state_mut()
+        .app
+        .model_event(client::Event::ContextCapacity(262_144));
+    pending_to_loaded
+        .state_mut()
+        .app
+        .model_event(client::Event::Ready);
+    pending_to_loaded.run();
+    let loaded_footprint = estimate_runtime_footprint(PlannerRuntimeShape {
+        context_tokens: 262_144,
+        weight_packing: WeightPacking::Pq2_0,
+        kv_layout: KvCacheLayout::Rsq4,
+        kv_sharing: KvSharingMode::CowRollback,
+        evictable_mapped_weight_bytes: WeightPacking::Pq2_0.weight_bytes(),
+        npu_resident_arena_bytes: 0,
+        npu_released_host_pq2_bytes: 0,
+        daisyrose_adapter_bytes: 0,
+        branch_checkpoints: 1,
+    })
+    .ok_or("valid footprint for 262k context")?;
+    let loaded_header = format!(
+        "Runtime memory · ~{}",
+        format_gib_bytes(loaded_footprint.steady_state_physical_bytes)
+    );
+    assert_context_details_fits_without_scrollbar(
+        &pending_to_loaded,
+        size,
+        &["Context window", loaded_header.as_str()],
+    )?;
+
+    // Minimum supported window size in normal loaded state fits without a scrollbar.
+    let min_size = [480.0, 480.0];
+    let mut min_chat = harness(min_size, "Question");
+    min_chat.state_mut().app.context_tokens = Some(262_144);
+    min_chat.run();
+    min_chat
+        .get_by_role_and_label(egui::Role::Button, "Context")
+        .click();
+    min_chat.run();
+    assert_context_details_fits_without_scrollbar(
+        &min_chat,
+        min_size,
+        &["Context window", loaded_header.as_str()],
+    )?;
     Ok(())
 }

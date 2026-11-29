@@ -263,7 +263,12 @@ impl State {
                 - frame.total_margin().sum().y
                 - 6.0)
                 .max(0.0);
-            egui::Popup::menu(&response)
+            let popup_id = egui::Popup::default_response_id(&response);
+            let previous_height = ui
+                .ctx()
+                .memory(|memory| memory.area_rect(popup_id))
+                .map(|rect| rect.height());
+            let popup_response = egui::Popup::menu(&response)
                 .accessible_name("Context details")
                 .align(egui::RectAlign::TOP_START)
                 .align_alternatives(&[egui::RectAlign::TOP_END])
@@ -272,13 +277,30 @@ impl State {
                 .frame(frame)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    egui::ScrollArea::vertical()
+                    // Allow the popup Area to grow past `default_area_size.y` (and
+                    // expand smoothly when content arrives while open) up to the
+                    // toolbar-safe `detail_height` cap.
+                    ui.set_max_height(detail_height);
+                    let scroll = egui::ScrollArea::vertical()
                         .id_salt("context-details")
                         .max_height(detail_height)
                         .min_scrolled_height(0.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| self.context_details(ui, estimate, pending));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::unique("context-details-scroll-metrics"),
+                            (scroll.content_size, scroll.inner_rect.size()),
+                        );
+                    });
+                    let _ = scroll;
                 });
+            if let (Some(prev_height), Some(popup_response)) = (previous_height, popup_response)
+                && (popup_response.response.rect.height() - prev_height).abs() > 0.5
+            {
+                ui.ctx().request_repaint();
+            }
         });
     }
 
@@ -292,179 +314,201 @@ impl State {
 
     fn context_details(&mut self, ui: &mut egui::Ui, estimate: Estimate, pending: bool) {
         let colors = segment_colors(ui.visuals());
-        ui.horizontal(|ui| {
-            ui.label(controls::strong_text(ui, "Context window", 16.0));
-            if !pending && let Some(capacity) = estimate.capacity {
-                let percent = estimate.total.saturating_mul(100) / capacity.max(1);
-                let color = if estimate.pressure() == Pressure::Comfortable {
-                    ui.visuals().weak_text_color()
-                } else {
-                    ui.visuals().warn_fg_color
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(controls::strong_text(ui, format!("{percent}%"), 14.0).color(color));
-                });
-            }
-        });
-        ui.label(
-            RichText::new("Estimate · exact count checked on send")
-                .small()
-                .weak(),
-        );
-        ui.add_space(8.0);
-        if estimate.capacity.is_none() {
-            ui.label(RichText::new("Available after the model starts.").small());
-        } else if pending {
-            ui.label(
-                RichText::new("Updates when this response finishes (in-progress turn excluded).")
-                    .small(),
-            );
-        } else if let Some(capacity) = estimate.capacity {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "~{} / {} tokens",
-                        tokens(estimate.total),
-                        tokens(capacity)
-                    ))
-                    .small(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if estimate.overflow() > 0 {
-                        ui.label(
-                            RichText::new(format!("~{} over", tokens(estimate.overflow())))
-                                .small()
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    } else {
-                        let color = if estimate.pressure() == Pressure::Near {
-                            ui.visuals().warn_fg_color
-                        } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 22.0;
+                ui.horizontal(|ui| {
+                    ui.label(controls::strong_text(ui, "Context window", 16.0));
+                    if !pending && let Some(capacity) = estimate.capacity {
+                        let percent = estimate.total.saturating_mul(100) / capacity.max(1);
+                        let color = if estimate.pressure() == Pressure::Comfortable {
                             ui.visuals().weak_text_color()
+                        } else {
+                            ui.visuals().warn_fg_color
                         };
-                        ui.label(
-                            RichText::new(format!("~{} left", tokens(estimate.remaining())))
-                                .small()
-                                .color(color),
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                controls::strong_text(ui, format!("{percent}%"), 14.0).color(color),
+                            );
+                        });
                     }
                 });
             });
-        }
-        ui.add_space(4.0);
-        capacity_meter(ui, estimate);
-        ui.add_space(10.0);
-        for (label, amount, approximate, color) in [
-            (
-                "History & reasoning",
-                estimate.history,
-                true,
-                colors.history,
-            ),
-            ("Draft & framing", estimate.draft, true, colors.prompt),
-            ("Active memory", estimate.memory, true, colors.prompt),
-            (
-                "Extra effort (pass 1)",
-                estimate.workflow,
-                true,
-                colors.prompt,
-            ),
-            (
-                "Reply limit (with thinking)",
-                estimate.output,
-                false,
-                colors.output,
-            ),
-            (
-                "Safety reserve",
-                context::RESERVE_TOKENS,
-                false,
-                colors.reserve,
-            ),
-        ] {
-            if amount == 0 && matches!(label, "Active memory" | "Extra effort (pass 1)") {
-                continue;
-            }
-            breakdown_row(ui, label, amount, approximate, color);
-        }
-        if self.extra_effort {
-            ui.add_space(6.0);
             ui.label(
-                RichText::new("First pass only; later Extra effort passes need extra room.")
-                    .small(),
-            );
-        }
-        if !pending && estimate.pressure() != Pressure::Comfortable {
-            ui.add_space(8.0);
-            if let Some(suggested) = estimate.suggested_cap() {
-                let suggested_usize = usize::try_from(suggested).unwrap_or(0);
-                let freed = estimate.output.saturating_sub(suggested_usize);
-                ui.label(
-                    RichText::new(format!(
-                        "A {}-token reply limit in Settings frees {} tokens.",
-                        tokens(suggested_usize),
-                        tokens(freed)
-                    ))
+                RichText::new("Estimate · exact count checked on send")
                     .small()
-                    .color(ui.visuals().warn_fg_color),
-                );
-                ui.add_space(6.0);
-            }
-            self.context_actions(ui);
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Reply limit: Settings → Response (keeps chat & draft).")
-                .small()
-                .weak(),
-        );
-        ui.label(
-            RichText::new(
-                "Window size is set on startup; close heavy apps before restarting for more.",
-            )
-            .small()
-            .weak(),
-        );
-        let daisyrose_adapter_bytes = if self.daisyrose_available {
-            self.daisyrose_max_rank
-                .and_then(npu_friendly_daisyrose_adapter_bytes)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        if let Some(capacity) = estimate.capacity
-            && let Some(footprint) = estimate_runtime_footprint(PlannerRuntimeShape {
-                context_tokens: capacity,
-                weight_packing: self.weight_packing,
-                kv_layout: KvCacheLayout::Rsq4,
-                kv_sharing: KvSharingMode::CowRollback,
-                evictable_mapped_weight_bytes: self.weight_packing.weight_bytes(),
-                npu_resident_arena_bytes: 0,
-                npu_released_host_pq2_bytes: 0,
-                daisyrose_adapter_bytes,
-                branch_checkpoints: 1,
-            })
-        {
+                    .weak(),
+            );
             ui.add_space(6.0);
-            egui::CollapsingHeader::new(
-                RichText::new(format!(
-                    "Runtime memory · ~{}",
-                    format_gib_bytes(footprint.steady_state_physical_bytes)
-                ))
+            if estimate.capacity.is_none() {
+                ui.label(RichText::new("Available after the model starts.").small());
+            } else if pending {
+                ui.label(
+                    RichText::new(
+                        "Updates when this response finishes (in-progress turn excluded).",
+                    )
+                    .small(),
+                );
+            } else if let Some(capacity) = estimate.capacity {
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "~{} / {} tokens",
+                                tokens(estimate.total),
+                                tokens(capacity)
+                            ))
+                            .small(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if estimate.overflow() > 0 {
+                                ui.label(
+                                    RichText::new(format!("~{} over", tokens(estimate.overflow())))
+                                        .small()
+                                        .color(ui.visuals().warn_fg_color),
+                                );
+                            } else {
+                                let color = if estimate.pressure() == Pressure::Near {
+                                    ui.visuals().warn_fg_color
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "~{} left",
+                                        tokens(estimate.remaining())
+                                    ))
+                                    .small()
+                                    .color(color),
+                                );
+                            }
+                        });
+                    });
+                });
+            }
+            ui.add_space(2.0);
+            capacity_meter(ui, estimate);
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 20.0;
+                for (label, amount, approximate, color) in [
+                    (
+                        "History & reasoning",
+                        estimate.history,
+                        true,
+                        colors.history,
+                    ),
+                    ("Draft & framing", estimate.draft, true, colors.prompt),
+                    ("Active memory", estimate.memory, true, colors.prompt),
+                    (
+                        "Extra effort (pass 1)",
+                        estimate.workflow,
+                        true,
+                        colors.prompt,
+                    ),
+                    (
+                        "Reply limit (with thinking)",
+                        estimate.output,
+                        false,
+                        colors.output,
+                    ),
+                    (
+                        "Safety reserve",
+                        context::RESERVE_TOKENS,
+                        false,
+                        colors.reserve,
+                    ),
+                ] {
+                    if amount == 0 && matches!(label, "Active memory" | "Extra effort (pass 1)") {
+                        continue;
+                    }
+                    breakdown_row(ui, label, amount, approximate, color);
+                }
+            });
+            if self.extra_effort {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("First pass only; later Extra effort passes need extra room.")
+                        .small(),
+                );
+            }
+            if !pending && estimate.pressure() != Pressure::Comfortable {
+                ui.add_space(6.0);
+                if let Some(suggested) = estimate.suggested_cap() {
+                    let suggested_usize = usize::try_from(suggested).unwrap_or(0);
+                    let freed = estimate.output.saturating_sub(suggested_usize);
+                    ui.label(
+                        RichText::new(format!(
+                            "A {}-token reply limit in Settings frees {} tokens.",
+                            tokens(suggested_usize),
+                            tokens(freed)
+                        ))
+                        .small()
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                    ui.add_space(4.0);
+                }
+                self.context_actions(ui);
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Reply limit: Settings → Response (keeps chat & draft).")
+                    .small()
+                    .weak(),
+            );
+            ui.label(
+                RichText::new(
+                    "Window size is set on startup; close heavy apps before restarting for more.",
+                )
                 .small()
                 .weak(),
-            )
-            .id_salt("context-runtime-memory")
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format_footprint_diagnostic(&footprint))
+            );
+            let daisyrose_adapter_bytes = if self.daisyrose_available {
+                self.daisyrose_max_rank
+                    .and_then(npu_friendly_daisyrose_adapter_bytes)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if let Some(capacity) = estimate.capacity
+                && let Some(footprint) = estimate_runtime_footprint(PlannerRuntimeShape {
+                    context_tokens: capacity,
+                    weight_packing: self.weight_packing,
+                    kv_layout: KvCacheLayout::Rsq4,
+                    kv_sharing: KvSharingMode::CowRollback,
+                    evictable_mapped_weight_bytes: self.weight_packing.weight_bytes(),
+                    npu_resident_arena_bytes: 0,
+                    npu_released_host_pq2_bytes: 0,
+                    daisyrose_adapter_bytes,
+                    branch_checkpoints: 1,
+                })
+            {
+                ui.add_space(4.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!(
+                            "Runtime memory · ~{}",
+                            format_gib_bytes(footprint.steady_state_physical_bytes)
+                        ))
                         .small()
                         .weak(),
-                );
-            });
-        }
+                    )
+                    .id_salt("context-runtime-memory")
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format_footprint_diagnostic(&footprint))
+                                .small()
+                                .weak(),
+                        );
+                    });
+                });
+            }
+        });
     }
 
     fn context_guidance(&mut self, ui: &mut egui::Ui, estimate: Estimate) {
