@@ -3324,6 +3324,65 @@ fn add_bias_and_check_finite_simd<S: Simd>(
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
+struct TargetBandPlan {
+    cols: Vec<usize>,
+    workers: Vec<usize>,
+}
+
+#[cfg(all(windows, feature = "rust-qualification"))]
+fn plan_group_band_buckets(
+    outputs: &[usize],
+    row_align: usize,
+    workers: usize,
+) -> (usize, Vec<TargetBandPlan>) {
+    let align = row_align.max(1);
+    let total_groups: usize = outputs
+        .iter()
+        .filter(|&&out| out > 0)
+        .map(|&out| out.div_ceil(align))
+        .sum();
+    if total_groups == 0 {
+        return (0, Vec::new());
+    }
+    let target_workers = workers
+        .clamp(1, crate::threads::MAX_WORKERS)
+        .min(total_groups);
+    let base = total_groups / target_workers;
+    let rem = total_groups % target_workers;
+    let mut worker_idx = 0_usize;
+    let mut worker_rem_groups = base + usize::from(0 < rem);
+    let mut plans = Vec::with_capacity(outputs.len());
+    for &output in outputs {
+        let mut rem_rows = output;
+        let mut rem_groups = if output == 0 {
+            0
+        } else {
+            output.div_ceil(align)
+        };
+        let mut cols = Vec::new();
+        let mut band_workers = Vec::new();
+        while rem_groups > 0 {
+            let take_groups = rem_groups.min(worker_rem_groups);
+            let take_rows = take_groups.saturating_mul(align).min(rem_rows);
+            cols.push(take_rows);
+            band_workers.push(worker_idx);
+            rem_rows -= take_rows;
+            rem_groups -= take_groups;
+            worker_rem_groups -= take_groups;
+            if worker_rem_groups == 0 && worker_idx + 1 < target_workers {
+                worker_idx += 1;
+                worker_rem_groups = base + usize::from(worker_idx < rem);
+            }
+        }
+        plans.push(TargetBandPlan {
+            cols,
+            workers: band_workers,
+        });
+    }
+    (target_workers, plans)
+}
+
+#[cfg(all(windows, feature = "rust-qualification"))]
 fn aligned_band_cols(output: usize, workers: usize, align: usize) -> Vec<usize> {
     if output == 0 {
         return Vec::new();
@@ -4184,62 +4243,62 @@ pub(super) fn multiply_batch_group_biased_into(
                 .map(|w| quant_row_align(w.data))
                 .max()
                 .unwrap_or(4);
+            let (target_workers, plans) =
+                plan_group_band_buckets(&outputs[..count], row_align, workers);
+            if target_workers == 0 {
+                return true;
+            }
             struct GroupBandTask<'a> {
                 weights: WeightMatrix<'a>,
                 bias: Option<&'a [f32]>,
                 band: RowMajorBand<'a>,
             }
-            let total_rows: usize = matrices[..count].iter().map(|w| w.output).sum();
-            let total_groups = total_rows.div_ceil(row_align);
-            let target_workers = workers
-                .clamp(1, crate::threads::MAX_WORKERS)
-                .min(total_groups.max(1));
-            let mut tasks = Vec::with_capacity(target_workers.saturating_mul(count));
-            for (idx, (_, bias_opt, out)) in targets.iter_mut().enumerate() {
+            struct WorkerBucket<'a> {
+                tasks: Vec<GroupBandTask<'a>>,
+            }
+            let mut worker_buckets: Vec<WorkerBucket<'_>> = (0..target_workers)
+                .map(|_| WorkerBucket {
+                    tasks: Vec::with_capacity(2),
+                })
+                .collect();
+            for ((idx, (_, bias_opt, out)), plan) in targets.iter_mut().enumerate().zip(&plans) {
                 let w = matrices[idx];
                 if w.output == 0 {
                     continue;
                 }
-                let share = (target_workers * w.output)
-                    .div_ceil(total_rows.max(1))
-                    .max(1);
-                let cols = aligned_band_cols(w.output, share, row_align);
                 let Some(bands) =
-                    quant_kernels::split_row_major_bands(*out, batch, w.output, &cols)
+                    quant_kernels::split_row_major_bands(*out, batch, w.output, &plan.cols)
                 else {
                     return false;
                 };
-                for band in bands {
-                    tasks.push(GroupBandTask {
+                for (band, &bucket_idx) in bands.into_iter().zip(&plan.workers) {
+                    worker_buckets[bucket_idx].tasks.push(GroupBandTask {
                         weights: w,
                         bias: *bias_opt,
                         band,
                     });
                 }
             }
-            if tasks.is_empty() {
-                return true;
-            }
             let all_finite = std::sync::atomic::AtomicBool::new(true);
-            let active_workers = workers
-                .clamp(1, crate::threads::MAX_WORKERS)
-                .min(tasks.len());
-            row_workers::run_slice_aligned(&mut tasks, active_workers, 1, &|_, worker_tasks| {
-                for task in worker_tasks {
-                    if !run_band_quant_arm64(
-                        caps,
-                        task.weights,
-                        batch,
-                        task.bias,
-                        &prepared.act_q8_0,
-                        &prepared.act_q8_0_panels8,
-                        prepared.q8_0_panel_count,
-                        &prepared.act_q8_k,
-                        &prepared.act_q8_k_panels8,
-                        prepared.q8_k_panel_count,
-                        &mut task.band,
-                    ) {
-                        all_finite.store(false, std::sync::atomic::Ordering::Relaxed);
+            let bucket_count = worker_buckets.len();
+            row_workers::run_slice_aligned(&mut worker_buckets, bucket_count, 1, &|_, buckets| {
+                for bucket in buckets {
+                    for task in &mut bucket.tasks {
+                        if !run_band_quant_arm64(
+                            caps,
+                            task.weights,
+                            batch,
+                            task.bias,
+                            &prepared.act_q8_0,
+                            &prepared.act_q8_0_panels8,
+                            prepared.q8_0_panel_count,
+                            &prepared.act_q8_k,
+                            &prepared.act_q8_k_panels8,
+                            prepared.q8_k_panel_count,
+                            &mut task.band,
+                        ) {
+                            all_finite.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                 }
             });
@@ -6148,7 +6207,14 @@ pub(super) fn multiply_single_argmax(
     }
     #[cfg(all(windows, feature = "rust-qualification"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
-        let align = quant_row_align(weights.data);
+        let align = match weights.data {
+            WeightSlice::Q8(_) | WeightSlice::RepackedQ8_0_8(_)
+                if weights.output.is_multiple_of(16) =>
+            {
+                16
+            }
+            _ => quant_row_align(weights.data),
+        };
         let mut result = None;
         with_decode_act_buffers(
             [weights],
@@ -7939,6 +8005,234 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[test]
+    fn multiply_batch_group_bucket_partition_balances_x1_x2_qkv_zero_ulp() -> io::Result<()> {
+        // 1. Check bucket partition spread <= row_align on X1 (10) & X2 (16) decoder & encoder QKV.
+        for (outputs, row_align) in [
+            (&[2048_usize, 1024, 1024][..], 8_usize),
+            (&[1024_usize, 1024, 1024][..], 8_usize),
+            (&[20_usize, 12, 28][..], 8_usize),
+            (&[0_usize, 16, 8][..], 8_usize),
+        ] {
+            for workers in [10_usize, 16] {
+                let (target_workers, plans) =
+                    super::plan_group_band_buckets(outputs, row_align, workers);
+                assert!(target_workers <= workers);
+                assert!(target_workers > 0);
+                assert_eq!(plans.len(), outputs.len());
+
+                let mut worker_rows = vec![0_usize; target_workers];
+                for (&expected_out, plan) in outputs.iter().zip(&plans) {
+                    let sum: usize = plan.cols.iter().sum();
+                    assert_eq!(sum, expected_out);
+                    assert_eq!(plan.cols.len(), plan.workers.len());
+                    let mut offset = 0_usize;
+                    for (&band_rows, &w_idx) in plan.cols.iter().zip(&plan.workers) {
+                        assert!(band_rows > 0);
+                        assert!(offset.is_multiple_of(row_align));
+                        worker_rows[w_idx] += band_rows;
+                        offset += band_rows;
+                    }
+                }
+                let min_rows = worker_rows.iter().copied().min().unwrap_or(0);
+                let max_rows = worker_rows.iter().copied().max().unwrap_or(0);
+                assert!(
+                    max_rows - min_rows <= row_align,
+                    "imbalanced buckets for outputs={outputs:?} workers={workers}: min={min_rows} max={max_rows} align={row_align}"
+                );
+            }
+        }
+
+        // 2. End-to-end 0-ULP parity on X1/X2 QKV shapes ([2048, 1024, 1024] & [1024, 1024, 1024]).
+        let input = 256_usize;
+        let blocks_per_row = input / 32;
+        let make_q8_repacked = |out_rows: usize, seed: usize| -> Vec<u8> {
+            let mut raw = vec![0_u8; out_rows * blocks_per_row * 34];
+            for (blk_idx, block) in raw.chunks_exact_mut(34).enumerate() {
+                let scale_bits =
+                    0x3500_u16.wrapping_add(u16::try_from((blk_idx + seed) % 9).unwrap_or(0));
+                block[0..2].copy_from_slice(&scale_bits.to_le_bytes());
+                for (i, byte) in block[2..].iter_mut().enumerate() {
+                    let v = i8::try_from(((blk_idx * 3 + seed + i * 5) % 41).cast_signed() - 20)
+                        .unwrap_or(0);
+                    *byte = v.cast_unsigned();
+                }
+            }
+            super::quant_kernels::repack_q8_0_8rows(&raw, input, out_rows).unwrap_or_default()
+        };
+
+        for shape in [[2048_usize, 1024, 1024], [1024_usize, 1024, 1024]] {
+            let w0 = make_q8_repacked(shape[0], 1);
+            let w1 = make_q8_repacked(shape[1], 2);
+            let w2 = make_q8_repacked(shape[2], 3);
+            let m0 = WeightMatrix {
+                input,
+                output: shape[0],
+                data: WeightSlice::RepackedQ8_0_8(&w0),
+            };
+            let m1 = WeightMatrix {
+                input,
+                output: shape[1],
+                data: WeightSlice::RepackedQ8_0_8(&w1),
+            };
+            let m2 = WeightMatrix {
+                input,
+                output: shape[2],
+                data: WeightSlice::RepackedQ8_0_8(&w2),
+            };
+            let b0: Vec<f32> = (0..shape[0])
+                .map(|r| (f32::from(u16::try_from(r % 13).unwrap_or(0)) - 6.0) * 0.0625)
+                .collect();
+            let b1: Vec<f32> = (0..shape[1])
+                .map(|r| (f32::from(u16::try_from(r % 11).unwrap_or(0)) - 5.0) * 0.0625)
+                .collect();
+            let b2: Vec<f32> = (0..shape[2])
+                .map(|r| (f32::from(u16::try_from(r % 7).unwrap_or(0)) - 3.0) * 0.0625)
+                .collect();
+            let batch = 9_usize;
+            let raw_in: Vec<f32> = (0..batch * input)
+                .map(|i| (f32::from(u16::try_from((i * 7) % 53).unwrap_or(0)) - 26.0) * 0.03125)
+                .collect();
+
+            let mut scratch = Vec::new();
+            let mut ref0 = vec![0.0_f32; batch * shape[0]];
+            let mut ref1 = vec![0.0_f32; batch * shape[1]];
+            let mut ref2 = vec![0.0_f32; batch * shape[2]];
+            let mut prep_ref = PreparedBatch::new(&raw_in, batch, input);
+            assert!(super::multiply_batch_prepared_biased_into(
+                m0,
+                &mut prep_ref,
+                &raw_in,
+                Some(&b0),
+                1,
+                &mut scratch,
+                &mut ref0,
+            ));
+            assert!(super::multiply_batch_prepared_biased_into(
+                m1,
+                &mut prep_ref,
+                &raw_in,
+                Some(&b1),
+                1,
+                &mut scratch,
+                &mut ref1,
+            ));
+            assert!(super::multiply_batch_prepared_biased_into(
+                m2,
+                &mut prep_ref,
+                &raw_in,
+                Some(&b2),
+                1,
+                &mut scratch,
+                &mut ref2,
+            ));
+
+            for workers in [10_usize, 16] {
+                let mut got0 = vec![0.0_f32; batch * shape[0]];
+                let mut got1 = vec![0.0_f32; batch * shape[1]];
+                let mut got2 = vec![0.0_f32; batch * shape[2]];
+                let mut prep = PreparedBatch::new(&raw_in, batch, input);
+                assert!(super::multiply_batch_group_biased_into(
+                    &mut [
+                        (m0, Some(b0.as_slice()), &mut got0),
+                        (m1, Some(b1.as_slice()), &mut got1),
+                        (m2, Some(b2.as_slice()), &mut got2),
+                    ],
+                    &mut prep,
+                    &raw_in,
+                    workers,
+                    &mut scratch,
+                ));
+                assert_eq!(
+                    got0.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    ref0.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "QKV target 0 0-ULP mismatch shape={shape:?} workers={workers}"
+                );
+                assert_eq!(
+                    got1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    ref1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "QKV target 1 0-ULP mismatch shape={shape:?} workers={workers}"
+                );
+                assert_eq!(
+                    got2.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    ref2.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "QKV target 2 0-ULP mismatch shape={shape:?} workers={workers}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[test]
+    fn reduce_argmax_parallel_16_row_align_consistent_across_workers() -> io::Result<()> {
+        let input = 64_usize;
+        let blocks_per_row = input / 32;
+        for out_rows in [272_usize, 304, 512, 1024] {
+            let mut raw = vec![0_u8; out_rows * blocks_per_row * 34];
+            let winner = out_rows / 4 + 3;
+            let tie = out_rows * 3 / 4 + 7;
+            for r in 0..out_rows {
+                for b in 0..blocks_per_row {
+                    let off = (r * blocks_per_row + b) * 34;
+                    raw[off..off + 2].copy_from_slice(&0x3800_u16.to_le_bytes());
+                    let q_val: i8 = if r == winner || r == tie {
+                        30
+                    } else {
+                        i8::try_from(((r * 5 + b * 7) % 31).cast_signed() - 15).unwrap_or(0)
+                    };
+                    for byte in &mut raw[off + 2..off + 34] {
+                        *byte = q_val.cast_unsigned();
+                    }
+                }
+            }
+            let repacked =
+                super::quant_kernels::repack_q8_0_8rows(&raw, input, out_rows).unwrap_or_default();
+            assert_eq!(
+                repacked.len(),
+                (out_rows / 8) * blocks_per_row * super::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES
+            );
+            let wm_raw = WeightMatrix {
+                input,
+                output: out_rows,
+                data: WeightSlice::Q8(&raw),
+            };
+            let wm_repack = WeightMatrix {
+                input,
+                output: out_rows,
+                data: WeightSlice::RepackedQ8_0_8(&repacked),
+            };
+            let act: Vec<f32> = (0..input)
+                .map(|i| (f32::from(u16::try_from((i * 3) % 19).unwrap_or(0)) + 1.0) * 0.0625)
+                .collect();
+
+            let mut full_logits = vec![0.0_f32; out_rows];
+            multiply_single_into(wm_repack, &act, 1, &mut full_logits);
+            let expected_idx = super::argmax_finite_f32(&full_logits);
+            assert_eq!(expected_idx, Some(winner));
+            let expected_val_bits = expected_idx.map(|idx| full_logits[idx].to_bits());
+
+            for workers in [1_usize, 8, 10, 16] {
+                let got_raw = super::multiply_single_argmax(wm_raw, &act, workers);
+                let got_repack = super::multiply_single_argmax(wm_repack, &act, workers);
+                assert_eq!(
+                    got_raw, expected_idx,
+                    "raw Q8_0 argmax mismatch out={out_rows} workers={workers}"
+                );
+                assert_eq!(
+                    got_repack, expected_idx,
+                    "RepackedQ8_0_8 argmax mismatch out={out_rows} workers={workers}"
+                );
+                assert_eq!(
+                    got_repack.map(|idx| full_logits[idx].to_bits()),
+                    expected_val_bits
+                );
             }
         }
         Ok(())
