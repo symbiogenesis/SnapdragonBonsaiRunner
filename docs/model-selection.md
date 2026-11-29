@@ -142,14 +142,15 @@ is absent or fails verification. It leaves rejected bytes in place so a verified
 copy can be supplied before the next launch. An explicit `--daisyrose-lora`
 selection requires verification to complete startup. See the
 [DaisyRose lock](../config/daisyrose-lora.lock.json).
-`--publisher-engine` remains explicit rollback to the original Swift PQ2
-publisher runtime. Native Swift and Orca rank-one launch paths are retired.
+Runner launches chat with the pinned native Prism runtime. The original Swift
+Bonsai 2 publisher engine and Orca rank-one serving paths are retired. See the
+[CPU recovery profile and previous-release rollback](development-guide.md#runtime-selection).
 
 | Variant | Filename | Bytes | SHA-256 | Tensors | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `pq2` (`PQ2_0`) | `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` | `7,253,354,848` | `103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85` | `851` | `[449 F32, 0 BF16, 402 PQ2_0]`, `ssm_alpha`/`ssm_beta` in `F32` |
 | `ptq1` (`PTQ1_0`) | `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` | `5,993,834,848` | `929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe` | `851` | `[449 F32, 0 BF16, 402 PTQ1_0]`, `ssm_alpha`/`ssm_beta` in `F32` |
-| `mmproj` (`Q8_0`) | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | `629,246,976` | `6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903` | — | Bit-for-bit identical to [swift-mmproj.lock.json](../config/swift-mmproj.lock.json) |
+| `mmproj` (`Q8_0`) | `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf` | `629,246,976` | `6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903` | — | Byte-identical to the [previous projector](../config/swift-mmproj.lock.json), so verified copies use the same cache path |
 | `pq2-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `7,492,338,944` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 | `ptq1-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `6,232,818,944` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 

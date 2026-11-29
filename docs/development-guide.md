@@ -20,8 +20,8 @@ installations, the runtime enables the experimental resident Hexagon `native-q2`
 path, with CPU fallback
 when the signed runtime package or CDSP driver is absent. See [Hexagon policy](hexagon.md)
 for placement, resource charges and qualification limits.
-Publisher C++ rollback, Qwen `reference-cpu` and current-weight PTQ1
-use explicit immutable selections. No training is required. [Runtime selection](#runtime-selection)
+Chat also supports the pinned Bonsai 2.5 PTQ1 and opt-in NariQ representations.
+Qwen `reference-cpu` is a separate development reference. [Runtime selection](#runtime-selection)
 defines supported combinations; [memory](swift-memory.md) and
 [LoRA qualification](swift-lora.md#standard-profile-qualification) distinguish
 development evidence from pending quality, performance and service acceptance.
@@ -180,13 +180,12 @@ executable when Cargo is unavailable), and skips Cargo when `-ToolPath` or
 
 ```powershell
 ./scripts/Start-Chat.ps1
-./scripts/Start-Chat.ps1 -PublisherEngine
+./scripts/Start-Chat.ps1 -Bonsai25 pq2 -Placement cpu -NoDaisyRoseLora
 ```
 
 It accepts `-DataDirectory`, `-ForceBuild` (which forwards `--force-build`),
-and `-ToolPath`. Omitting engine options selects Rust. `-NativeEngine` remains
-an explicit Rust selection; `-PublisherEngine` selects publisher rollback,
-prepared from its pinned release. See [runtime selection](#runtime-selection).
+and `-ToolPath`. Chat uses the pinned Rust runtime. `-NativeEngine` remains an
+accepted explicit selection. See [runtime selection](#runtime-selection).
 Once `bonsai-tools.exe` is ready, the script forwards options to
 `bonsai-tools chat` and propagates its exit code; Rust owns startup, builds,
 provisioning, and application policy.
@@ -196,7 +195,7 @@ The native window warms the Markdown worker before Swift or TTS preparation,
 while drafting and browsing remain available. The first formatted viewport or
 terminal parser failure releases model setup; failure keeps plain source visible without
 retrying. Preparation then verifies/provisions the pinned runtime. Models and
-adapters use compiled locks. Explicit PTQ1 is verify-only. Speech preparation
+adapters use compiled locks. Speech preparation
 continues independently, with at most two artifact workers and below-normal CPU
 priority for compiler descendants. Models load on demand. Closing cancels and
 joins owned preparation/processes. The [UI contract](ui-architecture.md#launch-and-ownership)
@@ -207,11 +206,9 @@ Rebuild after source/compiler changes, and fix an invalid `-ToolPath` or
 `BONSAI_TOOLS_PATH` before retrying. No model/speech setup command is required for
 ordinary source or bundled launches.
 
-**Stop** cancels the active response without raising a model error: on the native
-Rust runtime the broker aborts the active backend stream and resets the single-user
-session in place so the warm model stays immediately ready; on the publisher
-rollback runtime the worker confirms Job teardown and automatically restarts a
-fresh warm instance. Explicit model teardown (such as before installing an
+**Stop** cancels the active response. The broker aborts the active backend
+stream and resets the single-user session in place so the warm model stays ready.
+Explicit model teardown (such as before installing an
 application update) releases the owned broker/backend cleanly without raising a
 model alert. **Retry model** (after a runtime failure) or **Reload model** (after
 explicit model teardown) waits for confirmed teardown, then repeats identity,
@@ -732,29 +729,24 @@ and installed-package launches retain native admission. Installed launches use [
 
 | Runtime/model | Source and installed launch options | Boundary |
 | --- | --- | --- |
-| Native Rust Prism 0.1.34, original Swift PQ2 | Development default; optional explicit `--native-engine --use-original-pq2`; pinned adapter enabled | Eight CPU row workers on Snapdragon X1/X2 (four when unknown), adapter scale 1.3, `calibrated-cow` admission, K4/V4 cache and supported X2 resident `native-q2` acceleration. Exact artifact/readiness checks remain mandatory; full daily-use qualification is pending. |
-| Native Rust Prism 0.1.34, current-weight PTQ1 export | `--use-repacked-ptq1`, optionally `--native-engine` | Experimental opt-in; separate [PTQ1 qualification](swift-memory.md#current-weight-ptq1-option) remains pending. Missing/changed bytes reject. |
-| Publisher Prism CPU, original Swift PQ2 | `--publisher-engine`, optionally `--use-original-pq2` | Manual rollback with the same pinned adapter and response scale; no automatic fallback. |
-| Publisher Prism CPU, current-weight PTQ1 export | `--publisher-engine --use-repacked-ptq1` | Same adapter opt-out/scale. No older publisher PTQ1 substitution. |
+| Bonsai 2.5 PQ2 | `--bonsai-2-5 pq2` | Native development profile with optional verified DaisyRose. |
+| Bonsai 2.5 PTQ1 | `--bonsai-2-5 ptq1` | Smaller native pack. Its memory, speed and daily-use qualification remains pending. |
+| Qwen3.8 NariQ | `--nariq 2.5bpw\|3.0bpw\|2.0bpw` | Opt-in native CPU text profile. |
 
-`--no-abliterate-lora` (direct app `--no-abliterate-lora`) omits the adapter and disables
-its control. Launch prepares the selected pinned runtime automatically, including
-an explicitly selected publisher rollback. No prior runtime-provisioning command
-is required. Keep the same model, adapter and data-directory options when changing
-an explicit engine selection.
+[Automatic selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+chooses Bonsai 2.5 using cache presence and memory. Setup provisions the pinned
+Prism runtime with the chosen model. Use `--no-daisyrose-lora` to disable
+DaisyRose. An explicit variant, adapter choice and placement survive Retry.
 
-For multimodal context (`Images and Videos`), Swift setup also prepares and
-verifies `config/swift-mmproj.lock.json` (`Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf`,
-`629,246,976` bytes), reserving `768 MiB` in memory planning (`--no-mmproj-offload`,
-`1,024` default max image tokens) unless disabled with `--no-mmproj` (PowerShell
-`-NoMmproj`, installed JSON `NoMmproj: true`) or automatically suppressed when
-`--spec-type suffix` is selected. `--publisher-engine` and pinned
-native Rust `0.1.34` activate `Input modalities: text, image` when the vision
-reserve fits, and `--no-mmproj` disables the projector.
+For image and video-keyframe context, setup prepares and verifies the
+[Bonsai 2.5 projector](../config/bonsai-2-5-27b.lock.json). Verified copies
+use the existing projector cache path. The memory planner reserves `768 MiB`
+with a default of `1,024` image tokens. `--no-mmproj` (PowerShell `-NoMmproj`,
+installed JSON `NoMmproj: true`), suffix speculation and NariQ select text-only
+launches.
 
-Engine options are mutually exclusive. Installed launches retain
-`NativeEngine: false` for publisher rollback and `NativeEngine: true` for explicit
-Rust selection; omitting it selects the current development default.
+The Swift Bonsai 2 publisher path is retired. Chat reports a retirement error
+for `--publisher-engine` or installed `NativeEngine: false`.
 
 The owner selects [TurboQuant-inspired K4/V4 (`rsq4`)](quantized-kv.md) as the
 development default in new Swift runtime source. Runner activates that default
@@ -765,8 +757,7 @@ source launches accept `--kv-cache f16|rsq4|rsq4k3v`
 (`-KvCache F16|Rsq4|Rsq4K3V` through `Start-Chat.ps1`); installed-launch JSON uses
 `KvCache: "f16"`, `"rsq4"` or `"rsq4k3v"`.
 Omission follows the pinned runtime's reviewed default. Explicit `rsq4` rejects
-an unsupported pin before starting inference. Publisher/reference launches reject
-this native cache selection. Choose `f16` on a fresh launch for comparison or
+an unsupported pin before starting inference. Choose `f16` on a fresh launch for comparison or
 recovery; retry preserves the cache, and client requests cannot change it.
 Cache readiness includes the expected numerical graph identity. The development
 choice accepts approximation and pending measured quality/memory qualification;
@@ -791,42 +782,34 @@ The prepared `rsq4k3v` capacity option rejects the current pin. Activation requi
 a separate exact-source review of K4/V3 with the complete
 [memory-selected context contract](swift-memory.md#memory-selected-serving-context).
 
-A publisher startup diagnostic of `process=exited-0xC0000142` means Windows failed
-runtime initialization. **Retry model** repeats the selected runtime; it does not
-switch to Rust. Close the window and relaunch with `--native-engine` to select Rust
-explicitly; the launcher prepares its pinned runtime. Retain the same data directory,
-model and adapter options;
-`--native-engine` alone keeps original PQ2 and the approved adapter selected.
+For a PTQ1, adapter or accelerator failure, close the window and explicitly
+launch standalone Bonsai 2.5 PQ2 on CPU. Use the existing data directory.
 
-Use `bonsai-tools chat --native-engine --use-original-pq2` to select the pinned
-original Swift weights explicitly. `--use-original-pq2` and `--use-repacked-ptq1`
-are mutually exclusive in the launcher, native app and broker. The thin
-`Start-Chat.ps1` facade forwards `-UseOriginalPq2` or `-UseRepackedPtq1` to the
-same Rust policy. Installed launches use `UseRepackedPtq1: false` for original
-PQ2. Explicit selection survives deferred startup and retry without relying on
-an omitted representation option; artifact failure never switches representation.
-Original PQ2 and adapter scale 1.3 remain the defaults. The engine selection is
-independent of the weight selection; current-release device rollback still
-requires qualification.
+```powershell
+bonsai-tools chat --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora
+```
+
+For installed JSON, select `Bonsai25Variant: "pq2"`, `Placement: "cpu"` and
+`NoDaisyRoseLora: true`. For a Prism engine regression, restore the previous
+verified portable executable and its matching available runtime and model
+artifacts. See [manual replacement](releases.md#update-and-remove). Current-source
+X1/X2 recovery acceptance remains in [PLAN.md](../PLAN.md).
 
 Native Rust defaults to eight row workers on Snapdragon X1/X2 (four when host
-family is unknown) using the reviewed 0.1.34 implementation. `--native-row-workers 1` explicitly selects one worker. Publisher/reference
-launches default to one and reject four; no request can override this private launch setting.
+family is unknown). `--native-row-workers 1` explicitly selects one worker.
+The reference uses its own fixed CPU policy.
 Worker arithmetic, complete-state parity, application startup/streaming and
 complete-answer latency require their own qualification. Keep the same model,
 adapter and resource limits when comparing.
 
-The [full runtime-promotion policy](native-rust-engine.md#default-runtime-promotion)
-remains unchanged and independent of this Rust/PQ2 development choice. Thinking
-uses the same setting across engines; native quality, throughput and daily-service
-qualification remain pending. Native HTTP remains numeric loopback
+Native quality, throughput and daily-service qualification remain pending.
+Native HTTP uses numeric loopback
 with the [broker's strict public subset](broker-policy.md).
 
 `--frontend-port`/`--backend-port` select distinct local ports. Launch prepares the
-compiled Swift model, selected adapter and runtime automatically before broker
+selected model, adapter and runtime automatically before broker
 handoff. Setup progress, safe Pause/Retry and separate speech retry need no shell
-commands. Explicit PTQ1 still requires its reviewed export and cannot trigger a
-PQ2 fallback. Keep credentials and complete
+commands. Keep credentials and complete
 evidence directories private.
 
 ## X1/X2 configuration boundary
@@ -898,8 +881,8 @@ Verified Prism Inference downloads also remove superseded `prism-inference`
 archives, partials and idle download locks, and verified installations remove
 superseded `inference/<commit>/` revisions whose contents match the admitted
 runtime inventory. Automatic runtime repair removes recognized invalid backups
-only after the selected installation verifies, preserving unknown layouts,
-publisher rollback selections and active locks. Failed current-attempt extraction files are removed
+only after the selected installation verifies, preserving unknown layouts and active
+locks. Failed current-attempt extraction files are removed
 after local handles close; the pinned archive and original error remain available
 for diagnosis. Cleanup failures identify the retained stage and preserve both
 errors. The low-level `stage_runtime` API retains its explicit inspection contract;
@@ -1083,11 +1066,10 @@ parent-directory owner remain within the trust boundary. No UI route is supplied
 
 ### Owned Windows development backend
 
-The launcher defaults to the compiled-in Qwen `reference-cpu` pins; Swift and
-its pinned adapter require the explicit selections below. Selecting the Swift
-profile defaults to Rust with four row workers; add `--publisher-engine` for
-publisher comparison/rollback. It performs no download
-and accepts no arbitrary arguments. Use existing external data/evidence directories:
+The standalone broker defaults to the compiled Qwen `reference-cpu` profile,
+whose chat launch remains disabled. Select `--profile native-chat` for current
+native inference. The broker verifies preprovisioned inputs. Use existing external
+data and evidence directories.
 
 ```powershell
 $previous = [Environment]::CurrentDirectory
@@ -1095,6 +1077,7 @@ Push-Location $scratch
 try {
     [Environment]::CurrentDirectory = $scratch
     & $broker --launch-development --allow-unisolated-backend `
+        --profile native-chat --bonsai-2-5 pq2 `
         --data-directory $data --evidence-parent ([IO.Path]::GetTempPath()) `
         --frontend-port 5173 --backend-port 8081 --max-waiting 2
 } finally {
@@ -1106,20 +1089,16 @@ try {
 Append `--check-only` for read-only artifact/policy verification and memory
 admission reporting, without credentials, a listener or a process.
 
-Pass `--profile swift-pq2-assessment` for Swift's original PQ2 model, provisioned
-with `config/swift-assessment.lock.json`. Provision the native runtime with
-`provision` operation `inference`; publisher rollback instead uses operation
-`engine` with the Swift lock, as shown in [runtime selection](#runtime-selection).
-Publisher Swift uses batch/microbatch 128/64. Native Prism 0.1.34 and publisher
-Swift select context and the Job/admission budget from available memory under the
+Provision the native runtime with the `provision` operation `inference`, and use
+`bonsai-2.5-model` for the model. The legacy `swift-pq2-assessment` broker profile
+name aliases `native-chat`. Native Prism selects context and Job budget from
+available memory under the
 [context policy](swift-memory.md#memory-selected-serving-context). The native planner
 charges the selected cache and sequential scratch, retaining the 4 GiB host reserve
 and startup margin. The separate [CPU load/decode check](#bounded-cpu-loaddecode-check)
 uses a fixed 8K context and its own budget.
-Add `--use-abliterate-lora` for the pinned adapter and per-request scale (default
-1.3); the native UI requests it automatically, while direct broker launches omit it.
-Publisher Prism and the pinned native Rust service both accept the approved adapter with PQ2 or explicit
-`--use-repacked-ptq1`; native Rust verifies representation and adapter readiness.
+The broker verifies the selected representation and any enrolled adapter in
+authenticated readiness.
 The [runtime-selection table](#runtime-selection) lists app options. Profile names
 are exact; arbitrary adapters, models, runtimes and inference overrides reject.
 
@@ -1138,15 +1117,13 @@ daily acceptance remain unqualified.
 
 ## Inference runtimes and source builds
 
-### Provision a native Rust Swift backend
+### Provision a native Prism backend
 
 Provision the independently released
 [Prism Inference](https://github.com/symbiogenesis/prism-inference) Windows ARM64
-executables, then select the Swift profile in the owned launcher. Its engine
-default is Rust; the explicit `--native-engine` option remains accepted.
-This is a prebuilt-runtime launch, not a source build. Use `$broker` and `$scratch`
-from [development broker setup](#explicit-development-broker), and the provisioned
-Swift weights from [app setup](#native-chat-app):
+executables, then select the native chat profile in the owned launcher. Use
+`$broker` and `$scratch` from [development broker setup](#explicit-development-broker),
+and the provisioned Bonsai 2.5 PQ2 weights from [app setup](#native-chat-app).
 
 ```powershell
 $inference = bonsai-tools provision --json (@{ operation = 'inference'; dataDirectory = $data } | ConvertTo-Json -Compress) | ConvertFrom-Json
@@ -1156,7 +1133,7 @@ Push-Location $scratch
 try {
     [Environment]::CurrentDirectory = $scratch
     & $broker --launch-development --allow-unisolated-backend `
-        --profile swift-pq2-assessment --native-engine `
+        --profile native-chat --bonsai-2-5 pq2 `
         --data-directory $data --evidence-parent ([IO.Path]::GetTempPath()) `
         --frontend-port 5173 --backend-port 8081 --max-waiting 2
 } finally {
@@ -1184,10 +1161,8 @@ verification evidence. Invoke a trusted prebuilt `bonsai-tools` directly; provis
 does not build the maintenance tool. See the
 [capability contract](hardware-capabilities.md#runtime-inventory).
 
-Run from an external native working directory. The selection accepts only the
-original Swift model or explicit verified current-weight PTQ1 export and the verified
-release. The exact approved adapter is optional; arbitrary models/adapters and backend
-overrides are unsupported.
+Run from an external native working directory. The broker uses the compiled
+model and runtime pins and verifies any selected compatible adapter.
 It retains the executable against replacement, fixes seed 42 and requires matching
 native identity before frontend readiness. The selected context and Job/admission
 budget, 4 GiB watchdog, protected keys and listener checks apply. Interrupted generation

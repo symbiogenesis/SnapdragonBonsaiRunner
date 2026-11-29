@@ -117,11 +117,12 @@ separately authorized owner-device trial within the existing five-minute total
 budget and the independent numerical, adapter, resource and quality gates before
 any release or lock update.
 
-### Bounded X2 model-free startup
+### Historical bounded X2 model-free startup
 
-The Rust [`publisher-startup` command](../../tools/bonsai/README.md)
-checks an already extracted copy of that exact hosted candidate using a prebuilt
-maintenance tool. Its compiled frozen receipt pins the archived hosted package identities, rejects
+The retired `publisher-startup` command belongs to the original assessment
+revision. For the historical command record below, the prebuilt tool is from
+that revision and the candidate is the exact archived hosted package.
+The compiled [frozen receipt](../../tools/bonsai/tests/fixtures/publisher-startup-v1.json) pins the package identities, rejects
 extra/missing or redirected bundle entries, and supplies every pinned file to native
 verification with handles retained through worker teardown. It runs the same ten fixed
 version/help/argument probes through the ordinary required headless supervisor, without
@@ -146,7 +147,7 @@ five-minute total. A pass establishes only these exact model-free startup invoca
 model loading, Unicode model paths, numerics, adapters, cancellation, release integration
 and the settled-main thread screen remain separate gates.
 
-### Explicit X2 candidate model smoke
+### Historical X2 candidate model smoke
 
 The same command accepts `modelSmoke: true` with `dataDirectory`
 to replace the ten model-free probes with one original-PQ2 completion. This

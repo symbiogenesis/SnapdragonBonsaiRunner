@@ -36,9 +36,10 @@ Use serviced Windows 11 ARM64 with the required
 from available RAM, reserving 4 GiB for Windows and other apps. Unknown or
 insufficient memory stops startup; see [context sizing](swift-memory.md#memory-selected-serving-context).
 
-The app downloads the pinned Swift weights (about 6.71 GiB), adapter, inference
-runtime and speech models under their [license terms](licensing.md). Text chat
-can start before speech preparation finishes. Microphone capture requires consent.
+The app prepares the selected Bonsai 2.5 weights, pinned Prism runtime and
+speech models under their [license terms](licensing.md). A verified local
+DaisyRose adapter can attach to PQ2. Text chat can start before speech
+preparation finishes. Microphone capture requires consent.
 
 **Pause setup** retains partial downloads; **Retry setup** or reopening resumes
 preparation. Verified files are reused. Corrupt model files are replaced only
@@ -47,9 +48,9 @@ runtime files require attention. Repair needs storage for both copies.
 Setup details and **Copy diagnostics** identify the failed step and data folder.
 Speech has a separate **Retry speech setup** action in **Settings > Voice**.
 
-Preparation never silently substitutes an engine or model. Explicit engine,
-representation and rollback options are in the
-[development guide](development-guide.md#native-chat-app).
+Setup keeps the selected model and runtime through repair. The
+[runtime selection guide](development-guide.md#runtime-selection) describes
+explicit Bonsai 2.5 CPU recovery and previous-release rollback.
 
 ## Update and remove
 

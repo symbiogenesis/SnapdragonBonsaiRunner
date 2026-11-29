@@ -57,8 +57,8 @@ owns verified installed launches.
 The native Rust single-file launcher embeds five application executables, their
 manifest and notices. It verifies and extracts the inventory into the per-user cache
 and uses verified package launch. Broker, UI and speech retain separate ownership,
-containment and teardown. The preparation worker provisions the compiled Swift
-weights, selected adapter and runtime before broker handoff. Portable update
+containment and teardown. The preparation worker provisions the selected model,
+adapter and pinned Prism runtime before broker handoff. Portable update
 behavior is described [below](#application-updates).
 
 [Runtime selection](development-guide.md#runtime-selection) owns engine,
@@ -89,7 +89,7 @@ below-normal CPU priority so it yields to model loading and text chat. This does
 not reserve disk bandwidth or change inference priority. Full-file artifact
 verification uses bounded 1 MiB sequential reads and retains complete SHA-256,
 length, cancellation and immutable-file checks before use.
-Default Swift preparation uses compiled immutable locks without a checkout. It
+Model preparation uses compiled immutable locks without a checkout. It
 checks free disk space, reuses verified files and resumes partial downloads. Damaged
 model files stay in place until a complete verified replacement is published;
 runtime repair stages verified files and refuses unknown or redirected entries.
@@ -234,7 +234,7 @@ Installed upgrade/rollback acceptance is independent of portable updates.
 | Appearance | System/Light/Dark, with Windows high contrast taking precedence; 14–24-point reading text and 640–1,040-point reading width. Default/minimum window: 1,080×780 / 480×480 points. Sidebar: 216–340 points; below 900 points it becomes a modal drawer. Manual width survives layout changes. |
 | Settings | Native modal with immediate changes and explicit conversation/device scope. Response opens first; narrow/short layouts wrap navigation. Done/Close/Escape restores composer focus. Open selectors consume Escape first; background Send/Find/Stop stay blocked while generation may continue. |
 | Response controls | Per-conversation settings lock during generation. The composer popup exposes Thinking/Extra effort; advanced reply/adapter controls live in Settings. [Application controls](development-guide.md#conversations-and-response-settings) own defaults and actions. |
-| Stop/retry | No generation elapsed-time cutoff. Response Stop freezes queued updates, wakes network/backpressure waits, and restores readiness without raising a model alert (resetting the warm native session in place via authenticated `/reset`, or automatically restarting a fresh warm instance after confirmed Job teardown on publisher rollback). Explicit model teardown (`StopModel`, such as before installing an update) parks cleanly until `Reload model` or shutdown. Retry/reload requires acknowledged teardown, fresh credentials/diagnostics and repeated artifact/identity/memory admission. Preserve completed turns/newer drafts; never replay or reduce the profile automatically. Completion winning the Stop race must leave transcript and history consistent. |
+| Stop/retry | No generation elapsed-time cutoff. Response Stop freezes queued updates, wakes network/backpressure waits and resets the warm native session through authenticated `/reset`. Explicit model teardown (`StopModel`, such as before installing an update) parks cleanly until `Reload model` or shutdown. Retry and reload require acknowledged teardown, fresh credentials and diagnostics, and repeated artifact, identity and memory admission. Completed turns and newer drafts remain available. Completion winning the Stop race must leave transcript and history consistent. |
 | Rejections | Only the exact [broker recovery errors](broker-policy.md#native-client-completion-and-recovery) retain readiness and restore input. Other disconnects require explicit Retry and identify no token/memory cause. |
 
 ### Model-initiated conversation search
@@ -307,8 +307,7 @@ precedence. These styles add no separately persisted theme.
 The model states are unavailable, preparing, ready, generating, awaiting teardown,
 stopping, stopping model, stopped, retryable and restarting. Send requires
 acknowledged readiness; Retry/reload requires teardown notification and explicit
-action (except automatic fresh warm restart after a response stop on the publisher
-rollback runtime). Replace the ordered event channel on worker attachment. Late
+action. Replace the ordered event channel on worker attachment. Late
 events cannot reopen admission in another phase.
 
 Drafting, browsing, conversation creation and message queuing remain available during
@@ -514,12 +513,10 @@ talkers, budgets, service lifetime and external-service requirements (including
 `consistent_voice: true` and complete-WAV fallback). The [ASR](../tools/canary-asr/README.md)
 and [Qwen](../tools/qwen-tts/README.md) READMEs define companion protocols.
 Service failure exposes setup guidance without substituting a recognizer or
-Windows voice. Image and video keyframe context requires a vision-capable Swift
-launch (`Input modalities: text, image` with verified `Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf`
-on pinned native Rust `0.1.34` and `--publisher-engine`; `--no-mmproj` or
-`--spec-type suffix` disables
-the projector), while raster image and video
-generation remain unavailable in the pinned Swift profile.
+Windows voice. Image and video keyframe context uses the verified Bonsai 2.5
+projector with `Input modalities: text, image`. The `--no-mmproj` and
+`--spec-type suffix` selections disable the projector. The profile generates
+text responses.
 
 ## Candidate native improvements
 

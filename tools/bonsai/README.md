@@ -441,12 +441,8 @@ schema-1 report binds bounded file digests/import edges and declares unresolved
 forwarded-export scope. Native supervision has a 120-second hard cutoff; success
 retains `imports.json`, while failures retain useful diagnostics.
 
-`publisher-startup` accepts `candidateDirectory`, fresh external `outputDirectory`
-and `workBudgetSeconds` (45–180, default 90). Ten fixed model-free X2 probes use
-the archived hosted package. Optional `modelSmoke: true` plus `dataDirectory`
-adds one four-token original-PQ2 smoke under unchanged CPU policy. Both caller
-identity fields bind external ownership. Nothing builds/downloads; setup through
-teardown shares one allowance. See [candidate inputs](../../docs/runtime-candidates/README.md).
+For archived publisher startup receipts, use the producing revision's tools
+and exact [candidate inputs](../../docs/runtime-candidates/README.md).
 
 ## Command boundary
 
@@ -678,7 +674,6 @@ bonsai-tools startup-diagnostics --request ABSOLUTE_JSON_PATH
 bonsai-tools ptq1-capture --request ABSOLUTE_JSON_PATH
 bonsai-tools native-qualification --request ABSOLUTE_JSON_PATH
 bonsai-tools ptq1-packing --request ABSOLUTE_JSON_PATH
-bonsai-tools packing-qualification --request ABSOLUTE_JSON_PATH
 ```
 
 `host-capabilities` accepts `operation: "project"` with bounded `facts`, or `operation: "identity"`
@@ -801,17 +796,9 @@ allowance; leave the gate pending if the complete scan cannot fit. This reads
 weights as data without starting inference, and qualifies no logits, state,
 adapter basis, quality, resource or speed behavior.
 
-`packing-qualification` owns the complete hosted reproduction workflow in Rust.
-`operation: "execute"` accepts `dataDirectory` and a new `evidenceDirectory`,
-both expanded absolute external paths. It rejects owner-device execution and
-requires source-bound main-only GitHub-hosted Windows ARM64 context before any
-artifact work. Compiled pins select the original model and exporter release.
-Owned child processes bound download/verification, runtime staging, export and
-independent scanning, including hashing outside the exporter's codec deadline.
-Atomic phase receipts and a digest manifest survive failure. `operation: "limits"`
-returns the fixed hosted budgets without accessing artifacts. Foundation's Rust
-suite owns admission, receipt mutation, workflow-budget and failure-retention
-controls.
+The original hosted packing reproduction workflow is retired. Review its
+archive with the producing revision and retained manifest. The independent
+`ptq1-packing` reader remains available for exact historical pack comparisons.
 
 Requests are JSON objects read through a retained read-only handle, capped at
 16 MiB. Qualification envelopes allow 160 MiB for escaped responses; original

@@ -180,10 +180,11 @@ preparation, credentials, Jobs and retry policy. Progress, Pause setup and Retry
 setup are available in the window; speech retry stays separate. No microphone
 activates at installation or launch.
 
-[Runtime selection](development-guide.md#runtime-selection) owns engine/worker,
-cache and representation defaults. `NativeEngine: false` selects publisher;
-`UseRepackedPtq1: false` explicitly selects original PQ2 through deferred startup.
-Failed PTQ1 never falls back automatically.
+[Runtime selection](development-guide.md#runtime-selection) owns worker, cache and
+representation defaults. Omit `NativeEngine` or set it to `true`. A request with
+`NativeEngine: false` fails with a retirement message. Set `Bonsai25Variant: "pq2"`
+to select an exact PQ2 identity through setup and Retry. Switching representations
+requires an explicit launch choice after an artifact failure.
 
 ## Validation
 

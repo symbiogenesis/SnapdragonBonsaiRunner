@@ -24,7 +24,7 @@ observations for each model sample and the overall capture. Queries use the
 existing read-only Windows power API. Unknown or mismatched AC/battery-saver
 conditions set `performanceComparisonEligible: false` and leave eligible timing
 ratios null; explicitly unqualified ratios and raw observations remain available.
-Completed answers and original-PQ2 rollback correctness are evaluated separately.
+Evaluate completed answers separately from recovery correctness.
 
 Physical Snapdragon capture/qualification workflows, including speech/sandbox,
 share the non-cancelling `swift-lora-snapdragon` concurrency group. Hosted targets
@@ -34,6 +34,15 @@ without proving the machine otherwise idle. [PLAN.md](../PLAN.md) owns pending a
 ## Runner gates
 
 ### Actual-model application acceptance
+
+The current handoff uses the source-bound `bonsai25-pq2-no-adapter-row4`
+case for authenticated startup, Stop, disconnect recovery and cleanup. Qualify
+UI Stop and Retry independently. Before publishing the retirement, also verify
+an explicit Bonsai 2.5 PQ2 CPU recovery launch and the previous portable
+release with its matching runtime and model artifacts. See the
+[daily-use review packet](daily-use-review.md#source-and-acceptance-handoff).
+
+#### Historical Swift Bonsai 2 profiles
 
 The retired main-only `native-runtime-acceptance.yml` workflow for legacy Swift
 Bonsai 2 prepared an exact-source package on hosted ARM64. Device dispatch built
@@ -276,7 +285,7 @@ must preserve their observable ordering, identities and failure boundaries.
 | --- | --- |
 | A fresh data folder uses compiled Swift pins, preserves explicit engine/model/adapter options and finishes setup before broker handoff; failure cannot start speech or inference | `chat_launch::tests::automatic_setup_` and `chat_launch::setup::tests::` in `bonsai-tools` |
 | Valid files need no transfer; interrupted downloads resume; corrupt originals remain until a verified atomic replacement; unsafe paths, concurrent writers and cancellation cannot publish | `startup_download::tests::setup_repair_` in `bonsai-tools` |
-| Runtime repairs use fresh staging, preserve unrelated files, check expanded storage and restore the previous directory if publication fails | Focused `provision::tests::` runtime setup and publisher repair controls |
+| Runtime repairs use fresh staging, preserve unrelated files, check expanded storage and restore the previous directory if publication fails | Focused `provision::tests::` runtime setup and repair controls |
 | Pause beats a queued model handoff; retry preserves draft/history/options without sending; first-session persistence works; unknown cleanup disables retry and updates | `window::startup_tests::`, `window::setup::tests::` and `startup::tests::` in `bonsai-chat` |
 | Missing, unreadable and changed model bytes have distinct safe guidance; untrusted diagnostic text cannot select a recovery path | `client::tests::model_verification_guidance` and broker artifact marker controls |
 | Update discovery retains bounded numeric/prerelease selection, conditional metadata requests, compression and server-directed backoff without stale success on HTTP errors | `app_update::` in `bonsai-tools` |
@@ -771,11 +780,10 @@ archives need a new selection and integrity record.
 
 ## Promotion criteria
 
-Rust/PQ2 with four row workers is the owner-directed development default, with
-an explicit disclaimer and manual publisher rollback. That selection makes no
-full-qualification claim and changes none of the evaluator gates below. PTQ1
-promotion and removal of the qualification disclaimer still require the complete
-reviewed evidence.
+Native Bonsai 2.5 is the owner-directed development default. A1, B25-1 and
+P2–P5 in [PLAN.md](../PLAN.md) own daily-use, recovery and PTQ1 acceptance.
+Promotion and removal of the qualification disclaimer require complete reviewed
+evidence for the selected profile.
 
 Shared CPU source promotion follows the
 [cross-generation applicability rule](cpu-kernels.md#cross-generation-cpu-promotion):
