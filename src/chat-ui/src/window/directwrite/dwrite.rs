@@ -196,6 +196,10 @@ pub(super) struct ShapedGlyphItem {
 pub(super) struct ShapedCluster {
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "Retained for CJK fallback inspection in tests.")
+    )]
     pub(super) is_cjk: bool,
     pub(super) shape: ClusterShape,
 }
@@ -1284,7 +1288,7 @@ fn f32_to_u16_exact(value: f32) -> u16 {
     lo
 }
 
-fn f32_to_i32_saturating(value: f32) -> i32 {
+pub(super) fn f32_to_i32_saturating(value: f32) -> i32 {
     if !value.is_finite() {
         return 0;
     }

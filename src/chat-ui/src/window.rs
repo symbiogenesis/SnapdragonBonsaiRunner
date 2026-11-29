@@ -3600,12 +3600,15 @@ impl State {
 fn native_options() -> io::Result<eframe::NativeOptions> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/bonsai.png"))
         .map_err(io::Error::other)?;
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    directwrite::configure_wgpu(&mut wgpu_options);
     Ok(eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
             .with_inner_size([1080.0, 780.0])
             .with_min_inner_size([480.0, 480.0]),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
         ..eframe::NativeOptions::default()
     })
 }
@@ -3640,6 +3643,7 @@ fn run_native_window(
         native_options()?,
         Box::new(move |cc| {
             graphics::install(cc);
+            directwrite::install(cc);
             configure(&cc.egui_ctx);
             let (commands, _incoming) = mpsc::channel();
             let (_events, incoming_events) = client::event_channel();

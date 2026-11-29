@@ -71,7 +71,7 @@ pub(super) fn has_native_code_italic() -> bool {
     fonts::has_native_code_italic()
 }
 
-pub(super) fn loaded_font_set() -> &'static fonts::LoadedFontSet {
+pub(super) fn loaded_font_set() -> &'static LoadedFontSet {
     fonts::loaded_font_set()
 }
 
@@ -105,8 +105,8 @@ pub(super) fn card_shadow(visuals: &egui::Visuals) -> egui::Shadow {
     }
 }
 
-mod fonts;
-pub(super) use fonts::LoadedFontFace;
+pub(super) mod fonts;
+pub(super) use fonts::{LoadedFontFace, LoadedFontSet};
 
 pub(super) fn prepare_fonts() {
     fonts::prepare();

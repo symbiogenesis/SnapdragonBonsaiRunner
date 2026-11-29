@@ -13,12 +13,12 @@ pub(super) const CODE_BLOCK_DATA_NAME: &str = "Bonsai Code Block";
 pub(super) const CODE_ITALIC_DATA_NAME: &str = "Bonsai Code Italic";
 pub(super) const SYMBOLS_DATA_NAME: &str = "Bonsai Symbols";
 
-pub(super) const STRONG_FAMILY: &str = "Bonsai Strong";
-pub(super) const SEMIBOLD_FAMILY: &str = "Bonsai Semibold";
-pub(super) const ITALIC_FAMILY: &str = "Bonsai Italic";
-pub(super) const STRONG_ITALIC_FAMILY: &str = "Bonsai Strong Italic";
-pub(super) const CODE_BLOCK_FAMILY: &str = "Bonsai Code Block";
-pub(super) const CODE_ITALIC_FAMILY: &str = "Bonsai Code Italic";
+pub(crate) const STRONG_FAMILY: &str = "Bonsai Strong";
+pub(crate) const SEMIBOLD_FAMILY: &str = "Bonsai Semibold";
+pub(crate) const ITALIC_FAMILY: &str = "Bonsai Italic";
+pub(crate) const STRONG_ITALIC_FAMILY: &str = "Bonsai Strong Italic";
+pub(crate) const CODE_BLOCK_FAMILY: &str = "Bonsai Code Block";
+pub(crate) const CODE_ITALIC_FAMILY: &str = "Bonsai Code Italic";
 
 const MAX_FONT_BYTES: u64 = 4 * 1024 * 1024;
 
