@@ -87,25 +87,29 @@ impl Message {
         controls: Option<&MessageControls<'_>>,
         speaking_message: Option<u64>,
         speech_enabled: bool,
+        row_hovered: bool,
     ) -> Option<TranscriptAction> {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.set_min_height(MESSAGE_ACTION_SIZE);
-            let (avatar_rect, _) =
-                ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
-            if ui.is_rect_visible(avatar_rect) {
-                if self.role == Role::Assistant {
-                    crate::window::branding::paint_seedling_badge(ui, avatar_rect, 6.0);
-                } else {
-                    paint_user_badge(ui, avatar_rect);
+            if self.role == Role::Assistant {
+                let (avatar_rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                if ui.is_rect_visible(avatar_rect) {
+                    crate::window::branding::paint_seedling_badge(ui, avatar_rect, 10.0);
                 }
-            }
-            let name = if self.role == Role::User {
-                "You"
+                ui.label(
+                    RichText::new("Swift Bonsai")
+                        .font(appearance::semibold_font(ui.ctx(), 13.0))
+                        .color(ui.visuals().weak_text_color()),
+                );
             } else {
-                "Swift Bonsai"
-            };
-            ui.label(controls::strong_text(ui, name, 14.0));
+                ui.label(
+                    RichText::new("You")
+                        .font(appearance::semibold_font(ui.ctx(), 12.5))
+                        .color(ui.visuals().weak_text_color()),
+                );
+            }
             if self.interrupted {
                 status_pill(
                     ui,
@@ -122,9 +126,11 @@ impl Message {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding = egui::Vec2::ZERO;
                 if let Some(controls) = controls {
                     action = self
-                        .message_controls(ui, controls)
+                        .message_controls(ui, controls, row_hovered)
                         .map(TranscriptAction::Message);
                 }
                 if self.role == Role::Assistant
@@ -138,6 +144,7 @@ impl Message {
                                     && self.can_speak()
                                     && controls.speech_preparing)
                         }),
+                        row_hovered,
                     )
                 {
                     action = Some(TranscriptAction::ReadAloud(self.id));
@@ -150,10 +157,12 @@ impl Message {
                         self.body_revision,
                     )))
                     .quiet(true)
-                    .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE))
+                    .icon_only(true)
+                    .muted_color(quiet_rest_color(ui, row_hovered))
+                    .min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE))
                     .corner_radius(8)
-                    .show(ui, || self.body.clone())
-                    .on_hover_text("Copy this message");
+                    .tooltip("Copy message")
+                    .show(ui, || self.body.clone());
             });
         });
         action
@@ -163,12 +172,13 @@ impl Message {
         &self,
         ui: &mut egui::Ui,
         controls: &MessageControls<'_>,
+        row_hovered: bool,
     ) -> Option<MessageAction> {
         let (response, menu) = egui::containers::menu::MenuButton::from_button(
-            controls::quiet_button("").min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE)),
+            controls::quiet_button(()).min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE)),
         )
         .ui(ui, |ui| self.iteration_menu(ui, controls));
-        let dot_color = ui.style().interact(&response).fg_stroke.color;
+        let dot_color = action_icon_color(ui, &response, row_hovered, false);
         controls::paint_more_icon(ui, response.rect, dot_color);
         response.ctx.accesskit_node_builder(response.id, |builder| {
             builder.set_label(format!("Actions for message {}", self.id));
@@ -184,12 +194,18 @@ impl Message {
         ui: &mut egui::Ui,
         controls: &MessageControls<'_>,
     ) -> Option<MessageAction> {
+        ui.set_min_width(176.0);
         let mut action = None;
         let options =
             self.iteration_options(controls.history, controls.can_send, controls.can_branch);
         let mut item = |enabled, label, help, selected| {
             if ui
-                .add_enabled(enabled, egui::Button::new(label))
+                .add_enabled(
+                    enabled,
+                    egui::Button::selectable(false, label)
+                        .min_size(egui::vec2(ui.available_width(), 30.0))
+                        .corner_radius(6),
+                )
                 .on_hover_text(help)
                 .clicked()
             {
@@ -242,8 +258,31 @@ impl Message {
     }
 }
 
-fn paint_user_badge(ui: &egui::Ui, rect: egui::Rect) {
-    crate::window::icons::paint_user_avatar(ui, rect);
+pub(super) fn action_icon_color(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    row_hovered: bool,
+    active: bool,
+) -> egui::Color32 {
+    if appearance::is_high_contrast(ui.visuals()) {
+        ui.style().interact(response).fg_stroke.color
+    } else if active {
+        appearance::accent_color(ui.visuals())
+    } else if !response.enabled() {
+        ui.visuals().weak_text_color().gamma_multiply(0.35)
+    } else if response.hovered() || response.has_focus() {
+        ui.visuals().text_color()
+    } else {
+        quiet_rest_color(ui, row_hovered)
+    }
+}
+
+fn quiet_rest_color(ui: &egui::Ui, row_hovered: bool) -> egui::Color32 {
+    if row_hovered {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.55)
+    }
 }
 
 fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str, warn: bool) {
@@ -252,21 +291,27 @@ fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str, warn: bool) {
         let color = ui.visuals().warn_fg_color;
         (
             color.gamma_multiply(0.14),
-            egui::Stroke::new(1.0, color.gamma_multiply(0.50)),
+            egui::Stroke::NONE,
             color,
         )
-    } else {
+    } else if high_contrast {
         (
             ui.visuals().widgets.inactive.weak_bg_fill,
             ui.visuals().widgets.noninteractive.bg_stroke,
+            ui.visuals().weak_text_color(),
+        )
+    } else {
+        (
+            ui.visuals().faint_bg_color,
+            egui::Stroke::NONE,
             ui.visuals().weak_text_color(),
         )
     };
     egui::Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(7, 2))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(label).small().color(text_color))
                 .on_hover_text(hover_text);

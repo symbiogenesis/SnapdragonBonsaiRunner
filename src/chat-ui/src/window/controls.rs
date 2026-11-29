@@ -44,6 +44,9 @@ pub(super) struct CopyButton<'a> {
     corner_radius: Option<u8>,
     primary: bool,
     quiet: bool,
+    icon_only: bool,
+    muted_color: Option<egui::Color32>,
+    tooltip: Option<&'a str>,
     confirmation_duration: Duration,
 }
 
@@ -58,6 +61,9 @@ impl<'a> CopyButton<'a> {
             corner_radius: None,
             primary: false,
             quiet: false,
+            icon_only: false,
+            muted_color: None,
+            tooltip: None,
             confirmation_duration: Duration::from_millis(1_500),
         }
     }
@@ -92,6 +98,24 @@ impl<'a> CopyButton<'a> {
         self
     }
 
+    /// Render only the vector copy/check icon while retaining the accessible label.
+    pub(super) const fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
+    }
+
+    /// Override the resting icon color for quiet icon-only clusters.
+    pub(super) const fn muted_color(mut self, color: egui::Color32) -> Self {
+        self.muted_color = Some(color);
+        self
+    }
+
+    /// Optional tooltip override (automatically replaced with "Copied" on confirmation).
+    pub(super) const fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
     /// Set the duration of the caller's transient copy confirmation.
     pub(super) const fn confirmation_duration(mut self, duration: Duration) -> Self {
         self.confirmation_duration = duration;
@@ -121,102 +145,159 @@ impl<'a> CopyButton<'a> {
             None => None,
         };
         let copied = until.is_some();
-        let font = if self.primary {
-            appearance::strong_font(ui.ctx(), egui::TextStyle::Body.resolve(ui.style()).size)
-        } else {
-            egui::TextStyle::Body.resolve(ui.style())
-        };
-        let text_color = ui.visuals().text_color();
-        let font_size_bits = font.size.to_bits();
-        let ppp_bits = ui.ctx().pixels_per_point().to_bits();
-        let label_hash = super::fnv1a64(self.label.as_bytes());
-        let width_cache_id = egui::Id::unique((
-            "copy-button-width",
-            self.primary,
-            label_hash,
-            font_size_bits,
-            ppp_bits,
-        ));
-        let text_width = ui
-            .ctx()
-            .data(|data| data.get_temp::<CopyWidthCache>(width_cache_id))
-            .filter(|cached| {
-                cached.font_size_bits == font_size_bits
-                    && cached.ppp_bits == ppp_bits
-                    && cached.label_hash == label_hash
-            })
-            .map(|cached| cached.width)
-            .unwrap_or_else(|| {
-                let measured = ui.fonts_mut(|fonts| {
-                    let label_w = fonts
-                        .layout(
-                            self.label.to_owned(),
-                            font.clone(),
-                            text_color,
-                            f32::INFINITY,
-                        )
-                        .size()
-                        .x;
-                    let copied_w = fonts
-                        .layout("Copied".to_owned(), font.clone(), text_color, f32::INFINITY)
-                        .size()
-                        .x;
-                    label_w.max(copied_w)
-                });
-                ui.ctx().data_mut(|data| {
-                    data.insert_temp(
-                        width_cache_id,
-                        CopyWidthCache {
-                            font_size_bits,
-                            ppp_bits,
-                            label_hash,
-                            width: measured,
-                        },
-                    );
-                });
-                measured
-            });
-        const ICON_SIDE: f32 = 13.0;
-        const ICON_GAP: f32 = 5.0;
-        let width = ui.spacing().button_padding.x.mul_add(2.0, text_width) + ICON_SIDE + ICON_GAP;
-        let icon_color = if self.primary {
-            ui.visuals().selection.stroke.color
-        } else if copied {
-            appearance::accent_color(ui.visuals())
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        let icon = egui::Atom::paint(egui::Vec2::splat(ICON_SIDE), move |ui, args| {
-            if copied {
-                super::icons::paint_check(ui, args.rect, icon_color);
-            } else {
-                super::icons::paint_copy(ui, args.rect, icon_color);
-            }
-        });
-        let mut text = RichText::new(if copied { "Copied" } else { self.label }).font(font);
-        if self.primary {
-            text = text.color(ui.visuals().selection.stroke.color);
-        }
-        let mut button = egui::Button::new((icon, text))
-            .gap(ICON_GAP)
-            .min_size(egui::vec2(width.max(self.min_size.x), self.min_size.y));
-        if let Some(radius) = self.corner_radius {
-            button = button.corner_radius(radius);
-        }
-        let response = if self.primary {
-            ui.scope(|ui| {
-                appearance::apply_primary_button_visuals(ui.visuals_mut());
-                ui.add(button)
-            })
-            .inner
-        } else {
+        let response = if self.icon_only {
+            let size = egui::vec2(
+                if self.min_size.x > 0.0 {
+                    self.min_size.x
+                } else {
+                    32.0
+                },
+                if self.min_size.y > 0.0 {
+                    self.min_size.y
+                } else {
+                    32.0
+                },
+            );
+            let mut button = egui::Button::new(())
+                .min_size(size)
+                .corner_radius(self.corner_radius.unwrap_or(8));
             if self.quiet {
                 button = button.frame_when_inactive(false);
             }
-            ui.add(button)
-        }
-        .accessible_name(self.label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let response = ui
+                .scope(|ui| {
+                    ui.spacing_mut().interact_size = size;
+                    ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                    ui.add(button)
+                })
+                .inner
+                .accessible_name(self.label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let icon_color = if appearance::is_high_contrast(ui.visuals()) {
+                ui.style().interact(&response).fg_stroke.color
+            } else if copied {
+                appearance::accent_color(ui.visuals())
+            } else if response.hovered() || response.has_focus() {
+                ui.visuals().text_color()
+            } else {
+                self.muted_color
+                    .unwrap_or_else(|| ui.visuals().weak_text_color())
+            };
+            if copied {
+                super::icons::paint_check(ui, response.rect, icon_color);
+            } else {
+                super::icons::paint_copy(ui, response.rect, icon_color);
+            }
+            if copied {
+                response.on_hover_text("Copied")
+            } else if let Some(tooltip) = self.tooltip {
+                response.on_hover_text(tooltip)
+            } else {
+                response
+            }
+        } else {
+            let font = if self.primary {
+                appearance::strong_font(ui.ctx(), egui::TextStyle::Button.resolve(ui.style()).size)
+            } else {
+                egui::TextStyle::Button.resolve(ui.style())
+            };
+            let text_color = ui.visuals().text_color();
+            let font_size_bits = font.size.to_bits();
+            let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+            let label_hash = super::fnv1a64(self.label.as_bytes());
+            let width_cache_id = egui::Id::unique((
+                "copy-button-width",
+                self.primary,
+                label_hash,
+                font_size_bits,
+                ppp_bits,
+            ));
+            let text_width = ui
+                .ctx()
+                .data(|data| data.get_temp::<CopyWidthCache>(width_cache_id))
+                .filter(|cached| {
+                    cached.font_size_bits == font_size_bits
+                        && cached.ppp_bits == ppp_bits
+                        && cached.label_hash == label_hash
+                })
+                .map(|cached| cached.width)
+                .unwrap_or_else(|| {
+                    let measured = ui.fonts_mut(|fonts| {
+                        let label_w = fonts
+                            .layout(
+                                self.label.to_owned(),
+                                font.clone(),
+                                text_color,
+                                f32::INFINITY,
+                            )
+                            .size()
+                            .x;
+                        let copied_w = fonts
+                            .layout("Copied".to_owned(), font.clone(), text_color, f32::INFINITY)
+                            .size()
+                            .x;
+                        label_w.max(copied_w)
+                    });
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            width_cache_id,
+                            CopyWidthCache {
+                                font_size_bits,
+                                ppp_bits,
+                                label_hash,
+                                width: measured,
+                            },
+                        );
+                    });
+                    measured
+                });
+            const ICON_SIDE: f32 = 14.0;
+            const ICON_GAP: f32 = 5.0;
+            let width = ui.spacing().button_padding.x.mul_add(2.0, text_width) + ICON_SIDE + ICON_GAP;
+            let icon_color = if self.primary {
+                ui.visuals().selection.stroke.color
+            } else if copied {
+                appearance::accent_color(ui.visuals())
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            let icon = egui::Atom::paint(egui::Vec2::splat(ICON_SIDE), move |ui, args| {
+                if copied {
+                    super::icons::paint_check(ui, args.rect, icon_color);
+                } else {
+                    super::icons::paint_copy(ui, args.rect, icon_color);
+                }
+            });
+            let mut text = RichText::new(if copied { "Copied" } else { self.label }).font(font);
+            if self.primary {
+                text = text.color(ui.visuals().selection.stroke.color);
+            }
+            let mut button = egui::Button::new((icon, text))
+                .gap(ICON_GAP)
+                .min_size(egui::vec2(width.max(self.min_size.x), self.min_size.y));
+            if let Some(radius) = self.corner_radius {
+                button = button.corner_radius(radius);
+            }
+            let response = if self.primary {
+                ui.scope(|ui| {
+                    appearance::apply_primary_button_visuals(ui.visuals_mut());
+                    ui.add(button)
+                })
+                .inner
+            } else {
+                if self.quiet {
+                    button = button.frame_when_inactive(false);
+                }
+                ui.add(button)
+            }
+            .accessible_name(self.label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if let Some(tooltip) = self.tooltip {
+                response.on_hover_text(tooltip)
+            } else {
+                response
+            }
+        };
         if response.clicked() {
             ui.ctx().copy_text(contents());
             ui.ctx().data_mut(|data| {
@@ -399,7 +480,7 @@ pub(super) fn primary_icon_button(
     PrimaryButton(
         egui::Button::new((strong_text(ui, text, 14.0).color(color), icon))
             .gap(6.0)
-            .corner_radius(10),
+            .corner_radius(18),
     )
 }
 
@@ -737,5 +818,50 @@ mod tests {
         assert!((before.height() - after.height()).abs() < 0.5);
         std::mem::swap(&mut copied, control.state_mut());
         assert_eq!(copied.as_deref(), Some("Hello"));
+    }
+
+    #[test]
+    fn copy_button_icon_only_preserves_square_geometry_and_accessible_name() {
+        let mut copied: Option<String> = None;
+        let mut control = Harness::builder()
+            .with_size([120.0, 80.0])
+            .with_context_setup(super::super::configure)
+            .build_ui_state(
+                |ui, copied: &mut Option<String>| {
+                    let id = ui.make_persistent_id("icon-only-copy");
+                    CopyButton::new("Copy", id)
+                        .quiet(true)
+                        .icon_only(true)
+                        .min_size(egui::Vec2::splat(32.0))
+                        .corner_radius(8)
+                        .tooltip("Copy message")
+                        .show(ui, || "Payload".to_owned());
+                    ui.ctx().output(|output| {
+                        for command in &output.commands {
+                            if let egui::OutputCommand::CopyText(text) = command {
+                                *copied = Some(text.clone());
+                            }
+                        }
+                    });
+                },
+                None,
+            );
+        control.run();
+        let before = control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .rect();
+        assert!((before.width() - 32.0).abs() < 0.5);
+        assert!((before.height() - 32.0).abs() < 0.5);
+        control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .click();
+        control.run();
+        let after = control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .rect();
+        assert!((before.width() - after.width()).abs() < 0.5);
+        assert!((before.height() - after.height()).abs() < 0.5);
+        std::mem::swap(&mut copied, control.state_mut());
+        assert_eq!(copied.as_deref(), Some("Payload"));
     }
 }

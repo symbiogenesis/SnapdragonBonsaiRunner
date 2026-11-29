@@ -267,15 +267,31 @@ fn compact_message_headers_keep_short_exchanges_and_actions_visible() -> io::Res
         let interrupted = chat.get_by_label("Interrupted").rect();
         assert!(interrupted.right() < speaker.left());
         assert!(speaker.bottom() <= answer.top());
-        for button in chat.get_all_by_role_and_label(egui::Role::Button, "Copy") {
-            let rect = button.rect();
-            assert!(rect.height() >= 32.0);
-            assert!(rect.left() >= 0.0 && rect.right() <= size[0]);
-            assert!(!rect.intersects(speaker));
-        }
+        let copy_rects: Vec<egui::Rect> = chat
+            .get_all_by_role_and_label(egui::Role::Button, "Copy")
+            .map(|button| {
+                let rect = button.rect();
+                assert!((rect.width() - 32.0).abs() < 0.5);
+                assert!((rect.height() - 32.0).abs() < 0.5);
+                assert!(rect.left() >= 0.0 && rect.right() <= size[0]);
+                assert!(!rect.intersects(speaker));
+                rect
+            })
+            .collect();
         let action = chat
             .get_by_role_and_label(egui::Role::Button, "Actions for message 2")
             .rect();
+        let assistant_copy = copy_rects[1];
+        assert!((assistant_copy.height() - speaker.height()).abs() < 0.5);
+        assert!((speaker.height() - action.height()).abs() < 0.5);
+        assert!((assistant_copy.width() - speaker.width()).abs() < 0.5);
+        assert!((speaker.width() - action.width()).abs() < 0.5);
+        assert!((assistant_copy.center().y - speaker.center().y).abs() < 0.5);
+        assert!((speaker.center().y - action.center().y).abs() < 0.5);
+        let gap_left = speaker.left() - assistant_copy.right();
+        let gap_right = action.left() - speaker.right();
+        assert!((gap_left - 2.0).abs() < 0.5, "gap_left={gap_left}");
+        assert!((gap_right - 2.0).abs() < 0.5, "gap_right={gap_right}");
         assert!(action.left() >= speaker.right());
         assert!(action.right() <= size[0]);
         if let Some(value) = std::env::var_os("BONSAI_UI_CAPTURE_DIRECTORY") {

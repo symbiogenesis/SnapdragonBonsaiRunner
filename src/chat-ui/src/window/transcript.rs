@@ -1002,6 +1002,7 @@ impl Message {
         speaking_message: Option<u64>,
         speech_enabled: bool,
         loading: bool,
+        row_hovered: bool,
     ) -> bool {
         let playing = speaking_message == Some(self.id);
         let label = if playing {
@@ -1012,7 +1013,7 @@ impl Message {
         let response = ui
             .add_enabled(
                 playing || (speech_enabled && self.can_speak()),
-                super::controls::quiet_button("")
+                super::controls::quiet_button(())
                     .min_size(Vec2::splat(MESSAGE_ACTION_SIZE))
                     .selected(playing),
             )
@@ -1027,18 +1028,14 @@ impl Message {
                 label
             })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let color = ui.style().interact(&response).fg_stroke.color;
+        let color = message_controls::action_icon_color(ui, &response, row_hovered, playing);
         let center = response.rect.center();
         if loading {
             super::controls::ThrottledSpinner::new()
                 .color(color)
-                .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(20.0)));
+                .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(16.0)));
         } else if playing {
-            super::icons::paint_stop_square(
-                ui,
-                egui::Rect::from_center_size(center, Vec2::splat(14.0)),
-                color,
-            );
+            super::icons::paint_stop_square(ui, response.rect, color);
         } else {
             super::icons::paint_speaker(ui, response.rect, color);
         }
@@ -1599,23 +1596,30 @@ impl Message {
         mut image_cache: Option<&mut super::image_cache::ImageCache>,
     ) -> (Option<egui::Rect>, Option<TranscriptAction>) {
         let mut found_rect = None;
-        let fill = if self.role == Role::User {
-            ui.visuals().faint_bg_color
-        } else {
-            ui.visuals().extreme_bg_color
-        };
-        if self.role == Role::Assistant {
-            ui.painter()
-                .add(super::appearance::card_shadow(ui.visuals()).as_shape(rect, 14.0));
-        }
-        let stroke =
-            if self.role == Role::User && !super::appearance::is_high_contrast(ui.visuals()) {
-                ui.visuals().widgets.inactive.bg_stroke
-            } else {
+        let row_hovered = ui.rect_contains_pointer(rect);
+        let high_contrast = super::appearance::is_high_contrast(ui.visuals());
+        if self.role == Role::User {
+            let stroke = if high_contrast {
                 ui.visuals().widgets.noninteractive.bg_stroke
+            } else {
+                egui::Stroke::NONE
             };
-        ui.painter()
-            .rect(rect, 14.0, fill, stroke, egui::StrokeKind::Inside);
+            ui.painter().rect(
+                rect,
+                18.0,
+                ui.visuals().faint_bg_color,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        } else if high_contrast {
+            ui.painter().rect(
+                rect,
+                14.0,
+                ui.visuals().extreme_bg_color,
+                ui.visuals().widgets.noninteractive.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("message", self.id))
@@ -1624,7 +1628,13 @@ impl Message {
                 .style(Arc::clone(card_style)),
         );
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        let mut action = self.header(&mut child, controls, speaking_message, speech_enabled);
+        let mut action = self.header(
+            &mut child,
+            controls,
+            speaking_message,
+            speech_enabled,
+            row_hovered,
+        );
         let export_busy = controls.is_some_and(|c| c.export_busy);
         if let Some(cache) = &self.cache {
             if self.body.is_empty() && self.pending {
@@ -1909,7 +1919,19 @@ fn render_text_segment(
         let response = ui.add(egui::Label::new(Arc::clone(&text.body)).selectable(true));
         let offset = response.rect.min.to_vec2();
         let code_bg = ui.visuals().code_bg_color;
-        let code_stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let code_stroke = if super::appearance::is_high_contrast(ui.visuals()) {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        } else {
+            egui::Stroke::new(
+                1.0,
+                ui.visuals()
+                    .widgets
+                    .noninteractive
+                    .bg_stroke
+                    .color
+                    .gamma_multiply(0.5),
+            )
+        };
         ui.painter().set(
             code_surface,
             egui::Shape::Vec(
@@ -1920,7 +1942,7 @@ fn render_text_segment(
                         clip_rect.intersects(rect).then(|| {
                             egui::Shape::Rect(egui::epaint::RectShape::new(
                                 rect,
-                                8.0,
+                                10.0,
                                 code_bg,
                                 code_stroke,
                                 egui::StrokeKind::Inside,

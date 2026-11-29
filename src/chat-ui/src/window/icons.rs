@@ -63,8 +63,8 @@ pub(super) fn paint_close(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_more(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 16.0);
-    let radius = g.len(1.3);
+    let g = Grid::fit(rect, 15.0);
+    let radius = g.len(1.2);
     let painter = ui.painter_at(rect);
     for x in [3.5_f32, 8.0, 12.5] {
         painter.circle_filled(g.pt(x, 8.0), radius, color);
@@ -80,12 +80,12 @@ pub(super) fn paint_plus(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_arrow_up(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 14.0);
-    let stroke = g.stroke(1.65, color);
+    let g = Grid::fit(rect, 16.0);
+    let stroke = g.stroke(1.8, color);
     let painter = ui.painter_at(rect);
-    painter.line_segment([g.pt(8.0, 13.2), g.pt(8.0, 3.4)], stroke);
+    painter.line_segment([g.pt(8.0, 13.2), g.pt(8.0, 3.2)], stroke);
     painter.add(Shape::line(
-        vec![g.pt(3.8, 7.4), g.pt(8.0, 3.0), g.pt(12.2, 7.4)],
+        vec![g.pt(3.6, 7.6), g.pt(8.0, 3.0), g.pt(12.4, 7.6)],
         stroke,
     ));
 }
@@ -180,22 +180,22 @@ pub(super) fn paint_settings_gear(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_speaker(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 17.0);
+    let g = Grid::fit(rect, 15.0);
     let stroke = g.stroke(1.4, color);
     let painter = ui.painter_at(rect);
     painter.add(Shape::closed_line(
         vec![
-            g.pt(1.8, 6.0),
-            g.pt(4.5, 6.0),
-            g.pt(8.2, 3.0),
-            g.pt(8.2, 13.0),
-            g.pt(4.5, 10.0),
-            g.pt(1.8, 10.0),
+            g.pt(2.2, 6.2),
+            g.pt(4.6, 6.2),
+            g.pt(8.0, 3.4),
+            g.pt(8.0, 12.6),
+            g.pt(4.6, 9.8),
+            g.pt(2.2, 9.8),
         ],
         stroke,
     ));
-    let arc_origin = g.pt(8.6, 8.0);
-    for radius in [3.2_f32, 5.6] {
+    let arc_origin = g.pt(8.8, 8.0);
+    for radius in [2.6_f32, 4.8] {
         let mut points = Vec::with_capacity(7);
         for step in 0..=6_u8 {
             let angle = -0.78 + 1.56 * (f32::from(step) / 6.0);
@@ -207,13 +207,13 @@ pub(super) fn paint_speaker(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_stop_square(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 16.0);
+    let g = Grid::fit(rect, 15.0);
     ui.painter_at(rect)
-        .rect_filled(g.rect(3.2, 3.2, 12.8, 12.8), g.len(2.2), color);
+        .rect_filled(g.rect(4.0, 4.0, 12.0, 12.0), g.len(2.0), color);
 }
 
 pub(super) fn paint_microphone(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 18.0);
+    let g = Grid::fit(rect, 16.0);
     let stroke = g.stroke(1.45, color);
     let painter = ui.painter_at(rect);
     painter.rect_stroke(
@@ -235,26 +235,26 @@ pub(super) fn paint_microphone(ui: &egui::Ui, rect: Rect, color: Color32) {
 }
 
 pub(super) fn paint_copy(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 14.0);
-    let stroke = g.stroke(1.35, color);
+    let g = Grid::fit(rect, 15.0);
+    let stroke = g.stroke(1.4, color);
     let painter = ui.painter_at(rect);
     painter.rect_stroke(
-        g.rect(5.4, 5.4, 13.2, 13.8),
+        g.rect(5.6, 5.4, 13.4, 13.6),
         g.len(1.6),
         stroke,
         egui::StrokeKind::Middle,
     );
     painter.add(Shape::line(
-        vec![g.pt(3.2, 10.6), g.pt(2.8, 3.0), g.pt(10.6, 2.8)],
+        vec![g.pt(3.0, 10.6), g.pt(3.0, 3.2), g.pt(10.4, 3.2)],
         stroke,
     ));
 }
 
 pub(super) fn paint_check(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let g = Grid::fit(rect, 14.0);
+    let g = Grid::fit(rect, 15.0);
     let stroke = g.stroke(1.65, color);
     ui.painter_at(rect).add(Shape::line(
-        vec![g.pt(2.8, 8.4), g.pt(6.4, 12.0), g.pt(13.2, 4.2)],
+        vec![g.pt(3.0, 8.4), g.pt(6.5, 11.8), g.pt(13.0, 4.4)],
         stroke,
     ));
 }
@@ -443,31 +443,6 @@ pub(super) fn paint_media_frame(ui: &egui::Ui, rect: Rect, color: Color32) {
             g.pt(9.2, 11.0),
             g.pt(11.4, 8.8),
             g.pt(13.8, 11.6),
-        ],
-        stroke,
-    ));
-}
-
-pub(super) fn paint_user_avatar(ui: &egui::Ui, rect: Rect) {
-    let painter = ui.painter_at(rect);
-    let visuals = ui.visuals();
-    painter.rect(
-        rect,
-        6.0,
-        visuals.widgets.inactive.weak_bg_fill,
-        visuals.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    let g = Grid::fit(rect, 16.0);
-    let stroke = g.stroke(1.4, visuals.weak_text_color());
-    painter.circle_stroke(g.pt(8.0, 5.6), g.len(2.4), stroke);
-    painter.add(Shape::line(
-        vec![
-            g.pt(3.6, 13.2),
-            g.pt(4.6, 10.6),
-            g.pt(8.0, 9.8),
-            g.pt(11.4, 10.6),
-            g.pt(12.4, 13.2),
         ],
         stroke,
     ));
