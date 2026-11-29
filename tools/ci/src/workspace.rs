@@ -8,7 +8,6 @@ use toml::Value;
 pub(crate) struct Package {
     pub(crate) path: PathBuf,
     pub(crate) directory: String,
-    manifest: Value,
 }
 
 pub(crate) struct Workspace {
@@ -273,6 +272,7 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
         }
     }
     let mut packages = BTreeMap::new();
+    let mut dependents_by_directory = BTreeMap::<_, BTreeSet<_>>::new();
     let mut index = 0;
     while let Some(path) = manifests.get(index).cloned() {
         let data = manifest(&path)?;
@@ -295,35 +295,31 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
                     manifests.push(candidate);
                 }
             }
+            dependents_by_directory
+                .entry(directory)
+                .or_default()
+                .insert(name.clone());
         }
         packages.insert(
             name,
             Package {
                 path: base.to_path_buf(),
                 directory: relative(root, base)?,
-                manifest: data,
             },
         );
         index += 1;
     }
-    let by_directory: BTreeMap<_, _> = packages
+    let reverse = packages
         .iter()
-        .map(|(name, package)| (&package.path, name))
+        .map(|(name, package)| {
+            (
+                name.clone(),
+                dependents_by_directory
+                    .remove(&package.path)
+                    .unwrap_or_default(),
+            )
+        })
         .collect();
-    let mut reverse: BTreeMap<_, BTreeSet<String>> = packages
-        .keys()
-        .map(|name| (name.clone(), BTreeSet::new()))
-        .collect();
-    for (name, package) in &packages {
-        for directory in dependencies(&package.manifest, &package.path, root, settings)? {
-            if let Some(dependency) = by_directory.get(&directory) {
-                reverse
-                    .entry((*dependency).clone())
-                    .or_default()
-                    .insert(name.clone());
-            }
-        }
-    }
     Ok(Workspace { packages, reverse })
 }
 
