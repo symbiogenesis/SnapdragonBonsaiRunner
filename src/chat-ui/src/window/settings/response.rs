@@ -299,7 +299,11 @@ fn cognitive_preferences(
     use crate::client::{ExtraEffortStrategy, ReasoningEffort, SamplingPreset, ThinkingBudgetMode};
 
     ui.add_space(8.0);
-    ui.label(controls::strong_text(ui, "Cognitive & sampling controls", 15.0));
+    ui.label(controls::strong_text(
+        ui,
+        "Cognitive & sampling controls",
+        15.0,
+    ));
     ui.add_space(6.0);
     let before = *cognitive;
     let runtime_editable = editable && runtime_supported;
@@ -411,7 +415,11 @@ fn cognitive_preferences(
                             SamplingPreset::BalancedDry,
                             SamplingPreset::Creative,
                         ] {
-                            ui.selectable_value(&mut cognitive.sampling_preset, option, option.label());
+                            ui.selectable_value(
+                                &mut cognitive.sampling_preset,
+                                option,
+                                option.label(),
+                            );
                         }
                     })
                     .response

@@ -3012,9 +3012,15 @@ impl State {
                                 } else {
                                     args.fallback_text_color.gamma_multiply(0.65)
                                 };
-                                icons::paint_chevron(ui, args.rect, color, icons::ChevronDir::Right);
+                                icons::paint_chevron(
+                                    ui,
+                                    args.rect,
+                                    color,
+                                    icons::ChevronDir::Right,
+                                );
                             });
-                        let shadow_slot = (!high_contrast).then(|| ui.painter().add(egui::Shape::Noop));
+                        let shadow_slot =
+                            (!high_contrast).then(|| ui.painter().add(egui::Shape::Noop));
                         let response = ui
                             .add(
                                 egui::Button::new((
@@ -3236,9 +3242,15 @@ impl State {
             )
             .show(ui, |ui| {
                 let notice_top = if find_open { 0.0 } else { 10.0 };
-                horizontal_and_top_inset(ui, horizontal_margin, notice_top, "workspace-notices", |ui| {
-                    self.application_notices(ui);
-                });
+                horizontal_and_top_inset(
+                    ui,
+                    horizontal_margin,
+                    notice_top,
+                    "workspace-notices",
+                    |ui| {
+                        self.application_notices(ui);
+                    },
+                );
                 settle_panel_height(
                     ui,
                     "composer-panel",

@@ -121,18 +121,10 @@ pub(super) fn paint_search(ui: &egui::Ui, rect: Rect, color: Color32) {
     let r = 4.4_f32;
     painter.circle_stroke(g.pt(cx, cy), g.len(r), stroke);
     let offset = r * FRAC_1_SQRT_2;
-    painter.line_segment(
-        [g.pt(cx + offset, cy + offset), g.pt(13.6, 13.6)],
-        stroke,
-    );
+    painter.line_segment([g.pt(cx + offset, cy + offset), g.pt(13.6, 13.6)], stroke);
 }
 
-pub(super) fn paint_sidebar_toggle(
-    ui: &egui::Ui,
-    rect: Rect,
-    color: Color32,
-    high_contrast: bool,
-) {
+pub(super) fn paint_sidebar_toggle(ui: &egui::Ui, rect: Rect, color: Color32, high_contrast: bool) {
     let box_rect = Rect::from_center_size(rect.center(), egui::vec2(18.0, 15.0));
     let stroke = Stroke::new(1.4, color);
     let divider = box_rect.left() + 6.0;
@@ -340,10 +332,30 @@ pub(super) fn paint_sparkle(ui: &egui::Ui, rect: Rect, color: Color32) {
     let stroke = g.stroke(1.35, color);
     let painter = ui.painter_at(rect);
     for [start, c1, c2, end] in [
-        [g.pt(8.0, 1.8), g.pt(8.3, 6.4), g.pt(9.6, 7.7), g.pt(14.2, 8.0)],
-        [g.pt(14.2, 8.0), g.pt(9.6, 8.3), g.pt(8.3, 9.6), g.pt(8.0, 14.2)],
-        [g.pt(8.0, 14.2), g.pt(7.7, 9.6), g.pt(6.4, 8.3), g.pt(1.8, 8.0)],
-        [g.pt(1.8, 8.0), g.pt(6.4, 7.7), g.pt(7.7, 6.4), g.pt(8.0, 1.8)],
+        [
+            g.pt(8.0, 1.8),
+            g.pt(8.3, 6.4),
+            g.pt(9.6, 7.7),
+            g.pt(14.2, 8.0),
+        ],
+        [
+            g.pt(14.2, 8.0),
+            g.pt(9.6, 8.3),
+            g.pt(8.3, 9.6),
+            g.pt(8.0, 14.2),
+        ],
+        [
+            g.pt(8.0, 14.2),
+            g.pt(7.7, 9.6),
+            g.pt(6.4, 8.3),
+            g.pt(1.8, 8.0),
+        ],
+        [
+            g.pt(1.8, 8.0),
+            g.pt(6.4, 7.7),
+            g.pt(7.7, 6.4),
+            g.pt(8.0, 1.8),
+        ],
     ] {
         painter.add(CubicBezierShape::from_points_stroke(
             [start, c1, c2, end],
@@ -370,7 +382,10 @@ pub(super) fn paint_queue(ui: &egui::Ui, rect: Rect, primary: Color32, secondary
     painter.circle_filled(g.pt(2.6, 4.0), g.len(1.45), primary);
     painter.line_segment([g.pt(5.6, 4.0), g.pt(14.2, 4.0)], g.stroke(1.6, primary));
     painter.line_segment([g.pt(2.2, 8.0), g.pt(14.2, 8.0)], g.stroke(1.45, secondary));
-    painter.line_segment([g.pt(2.2, 12.0), g.pt(11.4, 12.0)], g.stroke(1.45, secondary));
+    painter.line_segment(
+        [g.pt(2.2, 12.0), g.pt(11.4, 12.0)],
+        g.stroke(1.45, secondary),
+    );
 }
 
 pub(super) fn paint_file_doc(ui: &egui::Ui, rect: Rect, color: Color32) {

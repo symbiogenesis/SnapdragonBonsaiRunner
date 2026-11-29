@@ -35,7 +35,11 @@ impl State {
         if self.setup.speech_error.is_some() {
             ui.add_space(8.0);
             settings_card(ui, |ui| {
-                ui.label(controls::strong_text(ui, "Speech setup needs attention", 15.0));
+                ui.label(controls::strong_text(
+                    ui,
+                    "Speech setup needs attention",
+                    15.0,
+                ));
                 if let Some(error) = self.setup.speech_error.as_deref() {
                     super::super::error_ui::summary(ui, error);
                 }

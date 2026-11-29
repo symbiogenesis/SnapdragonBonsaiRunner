@@ -420,9 +420,8 @@ fn context_button(ui: &mut egui::Ui, estimate: Estimate, pending: bool) -> egui:
             pending,
         );
     });
-    let response =
-        controls::toolbar_action(ui, (RichText::new("Context").size(13.0), ring), false)
-            .accessible_name("Context");
+    let response = controls::toolbar_action(ui, (RichText::new("Context").size(13.0), ring), false)
+        .accessible_name("Context");
     let description = if estimate.capacity.is_none() {
         "Context capacity is available after the model starts. Open for details.".to_owned()
     } else if pending {

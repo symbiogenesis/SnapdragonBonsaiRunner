@@ -491,10 +491,8 @@ impl State {
                                     "Transcribing voice"
                                 };
                                 ui.add(
-                                    egui::Label::new(super::controls::strong_text(
-                                        ui, label, 14.0,
-                                    ))
-                                    .truncate(),
+                                    egui::Label::new(super::controls::strong_text(ui, label, 14.0))
+                                        .truncate(),
                                 );
                                 if let Some((range, _)) = &progress_info {
                                     ui.add(
