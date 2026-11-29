@@ -362,18 +362,26 @@ acceleration remains separate. The [TTS contract](../src/speech-tts/README.md)
 records the current engine and pending parity, audio-quality and resource gates;
 containment and resource admission still apply.
 
-Microphone access is requested on the UI thread only after explicit action.
+Microphone access is requested on the UI thread (`AppCapability`) only after
+explicit action and polled periodically for revocation during live capture.
 Denied, cancelled or unavailable access fails closed; stale permission, capture
 or transcription results cannot reactivate it. Audio stays on authenticated
-numeric loopback. The composer microphone records one bounded utterance; finishing
-capture transcribes with Qwen3-ASR 1.7B and leaves the text in the draft for
-explicit Send, with no automatic submission. Cancel, conversation changes and
-teardown invalidate late results. Speech output uses only visible assistant
-answers, excluding reasoning/private drafts.
+numeric loopback. Event-driven shared-mode WASAPI 16 kHz mono PCM16 capture runs
+off-thread, releases OS capture hardware immediately on Finish/Stop/Cancel, and
+streams pause-segmented (up to 30-second) WAV chunks through the shared bounded
+`audio_stream` channel (`32`-chunk limit with RAM/commit admission) into the
+same sequential `Qwen3-ASR 1.7B` pipeline as audio files. There is no fixed
+25-second or single-clip duration cap; recognized parts leave the completed
+transcript in the composer draft for explicit Send, with no automatic
+submission. Cancel, revocation, conversation changes and teardown invalidate
+late results. Speech output uses only visible assistant answers, excluding
+reasoning/private drafts.
 
-ASR preparation, generation ownership and the successful-input idle lease follow
-the [speech scheduling contract](streaming-resources.md#speech-scheduling-and-playback).
-No audio upload or inference precedes complete finalized-WAV validation.
+ASR preparation, generation ownership, empty-recording handling and the
+successful-input idle lease follow the
+[speech scheduling contract](streaming-resources.md#speech-scheduling-and-playback).
+Qwen3-ASR preparation starts eagerly once live recording begins, and no audio
+upload or inference precedes finalized-WAV validation.
 
 The composer's `+` button (`Add attachment`) opens the native `Attachment options`
 popup with `Audio files`, `Text files` and `Images and Videos`. `Audio files` is
@@ -435,13 +443,16 @@ quarantine of source/executable guards, scratch and pipe-thread ownership until
 application exit, reports failure and closes file-import admission until restart.
 Native Media Foundation/Win32k compatibility and measured boundary overhead remain
 separate [acceptance gates](validation.md#boundary-overhead-acceptance).
-File input needs no microphone permission. A native composer card shows Cancel,
-persistent actionable failures and the current segment range against an estimated
-total duration. Its completed-audio bar appears only when the duration estimate
-supports it; this is no wall-time estimate. Imports use authenticated Qwen3-ASR
-and insert at the draft selection/cursor, leaving the text in the draft for
-review, editing and explicit Send with no automatic submission. Model readiness
-or closing the transcript viewer never sends it later.
+File input needs no microphone permission. Both imported audio files and
+multi-segment or failing live microphone transcriptions share the native
+composer audio card (`Cancel transcription`, persistent actionable failures and
+the current segment range against an estimated total duration for files or live
+phase for microphone). Its completed-audio bar appears only when file duration
+metadata supports it; this is no wall-time estimate. Both inputs use
+authenticated Qwen3-ASR and insert at the draft selection/cursor, leaving the
+text in the draft for review, editing and explicit Send with no automatic
+submission. Model readiness or closing the transcript viewer never sends it
+later.
 The centered native transcript modal has read-only selectable scrolling text,
 copy feedback and background shortcut blocking. Escape closes the viewer.
 Full/partial transcripts stay viewable and copyable until dismissed or a new

@@ -486,14 +486,20 @@ failure leaves text chat available. No microphone opens during setup, and speech
 models load only when transcription or read-aloud is requested.
 
 The microphone button beside Send starts input only after explicit action and
-Windows permission. Click it again to finish the utterance; capture also finishes
-at 25 seconds. Mono 16 kHz WAV audio stays in memory and is transcribed locally by
-Qwen3-ASR 1.7B with language autodetection. The recognized text enters the composer
-as a draft for review and explicit Send; stopping capture or model readiness never
-sends it automatically. This is bounded utterance capture, not VAD or streaming
-ASR. Cancel/Escape, revocation, Send, conversation changes, read-aloud or closing
-cancel input and invalidate late results. Missing/not-ready Qwen3-ASR or denied
-permission keeps capture off and exposes setup guidance.
+Windows `AppCapability` permission. Event-driven shared-mode WASAPI 16 kHz mono
+PCM16 capture runs off the UI thread and streams pause-aware 25–30 second mono
+16 kHz WAV chunks into memory over a bounded queue (`32` queued segments,
+subject to available RAM and commit admission) to Qwen3-ASR 1.7B with language
+autodetection. Click the microphone again to stop recording and release capture
+hardware immediately while any already-captured segments finish transcribing.
+There is no 1-minute or 25-second capture cutoff; recognized text enters the
+composer as a draft for review and explicit Send, and stopping capture or model
+readiness never sends it automatically. Live capture and ASR requests remain
+sequential on one worker (silence packets feed the segmenter so pause detection
+stays time-aligned). Cancel/Escape, permission revocation, Send, conversation
+changes, read-aloud or closing cancel input and invalidate late results.
+Missing/not-ready Qwen3-ASR or denied permission keeps capture off and exposes
+setup guidance.
 
 The **plus button** (`+`, accessible name **Add attachment**) at the composer's
 lower left opens the native **Attachment options** popup with **Audio files**,
@@ -525,22 +531,27 @@ Failure preserves completed transcription. See the
 [file-input contract](ui-architecture.md#speech-input-and-output) for segmentation,
 memory admission and decoder teardown.
 
-Import uses the same
-Qwen3-ASR 1.7B transcription path as microphone input. Transcripts replace the
-composer selection or insert at its cursor and remain in the draft for review,
-editing and explicit Send; completion, model readiness or closing the transcript
-viewer never sends that draft automatically.
+Import uses the unified `stream_input` Qwen3-ASR 1.7B transcription path alongside
+live microphone input (joining live microphone segments with spaces and file
+segments with newlines). Transcripts replace the composer selection or insert at
+its cursor and remain in the draft for review, editing and explicit Send;
+completion, model readiness or closing the transcript viewer never sends that
+draft automatically.
 A transcript that exceeds the chat prompt size stays complete in the separate
 transcript view; it never truncates the recording or modifies the existing draft.
-The composer's audio card shows the current segment range, estimated total duration
-and **Cancel transcription**. A bar shows completed audio only while the duration
-estimate supports it; it does not predict remaining processing time. Rejections and
-failures remain visible with a reason and next step, even after microphone cleanup.
+Both imported files and multi-segment or failing microphone recordings surface
+in the composer's audio card with the current segment range (plus estimated total
+duration for files) and **Cancel transcription**. A bar shows completed audio
+only while file duration metadata supports it; it does not predict remaining
+processing time. Rejections and failures remain visible with a reason and next
+step, even after microphone cleanup.
 **View transcript** opens a centered modal with read-only selectable scrolling text
 and copy feedback; background shortcuts are blocked, and Escape closes the viewer.
 **Copy transcript** also retains completed segments after failure or cancellation.
-Transcripts stay in session memory until **Dismiss audio status** or a new import's
-first segment is accepted. Cancelling the picker or failing a new import preserves
+Transcripts stay in session memory until **Dismiss audio status**, another live
+microphone segment/file first-part replacement, or a successful single-turn live
+completion (after an empty or failing session fails closed without wiping a prior
+retained file transcript). Cancelling the picker or failing a new import preserves
 the previous transcript; copy it to keep it after closing the app.
 Outside the viewer, Escape cancels import/transcription; conversation changes and
 closing also cancel it and discard late results. Unsupported, empty or failed audio
@@ -575,13 +586,15 @@ speech; a hidden response never interrupts manual playback in the visible chat. 
 checkbox without replay on restore. Working drafts and reasoning are excluded.
 
 Owned speech uses separate Windows Jobs and mutual exclusion: read-aloud releases
-Qwen3-ASR before TTS loads; microphone preparation/transcription releases TTS.
-Qwen3-ASR verification/loading overlaps microphone capture only after explicit
-permission and successful Windows recording startup. It never uploads audio or
-runs recognition before the finalized WAV validates; preparation grants no idle
-lease and cancellation or capture failure releases its owner. Imported files
-still validate the first completed segment before an unprepared model starts.
-After a complete successful input,
+Qwen3-ASR before TTS loads; microphone or file transcription releases TTS.
+Live microphone streams queue `Transcribe` immediately once Windows capture
+starts so Qwen3-ASR verification/loading overlaps capture; while waiting for
+the first or subsequent live WAV chunks, the worker continues checking ASR
+service health. It never uploads audio or runs recognition before each finalized
+WAV segment validates, and an empty live recording (zero emitted segments)
+grants no idle lease while cancellation or capture failure releases its owner.
+Imported files still validate the first completed segment before an unprepared
+model starts. After a complete non-empty input,
 its verified model and session stay warm for at most 30 idle seconds, avoiding
 another full-file verification and model load for the next recording or file.
 Reuse rechecks authenticated readiness and owned listener identity; each request
