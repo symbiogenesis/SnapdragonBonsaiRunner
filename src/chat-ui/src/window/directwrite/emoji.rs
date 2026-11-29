@@ -9,6 +9,7 @@
     reason = "Audited Windows Direct2D/DirectWrite/WIC COM boundary for native COLRv1 color emoji rasterization."
 )]
 
+use crate::com_dialog::Apartment;
 use eframe::egui::{
     self, Color32, ColorImage,
     epaint::text::{
@@ -22,7 +23,6 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
         Graphics::{
             Direct2D::{
                 Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT},
@@ -43,61 +43,38 @@ use windows::{
                 WICBitmapCacheOnLoad,
             },
         },
-        System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        },
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
     core::w,
 };
 
 const RASTERIZER_KEY: &str = "bonsai_chat::direct2d_color_emoji";
 
-struct EmojiCom {
-    wic: IWICImagingFactory,
+struct EmojiFactories {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
 }
 
 // SAFETY: `d2d` is created with `D2D1_FACTORY_TYPE_MULTI_THREADED`, `dwrite` is
-// created with `DWRITE_FACTORY_TYPE_SHARED`, `wic` is free-threaded, and every
-// access to `EmojiCom` is serialized by a process-wide `Mutex`.
-unsafe impl Send for EmojiCom {}
-// SAFETY: Serialized exclusively behind `Mutex` in `GLOBAL_EMOJI`.
-unsafe impl Sync for EmojiCom {}
+// created with `DWRITE_FACTORY_TYPE_SHARED`, and access to both is serialized
+// by a process-wide `Mutex`. Apartment-owned WIC interfaces stay in each call.
+unsafe impl Send for EmojiFactories {}
 
-static GLOBAL_EMOJI: OnceLock<Mutex<Option<EmojiCom>>> = OnceLock::new();
+static GLOBAL_EMOJI: OnceLock<Mutex<Option<EmojiFactories>>> = OnceLock::new();
 
-fn ensure_com_initialized() -> bool {
-    // SAFETY: Initializes COM on the calling thread; `RPC_E_CHANGED_MODE` means
-    // the caller thread already owns an initialized apartment (e.g. winit STA).
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    hr.is_ok() || hr == RPC_E_CHANGED_MODE
-}
-
-impl EmojiCom {
+impl EmojiFactories {
     fn create() -> Option<Self> {
-        if !ensure_com_initialized() {
-            return None;
-        }
-        // SAFETY: `CLSID_WICImagingFactory` is a documented in-proc COM class.
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                .ok()?;
         // SAFETY: Thread-safe Direct2D factory with no custom options.
         let d2d: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None) }.ok()?;
         // SAFETY: Shared DirectWrite factory with no caller-retained pointers.
         let dwrite: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
-        Some(Self { wic, d2d, dwrite })
+        Some(Self { d2d, dwrite })
     }
 
     fn render_cluster(&self, cluster: &str, font_size_px: f32) -> Option<RasterizedGlyph> {
-        if !ensure_com_initialized()
-            || cluster.is_empty()
-            || !font_size_px.is_finite()
-            || font_size_px <= 0.5
-        {
+        if cluster.is_empty() || !font_size_px.is_finite() || font_size_px <= 0.5 {
             return None;
         }
 
@@ -154,10 +131,15 @@ impl EmojiCom {
             return None;
         }
 
+        // SAFETY: The caller holds a COM apartment guard through this call.
+        // WIC and its bitmap and render target are released inside the guard's lifetime.
+        let wic: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .ok()?;
         let pixel_format = GUID_WICPixelFormat32bppPBGRA;
         // SAFETY: `pixel_format` is a valid stack GUID for 32bppPBGRA.
         let wic_bitmap = unsafe {
-            self.wic.CreateBitmap(
+            wic.CreateBitmap(
                 canvas_u32,
                 canvas_u32,
                 &raw const pixel_format,
@@ -299,10 +281,11 @@ fn rasterize_emoji(request: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGly
     if !has_emoji_presentation(request.cluster) {
         return None;
     }
-    let cell = GLOBAL_EMOJI.get_or_init(|| Mutex::new(EmojiCom::create()));
+    let _apartment = Apartment::com_mta_or_existing().ok()?;
+    let cell = GLOBAL_EMOJI.get_or_init(|| Mutex::new(EmojiFactories::create()));
     let guard = cell.lock().ok()?;
-    let com = guard.as_ref()?;
-    com.render_cluster(request.cluster, request.font_size_px)
+    let factories = guard.as_ref()?;
+    factories.render_cluster(request.cluster, request.font_size_px)
 }
 
 /// Returns a priority `GlyphRasterizer` that renders Unicode emoji clusters via
@@ -359,5 +342,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn emoji_rendering_leaves_a_fresh_thread_free_to_enter_sta() -> Result<(), String> {
+        std::thread::spawn(|| {
+            let request = GlyphRasterizerRequest {
+                cluster: "🌱",
+                family: &FontFamily::Proportional,
+                font_size_px: 24.0,
+                subpixel_offset_px: 0.0,
+            };
+            assert!(rasterize_emoji(&request).is_some());
+            let _sta = Apartment::sta().map_err(|error| error.to_string())?;
+            assert!(rasterize_emoji(&request).is_some());
+            Ok(())
+        })
+        .join()
+        .map_err(|_| "Direct2D emoji test thread panicked".to_owned())?
     }
 }
