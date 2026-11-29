@@ -49,8 +49,15 @@ pub(super) fn panel(
             header(ui, &heading, subtitle, paused, can_send_next, &mut action);
             ui.add_space(8.0);
             let scroll_max = (ui.ctx().content_rect().height() * 0.26).clamp(96.0, 220.0);
-            egui::ScrollArea::vertical()
+            let content_h_id =
+                ui.make_persistent_id(("queued-messages-content-h", conversation_id));
+            let known_h = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(content_h_id))
+                .unwrap_or(scroll_max);
+            let scroll = egui::ScrollArea::vertical()
                 .id_salt(("queued-messages-scroll", conversation_id))
+                .min_scrolled_height(known_h.min(scroll_max))
                 .max_height(scroll_max)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
@@ -67,6 +74,11 @@ pub(super) fn panel(
                         );
                     }
                 });
+            if (scroll.content_size.y - known_h).abs() > 0.5 {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(content_h_id, scroll.content_size.y));
+                ui.ctx().request_repaint();
+            }
         });
     ui.add_space(8.0);
     action
@@ -103,9 +115,10 @@ fn header(
     can_send_next: bool,
     action: &mut Option<Action>,
 ) {
-    ui.horizontal(|ui| {
-        ui.set_width(ui.available_width());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 30.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -146,7 +159,7 @@ fn header(
             });
             let left_width = ui.available_width().max(80.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(left_width, 0.0),
+                egui::vec2(left_width, 30.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -166,8 +179,8 @@ fn header(
                     });
                 },
             );
-        });
-    });
+        },
+    );
     ui.add_space(2.0);
     ui.add(egui::Label::new(RichText::new(subtitle).size(12.5).weak()).wrap());
 }
