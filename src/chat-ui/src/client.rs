@@ -11,6 +11,7 @@ use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::BTreeMap,
     ffi::OsString,
     fs::File,
@@ -48,6 +49,8 @@ const POLL: Duration = Duration::from_millis(100);
 const READINESS_POLL_BACKOFF_MS: [u64; 4] = [5, 10, 20, 50];
 const IO_POLL: Duration = Duration::from_millis(50);
 const SOCKET_POLL: Duration = Duration::from_millis(25);
+const REQUEST_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_mins(10);
 // Ten seconds for the broker's explicit model stop, then bounded exit polling
 // and outer-Job cleanup. All phases share this one absolute deadline.
@@ -69,6 +72,10 @@ const READ_SIZE: usize = 8192;
 const EVIDENCE_PREFIX: &str = "Protected credentials and technical evidence: ";
 const RUNNING_MEMORY_MESSAGE: &str = "Swift stopped because its running memory requirements were no longer met. Close other apps, then select Retry model. Completed conversation turns remain in memory.";
 const LOCAL_CONNECTION_CLOSED: &str = "The connection to the model on this computer closed before a complete reply was received. The cause was not reported.";
+const REQUEST_UPLOAD_TIMEOUT_MESSAGE: &str =
+    "The local connection timed out while sending your message to the model.";
+const RESPONSE_FINISH_TIMEOUT_MESSAGE: &str =
+    "The local model did not finish transmitting the reply after reporting its outcome.";
 const CONTEXT_LIMIT_MESSAGE: &str = "The input and selected output cap do not fit within the model's context. Shorten the message or choose a smaller output cap, then send again.";
 const REQUEST_LIMIT_MESSAGE: &str = "The input exceeds the local model's request limit. Shorten the message or remove attachments, then send again.";
 const MESSAGE_LIMIT_MESSAGE: &str = "The model request exceeds the 127-message limit.";
@@ -2263,8 +2270,6 @@ fn check_commands(commands: &Receiver<Command>) -> Result<()> {
     }
 }
 
-// Generation has no elapsed-time cutoff. Every socket operation still observes
-// the same Stop/Shutdown channel, including while no response bytes arrive.
 const fn map_http_error(error: crate::http::Error<Failure>) -> Failure {
     match error {
         crate::http::Error::Interrupted(failure) => failure,
@@ -2322,6 +2327,10 @@ fn check_broker_and_commands(
     broker: Option<&OwnedProcess>,
 ) -> Result<()> {
     check_commands(commands)?;
+    check_broker(broker)
+}
+
+fn check_broker(broker: Option<&OwnedProcess>) -> Result<()> {
     if let Some(broker) = broker
         && broker
             .try_wait()
@@ -2331,6 +2340,48 @@ fn check_broker_and_commands(
         return Err(Failure::Message("The local model stopped unexpectedly."));
     }
     Ok(())
+}
+
+struct ExchangeControl<'a> {
+    commands: &'a Receiver<Command>,
+    deadline: Cell<Option<(Instant, &'static str)>>,
+}
+
+impl<'a> ExchangeControl<'a> {
+    fn new(commands: &'a Receiver<Command>) -> Self {
+        Self {
+            commands,
+            deadline: Cell::new(Some((
+                Instant::now() + REQUEST_UPLOAD_TIMEOUT,
+                REQUEST_UPLOAD_TIMEOUT_MESSAGE,
+            ))),
+        }
+    }
+
+    // Token counting, prefill and active generation can take arbitrarily long.
+    // Only the request upload and the response's terminal framing are timed.
+    fn clear_upload_deadline(&self) {
+        self.deadline.set(None);
+    }
+
+    fn begin_response_finish(&self) {
+        if self.deadline.get().is_none() {
+            self.deadline.set(Some((
+                Instant::now() + RESPONSE_FINISH_TIMEOUT,
+                RESPONSE_FINISH_TIMEOUT_MESSAGE,
+            )));
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        check_commands(self.commands)?;
+        if let Some((expires, message)) = self.deadline.get()
+            && Instant::now() >= expires
+        {
+            return Err(Failure::Message(message));
+        }
+        Ok(())
+    }
 }
 
 fn connect_interruptible_with_broker(
@@ -2399,8 +2450,13 @@ fn generate_with_stream_hooks(
         .and_then(|()| stream.set_read_timeout(Some(SOCKET_POLL)))
         .and_then(|()| stream.set_write_timeout(Some(SOCKET_POLL)))
         .map_err(|_| Failure::Message("Could not configure the local connection."))?;
-    let mut connection = crate::http::PollStream::new(stream, |phase| match phase {
-        crate::http::PollPhase::Check | crate::http::PollPhase::Wait => check_commands(commands),
+    let control = ExchangeControl::new(commands);
+    let mut connection = crate::http::PollStream::new(stream, |phase| {
+        control.check()?;
+        if matches!(phase, crate::http::PollPhase::Wait) {
+            check_broker(broker)?;
+        }
+        Ok(())
     });
     let outcome = exchange_with_hooks(
         &mut connection,
@@ -2408,7 +2464,7 @@ fn generate_with_stream_hooks(
         key,
         request,
         stop_on_collapse,
-        commands,
+        &control,
         on_text,
         on_reasoning,
     );
@@ -2432,7 +2488,7 @@ fn exchange(
         key,
         request,
         stop_on_collapse,
-        commands,
+        &ExchangeControl::new(commands),
         &mut |text| events.stream_text(text, false, commands),
         &mut |reasoning| events.stream_text(reasoning, true, commands),
     )
@@ -2444,7 +2500,7 @@ fn exchange_with_hooks(
     key: &str,
     request: impl AsRef<[u8]>,
     stop_on_collapse: bool,
-    commands: &Receiver<Command>,
+    control: &ExchangeControl<'_>,
     on_text: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
     on_reasoning: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
 ) -> Result<(Message, Completion, Option<sse::ConfidenceSummary>)> {
@@ -2463,18 +2519,20 @@ fn exchange_with_hooks(
         crate::http::write_all_vectored(
             connection,
             &mut slices,
-            || check_commands(commands),
-            || check_commands(commands),
+            || control.check(),
+            || control.check(),
         )
         .map_err(map_http_error)?;
         connection.flush().map_err(|_| {
             Failure::Message("Could not send your message to the model on this computer.")
         })?;
+        control.check()?;
     }
     // The canonical request is no longer needed once sent. Release its
     // allocation before response headers or streaming backpressure can wait.
     drop(request);
-    let mut body = HttpBody::new(connection)?;
+    control.clear_upload_deadline();
+    let mut body = HttpBody::new_with_rejection(connection, || control.begin_response_finish())?;
     let mut sse = Sse::default();
     while let Some(bytes) = body.next_payload()? {
         sse.push(bytes, &mut |text, reasoning| {
@@ -2486,11 +2544,14 @@ fn exchange_with_hooks(
             }
             Ok(())
         })?;
+        if sse.has_terminal_reason() {
+            control.begin_response_finish();
+        }
         if stop_on_collapse && sse.confidence_collapsed() {
             return Err(Failure::CollapsedDraft);
         }
     }
-    check_commands(commands)?;
+    control.check()?;
     let completion = sse.finish()?;
     let summary = sse.confidence_summary();
     let (text, reasoning) = sse.into_answer();
@@ -2594,7 +2655,12 @@ struct HttpBody<R> {
 }
 
 impl<R: Read> HttpBody<R> {
+    #[cfg(test)]
     fn new(reader: R) -> Result<Self> {
+        Self::new_with_rejection(reader, || {})
+    }
+
+    fn new_with_rejection(reader: R, on_rejection: impl FnOnce()) -> Result<Self> {
         let body_policy = crate::http::BodyPolicy {
             chunk_line_limit: 32,
             max_body: MAX_BODY,
@@ -2613,6 +2679,7 @@ impl<R: Read> HttpBody<R> {
         let kind = validate_response_head(head)?;
         let mut body = Self { reader };
         if !matches!(kind, ResponseKind::Stream) {
+            on_rejection();
             return Err(body.failure(kind)?);
         }
         Ok(body)
@@ -4961,7 +5028,7 @@ mod tests {
             "key",
             b"{}",
             false,
-            &rx,
+            &super::ExchangeControl::new(&rx),
             &mut |text: Cow<'_, str>| {
                 seen_text.push_str(&text);
                 Ok(())
@@ -4985,7 +5052,7 @@ mod tests {
             "key",
             b"{}",
             false,
-            &rx,
+            &super::ExchangeControl::new(&rx),
             &mut |_text: Cow<'_, str>| Err(Failure::Stopped),
             &mut |_reasoning: Cow<'_, str>| Ok(()),
         );
