@@ -26,12 +26,23 @@ fn recording_preparation_requires_the_current_successful_capture_start() -> io::
         state.microphone_event(microphone::Event::Status(message));
         assert!(commands.try_recv().is_err());
     }
-    state.microphone_event(microphone::Event::Recording { generation: 6 });
+    let (_tx6, stream6) = crate::audio_stream::live_channel();
+    state.microphone_event(microphone::Event::Recording {
+        generation: 6,
+        stream: stream6,
+    });
     assert!(commands.try_recv().is_err());
-    state.microphone_event(microphone::Event::Recording { generation: 7 });
+    let (_tx7, stream7) = crate::audio_stream::live_channel();
+    state.microphone_event(microphone::Event::Recording {
+        generation: 7,
+        stream: stream7,
+    });
     assert!(matches!(
         commands.recv_timeout(Duration::from_secs(2)),
-        Ok(speech::Command::PrepareInput { generation: 7 })
+        Ok(speech::Command::Transcribe {
+            generation: 7,
+            source: crate::audio_stream::AudioSource::Microphone(_),
+        })
     ));
     assert!(commands.try_recv().is_err());
     assert!(requests.try_recv().is_err());
@@ -44,7 +55,11 @@ fn recording_preparation_requires_the_current_successful_capture_start() -> io::
         commands.recv_timeout(Duration::from_secs(2)),
         Ok(speech::Command::StopListening)
     ));
-    state.microphone_event(microphone::Event::Recording { generation: 7 });
+    let (_tx_late, stream_late) = crate::audio_stream::live_channel();
+    state.microphone_event(microphone::Event::Recording {
+        generation: 7,
+        stream: stream_late,
+    });
     assert!(commands.try_recv().is_err());
     assert!(!state.dictation_requested);
     assert!(requests.try_recv().is_err());
@@ -1437,10 +1452,12 @@ fn queue_voice_message(state: &mut State) {
     state.dictation_requested = true;
     state.dictation_finishing = true;
     state.microphone_generation = Some(7);
-    state.speech_event(speech::Event::Recognized {
+    state.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
+    state.speech_event(speech::Event::TranscriptPart {
         generation: 7,
         text: "Queued voice message".to_owned(),
     });
+    state.speech_event(speech::Event::TranscriptFinished { generation: 7 });
 }
 
 #[test]
@@ -1471,10 +1488,11 @@ fn escape_cancels_a_queued_voice_message_before_overlay_dismissal() {
             },
             |ui| {
                 state.handle_input_shortcuts(ui.ctx());
-                state.speech_event(speech::Event::Recognized {
+                state.speech_event(speech::Event::TranscriptPart {
                     generation: 7,
                     text: "Late voice message".to_owned(),
                 });
+                state.speech_event(speech::Event::TranscriptFinished { generation: 7 });
                 state.flush_voice_transcript(ui.ctx());
             },
         );
@@ -1947,7 +1965,7 @@ fn speech_disconnect_stops_per_frame_alerts_and_oversized_read_aloud_preserves_s
     state.speech_notice = false;
     assert!(!state.speech_command(speech::Command::Transcribe {
         generation: 1,
-        wav: vec![0; 2 * 1024 * 1024],
+        source: crate::audio_stream::AudioSource::single_wav_fixture(vec![0; 2 * 1024 * 1024])?,
     }));
     assert!(state.speech.is_some());
     assert!(state.speech_output);
@@ -1979,7 +1997,7 @@ fn speech_disconnect_stops_per_frame_alerts_and_oversized_read_aloud_preserves_s
     state.speech_output = true;
     state.speech_input = true;
     state.speech_notice = false;
-    assert!(!state.speech_command(speech::Command::PrepareInput { generation: 1 }));
+    assert!(!state.speech_command(speech::Command::StopListening));
     assert!(state.speech.is_some());
     assert!(state.speech_output);
     assert!(state.speech_input);

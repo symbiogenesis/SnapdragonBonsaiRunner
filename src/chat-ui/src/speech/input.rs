@@ -304,9 +304,10 @@ mod tests {
         let current = AtomicU64::new(41);
         fixture.input.complete(41, &current, Instant::now());
         current.store(42, Ordering::Release);
-        let (events, received) = std::sync::mpsc::channel();
-        super::super::prepare_input(Some(&mut fixture.input), 42, &current, &events);
-        assert!(received.try_recv().is_err());
+        fixture
+            .input
+            .prepare(42, &current)
+            .map_err(|_| io::Error::other("Preparing recording failed"))?;
         assert_eq!(fixture.input.generation, Some(42));
         assert!(fixture.input.warm_until.is_none());
         assert!(fixture.process.try_wait()?.is_none());

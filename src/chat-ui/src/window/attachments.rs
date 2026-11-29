@@ -13,7 +13,9 @@ use eframe::egui::{Color32, RichText};
 
 impl State {
     pub(super) fn start_attachment_import(&mut self, kind: PickerKind) {
-        if self.attachment_import.is_some() || self.audio_import.is_some() || self.audio_file_active
+        if self.attachment_import.is_some()
+            || self.audio_import.is_some()
+            || self.file_transcription_active()
         {
             self.attachment_notice = Some((
                 "Wait for or cancel the active attachment import first. Your draft was kept."
@@ -179,7 +181,7 @@ impl State {
     }
 
     pub(super) fn attachment_menu_button(&mut self, ui: &mut egui::Ui) {
-        if self.audio_file_active {
+        if self.file_transcription_active() {
             if ui
                 .add(controls::action_button("Cancel audio").selected(true))
                 .accessible_name("Cancel audio file transcription")

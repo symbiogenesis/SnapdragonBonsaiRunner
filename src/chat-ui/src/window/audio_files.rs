@@ -5,11 +5,21 @@ use super::{
     controls::{action_button, dialog_frame, notice_frame},
     egui, speech,
 };
-use crate::audio_import::{self, Source};
+use crate::{
+    audio_import::{self, Source},
+    audio_stream::{AudioSource, InputKind},
+};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use std::time::Duration;
 
 impl State {
+    pub(super) fn file_transcription_active(&self) -> bool {
+        self.transcription_source == Some(InputKind::File)
+    }
+
+    pub(super) fn transcription_active(&self) -> bool {
+        self.transcription_source.is_some()
+    }
     pub(super) fn prepare_audio_paste(&mut self, frame: &eframe::Frame) {
         if self.native_owner.is_none()
             && let Ok(handle) = frame.window_handle()
@@ -98,7 +108,8 @@ impl State {
                 session.set_input_generation(Some(generation));
             }
             self.audio_import = Some(import);
-            self.audio_file_active = true;
+            self.transcription_source = Some(InputKind::File);
+            self.transcription_has_parts = false;
             self.audio_file_error = false;
             self.audio_file_progress = None;
             self.microphone_generation = Some(generation);
@@ -111,7 +122,7 @@ impl State {
             self.audio_file_error = true;
             "Could not open audio input. Your draft was kept.".clone_into(&mut self.speech_status);
         }
-        if self.audio_file_active
+        if self.file_transcription_active()
             || (self.audio_file_input && self.audio_file_error)
             || self.audio_file_notice.is_none()
         {
@@ -131,7 +142,7 @@ impl State {
     }
 
     fn audio_import_result(&mut self, result: Result<Option<audio_import::Chunk>, &'static str>) {
-        if !self.audio_file_active || !self.dictation_requested {
+        if !self.file_transcription_active() || !self.dictation_requested {
             self.audio_import.take();
             return;
         }
@@ -149,10 +160,12 @@ impl State {
                     );
                     return;
                 };
-                if !self.speech_command(speech::Command::TranscribeFile {
+                if !self.speech_command(speech::Command::Transcribe {
                     generation,
-                    first,
-                    import,
+                    source: AudioSource::File {
+                        first: Some(first),
+                        session: import,
+                    },
                 }) {
                     // speech_command already published the actionable failure.
                     return;
@@ -176,15 +189,16 @@ impl State {
                 self.audio_file_error = true;
             }
         }
-        if self.audio_file_active || self.audio_file_error {
+        if self.file_transcription_active() || self.audio_file_error {
             self.audio_file_notice = Some(self.speech_status.clone());
         }
         self.record_speech_status();
     }
 
     pub(super) fn cancel_audio_file(&mut self) {
+        let preserve = self.file_transcription_active() || self.transcription_has_parts;
         self.cancel_microphone();
-        self.audio_file_notice = (!self.audio_file_transcript.is_empty()).then(|| {
+        self.audio_file_notice = (preserve && !self.audio_file_transcript.is_empty()).then(|| {
             "Audio transcription cancelled. No message was sent. Your draft was kept. The retained transcript is available to view or copy.".to_owned()
         });
     }
@@ -198,25 +212,38 @@ impl State {
     }
 
     pub(super) fn fail_audio_file(&mut self, message: &str) {
+        let has_partial = (self.file_transcription_active() || self.transcription_has_parts)
+            && !self.audio_file_transcript.is_empty();
         self.cancel_microphone();
         self.audio_file_error = true;
         self.audio_file_notice = Some(format!(
             "{message} No message was sent. Your draft was kept.{}",
-            if self.audio_file_transcript.is_empty() {
-                ""
-            } else {
+            if has_partial {
                 " The retained full or partial transcript is available to view or copy."
+            } else {
+                ""
             },
         ));
     }
 
     pub(super) fn audio_file_part(&mut self, generation: u64, text: &str) {
-        if !self.audio_file_active || self.microphone_generation != Some(generation) {
+        let Some(kind) = self.transcription_source else {
+            return;
+        };
+        if self.microphone_generation != Some(generation) {
             return;
         }
         let text = text.trim();
         if text.is_empty() {
             return;
+        }
+        if !self.transcription_has_parts {
+            if kind == InputKind::Microphone {
+                self.audio_file_transcript.clear();
+                self.show_audio_transcript = false;
+                self.audio_file_error = false;
+            }
+            self.transcription_has_parts = true;
         }
         if self
             .audio_file_transcript
@@ -229,13 +256,33 @@ impl State {
             return;
         }
         if !self.audio_file_transcript.is_empty() {
-            self.audio_file_transcript.push('\n');
+            let separator = match kind {
+                InputKind::File => '\n',
+                InputKind::Microphone => ' ',
+            };
+            self.audio_file_transcript.push(separator);
         }
         self.audio_file_transcript.push_str(text);
+        if kind == InputKind::Microphone && !self.dictation_finishing {
+            self.audio_file_notice = Some(
+                "Recording and transcribing live. Click the microphone to finish; Escape cancels."
+                    .to_owned(),
+            );
+        }
     }
 
     pub(super) fn finish_audio_file(&mut self, generation: u64) {
-        if !self.audio_file_active || self.microphone_generation != Some(generation) {
+        let Some(kind) = self.transcription_source else {
+            return;
+        };
+        if !self.dictation_requested
+            || !self.dictation_finishing
+            || self.microphone_generation != Some(generation)
+        {
+            return;
+        }
+        if kind == InputKind::Microphone && !self.transcription_has_parts {
+            self.pending_voice_transcript = Some((generation, String::new()));
             return;
         }
         if self.audio_file_fits_composer(&self.audio_file_transcript) {
@@ -281,17 +328,19 @@ impl State {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.horizontal_wrapped(|ui| {
-                if self.audio_file_active {
+                if self.transcription_active() {
                     ui.add(super::controls::ThrottledSpinner::new());
                 }
-                let title = if self.audio_file_active {
+                let title = if self.file_transcription_active() {
                     egui::RichText::new("Audio transcription in progress")
+                } else if self.transcription_source == Some(InputKind::Microphone) {
+                    egui::RichText::new("Voice transcription in progress")
                 } else {
                     egui::RichText::new("Audio transcription")
                 };
                 ui.label(title.strong());
             });
-            if self.audio_file_active
+            if self.transcription_active()
                 && let Some(progress) = self.audio_file_progress
             {
                 let range = format!(
@@ -320,6 +369,17 @@ impl State {
                     .on_hover_text(
                         "Completed audio before the current segment. The recording length is estimated from file metadata.",
                     );
+                } else if self.transcription_source == Some(InputKind::Microphone) {
+                    let phase = if self.dictation_finishing {
+                        "finishing"
+                    } else {
+                        "recording live"
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("{range} · {phase}"))
+                            .small()
+                            .weak(),
+                    );
                 } else {
                     ui.label(
                         egui::RichText::new(format!("{range} · recording length unknown"))
@@ -345,7 +405,7 @@ impl State {
                     }
                     self.copy_audio_transcript(ui, "Copy transcript", false);
                 }
-                if self.audio_file_active {
+                if self.transcription_active() {
                     if ui
                         .add(action_button("Cancel"))
                         .accessible_name("Cancel transcription")
@@ -423,7 +483,7 @@ impl State {
         let content_top = ui.cursor().top();
         ui.label(egui::RichText::new("Audio transcript").strong().size(22.0));
         ui.label(egui::RichText::new("Session only. Copy the text to keep it.").weak());
-        if self.audio_file_active {
+        if self.transcription_active() {
             notice_frame(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label("Still transcribing. When finished, review the draft before sending.");
@@ -446,7 +506,7 @@ impl State {
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
             self.copy_audio_transcript(ui, "Copy full transcript", true);
-            if self.audio_file_active
+            if self.transcription_active()
                 && ui
                     .add(action_button("Cancel"))
                     .accessible_name("Cancel transcription in viewer")
@@ -475,7 +535,7 @@ impl State {
                 egui::ScrollArea::vertical()
                     .id_salt("audio-transcript-scroll")
                     .auto_shrink([false, false])
-                    .stick_to_bottom(self.audio_file_active)
+                    .stick_to_bottom(self.transcription_active())
                     // Reserve the admitted height so transcript growth cannot
                     // resize the modal or move its footer.
                     .min_scrolled_height(height)
@@ -562,7 +622,7 @@ mod tests {
             input: true,
             output: false,
         });
-        state.audio_file_active = true;
+        state.transcription_source = Some(InputKind::File);
         state.dictation_requested = true;
         state.dictation_finishing = true;
         state.microphone_generation = Some(1_u64 << 63);
@@ -589,19 +649,19 @@ mod tests {
         state.audio_import = Some(audio_import::Session::fixture(vec![])?);
         state.audio_import_result(Ok(Some(chunk(wave.clone()))));
         assert!(
-            matches!(speech_commands.recv_timeout(Duration::from_secs(2)), Ok(speech::Command::TranscribeFile { generation, first, .. }) if generation == 1_u64 << 63 && first.wav == wave)
+            matches!(speech_commands.recv_timeout(Duration::from_secs(2)), Ok(speech::Command::Transcribe { generation, source: AudioSource::File { first: Some(first), .. } }) if generation == 1_u64 << 63 && first.wav == wave)
         );
-        state.speech_event(speech::Event::FilePart {
+        state.speech_event(speech::Event::TranscriptPart {
             generation: 1_u64 << 63,
             text: "Explain this recording".into(),
         });
-        state.speech_event(speech::Event::FileFinished {
+        state.speech_event(speech::Event::TranscriptFinished {
             generation: 1_u64 << 63,
         });
         state.flush_voice_transcript(&egui::Context::default());
         assert!(requests.try_recv().is_err());
         assert_eq!(state.input, "Explain this recording");
-        assert!(!state.audio_file_active);
+        assert!(!state.file_transcription_active());
         assert!(state.focus_composer);
         assert_eq!(
             state.speech_status,
@@ -627,7 +687,7 @@ mod tests {
         let (mut state, _speech_commands, requests) = fixture()?;
         state.accept_transcript(1_u64 << 63, "Keep this transcript");
         assert_eq!(state.input, "Keep this transcript");
-        assert!(!state.audio_file_active);
+        assert!(!state.file_transcription_active());
         assert!(state.speech_status.starts_with("Audio file transcribed."));
         state.model_event(client::Event::Ready);
         assert!(requests.try_recv().is_err());
@@ -638,7 +698,8 @@ mod tests {
     fn completed_input_submission_keeps_asr_until_explicit_cancellation() -> io::Result<()> {
         for from_file in [false, true] {
             let (mut state, commands, requests) = fixture()?;
-            state.audio_file_active = from_file;
+            state.transcription_source =
+                Some(if from_file { InputKind::File } else { InputKind::Microphone });
             state.model = ModelLifecycle::Ready;
             state.accept_transcript(1_u64 << 63, "Next question");
             assert_eq!(state.input, "Next question");
@@ -674,7 +735,7 @@ mod tests {
                 state.accept_transcript(1_u64 << 63, "Keep as draft");
                 assert_eq!(state.input, "Keep as draft");
             }
-            assert!(!state.dictation_requested && !state.audio_file_active);
+            assert!(!state.dictation_requested && !state.file_transcription_active());
             assert!(requests.try_recv().is_err());
             state.new_chat();
             assert!(matches!(
@@ -706,7 +767,7 @@ mod tests {
             }
             state.audio_import_result(Ok(Some(chunk(vec![1, 2]))));
             state.accept_transcript(1_u64 << 63, "Late audio transcript");
-            assert!(!state.audio_file_active);
+            assert!(!state.file_transcription_active());
             assert_eq!(state.audio_file_notice.is_some(), action == 0);
             if action < 3 {
                 assert_eq!(state.input, "Existing draft");
@@ -736,7 +797,7 @@ mod tests {
             output: false,
         });
         assert_eq!(state.audio_file_notice.as_deref(), Some(error));
-        assert!(state.audio_file_error && !state.audio_file_active);
+        assert!(state.audio_file_error && !state.file_transcription_active());
         assert_eq!(state.input, "Keep draft");
         assert!(requests.try_recv().is_err());
         Ok(())
@@ -759,7 +820,7 @@ mod tests {
             format!("{first}\nFinal segment")
         );
         assert_eq!(state.input, "Keep draft");
-        assert!(!state.audio_file_active);
+        assert!(!state.file_transcription_active());
         assert!(
             state
                 .audio_file_notice
@@ -789,7 +850,7 @@ mod tests {
                 .as_deref()
                 .is_some_and(|message| message.contains("partial transcript"))
         );
-        assert!(state.audio_file_error && !state.audio_file_active);
+        assert!(state.audio_file_error && !state.file_transcription_active());
         assert!(requests.try_recv().is_err());
         Ok(())
     }
@@ -801,7 +862,7 @@ mod tests {
         state.cancel_audio_file();
         assert!(state.audio_file_notice.is_none());
 
-        state.audio_file_active = true;
+        state.transcription_source = Some(InputKind::File);
         state.dictation_requested = true;
         state.microphone_generation = Some(1_u64 << 63);
         state.audio_file_part(1_u64 << 63, "First segment");
@@ -874,7 +935,7 @@ mod tests {
             });
             assert_eq!(state.audio_file_transcript, "Previous transcript");
             assert_eq!(state.input, "Keep draft");
-            assert!(!state.audio_file_active);
+            assert!(!state.file_transcription_active());
             assert_eq!(state.audio_file_error, rejected);
             assert!(state.audio_file_notice.is_some());
             assert!(requests.try_recv().is_err());
@@ -889,7 +950,10 @@ mod tests {
         state.audio_import_result(Ok(Some(chunk(vec![1, 2]))));
         assert!(matches!(
             speech_commands.recv_timeout(Duration::from_secs(2)),
-            Ok(speech::Command::TranscribeFile { .. })
+            Ok(speech::Command::Transcribe {
+                source: AudioSource::File { .. },
+                ..
+            })
         ));
         assert_eq!(state.audio_file_transcript, "");
         state.audio_file_part(1_u64 << 63, "New transcript");
@@ -910,12 +974,121 @@ mod tests {
         state.audio_import = Some(audio_import::Session::fixture(vec![])?);
         state.audio_import_result(Ok(Some(chunk(vec![1, 2]))));
         assert_eq!(state.audio_file_transcript, "Previous transcript");
-        assert!(state.audio_file_error && !state.audio_file_active);
+        assert!(state.audio_file_error && !state.file_transcription_active());
         assert!(
             state
                 .audio_file_notice
                 .as_deref()
                 .is_some_and(|notice| notice.contains("transcript"))
+        );
+        assert!(requests.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn microphone_multi_segment_streaming_inserts_into_draft_and_clears_live_card() -> io::Result<()>
+    {
+        let (mut state, _speech_commands, requests) = fixture()?;
+        state.model = ModelLifecycle::Ready;
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.dictation_finishing = false;
+        state.microphone_generation = Some(7);
+
+        state.speech_event(speech::Event::TranscriptProgress {
+            generation: 7,
+            progress: Some(speech::TranscriptProgress {
+                start: Duration::ZERO,
+                end: Duration::from_secs(28),
+                total: Duration::ZERO,
+            }),
+        });
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 7,
+            text: "First thirty seconds".into(),
+        });
+        assert!(state.audio_file_notice.is_some());
+        state.speech_event(speech::Event::TranscriptProgress {
+            generation: 7,
+            progress: Some(speech::TranscriptProgress {
+                start: Duration::from_secs(28),
+                end: Duration::from_secs(57),
+                total: Duration::ZERO,
+            }),
+        });
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 7,
+            text: "next thirty seconds".into(),
+        });
+        state.dictation_finishing = true;
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 7,
+            text: "and final tail.".into(),
+        });
+        state.speech_event(speech::Event::TranscriptFinished { generation: 7 });
+        state.flush_voice_transcript(&egui::Context::default());
+        assert_eq!(
+            state.input,
+            "First thirty seconds next thirty seconds and final tail."
+        );
+        assert!(state.audio_file_notice.is_none());
+        assert!(!state.transcription_active());
+        assert!(requests.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn microphone_partial_transcript_survives_failure_cancellation_and_oversized_viewer()
+    -> io::Result<()> {
+        // Mid-recording failure preserves partial microphone transcript for View/Copy.
+        let (mut state, _speech_commands, requests) = fixture()?;
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.dictation_finishing = false;
+        state.microphone_generation = Some(7);
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 7,
+            text: "Completed first part".into(),
+        });
+        state.speech_event(speech::Event::InputFailed {
+            generation: 7,
+            message: "The microphone disconnected.",
+        });
+        assert_eq!(state.audio_file_transcript, "Completed first part");
+        assert!(state.audio_file_error);
+        assert!(
+            state
+                .audio_file_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("partial transcript"))
+        );
+
+        // Oversized >1-minute microphone transcript falls back to the full viewer without
+        // modifying the existing composer draft.
+        let (mut state, _speech_commands, _requests) = fixture()?;
+        state.input = "Existing draft".to_owned();
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.dictation_finishing = true;
+        state.microphone_generation = Some(8);
+        let oversized = "界".repeat(super::super::INPUT_LIMIT);
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 8,
+            text: oversized.clone(),
+        });
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 8,
+            text: "extra words".into(),
+        });
+        state.speech_event(speech::Event::TranscriptFinished { generation: 8 });
+        state.flush_voice_transcript(&egui::Context::default());
+        assert_eq!(state.input, "Existing draft");
+        assert_eq!(state.audio_file_transcript, format!("{oversized} extra words"));
+        assert!(
+            state
+                .audio_file_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("full transcript"))
         );
         assert!(requests.try_recv().is_err());
         Ok(())

@@ -4,10 +4,6 @@
     clippy::redundant_pub_crate,
     reason = "Only the audio importer, speech worker, and window share this crate-private stream boundary."
 )]
-#![expect(
-    dead_code,
-    reason = "Live capture and unified source methods are wired in the immediately following commits."
-)]
 
 use std::{
     collections::VecDeque,
@@ -296,14 +292,6 @@ impl LiveSender {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.shared.cancelled.load(Ordering::Acquire)
     }
-
-    pub(crate) fn cancel(&self) {
-        self.shared.cancelled.store(true, Ordering::Release);
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            queue.chunks.clear();
-            self.shared.wake.notify_all();
-        }
-    }
 }
 
 impl Drop for LiveSender {
@@ -376,7 +364,7 @@ impl AudioSource {
         }
     }
 
-    pub(crate) fn initial_bytes(&self) -> usize {
+    pub(crate) const fn initial_bytes(&self) -> usize {
         match self {
             Self::File {
                 first: Some(first), ..

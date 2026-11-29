@@ -276,9 +276,10 @@ struct State {
     attachment_import_owner: Option<u64>,
     attachment_notice: Option<(String, bool)>,
     audio_file_generation: u64,
-    audio_file_active: bool,
+    transcription_source: Option<crate::audio_stream::InputKind>,
+    transcription_has_parts: bool,
     audio_file_notice: Option<String>,
-    audio_file_progress: Option<speech::FileProgress>,
+    audio_file_progress: Option<speech::TranscriptProgress>,
     audio_file_transcript: String,
     audio_file_error: bool,
     show_audio_transcript: bool,
@@ -464,7 +465,8 @@ impl State {
             attachment_import_owner: None,
             attachment_notice: None,
             audio_file_generation: 0,
-            audio_file_active: false,
+            transcription_source: None,
+            transcription_has_parts: false,
             audio_file_notice: None,
             audio_file_progress: None,
             audio_file_transcript: String::new(),
@@ -1317,7 +1319,7 @@ impl State {
         // Voice cancellation takes effect before overlays consume Escape. Keep
         // the key available so the same action also dismisses Find or a modal.
         if self.dictation_requested && plain_key_pressed(ctx, egui::Key::Escape) {
-            if self.audio_file_active {
+            if self.file_transcription_active() || self.transcription_has_parts {
                 self.cancel_audio_file();
             } else {
                 self.cancel_microphone();
@@ -1901,7 +1903,7 @@ impl State {
         self.speech_input = false;
         self.audio_file_input = false;
         self.speech_output = false;
-        if self.audio_file_active {
+        if self.file_transcription_active() || self.transcription_has_parts {
             self.fail_audio_file(file_error);
         } else {
             self.cancel_microphone();
@@ -1951,7 +1953,7 @@ impl State {
 
     fn stop_speech(&mut self) {
         let was_active = self.speaking || self.dictation_requested || self.listening;
-        if self.audio_file_active {
+        if self.file_transcription_active() || self.transcription_has_parts {
             self.cancel_audio_file();
         } else {
             self.cancel_microphone();
@@ -1989,7 +1991,8 @@ impl State {
         if let Some(import) = &self.audio_import {
             import.cancel();
         }
-        self.audio_file_active = false;
+        self.transcription_source = None;
+        self.transcription_has_parts = false;
         self.audio_file_progress = None;
         if let Some(session) = &self.speech {
             session.set_input_generation(None);
@@ -2006,7 +2009,7 @@ impl State {
 
     fn toggle_dictation(&mut self) {
         self.speech_notice = false;
-        if self.audio_file_active {
+        if self.file_transcription_active() {
             self.cancel_audio_file();
         } else if self.dictation_requested {
             self.finish_dictation();
@@ -2025,6 +2028,8 @@ impl State {
                 if let Some(session) = &self.speech {
                     session.set_input_generation(Some(generation));
                 }
+                self.transcription_source = None;
+                self.transcription_has_parts = false;
                 self.microphone_generation = Some(generation);
                 self.dictation_requested = true;
                 "Requesting microphone permission?".clone_into(&mut self.speech_status);
@@ -2179,28 +2184,21 @@ impl State {
                 self.listening = listening && self.dictation_requested;
                 // StopListening also acknowledges file cleanup. It must not
                 // overwrite file progress, success, cancellation or errors.
-                if !self.audio_file_active && self.listening {
-                    "Recording. Click the microphone to transcribe; Escape cancels."
+                if !self.file_transcription_active() && self.listening {
+                    "Recording. Click the microphone to finish and transcribe; Escape cancels."
                         .clone_into(&mut self.speech_status);
-                } else if !self.audio_file_active && self.dictation_requested {
+                } else if !self.file_transcription_active() && self.dictation_requested {
                     "Microphone enabled.".clone_into(&mut self.speech_status);
                 }
             }
-            speech::Event::FileProgress {
+            speech::Event::TranscriptProgress {
                 generation,
                 progress,
             } => self.update_audio_file_progress(generation, progress),
-            speech::Event::FilePart { generation, text } => self.audio_file_part(generation, &text),
-            speech::Event::FileFinished { generation } => self.finish_audio_file(generation),
-            speech::Event::Recognized { generation, text } => {
-                if self.dictation_requested
-                    && self.dictation_finishing
-                    && self.microphone_generation == Some(generation)
-                {
-                    // User input in this frame must settle before this can send.
-                    self.pending_voice_transcript = Some((generation, text));
-                }
+            speech::Event::TranscriptPart { generation, text } => {
+                self.audio_file_part(generation, &text)
             }
+            speech::Event::TranscriptFinished { generation } => self.finish_audio_file(generation),
             speech::Event::Speaking {
                 generation,
                 speaking,
@@ -2227,7 +2225,7 @@ impl State {
                 message,
             } => {
                 if self.dictation_requested && self.microphone_generation == Some(generation) {
-                    if self.audio_file_active {
+                    if self.file_transcription_active() || self.transcription_has_parts {
                         self.fail_audio_file(message);
                     } else {
                         self.cancel_microphone();
@@ -2236,10 +2234,6 @@ impl State {
                     self.speech_notice = true;
                 }
             }
-            speech::Event::Status(message) if self.dictation_requested => {
-                message.clone_into(&mut self.speech_status);
-            }
-            speech::Event::Status(_) => {}
         }
         if self.speech_status != previous {
             self.record_speech_status();
@@ -2249,22 +2243,45 @@ impl State {
     fn update_audio_file_progress(
         &mut self,
         generation: u64,
-        progress: Option<speech::FileProgress>,
+        progress: Option<speech::TranscriptProgress>,
     ) {
-        if !self.audio_file_active || self.microphone_generation != Some(generation) {
+        if !self.transcription_active() || self.microphone_generation != Some(generation) {
             return;
         }
         if let Some(progress) = progress {
             self.audio_file_progress = Some(progress);
         }
-        self.audio_file_notice = Some(
-            if progress.is_some() {
-                "Recognizing speech in this segment. Cancel or Escape stops transcription."
-            } else {
-                "Preparing the next audio segment. Cancel or Escape stops transcription."
+        match self.transcription_source {
+            Some(crate::audio_stream::InputKind::File) => {
+                self.audio_file_notice = Some(
+                    if progress.is_some() {
+                        "Recognizing speech in this segment. Cancel or Escape stops transcription."
+                    } else {
+                        "Preparing the next audio segment. Cancel or Escape stops transcription."
+                    }
+                    .to_owned(),
+                );
             }
-            .to_owned(),
-        );
+            Some(crate::audio_stream::InputKind::Microphone) => {
+                if progress.is_some() && self.dictation_finishing {
+                    "Transcribing with Qwen3-ASR 1.7B… Escape cancels."
+                        .clone_into(&mut self.speech_status);
+                }
+                if self.transcription_has_parts
+                    || progress.is_some_and(|p| p.start > Duration::ZERO || !self.dictation_finishing)
+                {
+                    self.audio_file_notice = Some(
+                        if progress.is_some() {
+                            "Recognizing speech in this segment. Cancel or Escape stops transcription."
+                        } else {
+                            "Recording live. Click the microphone to finish; Escape cancels."
+                        }
+                        .to_owned(),
+                    );
+                }
+            }
+            None => {}
+        }
     }
 
     fn speaking_status(&mut self, generation: u64, speaking: bool) {
@@ -2306,18 +2323,23 @@ impl State {
         {
             return;
         }
-        let from_file = self.audio_file_active;
+        let from_file = self.file_transcription_active();
+        let mic_had_parts = self.transcription_source
+            == Some(crate::audio_stream::InputKind::Microphone)
+            && self.transcription_has_parts;
         self.release_completed_input();
         let text = text.trim();
         if text.is_empty() {
             "No speech recognized. Your draft was kept.".clone_into(&mut self.speech_status);
             if from_file {
                 self.audio_file_notice = Some(self.speech_status.clone());
+            } else if mic_had_parts {
+                self.audio_file_notice = None;
             }
             return;
         }
         let complete = self.insert_dictation(text);
-        if from_file && !complete {
+        if (from_file || mic_had_parts) && !complete {
             self.audio_file_notice = Some("Transcription complete. View or copy the full transcript below. It exceeds the chat prompt size, so no message was sent. Your draft was kept.".to_owned());
             return;
         }
@@ -2335,6 +2357,10 @@ impl State {
                 "Voice message transcribed. Select Send when the model is ready."
             }
             .clone_into(&mut self.speech_status);
+            if !from_file && mic_had_parts {
+                self.audio_file_notice = None;
+                self.audio_file_error = false;
+            }
         }
         if from_file {
             self.audio_file_notice = Some(self.speech_status.clone());
@@ -2384,7 +2410,7 @@ impl State {
     }
 
     fn poll_microphone(&mut self) {
-        if self.audio_file_active {
+        if self.file_transcription_active() {
             return;
         }
         let Some(event) = self
@@ -2403,12 +2429,19 @@ impl State {
 
     fn microphone_event(&mut self, event: microphone::Event) {
         match event {
-            microphone::Event::Recording { generation } => {
+            microphone::Event::Recording { generation, stream } => {
                 if self.dictation_requested
                     && self.microphone_generation == Some(generation)
-                    && self.speech_command(speech::Command::PrepareInput { generation })
+                    && self.speech_command(speech::Command::Transcribe {
+                        generation,
+                        source: crate::audio_stream::AudioSource::Microphone(stream),
+                    })
                 {
-                    "Recording. Click the microphone to transcribe; Escape cancels. Finishes after 25 seconds."
+                    self.transcription_source =
+                        Some(crate::audio_stream::InputKind::Microphone);
+                    self.transcription_has_parts = false;
+                    self.audio_file_progress = None;
+                    "Recording. Click the microphone to finish and transcribe; Escape cancels."
                         .clone_into(&mut self.speech_status);
                 }
             }
@@ -2418,18 +2451,12 @@ impl State {
             microphone::Event::Status(_) => {}
             microphone::Event::Failed(message) => {
                 self.speech_notice = true;
-                self.cancel_microphone();
-                message.clone_into(&mut self.speech_status);
-            }
-            microphone::Event::Clip { generation, wav } => {
-                if self.dictation_requested && self.microphone_generation == Some(generation) {
-                    self.listening = false;
-                    self.dictation_finishing = true;
-                    if self.speech_command(speech::Command::Transcribe { generation, wav }) {
-                        "Transcribing with Qwen3-ASR 1.7B… Escape cancels."
-                            .clone_into(&mut self.speech_status);
-                    }
+                if self.transcription_has_parts {
+                    self.fail_audio_file(message);
+                } else {
+                    self.cancel_microphone();
                 }
+                message.clone_into(&mut self.speech_status);
             }
         }
     }

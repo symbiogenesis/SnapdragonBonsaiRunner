@@ -92,8 +92,7 @@ pub(super) fn fixture_channel() -> (Sender, mpsc::Receiver<Envelope>) {
 
 const fn bytes(command: &Command) -> usize {
     match command {
-        Command::Transcribe { wav, .. } => wav.len(),
-        Command::TranscribeFile { first, .. } => first.wav.len(),
+        Command::Transcribe { source, .. } => source.initial_bytes(),
         Command::Speak {
             text,
             voice_description,
@@ -107,10 +106,7 @@ const fn bytes(command: &Command) -> usize {
 const fn is_input(command: &Command) -> bool {
     matches!(
         command,
-        Command::PrepareInput { .. }
-            | Command::Transcribe { .. }
-            | Command::TranscribeFile { .. }
-            | Command::StopListening
+        Command::Transcribe { .. } | Command::StopListening
     )
 }
 
@@ -176,25 +172,10 @@ impl Sender {
                 queue.stream_units = 0;
                 queue.stream = StreamState::Open;
             }
-            Command::Transcribe { .. } | Command::TranscribeFile { .. } => {
+            Command::Transcribe { .. } => {
                 queue.retain(|command| {
                     matches!(command, Command::StopListening | Command::Shutdown)
                 });
-            }
-            Command::PrepareInput { generation } => {
-                // At most one pending preparation. A completed clip supersedes
-                // preparation, including when capture finishes before the
-                // worker starts loading. Never discard newer output here.
-                if queue.commands.iter().any(|pending| {
-                    matches!(pending.command,
-                        Command::PrepareInput { generation: owner }
-                            | Command::Transcribe { generation: owner, .. }
-                            | Command::TranscribeFile { generation: owner, .. }
-                            if owner == *generation)
-                }) {
-                    return Ok(());
-                }
-                queue.retain(|command| !matches!(command, Command::PrepareInput { .. }));
             }
             Command::StopSpeaking => queue.retain(is_input),
             Command::StopListening => queue.retain(|command| !is_input(command)),
@@ -599,12 +580,13 @@ mod tests {
     }
 
     #[test]
-    fn speech_payload_limit_rejects_oversized_audio_before_storage() {
+    fn speech_payload_limit_rejects_oversized_audio_before_storage() -> io::Result<()> {
         let (commands, receiver) = fixture();
+        let source = crate::audio_stream::AudioSource::single_wav_fixture(vec![0; MAX_BYTES + 1])?;
         assert_eq!(
             commands.send(Command::Transcribe {
                 generation: 7,
-                wav: vec![0; MAX_BYTES + 1]
+                source,
             }),
             Err(SendError::PayloadTooLarge)
         );
@@ -612,6 +594,7 @@ mod tests {
             receiver.recv_timeout(Duration::ZERO),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
+        Ok(())
     }
 
     #[test]
@@ -635,68 +618,57 @@ mod tests {
     }
 
     #[test]
-    fn recording_preparation_is_coalesced_and_superseded_by_finish_cancel_or_output()
-    -> io::Result<()> {
+    fn transcribe_supersedes_earlier_transcribe_and_stop_listening_clears_it() -> io::Result<()> {
         let (commands, receiver) = fixture();
         commands.current_input.store(7, Ordering::Release);
         let output = commands.current_output.load(Ordering::Acquire);
-        for _ in 0..MAX_COMMANDS * 2 {
-            commands
-                .send(Command::PrepareInput { generation: 7 })
-                .map_err(io::Error::other)?;
-        }
-        assert_eq!(commands.current_output.load(Ordering::Acquire), output);
-        assert!(matches!(
-            receiver.recv().map_err(io::Error::other)?.command,
-            Command::PrepareInput { generation: 7 }
-        ));
-        assert!(matches!(
-            receiver.recv_timeout(Duration::ZERO),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        commands
-            .send(Command::PrepareInput { generation: 7 })
-            .map_err(io::Error::other)?;
         commands
             .send(Command::Transcribe {
                 generation: 7,
-                wav: Vec::new(),
+                source: crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
             })
             .map_err(io::Error::other)?;
+        assert_ne!(commands.current_output.load(Ordering::Acquire), output);
+        commands.current_input.store(8, Ordering::Release);
         commands
-            .send(Command::PrepareInput { generation: 7 })
+            .send(Command::Transcribe {
+                generation: 8,
+                source: crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            })
             .map_err(io::Error::other)?;
         assert!(matches!(
             receiver.recv().map_err(io::Error::other)?.command,
-            Command::Transcribe { generation: 7, .. }
+            Command::Transcribe { generation: 8, .. }
         ));
         assert!(matches!(
             receiver.recv_timeout(Duration::ZERO),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
         commands
-            .send(Command::PrepareInput { generation: 7 })
+            .send(Command::Transcribe {
+                generation: 8,
+                source: crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            })
             .map_err(io::Error::other)?;
         commands
             .send(Command::StopListening)
-            .map_err(io::Error::other)?;
-        commands
-            .send(Command::PrepareInput { generation: 7 })
             .map_err(io::Error::other)?;
         assert!(matches!(
             receiver.recv().map_err(io::Error::other)?.command,
             Command::StopListening
         ));
-        commands.current_input.store(8, Ordering::Release);
+        assert!(matches!(
+            receiver.recv_timeout(Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        commands.current_input.store(9, Ordering::Release);
         commands
-            .send(Command::PrepareInput { generation: 8 })
+            .send(Command::Transcribe {
+                generation: 9,
+                source: crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            })
             .map_err(io::Error::other)?;
         begin(&commands)?;
-        let output = commands.current_output.load(Ordering::Acquire);
-        commands
-            .send(Command::PrepareInput { generation: 8 })
-            .map_err(io::Error::other)?;
-        assert_eq!(commands.current_output.load(Ordering::Acquire), output);
         assert!(matches!(
             receiver.recv().map_err(io::Error::other)?.command,
             Command::BeginStream { .. }

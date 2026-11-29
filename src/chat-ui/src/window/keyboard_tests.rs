@@ -206,10 +206,12 @@ fn find_escape_cancels_a_voice_message_before_queued_recognition_can_send() {
     app.dictation_requested = true;
     app.dictation_finishing = true;
     app.microphone_generation = Some(7);
-    app.speech_event(speech::Event::Recognized {
+    app.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
+    app.speech_event(speech::Event::TranscriptPart {
         generation: 7,
         text: "Do not send this voice message".to_owned(),
     });
+    app.speech_event(speech::Event::TranscriptFinished { generation: 7 });
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(chat.query_by_label("Find in conversation").is_none());
@@ -226,6 +228,7 @@ fn microphone_cancel_click_wins_over_a_queued_voice_message() {
     app.dictation_requested = true;
     app.dictation_finishing = true;
     app.microphone_generation = Some(7);
+    app.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
     chat.run_steps(2);
     let cancel = chat
         .get_by_role_and_label(egui::Role::Button, "Microphone")
@@ -247,10 +250,13 @@ fn microphone_cancel_click_wins_over_a_queued_voice_message() {
     chat.step();
     chat.state_mut()
         .app
-        .speech_event(speech::Event::Recognized {
+        .speech_event(speech::Event::TranscriptPart {
             generation: 7,
             text: "Do not send this voice message".to_owned(),
         });
+    chat.state_mut()
+        .app
+        .speech_event(speech::Event::TranscriptFinished { generation: 7 });
     chat.step();
     assert!(chat.state().app.dictation_requested);
     assert!(chat.state().app.pending_voice_transcript.is_some());

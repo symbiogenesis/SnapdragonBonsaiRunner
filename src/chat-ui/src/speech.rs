@@ -23,11 +23,11 @@ use std::{
 };
 mod command_queue;
 pub(crate) use command_queue::SendError;
-mod file_input;
 mod input;
 mod pipeline;
 mod segmentation;
 mod stream;
+mod stream_input;
 pub(crate) mod wasapi;
 
 use input::Input;
@@ -41,17 +41,9 @@ const MAX_SEGMENT: usize = 256;
 const NO_INPUT: u64 = u64::MAX;
 
 pub(crate) enum Command {
-    PrepareInput {
-        generation: u64,
-    },
     Transcribe {
         generation: u64,
-        wav: Vec<u8>,
-    },
-    TranscribeFile {
-        generation: u64,
-        first: crate::audio_import::Chunk,
-        import: crate::audio_import::Session,
+        source: crate::audio_stream::AudioSource,
     },
     StopListening,
     Speak {
@@ -71,9 +63,9 @@ pub(crate) enum Command {
 }
 
 /// Audio positions, independent of presentation text. Total is decoder metadata
-/// and may be unknown or smaller than the actual decoded recording.
+/// for files, or zero when unknown or streaming live from the microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileProgress {
+pub(crate) struct TranscriptProgress {
     pub(crate) start: Duration,
     pub(crate) end: Duration,
     pub(crate) total: Duration,
@@ -85,26 +77,21 @@ pub(crate) enum Event {
         output: bool,
     },
     Listening(bool),
-    Recognized {
-        generation: u64,
-        text: String,
-    },
     InputFailed {
         generation: u64,
         message: &'static str,
     },
-    FileProgress {
+    TranscriptProgress {
         generation: u64,
-        progress: Option<FileProgress>,
+        progress: Option<TranscriptProgress>,
     },
-    FilePart {
+    TranscriptPart {
         generation: u64,
         text: String,
     },
-    FileFinished {
+    TranscriptFinished {
         generation: u64,
     },
-    Status(&'static str),
     Diagnostic(String),
     Speaking {
         generation: u64,
@@ -133,13 +120,6 @@ pub(crate) struct Commands {
 }
 impl Commands {
     pub(crate) fn send(&self, command: Command) -> Result<(), SendError> {
-        // Preparation never supersedes output. A late capture-start result must
-        // not queue work after cancellation or a read-aloud request.
-        if let Command::PrepareInput { generation } = &command
-            && self.current_input.load(Ordering::Acquire) != *generation
-        {
-            return Ok(());
-        }
         if matches!(
             &command,
             Command::StopListening
@@ -156,7 +136,6 @@ impl Commands {
                 | Command::StopSpeaking
                 | Command::Shutdown
                 | Command::Transcribe { .. }
-                | Command::TranscribeFile { .. }
         ) {
             self.current_output
                 .fetch_add(1, Ordering::AcqRel)
@@ -392,67 +371,6 @@ pub(self) fn finish_input_transcription<T>(
     }
 }
 
-fn transcription(
-    mut input: Option<&mut Input>,
-    generation: u64,
-    wav: &[u8],
-    current: &AtomicU64,
-    events: &Sender<Event>,
-) {
-    if current.load(Ordering::Acquire) != generation {
-        if let Some(input) = input {
-            input.clear();
-        }
-        return;
-    }
-    let _sent = events.send(Event::Status(
-        "Transcribing with native Qwen3-ASR 1.7B. Escape cancels model loading or transcription.",
-    ));
-    let result = input.as_deref_mut().map_or(
-        Err(canary::Failure::Message(
-            "Speech input is unavailable. Open Settings > Voice to review speech setup and try again.",
-        )),
-        |input| input.transcribe(generation, wav, current),
-    );
-    finish_input_transcription(input, generation, current, events, result, |text| {
-        Event::Recognized { generation, text }
-    });
-}
-
-fn prepare_input(
-    input: Option<&mut Input>,
-    generation: u64,
-    current: &AtomicU64,
-    events: &Sender<Event>,
-) {
-    if current.load(Ordering::Acquire) != generation {
-        return;
-    }
-    let result = input.map_or(
-        Err(canary::Failure::Message(
-            "Speech input is unavailable. Open Settings > Voice to review speech setup and try again.",
-        )),
-        |input| {
-            let result = input.prepare(generation, current);
-            if result.is_err() {
-                input.clear();
-            }
-            result
-        },
-    );
-    // Success only prepares the owner. It cannot complete input, emit text or
-    // grant the idle lease reserved for a complete successful transcription.
-    if let Err(canary::Failure::Message(message)) = result
-        && current
-            .compare_exchange(generation, NO_INPUT, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    {
-        let _sent = events.send(Event::InputFailed {
-            generation,
-            message,
-        });
-    }
-}
 fn render(
     output: &mut Output,
     client: Option<&Arc<tts::Client>>,
@@ -579,23 +497,14 @@ fn run(
             })
             | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Envelope {
-                command: Command::PrepareInput { generation },
-                output_generation,
-            }) => {
-                if current_input.load(Ordering::Acquire) != generation
-                    || current_output.load(Ordering::Acquire) != output_generation
-                {
-                    continue;
-                }
-                output = None;
-                warm = None;
-                prepare_input(input.as_mut(), generation, current_input, events);
-            }
-            Ok(Envelope {
-                command: Command::Transcribe { generation, wav },
+                command: Command::Transcribe { generation, source },
                 output_generation,
             }) => {
                 if current_input.load(Ordering::Acquire) != generation {
+                    source.cancel();
+                    if let Some(input) = &mut input {
+                        input.clear();
+                    }
                     continue;
                 }
                 output = None;
@@ -604,7 +513,7 @@ fn run(
                     generation: output_generation,
                     speaking: false,
                 });
-                transcription(input.as_mut(), generation, &wav, current_input, events);
+                stream_input::transcribe(input.as_mut(), generation, source, current_input, events);
             }
             Ok(Envelope {
                 command: Command::StopListening,
@@ -614,33 +523,6 @@ fn run(
                     input.clear();
                 }
                 let _sent = events.send(Event::Listening(false));
-            }
-            Ok(Envelope {
-                command:
-                    Command::TranscribeFile {
-                        generation,
-                        first,
-                        import,
-                    },
-                output_generation,
-            }) => {
-                if current_input.load(Ordering::Acquire) != generation {
-                    continue;
-                }
-                output = None;
-                warm = None;
-                let _sent = events.send(Event::Speaking {
-                    generation: output_generation,
-                    speaking: false,
-                });
-                file_input::transcribe(
-                    input.as_mut(),
-                    generation,
-                    first,
-                    import,
-                    current_input,
-                    events,
-                );
             }
             Ok(Envelope {
                 command:
@@ -1053,7 +935,7 @@ mod tests {
         commands
             .send(Command::Transcribe {
                 generation: 7,
-                wav: Vec::new(),
+                source: crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
             })
             .map_err(io::Error::other)?;
         assert_eq!(current_input.load(Ordering::Acquire), 7);
@@ -1074,23 +956,29 @@ mod tests {
     }
 
     #[test]
-    fn recording_preparation_failure_rejects_queued_audio_and_late_starts() -> io::Result<()> {
+    fn unavailable_input_stream_reports_failure_and_ignores_stale_generation() -> io::Result<()> {
         let current = AtomicU64::new(7);
         let (events, received) = mpsc::channel();
-        super::prepare_input(None, 7, &current, &events);
-        assert_eq!(current.load(Ordering::Acquire), super::NO_INPUT);
+        super::stream_input::transcribe(
+            None,
+            7,
+            crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            &current,
+            &events,
+        );
         assert!(matches!(
             received.try_recv().map_err(io::Error::other)?,
             Event::InputFailed { generation: 7, .. }
         ));
         assert!(received.try_recv().is_err());
-        // A final clip already queued while preparation was in flight must
-        // remain cancelled instead of triggering a second startup attempt.
-        super::transcription(None, 7, &[], &current, &events);
-        assert!(received.try_recv().is_err());
         current.store(8, Ordering::Release);
-        super::prepare_input(None, 7, &current, &events);
-        assert_eq!(current.load(Ordering::Acquire), 8);
+        super::stream_input::transcribe(
+            None,
+            7,
+            crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            &current,
+            &events,
+        );
         assert!(received.try_recv().is_err());
         Ok(())
     }
@@ -1133,7 +1021,13 @@ mod tests {
             warm_until: None,
         };
         let (events, received) = mpsc::channel();
-        super::transcription(Some(&mut input), 41, &[], &AtomicU64::new(42), &events);
+        super::stream_input::transcribe(
+            Some(&mut input),
+            41,
+            crate::audio_stream::AudioSource::single_wav_fixture(Vec::new())?,
+            &AtomicU64::new(42),
+            &events,
+        );
         assert!(input.service.is_none());
         assert!(input.generation.is_none());
         assert!(received.try_recv().is_err());

@@ -371,7 +371,7 @@ impl State {
         // Text-only status should grow with its contents, without
         // reserving the horizontal helper's button-height row.
         if self.dictation_requested
-            && (self.audio_file_notice.is_none() || !self.audio_file_active)
+            && (self.audio_file_notice.is_none() || !self.transcription_active())
             && !self.speech_notice
             && self.help.is_none()
         {

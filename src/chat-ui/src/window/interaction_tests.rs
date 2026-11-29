@@ -1564,11 +1564,11 @@ fn audio_file_progress_cancel_and_rejection_are_visible_in_wide_and_narrow_windo
         let mut chat = harness(size, false);
         let app = &mut chat.state_mut().app;
         app.audio_file_notice = Some("Transcribing audio: 30–60 of 3600 seconds.".to_owned());
-        app.audio_file_active = true;
+        app.transcription_source = Some(crate::audio_stream::InputKind::File);
         app.dictation_requested = true;
         app.dictation_finishing = true;
         app.microphone_generation = Some(7);
-        app.audio_file_progress = Some(speech::FileProgress {
+        app.audio_file_progress = Some(speech::TranscriptProgress {
             start: Duration::from_secs(30),
             end: Duration::from_secs(60),
             total: Duration::from_secs(3600),
@@ -1582,7 +1582,7 @@ fn audio_file_progress_cancel_and_rejection_are_visible_in_wide_and_narrow_windo
         chat.get_by_role_and_label(egui::Role::Button, "Cancel transcription")
             .click();
         chat.run();
-        assert!(!chat.state().app.audio_file_active);
+        assert!(!chat.state().app.file_transcription_active());
         assert_eq!(chat.state().app.input, "Keep draft");
         assert!(chat.state().commands.try_recv().is_err());
         let app = &mut chat.state_mut().app;
@@ -1611,7 +1611,7 @@ fn audio_transcript_modal_stays_bounded_as_a_long_recording_arrives() -> io::Res
         let mut chat = harness(size, false);
         let app = &mut chat.state_mut().app;
         app.audio_file_notice = Some("Recognizing speech in this segment.".into());
-        app.audio_file_active = true;
+        app.transcription_source = Some(crate::audio_stream::InputKind::File);
         app.dictation_requested = true;
         app.dictation_finishing = true;
         app.microphone_generation = Some(7);
@@ -1687,7 +1687,7 @@ fn audio_transcript_modal_stays_bounded_as_a_long_recording_arrives() -> io::Res
         chat.get_by_role_and_label(egui::Role::Button, "Cancel transcription in viewer")
             .click();
         chat.run();
-        assert!(!chat.state().app.audio_file_active);
+        assert!(!chat.state().app.file_transcription_active());
         assert!(chat.state().app.show_audio_transcript);
         assert_eq!(chat.state().app.audio_file_transcript, retained);
         assert_eq!(chat.state().app.input, "Keep draft");
@@ -1705,7 +1705,7 @@ fn audio_transcript_modal_owns_shortcuts_and_completion_requires_review() {
         chat.run();
         let app = &mut chat.state_mut().app;
         app.input = "Keep draft".into();
-        app.audio_file_active = true;
+        app.transcription_source = Some(crate::audio_stream::InputKind::File);
         app.dictation_requested = true;
         app.dictation_finishing = true;
         app.microphone_generation = Some(7);
@@ -1723,14 +1723,14 @@ fn audio_transcript_modal_owns_shortcuts_and_completion_requires_review() {
         assert!(chat.state().commands.try_recv().is_err());
         chat.state_mut()
             .app
-            .speech_event(speech::Event::FileFinished { generation: 7 });
+            .speech_event(speech::Event::TranscriptFinished { generation: 7 });
         // A completion racing the Close/Escape action must also stay a draft.
         chat.key_press(egui::Key::Escape);
         chat.run_steps(2);
         assert!(!chat.state().app.show_audio_transcript);
         let ctx = chat.ctx.clone();
         chat.state_mut().app.flush_voice_transcript(&ctx);
-        assert!(!chat.state().app.audio_file_active);
+        assert!(!chat.state().app.file_transcription_active());
         assert!(chat.state().app.input.contains("Keep draft"));
         assert!(chat.state().app.input.contains("Recognized speech"));
         assert!(chat.state().commands.try_recv().is_err());
@@ -1742,34 +1742,34 @@ fn audio_transcript_modal_owns_shortcuts_and_completion_requires_review() {
 fn audio_file_progress_is_generation_bound_and_metadata_never_finishes_import() {
     let mut chat = harness([620.0, 640.0], false);
     let app = &mut chat.state_mut().app;
-    app.audio_file_active = true;
+    app.transcription_source = Some(crate::audio_stream::InputKind::File);
     app.dictation_requested = true;
     app.dictation_finishing = true;
     app.microphone_generation = Some(7);
-    let progress = speech::FileProgress {
+    let progress = speech::TranscriptProgress {
         start: Duration::from_secs(30),
         end: Duration::from_secs(60),
         total: Duration::from_secs(45),
     };
-    app.speech_event(speech::Event::FileProgress {
+    app.speech_event(speech::Event::TranscriptProgress {
         generation: 7,
         progress: Some(progress),
     });
     assert_eq!(app.audio_file_progress, Some(progress));
-    app.speech_event(speech::Event::FileProgress {
+    app.speech_event(speech::Event::TranscriptProgress {
         generation: 7,
         progress: None,
     });
     assert_eq!(app.audio_file_progress, Some(progress));
-    assert!(app.audio_file_active);
+    assert!(app.file_transcription_active());
     app.cancel_audio_file();
     assert!(app.audio_file_notice.is_none());
     assert!(app.audio_file_progress.is_none());
-    app.speech_event(speech::Event::FileProgress {
+    app.speech_event(speech::Event::TranscriptProgress {
         generation: 7,
         progress: Some(progress),
     });
-    app.speech_event(speech::Event::FileFinished { generation: 7 });
+    app.speech_event(speech::Event::TranscriptFinished { generation: 7 });
     assert!(app.audio_file_notice.is_none());
     assert!(app.pending_voice_transcript.is_none());
     assert!(chat.state().commands.try_recv().is_err());
@@ -2232,7 +2232,7 @@ fn audio_file_completion_leaves_editable_prompt_in_composer_before_send() {
     let mut chat = harness([1180.0, 860.0], false);
     {
         let app = &mut chat.state_mut().app;
-        app.audio_file_active = true;
+        app.transcription_source = Some(crate::audio_stream::InputKind::File);
         app.dictation_requested = true;
         app.dictation_finishing = true;
         app.microphone_generation = Some(7);
@@ -2243,17 +2243,17 @@ fn audio_file_completion_leaves_editable_prompt_in_composer_before_send() {
     let ctx = chat.ctx.clone();
     {
         let app = &mut chat.state_mut().app;
-        app.speech_event(speech::Event::FilePart {
+        app.speech_event(speech::Event::TranscriptPart {
             generation: 7,
             text: "Draft from audio".into(),
         });
-        app.speech_event(speech::Event::FileFinished { generation: 7 });
+        app.speech_event(speech::Event::TranscriptFinished { generation: 7 });
         app.flush_voice_transcript(&ctx);
     }
     chat.run();
 
     assert!(chat.state().commands.try_recv().is_err());
-    assert!(!chat.state().app.audio_file_active);
+    assert!(!chat.state().app.file_transcription_active());
     assert_eq!(chat.state().app.input, "Draft from audio");
 
     let composer = chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message");
