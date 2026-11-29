@@ -353,8 +353,8 @@ fn context_capacity_popover_is_keyboard_accessible_and_scopes_extra_effort()
         .focus();
     chat.key_press(egui::Key::Space);
     chat.run();
-    assert!(chat.query_by_label("Space for this draft").is_some());
-    let extra_effort = "First pass only. Extra effort's later passes add generated notes and drafts and need more room.";
+    assert!(chat.query_by_label("Context window").is_some());
+    let extra_effort = "First pass only; later Extra effort passes need extra room.";
     chat.get_by_label(extra_effort).scroll_to_me();
     chat.run();
     let details = context_details_rect(&chat)?;
@@ -364,7 +364,7 @@ fn context_capacity_popover_is_keyboard_accessible_and_scopes_extra_effort()
     assert!(chat.state().commands.try_recv().is_err());
     chat.key_press(egui::Key::Escape);
     chat.run();
-    assert!(chat.query_by_label("Space for this draft").is_none());
+    assert!(chat.query_by_label("Context window").is_none());
     assert_eq!(chat.state().app.input, "Keep this draft");
     assert!(chat.state().commands.try_recv().is_err());
     Ok(())
@@ -428,16 +428,14 @@ fn context_capacity_escape_closes_details_before_stopping_generation() {
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
-    assert!(chat.query_by_label("Space for this draft").is_some());
+    assert!(chat.query_by_label("Context window").is_some());
     assert!(
-        chat.query_by_label(
-            "Updates when this response finishes. The unfinished turn is not included below."
-        )
-        .is_some()
+        chat.query_by_label("Updates when this response finishes (in-progress turn excluded).")
+            .is_some()
     );
     chat.key_press(egui::Key::Escape);
     chat.run();
-    assert!(chat.query_by_label("Space for this draft").is_none());
+    assert!(chat.query_by_label("Context window").is_none());
     assert!(chat.state().app.model.busy());
     assert!(chat.state().commands.try_recv().is_err());
     chat.key_press(egui::Key::Escape);
@@ -647,6 +645,19 @@ fn footprint_diagnostics_enforce_branch_checkpoint_dedup_and_mapped_bounds()
     Ok(())
 }
 
+fn expand_runtime_memory(chat: &mut Harness<'_, Fixture>, footprint: &PlannerFootprintEstimate) {
+    let header = format!(
+        "Runtime memory · ~{}",
+        format_gib_bytes(footprint.steady_state_physical_bytes)
+    );
+    chat.get_by_role_and_label(egui::Role::DisclosureTriangle, &header)
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::DisclosureTriangle, &header)
+        .click();
+    chat.run();
+}
+
 #[test]
 fn context_details_popover_renders_live_footprint_diagnostic() -> Result<(), &'static str> {
     let mut chat = harness([620.0, 640.0], "Question");
@@ -654,20 +665,30 @@ fn context_details_popover_renders_live_footprint_diagnostic() -> Result<(), &'s
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
-    let expected = format_footprint_diagnostic(
-        &estimate_runtime_footprint(PlannerRuntimeShape {
-            context_tokens: 262_144,
-            weight_packing: WeightPacking::Pq2_0,
-            kv_layout: KvCacheLayout::Rsq4,
-            kv_sharing: KvSharingMode::CowRollback,
-            evictable_mapped_weight_bytes: WeightPacking::Pq2_0.weight_bytes(),
-            npu_resident_arena_bytes: 0,
-            npu_released_host_pq2_bytes: 0,
-            daisyrose_adapter_bytes: 0,
-            branch_checkpoints: 1,
-        })
-        .ok_or("valid default footprint")?,
+    let footprint = estimate_runtime_footprint(PlannerRuntimeShape {
+        context_tokens: 262_144,
+        weight_packing: WeightPacking::Pq2_0,
+        kv_layout: KvCacheLayout::Rsq4,
+        kv_sharing: KvSharingMode::CowRollback,
+        evictable_mapped_weight_bytes: WeightPacking::Pq2_0.weight_bytes(),
+        npu_resident_arena_bytes: 0,
+        npu_released_host_pq2_bytes: 0,
+        daisyrose_adapter_bytes: 0,
+        branch_checkpoints: 1,
+    })
+    .ok_or("valid default footprint")?;
+    let expected = format_footprint_diagnostic(&footprint);
+    let header = format!(
+        "Runtime memory · ~{}",
+        format_gib_bytes(footprint.steady_state_physical_bytes)
     );
+    assert!(
+        chat.query_by_role_and_label(egui::Role::DisclosureTriangle, &header)
+            .is_some()
+    );
+    assert!(chat.query_by_label(expected.as_str()).is_none());
+    expand_runtime_memory(&mut chat, &footprint);
+    assert!(chat.query_by_label("Context details").is_some());
     assert!(chat.query_by_label(expected.as_str()).is_some());
     Ok(())
 }
@@ -723,6 +744,7 @@ fn daisyrose_adapter_footprint_scales_physical_commit_and_formats_diagnostic_cle
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
+    expand_runtime_memory(&mut chat, &stacked);
     let expected_live = format_footprint_diagnostic(&stacked);
     assert!(chat.query_by_label(expected_live.as_str()).is_some());
     Ok(())
@@ -783,6 +805,7 @@ fn footprint_diagnostics_cover_bonsai25_pq2_and_ptq1_variants() -> Result<(), &'
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
+    expand_runtime_memory(&mut chat, &ptq1);
     assert!(
         chat.query_by_label(format_footprint_diagnostic(&ptq1).as_str())
             .is_some()
@@ -821,5 +844,46 @@ fn memory_resolve_cache_invalidates_on_draft_history_and_memory_changes() -> Res
     app.memory.cards[0].enabled = false;
     app.memory_revision = app.memory_revision.wrapping_add(1);
     assert_eq!(app.context_estimate().memory, 0);
+    Ok(())
+}
+
+#[test]
+fn context_details_summary_shows_remaining_overflow_and_reply_limit_suggestion()
+-> Result<(), &'static str> {
+    let mut chat = harness([620.0, 640.0], "Question");
+    chat.state_mut().app.context_tokens = Some(8_192);
+    chat.state_mut().app.output_budget = 3; // 4,096
+    let under_estimate = chat.state_mut().app.context_estimate();
+    assert_eq!(under_estimate.pressure(), Pressure::Comfortable);
+    let under_percent = under_estimate.total.saturating_mul(100) / 8_192;
+    let under_left = format!("~{} left", tokens(under_estimate.remaining()));
+    chat.get_by_role_and_label(egui::Role::Button, "Context")
+        .click();
+    chat.run();
+    assert!(
+        chat.query_by_label(format!("{under_percent}%").as_str())
+            .is_some()
+    );
+    assert!(chat.query_by_label(under_left.as_str()).is_some());
+
+    chat.key_press(egui::Key::Escape);
+    chat.run();
+    // ~5,000 tokens of history: fits with a 2,048-token reply cap, overflows with 4,096.
+    chat.state_mut()
+        .app
+        .commit_history(history(&"word ".repeat(4_000)));
+    chat.run();
+    let over_estimate = chat.state_mut().app.context_estimate();
+    assert_eq!(over_estimate.pressure(), Pressure::Over);
+    assert_eq!(over_estimate.suggested_cap(), Some(2_048));
+    let over_label = format!("~{} over", tokens(over_estimate.overflow()));
+    chat.get_by_role_and_label(egui::Role::Button, "Context")
+        .click();
+    chat.run();
+    assert!(chat.query_by_label(over_label.as_str()).is_some());
+    assert!(
+        chat.query_by_label("A 2,048-token reply limit in Settings frees 2,048 tokens.")
+            .is_some()
+    );
     Ok(())
 }

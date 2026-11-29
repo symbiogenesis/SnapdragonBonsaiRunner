@@ -291,83 +291,142 @@ impl State {
     }
 
     fn context_details(&mut self, ui: &mut egui::Ui, estimate: Estimate, pending: bool) {
-        ui.heading("Space for this draft");
+        let colors = segment_colors(ui.visuals());
+        ui.horizontal(|ui| {
+            ui.label(controls::strong_text(ui, "Context window", 16.0));
+            if !pending && let Some(capacity) = estimate.capacity {
+                let percent = estimate.total.saturating_mul(100) / capacity.max(1);
+                let color = if estimate.pressure() == Pressure::Comfortable {
+                    ui.visuals().weak_text_color()
+                } else {
+                    ui.visuals().warn_fg_color
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(controls::strong_text(ui, format!("{percent}%"), 14.0).color(color));
+                });
+            }
+        });
         ui.label(
-            RichText::new("Estimate · exact token count checked when you send")
+            RichText::new("Estimate · exact count checked on send")
                 .small()
                 .weak(),
         );
         ui.add_space(8.0);
         if estimate.capacity.is_none() {
-            ui.label("Context capacity is available after the model starts.");
+            ui.label(RichText::new("Available after the model starts.").small());
         } else if pending {
             ui.label(
-                "Updates when this response finishes. The unfinished turn is not included below.",
+                RichText::new("Updates when this response finishes (in-progress turn excluded).")
+                    .small(),
             );
-        } else {
-            ui.label(format!(
-                "~{} of {} tokens reserved",
-                tokens(estimate.total),
-                tokens(estimate.capacity.unwrap_or_default())
-            ));
-        }
-        capacity_meter(ui, estimate);
-        ui.add_space(8.0);
-        egui::Grid::new("context-breakdown")
-            .num_columns(2)
-            .min_row_height(20.0)
-            .spacing([18.0, 4.0])
-            .show(ui, |ui| {
-                for (label, amount, approximate) in [
-                    ("Completed history & reasoning", estimate.history, true),
-                    ("This draft & message framing", estimate.draft, true),
-                    ("Pinned & active memory", estimate.memory, true),
-                    ("Extra effort planning", estimate.workflow, true),
-                    ("Reply limit (includes thinking)", estimate.output, false),
-                    ("Safety reserve", context::RESERVE_TOKENS, false),
-                ] {
-                    if amount == 0
-                        && matches!(label, "Extra effort planning" | "Pinned & active memory")
-                    {
-                        continue;
-                    }
-                    ui.label(RichText::new(label).small());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        } else if let Some(capacity) = estimate.capacity {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "~{} / {} tokens",
+                        tokens(estimate.total),
+                        tokens(capacity)
+                    ))
+                    .small(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if estimate.overflow() > 0 {
                         ui.label(
-                            RichText::new(format!(
-                                "{}{}",
-                                if approximate { "~" } else { "" },
-                                tokens(amount)
-                            ))
-                            .small(),
+                            RichText::new(format!("~{} over", tokens(estimate.overflow())))
+                                .small()
+                                .color(ui.visuals().warn_fg_color),
                         );
-                    });
-                    ui.end_row();
-                }
+                    } else {
+                        let color = if estimate.pressure() == Pressure::Near {
+                            ui.visuals().warn_fg_color
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        ui.label(
+                            RichText::new(format!("~{} left", tokens(estimate.remaining())))
+                                .small()
+                                .color(color),
+                        );
+                    }
+                });
             });
-        ui.add_space(8.0);
-        if !pending && estimate.overflow() == 0 {
-            ui.label(format!(
-                "About {} tokens of headroom after the reply reservation.",
-                tokens(estimate.remaining())
-            ));
         }
-        ui.label(RichText::new("Language and formatting affect tokenization. This estimate can be high or low; it does not guarantee that a request fits.").small().weak());
+        ui.add_space(4.0);
+        capacity_meter(ui, estimate);
+        ui.add_space(10.0);
+        for (label, amount, approximate, color) in [
+            (
+                "History & reasoning",
+                estimate.history,
+                true,
+                colors.history,
+            ),
+            ("Draft & framing", estimate.draft, true, colors.prompt),
+            ("Active memory", estimate.memory, true, colors.prompt),
+            (
+                "Extra effort (pass 1)",
+                estimate.workflow,
+                true,
+                colors.prompt,
+            ),
+            (
+                "Reply limit (with thinking)",
+                estimate.output,
+                false,
+                colors.output,
+            ),
+            (
+                "Safety reserve",
+                context::RESERVE_TOKENS,
+                false,
+                colors.reserve,
+            ),
+        ] {
+            if amount == 0 && matches!(label, "Active memory" | "Extra effort (pass 1)") {
+                continue;
+            }
+            breakdown_row(ui, label, amount, approximate, color);
+        }
         if self.extra_effort {
-            ui.label("First pass only. Extra effort's later passes add generated notes and drafts and need more room.");
-        }
-        ui.label(RichText::new("Reply limits are in Settings → Response → Advanced response controls. Changing them keeps your conversation and draft. Message actions use their own prompts.").small().weak());
-        if estimate.output > 1_024 {
+            ui.add_space(6.0);
             ui.label(
-                RichText::new(format!(
-                    "Choosing a 1,024-token reply instead leaves {} more tokens for your prompt. The reply limit includes thinking.",
-                    tokens(estimate.output - 1_024)
-                ))
+                RichText::new("First pass only; later Extra effort passes need extra room.")
+                    .small(),
+            );
+        }
+        if !pending && estimate.pressure() != Pressure::Comfortable {
+            ui.add_space(8.0);
+            if let Some(suggested) = estimate.suggested_cap() {
+                let suggested_usize = usize::try_from(suggested).unwrap_or(0);
+                let freed = estimate.output.saturating_sub(suggested_usize);
+                ui.label(
+                    RichText::new(format!(
+                        "A {}-token reply limit in Settings frees {} tokens.",
+                        tokens(suggested_usize),
+                        tokens(freed)
+                    ))
+                    .small()
+                    .color(ui.visuals().warn_fg_color),
+                );
+                ui.add_space(6.0);
+            }
+            self.context_actions(ui);
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Reply limit: Settings → Response (keeps chat & draft).")
                 .small()
                 .weak(),
-            );
-        }
-        ui.label(RichText::new("Capacity is selected when the model starts. Closing memory-heavy apps before the next model start or Retry may leave room for a larger window. This model's current capacity stays fixed.").small().weak());
+        );
+        ui.label(
+            RichText::new(
+                "Window size is set on startup; close heavy apps before restarting for more.",
+            )
+            .small()
+            .weak(),
+        );
         let daisyrose_adapter_bytes = if self.daisyrose_available {
             self.daisyrose_max_rank
                 .and_then(npu_friendly_daisyrose_adapter_bytes)
@@ -388,18 +447,23 @@ impl State {
                 branch_checkpoints: 1,
             })
         {
-            ui.label(
-                RichText::new(format_footprint_diagnostic(&footprint))
-                    .small()
-                    .weak(),
-            );
-        }
-        if !pending && estimate.pressure() != Pressure::Comfortable {
-            if estimate.suggested_cap().is_some() {
-                ui.label("A smaller reply limit could leave more room for this message.");
-            }
-            ui.add_space(8.0);
-            self.context_actions(ui);
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(
+                RichText::new(format!(
+                    "Runtime memory · ~{}",
+                    format_gib_bytes(footprint.steady_state_physical_bytes)
+                ))
+                .small()
+                .weak(),
+            )
+            .id_salt("context-runtime-memory")
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format_footprint_diagnostic(&footprint))
+                        .small()
+                        .weak(),
+                );
+            });
         }
     }
 
@@ -482,6 +546,49 @@ fn context_ring(
     }
 }
 
+struct SegmentColors {
+    history: egui::Color32,
+    prompt: egui::Color32,
+    output: egui::Color32,
+    reserve: egui::Color32,
+}
+
+fn segment_colors(visuals: &egui::Visuals) -> SegmentColors {
+    let accent = visuals.selection.bg_fill;
+    SegmentColors {
+        history: visuals.weak_text_color(),
+        prompt: accent,
+        output: accent.gamma_multiply(0.55),
+        reserve: visuals.text_color(),
+    }
+}
+
+fn breakdown_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    amount: usize,
+    approximate: bool,
+    color: egui::Color32,
+) {
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::empty());
+        if ui.is_rect_visible(dot_rect) {
+            ui.painter().circle_filled(dot_rect.center(), 3.0, color);
+        }
+        ui.label(RichText::new(label).small());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{}{}",
+                    if approximate { "~" } else { "" },
+                    tokens(amount)
+                ))
+                .small(),
+            );
+        });
+    });
+}
+
 fn capacity_meter(ui: &mut egui::Ui, estimate: Estimate) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::empty());
@@ -498,13 +605,17 @@ fn capacity_meter(ui: &mut egui::Ui, estimate: Estimate) {
     let Some(capacity) = estimate.capacity else {
         return;
     };
-    let accent = ui.visuals().selection.bg_fill;
+    let colors = segment_colors(ui.visuals());
+    let prompt_tokens = estimate
+        .draft
+        .saturating_add(estimate.memory)
+        .saturating_add(estimate.workflow);
     let mut used = 0_usize;
     for (amount, color) in [
-        (estimate.history, ui.visuals().weak_text_color()),
-        (estimate.draft.saturating_add(estimate.workflow), accent),
-        (estimate.output, accent.gamma_multiply(0.55)),
-        (context::RESERVE_TOKENS, ui.visuals().text_color()),
+        (estimate.history, colors.history),
+        (prompt_tokens, colors.prompt),
+        (estimate.output, colors.output),
+        (context::RESERVE_TOKENS, colors.reserve),
     ] {
         let start = used.min(capacity);
         used = used.saturating_add(amount);

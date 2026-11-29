@@ -253,14 +253,14 @@ fn thinking_and_context_popups_replace_each_other() {
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
-    assert!(chat.query_by_label("Space for this draft").is_some());
+    assert!(chat.query_by_label("Context window").is_some());
     open_thinking(&mut chat);
-    assert!(chat.query_by_label("Space for this draft").is_none());
+    assert!(chat.query_by_label("Context window").is_none());
     chat.get_by_role_and_label(egui::Role::Button, "Context")
         .click();
     chat.run();
     assert!(chat.query_by_label("Thinking options").is_none());
-    assert!(chat.query_by_label("Space for this draft").is_some());
+    assert!(chat.query_by_label("Context window").is_some());
     assert!(chat.state().commands.try_recv().is_err());
 }
 
