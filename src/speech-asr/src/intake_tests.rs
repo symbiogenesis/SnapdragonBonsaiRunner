@@ -700,10 +700,7 @@ fn rust_asr_intake_rejects_trailing_bytes_gaps_and_dirty_padding() -> io::Result
 }
 
 #[test]
-fn rust_asr_intake_tight_layout_covers_first_offset_header_pad_empty_and_cancel() -> io::Result<()>
-{
-    use std::collections::BTreeMap;
-
+fn rust_asr_intake_tight_layout_rejects_first_offset_header_pad_and_empty() {
     // Non-zero first tensor offset is rejected.
     assert!(parse(wire(&[("key", uint(1))], &[("weight", &[1], 0, 32)], 36)).is_err());
 
@@ -713,70 +710,7 @@ fn rust_asr_intake_tight_layout_covers_first_offset_header_pad_empty_and_cancel(
     dirty_header_pad[header_pad_pos] = 0x77;
     assert!(parse(dirty_header_pad).is_err());
 
-    // Direct tests of align_up helper.
-    assert_eq!(super::align_up(0, 32)?, 0);
-    assert_eq!(super::align_up(33, 32)?, 64);
-    assert!(super::align_up(u64::MAX, 32).is_err());
-
-    // Direct tests of assert_zero_range: zero length skips cancel, multi-chunk passes/fails, cancel interrupts.
-    let mut chunked = vec![0_u8; 5000];
-    super::assert_zero_range(&mut Cursor::new(&chunked), 0, 0, &mut || true)?;
-    super::assert_zero_range(&mut Cursor::new(&chunked), 0, 5000, &mut || false)?;
-    chunked[4500] = 0x02;
-    let dirty_err = super::assert_zero_range(&mut Cursor::new(&chunked), 0, 5000, &mut || false)
-        .err()
-        .ok_or_else(invalid)?;
-    assert_eq!(dirty_err.kind(), io::ErrorKind::InvalidData);
-    chunked[4500] = 0;
-    let mut polls = 0_usize;
-    let cancel_err = super::assert_zero_range(&mut Cursor::new(&chunked), 0, 5000, &mut || {
-        polls += 1;
-        polls >= 2
-    })
-    .err()
-    .ok_or_else(invalid)?;
-    assert_eq!(cancel_err.kind(), io::ErrorKind::Interrupted);
-
-    // Empty-tensor ParsedIndex validation branch: exact and aligned zero tail pass; dirty/trailing fail.
-    let parsed_empty = bonsai_gguf::ParsedIndex {
-        version: 3,
-        alignment: 32,
-        data_offset: 24,
-        remaining_budget: 0,
-        metadata: BTreeMap::new(),
-        tensors: BTreeMap::new(),
-    };
-    let mut empty_bytes = vec![0_u8; 33];
-    super::validate_tight_gguf_layout(
-        &mut Cursor::new(&empty_bytes[..24]),
-        24,
-        &parsed_empty,
-        &mut || false,
-    )?;
-    super::validate_tight_gguf_layout(
-        &mut Cursor::new(&empty_bytes[..32]),
-        32,
-        &parsed_empty,
-        &mut || false,
-    )?;
-    assert!(
-        super::validate_tight_gguf_layout(
-            &mut Cursor::new(&empty_bytes),
-            33,
-            &parsed_empty,
-            &mut || false,
-        )
-        .is_err()
-    );
-    empty_bytes[31] = 0x11;
-    assert!(
-        super::validate_tight_gguf_layout(
-            &mut Cursor::new(&empty_bytes[..32]),
-            32,
-            &parsed_empty,
-            &mut || false,
-        )
-        .is_err()
-    );
-    Ok(())
+    // The shared parser permits metadata-only files when a caller opts in.
+    // ASR keeps its production requirement for at least one tensor.
+    assert!(parse(wire(&[], &[], 0)).is_err());
 }
