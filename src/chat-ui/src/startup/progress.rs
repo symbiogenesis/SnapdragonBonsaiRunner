@@ -73,7 +73,8 @@ fn status(report: Report, data: &Path) -> Option<Status> {
     if !matches!(report.schema_version, 1 | 2)
         || !matches!(
             report.stage.as_str(),
-            "model" | "adapter" | "mmproj" | "daisyrose-lora" | "runtime" | "ready"
+            "model" | "adapter" | "mmproj" | "daisyrose-lora" | "residual-direction" | "runtime"
+                | "ready"
         )
         || report.message.is_empty()
         || report.message.len() > 512
@@ -90,6 +91,10 @@ fn status(report: Report, data: &Path) -> Option<Status> {
             "adapter" => (Activity::Checking, "Preparing model adapter files…"),
             "mmproj" => (Activity::Checking, "Preparing Swift vision encoder files…"),
             "daisyrose-lora" => (Activity::Checking, "Preparing DaisyRose adapter files…"),
+            "residual-direction" => (
+                Activity::Checking,
+                "Preparing Orca residual direction files…",
+            ),
             _ => (Activity::Checking, "Preparing Swift model files…"),
         };
         (activity, message.to_owned(), None)
@@ -246,6 +251,26 @@ mod tests {
             Some((
                 Activity::Checking,
                 "Preparing DaisyRose adapter files…".into()
+            ))
+        );
+        let mut residual = make();
+        residual.stage = "residual-direction".into();
+        residual.message = "Downloading Orca residual direction…".into();
+        assert!(status(residual, &data).is_some());
+        let residual_legacy = Report {
+            schema_version: 1,
+            stage: "residual-direction".into(),
+            message: "Checking Orca direction files…".into(),
+            kind: None,
+            activity: None,
+            artifact_path: None,
+            expected_bytes: None,
+        };
+        assert_eq!(
+            status(residual_legacy, &data).map(|parsed| (parsed.activity, parsed.message)),
+            Some((
+                Activity::Checking,
+                "Preparing Orca residual direction files…".into()
             ))
         );
         let mut unknown = make();

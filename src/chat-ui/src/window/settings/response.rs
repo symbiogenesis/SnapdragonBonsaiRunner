@@ -115,6 +115,13 @@ impl State {
                     );
                     self.daisyrose_customized |= daisyrose_changed;
                     self.recovery_dirty |= daisyrose_changed;
+                    let residual_changed = residual_projection_preferences(
+                        ui,
+                        &mut self.residual_projection,
+                        !self.model.busy(),
+                    );
+                    self.residual_projection.customized |= residual_changed;
+                    self.recovery_dirty |= residual_changed;
                     ui.add_space(12.0);
                     ui.separator();
                     self.recovery_dirty |= cognitive_preferences(
@@ -300,6 +307,82 @@ fn daisyrose_preferences(
     ui.label(RichText::new(help.as_ref()).small().weak());
     if available && let Some(summary) = loaded_daisyrose_summary(max_rank, sha256_prefix) {
         ui.label(RichText::new(summary).small().weak());
+    }
+    changed
+}
+
+fn residual_projection_preferences(
+    ui: &mut egui::Ui,
+    state: &mut crate::window::ResidualProjectionState,
+    editable: bool,
+) -> bool {
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(controls::strong_text(ui, "Orca residual projection", 15.0));
+    ui.label(
+        RichText::new(
+            "Optional runtime output-space projection layered atop base weights and DaisyRose without modifying stored weights.",
+        )
+        .small()
+        .weak(),
+    );
+    ui.add_space(8.0);
+    let available = state.readiness.available;
+    let mut changed = ui
+        .add_enabled_ui(editable && available, |ui| {
+            ui.checkbox(&mut state.enabled, "Enable Orca residual projection")
+                .changed()
+        })
+        .inner;
+    changed |= ui
+        .add_enabled_ui(editable && available && state.enabled, |ui| {
+            ui.add(
+                egui::Slider::new(&mut state.scale, 0.0..=2.0)
+                    .step_by(0.1)
+                    .fixed_decimals(1)
+                    .text("Orca scale"),
+            )
+            .changed()
+        })
+        .inner;
+    changed |= ui
+        .add_enabled_ui(editable && available && state.enabled, |ui| {
+            ui.checkbox(&mut state.norm_preserving, "Preserve residual norm")
+                .changed()
+        })
+        .inner;
+    let tenths = state.readiness.default_scale_tenths;
+    let help: std::borrow::Cow<'static, str> = if !available {
+        std::borrow::Cow::Borrowed(
+            "Unavailable for this launch (requires Prism v0.1.42+, configured direction, and not opted out with --no-residual-direction).",
+        )
+    } else if state.enabled {
+        std::borrow::Cow::Owned(format!(
+            "0 disables projection. Default scale: {}.{}. Norm preservation {}. Applies to your next response.",
+            tenths / 10,
+            tenths % 10,
+            if state.readiness.default_norm_preserving {
+                "on"
+            } else {
+                "off"
+            },
+        ))
+    } else {
+        std::borrow::Cow::Owned(format!(
+            "Disabled for this conversation (opt-in default: {} at scale {}.{}). Enable Orca residual projection above to adjust its scale.",
+            if state.readiness.default_enabled {
+                "on"
+            } else {
+                "off"
+            },
+            tenths / 10,
+            tenths % 10,
+        ))
+    };
+    ui.label(RichText::new(help.as_ref()).small().weak());
+    if available && let Some(prefix) = state.readiness.sha256_prefix.as_deref() {
+        ui.label(RichText::new(format!("Verified direction: {prefix}")).small().weak());
     }
     changed
 }

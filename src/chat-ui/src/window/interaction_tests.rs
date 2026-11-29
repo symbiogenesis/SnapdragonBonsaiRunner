@@ -703,6 +703,76 @@ fn daisyrose_promoted_readiness_enables_fresh_and_new_conversations_without_clob
 }
 
 #[test]
+fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
+    let mut chat = harness([1180.0, 960.0], false);
+    assert!(!chat.state().app.residual_projection.readiness.available);
+    assert!(!chat.state().app.residual_projection.enabled);
+    assert!((chat.state().app.residual_projection.scale - 1.0).abs() < f32::EPSILON);
+    assert!(chat.state().app.residual_projection.norm_preserving);
+
+    chat.state_mut().app.model = ModelLifecycle::Preparing;
+    chat.state_mut().app.model_event(
+        Event::ResidualProjectionAvailable(client::ResidualProjectionReadiness {
+            available: true,
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+            sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+        }),
+    );
+    chat.state_mut().app.model_event(Event::Ready);
+    chat.run();
+
+    assert!(chat.state().app.residual_projection.readiness.available);
+    assert!(!chat.state().app.residual_projection.enabled);
+
+    chat.state_mut().app.show_settings = true;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::DisclosureTriangle, "Advanced response controls")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::DisclosureTriangle, "Advanced response controls")
+        .click();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable Orca residual projection")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable Orca residual projection")
+        .click();
+    chat.run();
+    assert!(chat.state().app.residual_projection.enabled);
+
+    chat.get_by_role_and_label(egui::Role::Slider, "Orca scale")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Slider, "Orca scale")
+        .focus();
+    chat.run();
+    chat.key_press(egui::Key::ArrowRight);
+    chat.run();
+    let selected_scale = chat.state().app.residual_projection.scale;
+    assert!((selected_scale - 1.1).abs() < 0.01);
+
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Preserve residual norm")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Preserve residual norm")
+        .click();
+    chat.run();
+    assert!(!chat.state().app.residual_projection.norm_preserving);
+
+    chat.state_mut().app.show_settings = false;
+    chat.state_mut().app.input = "Test Orca turn".to_owned();
+    chat.state_mut().app.submit();
+    assert!(matches!(
+        chat.state().commands.try_recv(),
+        Ok(Command::Send { residual_projection, .. })
+            if (residual_projection.scale - selected_scale).abs() < f32::EPSILON
+                && !residual_projection.norm_preserving
+    ));
+}
+
+#[test]
 fn accessible_chat_controls_handle_enter_and_shift_enter() {
     let mut menu = harness([760.0, 800.0], false);
     menu.get_by_role_and_label(egui::Role::Button, "Conversation menu")

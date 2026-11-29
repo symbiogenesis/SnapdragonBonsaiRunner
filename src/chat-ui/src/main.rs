@@ -213,6 +213,8 @@ fn configuration_for_family(
     let mut require_broker_pipe = false;
     let mut daisyrose_lora = None;
     let mut no_daisyrose_lora = false;
+    let mut residual_direction = None;
+    let mut no_residual_direction = false;
     let mut no_mmproj = false;
     let mut bonsai25_variant = None;
     let mut native_engine = None;
@@ -237,6 +239,15 @@ fn configuration_for_family(
                 )?);
             }
             Some("--no-daisyrose-lora") if !no_daisyrose_lora => no_daisyrose_lora = true,
+            Some("--residual-direction") if residual_direction.is_none() => {
+                residual_direction = Some(next_path(
+                    &mut args,
+                    "An Orca residual direction file path is required.",
+                )?);
+            }
+            Some("--no-residual-direction") if !no_residual_direction => {
+                no_residual_direction = true;
+            }
             Some("--no-mmproj") if !no_mmproj => no_mmproj = true,
             Some("--bonsai-2-5") if bonsai25_variant.is_none() => {
                 bonsai25_variant = Some(next_str(
@@ -426,7 +437,7 @@ fn configuration_for_family(
             }
             _ => {
                 return Err(
-                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--no-mmproj] [--bonsai-2-5 pq2|ptq1] [--native-engine|--publisher-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
+                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1] [--native-engine|--publisher-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
                 );
             }
         }
@@ -490,6 +501,12 @@ fn configuration_for_family(
     if daisyrose_lora.is_some() && !native_engine {
         return Err("DaisyRose multi-rank LoRA requires --native-engine.");
     }
+    if no_residual_direction && residual_direction.is_some() {
+        return Err("--no-residual-direction cannot be combined with --residual-direction.");
+    }
+    if residual_direction.is_some() && !native_engine {
+        return Err("Orca residual projection requires --native-engine.");
+    }
     if bonsai25_variant.is_some() && !native_engine {
         return Err("--bonsai-2-5 requires --native-engine.");
     }
@@ -551,6 +568,8 @@ fn configuration_for_family(
         require_broker_pipe,
         daisyrose_lora,
         no_daisyrose_lora,
+        residual_direction,
+        no_residual_direction,
         no_mmproj,
         bonsai25_variant,
         native_engine,
@@ -624,6 +643,13 @@ fn validate_configuration(
             .map_err(|_| "Use an existing expanded absolute DaisyRose LoRA GGUF path.")?;
         if daisyrose_path.to_str().is_none() || !daisyrose_path.is_file() {
             return Err("The DaisyRose multi-rank LoRA GGUF must be an existing Unicode file.");
+        }
+    }
+    if let Some(residual_path) = &config.residual_direction {
+        bonsai_windows_credentials::validate_external_path(residual_path)
+            .map_err(|_| "Use an existing expanded absolute Orca residual direction path.")?;
+        if residual_path.to_str().is_none() || !residual_path.is_file() {
+            return Err("The Orca residual direction file must be an existing Unicode file.");
         }
     }
     if config.frontend_port < 1024
@@ -1313,13 +1339,44 @@ mod tests {
         no_daisy.push("--no-daisyrose-lora".into());
         assert!(configuration(no_daisy).is_err());
 
-        let mut publisher_daisy = args;
+        let mut publisher_daisy = args.clone();
         publisher_daisy.extend([
             OsString::from("--publisher-engine"),
             OsString::from("--daisyrose-lora"),
             daisy_gguf.as_os_str().to_owned(),
         ]);
         assert!(configuration(publisher_daisy).is_err());
+
+        let residual_dir = directory.join("orca-direction.gguf");
+        fs::write(&residual_dir, b"GGUF")?;
+        let mut with_residual = args.clone();
+        with_residual.extend([
+            OsString::from("--native-engine"),
+            OsString::from("--residual-direction"),
+            residual_dir.as_os_str().to_owned(),
+        ]);
+        let parsed_residual = configuration(with_residual.clone()).map_err(io::Error::other)?;
+        assert_eq!(parsed_residual.residual_direction.as_ref(), Some(&residual_dir));
+        assert!(!parsed_residual.no_residual_direction);
+        let mut conflict_residual = with_residual.clone();
+        conflict_residual.push("--no-residual-direction".into());
+        assert!(configuration(conflict_residual).is_err());
+        let mut no_residual = args.clone();
+        no_residual.extend([
+            OsString::from("--native-engine"),
+            OsString::from("--no-residual-direction"),
+        ]);
+        let parsed_no_residual = configuration(no_residual.clone()).map_err(io::Error::other)?;
+        assert!(parsed_no_residual.no_residual_direction);
+        assert!(parsed_no_residual.residual_direction.is_none());
+        let mut publisher_residual = args;
+        publisher_residual.extend([
+            OsString::from("--publisher-engine"),
+            OsString::from("--residual-direction"),
+            residual_dir.as_os_str().to_owned(),
+        ]);
+        assert!(configuration(publisher_residual).is_err());
+        fs::remove_file(residual_dir)?;
         // Neither mode requires adapter bytes at UI parsing time; the broker
         // verifies the selected artifacts before creating an inference process.
         assert!(!directory.join("adapters").exists());

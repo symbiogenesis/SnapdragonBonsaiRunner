@@ -187,6 +187,27 @@ fn runtime_description(config: &Config) -> String {
     }
 }
 
+/// Per-conversation and readiness state for Orca runtime residual-stream projection.
+pub(super) struct ResidualProjectionState {
+    pub(super) enabled: bool,
+    pub(super) scale: f32,
+    pub(super) norm_preserving: bool,
+    pub(super) customized: bool,
+    pub(super) readiness: client::ResidualProjectionReadiness,
+}
+
+impl Default for ResidualProjectionState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scale: client::DEFAULT_RESIDUAL_PROJECTION_SCALE,
+            norm_preserving: client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+            customized: false,
+            readiness: client::ResidualProjectionReadiness::default(),
+        }
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent broker, audio and presentation state is explicit."
@@ -274,6 +295,7 @@ struct State {
     daisyrose_max_rank: Option<u16>,
     daisyrose_sha256_prefix: Option<String>,
     daisyrose_customized: bool,
+    residual_projection: ResidualProjectionState,
     cognitive: client::CognitiveOptions,
     cognitive_controls_available: bool,
     memory: crate::context_cards::MemoryStore,
@@ -467,6 +489,7 @@ impl State {
             daisyrose_max_rank: None,
             daisyrose_sha256_prefix: None,
             daisyrose_customized: false,
+            residual_projection: ResidualProjectionState::default(),
             cognitive: client::CognitiveOptions::default(),
             cognitive_controls_available: false,
             memory: crate::context_cards::MemoryStore::default(),
@@ -556,6 +579,7 @@ impl State {
         state.daisyrose_available = false;
         state.daisyrose_max_rank = None;
         state.daisyrose_sha256_prefix = None;
+        state.residual_projection.readiness = client::ResidualProjectionReadiness::default();
         state.record(&format!(
             "Swift Bonsai {}. Data directory: {}",
             env!("CARGO_PKG_VERSION"),
@@ -732,6 +756,11 @@ impl State {
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
         self.daisyrose_sha256_prefix = None;
+        self.residual_projection.readiness.default_enabled = false;
+        self.residual_projection.readiness.default_scale_tenths = 10;
+        self.residual_projection.readiness.default_norm_preserving =
+            client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING;
+        self.residual_projection.readiness.sha256_prefix = None;
         if !speech_pending {
             self.attach_speech_configuration(&config);
         }
@@ -753,6 +782,10 @@ impl State {
         self.daisyrose_available = config.daisyrose_lora.is_some();
         self.daisyrose_max_rank = None;
         self.daisyrose_sha256_prefix = None;
+        self.residual_projection.readiness = client::ResidualProjectionReadiness {
+            available: config.residual_direction.is_some(),
+            ..client::ResidualProjectionReadiness::default()
+        };
     }
 
     fn apply_speech_flags(&mut self, config: &Config) {
@@ -852,6 +885,7 @@ impl State {
         self.daisyrose_default_scale_tenths = 0;
         self.daisyrose_max_rank = None;
         self.daisyrose_sha256_prefix = None;
+        self.residual_projection.readiness = client::ResidualProjectionReadiness::default();
     }
 
     pub(super) fn set_draft_attachments(
@@ -990,6 +1024,7 @@ impl State {
         let system_appendix = memory.pinned_appendix.map(std::sync::Arc::<str>::from);
         let turn_appendix = memory.triggered_appendix.map(std::sync::Arc::<str>::from);
         self.daisyrose_customized = true;
+        self.residual_projection.customized = true;
         if self
             .commands
             .send(Command::Send {
@@ -1000,6 +1035,7 @@ impl State {
                 auto_continue: self.auto_continue,
                 enable_thinking: self.enable_thinking,
                 daisyrose_scale: self.effective_daisyrose_scale(),
+                residual_projection: self.effective_residual_projection(),
                 cognitive: self.cognitive,
                 system_appendix,
                 turn_appendix,
@@ -1740,6 +1776,33 @@ impl State {
                 {
                     self.daisyrose_enabled = true;
                     self.daisyrose_scale = readiness.default_scale();
+                }
+            }
+            Event::ResidualProjectionAvailable(readiness) => {
+                let normalized_sha = if readiness.available {
+                    readiness
+                        .sha256_prefix
+                        .as_deref()
+                        .and_then(client::valid_daisyrose_sha256_prefix)
+                } else {
+                    None
+                };
+                self.residual_projection.readiness = client::ResidualProjectionReadiness {
+                    sha256_prefix: normalized_sha,
+                    ..readiness
+                };
+                if self.residual_projection.readiness.available
+                    && !self.residual_projection.customized
+                    && self.committed.is_empty()
+                    && self.transcript.messages.is_empty()
+                    && !self.residual_projection.enabled
+                {
+                    self.residual_projection.enabled =
+                        self.residual_projection.readiness.default_enabled;
+                    self.residual_projection.scale =
+                        self.residual_projection.readiness.default_scale();
+                    self.residual_projection.norm_preserving =
+                        self.residual_projection.readiness.default_norm_preserving;
                 }
             }
             Event::CognitiveControlsAvailable(available) => {
@@ -4063,6 +4126,8 @@ mod startup_tests {
             require_broker_pipe: false,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            residual_direction: None,
+            no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
             native_engine: false,
@@ -4190,6 +4255,8 @@ mod startup_tests {
                 require_broker_pipe: false,
                 daisyrose_lora: None,
                 no_daisyrose_lora: false,
+                residual_direction: None,
+                no_residual_direction: false,
                 no_mmproj: false,
                 bonsai25_variant: None,
                 native_engine: true,

@@ -1270,6 +1270,7 @@ mod tests {
             max_completion_tokens,
             enable_thinking: false,
             daisyrose_scale: None,
+            residual_projection: None,
             cognitive: CognitiveOptions::default(),
             cognitive_controls: true,
             reset_on_cancel: true,

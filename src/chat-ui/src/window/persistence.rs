@@ -123,6 +123,9 @@ struct OwnedSnapshot {
     output_budget: usize,
     daisyrose_enabled: bool,
     daisyrose_scale: f32,
+    residual_projection_enabled: bool,
+    residual_projection_scale: f32,
+    residual_projection_norm_preserving: bool,
     cognitive: client::CognitiveOptions,
     status: String,
     warning: bool,
@@ -145,6 +148,9 @@ impl OwnedSnapshot {
             output_budget: saved.output_budget,
             daisyrose_enabled: saved.daisyrose_enabled,
             daisyrose_scale: saved.daisyrose_scale,
+            residual_projection_enabled: saved.residual_projection_enabled,
+            residual_projection_scale: saved.residual_projection_scale,
+            residual_projection_norm_preserving: saved.residual_projection_norm_preserving,
             cognitive: saved.cognitive,
             status: saved.status.clone(),
             warning: saved.warning,
@@ -352,6 +358,7 @@ impl State {
     fn prepare_workspace_snapshot_job(&self) -> io::Result<WorkspaceSnapshotJob> {
         const LIMIT: usize = 8 * 1024 * 1024;
         if !client::valid_daisyrose_scale(self.daisyrose_scale)
+            || !client::valid_residual_projection_scale(self.residual_projection.scale)
             || !self.memory.valid()
             || !valid_parts(
                 &self.transcript,
@@ -447,6 +454,9 @@ impl State {
                 output_budget: self.output_budget,
                 daisyrose_enabled: self.daisyrose_enabled,
                 daisyrose_scale: self.daisyrose_scale,
+                residual_projection_enabled: self.residual_projection.enabled,
+                residual_projection_scale: self.residual_projection.scale,
+                residual_projection_norm_preserving: self.residual_projection.norm_preserving,
                 cognitive: self.cognitive,
                 status: self.status.clone(),
                 warning: self.warning,
@@ -821,6 +831,7 @@ impl SavedWorkspace {
 
 fn valid_snapshot(saved: &ConversationSnapshot) -> bool {
     client::valid_daisyrose_scale(saved.daisyrose_scale)
+        && client::valid_residual_projection_scale(saved.residual_projection_scale)
         && valid_parts(
             &saved.transcript,
             &saved.input,
@@ -1188,6 +1199,19 @@ fn salvage_snapshot(
         .and_then(|scale| serde_json::from_value::<f32>(scale.clone()).ok())
         .filter(|scale| client::valid_daisyrose_scale(*scale))
         .unwrap_or(default_daisyrose_scale);
+    let residual_projection_enabled = object
+        .get("residual_projection_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let residual_projection_scale = object
+        .get("residual_projection_scale")
+        .and_then(|scale| serde_json::from_value::<f32>(scale.clone()).ok())
+        .filter(|scale| client::valid_residual_projection_scale(*scale))
+        .unwrap_or(client::DEFAULT_RESIDUAL_PROJECTION_SCALE);
+    let residual_projection_norm_preserving = object
+        .get("residual_projection_norm_preserving")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING);
     let cognitive = object
         .get("cognitive")
         .map(salvage_cognitive)
@@ -1220,6 +1244,9 @@ fn salvage_snapshot(
         _legacy_abliteration_scale: None,
         daisyrose_enabled,
         daisyrose_scale,
+        residual_projection_enabled,
+        residual_projection_scale,
+        residual_projection_norm_preserving,
         cognitive,
         status,
         status_detail: String::new(),
@@ -1903,6 +1930,53 @@ mod tests {
             serde_json::json!(null),
         ] {
             legacy["active"]["daisyrose_scale"] = invalid;
+            assert!(
+                restored
+                    .restore_workspace(&serde_json::to_vec(&legacy).map_err(io::Error::other)?)
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn residual_projection_recovery_defaults_cleanly_and_validates_scales() -> io::Result<()> {
+        let mut original = state();
+        original.residual_projection.enabled = true;
+        original.residual_projection.scale = 1.4;
+        original.residual_projection.norm_preserving = false;
+        let bytes = original.workspace_bytes()?;
+        let mut restored = state();
+        restored.restore_workspace(&bytes)?;
+        assert!(restored.residual_projection.enabled);
+        assert!((restored.residual_projection.scale - 1.4).abs() < f32::EPSILON);
+        assert!(!restored.residual_projection.norm_preserving);
+
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let active_obj = legacy["active"]
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("active object"))?;
+        active_obj.remove("residual_projection_enabled");
+        active_obj.remove("residual_projection_scale");
+        active_obj.remove("residual_projection_norm_preserving");
+        restored.restore_workspace(&serde_json::to_vec(&legacy).map_err(io::Error::other)?)?;
+        assert!(!restored.residual_projection.enabled);
+        assert!(
+            (restored.residual_projection.scale - client::DEFAULT_RESIDUAL_PROJECTION_SCALE).abs()
+                < f32::EPSILON
+        );
+        assert_eq!(
+            restored.residual_projection.norm_preserving,
+            client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING
+        );
+
+        for invalid in [
+            serde_json::json!(-0.1),
+            serde_json::json!(2.1),
+            serde_json::json!(null),
+        ] {
+            legacy["active"]["residual_projection_scale"] = invalid;
             assert!(
                 restored
                     .restore_workspace(&serde_json::to_vec(&legacy).map_err(io::Error::other)?)

@@ -622,6 +622,8 @@ mod tests {
             require_broker_pipe: false,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            residual_direction: None,
+            no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
             native_engine: true,

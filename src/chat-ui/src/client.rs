@@ -155,6 +155,8 @@ If the user explicitly asks to inspect raw SVG markup or source code, use a ```x
 For all ordinary requests, respond normally without emitting an ```svg block.";
 
 pub(crate) const DEFAULT_DAISYROSE_SCALE: f32 = 0.0;
+pub(crate) const DEFAULT_RESIDUAL_PROJECTION_SCALE: f32 = 1.0;
+pub(crate) const DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING: bool = true;
 
 pub(crate) fn valid_adapter_scale(scale: f32) -> bool {
     scale.is_finite() && (0.0..=2.0).contains(&scale)
@@ -164,7 +166,19 @@ pub(crate) const fn default_daisyrose_scale() -> f32 {
     DEFAULT_DAISYROSE_SCALE
 }
 
+pub(crate) const fn default_residual_projection_scale() -> f32 {
+    DEFAULT_RESIDUAL_PROJECTION_SCALE
+}
+
+pub(crate) const fn default_residual_projection_norm_preserving() -> bool {
+    DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING
+}
+
 pub(crate) fn valid_daisyrose_scale(scale: f32) -> bool {
+    valid_adapter_scale(scale)
+}
+
+pub(crate) fn valid_residual_projection_scale(scale: f32) -> bool {
     valid_adapter_scale(scale)
 }
 
@@ -199,6 +213,54 @@ impl DaisyRoseReadiness {
             f32::from(self.default_scale_tenths) / 10.0
         } else {
             DEFAULT_DAISYROSE_SCALE
+        }
+    }
+}
+
+/// Per-request Orca runtime residual-stream projection controls sent when available.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub(crate) struct ResidualProjectionRequest {
+    pub(crate) scale: f32,
+    pub(crate) norm_preserving: bool,
+}
+
+impl Default for ResidualProjectionRequest {
+    fn default() -> Self {
+        Self {
+            scale: 0.0,
+            norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+        }
+    }
+}
+
+/// Broker-reported Orca runtime residual projection readiness, defaults, and verified identity.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResidualProjectionReadiness {
+    pub(crate) available: bool,
+    pub(crate) default_enabled: bool,
+    pub(crate) default_scale_tenths: u8,
+    pub(crate) default_norm_preserving: bool,
+    pub(crate) sha256_prefix: Option<String>,
+}
+
+impl Default for ResidualProjectionReadiness {
+    fn default() -> Self {
+        Self {
+            available: false,
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+            sha256_prefix: None,
+        }
+    }
+}
+
+impl ResidualProjectionReadiness {
+    pub(crate) fn default_scale(&self) -> f32 {
+        if self.available {
+            f32::from(self.default_scale_tenths) / 10.0
+        } else {
+            DEFAULT_RESIDUAL_PROJECTION_SCALE
         }
     }
 }
@@ -405,6 +467,8 @@ pub(crate) struct Config {
     pub(crate) require_broker_pipe: bool,
     pub(crate) daisyrose_lora: Option<PathBuf>,
     pub(crate) no_daisyrose_lora: bool,
+    pub(crate) residual_direction: Option<PathBuf>,
+    pub(crate) no_residual_direction: bool,
     pub(crate) no_mmproj: bool,
     pub(crate) bonsai25_variant: Option<Bonsai25Variant>,
     pub(crate) native_engine: bool,
@@ -561,6 +625,7 @@ pub(crate) enum Command {
         auto_continue: bool,
         enable_thinking: bool,
         daisyrose_scale: f32,
+        residual_projection: ResidualProjectionRequest,
         cognitive: CognitiveOptions,
         system_appendix: Option<Arc<str>>,
         turn_appendix: Option<Arc<str>>,
@@ -581,6 +646,7 @@ pub(crate) enum Event {
     ContextCapacity(usize),
     VisionAvailable(bool),
     DaisyRoseAvailable(DaisyRoseReadiness),
+    ResidualProjectionAvailable(ResidualProjectionReadiness),
     CognitiveControlsAvailable(bool),
     Ready,
     Text(String),
@@ -821,6 +887,8 @@ struct ChatRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     daisyrose_scale: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    residual_projection: Option<ResidualProjectionRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_budget: Option<u32>,
@@ -857,6 +925,7 @@ struct ResponseOptions {
     max_completion_tokens: u32,
     enable_thinking: bool,
     daisyrose_scale: Option<f32>,
+    residual_projection: Option<ResidualProjectionRequest>,
     cognitive: CognitiveOptions,
     cognitive_controls: bool,
     reset_on_cancel: bool,
@@ -1046,6 +1115,16 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     if let Some(path) = config.daisyrose_lora.as_deref().and_then(|p| p.to_str()) {
         arguments.extend(["--daisyrose-lora".into(), path.to_owned()]);
     }
+    if config.no_residual_direction {
+        arguments.push("--no-residual-direction".into());
+    }
+    if let Some(path) = config
+        .residual_direction
+        .as_deref()
+        .and_then(|p| p.to_str())
+    {
+        arguments.extend(["--residual-direction".into(), path.to_owned()]);
+    }
     if config.no_mmproj {
         arguments.push("--no-mmproj".into());
     }
@@ -1191,7 +1270,7 @@ fn serve_broker(
     history: &mut Vec<Message>,
     spec: &ToolProcessSpec,
 ) -> Result<()> {
-    let (key, context_tokens, vision_available, daisyrose, cognitive_controls) = wait_ready(
+    let ready = wait_ready(
         broker,
         config,
         commands,
@@ -1199,10 +1278,18 @@ fn serve_broker(
         &spec.stdout,
         &spec.stderr,
     )?;
+    let key = ready.key;
+    let context_tokens = ready.context_tokens;
+    let vision_available = ready.vision_available;
+    let daisyrose = ready.daisyrose;
+    let residual = ready.residual;
+    let cognitive_controls = ready.cognitive_controls;
     notify(events, Event::ContextCapacity(context_tokens))?;
     notify(events, Event::VisionAvailable(vision_available))?;
     let daisyrose_available = daisyrose.available;
     notify(events, Event::DaisyRoseAvailable(daisyrose))?;
+    let residual_available = residual.available;
+    notify(events, Event::ResidualProjectionAvailable(residual))?;
     notify(
         events,
         Event::CognitiveControlsAvailable(cognitive_controls),
@@ -1233,6 +1320,7 @@ fn serve_broker(
                 auto_continue,
                 enable_thinking,
                 daisyrose_scale,
+                residual_projection,
                 cognitive,
                 system_appendix,
                 turn_appendix,
@@ -1253,10 +1341,12 @@ fn serve_broker(
                     images,
                 });
                 let daisyrose_scale = daisyrose_available.then_some(daisyrose_scale);
+                let residual_projection = residual_available.then_some(residual_projection);
                 let options = ResponseOptions {
                     max_completion_tokens,
                     enable_thinking,
                     daisyrose_scale,
+                    residual_projection,
                     cognitive,
                     cognitive_controls,
                     reset_on_cancel: config.native_engine,
@@ -1323,6 +1413,15 @@ fn serve_broker(
     }
 }
 
+struct ReadyMetadata {
+    key: RetainedCredential,
+    context_tokens: usize,
+    vision_available: bool,
+    daisyrose: DaisyRoseReadiness,
+    residual: ResidualProjectionReadiness,
+    cognitive_controls: bool,
+}
+
 fn wait_ready(
     broker: &OwnedProcess,
     config: &Config,
@@ -1330,7 +1429,7 @@ fn wait_ready(
     history: &mut Vec<Message>,
     stdout_path: &Path,
     stderr_path: &Path,
-) -> Result<(RetainedCredential, usize, bool, DaisyRoseReadiness, bool)> {
+) -> Result<ReadyMetadata> {
     let until = Instant::now() + STARTUP_TIMEOUT;
     let mut poll_step = 0_usize;
     loop {
@@ -1345,15 +1444,22 @@ fn wait_ready(
                 available: config.daisyrose_lora.is_some(),
                 ..DaisyRoseReadiness::default()
             });
+            let residual = residual_projection_status(&output)?.unwrap_or_else(|| {
+                ResidualProjectionReadiness {
+                    available: config.residual_direction.is_some(),
+                    ..ResidualProjectionReadiness::default()
+                }
+            });
             let cognitive_controls = cognitive_controls_declaration(&output)?.unwrap_or(false);
             let key = read_api_key(&config.evidence, &directory)?;
-            return Ok((
+            return Ok(ReadyMetadata {
                 key,
                 context_tokens,
                 vision_available,
                 daisyrose,
+                residual,
                 cognitive_controls,
-            ));
+            });
         }
         if broker
             .try_wait()
@@ -1628,6 +1734,17 @@ fn input_modalities(output: &[u8]) -> Result<Option<bool>> {
     )
 }
 
+fn parse_scale_tenths(scale: &str) -> Option<u8> {
+    let [whole, b'.', frac] = scale.as_bytes() else {
+        return None;
+    };
+    if !(b'0'..=b'2').contains(whole) || !frac.is_ascii_digit() {
+        return None;
+    }
+    let tenths = (*whole - b'0') * 10 + (*frac - b'0');
+    (tenths <= 20).then_some(tenths)
+}
+
 fn daisyrose_adapter(output: &[u8]) -> Result<Option<DaisyRoseReadiness>> {
     parse_unique_complete_line(
         output,
@@ -1640,45 +1757,108 @@ fn daisyrose_adapter(output: &[u8]) -> Result<Option<DaisyRoseReadiness>> {
             if let Some(rest) = value.strip_prefix("available, default scale ") {
                 let mut parts = rest.split(", ");
                 if let Some(scale) = parts.next()
-                    && let [whole, b'.', frac] = scale.as_bytes()
-                    && (b'0'..=b'2').contains(whole)
-                    && frac.is_ascii_digit()
+                    && let Some(tenths) = parse_scale_tenths(scale)
                 {
-                    let tenths = (*whole - b'0') * 10 + (*frac - b'0');
-                    if tenths <= 20 {
-                        let mut max_rank = None;
-                        let mut sha256_prefix = None;
-                        for part in parts {
-                            if let Some(rank_str) = part.strip_prefix("rank ")
-                                && max_rank.is_none()
-                                && let Ok(rank) = rank_str.parse::<u16>()
-                                && (1..=64).contains(&rank)
-                            {
-                                max_rank = Some(rank);
-                            } else if let Some(sha_str) = part.strip_prefix("sha256 ")
-                                && sha256_prefix.is_none()
-                                && sha_str.len() <= 64
-                                && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
-                            {
-                                sha256_prefix = Some(prefix);
-                            } else {
-                                return Err(Failure::Message(
-                                    "The broker reported an unsupported DaisyRose adapter status.",
-                                ));
-                            }
+                    let mut max_rank = None;
+                    let mut sha256_prefix = None;
+                    for part in parts {
+                        if let Some(rank_str) = part.strip_prefix("rank ")
+                            && max_rank.is_none()
+                            && let Ok(rank) = rank_str.parse::<u16>()
+                            && (1..=64).contains(&rank)
+                        {
+                            max_rank = Some(rank);
+                        } else if let Some(sha_str) = part.strip_prefix("sha256 ")
+                            && sha256_prefix.is_none()
+                            && sha_str.len() <= 64
+                            && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
+                        {
+                            sha256_prefix = Some(prefix);
+                        } else {
+                            return Err(Failure::Message(
+                                "The broker reported an unsupported DaisyRose adapter status.",
+                            ));
                         }
-                        return Ok(DaisyRoseReadiness {
-                            available: true,
-                            default_scale_tenths: tenths,
-                            max_rank,
-                            sha256_prefix,
-                        });
                     }
+                    return Ok(DaisyRoseReadiness {
+                        available: true,
+                        default_scale_tenths: tenths,
+                        max_rank,
+                        sha256_prefix,
+                    });
                 }
             }
             Err(Failure::Message(
                 "The broker reported an unsupported DaisyRose adapter status.",
             ))
+        },
+    )
+}
+
+fn parse_on_off(raw: &str) -> Option<bool> {
+    match raw {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjectionReadiness>> {
+    const ERR: Failure = Failure::Message(
+        "The broker reported an unsupported Orca residual projection status.",
+    );
+    parse_unique_complete_line(
+        output,
+        "Orca residual projection: ",
+        "The broker reported Orca residual projection status more than once.",
+        |value| {
+            if value == "unavailable" {
+                return Ok(ResidualProjectionReadiness::default());
+            }
+            let Some(rest) = value.strip_prefix("available, ") else {
+                return Err(ERR);
+            };
+            let mut parts = rest.split(", ");
+            let Some(default_enabled) = parts
+                .next()
+                .and_then(|part| part.strip_prefix("default "))
+                .and_then(parse_on_off)
+            else {
+                return Err(ERR);
+            };
+            let Some(tenths) = parts
+                .next()
+                .and_then(|part| part.strip_prefix("default scale "))
+                .and_then(parse_scale_tenths)
+            else {
+                return Err(ERR);
+            };
+            let Some(default_norm_preserving) = parts
+                .next()
+                .and_then(|part| part.strip_prefix("norm preserving "))
+                .and_then(parse_on_off)
+            else {
+                return Err(ERR);
+            };
+            let mut sha256_prefix = None;
+            for part in parts {
+                if let Some(sha_str) = part.strip_prefix("sha256 ")
+                    && sha256_prefix.is_none()
+                    && sha_str.len() <= 64
+                    && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
+                {
+                    sha256_prefix = Some(prefix);
+                } else {
+                    return Err(ERR);
+                }
+            }
+            Ok(ResidualProjectionReadiness {
+                available: true,
+                default_enabled,
+                default_scale_tenths: tenths,
+                default_norm_preserving,
+                sha256_prefix,
+            })
         },
     )
 }
@@ -1911,6 +2091,14 @@ fn serialize_request_with_options(
             "Choose a DaisyRose scale between 0 and 2.",
         ));
     }
+    if options
+        .residual_projection
+        .is_some_and(|rp| !valid_residual_projection_scale(rp.scale))
+    {
+        return Err(Failure::Rejected(
+            "Choose an Orca residual projection scale between 0 and 2.",
+        ));
+    }
     if !(1..=4096).contains(&options.max_completion_tokens) {
         return Err(Failure::Rejected(
             "Choose an output budget between 1 and 4,096 tokens.",
@@ -1947,6 +2135,7 @@ fn serialize_request_with_options(
             stream: true,
             enable_thinking: options.enable_thinking,
             daisyrose_scale: options.daisyrose_scale,
+            residual_projection: options.residual_projection,
             reasoning_effort: cognitive.reasoning_effort,
             reasoning_budget: cognitive.reasoning_budget,
             temperature: cognitive.temperature,
@@ -2497,6 +2686,8 @@ mod tests {
             require_broker_pipe: false,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            residual_direction: None,
+            no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
             native_engine: false,
@@ -2665,6 +2856,8 @@ mod tests {
             require_broker_pipe: true,
             daisyrose_lora: None,
             no_daisyrose_lora: false,
+            residual_direction: None,
+            no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
             native_engine: true,
@@ -2872,6 +3065,63 @@ mod tests {
                 .iter()
                 .any(|arg| arg == "--no-daisyrose-lora")
         );
+
+        let mut with_residual = publisher_runtime_config();
+        with_residual.residual_direction = Some(r"C:\adapters\orca-direction.gguf".into());
+        assert!(
+            runtime_arguments(&with_residual)
+                .array_windows()
+                .any(|pair| *pair == ["--residual-direction", r"C:\adapters\orca-direction.gguf"])
+        );
+        let mut without_residual = publisher_runtime_config();
+        without_residual.no_residual_direction = true;
+        assert!(
+            runtime_arguments(&without_residual)
+                .iter()
+                .any(|arg| arg == "--no-residual-direction")
+        );
+
+        let residual_req_body = super::serialize_request_with_options(
+            &history,
+            &super::ResponseOptions {
+                max_completion_tokens: 4096,
+                residual_projection: Some(super::ResidualProjectionRequest {
+                    scale: 1.0,
+                    norm_preserving: true,
+                }),
+                ..super::ResponseOptions::default()
+            },
+        )?;
+        let residual_req: serde_json::Value = serde_json::from_slice(&residual_req_body)
+            .map_err(|_| Failure::Message("invalid residual projection request JSON"))?;
+        assert_eq!(residual_req["residual_projection"]["scale"], serde_json::json!(1.0));
+        assert_eq!(residual_req["residual_projection"]["norm_preserving"], serde_json::json!(true));
+        let omitted_req_body = super::serialize_request_with_options(
+            &history,
+            &super::ResponseOptions {
+                max_completion_tokens: 4096,
+                ..super::ResponseOptions::default()
+            },
+        )?;
+        let omitted_req: serde_json::Value = serde_json::from_slice(&omitted_req_body)
+            .map_err(|_| Failure::Message("invalid omitted residual JSON"))?;
+        assert!(omitted_req.get("residual_projection").is_none());
+        for invalid_scale in [-0.1, 2.1, f32::NAN, f32::INFINITY] {
+            assert!(matches!(
+                super::serialize_request_with_options(
+                    &history,
+                    &super::ResponseOptions {
+                        max_completion_tokens: 4096,
+                        residual_projection: Some(super::ResidualProjectionRequest {
+                            scale: invalid_scale,
+                            norm_preserving: false,
+                        }),
+                        ..super::ResponseOptions::default()
+                    },
+                ),
+                Err(Failure::Rejected(_))
+            ));
+        }
         Ok(())
     }
     use std::io::{self, Read};
@@ -3741,6 +3991,7 @@ mod tests {
                     auto_continue: false,
                     enable_thinking: false,
                     daisyrose_scale: super::DEFAULT_DAISYROSE_SCALE,
+                    residual_projection: super::ResidualProjectionRequest::default(),
                     cognitive: super::CognitiveOptions::default(),
                     system_appendix: None,
                     turn_appendix: None,
@@ -4119,6 +4370,70 @@ mod tests {
         assert!(
             daisyrose_adapter(
                 b"DaisyRose adapter: unavailable\nDaisyRose adapter: available, default scale 1.0\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn startup_residual_projection_recognizes_available_flags_and_unavailable() {
+        use super::{ResidualProjectionReadiness, residual_projection_status};
+
+        assert_eq!(
+            residual_projection_status(b"Orca residual projection: unavailable\r\n"),
+            Ok(Some(ResidualProjectionReadiness::default()))
+        );
+        let full_sha = format!("9f3201aa4b1c{}", "d".repeat(52));
+        let line = format!(
+            "Orca residual projection: available, default off, default scale 1.0, norm preserving on, sha256 {full_sha}\n"
+        );
+        assert_eq!(
+            residual_projection_status(line.as_bytes()),
+            Ok(Some(ResidualProjectionReadiness {
+                available: true,
+                default_enabled: false,
+                default_scale_tenths: 10,
+                default_norm_preserving: true,
+                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+            }))
+        );
+        assert_eq!(
+            residual_projection_status(
+                b"Orca residual projection: available, default on, default scale 1.3, norm preserving off\n"
+            ),
+            Ok(Some(ResidualProjectionReadiness {
+                available: true,
+                default_enabled: true,
+                default_scale_tenths: 13,
+                default_norm_preserving: false,
+                sha256_prefix: None,
+            }))
+        );
+        assert_eq!(
+            residual_projection_status(b"Context tokens: 8192\n"),
+            Ok(None)
+        );
+        for invalid in [
+            "",
+            "available",
+            "available, default maybe, default scale 1.0, norm preserving on",
+            "available, default off, default scale 2.1, norm preserving on",
+            "available, default off, default scale 1.0, norm preserving yes",
+            "available, default off, default scale 1.0, norm preserving on, bogus 1",
+            "available, default off, default scale 1.0, norm preserving on, sha256 short",
+            "unavailable ",
+        ] {
+            assert!(
+                residual_projection_status(
+                    format!("Orca residual projection: {invalid}\n").as_bytes()
+                )
+                .is_err(),
+                "expected rejection for {invalid:?}"
+            );
+        }
+        assert!(
+            residual_projection_status(
+                b"Orca residual projection: unavailable\nOrca residual projection: unavailable\n"
             )
             .is_err()
         );

@@ -332,6 +332,9 @@ impl State {
             self.output_budget,
             self.daisyrose_enabled,
             self.daisyrose_scale,
+            self.residual_projection.enabled,
+            self.residual_projection.scale,
+            self.residual_projection.norm_preserving,
         );
         self.stop_speech();
         self.cancel_attachment_import();
@@ -354,8 +357,12 @@ impl State {
             self.output_budget,
             self.daisyrose_enabled,
             self.daisyrose_scale,
+            self.residual_projection.enabled,
+            self.residual_projection.scale,
+            self.residual_projection.norm_preserving,
         ) = settings;
         self.daisyrose_customized = true;
+        self.residual_projection.customized = true;
         if let Some(answer) = self.committed.last() {
             self.last_answer = answer.content.to_string();
             self.answer_complete = true;

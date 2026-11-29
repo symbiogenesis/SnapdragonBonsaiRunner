@@ -42,6 +42,12 @@ pub(super) struct ConversationSnapshot {
     #[serde(default = "client::default_daisyrose_scale")]
     pub(super) daisyrose_scale: f32,
     #[serde(default)]
+    pub(super) residual_projection_enabled: bool,
+    #[serde(default = "client::default_residual_projection_scale")]
+    pub(super) residual_projection_scale: f32,
+    #[serde(default = "client::default_residual_projection_norm_preserving")]
+    pub(super) residual_projection_norm_preserving: bool,
+    #[serde(default)]
     pub(super) cognitive: client::CognitiveOptions,
     pub(super) status: String,
     #[serde(skip)]
@@ -116,6 +122,41 @@ impl State {
         }
     }
 
+    pub(super) const fn residual_projection_default_enabled(&self) -> bool {
+        self.residual_projection.readiness.available
+            && self.residual_projection.readiness.default_enabled
+    }
+
+    pub(super) fn residual_projection_default_scale(&self) -> f32 {
+        if self.residual_projection.readiness.available {
+            self.residual_projection.readiness.default_scale()
+        } else {
+            client::DEFAULT_RESIDUAL_PROJECTION_SCALE
+        }
+    }
+
+    pub(super) const fn residual_projection_default_norm_preserving(&self) -> bool {
+        if self.residual_projection.readiness.available {
+            self.residual_projection.readiness.default_norm_preserving
+        } else {
+            client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING
+        }
+    }
+
+    pub(super) const fn effective_residual_projection(&self) -> client::ResidualProjectionRequest {
+        let scale = if self.residual_projection.readiness.available
+            && self.residual_projection.enabled
+        {
+            self.residual_projection.scale
+        } else {
+            0.0
+        };
+        client::ResidualProjectionRequest {
+            scale,
+            norm_preserving: self.residual_projection.norm_preserving,
+        }
+    }
+
     pub(super) fn update_worker_conversation(&mut self, command: Command) {
         // Startup and generation consume history commands without applying them.
         // Coalesce navigation until the worker can accept the selected history.
@@ -168,6 +209,9 @@ impl State {
             _legacy_abliteration_scale: None,
             daisyrose_enabled: self.daisyrose_enabled,
             daisyrose_scale: self.daisyrose_scale,
+            residual_projection_enabled: self.residual_projection.enabled,
+            residual_projection_scale: self.residual_projection.scale,
+            residual_projection_norm_preserving: self.residual_projection.norm_preserving,
             cognitive: self.cognitive,
             status: if self.model.ready() {
                 self.status.clone()
@@ -219,6 +263,11 @@ impl State {
         self.daisyrose_enabled = self.daisyrose_default_enabled();
         self.daisyrose_scale = self.daisyrose_default_scale();
         self.daisyrose_customized = false;
+        self.residual_projection.enabled = self.residual_projection_default_enabled();
+        self.residual_projection.scale = self.residual_projection_default_scale();
+        self.residual_projection.norm_preserving =
+            self.residual_projection_default_norm_preserving();
+        self.residual_projection.customized = false;
         self.cognitive = client::CognitiveOptions::default();
         self.place_composer_cursor(0);
         self.focus_composer = true;
@@ -244,6 +293,10 @@ impl State {
         self.daisyrose_enabled = snapshot.daisyrose_enabled;
         self.daisyrose_scale = snapshot.daisyrose_scale;
         self.daisyrose_customized = true;
+        self.residual_projection.enabled = snapshot.residual_projection_enabled;
+        self.residual_projection.scale = snapshot.residual_projection_scale;
+        self.residual_projection.norm_preserving = snapshot.residual_projection_norm_preserving;
+        self.residual_projection.customized = true;
         self.cognitive = snapshot.cognitive;
         // Loading/failure status belongs to the model, not a saved transcript.
         if self.model.ready() {
@@ -394,6 +447,18 @@ impl State {
         std::mem::swap(&mut self.output_budget, &mut saved.output_budget);
         std::mem::swap(&mut self.daisyrose_enabled, &mut saved.daisyrose_enabled);
         std::mem::swap(&mut self.daisyrose_scale, &mut saved.daisyrose_scale);
+        std::mem::swap(
+            &mut self.residual_projection.enabled,
+            &mut saved.residual_projection_enabled,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.scale,
+            &mut saved.residual_projection_scale,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.norm_preserving,
+            &mut saved.residual_projection_norm_preserving,
+        );
         std::mem::swap(&mut self.cognitive, &mut saved.cognitive);
         std::mem::swap(&mut self.status, &mut saved.status);
         std::mem::swap(&mut self.status_detail, &mut saved.status_detail);
