@@ -1055,12 +1055,17 @@ impl<'a> ContinuationState<'a> {
             return Err(err);
         }
 
+        // A transport failure can arrive while the seam filter still holds
+        // valid deltas. Release those deltas for transcript recovery, while
+        // propagating the failure so the turn remains interrupted.
+        if matches!(&outcome, Ok(_) | Err(Failure::Message(_))) {
+            filter.finish(&mut |clean| {
+                emitted_chunk.push_str(clean);
+                self.stitched_text.push_str(clean);
+                events.stream_text(Cow::Borrowed(clean), false, commands)
+            })?;
+        }
         let (raw_msg, completion) = outcome?;
-        filter.finish(&mut |clean| {
-            emitted_chunk.push_str(clean);
-            self.stitched_text.push_str(clean);
-            events.stream_text(Cow::Borrowed(clean), false, commands)
-        })?;
         Ok((raw_msg, completion, emitted_chunk))
     }
 
@@ -1443,6 +1448,32 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn continuation_keeps_a_buffered_partial_delta_after_disconnect() {
+        let (_sender, commands) = mpsc::channel();
+        let (events, incoming) = event_channel();
+        let mut attempts = 0;
+        let disconnected = Failure::Message("Local stream disconnected.");
+        let outcome = continue_after_token_limit(
+            &[user_msg("Keep working")],
+            assistant_msg("First part.", None),
+            &default_options(512),
+            32_768,
+            PromptReuse::Latest,
+            &commands,
+            &events,
+            |_, text, _| {
+                attempts += 1;
+                text(Cow::Borrowed(" Short tail"))?;
+                Err(disconnected)
+            },
+            no_wait,
+        );
+        assert_eq!(outcome.err(), Some(disconnected));
+        assert_eq!(attempts, 1);
+        assert_eq!(collect_streamed(&incoming).0, " Short tail");
     }
 
     fn user_msg(content: &str) -> Message {
