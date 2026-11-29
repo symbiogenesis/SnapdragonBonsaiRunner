@@ -349,6 +349,32 @@ or attestations. Missing reviews/native evidence stay pending; known regressions
 The scorer enables no serving profile, and daily security and broader creative/comfort
 gates remain separate.
 
+## Orca runtime residual projection (opt-in)
+
+Rather than merging static rank-1 LoRA weights into `Bonsai 2.5` (which suffers `4.58%–12.08%`
+ternary trit drift and grouped `ssm_out` mismatch), native Rust inference (`Prism v0.1.42+`)
+supports Orca's unit `5120`-dim direction (`directions/refusal_dir_fp32.bin`, `20,480` bytes,
+Apache-2.0, pinned in [swift-lora.direction.json](../config/swift-lora.direction.json)) as a
+zero-weight-edit runtime output projection `y' = y - alpha * (y · d) * d` with optional exact L2
+norm preservation, stacking orthogonally atop `DaisyRose` (`MultiRankAdapter`) and `NariQ`.
+
+- **Opt-in default:** `runtimeProjection` keeps `defaultEnabled: false` (`Bonsai 2.5`) and
+  `defaultEnabledNariq: false` (`NariQ`), with opt-in defaults `defaultScaleTenths: 10` (`alpha = 1.0`)
+  and `defaultNormPreserving: true` across `[0, 2]`.
+- **Provisioning & CLI:** `bonsai-tools provision --json (@{ operation = 'residual-direction'; dataDirectory = "$env:LOCALAPPDATA/SwiftBonsai2" } | ConvertTo-Json -Compress)`
+  stages and verifies `refusal_dir_fp32.bin`; `bonsai-chat`, `bonsai-broker`, `bonsai-tools chat`,
+  and `Start-Chat.ps1` expose `--residual-direction <ABS_FILE>` / `--no-residual-direction`
+  (`-ResidualDirection` / `-NoResidualDirection`). Passing `--residual-direction` against a
+  pinned `< 0.1.42` runtime is rejected fail-closed at startup.
+- **Settings UI:** Native `bonsai-chat` Settings exposes `Enable Orca residual projection`, `Orca scale`
+  (`0.0–2.0`), and `Preserve residual norm`, forwarding `"residual_projection"` per turn only when
+  reported available by the broker.
+- **X2 vetting & open gates:** X2 Trial #1 passed `0.0` bit-exact parity (`8/8` digests, `maxAbsDiff = 0.0`),
+  64-layer direction probe (late peak `L58 = 0.022814`), and `:1.0:np` rollback (`4/4` tokens),
+  while Arm 4 was blocked at startup `stage=memory` (`11.2 GiB` avail vs `14.1 GiB` `vmmemWSL`); see
+  [orca-residual-projection-x2-vet](evidence/orca-residual-projection-x2-vet.md). Promoting to default-on
+  requires pinning `v0.1.42+` and completing Arm 4 + blind `DR-G2` A/B qualification with `>= 16 GiB` free RAM.
+
 ## Future native low-rank steering adapters
 
 While legacy `bonsai-abliterate-lora.gguf` is off by default on Bonsai 2.5, the same

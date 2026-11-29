@@ -874,6 +874,19 @@ nor editing the available Abliteration factors.
   and ordinary controls before selecting a direction/LP fit. Compare constant
   steering at the same site, preserve the original activation basis and qualify
   held-out complete answers, composition, state and resources before serving.
+- [ ] **Orca runtime residual projection (opt-in landed; default promotion pending `v0.1.42+` & X2 Arm 4 / `DR-G2`).**
+  Runtime output-space projection (`y' = y - alpha * (y · d) * d`, optional exact L2 norm
+  preservation, orthogonal atop `DaisyRose` + `NariQ`) is implemented across Prism (`8be54ed`,
+  CPU + Adreno Vulkan) and Runner (`ac7c7d01`, `91434805`, `59474d44`, `6cad9fc1`:
+  `config/swift-lora.direction.json` `runtimeProjection`, `bonsai-cpu-policy`, `bonsai-broker`
+  `v0.1.42` gate & `/v1/models` identity, `bonsai-tools` `residual-direction` provisioning +
+  CLI/PowerShell flags, and `bonsai-chat` native Settings controls). X2 Trial #1 passed `0.0`
+  bit-exact parity, 64-layer direction probe (`peak L58 = 0.022814`), and `:1.0:np` rollback
+  while Arm 4 hit a startup `stage=memory` block (`11.2 GiB` free RAM while `vmmemWSL` held
+  `14.1 GiB`; [orca-residual-projection-x2-vet](docs/evidence/orca-residual-projection-x2-vet.md)).
+  `defaultEnabled` and `defaultEnabledNariq` stay `false` (opt-in defaults: `alpha = 1.0`,
+  `normPreserving = true`) until `Prism v0.1.42+` is pinned and Arm 4 + blind `DR-G2` A/B pass
+  with `>= 16 GiB` free host RAM on Bonsai 2.5 (+ DaisyRose) and NariQ, plus owning CI.
 - [ ] Audit pinned opt-in/rollback-only Orca rank-1 abliteration (128 sites, `scale 1.3`
   via `--use-abliterate-lora` or `--use-original-pq2` / `--publisher-engine` rollback)
   for Qwen3.8-27B coding/reasoning self-correction regressions (`Abliterlitics` / `Heretic`
