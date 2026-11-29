@@ -17,9 +17,12 @@ ZIP disables defaults and enables only `deflate-flate2-zlib-rs`. Bounded custom
 extraction remains necessary; upstream hardening does not replace Runner policy.
 
 [The source-checks audit job](../.github/workflows/source-checks.yml) runs for relevant
-main pushes, weekly and manually. Pinned cargo-audit checks both lockfiles against
-fresh RustSec advisories; vulnerabilities/yanks fail, while maintenance notices
-remain visible without blanket ignores.
+main pushes, weekly and manually. Pinned cargo-audit checks both Runner lockfiles
+and the third-party packages in the lockfile at the exact
+[distributed Prism source commit](../config/prism-inference.lock.json) against
+fresh RustSec advisories. Vulnerabilities and yanked packages fail the job, and
+maintenance notices remain visible. The Prism checkout uses only its lockfile
+and verifies that `HEAD` matches the bundle pin before auditing it.
 
 ## Dependency footprint and duplication
 

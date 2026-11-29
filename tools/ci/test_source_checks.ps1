@@ -14,6 +14,7 @@ $changes = [ordered]@{
     manifest_and_docs = @('src/broker/Cargo.toml', 'docs/guide.md')
     toolchain = @('.github/actions/rust-toolchain/action.yml')
     sdk_lock = @('tools/hexagon/sdk-reader/Cargo.lock')
+    prism_lock = @('config/prism-inference.lock.json')
     nested_lock = @('tools/future-reader/Cargo.lock')
     lock_named_doc = @('docs/Cargo.lock.md')
     base_only = @('src/base-only.rs')
@@ -134,6 +135,7 @@ $cases = [ordered]@{
     }
     nested_lockfile_selects_independent_audit = {
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main sdk_lock) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main prism_lock) $false $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main nested_lock) $false $false $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main lock_named_doc) $false $true $false
     }
@@ -154,6 +156,19 @@ $cases = [ordered]@{
         Assert-CiSet @($commands | ForEach-Object { $_.Groups[1].Value }) @('Cargo.lock', 'tools/hexagon/sdk-reader/Cargo.lock')
         Assert-Ci ($audit.Contains('        id: workspace-audit')) 'The first audit must expose its outcome.'
         Assert-Ci ($audit.Contains("        if: `${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}")) 'The independent audit must run after either workspace-audit result.'
+        $expectedPrism = @(
+            'config/prism-inference.lock.json',
+            'repository: symbiogenesis/prism-inference',
+            'ref: ${{ steps.prism-source.outputs.revision }}',
+            'sparse-checkout: /Cargo.lock',
+            "if: `${{ !cancelled() && steps.prism-source.outcome == 'success' }}",
+            "if: `${{ !cancelled() && steps.prism-checkout.outcome == 'success' }}",
+            '$head -cne $env:PRISM_REVISION',
+            "audit --file (Join-Path `$source 'Cargo.lock') --deny yanked"
+        )
+        foreach ($fragment in $expectedPrism) {
+            Assert-Ci ($audit.Contains($fragment)) "The distributed Prism audit must retain $fragment."
+        }
         Assert-Ci (-not $audit.Contains('continue-on-error: true')) 'Audit failures must still fail the job.'
     }
     unknown_ranges_fail_closed = {

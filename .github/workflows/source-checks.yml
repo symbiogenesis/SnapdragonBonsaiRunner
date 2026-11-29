@@ -334,3 +334,42 @@ jobs:
         if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
         working-directory: ${{ runner.temp }}
         run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$GITHUB_WORKSPACE/tools/hexagon/sdk-reader/Cargo.lock" --deny yanked'
+      - name: Select the source commit of the distributed Prism bundle
+        id: prism-source
+        if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          $pin = Get-Content -LiteralPath config/prism-inference.lock.json -Raw | ConvertFrom-Json
+          $repository = 'https://github.com/symbiogenesis/prism-inference'
+          $revision = $pin.Source.Commit
+          if ($revision -isnot [string] -or $revision -cnotmatch '^[0-9a-f]{40}$' -or $revision -cmatch '^0+$' `
+              -or $pin.commit -cne $revision -or $pin.repository -cne $repository `
+              -or $pin.Source.Repository -cne $repository -or $pin.Source.Url -cne "$repository/archive/$revision.zip") {
+              throw 'Prism archive and distributed bundle source identities disagree.'
+          }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+      - name: Check out the exact Prism source lockfile
+        id: prism-checkout
+        if: ${{ !cancelled() && steps.prism-source.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: symbiogenesis/prism-inference
+          ref: ${{ steps.prism-source.outputs.revision }}
+          path: target/prism-dependency-audit
+          sparse-checkout: /Cargo.lock
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check the distributed Prism lockfile against fresh advisories
+        if: ${{ !cancelled() && steps.prism-checkout.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        shell: pwsh
+        env:
+          PRISM_REVISION: ${{ steps.prism-source.outputs.revision }}
+        run: |
+          $source = Join-Path $env:GITHUB_WORKSPACE 'target/prism-dependency-audit'
+          $head = git -C $source rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:PRISM_REVISION) {
+              throw 'Prism audit checkout differs from the distributed bundle source.'
+          }
+          & (Join-Path $env:RUNNER_TEMP 'cargo-audit/bin/cargo-audit') audit --file (Join-Path $source 'Cargo.lock') --deny yanked
+          exit $LASTEXITCODE
