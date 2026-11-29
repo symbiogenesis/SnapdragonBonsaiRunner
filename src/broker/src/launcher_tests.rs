@@ -40,19 +40,19 @@ fn synthetic_launched_service(
     }
 }
 
-fn parse_native_launch_config(
+fn parse_launch_config(
     data: &std::path::Path,
+    profile: &str,
     extra: &[&str],
 ) -> Result<LaunchConfig, LaunchError> {
     let mut args = vec![
         OsString::from("--launch-development"),
         "--allow-unisolated-backend".into(),
-        "--native-engine".into(),
     ];
     args.extend(extra.iter().map(OsString::from));
     args.extend([
         "--profile".into(),
-        "swift-pq2-assessment".into(),
+        profile.into(),
         "--data-directory".into(),
         data.as_os_str().to_owned(),
         "--evidence-parent".into(),
@@ -63,6 +63,13 @@ fn parse_native_launch_config(
         "8081".into(),
     ]);
     LaunchConfig::parse(args)
+}
+
+fn parse_native_launch_config(
+    data: &std::path::Path,
+    extra: &[&str],
+) -> Result<LaunchConfig, LaunchError> {
+    parse_launch_config(data, "native-chat", extra)
 }
 
 fn native_launch_config(data: &std::path::Path, extra: &[&str]) -> io::Result<LaunchConfig> {
@@ -138,12 +145,12 @@ fn check(test: impl Future<Output = io::Result<()>>) -> io::Result<()> {
 #[test]
 fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Result<()> {
     let data = TempDir::new("Bonsai-NativeRuntimePreflight")?;
-    let mut config = native_launch_config(data.path(), &[])?;
+    let config = native_launch_config(data.path(), &[])?;
     assert_eq!(
         config.native_executable_guard().err(),
         Some(LaunchError::NativeRuntime)
     );
-    let plan = LaunchPlan::for_swift_bonsai25(
+    let plan = LaunchPlan::for_bonsai25(
         data.path(),
         config.backend_port,
         &data.path().join("not-created.key"),
@@ -156,9 +163,10 @@ fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Resu
             .err(),
         Some(LaunchError::Artifacts)
     );
-    config.native_engine = false;
+    let reference = parse_launch_config(data.path(), "reference-cpu", &[])
+        .map_err(|error| io::Error::other(format!("{error:?}")))?;
     assert!(
-        config
+        reference
             .native_executable_guard()
             .is_ok_and(|value| value.is_none())
     );
@@ -169,8 +177,8 @@ fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Resu
 fn parallel_launch_artifact_verification_reports_deterministic_error_precedence() -> io::Result<()>
 {
     let data = TempDir::new("Bonsai-ParallelVerifyPrecedence")?;
-    let mut config = native_launch_config(data.path(), &[])?;
-    let plan = LaunchPlan::for_swift_bonsai25(
+    let config = native_launch_config(data.path(), &[])?;
+    let plan = LaunchPlan::for_bonsai25(
         data.path(),
         config.backend_port,
         &data.path().join("not-created.key"),
@@ -183,10 +191,17 @@ fn parallel_launch_artifact_verification_reports_deterministic_error_precedence(
             Some(LaunchError::NativeRuntime)
         );
     }
-    config.native_engine = false;
+    let reference = parse_launch_config(data.path(), "reference-cpu", &[])
+        .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    let plan = LaunchPlan::reference(
+        data.path(),
+        reference.backend_port,
+        &data.path().join("not-created.key"),
+    )
+    .map_err(|error| io::Error::other(format!("{error:?}")))?;
     for _ in 0..4 {
         assert_eq!(
-            config.verify_launch_artifacts(&plan).err(),
+            reference.verify_launch_artifacts(&plan).err(),
             Some(LaunchError::Artifacts)
         );
     }
@@ -786,9 +801,8 @@ fn launch_usage_and_vulkan_composite_wy_f32_gates_match_pinned_contract() -> Res
         ],
     )?;
     let key = data.join("backend.key");
-    let plan =
-        LaunchPlan::for_swift_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
-            .map_err(|_| LaunchError::Policy)?;
+    let plan = LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+        .map_err(|_| LaunchError::Policy)?;
     for (placement, expected) in [
         (crate::inference::Placement::Vulkan, "vulkan"),
         (crate::inference::Placement::Composite, "composite"),
@@ -815,7 +829,7 @@ fn daisyrose_stacks_with_nariq_no_orca_suffix_speculation_and_placements() -> Re
 
     // NariQ LaunchPlan budgets DaisyRose reserve bytes cleanly.
     let mut nariq_plan =
-        LaunchPlan::for_swift_nariq(&data, 8081, &key, bonsai_cpu_policy::NariqVariant::Bpw2_5)
+        LaunchPlan::for_nariq(&data, 8081, &key, bonsai_cpu_policy::NariqVariant::Bpw2_5)
             .map_err(|_| LaunchError::Policy)?;
     let base_ws = nariq_plan.working_set_limit_bytes;
     let daisy_plan = crate::launch_policy::DaisyRoseLoraPlan {
@@ -881,7 +895,7 @@ fn bonsai25_supports_daisyrose_with_exact_cow_bytes() -> Result<(), LaunchError>
         bonsai_cpu_policy::Bonsai25Variant::Pq2,
         bonsai_cpu_policy::Bonsai25Variant::Ptq1,
     ] {
-        let mut plan = LaunchPlan::for_swift_bonsai25(&data, 8081, &key, variant)
+        let mut plan = LaunchPlan::for_bonsai25(&data, 8081, &key, variant)
             .map_err(|_| LaunchError::Policy)?;
         let base_ws = plan.working_set_limit_bytes;
         let expected_fixed = usize::try_from(

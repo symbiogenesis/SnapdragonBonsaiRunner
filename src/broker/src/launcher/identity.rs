@@ -1478,7 +1478,7 @@ mod context_tests {
 
     #[test]
     fn readiness_enforces_vision_projector_and_image_token_identity() -> Result<(), String> {
-        let mmproj = bonsai_cpu_policy::swift_mmproj_artifact(&std::env::temp_dir())?;
+        let mmproj = bonsai_cpu_policy::bonsai25_mmproj_artifact(&std::env::temp_dir())?;
         assert_eq!(
             crate::inference::MMPROJ_SHA256,
             "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903"

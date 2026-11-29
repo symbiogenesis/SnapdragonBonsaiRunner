@@ -51,28 +51,28 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  --data-directory <existing-external-directory>\n",
     "  --evidence-parent <existing-external-directory>\n",
     "  --frontend-port <0-or-1024..65535> [--backend-port <1024..65535>]\n",
-    "  [--profile <reference-cpu|swift-pq2-assessment>]\n",
-    "  [--native-engine|--publisher-engine] (Swift defaults to the pinned Rust runtime; publisher is explicit rollback)\n",
-    "  [--native-row-workers 1|4|8|12] (Rust defaults to 8 on Snapdragon X1/X2 or 4 otherwise; publisher supports only 1)\n",
-    "  [--prompt-reuse disabled|latest|prompt-end-and-latest] (native Swift only)\n",
-    "  [--prompt-reuse-checkpoints 1..=8] [--prompt-reuse-checkpoint-bytes <bytes>] (native Swift only; requires --prompt-reuse)\n",
-    "  [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] (native Swift only; rsq4 default, f16 explicit recovery)\n",
-    "  [--cpu-prefill-tokens 8|16|32|64] (native Swift only; enables layer-major CPU FFN tile prefill)\n",
-    "  [--cpu-prefill-gdn sequential|wy-f32] (native Swift only; requires --cpu-prefill-tokens; wy-f32 excludes suffix speculation)\n",
-    "  [--spec-type none|suffix] [--draft-max 1..=8] (native Swift only; suffix requires --cpu-prefill-tokens and suppresses mmproj)\n",
-    "  [--cpu-family x1|x2] (native Swift only; overrides detected Snapdragon X1/X2 family)\n",
-    "  [--placement auto|cpu|vulkan|composite] (native Swift only)\n",
-    "  [--hexagon-arena-cache <abs-dir>] (native Swift only; requires --allow-unisolated-backend and excludes --placement cpu)\n",
-    "  [--reset-on-cancel] (native Swift only; reset live state in place on client cancel)\n",
-    "  [--no-mmproj] (disable multimodal vision projector; Swift only)\n",
-    "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native Swift only; request scale 0..2, default 0.0 unless promoted lock)\n",
-    "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native Swift only)\n",
-    "  [--residual-direction <absolute-bin>] (Orca runtime residual output-projection direction; native Swift v0.1.42+ only; request residual_projection.scale 0..2)\n",
-    "  [--no-residual-direction] (disable automatic Orca residual output projection; native Swift only)\n",
-    "  [--nariq 2.5bpw|3.0bpw|2.0bpw|--bonsai-2-5 pq2|ptq1] (mutually exclusive weight selections; native Swift only)\n",
+    "  [--profile <reference-cpu|native-chat>]\n",
+    "  [--native-engine|--publisher-engine] (optional profile-specific engine confirmation)\n",
+    "  [--native-row-workers 1|4|8|12] (8 on Snapdragon X1/X2 or 4 otherwise; reference-cpu uses 1)\n",
+    "  [--prompt-reuse disabled|latest|prompt-end-and-latest] (native-chat only)\n",
+    "  [--prompt-reuse-checkpoints 1..=8] [--prompt-reuse-checkpoint-bytes <bytes>] (native-chat only; requires --prompt-reuse)\n",
+    "  [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] (native-chat only; rsq4 default, f16 explicit recovery)\n",
+    "  [--cpu-prefill-tokens 8|16|32|64] (native-chat only; enables layer-major CPU FFN tile prefill)\n",
+    "  [--cpu-prefill-gdn sequential|wy-f32] (native-chat only; requires --cpu-prefill-tokens; wy-f32 excludes suffix speculation)\n",
+    "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens and suppresses mmproj)\n",
+    "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
+    "  [--placement auto|cpu|vulkan|composite] (native-chat only)\n",
+    "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and excludes --placement cpu)\n",
+    "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
+    "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
+    "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
+    "  [--no-daisyrose-lora] (disable any default-enabled DaisyRose adapter; native-chat only)\n",
+    "  [--residual-direction <absolute-bin>] (Orca runtime residual output-projection direction; native-chat v0.1.42+ only; request residual_projection.scale 0..2)\n",
+    "  [--no-residual-direction] (disable automatic Orca residual output projection; native-chat only)\n",
+    "  [--nariq 2.5bpw|3.0bpw|2.0bpw|--bonsai-2-5 pq2|ptq1] (mutually exclusive weight selections; native-chat only)\n",
     "  [--max-waiting <0..8>] [--check-only]\n",
     "Default: reference-cpu. Only compiled model/runtime pins and fixed CPU policies are accepted.\n",
-    "Swift defaults to Rust with eight workers on Snapdragon X1/X2 (four otherwise), Bonsai 2.5 PQ2 weights (with local-verified DaisyRose attached when present), and --bonsai-2-5 ptq1 or --nariq as explicit native selections; --publisher-engine rollback defaults to original PQ2. --require-broker-pipe omits --backend-port. Full daily-use qualification remains pending.\n",
+    "The native-chat profile uses the pinned Rust runtime and Bonsai 2.5 PQ2/PTQ1, with verified local DaisyRose for PQ2 when present. NariQ is an explicit native selection. --require-broker-pipe omits --backend-port. Full daily-use qualification remains pending.\n",
     "Creates fresh protected credentials; prints paths, never key values.\n",
 );
 
@@ -86,6 +86,8 @@ const HEALTH_LIMIT: usize = 20 * 1024;
 pub enum LaunchError {
     /// Missing acknowledgement, repeated or unknown option, or invalid port.
     Arguments,
+    /// Original Swift publisher chat was explicitly requested after retirement.
+    RetiredPublisher,
     /// Storage is not an existing external local directory without redirection.
     Path,
     /// The fixed launch policy or inherited environment is invalid.
@@ -147,7 +149,6 @@ pub struct LaunchConfig {
     containment: BackendContainment,
     require_broker_pipe: bool,
     profile: LaunchProfile,
-    native_engine: bool,
     native_row_workers: u8,
     prefill_row_workers: Option<u8>,
     prompt_reuse: crate::inference::PromptReuseMode,
@@ -475,8 +476,14 @@ impl LaunchConfig {
         };
         let max_waiting = max_waiting.unwrap_or(2);
         let profile = profile.unwrap_or_default();
-        let native_engine = native_engine.unwrap_or(profile == LaunchProfile::SwiftPq2Assessment);
-        let native_row_workers = native_row_workers.unwrap_or(if native_engine {
+        let native_chat = profile == LaunchProfile::NativeChat;
+        if native_engine == Some(false) && native_chat {
+            return Err(LaunchError::RetiredPublisher);
+        }
+        if native_engine == Some(true) && !native_chat {
+            return Err(LaunchError::Arguments);
+        }
+        let native_row_workers = native_row_workers.unwrap_or(if native_chat {
             if let Some(explicit_family) = cpu_family {
                 explicit_family.default_row_workers()
             } else {
@@ -486,7 +493,7 @@ impl LaunchConfig {
             1
         });
         let prompt_reuse = prompt_reuse.unwrap_or_default();
-        let kv_cache = crate::inference::select_kv_cache(native_engine, kv_cache)?;
+        let kv_cache = crate::inference::select_kv_cache(native_chat, kv_cache)?;
         if (cpu_prefill_tokens.is_some()
             || prefill_row_workers.is_some()
             || cpu_prefill_gdn.is_some()
@@ -495,19 +502,19 @@ impl LaunchConfig {
             || cpu_family.is_some()
             || placement.is_some()
             || hexagon_arena_cache.is_some())
-            && profile != LaunchProfile::SwiftPq2Assessment
+            && !native_chat
         {
             return Err(LaunchError::Arguments);
         }
         let cpu_prefill_tokens =
-            crate::inference::select_cpu_prefill_tokens(native_engine, cpu_prefill_tokens)?;
+            crate::inference::select_cpu_prefill_tokens(native_chat, cpu_prefill_tokens)?;
         let prefill_row_workers = crate::inference::select_prefill_row_workers(
-            native_engine,
+            native_chat,
             prefill_row_workers,
             family,
             cpu_family,
         )?;
-        let placement = crate::inference::select_placement(native_engine, placement)?;
+        let placement = crate::inference::select_placement(native_chat, placement)?;
         let mut configuration = Self {
             data: data.ok_or(LaunchError::Arguments)?,
             evidence_parent: evidence_parent.ok_or(LaunchError::Arguments)?,
@@ -518,7 +525,6 @@ impl LaunchConfig {
             containment: containment(launch, unisolated, require_native_sandbox)?,
             require_broker_pipe,
             profile,
-            native_engine,
             native_row_workers,
             prefill_row_workers,
             prompt_reuse,
@@ -542,18 +548,14 @@ impl LaunchConfig {
                 WeightRepresentation::NariQ(variant)
             } else if let Some(variant) = bonsai25_variant {
                 WeightRepresentation::Bonsai25(variant)
-            } else if profile != LaunchProfile::SwiftPq2Assessment || !native_engine {
+            } else if !native_chat {
                 WeightRepresentation::Source
             } else {
                 WeightRepresentation::Bonsai25(bonsai_cpu_policy::Bonsai25Variant::Pq2)
             },
         };
-        configuration.validate_selection(nariq_variant.is_some() || bonsai25_variant.is_some())?;
-        if nariq_variant.is_none()
-            && bonsai25_variant.is_none()
-            && configuration.profile == LaunchProfile::SwiftPq2Assessment
-            && configuration.native_engine
-        {
+        configuration.validate_selection()?;
+        if nariq_variant.is_none() && bonsai25_variant.is_none() && native_chat {
             let resolved = configuration.resolve_default_bonsai25_variant(memory);
             configuration.weight_representation = WeightRepresentation::Bonsai25(resolved);
         }
@@ -593,48 +595,41 @@ impl LaunchConfig {
         key_file: &std::path::Path,
     ) -> Result<LaunchPlan, crate::launch_policy::PolicyError> {
         if let Some(variant) = self.nariq_variant() {
-            LaunchPlan::for_swift_nariq(&self.data, backend_port, key_file, variant)
+            LaunchPlan::for_nariq(&self.data, backend_port, key_file, variant)
         } else if let Some(variant) = self.bonsai25_variant() {
-            LaunchPlan::for_swift_bonsai25(&self.data, backend_port, key_file, variant)
+            LaunchPlan::for_bonsai25(&self.data, backend_port, key_file, variant)
+        } else if !self.uses_native_engine() {
+            LaunchPlan::reference(&self.data, backend_port, key_file)
         } else {
-            LaunchPlan::for_profile(&self.data, backend_port, key_file, self.profile)
+            Err(crate::launch_policy::PolicyError::Configuration)
         }
     }
 
-    fn validate_selection(&self, explicit_weight: bool) -> Result<(), LaunchError> {
-        self.validate_selection_with(
-            explicit_weight,
-            crate::inference::supports_residual_projection_cli(),
-        )
+    fn validate_selection(&self) -> Result<(), LaunchError> {
+        self.validate_selection_with(crate::inference::supports_residual_projection_cli())
     }
 
-    fn validate_selection_with(
-        &self,
-        explicit_weight: bool,
-        cli_supported: bool,
-    ) -> Result<(), LaunchError> {
-        let swift = self.profile == LaunchProfile::SwiftPq2Assessment;
+    fn validate_selection_with(&self, cli_supported: bool) -> Result<(), LaunchError> {
+        let native_chat = self.uses_native_engine();
         let is_nariq = self.nariq_variant().is_some();
         let is_bonsai25 = self.bonsai25_variant().is_some();
         if (self.frontend_port != 0 && self.frontend_port < 1024)
             || self.backend_port < 1024
             || self.backend_port == self.frontend_port
             || self.max_waiting > MAX_WAITING
-            || (self.native_engine && !swift)
-            || (self.require_broker_pipe
-                && (!self.requires_native_sandbox() || !self.native_engine))
-            || (self.native_row_workers != 1 && !self.native_engine)
-            || (self.prefill_row_workers.is_some() && !self.native_engine)
-            || (self.prompt_reuse.enabled() && !self.native_engine)
+            || (self.require_broker_pipe && (!self.requires_native_sandbox() || !native_chat))
+            || (self.native_row_workers != 1 && !native_chat)
+            || (self.prefill_row_workers.is_some() && !native_chat)
+            || (self.prompt_reuse.enabled() && !native_chat)
             || ((self.prompt_reuse_checkpoints.is_some()
                 || self.prompt_reuse_checkpoint_bytes.is_some())
-                && (!self.native_engine || !self.prompt_reuse.enabled()))
+                && (!native_chat || !self.prompt_reuse.enabled()))
             || ((self.cpu_prefill_tokens.is_some()
                 || self.cpu_prefill_gdn.is_some()
                 || self.spec_type.is_some()
                 || self.draft_max.is_some()
                 || self.cpu_family.is_some())
-                && !self.native_engine)
+                && !native_chat)
             || (self.cpu_prefill_gdn.is_some() && self.cpu_prefill_tokens.is_none())
             || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
                 && self.kv_cache.is_none())
@@ -644,28 +639,25 @@ impl LaunchConfig {
                 && self.cpu_prefill_tokens.is_none())
             || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
                 && self.spec_type == Some(crate::inference::SpeculationType::Suffix))
-            || (self.reset_on_cancel && !self.native_engine)
-            || (self.no_mmproj && !swift)
-            || (self.daisyrose_lora.is_some() && (!swift || !self.native_engine))
-            || (self.no_daisyrose_lora && (!swift || self.daisyrose_lora.is_some()))
-            || (self.residual_direction.is_some() && (!swift || !self.native_engine))
-            || (self.no_residual_direction && (!swift || self.residual_direction.is_some()))
+            || (self.reset_on_cancel && !native_chat)
+            || (self.no_mmproj && !native_chat)
+            || (self.daisyrose_lora.is_some() && !native_chat)
+            || (self.no_daisyrose_lora && (!native_chat || self.daisyrose_lora.is_some()))
+            || (self.residual_direction.is_some() && !native_chat)
+            || (self.no_residual_direction && (!native_chat || self.residual_direction.is_some()))
             || (self.hexagon_arena_cache.is_some()
-                && (!swift
-                    || !self.native_engine
+                && (!native_chat
                     || is_nariq
                     || self.placement == crate::inference::Placement::Cpu
                     || self.requires_native_sandbox()))
             || (is_nariq
-                && (!swift
-                    || !self.native_engine
+                && (!native_chat
                     || matches!(
                         self.placement,
                         crate::inference::Placement::Vulkan
                             | crate::inference::Placement::Composite
                     )))
-            || (is_bonsai25 && (!swift || !self.native_engine))
-            || (explicit_weight && !swift)
+            || (is_bonsai25 && !native_chat)
         {
             return Err(LaunchError::Arguments);
         }
@@ -693,22 +685,22 @@ impl LaunchConfig {
         self.profile
     }
 
-    /// Whether the selected Swift child uses the pinned native Rust runtime.
+    /// Whether the selected child uses the pinned native Rust runtime.
     #[must_use]
     pub const fn uses_native_engine(&self) -> bool {
-        self.native_engine
+        matches!(self.profile, LaunchProfile::NativeChat)
     }
 
     /// Whether the selected configuration uses offline broker-pipe containment.
     #[must_use]
     pub const fn uses_broker_pipe_transport(&self) -> bool {
-        self.requires_native_sandbox() && self.native_engine
+        self.requires_native_sandbox() && self.uses_native_engine()
     }
 
     /// Whether the selected runtime has the memory-context protocol.
     #[must_use]
     pub const fn memory_context_supported(&self) -> bool {
-        matches!(self.profile, LaunchProfile::SwiftPq2Assessment)
+        self.uses_native_engine()
     }
 
     const fn runtime_supports_vision(&self) -> bool {
@@ -720,16 +712,12 @@ impl LaunchConfig {
 
     const fn swift_context_profile(&self) -> bonsai_cpu_policy::context::SwiftContextProfile {
         use bonsai_cpu_policy::context::SwiftContextProfile;
-        if self.native_engine {
-            match self.kv_cache {
-                Some(crate::inference::KvCache::Rsq4 | crate::inference::KvCache::Rsq4Kvf) => {
-                    SwiftContextProfile::NativeRsq4Full
-                }
-                Some(crate::inference::KvCache::Rsq4K3v) => SwiftContextProfile::NativeRsq4K3v,
-                Some(crate::inference::KvCache::F16) | None => SwiftContextProfile::NativeF16,
+        match self.kv_cache {
+            Some(crate::inference::KvCache::Rsq4 | crate::inference::KvCache::Rsq4Kvf) => {
+                SwiftContextProfile::NativeRsq4Full
             }
-        } else {
-            SwiftContextProfile::PublisherF16
+            Some(crate::inference::KvCache::Rsq4K3v) => SwiftContextProfile::NativeRsq4K3v,
+            Some(crate::inference::KvCache::F16) | None => SwiftContextProfile::NativeF16,
         }
     }
 
@@ -797,7 +785,7 @@ impl LaunchConfig {
     ) -> Result<bonsai_cpu_policy::context::SwiftCalibratedPlan, LaunchError> {
         use bonsai_cpu_policy::context::{SwiftContextPlan, SwiftWeightPacking};
         let weight_packing = match self.weight_representation {
-            WeightRepresentation::Source => SwiftWeightPacking::Pq2_0,
+            WeightRepresentation::Source => return Err(LaunchError::Policy),
             WeightRepresentation::NariQ(variant) => SwiftWeightPacking::from_nariq(variant),
             WeightRepresentation::Bonsai25(variant) => SwiftWeightPacking::from_bonsai25(variant),
         };
@@ -836,69 +824,6 @@ impl LaunchConfig {
         })
     }
 
-    fn profile_context_plan_with_reserve(
-        &self,
-        available_bytes: u64,
-        request_vision: bool,
-        reserve_bytes: u64,
-    ) -> Result<
-        (
-            bonsai_cpu_policy::context::SwiftContextPlan,
-            bool,
-            Option<usize>,
-        ),
-        LaunchError,
-    > {
-        let budget = available_bytes
-            .checked_sub(reserve_bytes)
-            .ok_or(LaunchError::Memory)?;
-        let (mut plan, vision_admitted, prefill_scratch) =
-            bonsai_cpu_policy::context::SwiftContextPlan::for_profile_with_options(
-                budget,
-                self.swift_context_profile(),
-                request_vision,
-                self.cpu_prefill_tokens.map(usize::from),
-            )
-            .map_err(|_| LaunchError::Memory)?;
-        if reserve_bytes > 0 {
-            let extra = usize::try_from(reserve_bytes).map_err(|_| LaunchError::Memory)?;
-            plan.memory_limit_bytes = plan
-                .memory_limit_bytes
-                .checked_add(extra)
-                .ok_or(LaunchError::Memory)?;
-            plan.required_available_bytes = plan
-                .required_available_bytes
-                .checked_add(reserve_bytes)
-                .ok_or(LaunchError::Memory)?;
-        }
-        Ok((plan, vision_admitted, prefill_scratch))
-    }
-
-    fn resolve_profile_daisyrose_admission(
-        &self,
-        available_bytes: u64,
-        request_vision: bool,
-        daisyrose_reserve_bytes: u64,
-        daisyrose_sheddable: bool,
-    ) -> Result<
-        (
-            bonsai_cpu_policy::context::SwiftContextPlan,
-            bool,
-            Option<usize>,
-            bool,
-        ),
-        LaunchError,
-    > {
-        let ((context, vision_admitted, prefill_scratch), admitted) = Self::with_sheddable_reserve(
-            daisyrose_reserve_bytes,
-            daisyrose_sheddable,
-            |reserve| {
-                self.profile_context_plan_with_reserve(available_bytes, request_vision, reserve)
-            },
-        )?;
-        Ok((context, vision_admitted, prefill_scratch, admitted))
-    }
-
     // Call only after the exact released runtime's context and cache-accounting
     // contract is admitted. Cache selection remains immutable through retry.
     #[cfg(test)]
@@ -914,18 +839,8 @@ impl LaunchConfig {
         available_bytes: u64,
         daisyrose_reserve_bytes: u64,
     ) -> Result<bonsai_cpu_policy::context::SwiftContextPlan, LaunchError> {
-        if self.native_engine {
-            return Ok(self
-                .calibrated_context_plan_with_daisyrose(
-                    available_bytes,
-                    false,
-                    daisyrose_reserve_bytes,
-                )?
-                .context_plan);
-        }
-        Ok(self
-            .profile_context_plan_with_reserve(available_bytes, false, daisyrose_reserve_bytes)?
-            .0)
+        self.calibrated_context_plan_with_daisyrose(available_bytes, false, daisyrose_reserve_bytes)
+            .map(|calibrated| calibrated.context_plan)
     }
 
     fn initial_memory_admission(&self, plan: &LaunchPlan) -> Result<(), LaunchError> {
@@ -967,13 +882,7 @@ impl LaunchConfig {
             })
             .is_ok()
         } else {
-            available
-                >= plan
-                    .required_available_bytes
-                    .saturating_add(daisyrose_reserve)
-                || (daisyrose_sheddable
-                    && daisyrose_reserve > 0
-                    && available >= plan.required_available_bytes)
+            available >= plan.required_available_bytes
         };
         Ok(LaunchCheck { memory_admitted })
     }
@@ -1047,10 +956,7 @@ impl LaunchConfig {
         &self,
         pinned: Option<bonsai_cpu_policy::DaisyRoseLoraArtifact>,
     ) -> Option<DaisyRoseSelection> {
-        if self.no_daisyrose_lora
-            || !self.native_engine
-            || self.profile != LaunchProfile::SwiftPq2Assessment
-        {
+        if self.no_daisyrose_lora || !self.uses_native_engine() {
             return None;
         }
         // Only auto-attach a compiled lock when its baseModelSha256 matches the active weights.
@@ -1168,11 +1074,7 @@ impl LaunchConfig {
         pinned: Option<bonsai_cpu_policy::ResidualProjectionArtifact>,
         cli_supported: bool,
     ) -> Option<ResidualProjectionSelection> {
-        if !cli_supported
-            || self.no_residual_direction
-            || !self.native_engine
-            || self.profile != LaunchProfile::SwiftPq2Assessment
-        {
+        if !cli_supported || self.no_residual_direction || !self.uses_native_engine() {
             return None;
         }
         let is_nariq = self.nariq_variant().is_some();
@@ -1327,7 +1229,7 @@ impl LaunchConfig {
         if !self.runtime_supports_vision() {
             return Ok(None);
         }
-        let artifact = bonsai_cpu_policy::swift_mmproj_artifact(&self.data)
+        let artifact = bonsai_cpu_policy::bonsai25_mmproj_artifact(&self.data)
             .map_err(|_| LaunchError::Policy)?;
         bonsai_artifacts::validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
         match std::fs::symlink_metadata(&artifact.path) {
@@ -1355,7 +1257,7 @@ impl LaunchConfig {
         plan: &LaunchPlan,
         workers: usize,
     ) -> Result<VerifiedArtifacts, LaunchError> {
-        if self.native_engine {
+        if self.uses_native_engine() {
             let artifacts = if let Some(variant) = self.nariq_variant() {
                 VerifiedArtifacts::verify_nariq_model(&self.data, variant, workers)
             } else if let Some(variant) = self.bonsai25_variant() {
@@ -1369,12 +1271,13 @@ impl LaunchConfig {
             }
             return Ok(artifacts);
         }
-        let artifacts = VerifiedArtifacts::verify_for_profile(&self.data, self.profile)
-            .map_err(|_| LaunchError::Artifacts)?;
-        if artifacts.executable() != plan.executable
+        let reference = plan.reference_backend.as_ref().ok_or(LaunchError::Policy)?;
+        let artifacts =
+            VerifiedArtifacts::verify(&self.data).map_err(|_| LaunchError::Artifacts)?;
+        if artifacts.executable() != reference.executable
             || artifacts.model() != plan.model_path
-            || artifacts.runtime_directory() != plan.runtime_directory
-            || artifacts.archive_path() != plan.archive_path
+            || artifacts.runtime_directory() != reference.runtime_directory
+            || artifacts.archive_path() != reference.archive_path
         {
             return Err(LaunchError::Artifacts);
         }
@@ -1402,7 +1305,7 @@ impl LaunchConfig {
         let daisyrose_selection = self.resolve_daisyrose_selection()?;
         let residual_selection = self.resolve_residual_projection_selection()?;
         let total_workers = crate::artifacts::default_chunk_workers();
-        let exe_workers = usize::from(self.native_engine);
+        let exe_workers = usize::from(self.uses_native_engine());
         let lora_workers = if daisyrose_selection.is_some() { 2 } else { 0 };
         let remaining = total_workers
             .saturating_sub(exe_workers + lora_workers)
@@ -1419,7 +1322,7 @@ impl LaunchConfig {
             .transpose()?
             .flatten();
         std::thread::scope(|scope| {
-            let native_handle = self.native_engine.then(|| {
+            let native_handle = self.uses_native_engine().then(|| {
                 std::thread::Builder::new()
                     .spawn_scoped(scope, || self.native_executable_guard())
                     .map_err(|_| LaunchError::NativeRuntime)
@@ -1478,7 +1381,7 @@ impl LaunchConfig {
     fn native_executable_guard(
         &self,
     ) -> Result<Option<(PathBuf, bonsai_artifacts::VerifiedFile)>, LaunchError> {
-        if self.native_engine {
+        if self.uses_native_engine() {
             crate::inference::verify(&self.data, self.native_row_workers)
                 .map(Some)
                 .map_err(|_| LaunchError::NativeRuntime)
@@ -1636,7 +1539,8 @@ impl LaunchConfig {
             let arguments = self.native_arguments(&plan, key_path);
             (executable.to_path_buf(), arguments)
         } else {
-            (plan.executable, plan.arguments)
+            let reference = plan.reference_backend.ok_or(LaunchError::Policy)?;
+            (reference.executable, reference.arguments)
         };
         Ok(ProcessSpec {
             executable,
@@ -1661,7 +1565,7 @@ impl LaunchConfig {
     ) -> Vec<PathBuf> {
         let mut readonly_paths = artifacts.runtime_files();
         readonly_paths.extend([executable.to_path_buf(), artifacts.model().to_owned()]);
-        if self.native_engine
+        if self.uses_native_engine()
             && matches!(
                 self.placement,
                 crate::inference::Placement::Auto | crate::inference::Placement::Composite
@@ -1904,47 +1808,27 @@ impl LaunchConfig {
             }
             let daisyrose_admitted = if memory_context_supported {
                 let raw_available = available_memory_bytes().map_err(|_| LaunchError::Memory)?;
-                if self.native_engine {
-                    let (calibrated, admitted) =
-                        try_with_retry_margin(attempt, raw_available, |budget| {
-                            self.resolve_calibrated_daisyrose_admission(
-                                budget,
-                                active_mmproj.is_some(),
-                                daisyrose_reserve_bytes,
-                                daisyrose_sheddable,
-                            )
-                        })?;
-                    if !calibrated.vision_admitted {
-                        active_mmproj = None;
-                    }
-                    plan.select_calibrated_swift_context(&calibrated)
-                        .map_err(|_| LaunchError::Policy)?;
-                    plan.cpu_prefill = self
-                        .cpu_prefill_tokens
-                        .zip(calibrated.prefill_scratch_bytes);
-                    plan.cpu_speculation = self
-                        .effective_speculation_tokens()
-                        .zip(calibrated.speculation_reserves)
-                        .map(|(tokens, (verify, checkpoint))| (tokens, verify, checkpoint));
-                    daisyrose.is_some() && admitted
-                } else {
-                    let (context, vision_admitted, prefill_scratch, admitted) =
-                        try_with_retry_margin(attempt, raw_available, |budget| {
-                            self.resolve_profile_daisyrose_admission(
-                                budget,
-                                active_mmproj.is_some(),
-                                daisyrose_reserve_bytes,
-                                daisyrose_sheddable,
-                            )
-                        })?;
-                    if !vision_admitted {
-                        active_mmproj = None;
-                    }
-                    plan.select_swift_context(context)
-                        .map_err(|_| LaunchError::Policy)?;
-                    plan.cpu_prefill = self.cpu_prefill_tokens.zip(prefill_scratch);
-                    daisyrose.is_some() && admitted
+                let (calibrated, admitted) =
+                    try_with_retry_margin(attempt, raw_available, |budget| {
+                        self.resolve_calibrated_daisyrose_admission(
+                            budget,
+                            active_mmproj.is_some(),
+                            daisyrose_reserve_bytes,
+                            daisyrose_sheddable,
+                        )
+                    })?;
+                if !calibrated.vision_admitted {
+                    active_mmproj = None;
                 }
+                plan.select_calibrated_swift_context(&calibrated);
+                plan.cpu_prefill = self
+                    .cpu_prefill_tokens
+                    .zip(calibrated.prefill_scratch_bytes);
+                plan.cpu_speculation = self
+                    .effective_speculation_tokens()
+                    .zip(calibrated.speculation_reserves)
+                    .map(|(tokens, (verify, checkpoint))| (tokens, verify, checkpoint));
+                daisyrose.is_some() && admitted
             } else {
                 daisyrose.is_some()
             };
@@ -2091,7 +1975,7 @@ impl LaunchConfig {
                 }
             };
             let pipe_backend = active_pipe_backend.take();
-            if self.native_engine {
+            if self.uses_native_engine() {
                 startup_timing.phase(StartupPhase::NativeIdentity);
                 self.confirm_native_identity(
                     &process,
@@ -2105,7 +1989,7 @@ impl LaunchConfig {
                 )?;
             }
             let cognitive_controls =
-                !self.native_engine || identity::native_supports_cognitive_controls(&models);
+                !self.uses_native_engine() || identity::native_supports_cognitive_controls(&models);
             startup_timing.phase(StartupPhase::FrontendBinding);
             let daisyrose_default_scale_tenths = active_daisyrose.map(|d| d.default_scale_tenths);
             let residual_defaults = residual_projection.as_ref().map(|rp| {
@@ -3490,13 +3374,8 @@ mod tests {
         data: &std::path::Path,
         key: &std::path::Path,
     ) -> Result<super::LaunchPlan, LaunchError> {
-        super::LaunchPlan::for_swift_bonsai25(
-            data,
-            8081,
-            key,
-            bonsai_cpu_policy::Bonsai25Variant::Pq2,
-        )
-        .map_err(|_| LaunchError::Policy)
+        super::LaunchPlan::for_bonsai25(data, 8081, key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            .map_err(|_| LaunchError::Policy)
     }
 
     fn arguments() -> Vec<OsString> {
@@ -3549,7 +3428,7 @@ mod tests {
         assert!(!default.reset_on_cancel);
 
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment", "--native-engine"].map(OsString::from));
+        native.extend(["--profile", "native-chat", "--native-engine"].map(OsString::from));
         assert!(!LaunchConfig::parse(native.clone())?.reset_on_cancel);
 
         let mut enabled = native;
@@ -3570,20 +3449,6 @@ mod tests {
             Some(LaunchError::Arguments)
         );
 
-        let mut publisher = arguments();
-        publisher.extend(
-            [
-                "--profile",
-                "swift-pq2-assessment",
-                "--publisher-engine",
-                "--reset-on-cancel",
-            ]
-            .map(OsString::from),
-        );
-        assert_eq!(
-            LaunchConfig::parse(publisher).err(),
-            Some(LaunchError::Arguments)
-        );
         Ok(())
     }
 
@@ -3621,7 +3486,7 @@ mod tests {
     fn native_row_workers_are_explicit_bounded_and_reach_only_the_native_child()
     -> Result<(), LaunchError> {
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment", "--native-engine"].map(OsString::from));
+        native.extend(["--profile", "native-chat", "--native-engine"].map(OsString::from));
         assert_eq!(LaunchConfig::parse(native.clone())?.native_row_workers, 4);
         for invalid in ["0", "2", "3", "5", "16", "01", "+4", "4.0", " 4"] {
             let mut rejected = native.clone();
@@ -3644,20 +3509,13 @@ mod tests {
             LaunchConfig::parse(repeated).err(),
             Some(LaunchError::Arguments)
         );
-        for profile in [None, Some("swift-pq2-assessment")] {
-            for workers in ["4", "8", "12"] {
-                let mut publisher = arguments();
-                if let Some(profile) = profile {
-                    publisher.extend(["--profile", profile].map(OsString::from));
-                }
-                publisher.extend(
-                    ["--publisher-engine", "--native-row-workers", workers].map(OsString::from),
-                );
-                assert_eq!(
-                    LaunchConfig::parse(publisher).err(),
-                    Some(LaunchError::Arguments)
-                );
-            }
+        for workers in ["4", "8", "12"] {
+            let mut reference = arguments();
+            reference.extend(["--native-row-workers", workers].map(OsString::from));
+            assert_eq!(
+                LaunchConfig::parse(reference).err(),
+                Some(LaunchError::Arguments)
+            );
         }
         let data = std::env::temp_dir().join("Bonsai-row-routing");
         let key = data.join("backend.key");
@@ -3665,7 +3523,7 @@ mod tests {
             let mut args = native.clone();
             args.extend(["--native-row-workers", workers].map(OsString::from));
             let config = LaunchConfig::parse(args)?;
-            let plan = super::LaunchPlan::for_swift_bonsai25(
+            let plan = super::LaunchPlan::for_bonsai25(
                 &data,
                 8081,
                 &key,
@@ -3703,7 +3561,7 @@ mod tests {
         // Promoted v0.1.34 release pin admits --daisyrose-lora for native Swift launches.
         let admitted_daisy = LaunchConfig::parse(args_with(&[
             "--profile",
-            "swift-pq2-assessment",
+            "native-chat",
             "--native-engine",
             "--daisyrose-lora",
             &daisy_flag,
@@ -3713,23 +3571,8 @@ mod tests {
             Some(daisy_path.as_path())
         );
 
-        let non_native = args_with(&[
-            "--profile",
-            "swift-pq2-assessment",
-            "--publisher-engine",
-            "--daisyrose-lora",
-            &daisy_flag,
-        ]);
-        assert_eq!(
-            LaunchConfig::parse(non_native).err(),
-            Some(LaunchError::Arguments)
-        );
-
-        let mut config = LaunchConfig::parse(args_with(&[
-            "--profile",
-            "swift-pq2-assessment",
-            "--native-engine",
-        ]))?;
+        let mut config =
+            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
         config.daisyrose_lora = Some(daisy_path.clone());
         let mut plan = swift_plan_for(&data, &key)?;
         let initial_limit = plan.working_set_limit_bytes;
@@ -3847,7 +3690,7 @@ mod tests {
         no_daisy.extend(
             [
                 "--profile",
-                "swift-pq2-assessment",
+                "native-chat",
                 "--native-engine",
                 "--no-daisyrose-lora",
             ]
@@ -3880,18 +3723,6 @@ mod tests {
             Some(LaunchError::Arguments)
         );
 
-        let mut publisher_no_daisy = arguments();
-        publisher_no_daisy.extend(
-            [
-                "--profile",
-                "swift-pq2-assessment",
-                "--publisher-engine",
-                "--no-daisyrose-lora",
-            ]
-            .map(OsString::from),
-        );
-        let publisher_cfg = LaunchConfig::parse(publisher_no_daisy)?;
-
         let promoted_path = std::path::PathBuf::from(r"C:\ExternalData\adapters\rev\daisy.gguf");
         let promoted = bonsai_cpu_policy::DaisyRoseLoraArtifact {
             path: promoted_path.clone(),
@@ -3916,7 +3747,7 @@ mod tests {
         wrong_base.base_model_sha256 = "0".repeat(64);
 
         let mut base_args = arguments();
-        base_args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        base_args.extend(["--profile", "native-chat"].map(OsString::from));
         let base_cfg = LaunchConfig::parse(base_args)?;
 
         assert_eq!(
@@ -3938,14 +3769,10 @@ mod tests {
             no_daisy_cfg.resolve_daisyrose_selection_with(Some(promoted.clone())),
             None
         );
-        assert_eq!(
-            publisher_cfg.resolve_daisyrose_selection_with(Some(promoted.clone())),
-            None
-        );
 
         let mut explicit_matching = LaunchConfig::parse({
             let mut args = arguments();
-            args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+            args.extend(["--profile", "native-chat"].map(OsString::from));
             args
         })?;
         explicit_matching.daisyrose_lora = Some(std::path::PathBuf::from(
@@ -4055,7 +3882,7 @@ mod tests {
     #[test]
     fn daisyrose_tight_ram_sheds_promoted_but_rejects_explicit() -> Result<(), LaunchError> {
         let mut args = arguments();
-        args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        args.extend(["--profile", "native-chat"].map(OsString::from));
         let config = LaunchConfig::parse(args)?;
         let daisy_reserve = 80 * 1024 * 1024_u64;
         let max_probe = 64 * 1024 * 1024 * 1024_u64;
@@ -4113,35 +3940,6 @@ mod tests {
         )?;
         assert!(admitted);
 
-        let min_profile = find_min_budget(max_probe, |bytes| {
-            config
-                .resolve_profile_daisyrose_admission(bytes, false, 0, false)
-                .is_ok()
-        });
-        assert_eq!(
-            config
-                .resolve_profile_daisyrose_admission(min_profile - 1, false, daisy_reserve, true)
-                .err(),
-            Some(LaunchError::Memory)
-        );
-        for boundary in [min_profile, min_profile + daisy_reserve - 1] {
-            let (_plan, _vision, _scratch, admitted) =
-                config.resolve_profile_daisyrose_admission(boundary, false, daisy_reserve, true)?;
-            assert!(!admitted);
-            assert_eq!(
-                config
-                    .resolve_profile_daisyrose_admission(boundary, false, daisy_reserve, false)
-                    .err(),
-                Some(LaunchError::Memory)
-            );
-        }
-        let (_plan, _vision, _scratch, admitted) = config.resolve_profile_daisyrose_admission(
-            min_profile + daisy_reserve,
-            false,
-            daisy_reserve,
-            true,
-        )?;
-        assert!(admitted);
         Ok(())
     }
 
@@ -4150,7 +3948,7 @@ mod tests {
         use bonsai_cpu_policy::hardware::SnapdragonFamily;
 
         let mut swift = arguments();
-        swift.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        swift.extend(["--profile", "native-chat"].map(OsString::from));
         assert_eq!(
             LaunchConfig::parse_for_family(swift.clone(), Some(SnapdragonFamily::XElite))?
                 .native_row_workers,
@@ -4172,10 +3970,8 @@ mod tests {
                 .native_row_workers,
             12
         );
-        let mut publisher = swift;
-        publisher.push("--publisher-engine".into());
         assert_eq!(
-            LaunchConfig::parse_for_family(publisher, Some(SnapdragonFamily::XElite))?
+            LaunchConfig::parse_for_family(arguments(), Some(SnapdragonFamily::XElite))?
                 .native_row_workers,
             1
         );
@@ -4215,7 +4011,7 @@ mod tests {
                 "--launch-development".into(),
                 "--require-native-sandbox".into(),
                 "--profile".into(),
-                "swift-pq2-assessment".into(),
+                "native-chat".into(),
                 "--data-directory".into(),
                 data.clone().into_os_string(),
                 "--evidence-parent".into(),
@@ -4294,14 +4090,14 @@ mod tests {
     {
         use crate::inference::PromptReuseMode;
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
         assert_eq!(
             LaunchConfig::parse(native.clone())?.prompt_reuse,
             PromptReuseMode::Disabled
         );
         let data = std::env::temp_dir().join("Bonsai-prefix-routing");
         let key = data.join("backend.key");
-        let plan = super::LaunchPlan::for_swift_bonsai25(
+        let plan = super::LaunchPlan::for_bonsai25(
             &data,
             8081,
             &key,
@@ -4340,9 +4136,10 @@ mod tests {
                 Some(LaunchError::Arguments)
             );
         }
-        native.extend(["--publisher-engine", "--prompt-reuse", "latest"].map(OsString::from));
+        let mut reference = arguments();
+        reference.extend(["--prompt-reuse", "latest"].map(OsString::from));
         assert_eq!(
-            LaunchConfig::parse(native).err(),
+            LaunchConfig::parse(reference).err(),
             Some(LaunchError::Arguments)
         );
         Ok(())
@@ -4353,7 +4150,7 @@ mod tests {
     -> Result<(), LaunchError> {
         use crate::inference::KvCache;
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
         assert_eq!(
             LaunchConfig::parse(native.clone())?.kv_cache,
             Some(KvCache::Rsq4)
@@ -4368,7 +4165,6 @@ mod tests {
             vec!["--kv-cache", "F16"],
             vec!["--kv-cache"],
             vec!["--kv-cache", "f16", "--kv-cache", "f16"],
-            vec!["--publisher-engine", "--kv-cache", "f16"],
         ] {
             let mut rejected = native.clone();
             rejected.extend(suffix.into_iter().map(OsString::from));
@@ -4393,7 +4189,7 @@ mod tests {
         );
         let data = std::env::temp_dir().join("Bonsai-kv-routing");
         let key = data.join("backend.key");
-        let plan = super::LaunchPlan::for_swift_bonsai25(
+        let plan = super::LaunchPlan::for_bonsai25(
             &data,
             8081,
             &key,
@@ -4425,7 +4221,7 @@ mod tests {
     -> Result<(), LaunchError> {
         use crate::inference::Placement;
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
         let mut config = LaunchConfig::parse(native.clone())?;
         assert_eq!(config.placement, Placement::Auto);
         let mut selected = native.clone();
@@ -4440,10 +4236,6 @@ mod tests {
             vec!["--placement", ""],
             vec!["--placement", "npu"],
             vec!["--placement", "auto", "--placement", "cpu"],
-            vec!["--publisher-engine", "--placement", "auto"],
-            vec!["--publisher-engine", "--placement", "cpu"],
-            vec!["--publisher-engine", "--placement", "vulkan"],
-            vec!["--publisher-engine", "--placement", "composite"],
         ] {
             let mut rejected = native.clone();
             rejected.extend(suffix.into_iter().map(OsString::from));
@@ -4470,7 +4262,7 @@ mod tests {
         }
         let data = std::env::temp_dir().join("Bonsai-placement-routing");
         let key = data.join("backend.key");
-        let plan = super::LaunchPlan::for_swift_bonsai25(
+        let plan = super::LaunchPlan::for_bonsai25(
             &data,
             8081,
             &key,
@@ -4513,12 +4305,11 @@ mod tests {
     }
 
     #[test]
-    fn native_context_sizing_preserves_release_gate_and_publisher_budget() -> Result<(), LaunchError>
-    {
+    fn native_context_sizing_preserves_packed_and_f16_admission() -> Result<(), LaunchError> {
         use crate::inference::KvCache;
         let mut args = arguments();
-        args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
-        let mut config = LaunchConfig::parse(args.clone())?;
+        args.extend(["--profile", "native-chat"].map(OsString::from));
+        let mut config = LaunchConfig::parse(args)?;
         // The exact reviewed release implements paired launch flags and the
         // selected-cache accounting contract. Other identities remain rejected.
         assert!(config.memory_context_supported());
@@ -4542,73 +4333,42 @@ mod tests {
         config.kv_cache = None;
         assert_eq!(config.swift_context_plan(available)?, f16);
 
-        args.push("--publisher-engine".into());
-        let publisher = LaunchConfig::parse(args)?;
-        assert!(publisher.memory_context_supported());
-        let plan = publisher.swift_context_plan(available)?;
-        assert_eq!(plan.context_tokens, 37_120);
-        assert_eq!(
-            plan,
-            bonsai_cpu_policy::context::SwiftContextPlan::for_available_memory(available)
-                .map_err(|_| LaunchError::Memory)?
-        );
         Ok(())
     }
 
     #[test]
-    fn rust_is_swift_development_default_and_publisher_is_explicit_rollback() {
-        let mut args = arguments();
-        args.push(OsString::from("--native-engine"));
-        assert_eq!(
-            LaunchConfig::parse(args).err(),
-            Some(LaunchError::Arguments)
-        );
-        let mut swift = arguments();
-        swift.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
-        assert!(LaunchConfig::parse(swift.clone()).is_ok_and(|config| {
-            config.uses_native_engine()
-                && config.native_row_workers == 4
-                && config.weight_representation
-                    == super::WeightRepresentation::Bonsai25(
-                        bonsai_cpu_policy::Bonsai25Variant::Pq2,
-                    )
-        }));
-        assert!(LaunchConfig::parse(arguments()).is_ok_and(|config| {
-            !config.uses_native_engine() && config.native_row_workers == 1
-        }));
-        let mut publisher = swift.clone();
-        publisher.push("--publisher-engine".into());
-        assert!(LaunchConfig::parse(publisher).is_ok_and(|config| {
-            !config.uses_native_engine()
-                && config.native_row_workers == 1
-                && config.weight_representation == super::WeightRepresentation::Source
-        }));
-        for first in ["--native-engine", "--publisher-engine"] {
-            for second in ["--native-engine", "--publisher-engine"] {
-                let mut rejected = swift.clone();
-                rejected.extend([first, second].map(OsString::from));
+    fn native_chat_accepts_legacy_profile_alias_and_rejects_swift_publisher() {
+        for profile in ["native-chat", "swift-pq2-assessment"] {
+            let mut native = arguments();
+            native.extend(["--profile", profile].map(OsString::from));
+            assert!(LaunchConfig::parse(native.clone()).is_ok_and(|config| {
+                config.uses_native_engine()
+                    && config.native_row_workers == 4
+                    && config.bonsai25_variant() == Some(bonsai_cpu_policy::Bonsai25Variant::Pq2)
+            }));
+            for (engine, expected) in [
+                ("--native-engine", None),
+                ("--publisher-engine", Some(LaunchError::RetiredPublisher)),
+            ] {
+                let mut selected = native.clone();
+                selected.push(engine.into());
+                assert_eq!(LaunchConfig::parse(selected.clone()).err(), expected);
+                selected.push(engine.into());
                 assert_eq!(
-                    LaunchConfig::parse(rejected).err(),
+                    LaunchConfig::parse(selected).err(),
                     Some(LaunchError::Arguments)
                 );
             }
         }
-        let mut args = swift;
-        args.push("--native-engine".into());
-        let config = LaunchConfig::parse(args).ok();
-        assert!(config.is_some_and(|value| value.uses_native_engine()));
-        let mut args = arguments();
-        args.extend(
-            [
-                "--profile",
-                "swift-pq2-assessment",
-                "--native-engine",
-                "--native-engine",
-            ]
-            .map(OsString::from),
-        );
+        let mut reference = arguments();
+        reference.push("--publisher-engine".into());
+        assert!(LaunchConfig::parse(reference).is_ok_and(|config| {
+            !config.uses_native_engine() && config.native_row_workers == 1
+        }));
+        let mut invalid_reference = arguments();
+        invalid_reference.push("--native-engine".into());
         assert_eq!(
-            LaunchConfig::parse(args).err(),
+            LaunchConfig::parse(invalid_reference).err(),
             Some(LaunchError::Arguments)
         );
     }
@@ -4790,10 +4550,7 @@ mod tests {
             default.map(|config| config.profile()),
             Ok(LaunchProfile::ReferenceCpu)
         );
-        for profile in [
-            LaunchProfile::ReferenceCpu,
-            LaunchProfile::SwiftPq2Assessment,
-        ] {
+        for profile in [LaunchProfile::ReferenceCpu, LaunchProfile::NativeChat] {
             let mut args = arguments();
             args.extend([OsString::from("--profile"), OsString::from(profile.name())]);
             assert_eq!(
@@ -4807,31 +4564,11 @@ mod tests {
             vec!["--profile", "Swift-pq2-assessment"],
             vec!["--profile", "swift-ptq1-assessment"],
             vec!["--profile", "C:\\ExternalProfile.json"],
-            vec![
-                "--profile",
-                "swift-pq2-assessment",
-                "--profile",
-                "reference-cpu",
-            ],
-            vec![
-                "--profile",
-                "swift-pq2-assessment",
-                "--lora",
-                "C:\\Adapter.gguf",
-            ],
-            vec![
-                "--profile",
-                "swift-pq2-assessment",
-                "--model",
-                "C:\\Other.gguf",
-            ],
-            vec![
-                "--profile",
-                "swift-pq2-assessment",
-                "--runtime",
-                "C:\\Other.exe",
-            ],
-            vec!["--profile", "swift-pq2-assessment", "--batch-size", "256"],
+            vec!["--profile", "native-chat", "--profile", "reference-cpu"],
+            vec!["--profile", "native-chat", "--lora", "C:\\Adapter.gguf"],
+            vec!["--profile", "native-chat", "--model", "C:\\Other.gguf"],
+            vec!["--profile", "native-chat", "--runtime", "C:\\Other.exe"],
+            vec!["--profile", "native-chat", "--batch-size", "256"],
         ] {
             let mut args = arguments();
             args.extend(extra.into_iter().map(OsString::from));
@@ -4885,17 +4622,14 @@ mod tests {
     }
 
     #[test]
-    fn no_mmproj_and_mmproj_guard_enforce_swift_only_fallback_and_integrity()
-    -> Result<(), LaunchError> {
+    fn no_mmproj_and_mmproj_guard_enforce_native_fallback_and_integrity() -> Result<(), LaunchError>
+    {
         let mut swift = arguments();
-        swift.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
-        let mut publisher_args = swift.clone();
-        publisher_args.push("--publisher-engine".into());
-        let publisher = LaunchConfig::parse(publisher_args.clone())?;
-        assert!(!publisher.no_mmproj);
-        assert!(publisher.runtime_supports_vision());
+        swift.extend(["--profile", "native-chat"].map(OsString::from));
+        let native = LaunchConfig::parse(swift.clone())?;
+        assert!(native.runtime_supports_vision());
 
-        let mut opt_out = publisher_args;
+        let mut opt_out = swift;
         opt_out.push("--no-mmproj".into());
         let parsed_opt_out = LaunchConfig::parse(opt_out.clone())?;
         assert!(parsed_opt_out.no_mmproj);
@@ -4913,15 +4647,6 @@ mod tests {
             Some(LaunchError::Arguments)
         );
 
-        // Native Swift supports vision unless --no-mmproj opts out.
-        let mut native_opt_out = swift.clone();
-        native_opt_out.push("--no-mmproj".into());
-        let native = LaunchConfig::parse(swift)?;
-        assert!(native.runtime_supports_vision());
-        let parsed_native_opt_out = LaunchConfig::parse(native_opt_out)?;
-        assert!(!parsed_native_opt_out.runtime_supports_vision());
-        assert!(parsed_native_opt_out.mmproj_guard(1)?.is_none());
-
         // Real temp data directory: missing mmproj falls back cleanly to None;
         // wrong bytes at the locked mmproj path fails closed with Artifacts.
         let temp_dir = crate::test_util::TempDir::new("Bonsai-mmproj-guard-test")
@@ -4933,8 +4658,7 @@ mod tests {
             OsString::from("--launch-development"),
             "--allow-unisolated-backend".into(),
             "--profile".into(),
-            "swift-pq2-assessment".into(),
-            "--publisher-engine".into(),
+            "native-chat".into(),
             "--data-directory".into(),
             temp.as_os_str().to_owned(),
             "--evidence-parent".into(),
@@ -4947,7 +4671,7 @@ mod tests {
         assert!(temp_cfg.mmproj_guard(1)?.is_none());
 
         let artifact =
-            bonsai_cpu_policy::swift_mmproj_artifact(temp).map_err(|_| LaunchError::Policy)?;
+            bonsai_cpu_policy::bonsai25_mmproj_artifact(temp).map_err(|_| LaunchError::Policy)?;
         if let Some(parent) = artifact.path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| LaunchError::Path)?;
         }
@@ -4976,10 +4700,7 @@ mod tests {
             args.extend_from_slice(extra);
             args.into_iter().map(OsString::from).collect()
         };
-        let mut valid = sandboxed_args(
-            "--require-native-sandbox",
-            &["--profile", "swift-pq2-assessment"],
-        );
+        let mut valid = sandboxed_args("--require-native-sandbox", &["--profile", "native-chat"]);
         let parsed = LaunchConfig::parse(valid.clone())?;
         assert!(parsed.uses_broker_pipe_transport());
 
@@ -4995,14 +4716,7 @@ mod tests {
 
         // Invalid combinations reject with Arguments before release gating.
         for bad in [
-            sandboxed_args(
-                "--allow-unisolated-backend",
-                &["--profile", "swift-pq2-assessment"],
-            ),
-            sandboxed_args(
-                "--require-native-sandbox",
-                &["--profile", "swift-pq2-assessment", "--publisher-engine"],
-            ),
+            sandboxed_args("--allow-unisolated-backend", &["--profile", "native-chat"]),
             sandboxed_args("--require-native-sandbox", &[]),
         ] {
             assert_eq!(LaunchConfig::parse(bad).err(), Some(LaunchError::Arguments));
@@ -5013,7 +4727,7 @@ mod tests {
             "--launch-development",
             "--require-native-sandbox",
             "--profile",
-            "swift-pq2-assessment",
+            "native-chat",
             "--data-directory",
             "C:\\ExternalData",
             "--evidence-parent",
@@ -5041,12 +4755,12 @@ mod tests {
         };
 
         let mut args = arguments();
-        args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        args.extend(["--profile", "native-chat"].map(OsString::from));
         let mut config = LaunchConfig::parse(args)?;
         let data = std::env::temp_dir().join("Bonsai-vision-memory-limit-routing");
         let key = data.join("backend.key");
         let mmproj =
-            bonsai_cpu_policy::swift_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
+            bonsai_cpu_policy::bonsai25_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
         let gib = 1024 * 1024 * 1024_u64;
 
         for policy in [
@@ -5067,15 +4781,14 @@ mod tests {
                         .map_err(|_| LaunchError::Memory)?;
                 assert_eq!(vision_context.context_tokens, base_context.context_tokens);
 
-                let mut plan = super::LaunchPlan::for_swift_bonsai25(
+                let mut plan = super::LaunchPlan::for_bonsai25(
                     &data,
                     8081,
                     &key,
                     bonsai_cpu_policy::Bonsai25Variant::Pq2,
                 )
                 .map_err(|_| LaunchError::Policy)?;
-                plan.select_swift_context(vision_context)
-                    .map_err(|_| LaunchError::Policy)?;
+                plan.select_swift_context(vision_context);
                 plan.enable_swift_mmproj(mmproj.clone())
                     .map_err(|_| LaunchError::Policy)?;
 
@@ -5323,13 +5036,7 @@ mod tests {
         for (tokens, value) in [(8_u8, "8"), (16, "16"), (32, "32")] {
             let mut args = arguments();
             args.extend(
-                [
-                    "--profile",
-                    "swift-pq2-assessment",
-                    "--cpu-prefill-tokens",
-                    value,
-                ]
-                .map(OsString::from),
+                ["--profile", "native-chat", "--cpu-prefill-tokens", value].map(OsString::from),
             );
             let config = LaunchConfig::parse(args.clone())?;
             assert_eq!(config.cpu_prefill_tokens, Some(tokens));
@@ -5353,16 +5060,14 @@ mod tests {
             );
             let data = std::env::temp_dir().join("Bonsai-prefill-args");
             let key = data.join("backend.key");
-            let mut launch_plan = super::LaunchPlan::for_swift_bonsai25(
+            let mut launch_plan = super::LaunchPlan::for_bonsai25(
                 &data,
                 8081,
                 &key,
                 bonsai_cpu_policy::Bonsai25Variant::Pq2,
             )
             .map_err(|_| LaunchError::Policy)?;
-            launch_plan
-                .select_swift_context(plan)
-                .map_err(|_| LaunchError::Policy)?;
+            launch_plan.select_swift_context(plan);
             launch_plan.cpu_prefill = Some((tokens, scratch));
             let child_args = config.native_arguments(&launch_plan, Some(&key));
             assert!(
@@ -5382,13 +5087,7 @@ mod tests {
         for invalid in ["0", "4", "12", "eight"] {
             let mut args = arguments();
             args.extend(
-                [
-                    "--profile",
-                    "swift-pq2-assessment",
-                    "--cpu-prefill-tokens",
-                    invalid,
-                ]
-                .map(OsString::from),
+                ["--profile", "native-chat", "--cpu-prefill-tokens", invalid].map(OsString::from),
             );
             assert_eq!(
                 LaunchConfig::parse(args).err(),
@@ -5396,33 +5095,11 @@ mod tests {
             );
         }
         let mut admitted_64 = arguments();
-        admitted_64.extend(
-            [
-                "--profile",
-                "swift-pq2-assessment",
-                "--cpu-prefill-tokens",
-                "64",
-            ]
-            .map(OsString::from),
-        );
+        admitted_64
+            .extend(["--profile", "native-chat", "--cpu-prefill-tokens", "64"].map(OsString::from));
         assert_eq!(
             LaunchConfig::parse(admitted_64)?.cpu_prefill_tokens,
             Some(64)
-        );
-        let mut publisher = arguments();
-        publisher.extend(
-            [
-                "--profile",
-                "swift-pq2-assessment",
-                "--publisher-engine",
-                "--cpu-prefill-tokens",
-                "16",
-            ]
-            .map(OsString::from),
-        );
-        assert_eq!(
-            LaunchConfig::parse(publisher).err(),
-            Some(LaunchError::Arguments)
         );
         let mut reference = arguments();
         reference.extend(["--cpu-prefill-tokens", "8"].map(OsString::from));
@@ -5437,15 +5114,15 @@ mod tests {
     fn native_arguments_emit_verified_sections_for_broker_pipe_and_omit_for_loopback()
     -> Result<(), LaunchError> {
         let mut args = arguments();
-        args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        args.extend(["--profile", "native-chat"].map(OsString::from));
         let config = LaunchConfig::parse(args)?;
         let data = std::env::temp_dir().join("Bonsai-verified-sections-args");
         let key = data.join("backend.key");
         let mmproj =
-            bonsai_cpu_policy::swift_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
+            bonsai_cpu_policy::bonsai25_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
 
         for (with_mmproj, expected_count) in [(false, "1"), (true, "2")] {
-            let mut plan = super::LaunchPlan::for_swift_bonsai25(
+            let mut plan = super::LaunchPlan::for_bonsai25(
                 &data,
                 8081,
                 &key,
@@ -5500,7 +5177,7 @@ mod tests {
     fn calibrated_cow_default_admission_credits_mapped_weights_and_splits_child_limits()
     -> Result<(), LaunchError> {
         let mut args = arguments();
-        args.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        args.extend(["--profile", "native-chat"].map(OsString::from));
         let config = LaunchConfig::parse(args)?;
         let gib = 1024 * 1024 * 1024_u64;
         let calibrated = config.calibrated_context_plan(24 * gib, true)?;
@@ -5511,16 +5188,15 @@ mod tests {
         let data = std::env::temp_dir().join("Bonsai-calibrated-cow-args");
         let key = data.join("backend.key");
         let mmproj =
-            bonsai_cpu_policy::swift_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
-        let mut plan = super::LaunchPlan::for_swift_bonsai25(
+            bonsai_cpu_policy::bonsai25_mmproj_artifact(&data).map_err(|_| LaunchError::Policy)?;
+        let mut plan = super::LaunchPlan::for_bonsai25(
             &data,
             8081,
             &key,
             bonsai_cpu_policy::Bonsai25Variant::Pq2,
         )
         .map_err(|_| LaunchError::Policy)?;
-        plan.select_calibrated_swift_context(&calibrated)
-            .map_err(|_| LaunchError::Policy)?;
+        plan.select_calibrated_swift_context(&calibrated);
         plan.enable_swift_mmproj(mmproj)
             .map_err(|_| LaunchError::Policy)?;
 
@@ -5549,7 +5225,7 @@ mod tests {
     -> Result<(), LaunchError> {
         use crate::inference::{CpuFamily, CpuPrefillGdn, PromptReuseMode, SpeculationType};
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
 
         let mut branch_args = native.clone();
         branch_args.extend(
@@ -5580,16 +5256,14 @@ mod tests {
 
         let gib = 1024 * 1024 * 1024_u64;
         let calibrated_branch = branch.calibrated_context_plan(48 * gib, true)?;
-        let mut branch_plan = super::LaunchPlan::for_swift_bonsai25(
+        let mut branch_plan = super::LaunchPlan::for_bonsai25(
             &branch.data,
             8081,
             &branch.evidence_parent.join("backend.key"),
             bonsai_cpu_policy::Bonsai25Variant::Pq2,
         )
         .map_err(|_| LaunchError::Policy)?;
-        branch_plan
-            .select_calibrated_swift_context(&calibrated_branch)
-            .map_err(|_| LaunchError::Policy)?;
+        branch_plan.select_calibrated_swift_context(&calibrated_branch);
         branch_plan.cpu_prefill = branch
             .cpu_prefill_tokens
             .zip(calibrated_branch.prefill_scratch_bytes);
@@ -5634,16 +5308,14 @@ mod tests {
             "suffix speculation must automatically suppress optional mmproj"
         );
         let calibrated_spec = spec.calibrated_context_plan(24 * gib, false)?;
-        let mut spec_plan = super::LaunchPlan::for_swift_bonsai25(
+        let mut spec_plan = super::LaunchPlan::for_bonsai25(
             &spec.data,
             8081,
             &spec.evidence_parent.join("backend.key"),
             bonsai_cpu_policy::Bonsai25Variant::Pq2,
         )
         .map_err(|_| LaunchError::Policy)?;
-        spec_plan
-            .select_calibrated_swift_context(&calibrated_spec)
-            .map_err(|_| LaunchError::Policy)?;
+        spec_plan.select_calibrated_swift_context(&calibrated_spec);
         spec_plan.cpu_prefill = spec
             .cpu_prefill_tokens
             .zip(calibrated_spec.prefill_scratch_bytes);
@@ -5725,7 +5397,6 @@ mod tests {
                 "suffix",
             ],
             vec!["--cpu-family", "x3"],
-            vec!["--publisher-engine", "--cpu-family", "x2"],
         ] {
             let mut rejected = native.clone();
             rejected.extend(invalid.into_iter().map(OsString::from));
@@ -5787,7 +5458,7 @@ mod tests {
         assert!(super::LAUNCH_USAGE.contains("--hexagon-arena-cache"));
 
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
         let default_cfg = LaunchConfig::parse(native.clone())
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         assert_eq!(default_cfg.hexagon_arena_cache, None);
@@ -5813,7 +5484,6 @@ mod tests {
                 "--hexagon-arena-cache",
                 &leaf_str,
             ],
-            vec!["--publisher-engine", "--hexagon-arena-cache", &existing_str],
             vec!["--placement", "cpu", "--hexagon-arena-cache", &existing_str],
         ] {
             let mut rejected = native.clone();
@@ -5930,7 +5600,7 @@ mod tests {
     fn nariq_options_validate_conflicts_and_release_gate() {
         assert!(super::LAUNCH_USAGE.contains("--nariq"));
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
 
         for bad_extra in [
             vec!["--nariq", "invalid"],
@@ -5938,7 +5608,6 @@ mod tests {
             vec!["--use-repacked-ptq1", "--nariq", "2.5bpw"],
             vec!["--use-original-pq2", "--nariq", "2.5bpw"],
             vec!["--use-abliterate-lora", "--nariq", "2.5bpw"],
-            vec!["--publisher-engine", "--nariq", "2.5bpw"],
             vec!["--placement", "vulkan", "--nariq", "2.5bpw"],
             vec!["--placement", "composite", "--nariq", "2.5bpw"],
         ] {
@@ -5964,7 +5633,7 @@ mod tests {
     fn bonsai25_options_validate_conflicts_release_gate_and_stacking() -> std::io::Result<()> {
         assert!(super::LAUNCH_USAGE.contains("--bonsai-2-5"));
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
 
         for bad_extra in [
             vec!["--bonsai-2-5", "invalid"],
@@ -5972,7 +5641,6 @@ mod tests {
             vec!["--use-repacked-ptq1", "--bonsai-2-5", "pq2"],
             vec!["--use-original-pq2", "--bonsai-2-5", "ptq1"],
             vec!["--nariq", "2.5bpw", "--bonsai-2-5", "pq2"],
-            vec!["--publisher-engine", "--bonsai-2-5", "pq2"],
         ] {
             let mut rejected = native.clone();
             rejected.extend(bad_extra.into_iter().map(OsString::from));
@@ -6074,7 +5742,7 @@ mod tests {
     fn nariq_configuration_plans_args_memory_and_disables_vision() -> std::io::Result<()> {
         let temp = crate::test_util::TempDir::new("Bonsai-nariq-launcher")?;
         let mut native = arguments();
-        native.extend(["--profile", "swift-pq2-assessment"].map(OsString::from));
+        native.extend(["--profile", "native-chat"].map(OsString::from));
         let mut cfg = LaunchConfig::parse(native)
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         cfg.data = temp.path().to_path_buf();
@@ -6129,7 +5797,7 @@ mod tests {
         args.extend(
             [
                 "--profile",
-                "swift-pq2-assessment",
+                "native-chat",
                 "--daisyrose-lora",
                 gguf_path
                     .to_str()
@@ -6164,11 +5832,7 @@ mod tests {
             default_scale_tenths: Some(10),
         };
         let mut implicit_nariq = LaunchConfig::parse(
-            [
-                arguments(),
-                vec!["--profile".into(), "swift-pq2-assessment".into()],
-            ]
-            .concat(),
+            [arguments(), vec!["--profile".into(), "native-chat".into()]].concat(),
         )
         .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         implicit_nariq.weight_representation =
@@ -6238,8 +5902,7 @@ mod tests {
             .build_launch_plan(cfg.backend_port, creds.backend_path())
             .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         assert!(plan.mmproj.is_none());
-        plan.select_calibrated_swift_context(&stacked)
-            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+        plan.select_calibrated_swift_context(&stacked);
         plan.enable_daisyrose_lora(crate::launch_policy::DaisyRoseLoraPlan {
             path: verified.guard.path().to_path_buf(),
             bytes,
@@ -6304,7 +5967,7 @@ mod tests {
             args.extend(
                 [
                     "--profile",
-                    "swift-pq2-assessment",
+                    "native-chat",
                     "--cpu-prefill-tokens",
                     "16",
                     "--spec-type",
@@ -6340,8 +6003,7 @@ mod tests {
             let mut plan = cfg
                 .build_launch_plan(cfg.backend_port, creds.backend_path())
                 .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-            plan.select_calibrated_swift_context(&calibrated)
-                .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+            plan.select_calibrated_swift_context(&calibrated);
             plan.cpu_prefill = cfg.cpu_prefill_tokens.zip(calibrated.prefill_scratch_bytes);
             plan.cpu_speculation = cfg
                 .effective_speculation_tokens()
@@ -6767,7 +6429,7 @@ mod tests {
         // while --no-residual-direction is admitted for forwards compatibility.
         let explicit_v041 = args_with(&[
             "--profile",
-            "swift-pq2-assessment",
+            "native-chat",
             "--native-engine",
             "--residual-direction",
             &dir_flag,
@@ -6779,7 +6441,7 @@ mod tests {
 
         let conflict = args_with(&[
             "--profile",
-            "swift-pq2-assessment",
+            "native-chat",
             "--native-engine",
             "--residual-direction",
             &dir_flag,
@@ -6792,17 +6454,14 @@ mod tests {
 
         let no_rp = LaunchConfig::parse(args_with(&[
             "--profile",
-            "swift-pq2-assessment",
+            "native-chat",
             "--native-engine",
             "--no-residual-direction",
         ]))?;
         assert!(no_rp.no_residual_direction);
 
-        let mut cfg = LaunchConfig::parse(args_with(&[
-            "--profile",
-            "swift-pq2-assessment",
-            "--native-engine",
-        ]))?;
+        let mut cfg =
+            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
         let artifact = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)
             .map_err(|_| LaunchError::Policy)?;
         // v0.1.41 auto-selection omits residual direction completely.

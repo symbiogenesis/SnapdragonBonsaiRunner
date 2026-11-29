@@ -12,7 +12,7 @@ use std::{
 
 const LOCK_JSON: &str = include_str!("../../../config/runtime.lock.json");
 const PROFILE_JSON: &str = include_str!("../../../config/profiles/reference-cpu.json");
-const SWIFT_LOCK_JSON: &str = include_str!("../../../config/swift-assessment.lock.json");
+
 /// Fixed process memory ceiling: 18 GiB.
 pub const MEMORY_LIMIT_BYTES: usize = bonsai_cpu_policy::MEMORY_LIMIT_BYTES;
 /// Required available physical memory including a 4 GiB host reserve.
@@ -24,35 +24,16 @@ pub enum LaunchProfile {
     /// Default Qwen reference; its compiled JSON profile remains launch-disabled.
     #[default]
     ReferenceCpu,
-    /// Explicit Swift PQ2 assessment (publisher engine rollback).
-    SwiftPq2Assessment,
+    /// Native Bonsai 2.5 or explicitly selected NariQ.
+    NativeChat,
 }
 impl LaunchProfile {
-    /// Exact command-line name of the compiled selection.
+    /// Canonical command-line name of the compiled selection.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::ReferenceCpu => "reference-cpu",
-            Self::SwiftPq2Assessment => "swift-pq2-assessment",
-        }
-    }
-
-    /// Job-wide committed-memory ceiling; the physical reserve is additional.
-    #[must_use]
-    pub const fn memory_limit_bytes(self) -> usize {
-        self.cpu_profile().memory_limit_bytes()
-    }
-
-    /// Physical admission threshold, including a separate 4 GiB host reserve.
-    #[must_use]
-    pub const fn required_available_bytes(self) -> u64 {
-        self.cpu_profile().required_available_bytes()
-    }
-
-    const fn cpu_profile(self) -> bonsai_cpu_policy::Profile {
-        match self {
-            Self::ReferenceCpu => bonsai_cpu_policy::Profile::ReferenceCpu,
-            Self::SwiftPq2Assessment => bonsai_cpu_policy::Profile::SwiftPq2Assessment,
+            Self::NativeChat => "native-chat",
         }
     }
 }
@@ -61,7 +42,7 @@ impl std::str::FromStr for LaunchProfile {
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name {
             "reference-cpu" => Ok(Self::ReferenceCpu),
-            "swift-pq2-assessment" => Ok(Self::SwiftPq2Assessment),
+            "native-chat" | "swift-pq2-assessment" => Ok(Self::NativeChat),
             _ => Err(PolicyError::Configuration),
         }
     }
@@ -144,13 +125,24 @@ pub struct ResidualProjectionPlan {
     pub default_norm_preserving: bool,
 }
 
-/// Fixed, separately tokenized backend invocation; callers cannot add arguments.
+/// Fixed runtime and arguments for the independent Qwen reference.
 #[derive(Debug)]
-pub struct LaunchPlan {
+pub struct ReferenceBackendPlan {
     /// Locked installed ARM64 server path.
     pub executable: PathBuf,
-    /// Arguments passed directly to the executable, never a shell.
+    /// Arguments passed directly to the executable.
     pub arguments: Vec<OsString>,
+    /// Pinned archive path verified before launch.
+    pub archive_path: PathBuf,
+    /// Complete installed runtime directory.
+    pub runtime_directory: PathBuf,
+}
+
+/// Fixed backend plan. Native launch arguments are derived from verified artifacts.
+#[derive(Debug)]
+pub struct LaunchPlan {
+    /// Runtime and arguments for the development-only Qwen reference.
+    pub reference_backend: Option<ReferenceBackendPlan>,
     /// Whole-model path verified before launch.
     pub model_path: PathBuf,
     /// Optional verified vision projector identity for Swift multimodal launch.
@@ -159,12 +151,7 @@ pub struct LaunchPlan {
     pub daisyrose_lora: Option<DaisyRoseLoraPlan>,
     /// Optional verified Orca residual output-projection direction plan (no memory reserve delta).
     pub residual_projection: Option<ResidualProjectionPlan>,
-    /// Pinned archive path verified before launch.
-    pub archive_path: PathBuf,
-    /// Complete installed runtime directory.
-    pub runtime_directory: PathBuf,
-    /// Owner-private backend credential path supplied by the credential owner.
-    pub key_file: PathBuf,
+
     /// Available memory admission threshold, including the host reserve.
     pub required_available_bytes: u64,
     /// Job private-commit memory ceiling in bytes.
@@ -243,28 +230,16 @@ impl LaunchPlan {
         Ok(())
     }
 
-    /// Apply a trusted memory-derived Swift context to this interactive launch.
-    /// Fixed qualification argument builders remain unchanged.
+    // The native child's arguments are assembled after memory admission.
     #[cfg(windows)]
     pub(crate) fn select_swift_context(
         &mut self,
         context: bonsai_cpu_policy::context::SwiftContextPlan,
-    ) -> Result<(), PolicyError> {
-        let index = self
-            .arguments
-            .iter()
-            .position(|argument| argument == "--ctx-size")
-            .ok_or(PolicyError::Configuration)?;
-        let argument = self
-            .arguments
-            .get_mut(index + 1)
-            .ok_or(PolicyError::Configuration)?;
-        *argument = context.context_tokens.to_string().into();
+    ) {
         self.context_tokens = context.context_tokens;
         self.memory_limit_bytes = context.memory_limit_bytes;
         self.working_set_limit_bytes = context.memory_limit_bytes;
         self.required_available_bytes = context.required_available_bytes;
-        Ok(())
     }
 
     /// Apply a calibrated CoW Swift context splitting private Job commit from physical working set.
@@ -272,10 +247,9 @@ impl LaunchPlan {
     pub(crate) fn select_calibrated_swift_context(
         &mut self,
         calibrated: &bonsai_cpu_policy::context::SwiftCalibratedPlan,
-    ) -> Result<(), PolicyError> {
-        self.select_swift_context(calibrated.context_plan)?;
+    ) {
+        self.select_swift_context(calibrated.context_plan);
         self.working_set_limit_bytes = calibrated.working_set_limit_bytes;
-        Ok(())
     }
 
     /// Enable the verified Swift vision projector (`mmproj`) on this interactive launch.
@@ -284,78 +258,64 @@ impl LaunchPlan {
         &mut self,
         mmproj: bonsai_cpu_policy::SwiftMmprojArtifact,
     ) -> Result<(), PolicyError> {
-        if self.arguments.iter().any(|argument| argument == "--mmproj") {
+        if self.mmproj.is_some() {
             return Err(PolicyError::Configuration);
         }
         validate_external_path(&mmproj.path)?;
         let _path_text = mmproj.path.to_str().ok_or(PolicyError::Path)?;
-        let index = self
-            .arguments
-            .iter()
-            .position(|argument| argument == "--no-mmproj")
-            .ok_or(PolicyError::Configuration)?;
-        self.arguments.splice(
-            index..=index,
-            [
-                OsString::from("--mmproj"),
-                mmproj.path.as_os_str().to_owned(),
-                OsString::from("--no-mmproj-offload"),
-                OsString::from("--image-max-tokens"),
-                OsString::from(bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string()),
-            ],
-        );
         self.mmproj = Some(mmproj);
         Ok(())
     }
 
-    /// Build the sole reviewed development plan. This never launches or writes.
-    /// The separate launcher must require its explicit development opt-in.
+    /// Build the reviewed Qwen reference plan. This never launches or writes.
     ///
     /// # Errors
     /// Rejects invalid paths, ports, inherited overrides or compiled policy drift.
     pub fn reference(data: &Path, backend_port: u16, key_file: &Path) -> Result<Self, PolicyError> {
-        Self::for_profile(data, backend_port, key_file, LaunchProfile::ReferenceCpu)
-    }
-
-    /// Build one compiled development plan; no model, runtime or argument overrides exist.
-    ///
-    /// # Errors
-    /// Rejects invalid paths, ports, inherited overrides or compiled policy drift.
-    pub fn for_profile(
-        data: &Path,
-        backend_port: u16,
-        key_file: &Path,
-        profile: LaunchProfile,
-    ) -> Result<Self, PolicyError> {
         validate_environment(std::env::vars_os().map(|(name, _)| name))?;
-        let pins = reviewed_pins(profile)?;
         validate_launch_paths_and_port(data, key_file, backend_port)?;
+        let pins = reference_pins()?;
         let model_path = data
             .join("models")
             .join(&pins.model.revision)
             .join(&pins.model.filename);
-        Self::for_pinned_model(
-            data,
+        let runtime_directory = data.join("runtime").join(&pins.runtime.commit);
+        let executable = runtime_directory.join("llama-server.exe");
+        let archive_path = data.join("downloads").join(&pins.runtime.asset.filename);
+        for path in [&executable, &model_path, &archive_path] {
+            validate_external_path(path)?;
+        }
+        let arguments = bonsai_cpu_policy::server::arguments(
+            model_path.to_str().ok_or(PolicyError::Path)?,
+            key_file.to_str().ok_or(PolicyError::Path)?,
             backend_port,
-            key_file,
-            profile,
-            &pins.runtime,
-            model_path,
-            None,
+            bonsai_cpu_policy::Profile::ReferenceCpu,
         )
+        .map_err(|_| PolicyError::Configuration)?
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let mut plan = Self::for_model(model_path, MEMORY_LIMIT_BYTES, REQUIRED_AVAILABLE_BYTES);
+        plan.reference_backend = Some(ReferenceBackendPlan {
+            executable,
+            arguments,
+            archive_path,
+            runtime_directory,
+        });
+        Ok(plan)
     }
 
     /// Build a launch plan for an opt-in native `NariQ` `GGUF` variant (never selects Swift `mmproj`).
     ///
     /// # Errors
     /// Rejects invalid external paths, privileged ports, or compiled policy drift.
-    pub fn for_swift_nariq(
+    pub fn for_nariq(
         data: &Path,
         backend_port: u16,
         key_file: &Path,
         variant: bonsai_cpu_policy::NariqVariant,
     ) -> Result<Self, PolicyError> {
-        Self::for_swift_variant(
+        Self::for_native_variant(
             data,
             backend_port,
             key_file,
@@ -371,13 +331,13 @@ impl LaunchPlan {
     ///
     /// # Errors
     /// Rejects invalid external paths, privileged ports, or compiled policy drift.
-    pub fn for_swift_bonsai25(
+    pub fn for_bonsai25(
         data: &Path,
         backend_port: u16,
         key_file: &Path,
         variant: bonsai_cpu_policy::Bonsai25Variant,
     ) -> Result<Self, PolicyError> {
-        Self::for_swift_variant(
+        Self::for_native_variant(
             data,
             backend_port,
             key_file,
@@ -389,7 +349,7 @@ impl LaunchPlan {
         )
     }
 
-    fn for_swift_variant(
+    fn for_native_variant(
         data: &Path,
         backend_port: u16,
         key_file: &Path,
@@ -398,75 +358,38 @@ impl LaunchPlan {
     ) -> Result<Self, PolicyError> {
         validate_environment(std::env::vars_os().map(|(name, _)| name))?;
         validate_launch_paths_and_port(data, key_file, backend_port)?;
-        let profile = LaunchProfile::SwiftPq2Assessment;
-        let pins = reviewed_pins(profile)?;
         let model_path = resolve_model_path().map_err(|_| PolicyError::Configuration)?;
-        Self::for_pinned_model(
-            data,
-            backend_port,
-            key_file,
-            profile,
-            &pins.runtime,
+        validate_external_path(&model_path)?;
+        let fixed_runtime = packing.calibrated_fixed_runtime_bytes();
+        let memory_limit_bytes =
+            usize::try_from(fixed_runtime).map_err(|_| PolicyError::Configuration)?;
+        let required_available_bytes =
+            fixed_runtime.saturating_add(bonsai_cpu_policy::context::HOST_RESERVE_BYTES);
+        Ok(Self::for_model(
             model_path,
-            Some(packing),
-        )
+            memory_limit_bytes,
+            required_available_bytes,
+        ))
     }
 
-    fn for_pinned_model(
-        data: &Path,
-        backend_port: u16,
-        key_file: &Path,
-        profile: LaunchProfile,
-        runtime: &RuntimePin,
+    fn for_model(
         model_path: PathBuf,
-        packing: Option<bonsai_cpu_policy::context::SwiftWeightPacking>,
-    ) -> Result<Self, PolicyError> {
-        let runtime_directory = data.join("runtime").join(&runtime.commit);
-        // The pinned release archive places the server at the archive root.
-        let executable = runtime_directory.join("llama-server.exe");
-        let archive_path = data.join("downloads").join(&runtime.asset.filename);
-        for path in [&executable, &model_path, &archive_path] {
-            validate_external_path(path)?;
-        }
-        let arguments = bonsai_cpu_policy::server::arguments(
-            model_path.to_str().ok_or(PolicyError::Path)?,
-            key_file.to_str().ok_or(PolicyError::Path)?,
-            backend_port,
-            profile.cpu_profile(),
-        )
-        .map_err(|_| PolicyError::Configuration)?
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        let (memory_limit_bytes, required_available_bytes) = if let Some(packing) = packing {
-            let fixed_runtime = packing.calibrated_fixed_runtime_bytes();
-            (
-                usize::try_from(fixed_runtime).unwrap_or(profile.memory_limit_bytes()),
-                fixed_runtime.saturating_add(bonsai_cpu_policy::context::HOST_RESERVE_BYTES),
-            )
-        } else {
-            (
-                profile.memory_limit_bytes(),
-                profile.required_available_bytes(),
-            )
-        };
-        Ok(Self {
-            executable,
-            arguments,
+        memory_limit_bytes: usize,
+        required_available_bytes: u64,
+    ) -> Self {
+        Self {
+            reference_backend: None,
             model_path,
             mmproj: None,
             daisyrose_lora: None,
             residual_projection: None,
-            archive_path,
-            runtime_directory,
-            key_file: key_file.to_path_buf(),
             required_available_bytes,
             memory_limit_bytes,
             working_set_limit_bytes: memory_limit_bytes,
             context_tokens: crate::CONTEXT_TOKENS,
             cpu_prefill: None,
             cpu_speculation: None,
-        })
+        }
     }
 }
 
@@ -693,7 +616,7 @@ pub(crate) struct ModelArtifact {
     pub(crate) chunk_manifest: Option<(usize, Vec<String>)>,
 }
 
-pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<&'static ReviewedPins, PolicyError> {
+pub(crate) fn reference_pins() -> Result<&'static ReviewedPins, PolicyError> {
     static REFERENCE_CPU: LazyLock<Result<ReviewedPins, PolicyError>> = LazyLock::new(|| {
         let pins = parse_pins(LOCK_JSON)?;
         validate_profile(PROFILE_JSON)?;
@@ -702,79 +625,7 @@ pub(crate) fn reviewed_pins(profile: LaunchProfile) -> Result<&'static ReviewedP
             runtime: pins.runtime,
         })
     });
-    static SWIFT_PQ2: LazyLock<Result<ReviewedPins, PolicyError>> =
-        LazyLock::new(|| parse_swift_pins(SWIFT_LOCK_JSON));
-    let pins = match profile {
-        LaunchProfile::ReferenceCpu => &REFERENCE_CPU,
-        LaunchProfile::SwiftPq2Assessment => &SWIFT_PQ2,
-    };
-    pins.as_ref().map_err(|&error| error)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SwiftPins {
-    schema_version: u8,
-    decision: String,
-    model: super::Object<ModelPinCommon>,
-    runtime: super::Object<RuntimePin>,
-    qualification: super::Object<SwiftQualification>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SwiftQualification {
-    purpose: String,
-    model_download: String,
-    full_gguf_inspection: String,
-    ternary_symbol_census: String,
-    cpu_loading: String,
-    daily_security: String,
-    device_performance: String,
-}
-
-fn parse_swift_pins(input: &str) -> Result<ReviewedPins, PolicyError> {
-    let pins: SwiftPins = parse_json_object(input)?;
-    let q = &pins.qualification;
-    if pins.schema_version != 1
-        || pins.decision != "docs/swift-memory.md"
-        || pins.model.fields()
-            != (ModelPinFields {
-                repository: "ukisai/Swift-Bonsai-2-GGUF",
-                revision: "a3bdac086bbb6b04d87d0108d18943b5f63868f7",
-                filename: "Swift-Bonsai-2-PQ2_0.gguf",
-                bytes: 7_206_168_928,
-                sha256: "5912bb739217cf25b4283a098c7b893d9baff36bdf2e72d3dbf4cb999d5633d5",
-                digest_source: "https://huggingface.co/api/models/ukisai/Swift-Bonsai-2-GGUF/revision/a3bdac086bbb6b04d87d0108d18943b5f63868f7?blobs=true",
-                license: "Apache-2.0",
-                architecture: "qwen35",
-            })
-        || pins.runtime.fields()
-            != (RuntimePinFields {
-                repository: "https://github.com/PrismML-Eng/llama.cpp.git",
-                commit: "73bfe6cc485554822f80c473a3c0c4f25e80f41b",
-                release: "prism-b10787-73bfe6c",
-                license: "MIT",
-                asset_filename: "llama-prism-b10787-73bfe6c-bin-win-cpu-arm64.zip",
-                asset_bytes: 12_412_126,
-                asset_sha256: "cc808b33d35c72a3bd5c69a0d609d422426feb9dce23868e77992b6c33b8ddb3",
-                asset_url: "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b10787-73bfe6c/llama-prism-b10787-73bfe6c-bin-win-cpu-arm64.zip",
-                asset_digest_source: "https://api.github.com/repos/PrismML-Eng/llama.cpp/releases/tags/prism-b10787-73bfe6c",
-            })
-        || q.purpose != "owner-prioritized Swift memory and exact ternary repacking assessment"
-        || q.model_download != "verified-size-and-sha256-2026-10-23"
-        || q.full_gguf_inspection != "config/swift.metadata.json"
-        || q.ternary_symbol_census != "config/swift.pq2-census.json"
-        || q.cpu_loading
-            != "bounded-16-token-native-decode-completed; PQ2/current-repacked-PTQ1 with and without approved adapter; quality and TPS unqualified"
-        || q.daily_security != "not-qualified"
-        || q.device_performance != "pending-self-hosted-ci"
-    {
-        return Err(PolicyError::Configuration);
-    }
-    Ok(ReviewedPins {
-        model: pins.model.0.into_artifact()?,
-        runtime: pins.runtime,
-    })
+    REFERENCE_CPU.as_ref().map_err(|&error| error)
 }
 
 fn parse_pins(input: &str) -> Result<Pins, PolicyError> {
@@ -914,8 +765,7 @@ mod tests {
     use super::*;
     #[test]
     fn compiled_configuration_is_reviewed() {
-        assert!(reviewed_pins(LaunchProfile::ReferenceCpu).is_ok());
-        assert!(reviewed_pins(LaunchProfile::SwiftPq2Assessment).is_ok());
+        assert!(reference_pins().is_ok());
         assert!(validate_profile(PROFILE_JSON).is_ok());
     }
 
@@ -951,79 +801,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn swift_lock_drift_and_shapes_fail_closed() {
-        for changed in [
-            SWIFT_LOCK_JSON.replace("7206168928", "7206168929"),
-            SWIFT_LOCK_JSON.replace("12412126", "12412127"),
-            SWIFT_LOCK_JSON.replace("PQ2_0.gguf", "PTQ1_0.gguf"),
-            SWIFT_LOCK_JSON.replace("ukisai/Swift-Bonsai-2-GGUF", "other/Swift-Bonsai-2-GGUF"),
-            SWIFT_LOCK_JSON.replace("not-qualified", "passed"),
-            SWIFT_LOCK_JSON.replace(
-                "73bfe6cc485554822f80c473a3c0c4f25e80f41b",
-                "36e36e63a54fc8f85b95e9c499a022b597e478dd",
-            ),
-            SWIFT_LOCK_JSON.replace("\"bytes\": 7206168928", "\"bytes\": \"7206168928\""),
-            SWIFT_LOCK_JSON.replace("\"bytes\": 7206168928", "\"bytes\": 7206168928.0"),
-            SWIFT_LOCK_JSON.replace(
-                "\"schemaVersion\": 1",
-                "\"schemaVersion\": 1, \"schemaVersion\": 1",
-            ),
-            SWIFT_LOCK_JSON.replace("\"model\": {", "\"model\": {\"lora\": \"arbitrary\","),
-            SWIFT_LOCK_JSON.replace("\"runtime\": {", "\"runtime\": {\"arguments\": [],"),
-            SWIFT_LOCK_JSON.replace(
-                "\"qualification\": {",
-                "\"qualification\": {\"unknown\": true,",
-            ),
-            LOCK_JSON.to_owned(),
-            "[]".to_owned(),
-        ] {
-            assert_ne!(changed, SWIFT_LOCK_JSON, "mutation must change the fixture");
-            assert!(parse_swift_pins(&changed).is_err());
-        }
-        assert!(parse_pins(SWIFT_LOCK_JSON).is_err());
-    }
-
     #[cfg(windows)]
     #[test]
-    fn enable_swift_mmproj_replaces_no_mmproj_with_bounded_image_tokens() -> Result<(), PolicyError>
-    {
+    fn enable_swift_mmproj_requires_a_single_verified_selection() -> Result<(), PolicyError> {
         let data = std::env::temp_dir().join("Bonsai-launch-policy-mmproj");
         let key = data.join("backend.key");
         let mut plan =
-            LaunchPlan::for_profile(&data, 8081, &key, LaunchProfile::SwiftPq2Assessment)?;
+            LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)?;
         assert!(plan.mmproj.is_none());
-        assert!(plan.arguments.iter().any(|arg| arg == "--no-mmproj"));
-        let mmproj = bonsai_cpu_policy::swift_mmproj_artifact(&data)
+        let mmproj = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)
             .map_err(|_| PolicyError::Configuration)?;
         let expected_path = mmproj.path.clone();
         plan.enable_swift_mmproj(mmproj.clone())?;
-        assert!(!plan.arguments.iter().any(|arg| arg == "--no-mmproj"));
         assert!(
             plan.mmproj
                 .as_ref()
                 .is_some_and(|item| item.path == expected_path)
-        );
-        let expected_flag_pos = plan
-            .arguments
-            .iter()
-            .position(|arg| arg == "--mmproj")
-            .ok_or(PolicyError::Configuration)?;
-        assert_eq!(
-            plan.arguments.get(expected_flag_pos + 1),
-            Some(expected_path.as_os_str()).map(OsString::from).as_ref()
-        );
-        assert_eq!(
-            plan.arguments.get(expected_flag_pos + 2),
-            Some(&OsString::from("--no-mmproj-offload"))
-        );
-        assert_eq!(
-            plan.arguments.get(expected_flag_pos + 3),
-            Some(&OsString::from("--image-max-tokens"))
-        );
-        assert_eq!(
-            plan.arguments.get(expected_flag_pos + 4),
-            Some(&OsString::from("1024"))
         );
         assert_eq!(
             plan.enable_swift_mmproj(mmproj),
@@ -1034,31 +827,11 @@ mod tests {
 
     #[test]
     fn model_lock_optional_chunk_manifest_validates_and_fails_closed() -> Result<(), PolicyError> {
-        // Default compiled locks omit chunk manifests and fall back to whole-file verification.
-        assert!(
-            reviewed_pins(LaunchProfile::ReferenceCpu)?
-                .model
-                .chunk_manifest
-                .is_none()
-        );
-        assert!(
-            reviewed_pins(LaunchProfile::SwiftPq2Assessment)?
-                .model
-                .chunk_manifest
-                .is_none()
-        );
+        // Default reference lock omits chunks and uses whole-file verification.
+        assert!(reference_pins()?.model.chunk_manifest.is_none());
 
-        // Valid Swift chunk manifest: 1 GiB chunks -> ceil(7_206_168_928 / 1 GiB) = 7.
+        // Valid reference manifest: 1 GiB chunks -> ceil(13_146_393_504 / 1 GiB) = 13.
         let chunk_bytes = 1024 * 1024 * 1024_usize;
-        let digests = vec!["a".repeat(64); 7];
-        let mut valid_swift: serde_json::Value =
-            serde_json::from_str(SWIFT_LOCK_JSON).map_err(|_| PolicyError::Configuration)?;
-        valid_swift["model"]["chunkBytes"] = serde_json::json!(chunk_bytes);
-        valid_swift["model"]["chunkSha256s"] = serde_json::json!(digests);
-        let parsed = parse_swift_pins(&valid_swift.to_string())?;
-        assert_eq!(parsed.model.chunk_manifest, Some((chunk_bytes, digests)));
-
-        // Valid Reference chunk manifest: 1 GiB chunks -> ceil(13_146_393_504 / 1 GiB) = 13.
         let ref_digests = vec!["b".repeat(64); 13];
         let mut valid_ref: serde_json::Value =
             serde_json::from_str(LOCK_JSON).map_err(|_| PolicyError::Configuration)?;
@@ -1072,33 +845,21 @@ mod tests {
         );
 
         // Reject one-sided chunkBytes, one-sided chunkSha256s, sub-threshold chunkBytes,
-        // mismatched digest count, and malformed hex in both Swift and Reference pins.
+        // mismatched digest count, and malformed hex in the reference pin.
         let min_chunk = bonsai_cpu_policy::MIN_MAPPED_HASH_BYTES;
         #[cfg(windows)]
         assert_eq!(min_chunk, bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES);
 
         for bad_model in [
             serde_json::json!({"chunkBytes": chunk_bytes}),
-            serde_json::json!({"chunkSha256s": vec!["a".repeat(64); 7]}),
-            serde_json::json!({"chunkBytes": min_chunk - 1, "chunkSha256s": vec!["a".repeat(64); 7]}),
-            serde_json::json!({"chunkBytes": 0, "chunkSha256s": vec!["a".repeat(64); 7]}),
-            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["a".repeat(64); 6]}),
-            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["a".repeat(64); 8]}),
-            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["A".repeat(64); 7]}),
-            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["bad"; 7]}),
+            serde_json::json!({"chunkSha256s": vec!["a".repeat(64); 13]}),
+            serde_json::json!({"chunkBytes": min_chunk - 1, "chunkSha256s": vec!["a".repeat(64); 13]}),
+            serde_json::json!({"chunkBytes": 0, "chunkSha256s": vec!["a".repeat(64); 13]}),
+            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["a".repeat(64); 12]}),
+            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["a".repeat(64); 14]}),
+            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["A".repeat(64); 13]}),
+            serde_json::json!({"chunkBytes": chunk_bytes, "chunkSha256s": vec!["bad"; 13]}),
         ] {
-            let mut bad_swift: serde_json::Value =
-                serde_json::from_str(SWIFT_LOCK_JSON).map_err(|_| PolicyError::Configuration)?;
-            if let Some(obj) = bad_model.as_object() {
-                for (k, v) in obj {
-                    bad_swift["model"][k] = v.clone();
-                }
-            }
-            assert_eq!(
-                parse_swift_pins(&bad_swift.to_string()).err(),
-                Some(PolicyError::Configuration)
-            );
-
             let mut bad_ref: serde_json::Value =
                 serde_json::from_str(LOCK_JSON).map_err(|_| PolicyError::Configuration)?;
             if let Some(obj) = bad_model.as_object() {

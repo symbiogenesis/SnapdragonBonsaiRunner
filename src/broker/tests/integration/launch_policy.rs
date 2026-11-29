@@ -1,7 +1,6 @@
 //! Fixed launch arguments and environment-policy regressions; no real model starts.
 use bonsai_broker::launch_policy::{
-    LaunchPlan, LaunchProfile, MEMORY_LIMIT_BYTES, PolicyError, REQUIRED_AVAILABLE_BYTES,
-    validate_environment,
+    LaunchPlan, MEMORY_LIMIT_BYTES, PolicyError, REQUIRED_AVAILABLE_BYTES, validate_environment,
 };
 use std::{ffi::OsString, path::PathBuf};
 
@@ -26,74 +25,31 @@ fn inherited_overrides_are_case_insensitive_and_value_free() {
 }
 
 #[test]
-fn swift_plan_selects_only_pinned_pq2_runtime_and_assessment_limits() {
-    let data = std::env::temp_dir().join("Bonsai Swift policy unused data");
-    let key = std::env::temp_dir()
-        .join("Bonsai Swift policy unused key")
-        .join("backend.key");
-    let plan = LaunchPlan::for_profile(&data, 49152, &key, LaunchProfile::SwiftPq2Assessment);
-    assert!(plan.is_ok());
-    let Ok(plan) = plan else {
-        return;
+fn native_plans_validate_model_paths_without_a_publisher_backend() -> Result<(), PolicyError> {
+    use bonsai_cpu_policy::{
+        Bonsai25Variant, NariqVariant, bonsai25_model_artifact, nariq_model_artifact,
     };
-    assert_eq!(plan.memory_limit_bytes, 12_348_030_976);
-    assert_eq!(plan.required_available_bytes, 16_642_998_272);
-    assert_eq!(
-        u64::try_from(plan.memory_limit_bytes),
-        Ok(plan.required_available_bytes - 4 * 1024 * 1024 * 1024)
-    );
-    assert_eq!(
-        plan.model_path,
-        data.join("models")
-            .join("a3bdac086bbb6b04d87d0108d18943b5f63868f7")
-            .join("Swift-Bonsai-2-PQ2_0.gguf")
-    );
-    assert_eq!(
-        plan.runtime_directory,
-        data.join("runtime")
-            .join("73bfe6cc485554822f80c473a3c0c4f25e80f41b")
-    );
-    assert_eq!(
-        plan.archive_path,
-        data.join("downloads")
-            .join("llama-prism-b10787-73bfe6c-bin-win-cpu-arm64.zip")
-    );
-    assert_eq!(
-        plan.executable,
-        plan.runtime_directory.join("llama-server.exe")
-    );
-    let pairs: Vec<_> = plan.arguments.array_windows().collect();
-    for pair in [
-        ["--batch-size", "128"],
-        ["--ubatch-size", "64"],
-        ["--ctx-size", "8192"],
-        ["--parallel", "1"],
-        ["--cache-type-k", "f16"],
-        ["--cache-type-v", "f16"],
-        ["--gpu-layers", "0"],
-        ["--device", "none"],
-    ] {
-        assert!(
-            pairs
-                .iter()
-                .any(|[first, second]| first == pair[0] && second == pair[1])
+
+    let data = std::env::temp_dir().join("Bonsai native policy unused data");
+    let key = data.join("backend.key");
+    for variant in [Bonsai25Variant::Pq2, Bonsai25Variant::Ptq1] {
+        let plan = LaunchPlan::for_bonsai25(&data, 49152, &key, variant)?;
+        let model =
+            bonsai25_model_artifact(&data, variant).map_err(|_| PolicyError::Configuration)?;
+        assert_eq!(plan.model_path, model.path);
+        assert!(plan.reference_backend.is_none());
+        assert_eq!(
+            u64::try_from(plan.memory_limit_bytes),
+            Ok(plan.required_available_bytes - 4 * 1024 * 1024 * 1024)
         );
+        assert!(LaunchPlan::for_bonsai25(&data, 80, &key, variant).is_err());
     }
-    for required in [
-        "--offline",
-        "--no-ui",
-        "--no-agent",
-        "--no-ui-mcp-proxy",
-        "--no-repack",
-        "--no-mmproj",
-        "--api-key-file",
-    ] {
-        assert!(plan.arguments.iter().any(|argument| argument == required));
-    }
-    for forbidden in ["--lora", "--lora-scaled", "--model-url", "--hf-repo"] {
-        assert!(!plan.arguments.iter().any(|argument| argument == forbidden));
-    }
-    assert!(LaunchPlan::for_profile(&data, 80, &key, LaunchProfile::SwiftPq2Assessment).is_err());
+    let variant = NariqVariant::Bpw2_5;
+    let plan = LaunchPlan::for_nariq(&data, 49152, &key, variant)?;
+    let model = nariq_model_artifact(&data, variant).map_err(|_| PolicyError::Configuration)?;
+    assert_eq!(plan.model_path, model.path);
+    assert!(plan.reference_backend.is_none());
+    Ok(())
 }
 
 #[test]
@@ -111,13 +67,24 @@ fn pinned_plan_uses_independent_tokens_and_fixed_memory_budget() {
     assert_eq!(plan.required_available_bytes, REQUIRED_AVAILABLE_BYTES);
     assert_eq!(MEMORY_LIMIT_BYTES, 18 * 1024 * 1024 * 1024);
     assert_eq!(REQUIRED_AVAILABLE_BYTES, 22 * 1024 * 1024 * 1024);
-    assert_eq!(plan.arguments[0], "--model");
-    assert_eq!(PathBuf::from(&plan.arguments[1]), plan.model_path);
-    assert_eq!(plan.arguments[6], "--api-key-file");
-    assert_eq!(PathBuf::from(&plan.arguments[7]), key);
-    assert!(plan.arguments.iter().any(|arg| arg == "--offline"));
-    assert!(plan.arguments.iter().any(|arg| arg == "--no-ui"));
-    assert!(plan.arguments.iter().any(|arg| arg == "--no-agent"));
+    let Some(reference) = plan.reference_backend.as_ref() else {
+        panic!("Reference plan lacked a verified runtime location");
+    };
+    assert_eq!(
+        reference.executable,
+        reference.runtime_directory.join("llama-server.exe")
+    );
+    assert_eq!(
+        reference.archive_path,
+        data.join("downloads/llama-b11840-bin-win-cpu-arm64.zip")
+    );
+    assert_eq!(reference.arguments[0], "--model");
+    assert_eq!(PathBuf::from(&reference.arguments[1]), plan.model_path);
+    assert_eq!(reference.arguments[6], "--api-key-file");
+    assert_eq!(PathBuf::from(&reference.arguments[7]), key);
+    assert!(reference.arguments.iter().any(|arg| arg == "--offline"));
+    assert!(reference.arguments.iter().any(|arg| arg == "--no-ui"));
+    assert!(reference.arguments.iter().any(|arg| arg == "--no-agent"));
     for expected in [
         ["--reasoning", "on"],
         ["--reasoning-effort", "xhigh"],
@@ -130,11 +97,21 @@ fn pinned_plan_uses_independent_tokens_and_fixed_memory_budget() {
         ["--cache-type-k", "f16"],
         ["--cache-type-v", "f16"],
     ] {
-        assert!(plan.arguments.array_windows().any(|pair| pair == &expected));
+        assert!(
+            reference
+                .arguments
+                .array_windows()
+                .any(|pair| pair == &expected)
+        );
     }
-    assert!(!plan.arguments.iter().any(|arg| arg == "--system-prompt"));
     assert!(
-        !plan
+        !reference
+            .arguments
+            .iter()
+            .any(|arg| arg == "--system-prompt")
+    );
+    assert!(
+        !reference
             .arguments
             .iter()
             .any(|arg| arg == "--reasoning-max-tokens-floor")

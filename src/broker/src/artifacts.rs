@@ -1,6 +1,6 @@
 //! Offline verification of compiled model/runtime identities with retained guards.
 
-use crate::launch_policy::{LaunchProfile, ModelArtifact, reviewed_pins};
+use crate::launch_policy::{ModelArtifact, reference_pins};
 use bonsai_artifacts::{ChunkedFileSpec, RuntimeSpec, VerifiedFile, VerifiedRuntime};
 use std::{
     path::{Path, PathBuf},
@@ -123,18 +123,10 @@ impl VerifiedArtifacts {
     /// # Errors
     /// Rejects policy/path drift, changed artifacts and unsafe installations.
     pub fn verify(data: &Path) -> Result<Self, ArtifactError> {
-        Self::verify_for_profile(data, LaunchProfile::ReferenceCpu)
-    }
-
-    /// Verify one compiled model/runtime profile through the shared verifier.
-    ///
-    /// # Errors
-    /// Rejects policy/path drift, changed artifacts and unsafe installations.
-    pub fn verify_for_profile(data: &Path, profile: LaunchProfile) -> Result<Self, ArtifactError> {
         if !cfg!(windows) {
             return Err(ArtifactError::Configuration);
         }
-        let pins = reviewed_pins(profile).map_err(|_| ArtifactError::Configuration)?;
+        let pins = reference_pins().map_err(|_| ArtifactError::Configuration)?;
         let spec = RuntimeSpec {
             archive_path: data.join("downloads").join(&pins.runtime.asset.filename),
             runtime_directory: data.join("runtime").join(&pins.runtime.commit),
@@ -346,73 +338,46 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_profile_checks_model_without_requiring_upstream_runtime() -> std::io::Result<()> {
         let temp = TempDir::new("Bonsai-native-model")?;
         let data = temp.path();
-        let profile = LaunchProfile::SwiftPq2Assessment;
-        let pins = reviewed_pins(profile).map_err(std::io::Error::other)?;
-        let model_directory = data.join("models").join(&pins.model.revision);
-        fs::create_dir_all(&model_directory)?;
-        let model = model_directory.join(&pins.model.filename);
-        fs::write(&model, b"")?;
-        // Identity, rather than Path, proves admission reached the model without
-        // first opening a C++ archive or requiring its installed runtime tree.
+        let variant = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+        let artifact = bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
+            .map_err(std::io::Error::other)?;
+        fs::create_dir_all(artifact.path.parent().ok_or(std::io::ErrorKind::NotFound)?)?;
+        fs::write(&artifact.path, b"")?;
+
+        // Identity proves the verifier opened the model without first requiring a
+        // reference archive or installed runtime tree.
         assert_eq!(
-            VerifiedArtifacts::verify_selected_model(data, &pins.model).err(),
+            VerifiedArtifacts::verify_bonsai25_model(data, variant, 1).err(),
             Some(ArtifactError::Identity)
         );
         assert!(!data.join("downloads").exists());
-        assert_eq!(data.parent(), Some(std::env::temp_dir().as_path()));
         Ok(())
     }
 
     #[cfg(windows)]
     #[test]
-    fn profile_verification_opens_only_its_locked_archive() -> std::io::Result<()> {
+    fn reference_verification_opens_only_its_locked_archive() -> std::io::Result<()> {
         let temp = TempDir::new("Bonsai-artifact-profile")?;
         let data = temp.path();
         fs::create_dir(data.join("downloads"))?;
-        for profile in [
-            LaunchProfile::ReferenceCpu,
-            LaunchProfile::SwiftPq2Assessment,
-        ] {
-            let pins = reviewed_pins(profile).map_err(std::io::Error::other)?;
-            fs::create_dir_all(data.join("runtime").join(&pins.runtime.commit))?;
-            fs::create_dir_all(data.join("models").join(&pins.model.revision))?;
-        }
-        for selected in [
-            LaunchProfile::ReferenceCpu,
-            LaunchProfile::SwiftPq2Assessment,
-        ] {
-            let pins = reviewed_pins(selected).map_err(std::io::Error::other)?;
-            let archive = data.join("downloads").join(&pins.runtime.asset.filename);
-            fs::write(&archive, b"")?;
-            for candidate in [
-                LaunchProfile::ReferenceCpu,
-                LaunchProfile::SwiftPq2Assessment,
-            ] {
-                let expected = if candidate == selected {
-                    ArtifactError::Identity
-                } else {
-                    ArtifactError::Path
-                };
-                assert_eq!(
-                    VerifiedArtifacts::verify_for_profile(data, candidate).err(),
-                    Some(expected)
-                );
-            }
-            assert_eq!(
-                VerifiedArtifacts::verify(data).err(),
-                Some(if selected == LaunchProfile::ReferenceCpu {
-                    ArtifactError::Identity
-                } else {
-                    ArtifactError::Path
-                })
-            );
-            fs::remove_file(&archive)?;
-        }
-        assert_eq!(data.parent(), Some(std::env::temp_dir().as_path()));
+        let pins = reference_pins().map_err(std::io::Error::other)?;
+        fs::create_dir_all(data.join("runtime").join(&pins.runtime.commit))?;
+        assert_eq!(
+            VerifiedArtifacts::verify(data).err(),
+            Some(ArtifactError::Path)
+        );
+
+        let archive = data.join("downloads").join(&pins.runtime.asset.filename);
+        fs::write(archive, b"")?;
+        assert_eq!(
+            VerifiedArtifacts::verify(data).err(),
+            Some(ArtifactError::Identity)
+        );
         Ok(())
     }
 

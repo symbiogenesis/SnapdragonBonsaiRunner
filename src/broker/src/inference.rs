@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn compiled_mmproj_digest_matches_policy_locks() -> Result<(), String> {
         let data = std::env::temp_dir();
-        let mmproj = bonsai_cpu_policy::swift_mmproj_artifact(&data)?;
+        let mmproj = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
         assert_eq!(MMPROJ_SHA256, mmproj.sha256);
         Ok(())
     }

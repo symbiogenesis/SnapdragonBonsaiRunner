@@ -79,24 +79,28 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn launched(args: Vec<OsString>) -> ExitCode {
-    use bonsai_broker::launcher::{LAUNCH_USAGE, LaunchConfig};
+    use bonsai_broker::launcher::{LAUNCH_USAGE, LaunchConfig, LaunchError};
     use bonsai_broker::owner_shutdown::{self, OwnerShutdown};
 
     let Ok((args, owner_control)) = OwnerShutdown::take_arguments(args) else {
         return failure(b"Private owner shutdown control rejected.\n");
     };
-    let Ok(configuration) = LaunchConfig::parse_host(args) else {
-        let _confirmed = confirm_owner_cleanup(owner_control.as_ref());
-        return failure(
-            format!("Development backend launch failed: Arguments.\n{LAUNCH_USAGE}").as_bytes(),
-        );
+    let configuration = match LaunchConfig::parse_host(args) {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            let _confirmed = confirm_owner_cleanup(owner_control.as_ref());
+            return if error == LaunchError::RetiredPublisher {
+                failure(b"The Swift Bonsai 2 publisher engine has been retired. Select --profile native-chat for Bonsai 2.5.\n")
+            } else {
+                failure(
+                    format!("Development backend launch failed: {error:?}.\n{LAUNCH_USAGE}")
+                        .as_bytes(),
+                )
+            };
+        }
     };
     let broker_pipe = configuration.uses_broker_pipe_transport();
-    let profile_name = if configuration.uses_native_engine() {
-        "swift-native"
-    } else {
-        configuration.profile().name()
-    };
+    let profile_name = configuration.profile().name();
     if configuration.is_check_only() {
         return match configuration.check() {
             Ok(check) => {
