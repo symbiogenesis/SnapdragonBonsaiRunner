@@ -1,9 +1,11 @@
 //! Versioned workspace recovery. Never restores an in-flight request.
 use super::{
     Conversation, Duration, Instant, MAX_DIAGNOSTIC_CHARS, OUTPUT_TOKENS, RichText, State,
-    Transcript, VOICE_LIMIT, client, egui, io, workspace::ConversationSnapshot,
+    Transcript, VOICE_LIMIT, client, egui, io,
+    workspace::{ConversationJsonCache, ConversationSnapshot},
 };
 use crate::recovery::MAX_BYTES;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct SalvageReport {
@@ -168,8 +170,11 @@ struct OwnedConversation {
 }
 
 enum SnapshotConversation {
-    Cached(std::sync::Arc<[u8]>),
-    Owned(Box<OwnedConversation>),
+    Cached(Arc<[u8]>),
+    Owned {
+        value: Box<OwnedConversation>,
+        cache: Option<ConversationJsonCache>,
+    },
 }
 
 struct WorkspaceSnapshotJob {
@@ -197,6 +202,7 @@ impl WorkspaceSnapshotJob {
         let mut writer =
             crate::bounded_json::BoundedWriter::with_capacity(limit, self.initial_capacity)
                 .map_err(serde_json::Error::io)?;
+        let mut pending_cache = Vec::new();
         writer.write_raw(br#"{"version":1,"conversations":["#)?;
         for (index, conversation) in self.conversations.iter().enumerate() {
             if index > 0 {
@@ -204,16 +210,12 @@ impl WorkspaceSnapshotJob {
             }
             match conversation {
                 SnapshotConversation::Cached(bytes) => writer.write_raw(bytes)?,
-                SnapshotConversation::Owned(owned) => {
-                    if owned.saved.is_some() {
-                        let encoded = crate::bounded_json::to_vec_with_capacity(
-                            owned.as_ref(),
-                            writer.remaining(),
-                            4096,
-                        )?;
-                        writer.write_raw(&encoded)?;
-                    } else {
-                        writer.write_json(owned.as_ref())?;
+                SnapshotConversation::Owned { value, cache } => {
+                    let start = limit - writer.remaining();
+                    writer.write_json(value.as_ref())?;
+                    if let Some(cache) = cache {
+                        let end = limit - writer.remaining();
+                        pending_cache.push((cache, start..end));
                     }
                 }
             }
@@ -231,7 +233,13 @@ impl WorkspaceSnapshotJob {
             writer.write_json(memory)?;
         }
         writer.write_raw(b"}")?;
-        Ok(writer.into_vec())
+        let bytes = writer.into_vec();
+        // Only cache slices of a complete admitted workspace. Failed or
+        // oversized attempts never accumulate more serialized conversations.
+        for (cache, range) in pending_cache {
+            let _already_cached = cache.set(Arc::from(&bytes[range]));
+        }
+        Ok(bytes)
     }
 }
 
@@ -374,57 +382,27 @@ impl State {
         let mut conversations = Vec::with_capacity(self.conversations.len());
         let mut estimated_bytes = 256_usize;
         for conversation in &self.conversations {
-            if conversation.id != self.active_conversation
-                && let Some(saved) = conversation.saved.as_ref()
+            let cacheable =
+                conversation.id != self.active_conversation && conversation.saved.is_some();
+            if cacheable && let Some(bytes) = conversation.cached_json.get() {
+                estimated_bytes = estimated_bytes.saturating_add(bytes.len() + 1);
+                conversations.push(SnapshotConversation::Cached(Arc::clone(bytes)));
+                continue;
+            }
+            if let Some(saved) = conversation.saved.as_ref()
+                && !valid_snapshot(saved)
             {
-                let cached = conversation.cached_json.lock().ok().and_then(|slot| {
-                    slot.as_ref()
-                        .filter(|entry| {
-                            entry.title == conversation.title
-                                && entry.renamed == conversation.renamed
-                        })
-                        .map(|entry| std::sync::Arc::clone(&entry.json))
-                });
-                let arc = if let Some(bytes) = cached {
-                    bytes
-                } else {
-                    if !valid_snapshot(saved) {
-                        return Err(recovery_limit_error());
-                    }
-                    let encoded =
-                        crate::bounded_json::to_vec_with_capacity(conversation, MAX_BYTES, 4096)
-                            .map_err(|error| {
-                                if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
-                                    recovery_size_error()
-                                } else {
-                                    io::Error::other(error)
-                                }
-                            })?;
-                    let arc: std::sync::Arc<[u8]> = std::sync::Arc::from(encoded);
-                    if let Ok(mut slot) = conversation.cached_json.lock() {
-                        *slot = Some(super::workspace::CachedConversationJson {
-                            title: conversation.title.clone(),
-                            renamed: conversation.renamed,
-                            json: std::sync::Arc::clone(&arc),
-                        });
-                    }
-                    arc
-                };
-                estimated_bytes = estimated_bytes.saturating_add(arc.len() + 1);
-                conversations.push(SnapshotConversation::Cached(arc));
-            } else {
-                if let Some(saved) = conversation.saved.as_ref()
-                    && !valid_snapshot(saved)
-                {
-                    return Err(recovery_limit_error());
-                }
-                conversations.push(SnapshotConversation::Owned(Box::new(OwnedConversation {
+                return Err(recovery_limit_error());
+            }
+            conversations.push(SnapshotConversation::Owned {
+                value: Box::new(OwnedConversation {
                     id: conversation.id,
                     title: conversation.title.clone(),
                     renamed: conversation.renamed,
                     saved: conversation.saved.as_ref().map(OwnedSnapshot::from_saved),
-                })));
-            }
+                }),
+                cache: cacheable.then(|| Arc::clone(&conversation.cached_json)),
+            });
         }
         let active_transcript = self.transcript.serialized_snapshot();
         let initial_capacity = self
@@ -2801,48 +2779,25 @@ mod tests {
     }
 
     #[test]
-    fn inactive_conversation_validates_once_into_cache_and_background_poll_saves() -> io::Result<()>
-    {
+    fn inactive_conversation_caches_only_complete_worker_encoding() -> io::Result<()> {
         let directory = recovery_directory("bg-cache-validation")?;
         let mut s = state();
         s.attach_recovery(crate::recovery::Recovery::open(&directory));
         s.input = "First conversation draft".to_owned();
         s.transcript.push(Role::User, "Hello".to_owned());
         s.new_chat();
-        s.input = "Active conversation draft".to_owned();
-
-        // First preparation validates and caches the inactive conversation once.
-        let inactive = &s.conversations[1];
+        s.input = "x".repeat(8192);
+        let cache = Arc::clone(&s.conversations[1].cached_json);
+        let oversized = s.prepare_workspace_snapshot_job()?;
+        assert!(cache.get().is_none());
         assert!(
-            inactive
-                .cached_json
-                .lock()
-                .map_err(|_| io::Error::other("poisoned cache"))?
-                .is_none()
+            oversized
+                .serialize_workspace(4096)
+                .is_err_and(|error| error.io_error_kind() == Some(io::ErrorKind::FileTooLarge))
         );
-        let first_job = s.prepare_workspace_snapshot_job()?;
-        let cached_ptr = {
-            let guard = s.conversations[1]
-                .cached_json
-                .lock()
-                .map_err(|_| io::Error::other("poisoned cache"))?;
-            let entry = guard
-                .as_ref()
-                .ok_or_else(|| io::Error::other("expected cached inactive conversation json"))?;
-            std::sync::Arc::as_ptr(&entry.json)
-        };
-        let encoded_first = first_job.encode()?;
+        assert!(cache.get().is_none());
 
-        // Second preparation reuses the exact cached Arc<[u8]> without re-validating.
-        let second_job = s.prepare_workspace_snapshot_job()?;
-        assert!(matches!(
-            &second_job.conversations[1],
-            SnapshotConversation::Cached(arc)
-                if std::ptr::eq(std::sync::Arc::as_ptr(arc), cached_ptr)
-        ));
-        assert_eq!(second_job.encode()?, encoded_first);
-
-        // Background poll_recovery writes via swift-chat-recovery and restores cleanly.
+        s.input = "Active conversation draft".to_owned();
         s.recovery_dirty = true;
         s.recovery_flush_now = true;
         s.poll_recovery();
@@ -2856,12 +2811,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(s.recovery_notice.starts_with("Saved on this device"));
+        let cached = cache
+            .get()
+            .ok_or_else(|| io::Error::other("expected cached inactive conversation JSON"))?;
+        let second_job = s.prepare_workspace_snapshot_job()?;
+        assert!(matches!(
+            &second_job.conversations[1],
+            SnapshotConversation::Cached(bytes) if Arc::ptr_eq(bytes, cached)
+        ));
+
+        // Work already captured before invalidation may finish against its own
+        // slot. A subsequent capture must still see the new revision.
+        s.conversations[1].invalidate_json_cache();
+        let stale_job = s.prepare_workspace_snapshot_job()?;
+        s.conversations[1].title = "Renamed conversation".into();
+        s.conversations[1].renamed = true;
+        s.conversations[1].invalidate_json_cache();
+        let _encoded = stale_job.encode()?;
+        assert!(s.conversations[1].cached_json.get().is_none());
         drop(s);
 
         let mut reopened = state();
         reopened.attach_recovery(crate::recovery::Recovery::open(&directory));
         assert_eq!(reopened.input, "Active conversation draft");
         assert_eq!(reopened.conversations.len(), 2);
+        assert_eq!(reopened.conversations[1].title, "Renamed conversation");
         drop(reopened);
         remove_recovery_directory(&directory)
     }
