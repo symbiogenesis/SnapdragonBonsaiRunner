@@ -7,7 +7,7 @@ fn test_lane(name: &str) -> io::Result<PathBuf> {
         .map_or_else(std::env::temp_dir, PathBuf::from);
     validate_external_path(&parent)?;
     let mut nonce = [0; 16];
-    native::random(&mut nonce)?;
+    native::fill_random_bytes(&mut nonce)?;
     let lane = parent.join(format!("credentials-{name}-{}", hex(&nonce)));
     fs::create_dir(&lane)?;
     Ok(lane)
@@ -34,7 +34,7 @@ fn private_worker_storage_has_protected_acl_without_extra_credentials() -> io::R
     let parent = test_lane("worker-storage")?;
     let directory = PrivateDirectory::create(&parent)?;
     native::Security::new(true)?.verify(&directory._reader)?;
-    assert!(native::noninheritable(&directory._reader)?);
+    assert!(native::is_noninheritable(&directory._reader)?);
     assert_eq!(fs::read_dir(directory.path())?.count(), 0);
     fs::write(directory.path().join("scratch.txt"), b"worker output")?;
     assert!(fs::rename(directory.path(), parent.join("renamed")).is_err());
@@ -55,7 +55,7 @@ fn retained_tokens_validate_content_and_hold_files_until_drop() -> io::Result<()
     let same_bytes = retained.bytes().as_slice() == credentials.frontend_key().as_bytes();
     assert!(same_text);
     assert!(same_bytes);
-    assert!(native::noninheritable(&retained._reader)?);
+    assert!(native::is_noninheritable(&retained._reader)?);
     drop(credentials);
     assert!(OpenOptions::new().write(true).open(&path).is_err());
     assert!(fs::remove_file(&path).is_err());
@@ -116,9 +116,9 @@ fn credentials_have_protected_acls_distinct_keys_and_retained_readers() -> io::R
         .ok_or_else(|| io::Error::other("missing backend key handle"))?;
     file_security.verify(&credentials._frontend_handle)?;
     file_security.verify(backend_handle)?;
-    assert!(native::noninheritable(&credentials._directory_handle)?);
-    assert!(native::noninheritable(&credentials._frontend_handle)?);
-    assert!(native::noninheritable(backend_handle)?);
+    assert!(native::is_noninheritable(&credentials._directory_handle)?);
+    assert!(native::is_noninheritable(&credentials._frontend_handle)?);
+    assert!(native::is_noninheritable(backend_handle)?);
     for path in [credentials.frontend_path(), credentials.backend_path()] {
         // ReadAllText-style readers can open while retained handles are live.
         let mut on_disk = Secret::<64>::new();
@@ -200,7 +200,7 @@ fn path_validation_rejects_aliases_git_and_reparse_ancestors() -> io::Result<()>
     let alias = lane.join("alias");
     symlink_dir(&target, &alias)?;
     assert!(validate_external_path(&alias.join("new-leaf")).is_err());
-    assert!(!reserved_component("🦀"));
+    assert!(!is_reserved_component("🦀"));
     Ok(())
 }
 
@@ -235,7 +235,7 @@ fn path_validation_rejects_win32_device_aliases_and_control_characters() -> io::
     }
     for component in ["COM0", "COM10.key", "LPT10", "company.key", "\u{1f980}"] {
         validate_external_path(&lane.join(component))?;
-        assert!(!reserved_component(component));
+        assert!(!is_reserved_component(component));
     }
     Ok(())
 }

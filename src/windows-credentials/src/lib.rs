@@ -91,7 +91,7 @@ fn create_private_directory(
         return Err(invalid(parent_error));
     }
     let mut nonce = Secret::<16>::new();
-    native::random(&mut *nonce.0)?;
+    native::fill_random_bytes(&mut *nonce.0)?;
     let path = parent.join(format!("SwiftBonsai-{prefix}-{}", hex(&*nonce.0)));
     let security = native::Security::new(true)?;
     native::create_directory(&path, &security)?;
@@ -369,7 +369,7 @@ fn validate_path_inner(
             || part.chars().any(|character| character <= '\u{1f}')
             || part.contains(['<', '>', '"', '|', '?', '*'])
             || part.eq_ignore_ascii_case(".git")
-            || reserved_component(part)
+            || is_reserved_component(part)
     }) {
         return Err(invalid("Path contains an unsupported component."));
     }
@@ -401,7 +401,7 @@ fn validate_path_inner(
     Ok(())
 }
 
-fn reserved_component(component: &str) -> bool {
+fn is_reserved_component(component: &str) -> bool {
     let base = component
         .split('.')
         .next()
@@ -445,7 +445,7 @@ fn check_existing(path: &Path) -> io::Result<bool> {
 
 fn random_hex_secret() -> io::Result<Secret<64>> {
     let mut random = Secret::<32>::new();
-    native::random(&mut *random.0)?;
+    native::fill_random_bytes(&mut *random.0)?;
     let mut secret = Secret::<64>::new();
     encode_hex(&random.0, &mut secret.0);
     Ok(secret)

@@ -373,12 +373,12 @@ fn verify_descriptors(expected: &Allocation, actual: &Allocation) -> io::Result<
     Ok(())
 }
 
-fn wide(path: &Path) -> Vec<u16> {
+fn nul_terminated_utf16_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
 pub(super) fn validate_local_drive(root: &Path) -> io::Result<()> {
-    let root = wide(root);
+    let root = nul_terminated_utf16_path(root);
     // SAFETY: root is a live NUL-terminated absolute drive root.
     let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
     if matches!(drive_type, DRIVE_REMOVABLE | DRIVE_FIXED | DRIVE_RAMDISK) {
@@ -391,7 +391,7 @@ pub(super) fn validate_local_drive(root: &Path) -> io::Result<()> {
 }
 
 pub(super) fn create_directory(path: &Path, security: &Security) -> io::Result<()> {
-    let path = wide(path);
+    let path = nul_terminated_utf16_path(path);
     let attributes = security.attributes();
     // SAFETY: both the NUL-terminated path and descriptor-backed attributes live
     // through the synchronous call. CreateDirectoryW fails if the name exists.
@@ -402,7 +402,7 @@ pub(super) fn create_directory(path: &Path, security: &Security) -> io::Result<(
 }
 
 pub(super) fn create_file(path: &Path, security: &Security) -> io::Result<File> {
-    let path = wide(path);
+    let path = nul_terminated_utf16_path(path);
     let attributes = security.attributes();
     // SAFETY: path and security descriptor live for this call; CREATE_NEW never
     // overwrites an object. The handle is not inherited and disallows deletion.
@@ -460,7 +460,7 @@ fn file_from_handle(handle: *mut c_void) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-pub(super) fn random(buffer: &mut [u8]) -> io::Result<()> {
+pub(super) fn fill_random_bytes(buffer: &mut [u8]) -> io::Result<()> {
     let length = u32::try_from(buffer.len()).map_err(io::Error::other)?;
     // SAFETY: buffer is live writable storage of exactly length bytes. A null
     // algorithm handle is required for the system-preferred CSPRNG flag.
@@ -481,7 +481,7 @@ pub(super) fn random(buffer: &mut [u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(super) fn noninheritable(file: &File) -> io::Result<bool> {
+pub(super) fn is_noninheritable(file: &File) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
     let mut flags = 0;
     // SAFETY: file owns a live handle; flags is a valid output slot.
