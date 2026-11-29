@@ -449,10 +449,16 @@ impl LaunchConfig {
                 Some("--evidence-parent") => {
                     take_once(&mut evidence_parent, &mut args, take_path)?;
                 }
-                Some("--frontend-port") => take_once(&mut frontend_port, &mut args, number)?,
-                Some("--backend-port") => take_once(&mut backend_port, &mut args, number)?,
+                Some("--frontend-port") => {
+                    take_once(&mut frontend_port, &mut args, parse_u16_argument)?
+                }
+                Some("--backend-port") => {
+                    take_once(&mut backend_port, &mut args, parse_u16_argument)?
+                }
                 Some("--max-waiting") => {
-                    take_once(&mut max_waiting, &mut args, |v| number(v).map(usize::from))?;
+                    take_once(&mut max_waiting, &mut args, |v| {
+                        parse_u16_argument(v).map(usize::from)
+                    })?;
                 }
                 _ => return Err(LaunchError::Arguments),
             }
@@ -2740,8 +2746,8 @@ const fn containment(
     })
 }
 
-fn number(value: Option<OsString>) -> Result<u16, LaunchError> {
-    crate::configuration::decimal_u16(value).ok_or(LaunchError::Arguments)
+fn parse_u16_argument(value: Option<OsString>) -> Result<u16, LaunchError> {
+    crate::configuration::parse_decimal_u16(value).ok_or(LaunchError::Arguments)
 }
 
 fn validate_section_grants(

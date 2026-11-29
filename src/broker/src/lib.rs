@@ -263,7 +263,7 @@ pub(crate) fn scrub_bytes(bytes: &mut [u8]) {
 }
 
 pub(crate) fn bearer_header(key: &[u8]) -> Option<[u8; 71]> {
-    if !configuration::valid_key(key) {
+    if !configuration::is_valid_bearer_key(key) {
         return None;
     }
     let mut header = [0; 71];

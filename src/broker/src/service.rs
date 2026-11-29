@@ -291,7 +291,7 @@ impl LocalChatService {
             return Err(ServiceError::Configuration);
         }
         // Validate every non-I/O input before binding a socket.
-        if !crate::configuration::valid_key(frontend_key.as_bytes()) {
+        if !crate::configuration::is_valid_bearer_key(frontend_key.as_bytes()) {
             return Err(ServiceError::Configuration);
         }
         let gate = RequestGate::new(max_waiting).map_err(ServiceError::Gate)?;

@@ -277,11 +277,11 @@ struct File {
     sha256: String,
 }
 
-fn hex(value: &str, length: usize) -> bool {
-    crate::configuration::hex(value.as_bytes(), length)
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    crate::configuration::is_lower_hex(value.as_bytes(), length)
 }
 
-fn release(input: &str) -> Result<ReleasePin, LaunchError> {
+fn parse_release_pin(input: &str) -> Result<ReleasePin, LaunchError> {
     let Object(release): Object<ReleasePin> =
         serde_json::from_str(input).map_err(|_| LaunchError::Artifacts)?;
     let filename = format!("prism-inference-{}-{}.zip", release.version, release.target);
@@ -295,7 +295,7 @@ fn release(input: &str) -> Result<ReleasePin, LaunchError> {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
         || release.release.strip_prefix('v') != Some(release.version.as_str())
-        || !hex(&release.commit, 40)
+        || !is_lower_hex(&release.commit, 40)
         || release.asset.filename != filename
         || release.asset.url
             != format!(
@@ -303,13 +303,13 @@ fn release(input: &str) -> Result<ReleasePin, LaunchError> {
                 release.repository, release.release, filename
             )
         || release.asset.bytes == 0
-        || !hex(&release.asset.sha256, 64)
+        || !is_lower_hex(&release.asset.sha256, 64)
         || release.source.repository != release.repository
         || release.source.commit != release.commit
         || release.source.url != format!("{}/archive/{}.zip", release.repository, release.commit)
         || release.source.bytes == 0
         || release.source.bytes > 256 * 1024 * 1024
-        || !hex(&release.source.sha256, 64)
+        || !is_lower_hex(&release.source.sha256, 64)
         || release.files.is_empty()
     {
         return Err(LaunchError::Artifacts);
@@ -317,7 +317,7 @@ fn release(input: &str) -> Result<ReleasePin, LaunchError> {
     let mut names = std::collections::HashSet::new();
     for Object(file) in &release.files {
         if file.bytes == 0
-            || !hex(&file.sha256, 64)
+            || !is_lower_hex(&file.sha256, 64)
             || !names.insert(file.name.as_str())
             || ![
                 "prism-inference.exe",
@@ -341,7 +341,8 @@ fn release(input: &str) -> Result<ReleasePin, LaunchError> {
     Ok(release)
 }
 
-static PINNED_RELEASE: LazyLock<Result<ReleasePin, LaunchError>> = LazyLock::new(|| release(LOCK));
+static PINNED_RELEASE: LazyLock<Result<ReleasePin, LaunchError>> =
+    LazyLock::new(|| parse_release_pin(LOCK));
 
 fn pinned_release() -> Result<&'static ReleasePin, LaunchError> {
     PINNED_RELEASE.as_ref().map_err(|_| LaunchError::Artifacts)
@@ -507,7 +508,7 @@ mod tests {
     #[test]
     fn compiled_server_release_is_pinned_and_rejects_path_or_identity_drift()
     -> Result<(), serde_json::Error> {
-        assert!(release(LOCK).is_ok());
+        assert!(parse_release_pin(LOCK).is_ok());
         let value: serde_json::Value = serde_json::from_str(LOCK)?;
         for (field, replacement) in [
             ("schemaVersion", serde_json::json!(2)),
@@ -520,13 +521,13 @@ mod tests {
             let mut changed = value.clone();
             changed[field] = replacement;
             assert!(
-                release(&serde_json::to_string(&changed)?).is_err(),
+                parse_release_pin(&serde_json::to_string(&changed)?).is_err(),
                 "{field}"
             );
         }
         let mut changed = value.clone();
         changed["files"][0]["name"] = serde_json::json!("../prism-inference-server.exe");
-        assert!(release(&serde_json::to_string(&changed)?).is_err());
+        assert!(parse_release_pin(&serde_json::to_string(&changed)?).is_err());
         for (field, replacement) in [
             ("Repository", serde_json::json!("https://example.com/prism")),
             ("Commit", serde_json::json!("../escape")),
@@ -538,19 +539,19 @@ mod tests {
             let mut changed = value.clone();
             changed["Source"][field] = replacement;
             assert!(
-                release(&serde_json::to_string(&changed)?).is_err(),
+                parse_release_pin(&serde_json::to_string(&changed)?).is_err(),
                 "Source.{field}"
             );
         }
         let mut changed = value.clone();
         changed["Source"] = serde_json::json!([]);
-        assert!(release(&serde_json::to_string(&changed)?).is_err());
+        assert!(parse_release_pin(&serde_json::to_string(&changed)?).is_err());
         let mut changed = value.clone();
         changed["Source"]["unexpected"] = serde_json::json!(true);
-        assert!(release(&serde_json::to_string(&changed)?).is_err());
+        assert!(parse_release_pin(&serde_json::to_string(&changed)?).is_err());
         let mut changed = value;
         changed["asset"]["url"] = serde_json::json!("https://example.com/runtime.zip");
-        assert!(release(&serde_json::to_string(&changed)?).is_err());
+        assert!(parse_release_pin(&serde_json::to_string(&changed)?).is_err());
         Ok(())
     }
 

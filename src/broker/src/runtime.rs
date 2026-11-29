@@ -77,10 +77,10 @@ impl DevelopmentConfig {
                 Some("--development") if !development => development = true,
                 Some("--allow-unverified-key-files") if !unverified => unverified = true,
                 Some("--frontend-port") if frontend_port.is_none() => {
-                    frontend_port = Some(number(args.next())?);
+                    frontend_port = Some(parse_u16_argument(args.next())?);
                 }
                 Some("--backend-port") if backend_port.is_none() => {
-                    backend_port = Some(number(args.next())?);
+                    backend_port = Some(parse_u16_argument(args.next())?);
                 }
                 Some("--frontend-key-file") if frontend_key.is_none() => {
                     frontend_key = Some(key_path(args.next())?);
@@ -89,7 +89,7 @@ impl DevelopmentConfig {
                     backend_key = Some(key_path(args.next())?);
                 }
                 Some("--max-waiting") if max_waiting.is_none() => {
-                    let value = number(args.next())?;
+                    let value = parse_u16_argument(args.next())?;
                     max_waiting = Some(usize::from(value));
                 }
                 _ => return Err(ConfigurationError::Arguments),
@@ -160,8 +160,8 @@ impl DevelopmentService {
     }
 }
 
-fn number(value: Option<OsString>) -> Result<u16, ConfigurationError> {
-    crate::configuration::decimal_u16(value).ok_or(ConfigurationError::Arguments)
+fn parse_u16_argument(value: Option<OsString>) -> Result<u16, ConfigurationError> {
+    crate::configuration::parse_decimal_u16(value).ok_or(ConfigurationError::Arguments)
 }
 
 fn key_path(value: Option<OsString>) -> Result<PathBuf, ConfigurationError> {
@@ -245,7 +245,7 @@ pub(crate) fn read_key(path: &Path) -> Result<(File, SecretKey), ConfigurationEr
         .read(&mut surplus)
         .map_err(|_| ConfigurationError::KeyFile)?
         != 0
-        || !crate::configuration::valid_key(&bytes.0)
+        || !crate::configuration::is_valid_bearer_key(&bytes.0)
     {
         return Err(ConfigurationError::KeyFormat);
     }

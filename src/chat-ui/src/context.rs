@@ -9,7 +9,7 @@
 
 use crate::client::Message;
 
-/// Largest context declared by the pinned Swift model metadata.
+/// Upper bound on context capacity reported by the native broker.
 pub(crate) const MAX_CONTEXT_TOKENS: usize = 262_144;
 /// Exact broker policy reserve, separate from the estimated rendered prompt.
 pub(crate) const RESERVE_TOKENS: usize = 64;
