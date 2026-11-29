@@ -145,7 +145,7 @@ pub struct LaunchPlan {
     pub reference_backend: Option<ReferenceBackendPlan>,
     /// Whole-model path verified before launch.
     pub model_path: PathBuf,
-    /// Optional verified vision projector identity for Swift multimodal launch.
+    /// Optional verified vision projector identity for a multimodal launch.
     pub mmproj: Option<bonsai_cpu_policy::SwiftMmprojArtifact>,
     /// Optional verified stackable DaisyRose multi-rank adapter plan.
     pub daisyrose_lora: Option<DaisyRoseLoraPlan>,
@@ -232,7 +232,7 @@ impl LaunchPlan {
 
     // The native child's arguments are assembled after memory admission.
     #[cfg(windows)]
-    pub(crate) fn select_swift_context(
+    pub(crate) fn apply_context_plan(
         &mut self,
         context: bonsai_cpu_policy::context::SwiftContextPlan,
     ) {
@@ -242,19 +242,19 @@ impl LaunchPlan {
         self.required_available_bytes = context.required_available_bytes;
     }
 
-    /// Apply a calibrated CoW Swift context splitting private Job commit from physical working set.
+    /// Apply a calibrated copy-on-write context plan with a separate physical working-set limit.
     #[cfg(windows)]
-    pub(crate) fn select_calibrated_swift_context(
+    pub(crate) fn apply_calibrated_context_plan(
         &mut self,
         calibrated: &bonsai_cpu_policy::context::SwiftCalibratedPlan,
     ) {
-        self.select_swift_context(calibrated.context_plan);
+        self.apply_context_plan(calibrated.context_plan);
         self.working_set_limit_bytes = calibrated.working_set_limit_bytes;
     }
 
-    /// Enable the verified Swift vision projector (`mmproj`) on this interactive launch.
+    /// Enable the verified vision projector (`mmproj`) on this interactive launch.
     #[cfg(windows)]
-    pub(crate) fn enable_swift_mmproj(
+    pub(crate) fn enable_vision_projector(
         &mut self,
         mmproj: bonsai_cpu_policy::SwiftMmprojArtifact,
     ) -> Result<(), PolicyError> {
@@ -305,7 +305,7 @@ impl LaunchPlan {
         Ok(plan)
     }
 
-    /// Build a launch plan for an opt-in native `NariQ` `GGUF` variant (never selects Swift `mmproj`).
+    /// Build a launch plan for an opt-in native `NariQ` `GGUF` variant without a vision projector.
     ///
     /// # Errors
     /// Rejects invalid external paths, privileged ports, or compiled policy drift.
@@ -792,7 +792,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn enable_swift_mmproj_requires_a_single_verified_selection() -> Result<(), PolicyError> {
+    fn enable_vision_projector_requires_a_single_verified_selection() -> Result<(), PolicyError> {
         let data = std::env::temp_dir().join("Bonsai-launch-policy-mmproj");
         let key = data.join("backend.key");
         let mut plan =
@@ -801,14 +801,14 @@ mod tests {
         let mmproj = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)
             .map_err(|_| PolicyError::Configuration)?;
         let expected_path = mmproj.path.clone();
-        plan.enable_swift_mmproj(mmproj.clone())?;
+        plan.enable_vision_projector(mmproj.clone())?;
         assert!(
             plan.mmproj
                 .as_ref()
                 .is_some_and(|item| item.path == expected_path)
         );
         assert_eq!(
-            plan.enable_swift_mmproj(mmproj),
+            plan.enable_vision_projector(mmproj),
             Err(PolicyError::Configuration)
         );
         Ok(())

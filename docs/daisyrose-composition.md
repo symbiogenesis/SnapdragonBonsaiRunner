@@ -464,7 +464,7 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
        `sandbox_readonly_paths` granting read-only access to
        `hexagon_runtime_readonly_paths`, NariQ auto-attach guard in
        `resolve_daisyrose_selection_with` (ensuring compiled PQ2 locks never
-       auto-attach onto NariQ base weights), `swift_context_plan_with_daisyrose`
+       auto-attach onto NariQ base weights), `native_context_plan_with_daisyrose`
        calibrated CoW checks, `LaunchedService::daisyrose_max_rank()` and
        `daisyrose_sha256()` surfaced on readiness, and `launcher/identity.rs`
        tests for DaisyRose stacking with suffix speculation and `Vulkan` /
