@@ -292,22 +292,25 @@ fn search_icon(ui: &mut egui::Ui) {
 
 pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filtered: bool) {
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(controls::section_label(ui, "CONVERSATIONS"));
-        let count_text = if filtered {
-            format!("{shown} / {total}")
-        } else {
-            total.to_string()
-        };
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(6, 1))
-            .show(ui, |ui| {
-                ui.label(RichText::new(count_text).size(11.0).weak());
-            });
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(controls::section_label(ui, "CONVERSATIONS"));
+            let count_text = if filtered {
+                format!("{shown} / {total}")
+            } else {
+                total.to_string()
+            };
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(6, 1))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(count_text).size(11.0).weak());
+                });
+        });
     });
     ui.add_space(4.0);
 }
