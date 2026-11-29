@@ -528,6 +528,16 @@ pub(super) fn edit_runner(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>
     write_updates(root, runner_updates(root, &Metadata::read(root)?, plan)?)
 }
 
+pub(super) fn verify_runner_source(root: &Path, plan: &ReleasePlan) -> Result<(), String> {
+    let document = read_manifest(&root.join(ROOT_MANIFEST))?;
+    let (_, current) = required_version(&document, true)?;
+    if next_patch(current)? != plan.runner_version {
+        return Err(format!("Unexpected Runner workspace version {current}"));
+    }
+    runner_updates(root, &Metadata::read(root)?, plan)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

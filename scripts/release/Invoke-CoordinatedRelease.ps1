@@ -4,7 +4,8 @@
 param(
     [Parameter(Mandatory)][string]$Operation,
     [string]$PrismRoot,
-    [switch]$Publish
+    [switch]$Publish,
+    [switch]$RefreshRunnerSource
 )
 
 Set-StrictMode -Version Latest
@@ -14,7 +15,9 @@ $runnerRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Prov
 if (-not $PrismRoot) { $PrismRoot = Join-Path $runnerRoot '../prism-inference' }
 $prismPath = (Resolve-Path -LiteralPath $PrismRoot).ProviderPath
 $releaseArguments = @('coordinated-release', '--runner', $runnerRoot, '--prism', $prismPath, '--operation', $Operation)
+if ($Publish -and $RefreshRunnerSource) { throw 'Preview the refreshed Runner source before publishing.' }
 if ($Publish) { $releaseArguments += '--publish' }
+if ($RefreshRunnerSource) { $releaseArguments += '--refresh-runner-source' }
 
 Push-Location -LiteralPath $runnerRoot
 try {

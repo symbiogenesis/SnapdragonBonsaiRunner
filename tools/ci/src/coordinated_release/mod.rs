@@ -21,8 +21,8 @@ use super::push_sanity::canonical_path;
 
 const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
-const USAGE: &str =
-    "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH --operation NAME [--publish]";
+const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
+                    --operation NAME [--publish | --refresh-runner-source]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -473,9 +473,8 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let runner = canonical_path(cursor.expect_path("--runner")?.to_path_buf())?;
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
-    let publish = match cursor.next_flag()? {
-        None => false,
-        Some("--publish") => true,
+    let action = match cursor.next_flag()? {
+        action @ (None | Some("--publish" | "--refresh-runner-source")) => action,
         Some(_) => return Err(USAGE.into()),
     };
     cursor.finish()?;
@@ -517,11 +516,10 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     })?;
     let plan_file = state.join("plan.json");
     let stored = read_optional(&plan_file)?;
-    let plan: ReleasePlan = match &stored {
+    let mut plan: ReleasePlan = match &stored {
         Some(content) => serde_json::from_str(content).map_err(|error| error.to_string())?,
         None => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
     };
-    let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
     let prism = ReleaseSource {
         root: &prism,
         state: &state,
@@ -539,11 +537,29 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         kind: "runner",
     };
     prism.check_main(&prism_head)?;
+    if action == Some("--refresh-runner-source") {
+        if stored.is_none()
+            || runner.recorded_commit()?.is_some()
+            || !is_ancestor(runner.root, runner.base, &runner_head)?
+        {
+            return Err(
+                "Refreshing Runner requires an existing operation, a fast-forwarded main, and no prepared Runner release commit."
+                    .into(),
+            );
+        }
+        runner.check_local_tag(None)?;
+        manifests::verify_runner_source(runner.root, &plan)?;
+        plan.runner_base = runner_head;
+        let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
+        write_state(&plan_file, summary.as_bytes())?;
+        return Ok(summary);
+    }
     runner.check_main(&runner_head)?;
+    let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
     if stored.is_none() {
         write_state(&plan_file, summary.as_bytes())?;
     }
-    if !publish {
+    if action.is_none() {
         return Ok(summary);
     }
     log(&summary)?;

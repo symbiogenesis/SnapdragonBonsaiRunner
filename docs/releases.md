@@ -134,6 +134,12 @@ job from that same run before continuing. Prism accepts already uploaded
 versions when their Cargo provenance identifies the exact clean release commit.
 Use a new operation name for a new release.
 
+If Runner needs corrective source changes after the Prism stage has started,
+commit them on Runner's `main`. Before the script prepares the Runner release
+commit, rerun the preview with `-RefreshRunnerSource` and the same operation name.
+This records the new Runner source while retaining the original Prism versions
+and run ID. Review the updated plan, then resume with `-Publish`.
+
 ### Runner publication gates
 
 The coordinated script dispatches `release.yml` with the exact commit and tag
