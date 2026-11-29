@@ -213,6 +213,13 @@ struct StartupProjection<'a> {
     host_metadata_bytes: u64,
 }
 
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn startup_projection_matches(
     model: &NativeModel<'_>,
     workers: WorkerReadiness<'_>,
@@ -285,7 +292,11 @@ fn startup_projection_matches(
         }
         "composite-hexagon-vulkan" => {
             requested == "composite"
-                && valid_graphic_identity
+                && startup
+                    .identity
+                    .as_deref()
+                    .and_then(|identity| identity.strip_prefix("composite-projection-v1:"))
+                    .is_some_and(is_sha256_hex)
                 && startup.resident_tensors >= 2
                 && startup.resident_weight_bytes >= 1
                 && (1..=524_288).contains(&startup.host_metadata_bytes)
@@ -354,10 +365,7 @@ fn cache_identity_matches(
         let Some((hex_part, after_hex)) = after_tag.split_at_checked(64) else {
             return false;
         };
-        if !hex_part
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_sha256_hex(hex_part) {
             return false;
         }
         let Some(after_scale) = after_hex.strip_prefix(":00000000") else {
@@ -372,10 +380,7 @@ fn cache_identity_matches(
         let Some((hex_part, after_hex)) = after_tag.split_at_checked(64) else {
             return false;
         };
-        if !hex_part
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_sha256_hex(hex_part) {
             return false;
         }
         let Some(after_cfg) = after_hex.strip_prefix(":00000000:0f:all:all") else {
@@ -1362,7 +1367,7 @@ mod tests {
             "schema_version": 1,
             "requested": "composite",
             "effective": "composite-hexagon-vulkan",
-            "identity": "composite-hexagon-v81-adreno-v1",
+            "identity": format!("composite-projection-v1:{}", "ab".repeat(32)),
             "resident_tensors": 400,
             "resident_weight_bytes": 6_000_000_000_u64,
             "host_metadata_bytes": 4096,
@@ -1377,6 +1382,24 @@ mod tests {
             validate_native_identity_detailed(&composite_wire, false, composite_policy),
             Ok(())
         );
+        for (prefix, digest) in [
+            ("adreno-vulkan-pq2-v1:", "ab".repeat(32)),
+            ("composite-projection-v1:", "a".repeat(63)),
+            ("composite-projection-v1:", "a".repeat(65)),
+            ("composite-projection-v1:", "AB".repeat(32)),
+            ("composite-projection-v1:", "ag".repeat(32)),
+        ] {
+            let mut candidate = composite_model.clone();
+            candidate["startup_projection"]["identity"] = json!(format!("{prefix}{digest}"));
+            assert_eq!(
+                validate_native_identity_detailed(
+                    &model_response(&candidate).map_err(|e| e.to_string())?,
+                    false,
+                    composite_policy,
+                ),
+                Err(NativeIdentityError::StartupProjection)
+            );
+        }
         let mut bad_composite_tensors = composite_model.clone();
         bad_composite_tensors["startup_projection"]["resident_tensors"] = json!(1);
         assert_eq!(
@@ -2076,11 +2099,13 @@ mod context_tests {
             variant.sha256()
         );
 
-        for (placement, requested, effective, host_meta_bytes, resident_tensors) in [
+        let composite_identity = format!("composite-projection-v1:{}", "ab".repeat(32));
+        for (placement, requested, effective, identity, host_meta_bytes, resident_tensors) in [
             (
                 crate::inference::Placement::Vulkan,
                 "vulkan",
                 "adreno-vulkan",
+                "adreno-vulkan-test-v1",
                 0_u64,
                 1_usize,
             ),
@@ -2088,6 +2113,7 @@ mod context_tests {
                 crate::inference::Placement::Composite,
                 "composite",
                 "composite-hexagon-vulkan",
+                composite_identity.as_str(),
                 4096_u64,
                 2_usize,
             ),
@@ -2120,7 +2146,7 @@ mod context_tests {
                     "schema_version": 1,
                     "requested": requested,
                     "effective": effective,
-                    "identity": format!("{effective}-test-v1"),
+                    "identity": identity,
                     "resident_tensors": resident_tensors,
                     "resident_weight_bytes": 1_048_576_u64,
                     "host_metadata_bytes": host_meta_bytes,

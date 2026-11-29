@@ -1,7 +1,7 @@
 # Hexagon deployment and execution contracts
 
-Runner pins [Prism 0.1.34](../config/prism-inference.lock.json), source
-`c64c9648f85ac4c99ff8d57f709871b31e785370`. On Windows ARM64 Snapdragon X2 (`v81`),
+Runner pins [Prism 0.1.41](../config/prism-inference.lock.json), source
+`63ff25ea637b2e9b335bb87795130feb274f752e`. On Windows ARM64 Snapdragon X2 (`v81`),
 `prism-inference-server` selects experimental `native-q2` resident NPU acceleration
 when the verified signed GenieX v0.10.0 package and CDSP driver are available.
 The expected DSP file is `<data_directory>/hexagon/runtime/libggml-htp-v81.so`.
@@ -26,11 +26,10 @@ for this fixed development policy. Full-model X1/X2 qualification and the
 with interactive/battery objectives remain separate work in [PLAN.md](../PLAN.md#hexagon-npu).
 `native-q2` uses
 bounded floating-point tolerance; it does not promise the bitwise PQ2/Q8_K
-parity of the independent block-preserving controls. Prism 0.1.34 retains a
-model-thread initialization handshake before authenticated serving readiness
-and reports a versioned `startup_projection` observation. Runner requires that
-object for the reviewed 0.1.34 source, with consistent requested/effective
-placement, the fixed
+parity of the independent block-preserving controls. The pinned Prism release
+retains a model-thread initialization handshake before authenticated serving
+readiness and reports a versioned `startup_projection` observation. Runner
+requires that object to match the requested and effective placement, the fixed
 168-tensor/2,888,663,040-byte resident layout and bounded host metadata (`"hexagon-native-q2-resident"`),
 or—under `auto` placement when secondary CDSP arenas fall back cleanly without
 repacking—`"hexagon-native-q2-partial"` (`hexagon-v73-hvx-native-q2-partial-v1-experimental`
@@ -51,6 +50,15 @@ arenas), `X1_V73_MAX_NPU_LAYERS = 27`, `plan_x1_v73_three_processor_placement`
 `CompositeProjectionExecutor`, and `HybridPrefillCoordinator`. These are
 source-level placements and executors pending physical X1 hardware parity and
 end-to-end serving qualification.
+
+Explicit `--placement composite` in the pinned worker prepares an NPU prefix
+from the admitted layers and warms the remaining layers on Adreno Vulkan. The
+authenticated readiness observation reports aggregate resident tensor counts and
+weight bytes for both accelerators. Runner requires a `composite-projection-v1:` identity
+with 64 lowercase hexadecimal digits. The worker computes the SHA-256 digest from
+the placement plan and both component identities. Device qualification needs
+independent evidence of the DSP architecture, GPU, per-accelerator placement and
+executed-projection telemetry. The `168`/`232` split describes the fixed X1 planner.
 
 ## Resident packets and prefill
 
@@ -98,7 +106,7 @@ Unused secondary arenas remain dirty and unimported; already prepared views can
 still be submitted together after import. Primary-arena append preparation keeps
 its separate populated-prefix flush. Native fake-session controls exercise those
 boundaries; signed-driver coherency and complete serving acceptance
-remain independent. The pinned `0.1.34` native source also implements
+remain independent. The pinned native source also implements
 `"SB2HQ2C1"` `NativeQ2ArenaCache` (`bonsai_native_hash`-verified persistent repacked
 arena images, exposed via opt-in `--hexagon-arena-cache <dir>` under
 `HEXAGON_ARENA_CACHE_RELEASE`) and `Qwen35::release_executor_resident_host_weights`
