@@ -74,9 +74,9 @@ fn mapped_tensor_range(tensor: &super::Tensor, mapping_len: usize) -> io::Result
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
-pub(super) fn load_mapped_blocks<T: Send>(
+pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
     count: usize,
-    cancel: &mut impl FnMut() -> bool,
+    cancel: &mut Cancel,
     load_layer: impl Fn(usize) -> io::Result<T> + Sync,
 ) -> io::Result<Vec<T>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -121,7 +121,7 @@ pub(super) fn load_mapped_blocks<T: Send>(
         let next = AtomicUsize::new(0);
         let abort = AtomicBool::new(false);
         let cancelled = AtomicBool::new(false);
-        let run_worker = |mut poll: Option<&mut dyn FnMut() -> bool>| -> WorkerOutcome<T> {
+        let run_worker = |mut poll: Option<&mut Cancel>| -> WorkerOutcome<T> {
             let _unwind_abort = UnwindAbort(&abort);
             let mut items = Vec::new();
             loop {

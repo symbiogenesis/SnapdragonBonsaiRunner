@@ -116,7 +116,7 @@ trait LendingFrames {
     where
         Self: 'a;
 
-    fn next_frame<'a>(&'a mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'a>>>;
+    fn next_frame(&mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'_>>>;
 }
 
 fn drain_frames<S: LendingFrames>(
@@ -317,15 +317,9 @@ impl Sse {
 impl LendingFrames for Framer {
     type Frame<'a> = Frame<'a>;
 
-    fn next_frame<'a>(&'a mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'a>>> {
-        self.next_event(bytes)
-    }
-}
-
-impl Framer {
     // A frame borrows only framing storage. Consumers can validate, accumulate
     // or enqueue its text before the next call recycles that storage.
-    fn next_event(&mut self, bytes: &mut &[u8]) -> Result<Option<Frame<'_>>> {
+    fn next_frame(&mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'_>>> {
         if self.dispatched {
             clear_and_shrink(
                 &mut self.data,
@@ -394,7 +388,9 @@ impl Framer {
         }
         Ok(None)
     }
+}
 
+impl Framer {
     fn push_byte(&mut self, byte: u8) -> Result<bool> {
         if self.after_cr {
             self.after_cr = false;
@@ -727,17 +723,17 @@ mod tests {
         let mut framer = Framer::default();
         let mut bytes = b"event: message\r\ndata: first\r\n\r\ndata: second\n\n".as_slice();
         let frame = framer
-            .next_event(&mut bytes)?
+            .next_frame(&mut bytes)?
             .ok_or(Failure::Message("Missing first frame"))?;
         assert_eq!(frame.data, b"first");
         assert_eq!(frame.event, b"message");
         assert_eq!(bytes, b"\ndata: second\n\n");
         let frame = framer
-            .next_event(&mut bytes)?
+            .next_frame(&mut bytes)?
             .ok_or(Failure::Message("Missing second frame"))?;
         assert_eq!(frame.data, b"second");
         assert_eq!(frame.event, b"");
-        assert!(framer.next_event(&mut bytes)?.is_none());
+        assert!(framer.next_frame(&mut bytes)?.is_none());
         Ok(())
     }
 
@@ -748,10 +744,10 @@ mod tests {
             let wire = [prefix, b"data: ignored\n\ndata: accepted\n\n"].concat();
             let mut bytes = wire.as_slice();
             let frame = framer
-                .next_event(&mut bytes)?
+                .next_frame(&mut bytes)?
                 .ok_or(Failure::Message("Missing post-prefix frame"))?;
             assert_eq!(frame.data, b"accepted");
-            assert!(framer.next_event(&mut bytes)?.is_none());
+            assert!(framer.next_frame(&mut bytes)?.is_none());
         }
         Ok(())
     }
@@ -769,7 +765,7 @@ mod tests {
         wire.extend_from_slice(b"\n\n");
         let mut slice = wire.as_slice();
         let frame = framer
-            .next_event(&mut slice)?
+            .next_frame(&mut slice)?
             .ok_or(Failure::Message("Missing oversized frame"))?;
         assert_eq!(frame.data.len(), 64 * 1024);
         assert_eq!(frame.event.len(), 4 * 1024);
@@ -777,7 +773,7 @@ mod tests {
 
         let mut follow_up = b"event: message\ndata: ok\n\n".as_slice();
         let frame = framer
-            .next_event(&mut follow_up)?
+            .next_frame(&mut follow_up)?
             .ok_or(Failure::Message("Missing follow-up frame"))?;
         assert_eq!(frame.event, b"message");
         assert_eq!(frame.data, b"ok");
