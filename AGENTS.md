@@ -61,7 +61,9 @@ collector-required intermediate files or receipt formats.
 
 Each agent must use its own individual Git worktree(s), including workers in a
 parallel fan-out. Within each worktree, place each logical change in its own
-individual commit as soon as it is ready.
+individual commit as soon as it is ready. At the end of the session, review and
+integrate all worktrees back into `main`, then retire the worktrees and their
+branches so completed work and temporary branches are not left behind.
 
 # GitHub tooling
 
@@ -99,11 +101,12 @@ compiling them inside its allowance.
 # Runner repository workflow
 
 Push Runner commits and tags when requested by the user. Keep the primary
-checkout on `main`, and review and integrate completed Runner changes there
-before publication.
+checkout on `main`, and review and integrate all Runner worktrees back into
+`main` at the end of the session and before publication.
 Do not create Runner pull requests as the routine delivery workflow. Each agent
-must still use its own Git worktree(s) and put each logical change into its own
-individual commit as soon as it is ready.
+must still use its own Git worktree(s), put each logical change into its own
+individual commit as soon as it is ready, and integrate and retire all worktrees
+and branches at the end of the session.
 
 Every push must pass the tracked `.githooks/pre-push` source sanity check for
 each outgoing branch/tag tip. Keep `core.hooksPath` set to `.githooks` in this
@@ -117,8 +120,9 @@ See [the push guard](tools/ci/README.md#local-push-guard) for scope and limits.
 Push commits and tags in the sibling `..\prism-inference` clone when requested by
 the user. Do not create Prism pull requests as the routine delivery
 workflow. Each agent must use its own Git worktree(s) and commit each logical
-change individually as soon as it is ready; review changes before integrating
-into Prism `main` and publishing.
+change individually as soon as it is ready; review, integrate into Prism `main`,
+and retire all worktrees and branches at the end of the session and before
+publishing.
 
 # CI ownership and completion
 
