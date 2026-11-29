@@ -365,7 +365,8 @@ If a workspace exceeds the save limit, Swift keeps the previous save and warns
 that the latest changes are still in memory. Structural conversation
 changes (creating, switching, renaming, deleting, or undoing deletion) and prompt
 submissions/commits flush immediately instead of waiting for the idle autosave timer.
-If `chat-recovery.dpapi` is missing, recovery can open its backup. If the primary
+If `chat-recovery.dpapi` is missing, recovery can open its backup or a
+preserved encrypted checkpoint that passes strict validation. If the primary
 cannot be decoded or fails strict schema checks on startup,
 recovery automatically attempts tolerant salvage (preserving healthy conversations around
 unknown future fields or isolated corrupt entries) and falls back to

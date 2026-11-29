@@ -189,11 +189,16 @@ impl Transcript {
         let answer = &self.messages[answer_index];
         let (prompt_content, prompt_images) =
             crate::attachment_import::format_user_turn(&prompt.body, &prompt.attachments);
+        let prompt_bytes = prompt_images
+            .iter()
+            .fold(prompt_content.len(), |bytes, image| {
+                bytes.saturating_add(image.len())
+            });
         if (prompt_content.is_empty() && prompt_images.is_empty())
-            || prompt_content.len() > 1024 * 1024
+            || prompt_bytes > client::MAX_MULTIMODAL_REQUEST
             || prompt_images.len() > client::MAX_REQUEST_IMAGES
-            || answer.body.len() > 1024 * 1024
-            || answer.reasoning.len() > 1024 * 1024
+            || answer.body.len() > client::MAX_BODY
+            || answer.reasoning.len() > client::MAX_BODY
         {
             return false;
         }
@@ -524,6 +529,53 @@ mod tests {
         assert_eq!(history[2].content.as_ref(), "Same");
         assert_eq!(history[3].content.as_ref(), "Partial");
         assert!(!transcript.recover_interrupted(&mut history, "Partial", false));
+    }
+
+    #[test]
+    fn interruption_retains_large_multimodal_turn_and_rejects_oversized_media() {
+        use crate::attachment_import::{Attachment, PrehashedPng};
+
+        let image = |data_url: std::sync::Arc<str>| Attachment::Image {
+            name: "reference.png".into(),
+            width: 1,
+            height: 1,
+            data_url,
+            thumbnail_png: PrehashedPng::from([1_u8]),
+        };
+        let caption = "x".repeat(1024 * 1024);
+        let answer = "y".repeat(1024 * 1024 + 1);
+        let data_url: std::sync::Arc<str> = "data:image/png;base64,AA==".into();
+        let mut history = Vec::new();
+        let mut transcript = Transcript::default();
+        transcript.start_turn_with_attachments(
+            caption.clone(),
+            vec![
+                Attachment::Text {
+                    name: "notes.txt".into(),
+                    text: "Attachment context".into(),
+                },
+                image(std::sync::Arc::clone(&data_url)),
+            ],
+            0,
+        );
+        transcript.append(&answer, false);
+        assert!(transcript.recover_interrupted(&mut history, &answer, false));
+        assert!(history[0].content.len() > caption.len());
+        assert!(history[0].content.ends_with(&caption));
+        assert_eq!(history[0].images.as_ref(), &[data_url]);
+        assert_eq!(history[1].content.as_ref(), answer);
+        assert_eq!(transcript.messages[1].committed_index(&history), Some(1));
+        assert!(transcript.messages[1].interrupted);
+
+        let mut oversized = Transcript::default();
+        oversized.start_turn_with_attachments(
+            "Prompt".into(),
+            vec![image("A".repeat(client::MAX_MULTIMODAL_REQUEST).into())],
+            history.len(),
+        );
+        oversized.append("Partial", false);
+        assert!(!oversized.adopt_interrupted(&mut history));
+        assert_eq!(history.len(), 2);
     }
 
     #[test]

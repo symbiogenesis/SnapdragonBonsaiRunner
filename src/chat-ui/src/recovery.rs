@@ -129,6 +129,7 @@ pub(crate) struct Recovery {
     operation: Cell<u64>,
     snapshot_occupied: Arc<AtomicBool>,
     backup_path: Option<PathBuf>,
+    preserved_recovery_path: Option<PathBuf>,
 }
 
 pub(crate) struct Opened {
@@ -180,13 +181,14 @@ impl Recovery {
         } else {
             read(&path)
         };
-        // A crash or an external deletion may leave the backup as the only
-        // usable workspace. Do not initialize a blank workspace over it.
+        // A crash or external deletion may leave a secondary copy as the
+        // only usable workspace. Keep it eligible for startup recovery.
+        let primary_missing = !saving_disabled && loaded.as_ref().is_ok_and(Option::is_none);
         let load_failed = loaded.is_err()
-            || (!saving_disabled
-                && loaded.as_ref().is_ok_and(Option::is_none)
+            || (primary_missing
                 && (backup_path.try_exists().unwrap_or(true)
                     || preserved_path.try_exists().unwrap_or(true)));
+        let preserved_recovery_path = primary_missing.then(|| preserved_path.clone());
         let saved = loaded.unwrap_or_default();
         let (commands, incoming) = mpsc::sync_channel(1);
         let (events, outgoing) = mpsc::channel();
@@ -276,6 +278,7 @@ impl Recovery {
                 operation: Cell::new(0),
                 snapshot_occupied: Arc::new(AtomicBool::new(false)),
                 backup_path: Some(backup_path),
+                preserved_recovery_path,
             },
             saved,
             load_failed,
@@ -285,6 +288,15 @@ impl Recovery {
 
     pub(crate) fn read_backup(&self) -> io::Result<Option<crate::scrub::ScrubbingBytes>> {
         let Some(path) = self.backup_path.as_deref() else {
+            return Ok(None);
+        };
+        read(path)
+    }
+
+    /// The preserved copy can stand in for a missing primary. Its admission
+    /// is independent of backup readability and respects saving opt-out.
+    pub(crate) fn read_preserved(&self) -> io::Result<Option<crate::scrub::ScrubbingBytes>> {
+        let Some(path) = self.preserved_recovery_path.as_deref() else {
             return Ok(None);
         };
         read(path)
@@ -448,6 +460,7 @@ impl Recovery {
                 operation: Cell::new(0),
                 snapshot_occupied: Arc::new(AtomicBool::new(false)),
                 backup_path: None,
+                preserved_recovery_path: None,
             },
             ControlledRecovery { incoming, events },
         )

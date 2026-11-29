@@ -1,6 +1,7 @@
 //! Bounded conversation workspace. Locally identified interrupted replies are
 //! retained as context without replaying their original requests.
 use super::{Command, State, Transcript, client, history_search};
+use std::sync::{Arc, OnceLock};
 
 mod dialogs;
 mod list;
@@ -57,11 +58,7 @@ pub(super) struct ConversationSnapshot {
     pub(super) stage: Option<&'static str>,
 }
 
-pub(super) struct CachedConversationJson {
-    pub(super) title: String,
-    pub(super) renamed: bool,
-    pub(super) json: std::sync::Arc<[u8]>,
-}
+pub(super) type ConversationJsonCache = Arc<OnceLock<Arc<[u8]>>>;
 
 pub(in crate::window) struct DeletedConversation {
     conversation: Conversation,
@@ -79,7 +76,7 @@ pub(super) struct Conversation {
     #[serde(skip)]
     pub(super) search: history_search::MatchCache,
     #[serde(skip)]
-    pub(super) cached_json: std::sync::Mutex<Option<CachedConversationJson>>,
+    pub(super) cached_json: ConversationJsonCache,
 }
 
 impl Conversation {
@@ -90,13 +87,15 @@ impl Conversation {
             renamed: false,
             saved: None,
             search: history_search::MatchCache::default(),
-            cached_json: std::sync::Mutex::new(None),
+            cached_json: Arc::default(),
         }
     }
 
-    pub(super) fn invalidate_json_cache(&self) {
-        if let Ok(mut slot) = self.cached_json.lock() {
-            *slot = None;
+    pub(super) fn invalidate_json_cache(&mut self) {
+        // An encoding job may still own the old slot. Its completion can
+        // populate only that slot, never a different revision of this chat.
+        if self.cached_json.get().is_some() || Arc::strong_count(&self.cached_json) != 1 {
+            self.cached_json = Arc::default();
         }
     }
 }
@@ -575,7 +574,8 @@ impl State {
             .iter()
             .position(|conversation| conversation.id == id)
         {
-            let removed = self.conversations.remove(current_index);
+            let mut removed = self.conversations.remove(current_index);
+            removed.invalidate_json_cache();
             self.recently_deleted = Some(DeletedConversation {
                 conversation: removed,
                 original_index,
