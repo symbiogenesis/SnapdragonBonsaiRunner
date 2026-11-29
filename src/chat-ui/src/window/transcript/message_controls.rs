@@ -133,6 +133,20 @@ impl Message {
                         .message_controls(ui, controls, row_hovered)
                         .map(TranscriptAction::Message);
                 }
+                let copy_id = ui.make_persistent_id(("message-copy", self.id));
+                controls::CopyButton::new("Copy", copy_id)
+                    .source(egui::Id::unique((
+                        "message-copy-src",
+                        self.id,
+                        self.body_revision,
+                    )))
+                    .quiet(true)
+                    .icon_only(true)
+                    .muted_color(quiet_rest_color(ui, row_hovered))
+                    .min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE))
+                    .corner_radius(8)
+                    .tooltip("Copy message")
+                    .show(ui, || self.body.clone());
                 if self.role == Role::Assistant
                     && self.speaker(
                         ui,
@@ -149,20 +163,6 @@ impl Message {
                 {
                     action = Some(TranscriptAction::ReadAloud(self.id));
                 }
-                let copy_id = ui.make_persistent_id(("message-copy", self.id));
-                controls::CopyButton::new("Copy", copy_id)
-                    .source(egui::Id::unique((
-                        "message-copy-src",
-                        self.id,
-                        self.body_revision,
-                    )))
-                    .quiet(true)
-                    .icon_only(true)
-                    .muted_color(quiet_rest_color(ui, row_hovered))
-                    .min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE))
-                    .corner_radius(8)
-                    .tooltip("Copy message")
-                    .show(ui, || self.body.clone());
             });
         });
         action

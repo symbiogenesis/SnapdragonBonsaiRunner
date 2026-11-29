@@ -288,11 +288,12 @@ fn compact_message_headers_keep_short_exchanges_and_actions_visible() -> io::Res
         assert!((speaker.width() - action.width()).abs() < 0.5);
         assert!((assistant_copy.center().y - speaker.center().y).abs() < 0.5);
         assert!((speaker.center().y - action.center().y).abs() < 0.5);
-        let gap_left = speaker.left() - assistant_copy.right();
-        let gap_right = action.left() - speaker.right();
+        let gap_left = assistant_copy.left() - speaker.right();
+        let gap_right = action.left() - assistant_copy.right();
         assert!((gap_left - 2.0).abs() < 0.5, "gap_left={gap_left}");
         assert!((gap_right - 2.0).abs() < 0.5, "gap_right={gap_right}");
-        assert!(action.left() >= speaker.right());
+        assert!(assistant_copy.left() >= speaker.right());
+        assert!(action.left() >= assistant_copy.right());
         assert!(action.right() <= size[0]);
         if let Some(value) = std::env::var_os("BONSAI_UI_CAPTURE_DIRECTORY") {
             let directory = capture_directory(value)?;
