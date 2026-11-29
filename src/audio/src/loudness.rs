@@ -408,7 +408,7 @@ impl WindowGeometry {
         })
     }
 
-    const fn exact_step_grid(&self) -> bool {
+    const fn windows_align_to_step(&self) -> bool {
         self.momentary_samples == self.step_samples * 4
             && self.short_term_samples == self.step_samples * 30
     }
@@ -448,7 +448,7 @@ fn collect_window_means(
     Ok(out)
 }
 
-fn collect_block_energies_grid(
+fn collect_aligned_block_energies(
     samples: &[f32],
     sample_rate: u32,
     geometry: &WindowGeometry,
@@ -502,7 +502,7 @@ fn collect_block_energies_grid(
     Ok((momentary, short_term))
 }
 
-fn collect_block_energies_general(
+fn collect_unaligned_block_energies(
     samples: &[f32],
     sample_rate: u32,
     geometry: &WindowGeometry,
@@ -538,7 +538,7 @@ fn collect_block_energies_general(
     Ok((momentary, short_term))
 }
 
-fn absolute_gate_pass(energies: &[f64]) -> (Option<f64>, Option<(f64, usize)>) {
+fn absolute_gate_statistics(energies: &[f64]) -> (Option<f64>, Option<(f64, usize)>) {
     let mut max_lufs: Option<f64> = None;
     let mut abs_sum = 0.0_f64;
     let mut abs_count = 0_usize;
@@ -563,8 +563,8 @@ fn absolute_gate_pass(energies: &[f64]) -> (Option<f64>, Option<(f64, usize)>) {
 }
 
 fn compute_integrated_lufs(momentary_energies: &[f64]) -> (Option<f64>, Option<f64>) {
-    let (max_momentary, abs) = absolute_gate_pass(momentary_energies);
-    let Some((abs_lufs, _)) = abs else {
+    let (max_momentary, absolute_gated) = absolute_gate_statistics(momentary_energies);
+    let Some((abs_lufs, _)) = absolute_gated else {
         return (None, max_momentary);
     };
     let relative_gate = abs_lufs + INTEGRATED_RELATIVE_GATE_LU;
@@ -610,8 +610,8 @@ fn interpolated_percentile(sorted: &[f64], percentile: f64) -> Option<f64> {
 }
 
 fn compute_short_term_and_lra(short_term_energies: &[f64]) -> (Option<f64>, Option<f64>) {
-    let (max_short_term, abs) = absolute_gate_pass(short_term_energies);
-    let Some((abs_lufs, abs_count)) = abs else {
+    let (max_short_term, absolute_gated) = absolute_gate_statistics(short_term_energies);
+    let Some((abs_lufs, abs_count)) = absolute_gated else {
         return (max_short_term, None);
     };
     let relative_gate = abs_lufs + LRA_RELATIVE_GATE_LU;
@@ -699,10 +699,10 @@ pub fn measure_loudness_f32(
 
     let geometry = WindowGeometry::new(sample_rate)
         .ok_or(LoudnessError::UnsupportedSampleRate(sample_rate))?;
-    let (momentary_energies, short_term_energies) = if geometry.exact_step_grid() {
-        collect_block_energies_grid(samples, sample_rate, &geometry)?
+    let (momentary_energies, short_term_energies) = if geometry.windows_align_to_step() {
+        collect_aligned_block_energies(samples, sample_rate, &geometry)?
     } else {
-        collect_block_energies_general(samples, sample_rate, &geometry)?
+        collect_unaligned_block_energies(samples, sample_rate, &geometry)?
     };
 
     let (integrated_lufs, max_momentary_lufs) = compute_integrated_lufs(&momentary_energies);
