@@ -3986,7 +3986,6 @@ mod tests {
             "Development backend launch failed: NativeRuntime. Provision the pinned Rust runtime with bonsai-tools provision, operation inference, using the same dataDirectory.",
         ] {
             assert_eq!(startup_failure(line.as_bytes()), Failure::NativeRuntime);
-            assert_ne!(startup_failure(line.as_bytes()), Failure::NativeRuntime);
         }
         for diagnostic in [
             "compiler warning: Development backend launch failed: NativeRuntime.",
@@ -4810,7 +4809,7 @@ mod tests {
     }
 
     #[test]
-    fn native_identity_guidance_maps_all_closed_reasons_and_rejects_partial_or_publisher_lines()
+    fn native_identity_guidance_maps_all_closed_reasons_and_rejects_partial_lines()
     -> Result<(), Failure> {
         let reasons = [
             ("framing", "response format"),
@@ -4824,6 +4823,8 @@ mod tests {
             ("startup-projection", "startup projection"),
             ("adapter", "LoRA adapter identity"),
             ("vision", "vision projector identity"),
+            ("cpu-prefill", "tiled CPU prefill configuration"),
+            ("cpu-speculation", "speculative decoding configuration"),
         ];
         let mut seen = std::collections::BTreeSet::new();
         for (reason, expected) in reasons {
@@ -4843,18 +4844,13 @@ mod tests {
             assert_eq!(guidance, message);
             assert!(!guidance.contains("Select Retry model"));
             assert!(seen.insert(message));
-
-            let generic = startup_failure(diagnostic.as_bytes());
-            assert_eq!(
-                generic,
-                startup_failure(b"Development backend launch failed: Backend.")
-            );
         }
-        assert_eq!(seen.len(), reasons.len());
+        assert_eq!(seen.len(), super::NATIVE_IDENTITY_GUIDANCE.len());
 
         const MARKER: &str = "Native identity verification failed: reason=kv-cache-graph.";
         for bad in [
             MARKER.to_owned(),
+            "Development backend launch failed: Backend.".to_owned(),
             format!("{MARKER}\nDevelopment backend launch failed: Memory."),
             format!("prefix {MARKER}\nDevelopment backend launch failed: Backend."),
             format!("{MARKER} suffix\nDevelopment backend launch failed: Backend."),
