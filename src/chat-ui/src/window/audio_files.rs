@@ -570,7 +570,7 @@ impl State {
         }
         let modal = egui::Modal::new(egui::Id::unique("audio-transcript-modal"))
             .frame(dialog_frame(ctx))
-            .backdrop_color(egui::Color32::from_black_alpha(150))
+            .backdrop_color(super::controls::MODAL_BACKDROP)
             .show(ctx, |ui| self.audio_transcript_contents(ui));
         #[cfg(test)]
         ctx.data_mut(|data| {

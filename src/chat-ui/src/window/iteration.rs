@@ -652,6 +652,7 @@ impl State {
             && self.message_options(edit.message).edit;
         let modal = egui::Modal::new(egui::Id::unique("edit-and-resend"))
             .frame(super::controls::dialog_frame(ctx))
+            .backdrop_color(super::controls::MODAL_BACKDROP)
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 560.0));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -699,25 +700,28 @@ impl State {
             if !enabled {
                 ui.label("Return to the source conversation and wait until the model is ready to resend.");
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 confirmed = ui
                     .add_enabled(
                         enabled && (!edit.text.trim().is_empty() || !edit.attachments.is_empty()),
-                        egui::Button::new("Create branch and send"),
+                        super::controls::primary_button(ui, "Create branch and send")
+                            .min_size(egui::vec2(0.0, 34.0)),
                     )
                     .clicked();
                 compare_requested = ui
                     .add_enabled(
                         edit.text != edit.original_text,
-                        egui::Button::new("Compare changes"),
+                        super::controls::action_button("Compare changes"),
                     )
                     .on_hover_text(
                         "Inspect Unicode word and newline changes before replacing or branching.",
                     )
                     .clicked();
                 if ui
-                    .button("Compare with draft")
+                    .add(super::controls::action_button("Compare with draft"))
                     .on_hover_text("Compare this message against the active composer draft.")
                     .clicked()
                 {
@@ -725,7 +729,7 @@ impl State {
                 }
                 if let Some(other_id) = other_branch_id
                     && ui
-                        .button("Compare previous branch")
+                        .add(super::controls::action_button("Compare previous branch"))
                         .on_hover_text(
                             "Compare the latest response from the previous branch against this conversation.",
                         )
@@ -733,7 +737,9 @@ impl State {
                 {
                     compare_branch_target = Some(other_id);
                 }
-                cancelled = ui.button("Cancel").clicked();
+                cancelled = ui
+                    .add(super::controls::action_button("Cancel"))
+                    .clicked();
             });
         });
         if confirmed {
@@ -824,6 +830,7 @@ impl State {
 
         let modal = egui::Modal::new(egui::Id::unique("branch-diff-comparison"))
             .frame(super::controls::dialog_frame(ctx))
+            .backdrop_color(super::controls::MODAL_BACKDROP)
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 640.0));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);

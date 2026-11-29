@@ -529,14 +529,21 @@ impl State {
                 ui.label(kind.title());
                 ui.push_id(kind, |ui| details(ui, error));
                 ui.separator();
+                ui.add_space(6.0);
                 let mut close = false;
-                ui.horizontal_wrapped(|ui| {
-                    copy_button(ui, "Copy full error", error);
-                    close = ui
-                        .add(super::controls::action_button("Close"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked();
-                });
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        close = ui
+                            .add(
+                                super::controls::action_button("Close")
+                                    .min_size(egui::vec2(0.0, 34.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked();
+                        copy_button(ui, "Copy full error", error);
+                    },
+                );
                 close
             });
         if modal.inner || modal.should_close() {

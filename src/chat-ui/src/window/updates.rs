@@ -1055,13 +1055,22 @@ impl Updates {
                 }
             }
             ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                let label = if self.installation.portable { "Restart and update" } else { "Close and install" };
-                let can_confirm = readiness.can_install() && idle && self.verified_download();
-                let waiting = readiness.is_waiting() && idle && self.verified_download();
-                install = add_update_button(ui, can_confirm, label, true, waiting).clicked();
-                cancel = add_update_button(ui, true, "Cancel", false, false).clicked();
-            });
+            ui.separator();
+            ui.add_space(8.0);
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    let label = if self.installation.portable {
+                        "Restart and update"
+                    } else {
+                        "Close and install"
+                    };
+                    let can_confirm = readiness.can_install() && idle && self.verified_download();
+                    let waiting = readiness.is_waiting() && idle && self.verified_download();
+                    install = add_update_button(ui, can_confirm, label, true, waiting).clicked();
+                    cancel = add_update_button(ui, true, "Cancel", false, false).clicked();
+                },
+            );
         });
         if install {
             self.confirming = false;

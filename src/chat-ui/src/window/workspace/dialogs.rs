@@ -96,27 +96,32 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
                 decision = Decision::Confirm;
             }
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !title.trim().is_empty(),
-                        crate::window::controls::primary_button(ui, "Save name")
-                            .min_size(egui::vec2(0.0, 34.0)),
-                    )
-                    .clicked()
-                {
-                    decision = Decision::Confirm;
-                }
-                if ui
-                    .add(
-                        crate::window::controls::action_button("Cancel")
-                            .min_size(egui::vec2(0.0, 34.0)),
-                    )
-                    .clicked()
-                {
-                    decision = Decision::Cancel;
-                }
-            });
+            ui.separator();
+            ui.add_space(8.0);
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    if ui
+                        .add_enabled(
+                            !title.trim().is_empty(),
+                            crate::window::controls::primary_button(ui, "Save name")
+                                .min_size(egui::vec2(0.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        decision = Decision::Confirm;
+                    }
+                    if ui
+                        .add(
+                            crate::window::controls::action_button("Cancel")
+                                .min_size(egui::vec2(0.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        decision = Decision::Cancel;
+                    }
+                },
+            );
         });
     if matches!(decision, Decision::Pending) && modal.should_close() {
         Decision::Cancel
@@ -138,38 +143,43 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
             ui.add_space(12.0);
             ui.label(crate::window::controls::strong_text(ui, title, 14.5));
             ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
-            ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        crate::window::controls::action_button("Keep conversation")
-                            .min_size(egui::vec2(0.0, 34.0)),
-                    )
-                    .clicked()
-                {
-                    decision = Decision::Cancel;
-                }
-                let delete_stroke = if crate::window::appearance::is_high_contrast(ui.visuals()) {
-                    ui.visuals().widgets.noninteractive.bg_stroke
-                } else {
-                    egui::Stroke::new(1.0, ui.visuals().error_fg_color.gamma_multiply(0.55))
-                };
-                if ui
-                    .add_enabled(
-                        can_remove,
-                        egui::Button::new(
-                            crate::window::controls::strong_text(ui, "Delete conversation", 14.0)
-                                .color(ui.visuals().error_fg_color),
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    let delete_stroke = if crate::window::appearance::is_high_contrast(ui.visuals()) {
+                        ui.visuals().widgets.noninteractive.bg_stroke
+                    } else {
+                        egui::Stroke::new(1.0, ui.visuals().error_fg_color.gamma_multiply(0.55))
+                    };
+                    if ui
+                        .add_enabled(
+                            can_remove,
+                            egui::Button::new(
+                                crate::window::controls::strong_text(ui, "Delete conversation", 14.0)
+                                    .color(ui.visuals().error_fg_color),
+                            )
+                            .min_size(egui::vec2(0.0, 34.0))
+                            .corner_radius(8)
+                            .stroke(delete_stroke),
                         )
-                        .min_size(egui::vec2(0.0, 34.0))
-                        .corner_radius(8)
-                        .stroke(delete_stroke),
-                    )
-                    .clicked()
-                {
-                    decision = Decision::Confirm;
-                }
-            });
+                        .clicked()
+                    {
+                        decision = Decision::Confirm;
+                    }
+                    if ui
+                        .add(
+                            crate::window::controls::action_button("Keep conversation")
+                                .min_size(egui::vec2(0.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        decision = Decision::Cancel;
+                    }
+                },
+            );
         });
     if matches!(decision, Decision::Pending) && modal.should_close() {
         Decision::Cancel
