@@ -105,6 +105,7 @@ Preserve grouping/scale order; checked scalar Rust does not check wrapping SIMD.
 [Bitnet.cpp](https://arxiv.org/abs/2502.11880) distinguishes exact INT16 and approximate
 INT8 tables; [T-MAC](https://arxiv.org/abs/2407.00088) also quantizes tables and may
 approximate aggregation. LUTs are not automatically exact Q8_K/Q8_0 replacements.
+Following [arXiv:2609.37693v1](https://arxiv.org/abs/2609.37693v1)'s exactness-cap decomposition (`kappa_acc`, `R |> C` vs `C |> R`, and build-time table certification), Prism encodes these asymmetric operand intervals in `bonsai-ternary::ExactDotBounds` and certifies constructed LUTs directly via `Tl1BlockLut::certify_bounds`.
 
 ### T4. Attention I/O optimality has a computation model
 
@@ -622,6 +623,7 @@ Surveyed 2026-11-22 beyond [screening ledger `#1`–`#51`](#august-to-november-2
 | Native `Qwen3.8-27B` MTP (`draft-mtp`), [Test-Time Speculation (TTS)](https://arxiv.org/abs/2605.09329) (**paper**) | Compact native Multi-Token Prediction predictor path (much smaller than 4.2B `nvidia/Qwen3.5-4B-Qwen3.8-27B-Draft`) paired with online target-feedback draft adaptation over long sequences. Requires verified MTP tensor extraction, Prism consumer support and stochastic verification under `F1`. |
 | [Doc-to-LoRA](https://arxiv.org/abs/2602.15902) (**paper**, Sakana AI) | Single-forward-pass hypernetwork internalizing long reference documents or story bibles into a temporary LoRA without KV cache consumption. Conditional long-term complement to [writing context](../PLAN.md#writing-context) once Qwen3.8 hypernetwork weights and Rust adapter streaming exist. |
 | **Negative / low-ROI:** [Dynamic Evaluation on Hybrid Models](https://arxiv.org/abs/2610.33025) (**paper**, Oct 2026); RTN `bf16` GDN (`2611.12127`); unaudited all-layer abliteration (`Abliterlitics`) | Gradient test-time training yields `<1%` loss improvement on `Qwen3.8-27B` / `Qwen3.5-4B` because GDN recurrence already performs rapid in-context adaptation: exclude gradient TTT from laptop/CI budgets. Avoid RTN 16-bit GDN state compression and unaudited uniform refusal subtraction. |
+| **Negative core / transferable controls:** [FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have](https://arxiv.org/abs/2609.37693v1) (**paper**, Mazumder/Calotoiu/Hoefler, ETH Zurich, Sep 2026) | Core Ozaki II `FP64` emulation (`P_M > K * 2^107`) is no-go on Snapdragon X1/X2: no FP4/FP6/FP8 tensor units exist, Oryon NEON `SDOT`/`I8MM` (`<= 16x` FP64 peak) cannot beat native ARM64 `FP64` against the `Q >= 16` INT8 lower bound, and `M = 1` decode / skinny prefill violate Sections VIII-A/VIII-B. Only four engineering controls transfer and are wired locally in Prism (pending hosted CI and physical X1/X2 device qualification): (1) `bonsai-ternary::ExactDotBounds` & `Tl1BlockLut::certify_bounds`, (2) CPU + Adreno Vulkan adversarial accumulator-ceiling parity tests (`-32_768`, `+524_288`, `+-2^24`), (3) Adreno `32tok` `RowBanded(8)` L2 tile swizzling (`banded_tile_coords`), and (4) `adreno_live.rs` interleaved verification-gated paired-ratio benchmarking. |
 
 ### Conditional learned corpus retrieval
 
