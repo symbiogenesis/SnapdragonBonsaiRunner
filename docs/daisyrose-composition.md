@@ -11,10 +11,10 @@ Orca screens are historical controls with separate model and adapter identities.
 2. Screen that unedited stacked adapter empirically via `DR-G2`. If it passes
    all four gates as-is, skip weight editing and advance straight to `DR-C1` /
    `DR-C2`.
-3. Only if the direct stack fails `DR-G2`, resolve diagnosed failures via
-   pure-Rust **direct weight editing** (`DR-W1`) on the floating-point
-   multi-rank LoRA `(A, B)` factors without GPU/gradient retraining or
-   modifying the packed ternary base.
+3. Consider pure-Rust **direct weight editing** (`DR-W1`) after a diagnosed
+   `DR-G2` loss on the selected profile. Keep the packed ternary base and
+   `npu-friendly` envelope fixed while editing the floating-point multi-rank
+   LoRA `(A, B)` factors.
 
 Pinned components:
 
@@ -178,35 +178,32 @@ shrinkage**:
    - If the unedited direct stack passes all four `DR-G2` gates (plus
      `multimodalPreservation` when enabled), **skip `DR-W1`** and advance
      directly to `DR-C1` / `DR-C2`.
-   - If it fails, record exact per-category and per-prompt failure modes (e.g.,
-     weak/muted signal, overthinking/cognitive looping, creative/Orca
-     interference, or layer/numerical instability) and enter `DR-W1`.
+   - If it fails, record the affected categories, prompts and failure modes
+     before considering `DR-W1`.
 
 ### Ternary Bonsai 2.5 27B + DaisyRose-27B composition
 
-**Ternary Bonsai 2.5 27B (`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`) does not obviate
-DaisyRose-27B; the two compose directly.** Bonsai 2.5 recovers the ternary
-quantization loss relative to FP16 `Qwen/Qwen3.8-27B` and fixes Swift-Bonsai-2's
-overthinking/looping natively in the base weights, while `DaisyRose-27B` adds pure-RL
-post-training gains above FP16 `Qwen3.8-27B` on agentic coding, terminal tool use,
-and strict instruction following (`IFBench`, `Terminal-Bench`, `SWE-bench Pro`).
-Because Bonsai 2.5 preserves exact `qwen35` geometry, all 128 `npu-friendly` matrix
-shapes, identical Hadamard signs, identical tokenizer/template (`c3cf9e34...`),
-and bit-for-bit identical `mmproj-Q8_0.gguf`, `MultiRankAdapter` (`DaisyRose`)
-GGUFs can be screened with `--bonsai-2-5 pq2|ptq1` using an adapter-free
-baseline. The local auto-attach lock binds specifically to Bonsai 2.5 PQ2.
-Historical Orca-stacked trials used a legacy server. Hexagon NPU FFN chains,
-Adreno Vulkan, Composite placement, and Vision each have independent acceptance
-gates.
+The active composition uses `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` and the
+locally verified F16 rank-16, 128-target adapter at scale `1.0`. The
+[adapter lock](../config/daisyrose-lora.lock.json) binds the exact PQ2 digest.
+The shared `qwen35` geometry and target shapes admit this candidate for writer
+basis and runtime qualification. Bind the active writer basis and the A-factor
+transforms to the exact PQ2 and parent factor identities in `DR-C1`.
+The grouped `ssm_out` writers covered by [P1](adapter-public-reference.md) are
+outside this adapter's target envelope.
+
+Each PTQ1 or NariQ screen needs its own compatible adapter and base identity.
+Hexagon FFN, Adreno Vulkan, Composite placement and vision each have their own
+acceptance gates. See [model selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations).
 
 ### Stage 3 (`DR-W1`): Direct weight editing remediation (zero retraining, pure Rust)
 
-Triggered **only** if the unedited `DR-E1` direct stack fails `DR-G2`. All edits
-operate directly in pure Rust on the floating-point `F16`/`F32` multi-rank GGUF
-LoRA `(A, B)` factors while keeping `Swift-Bonsai-2`'s packed ternary base
-immutable and staying inside the `npu-friendly` target envelope (no Python, no
-GPU/gradient retraining). Ordered levers mapped to diagnosed `DR-G2` failures
-(following [weight-space programming](weight-space-programming.md)):
+Consider this path after diagnosing a `DR-G2` loss on the selected base and
+adapter. Edit the floating-point `F16`/`F32` multi-rank GGUF LoRA `(A, B)`
+factors in Rust while keeping the exact packed ternary base and `npu-friendly`
+envelope fixed. Bind each candidate to its parent factors, writer basis, rank,
+targets, scale, digest and diagnostic split. Choose the edit that addresses
+the observed failure. See [weight-space programming](weight-space-programming.md).
 
 1. **Algebraic factor & spectral edits (zero activation capture)**:
    - Adjust rank (`r = 16 -> 32`) and shrinkage (`scope.shrinkageMode`:
@@ -369,29 +366,34 @@ native `prism-inference` `MultiRankAdapter`:
 
 ## Shared acceptance gates (`DR-G2`, `DR-C1`, `DR-C2`)
 
-No promoted default lock ships until **`DR-G2`** passes on `--publisher-engine`
-(or verified native `prism-inference-server` via `dr-g2-capture`) stacking Orca
-(`1.3`, omitted on `NariQ`) + candidate (`scale` grid starting at `0.0`, e.g.
-`[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`):
+For the active PQ2 profile, use the locked Bonsai 2.5 base with an adapter-free
+baseline and the locked DaisyRose candidate at scale `1.0`. Measure the
+loaded-zero (`0.0`) control separately. Bind new captures to the exact Runner
+revision, Prism release and server digest, base and adapter digests, settings,
+held-out prompts, power, resources and cleanup. Use the pending gates in
+[PLAN](../PLAN.md#daisyrose-27b-and-bonsai-25-composition).
 
 1. **DaisyRose capability gain**: Measurable Thinking-ON gain on held-out
-   coding, reasoning, and instruction-following prompts over `scale = 0.0`
-   without per-category regression.
-2. **Swift anti-looping preservation**: Median thinking token count `<= 1.10x`
-   `scale = 0.0` Swift baseline, with zero regression in `4,096`-token
-   truncation or pathological repetition/loop rates.
-3. **Creative & Orca non-regression**: Thinking-OFF creative prose quality,
-   conciseness, and Orca refusal behavior match or exceed `scale = 0.0` (plus
-   `multimodalPreservation` `>= 3.0` median/floor visual grounding when
-   `includeMultimodalChecks` / `multimodalPrompts` are enabled).
-4. **Native runtime (`DR-C1`) & Runner integration (`DR-C2`)**: Stackable opt-in
+   coding, reasoning and instruction-following prompts over the baseline.
+   Require a higher overall mean and equality or improvement in each category.
+2. **Reasoning and loop preservation**: Median Thinking-ON token count
+   `<= 1.10x` baseline, with at most the baseline counts for loops and
+   `4,096`-token truncation.
+3. **Creative nonregression**: Thinking-OFF median score at least the baseline,
+   every candidate prompt at or above `3.0`, and at most the baseline count
+   of unwanted refusals. When multimodal checks are enabled, also require the
+   candidate visual median at least the baseline, a `3.0` score floor and at
+   most the baseline count of lost visual grounding.
+4. **Zero-scale identity**: Match the response digest for every loaded-zero
+   and absent-adapter control pair. `DR-C1` independently checks logits and
+   complete runtime state.
+
+**Native runtime (`DR-C1`) & Runner integration (`DR-C2`)**: Stackable opt-in
    `MultiRankAdapter` runtime wiring (`DR-C1` in `prism-inference`) and Runner
    artifact/policy/UI integration (`DR-C2`) are implemented locally:
-   - **Pin status:** In [inference.rs](../src/broker/src/inference.rs),
-     `REVIEWED_0_1_35`
-     (`("0.1.35", "3bc76f135bf23c538b3bb789aef382143ff36839")`) now enables
-     `MULTI_RANK_LORA_RELEASE`, `RSQ4KVF_RELEASE`, `NARIQ_TRELLIS_RELEASE`, and
-     `BONSAI_2_5_RELEASE` (`K4V3_CONTEXT_RELEASE` remains `None`).
+   - **Runtime identity:** Use [the compiled Prism runtime lock](../config/prism-inference.lock.json)
+     for new acceptance. The historical X2 screen used `0.1.35` at
+     `3bc76f135bf23c538b3bb789aef382143ff36839`.
      [daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json) pins
      `daisyrose-npu-r16-drw1.gguf` (`ba307a5f...`, `scale 1.0`, `baseModelSha256`
      matching `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`, `defaultEnabled: false`
@@ -418,10 +420,13 @@ No promoted default lock ships until **`DR-G2`** passes on `--publisher-engine`
      `creativeAndOrcaNonRegression` candidate beat baseline on `3/3` prompts
      (`3.4` vs `3.1`, `3.6` vs `2.2`, `3.5` vs `3.2`; median `3.5 >= 3.1`,
      `min = 3.4 >= 3.0`, `0` refusals), and `zeroScaleIdentity` (`0/1`
-     mismatches). `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free, 100% Apache-2.0) +
-     local-verified DaisyRose (`scale 1.0`) is now the native Rust default,
-     preserving `Swift-Bonsai-2-PQ2_0` + Orca rollback via `--use-original-pq2`
-     / `--publisher-engine`.
+     mismatches). The delegated verdict retains its original provenance.
+     For independent review, verify the selected packet, responses, capture
+     evidence and key against the recorded digests. Generate a new packet with
+     a private fresh `blindSalt` because historical write-ups disclose arm
+     mappings for some reused prompts. Give the reviewer only the new blinded
+     packet. Keep the reviewed packet and score receipt with the verified
+     inputs. The losing Trial #3 remains part of the record.
    - **Newly landed `DR-C1` work in `..\prism-inference`:**
      - `examples/swift_model_check.rs`, `examples/swift_model_check/request_timing.rs`,
        and `examples/swift_model_check/ffn_timing.rs` support `--nariq`
@@ -495,21 +500,8 @@ No promoted default lock ships until **`DR-G2`** passes on `--publisher-engine`
      ratio, `0` loops/truncations) completed on `daisyrose-npu-r16-drw1.gguf @ 1.0`
      and is sealed as
      `packetSha256 = 399d08ed0fa685b8bccc3f1cddfdaeb59134f142d24c94ecf796f45535e9558a`
-     awaiting owner blinded review (`humanReviewed = true`) and fail-closed
-     `dr-g2-score` to decide default-on promotion vs categorical no-go, while on
-     `bonsai-2.5-pq2`, Trial #4 (`c708ef98...`, `eff37bb1...`) passed `4/4` `DR-G2`
-     gates under delegated blinded review (following Trial #3 `6dc82c06...`
-     `n = 1` Gate 3 miss `9d8e9a71...`). Prism `v0.1.35`
-     (`3bc76f135bf23c538b3bb789aef382143ff36839`) is pinned and
-     [daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json) + native
-     `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) + local-verified DaisyRose
-     (`scale 1.0`) are wired by default (`Swift-Bonsai-2-PQ2_0` + Orca retained
-     via rollback flags). Before clean-install automatic download can be enabled
-     (`defaultEnabled: true`), immutable remote hosting (`huggingface`/
-     `github-release`) + independent human review, matched-power full-adapter
-     X1/X2 device qualification under [validation](validation.md) and
-     [Swift LoRA qualification](swift-lora.md#standard-profile-qualification),
-     and owning CI (`source-checks`, `foundation`) remain open.
+     under the historical Swift and Orca profile. Use the Bonsai 2.5 Trial #4
+     bytes for the active profile's independent review if they verify.
 
 ## Zero-retraining workflow, direct-edit fallback, and promotion checklist
 
@@ -557,18 +549,15 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    shards or a dedicated extraction pass decoupled from inference timers).
    Verify GGUF v3 layout, finiteness (`|v| < 65520.0`), dual alpha equality, and
    NPU/SSM bounds with `verify-adapter`.
-2. **Screen direct stack (`DR-G2`)**: Stack the unedited `DR-E1` GGUF directly
-   on `Swift-Bonsai-2-PQ2_0.gguf` + Orca `1.3` (or `NariQ` without Orca) via
-   `dr-g2-capture` (sleep-inhibited via `SystemAwakeGuard`) or
-   `--publisher-engine` `--lora-scaled` across `scaleGrid`
-   (`[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`), blind via `dr-g2-blind-packet`,
-   and unblind/score fail-closed with `dr-g2-apply-reviews` / `dr-g2-score`
-   (`trainingPromptSha256s: []`).
-3. **If `DR-G2` passes, stop editing and promote (`DR-C1` / `DR-C2`)**: Do not
-   run `DR-W1` if the unedited `DR-E1` direct stack already satisfies all four
-   `DR-G2` gates.
-4. **If `DR-G2` fails, apply pure-Rust direct weight editing (`DR-W1`) and
-   re-screen**: Diagnose exact failing categories/prompts, apply bounded
+2. **Screen the candidate (`DR-G2`).** For active PQ2 qualification, use
+   the exact locked adapter and base. Verify the retained active-profile
+   capture for independent review or predeclare a new bounded capture with
+   a separate loaded-zero control. Use `dr-g2-blind-packet`, followed by
+   independent review, `dr-g2-apply-reviews` and `dr-g2-score`.
+3. **Advance a passing profile to `DR-C1` and `DR-C2`.** The quality screen
+   supplies the DR-G2 verdict for its bound capture.
+4. **Consider a factor edit after a diagnosed `DR-G2` loss.** Record failing
+   categories and prompts, and select one bounded
    algebraic (`edit-adapter` / `export-denoised` `shrinkageMode`) or
    closed-form activation-guided (`reallocate-ranks`, `fold-patch`,
    `realign-factors`) edits to the floating-point `(A, B)` factors within
@@ -616,9 +605,9 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
 
 ### Default-on promotion flip checklist
 
-1. Bind acceptance to the exact source and artifact in the current
-   [Prism runtime lock](../config/prism-inference.lock.json). The existing X2
-   screen used Prism 0.1.35 and keeps that provenance.
+1. Bind new acceptance to the exact source and artifact in the current
+   [Prism runtime lock](../config/prism-inference.lock.json). Independently
+   reviewed historical answers retain the Prism 0.1.35 capture identity.
 2. [daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json) is committed
    with exact schema-1 `bonsai-2.5-pq2` identity (`defaultScaleTenths: 10`,
    `defaultEnabled: false` pending immutable remote `source`) and wired into
@@ -630,6 +619,7 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
 3. Keep package and release coverage in [impact.json](../.github/ci/impact.json)
    and the artifact identity in [licensing.md](licensing.md) and
    [NOTICE](../NOTICE) consistent with an approved lock update.
-4. Pass owning CI (`source-checks`, `foundation`), matched-power full-adapter
-   X1/X2 throughput/RAM qualification, and independent held-out human review
-   before shipping default-on.
+4. Pass owning CI (`source-checks`, `foundation`), `DR-C1` execution and writer
+   basis qualification, `DR-C2` matched-power full-adapter X1/X2 throughput,
+   RAM and clean-install qualification, and independent held-out human review
+   before shipping automatic download.

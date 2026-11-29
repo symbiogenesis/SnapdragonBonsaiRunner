@@ -137,8 +137,11 @@ Use `--bonsai-2-5 pq2|ptq1` to select an exact native representation. Automatic
 selection reuses a single cached variant. When both or neither are cached,
 memory-constrained hosts select PTQ1 and other hosts select PQ2. Native PQ2
 can attach the locally verified `daisyrose-npu-r16-drw1.gguf` at its configured
-scale, initially `1.0`. Clean installs run standalone until the locked adapter
-is available locally. See the [DaisyRose lock](../config/daisyrose-lora.lock.json).
+scale, initially `1.0`. The broker starts standalone when the local-only copy
+is absent or fails verification. It leaves rejected bytes in place so a verified
+copy can be supplied before the next launch. An explicit `--daisyrose-lora`
+selection requires verification to complete startup. See the
+[DaisyRose lock](../config/daisyrose-lora.lock.json).
 `--publisher-engine` remains explicit rollback to the original Swift PQ2
 publisher runtime. Native Swift and Orca rank-one launch paths are retired.
 

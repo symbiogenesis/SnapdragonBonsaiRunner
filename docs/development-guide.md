@@ -11,11 +11,13 @@ PowerShell 7.6+. Follow [validation](validation.md) for standards and focused ch
 
 ## Current state
 
-The app defaults to native Rust [Prism Inference](https://github.com/symbiogenesis/prism-inference)
-0.1.34, original Swift PQ2, eight CPU row workers on Snapdragon X1 and X2
-(four when the host family is unknown), and the pinned pretrained adapter
-at scale 1.3. On supported Snapdragon X2 Elite Extreme installations, the runtime
-also enables the experimental resident Hexagon `native-q2` path, with CPU fallback
+The app uses the [locked native Prism runtime](../config/prism-inference.lock.json)
+and [Ternary Bonsai 2.5 27B](model-selection.md#native-default-ternary-bonsai-25-27b-representations).
+Verified local DaisyRose attaches to the matching PQ2 base at scale `1.0` by
+default. CPU execution defaults to eight row workers on Snapdragon X1 and X2
+(four when the host family is unknown). On supported Snapdragon X2 Elite Extreme
+installations, the runtime enables the experimental resident Hexagon `native-q2`
+path, with CPU fallback
 when the signed runtime package or CDSP driver is absent. See [Hexagon policy](hexagon.md)
 for placement, resource charges and qualification limits.
 Publisher C++ rollback, Qwen `reference-cpu` and current-weight PTQ1

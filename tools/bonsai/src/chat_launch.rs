@@ -1287,38 +1287,12 @@ fn argument(arguments: &mut Vec<OsString>, name: &str, value: impl Into<OsString
     arguments.push(value.into());
 }
 
-fn effective_daisyrose_lora_path(
-    request: &Request,
-    pinned: Option<&bonsai_cpu_policy::DaisyRoseLoraArtifact>,
-) -> Option<PathBuf> {
-    if request.no_daisyrose_lora || !request.native_engine {
-        return None;
-    }
-    if let Some(explicit) = &request.daisyrose_lora {
-        return Some(explicit.clone());
-    }
-    let expected_base_sha256 = setup::model(request).ok().map(|selected| selected.sha256);
-    pinned
-        .filter(|artifact| {
-            artifact.default_enabled
-                && expected_base_sha256.as_deref() == Some(artifact.base_model_sha256.as_str())
-        })
-        .map(|artifact| artifact.path.clone())
-}
-
 fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
+    // The broker discovers its pinned adapter against the selected base.
     if request.no_daisyrose_lora {
         arguments.push("--no-daisyrose-lora".into());
-    }
-    let pinned_daisyrose = setup::model(request).ok().and_then(|selected| {
-        bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-            &request.data_directory,
-            &selected.sha256,
-        )
-        .ok()
-        .flatten()
-    });
-    if let Some(daisyrose_lora) = effective_daisyrose_lora_path(request, pinned_daisyrose.as_ref())
+    } else if request.native_engine
+        && let Some(daisyrose_lora) = &request.daisyrose_lora
     {
         argument(arguments, "--daisyrose-lora", daisyrose_lora);
     }

@@ -175,12 +175,14 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   zero-scale bit identity.
 - `"dr-g2-blind-packet"` / `"dr-g2-apply-reviews"`: `dr-g2-blind-packet` reads
   `evidencePath` plus `blindConfig` (`responsesPath`, `blindKeyPath`, optional
-  `blindSalt`) to emit a deterministically swapped `armA`/`armB` review packet at
-  `outputPath` and an integrity-hashed unblinding key (`integritySha256`) at
-  `blindKeyPath`; `dr-g2-apply-reviews` reads `evidencePath` plus `applyConfig`
-  (`reviewPath`, `blindKeyPath`), verifies text/key digests, unblinds
-  `humanReviewed: true` scores into `outputPath`, and scores fail-closed via
-  `dr-g2-score`.
+  `blindSalt`) and checks the captured digests for both responses and any
+  supplied prompt text. It writes a deterministically swapped `armA`/`armB`
+  packet at `outputPath` and an integrity-hashed unblinding key at
+  `blindKeyPath`. The receipt binds the exact evidence, responses, packet and
+  key bytes. `dr-g2-apply-reviews` checks the reviewer’s packet category and
+  text against the evidence and key, applies the scores to a fresh
+  `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
+  exact input evidence, completed review, key and updated evidence bytes.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   `modelPath`, `candidateAdapterPath`, `baseModel` defaulting to `bonsai-2.5-pq2`,
   `orcaAdapterPath` for a legacy server with an explicit `baseModel`,
