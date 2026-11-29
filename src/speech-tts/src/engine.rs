@@ -1430,12 +1430,13 @@ mod quant_dispatch {
         Q8_KActPanel8, QK_K, REPACKED_Q8_0_8_BLOCK_BYTES, RowMajorBand, dot_q4_k_4rows,
         dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows,
         dot_q6_k_8rows_finite_scales, dot_q6_k_8rows_finite_scales_strips, dot_q6_k_row,
-        dot_q8_0_4rows, dot_q8_0_8rows, dot_q8_0_8rows_finite_scales_strips, dot_q8_0_row,
-        dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_8_finite_scales_strips, gemm_q4_k_4x2,
-        gemm_q4_k_repacked8_8x_panels_into_band, gemm_q4_k_repacked8_8x2, gemm_q4_k_repacked8_8x4,
-        gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2, gemm_q6_k_8x_panels_into_band, gemm_q6_k_8x2,
-        gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2, gemm_q8_0_8x_panels_into_band, gemm_q8_0_8x2,
-        gemm_q8_0_8x4, gemm_q8_0_8x8, gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band,
+        dot_q8_0_4rows, dot_q8_0_8rows_finite_scales, dot_q8_0_16rows_finite_scales_strips,
+        dot_q8_0_row, dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_16_finite_scales_strips,
+        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_into_band, gemm_q4_k_repacked8_8x2,
+        gemm_q4_k_repacked8_8x4, gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2,
+        gemm_q6_k_8x_panels_into_band, gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2,
+        gemm_q8_0_8x_panels_into_band, gemm_q8_0_8x2_finite_scales, gemm_q8_0_8x4_finite_scales,
+        gemm_q8_0_8x8_finite_scales, gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band,
         gemm_repacked_q8_0_8_8x2, gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8,
         pack_q8_0_act_panels8, pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k,
         split_row_major_bands,
@@ -1710,7 +1711,7 @@ mod quant_dispatch {
             if strip_count > 0 {
                 let strip_rows = strip_count * 8;
                 // Q8_0 scales are validated finite at load time via weights::validate_packed_parallel.
-                dot_q8_0_8rows_finite_scales_strips(
+                dot_q8_0_16rows_finite_scales_strips(
                     caps,
                     bytes,
                     start_row,
@@ -1941,7 +1942,7 @@ mod quant_dispatch {
             start_row,
             dst,
             |data, strip_idx, strip_count, act, out| {
-                dot_repacked_q8_0_8_finite_scales_strips(
+                dot_repacked_q8_0_16_finite_scales_strips(
                     caps,
                     data,
                     strip_idx,
@@ -2411,10 +2412,10 @@ mod quant_dispatch {
                             b8,
                         )
                     },
-                    |r, a| gemm_q8_0_8x8(caps, r, a),
-                    |r, a| gemm_q8_0_8x4(caps, r, a),
-                    |r, a| gemm_q8_0_8x2(caps, r, a),
-                    |r, a| dot_q8_0_8rows(caps, r, a),
+                    |r, a| gemm_q8_0_8x8_finite_scales(caps, r, a),
+                    |r, a| gemm_q8_0_8x4_finite_scales(caps, r, a),
+                    |r, a| gemm_q8_0_8x2_finite_scales(caps, r, a),
+                    |r, a| dot_q8_0_8rows_finite_scales(caps, r, a),
                     |r, a0, a1| gemm_q8_0_4x2(caps, r, a0, a1),
                     |r, a0| dot_q8_0_4rows(caps, r, a0),
                     |r, a0| dot_q8_0_row(caps, r, a0),
