@@ -83,6 +83,7 @@ mod tests;
 mod transcript;
 
 mod updates;
+mod wheel_scroll;
 mod workspace;
 
 use model_lifecycle::ModelLifecycle;
@@ -323,6 +324,7 @@ struct State {
     retained_draft: String,
     stage: Option<&'static str>,
     last_theme_check: Instant,
+    wheel_smoother: wheel_scroll::WheelSmoother,
 }
 
 const BUFFER_HIGH_WATER_BYTES: usize = 64 * 1024;
@@ -514,6 +516,7 @@ impl State {
             retained_draft: String::new(),
             stage: None,
             last_theme_check: initial_theme_check(),
+            wheel_smoother: wheel_scroll::WheelSmoother::default(),
         }
     }
 
@@ -3498,6 +3501,10 @@ fn settle_panel_height(
 }
 
 impl eframe::App for State {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.wheel_smoother.process_raw_input(ctx, raw_input);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.repaint_ctx.is_none() {
             self.repaint_ctx = Some(ctx.clone());
@@ -3552,6 +3559,9 @@ impl eframe::App for State {
         // No frame-rate polling: wait between events when idle. While waiting for
         // the first token of an active turn, throttle to 125 ms (8 Hz) and let
         // `event_channel_with_repaint` wake the UI immediately on token arrival.
+        if self.wheel_smoother.is_active() {
+            ctx.request_repaint();
+        }
         ctx.request_repaint_after(self.next_repaint_delay());
     }
 

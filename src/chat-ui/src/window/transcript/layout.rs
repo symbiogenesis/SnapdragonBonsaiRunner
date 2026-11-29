@@ -13,6 +13,8 @@ const MAX_LAYOUTS_PER_FRAME: usize = 8;
 const LAYOUT_BYTES_PER_FRAME: usize = 256 * 1024;
 const ACTIVE_SCROLL_MAX_SPARE_LAYOUTS: usize = 2;
 const ACTIVE_SCROLL_MAX_SPARE_BYTES: usize = 32 * 1024;
+const OFFSET_SETTLE_EPSILON: f32 = 0.01;
+const SCROLL_COOLDOWN_SECS: f64 = 0.15;
 
 #[derive(Default)]
 struct Budget {
@@ -65,6 +67,7 @@ pub(super) struct Viewport {
     observation: Option<Observation>,
     budget: Budget,
     last_scroll_dir: f32,
+    last_scroll_time: Option<f64>,
     pub(super) rows: Vec<Row>,
     priorities: Vec<(usize, bool)>,
     queued: Vec<bool>,
@@ -121,29 +124,38 @@ impl Transcript {
             .observation
             .as_ref()
             .map_or(0.0, |previous| offset - previous.offset);
-        let (input_scrolling, smooth_y) = ui.input(|input| {
+        let (input_scrolling, smooth_y, now) = ui.input(|input| {
             (
                 input.is_scrolling() || input.smooth_scroll_delta().y != 0.0,
                 input.smooth_scroll_delta().y,
+                input.time,
             )
         });
-        if scroll_delta.abs() >= 0.5 {
+        if scroll_delta.abs() >= OFFSET_SETTLE_EPSILON {
             self.viewport.last_scroll_dir = scroll_delta.signum();
         } else if smooth_y != 0.0 {
             self.viewport.last_scroll_dir = (-smooth_y).signum();
         }
         let scrolling_up = smooth_y > 0.0;
-        let active_scroll = input_scrolling || scroll_delta.abs() >= 0.5;
+        let active_scroll = input_scrolling || scroll_delta.abs() >= OFFSET_SETTLE_EPSILON;
+        if active_scroll {
+            self.viewport.last_scroll_time = Some(now);
+        }
+        let throttle_spare = active_scroll
+            || self
+                .viewport
+                .last_scroll_time
+                .is_some_and(|t| now >= t && (now - t) < SCROLL_COOLDOWN_SECS);
         let old_total = position(rows, rows.len(), gap);
         let anchor = self.layout_anchor(rows, offset, viewport_height, gap);
         let follow_bottom = offset > 0.0
             && !scrolling_up
-            && scroll_delta >= -0.5
+            && scroll_delta >= -OFFSET_SETTLE_EPSILON
             && self
                 .viewport
                 .observation
                 .as_ref()
-                .filter(|previous| (previous.offset - offset).abs() < 0.5)
+                .filter(|previous| (previous.offset - offset).abs() < OFFSET_SETTLE_EPSILON)
                 .map_or(old_total - offset <= viewport_height + 2.0, |previous| {
                     previous.bottom
                 });
@@ -159,7 +171,15 @@ impl Transcript {
             &mut priorities,
             &mut queued,
         );
-        self.measure_rows(ui, style, rows, &priorities, active_scroll);
+        self.measure_rows(
+            ui,
+            style,
+            rows,
+            &priorities,
+            throttle_spare,
+            anchor.0,
+            self.viewport.last_scroll_dir >= 0.0,
+        );
         priorities.clear();
         self.viewport.priorities = priorities;
         self.viewport.queued = queued;
@@ -172,7 +192,7 @@ impl Transcript {
             self.viewport
                 .observation
                 .as_ref()
-                .filter(|previous| (previous.offset - offset).abs() < 0.5)
+                .filter(|previous| (previous.offset - offset).abs() < OFFSET_SETTLE_EPSILON)
                 .map_or(total - old_total, |previous| {
                     total - previous.total + previous.height - viewport_height
                 })
@@ -199,7 +219,15 @@ impl Transcript {
                 position: anchor_position,
                 ..anchor.1
             },
-            bottom: total - corrected_offset <= viewport_height + 2.0,
+            bottom: !scrolling_up
+                && scroll_delta >= -OFFSET_SETTLE_EPSILON
+                && total - corrected_offset <= viewport_height + 2.0
+                && (scroll_delta >= OFFSET_SETTLE_EPSILON
+                    || self
+                        .viewport
+                        .observation
+                        .as_ref()
+                        .is_none_or(|previous| previous.bottom)),
         });
         correction
     }
@@ -213,7 +241,7 @@ impl Transcript {
     ) -> (usize, Anchor) {
         let previous = self.viewport.observation.as_ref().filter(|previous| {
             // Actual wheel/drag/navigation movement chooses a new anchor.
-            (previous.offset - offset).abs() < 0.5
+            (previous.offset - offset).abs() < OFFSET_SETTLE_EPSILON
         });
         previous
             .and_then(|previous| {
@@ -255,13 +283,19 @@ impl Transcript {
             })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Row measurement threads style, priority list, scroll cooldown, anchor and direction."
+    )]
     fn measure_rows(
         &mut self,
         ui: &egui::Ui,
         style: super::LayoutStyleKey,
         rows: &mut [Row],
         priorities: &[(usize, bool)],
-        active_scroll: bool,
+        throttle_spare: bool,
+        anchor: usize,
+        scroll_down: bool,
     ) {
         let mut pending = false;
         let mut spare_layouts = 0_usize;
@@ -282,8 +316,9 @@ impl Transcript {
                     0
                 });
             if !required
-                && active_scroll
-                && (spare_layouts >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS
+                && throttle_spare
+                && ((scroll_down && index < anchor)
+                    || spare_layouts >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS
                     || bytes > ACTIVE_SCROLL_MAX_SPARE_BYTES
                     || (spare_layouts > 0
                         && spare_bytes.saturating_add(bytes) > ACTIVE_SCROLL_MAX_SPARE_BYTES))
@@ -1011,5 +1046,157 @@ mod tests {
                 .as_ref()
                 .is_some_and(|obs| !obs.bottom)
         );
+    }
+
+    #[test]
+    fn slow_upward_scroll_below_half_point_breaks_bottom_stickiness_and_updates_anchor() {
+        let mut transcript = Transcript::default();
+        for index in 0..23 {
+            transcript.push(
+                Role::User,
+                format!("Message {index}: {}", "wrapping words 界 🌱 ".repeat(6)),
+            );
+        }
+        transcript.push(Role::Assistant, "Streaming start.".to_owned());
+
+        let mut chat = Harness::builder()
+            .with_size([640.0, 320.0])
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|context| {
+                crate::window::appearance::configure_fonts(context);
+                context.add_font_provider(crate::window::test_font_provider());
+                context.style_mut_of(egui::Theme::Dark, |style| {
+                    style.scroll_animation = egui::style::ScrollAnimation::none();
+                });
+            })
+            .build_ui_state(
+                |ui, scene: &mut Scene| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let mut scroll = egui::ScrollArea::vertical()
+                            .animated(false)
+                            .stick_to_bottom(true)
+                            .auto_shrink([false, false]);
+                        if let Some(offset) = scene.requested_offset.take() {
+                            scroll = scroll.vertical_scroll_offset(offset);
+                        }
+                        let output = scroll.show_viewport(ui, |ui, viewport| {
+                            scene.transcript.show(
+                                ui,
+                                ui.available_width().min(600.0),
+                                viewport,
+                                None,
+                                false,
+                            );
+                        });
+                        scene.offset = output.state.clamped_offset().y;
+                    });
+                },
+                Scene {
+                    transcript,
+                    requested_offset: None,
+                    offset: 0.0,
+                },
+            );
+
+        settle(&mut chat, 5);
+        let max_top = top(chat.state(), 23) + 1000.0;
+        chat.state_mut().requested_offset = Some(max_top);
+        settle(&mut chat, 3);
+        let bottom_offset = chat.state().offset;
+        assert!(bottom_offset > 0.0);
+
+        // Position pointer inside CentralPanel ScrollArea before delivering the wheel event.
+        chat.hover_at(egui::pos2(200.0, 160.0));
+        chat.step();
+
+        // Scroll upward by only 0.2 pt (< 0.5 pt): must still break bottom stickiness.
+        chat.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 0.2),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        chat.step();
+        let anchored_offset = chat.state().offset;
+        assert!(anchored_offset < bottom_offset);
+        assert!(
+            chat.state()
+                .transcript
+                .viewport
+                .observation
+                .as_ref()
+                .is_some_and(|obs| !obs.bottom)
+        );
+
+        // Idle frame must remain unstuck even though offset is within 2.0 pt of bottom.
+        chat.step();
+        assert!(
+            chat.state()
+                .transcript
+                .viewport
+                .observation
+                .as_ref()
+                .is_some_and(|obs| !obs.bottom)
+        );
+
+        // Subsequent append must keep the reading anchor instead of snapping back to bottom.
+        chat.state_mut()
+            .transcript
+            .append(&"\nMore streamed output line".repeat(4), false);
+        chat.step();
+        assert!(
+            (chat.state().offset - anchored_offset).abs() < 0.05,
+            "offset jumped from {anchored_offset} to {}",
+            chat.state().offset
+        );
+    }
+
+    #[test]
+    fn active_downward_scroll_skips_offscreen_spare_layouts_above_anchor() {
+        let mut chat = harness();
+        settle(&mut chat, 5);
+
+        // Scroll near the bottom after invalidating all rows so rows above anchor are unmeasured.
+        let bottom_target = top(chat.state(), 22);
+        chat.set_size(egui::vec2(360.0, 320.0));
+        chat.state_mut().requested_offset = Some(bottom_target);
+        let before: Vec<usize> = chat
+            .state()
+            .transcript
+            .messages
+            .iter()
+            .map(|message| message.body_layouts)
+            .collect();
+        chat.step();
+        let deltas: Vec<usize> = chat
+            .state()
+            .transcript
+            .messages
+            .iter()
+            .zip(before.iter())
+            .map(|(message, prev)| message.body_layouts - prev)
+            .collect();
+        let anchor = chat
+            .state()
+            .transcript
+            .viewport
+            .observation
+            .as_ref()
+            .and_then(|obs| {
+                chat.state()
+                    .transcript
+                    .messages
+                    .iter()
+                    .position(|msg| msg.id == obs.anchor.message)
+            })
+            .unwrap_or(0);
+        assert!(anchor > 0);
+        for (index, delta) in deltas.iter().enumerate().take(anchor) {
+            assert_eq!(
+                *delta, 0,
+                "row {index} above anchor {anchor} must not be measured during downward scroll"
+            );
+        }
     }
 }
