@@ -281,6 +281,8 @@ pub(super) struct Message {
     pub(super) token_limit: bool,
     #[serde(skip)]
     body_revision: u64,
+    #[serde(skip)]
+    content_epoch: u64,
     reasoning: String,
     #[serde(skip)]
     pending: bool,
@@ -483,6 +485,7 @@ impl Transcript {
                     interrupted: loose.interrupted,
                     token_limit: loose.token_limit,
                     body_revision: 0,
+                    content_epoch: 0,
                     reasoning: loose.reasoning,
                     pending: false,
                     show_reasoning: false,
@@ -609,6 +612,7 @@ impl Transcript {
             interrupted: false,
             token_limit: false,
             body_revision: 0,
+            content_epoch: 0,
             reasoning: String::new(),
             pending: role == Role::Assistant,
             show_reasoning: false,
@@ -651,6 +655,7 @@ impl Transcript {
             self.text_bytes = self.text_bytes.saturating_sub(message.text_bytes());
             text.clone_into(&mut message.body);
             message.body_revision = message.body_revision.wrapping_add(1);
+            message.content_epoch = message.content_epoch.wrapping_add(1);
             message.svg_cursor.reset();
             reasoning
                 .unwrap_or_default()
@@ -1082,9 +1087,13 @@ impl Message {
         let parse_revision =
             (self.body_revision << 1) | u64::from(streaming_visible_prefix.is_some());
         let markdown_changed = self.role == Role::Assistant
-            && self
-                .markdown
-                .refresh(ui, parse_revision, parse_source, self.pending);
+            && self.markdown.refresh(
+                ui,
+                parse_revision,
+                self.content_epoch,
+                parse_source,
+                self.pending,
+            );
         let width = style.width;
         let color = style.color;
         let code_background = (self.role == Role::Assistant).then_some(style.code_background);
@@ -1352,7 +1361,7 @@ impl Message {
             .set(self.highlight_range_visits.get() + matches.len());
         let parse_slice =
             streaming_visible_prefix.map_or(self.body.as_str(), |end| &self.body[..end]);
-        let parsed = self.markdown.parsed_for(parse_slice);
+        let parsed = self.markdown.parsed_for(self.content_epoch, parse_slice);
 
         if streaming_chunks
             && can_reuse_galleys
@@ -2248,5 +2257,23 @@ mod persistence_tests {
         assert!(!text.contains("pending"));
         assert!(!text.contains("next_id"));
         Ok(())
+    }
+
+    #[test]
+    fn append_preserves_content_epoch_while_replace_response_increments_it() {
+        let mut transcript = Transcript::default();
+        transcript.push(Role::Assistant, String::new());
+        assert_eq!(transcript.messages[0].content_epoch, 0);
+
+        transcript.append("First ", false);
+        transcript.append("second", false);
+        transcript.append("thinking", true);
+        assert_eq!(transcript.messages[0].content_epoch, 0);
+
+        transcript.replace_response("First second replaced", None);
+        assert_eq!(transcript.messages[0].content_epoch, 1);
+
+        transcript.append(" tail", false);
+        assert_eq!(transcript.messages[0].content_epoch, 1);
     }
 }

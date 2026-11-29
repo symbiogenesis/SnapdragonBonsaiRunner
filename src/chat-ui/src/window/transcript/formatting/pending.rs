@@ -54,15 +54,23 @@ fn coalesce_delay(
     (elapsed < STREAM_COALESCE_MIN_WINDOW).then_some(STREAM_COALESCE_MIN_WINDOW - elapsed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PrefixMeta {
+    epoch: u64,
+    byte_len: usize,
+}
+
 #[derive(Default)]
 pub(in crate::window::transcript) struct Pending {
     revision: Option<u64>,
     parsed: Option<Arc<wire::Document>>,
+    parsed_meta: Option<PrefixMeta>,
     parsed_source: Option<Arc<str>>,
     failed: bool,
     cleanup_failed: bool,
     service: Option<Arc<crate::markdown_service::Service>>,
     ticket: Option<crate::markdown_service::Ticket>,
+    ticket_meta: Option<PrefixMeta>,
     ticket_source: Option<Arc<str>>,
     request_dirty: bool,
     last_dispatch: Option<Instant>,
@@ -74,11 +82,18 @@ pub(in crate::window::transcript) struct Pending {
 impl Pending {
     pub(in crate::window::transcript) fn parsed_for(
         &self,
+        epoch: u64,
         source: &str,
     ) -> Option<(&Arc<wire::Document>, usize)> {
         let parsed = self.parsed.as_ref()?;
-        let prefix = self.parsed_source.as_deref()?;
-        source.starts_with(prefix).then_some((parsed, prefix.len()))
+        let meta = self.parsed_meta?;
+        if meta.epoch == epoch {
+            (source.len() >= meta.byte_len && source.is_char_boundary(meta.byte_len))
+                .then_some((parsed, meta.byte_len))
+        } else {
+            let prefix = self.parsed_source.as_deref()?;
+            source.starts_with(prefix).then_some((parsed, prefix.len()))
+        }
     }
 
     pub(in crate::window::transcript) const fn failed(&self) -> bool {
@@ -89,41 +104,78 @@ impl Pending {
         self.cleanup_failed
     }
 
-    fn begin_revision(&mut self, revision: u64, source: &str) -> bool {
+    fn begin_revision(&mut self, revision: u64, epoch: u64, source: &str) -> bool {
         self.revision = Some(revision);
         if source.is_empty() || source.len() > MAX_MARKDOWN_BYTES {
             self.parsed = None;
+            self.parsed_meta = None;
             self.parsed_source = None;
             self.failed = false;
+            self.ticket_meta = None;
             self.ticket_source = None;
             self.request_dirty = false;
             self.last_dispatch = None;
             self.dispatched_len = 0;
             return true;
         }
-        if self.parsed_source.as_deref() == Some(source) {
+        let (exact_parsed, preserves_parsed) = match self.parsed_meta {
+            Some(meta) if meta.epoch == epoch => (
+                source.len() == meta.byte_len,
+                source.len() >= meta.byte_len && source.is_char_boundary(meta.byte_len),
+            ),
+            Some(_) => match self.parsed_source.as_deref() {
+                Some(prefix) if source.starts_with(prefix) => {
+                    let prefix_len = prefix.len();
+                    self.parsed_meta = Some(PrefixMeta {
+                        epoch,
+                        byte_len: prefix_len,
+                    });
+                    (source.len() == prefix_len, true)
+                }
+                _ => (false, false),
+            },
+            None => (false, false),
+        };
+        let (exact_ticket, preserves_ticket) = match self.ticket_meta {
+            Some(meta) if meta.epoch == epoch => (
+                source.len() == meta.byte_len,
+                source.len() >= meta.byte_len && source.is_char_boundary(meta.byte_len),
+            ),
+            Some(_) => match self.ticket_source.as_deref() {
+                Some(prefix) if source.starts_with(prefix) => {
+                    let prefix_len = prefix.len();
+                    self.ticket_meta = Some(PrefixMeta {
+                        epoch,
+                        byte_len: prefix_len,
+                    });
+                    (source.len() == prefix_len, true)
+                }
+                _ => (false, false),
+            },
+            None => (false, false),
+        };
+        if exact_parsed {
+            self.request_dirty = false;
+            self.failed = false;
+            if !preserves_ticket && self.ticket_meta.is_some() {
+                self.ticket_meta = None;
+                self.ticket_source = None;
+                return true;
+            }
+            return false;
+        }
+        if exact_ticket {
             self.request_dirty = false;
             self.failed = false;
             return false;
         }
-        if self.ticket_source.as_deref() == Some(source) {
-            self.request_dirty = false;
-            self.failed = false;
-            return false;
-        }
-        let preserves_parsed = self
-            .parsed_source
-            .as_ref()
-            .is_some_and(|prefix| source.starts_with(prefix.as_ref()));
-        let preserves_ticket = self
-            .ticket_source
-            .as_ref()
-            .is_some_and(|prefix| source.starts_with(prefix.as_ref()));
         if !preserves_parsed {
             self.parsed = None;
+            self.parsed_meta = None;
             self.parsed_source = None;
         }
         if !preserves_ticket {
+            self.ticket_meta = None;
             self.ticket_source = None;
         }
         if !preserves_parsed && !preserves_ticket {
@@ -149,16 +201,24 @@ impl Pending {
     }
 
     #[cfg(test)]
-    fn refresh_fixture(&mut self, _ui: &egui::Ui, revision: u64, source: &str) -> bool {
+    fn refresh_fixture(&mut self, _ui: &egui::Ui, revision: u64, epoch: u64, source: &str) -> bool {
         if self.revision == Some(revision) {
             return false;
         }
         self.revision = Some(revision);
-        if !source.is_empty()
-            && source.len() <= MAX_MARKDOWN_BYTES
-            && self.parsed_source.as_deref() == Some(source)
-        {
-            return false;
+        if !source.is_empty() && source.len() <= MAX_MARKDOWN_BYTES {
+            let exact = match self.parsed_meta {
+                Some(meta) if meta.epoch == epoch => source.len() == meta.byte_len,
+                Some(_) => self.parsed_source.as_deref() == Some(source),
+                None => false,
+            };
+            if exact {
+                self.parsed_meta = Some(PrefixMeta {
+                    epoch,
+                    byte_len: source.len(),
+                });
+                return false;
+            }
         }
         // Headless UI fixtures exercise the same validated DTO without starting
         // real sandboxes. Native containment remains an independent gate.
@@ -166,6 +226,10 @@ impl Pending {
             .then(|| wire::decode(source, &super::parse_wire(source)))
             .flatten()
             .map(Arc::new);
+        self.parsed_meta = layout.as_ref().map(|_| PrefixMeta {
+            epoch,
+            byte_len: source.len(),
+        });
         self.parsed_source = layout.as_ref().map(|_| Arc::from(source));
         self.parsed = layout;
         true
@@ -175,12 +239,13 @@ impl Pending {
         &mut self,
         ui: &egui::Ui,
         revision: u64,
+        epoch: u64,
         source: &str,
         streaming: bool,
     ) -> bool {
         #[cfg(test)]
         if !self.asynchronous_fixture {
-            return self.refresh_fixture(ui, revision, source);
+            return self.refresh_fixture(ui, revision, epoch, source);
         }
         use crate::markdown_service::{Admission, DecodedStatus, Service};
         let mut changed = false;
@@ -190,7 +255,7 @@ impl Pending {
             self.cleanup_failed = failed;
         }
         if self.revision != Some(revision) {
-            if self.begin_revision(revision, source)
+            if self.begin_revision(revision, epoch, source)
                 && let Some(service) = &self.service
                 && let Some(ticket) = self.ticket.take()
             {
@@ -207,13 +272,16 @@ impl Pending {
             match service.poll_decoded::<wire::Document>(ticket) {
                 DecodedStatus::Pending => {}
                 DecodedStatus::Ready(layout) => {
+                    let ticket_meta = self.ticket_meta.take();
                     let ticket_source = self.ticket_source.take();
-                    if let Some(source) = ticket_source {
+                    if let (Some(meta), Some(source)) = (ticket_meta, ticket_source) {
                         self.parsed = Some(layout);
+                        self.parsed_meta = Some(meta);
                         self.parsed_source = Some(source);
                         self.failed = false;
                     } else {
                         self.parsed = None;
+                        self.parsed_meta = None;
                         self.parsed_source = None;
                         self.failed = true;
                         self.request_dirty = false;
@@ -225,11 +293,13 @@ impl Pending {
                 }
                 DecodedStatus::Failed => {
                     self.parsed = None;
+                    self.parsed_meta = None;
                     self.parsed_source = None;
                     self.failed = true;
                     self.request_dirty = false;
                     service.release(ticket);
                     self.ticket = None;
+                    self.ticket_meta = None;
                     self.ticket_source = None;
                     changed = true;
                     ui.ctx().request_repaint_after(Duration::from_secs(5));
@@ -257,6 +327,10 @@ impl Pending {
             match service.request_decoded(Arc::clone(&request_source), decode_wire) {
                 Admission::Admitted(ticket) => {
                     self.ticket = Some(ticket);
+                    self.ticket_meta = Some(PrefixMeta {
+                        epoch,
+                        byte_len: source.len(),
+                    });
                     self.ticket_source = Some(request_source);
                     self.request_dirty = false;
                     self.last_dispatch = Some(now);
@@ -301,36 +375,70 @@ mod tests {
     fn prefix_extension_retains_parsed_layout_and_active_ticket() {
         let mut pending = Pending::default();
         let first = "# Title\n";
-        assert!(pending.begin_revision(1, first));
+        assert!(pending.begin_revision(1, 0, first));
         assert!(pending.request_dirty);
 
         // Simulate dispatch of the first ticket and completion of parsed prefix.
+        pending.ticket_meta = Some(PrefixMeta {
+            epoch: 0,
+            byte_len: first.len(),
+        });
         pending.ticket_source = Some(Arc::from(first));
         pending.request_dirty = false;
         let wire_bytes = super::super::parse_wire(first);
         pending.parsed = wire::decode(first, &wire_bytes).map(Arc::new);
+        pending.parsed_meta = pending.ticket_meta.take();
         pending.parsed_source = pending.ticket_source.take();
 
         // Dispatch a second ticket, then extend the stream again while in flight.
         let second = "# Title\n**bold**";
-        assert!(pending.begin_revision(2, second));
+        assert!(pending.begin_revision(2, 0, second));
+        pending.ticket_meta = Some(PrefixMeta {
+            epoch: 0,
+            byte_len: second.len(),
+        });
         pending.ticket_source = Some(Arc::from(second));
         pending.request_dirty = false;
 
         let third = "# Title\n**bold** tail";
-        assert!(!pending.begin_revision(3, third));
+        assert!(!pending.begin_revision(3, 0, third));
         assert_eq!(pending.ticket_source.as_deref(), Some(second));
         assert!(pending.request_dirty);
         assert_eq!(
-            pending.parsed_for(third).map(|(_, len)| len),
+            pending.parsed_for(0, third).map(|(_, len)| len),
             Some(first.len())
         );
 
-        // Non-prefix edit invalidates both the retained prefix and active ticket.
-        let replaced = "Completely replaced";
-        assert!(pending.begin_revision(4, replaced));
+        // Same-epoch check is O(1) via (epoch, byte_len) without needing parsed_source.
+        pending.parsed_source = None;
+        assert_eq!(
+            pending.parsed_for(0, third).map(|(_, len)| len),
+            Some(first.len())
+        );
+        // Epoch change without parsed_source fails closed; with parsed_source, falls back to starts_with.
+        assert!(pending.parsed_for(1, third).is_none());
+        pending.parsed_source = Some(Arc::from(first));
+        assert_eq!(
+            pending.parsed_for(1, third).map(|(_, len)| len),
+            Some(first.len())
+        );
+        assert!(!pending.begin_revision(4, 1, third));
+        assert_eq!(
+            pending.parsed_meta,
+            Some(PrefixMeta {
+                epoch: 1,
+                byte_len: first.len(),
+            })
+        );
+
+        // Non-prefix edit with incremented epoch invalidates both the retained prefix and active ticket,
+        // even when the replacement text is longer than the previous prefix.
+        let replaced = "Completely replaced and much longer than before";
+        assert!(pending.begin_revision(5, 2, replaced));
         assert!(pending.ticket_source.is_none());
+        assert!(pending.ticket_meta.is_none());
         assert!(pending.parsed.is_none());
+        assert!(pending.parsed_meta.is_none());
         assert!(pending.parsed_source.is_none());
         assert!(pending.request_dirty);
     }
@@ -551,7 +659,7 @@ mod tests {
                     return;
                 }
                 if *enabled {
-                    let _ = pending.refresh(ui, 1, source, false);
+                    let _ = pending.refresh(ui, 1, 0, source, false);
                 }
             },
             (initial, "retryable markdown".to_owned(), None, false),
@@ -592,7 +700,7 @@ mod tests {
         invalid_init.request_dirty = true;
         let mut invalid_harness = Harness::builder().with_size([200.0, 100.0]).build_ui_state(
             move |ui, pending: &mut Pending| {
-                let _ = pending.refresh(ui, 9, &oversized, false);
+                let _ = pending.refresh(ui, 9, 0, &oversized, false);
             },
             invalid_init,
         );
@@ -624,7 +732,7 @@ mod tests {
                     pending.service = Some(service);
                     *stepper = Some(step);
                 }
-                let _ = pending.refresh(ui, 1, source, false);
+                let _ = pending.refresh(ui, 1, 0, source, false);
             },
             (initial, "**valid**".to_owned(), None),
         );
