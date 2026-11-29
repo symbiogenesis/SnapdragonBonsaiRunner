@@ -9,10 +9,9 @@ requirements; prior audit snapshots and prototype results belong in Git history.
 ## Dependency policy
 
 Artifact verification belongs in `bonsai-artifacts`; the broker has no direct `sha2` dependency.
-Shared artifact, maintenance, replay, and CI hashing now delegates through `bonsai-native-hash`
-(Windows CNG streaming/native dispatch on Windows, portable SHA-256 elsewhere), while
-`bonsai-windows-credentials` retains stateless `BCryptHash` for one-shot slice hashing and tests retain
-`sha2` as an independent reference.
+Shared artifact, maintenance, replay, CI, and credential hashing use `bonsai-native-hash`
+(Windows CNG streaming and one-shot hashing on Windows, portable SHA-256 elsewhere).
+Tests retain `sha2` as an independent reference.
 ZIP disables defaults and enables only `deflate-flate2-zlib-rs`. Bounded custom
 extraction remains necessary; upstream hardening does not replace Runner policy.
 
@@ -67,7 +66,7 @@ not evidence of a browser frontend.
 | `bonsai-neon-dot` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). The dependency-free ARM64 `SDOT`/`I8MM`/`FCVTL`/`FCVTN` capability and `kquants` (`quantize_row_q8_0`, `quantize_row_q8_k`, row/4-row/repacked dot and GEMM) boundary serves `bonsai-windows-process`, `bonsai-speech-tts`, and `bonsai-speech-asr` (`widen_f16_four`, `widen_f16_eight`, `widen_f16_slice`, `narrow_f32_to_f16_slice`, `dot_q8_0_block`, `smmla_q8_0_4x2`, `has_dotprod`, `has_i8mm`). Retires direct workspace `half` usage alongside `bonsai-ternary` (`half` remains transitive-only in `Cargo.lock` via graphics/image crates). |
 | `bonsai-ternary` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). Dependency-free binary16 (`half_to_float`, `float_to_half`, `checked_float_to_half`) and quantized block primitives (`unpack_q4_k_scale_min`) serve `bonsai-windows-process`, `bonsai-speech-tts`, `bonsai-speech-asr`, and `bonsai-tools`. |
 | `memchr` | Direct (`default-features = false`) in `bonsai-broker`, `bonsai-chat`, and `bonsai-speech-service` for NEON-vectorized HTTP header, SSE line, multipart boundary, and ASCII folded Find scanning. |
-| Windows CNG | `bonsai-native-hash` owns the shared streaming CNG SHA-256 handle and `bonsai-windows-credentials` retains stateless `BCryptHash` (`digest_bytes`); CPU dispatch belongs to the Windows provider. These paths alone establish no device speedup. |
+| Windows CNG | `bonsai-native-hash` owns streaming and stateless one-shot CNG SHA-256. CPU dispatch belongs to the Windows provider. These paths alone establish no device speedup. |
 | `mxc-sdk`, `flatbuffers` | Required security integration; pursue upstream modularity. |
 | Internal crates | Retain shared process/credential/audio/policy/artifact boundaries; no unused direct path edge found. |
 
