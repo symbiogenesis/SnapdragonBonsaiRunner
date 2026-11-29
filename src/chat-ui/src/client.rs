@@ -704,7 +704,7 @@ pub(crate) enum Event {
     Draft(String),
     // Extra effort restores a previously completed draft as one lifecycle
     // operation. Its aggregate body retains the separate MAX_BODY bound.
-    RetainedAnswer(String),
+    RetainedAnswer(Message),
 }
 
 /// Why a successfully framed generation ended; a token cap can leave partial prose.

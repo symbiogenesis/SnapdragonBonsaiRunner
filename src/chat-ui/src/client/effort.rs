@@ -4,8 +4,8 @@
 use super::serialize_request_with_options;
 use super::{
     Command, Completion, Event, EventSender, ExtraEffortStrategy, Failure, MAX_REQUEST, Message,
-    PromptReuse, ResponseOptions, Result, check_commands, generate_with_stream_hooks, notify,
-    request_byte_limit, sse::ConfidenceSummary,
+    PromptReuse, ResponseOptions, Result, check_commands, generate_with_stream_hooks,
+    history_window::is_capacity_rejection, notify, request_byte_limit, sse::ConfidenceSummary,
 };
 use bonsai_windows_process::OwnedProcess;
 use std::{borrow::Cow, sync::mpsc::Receiver};
@@ -256,11 +256,20 @@ where
         answer: Message,
         completion: Completion,
     ) -> Result<(Message, Completion)> {
+        check_commands(self.commands)?;
         notify(self.events, Event::Stage(stage_label))?;
+        notify(self.events, Event::RetainedAnswer(answer.clone()))?;
+        Ok((answer, completion))
+    }
+
+    fn answer_without_workflow(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
+        check_commands(self.commands)?;
         notify(
             self.events,
-            Event::RetainedAnswer(answer.content.to_string()),
+            Event::Stage("Extra effort exceeded capacity; answering in one pass"),
         )?;
+        let (answer, completion, _) =
+            self.run_stage(pending, self.options.clone(), false, self.auto_continue)?;
         Ok((answer, completion))
     }
 
@@ -313,14 +322,19 @@ where
     fn plan_draft_review(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
         check_commands(self.commands)?;
         notify(self.events, Event::Stage(PLAN))?;
-        let plan_messages = bounded_stage_messages(
+        let plan = bounded_stage_messages(
             pending,
             "Make a compact plan for the original task: identify its constraints and consider distinct \
              approaches. Use at most 300 words of visible notes. Do not write the final answer yet.",
             &[],
-        )?;
-        let (plan, completion, _) =
-            self.run_stage(&plan_messages, self.options.clone(), false, false)?;
+        )
+        .and_then(|messages| self.run_stage(&messages, self.options.clone(), false, false));
+        let (plan, completion, _) = match plan {
+            Err(error) if is_capacity_rejection(error) => {
+                return self.answer_without_workflow(pending);
+            }
+            outcome => outcome?,
+        };
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             notify(
@@ -339,7 +353,7 @@ where
 
         check_commands(self.commands)?;
         notify(self.events, Event::Stage(DRAFT))?;
-        let draft_messages = bounded_stage_messages(
+        let draft = bounded_stage_messages(
             pending,
             "Write a complete draft answering the original task. Consult the generated plan as \
              working notes, checking it against the original constraints and source material.",
@@ -347,13 +361,16 @@ where
                 heading: Cow::Borrowed("Plan"),
                 body: plan.content.as_ref(),
             }],
-        )?;
-        let (draft, completion, _) = self.run_stage(
-            &draft_messages,
-            self.options.clone(),
-            false,
-            self.auto_continue,
-        )?;
+        )
+        .and_then(|messages| {
+            self.run_stage(&messages, self.options.clone(), false, self.auto_continue)
+        });
+        let (draft, completion, _) = match draft {
+            Err(error) if is_capacity_rejection(error) => {
+                return self.answer_without_workflow(pending);
+            }
+            outcome => outcome?,
+        };
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             return self.retain_answer(
@@ -371,7 +388,7 @@ where
 
         check_commands(self.commands)?;
         notify(self.events, Event::Stage(REVIEW))?;
-        let review_messages = bounded_stage_messages(
+        let review = bounded_stage_messages(
             pending,
             "Review the generated draft against the original task, user constraints and source material. \
              Produce a targeted revision. Preserve good passages; return the complete revised answer \
@@ -386,13 +403,20 @@ where
                     body: draft.content.as_ref(),
                 },
             ],
-        )?;
-        let (revision, completion, _) = self.run_stage(
-            &review_messages,
-            self.options.clone(),
-            false,
-            self.auto_continue,
-        )?;
+        )
+        .and_then(|messages| {
+            self.run_stage(&messages, self.options.clone(), false, self.auto_continue)
+        });
+        let (revision, completion, _) = match review {
+            Err(error) if is_capacity_rejection(error) => {
+                return self.retain_answer(
+                    "Review exceeded capacity; complete draft retained",
+                    draft,
+                    Completion::TokenLimit,
+                );
+            }
+            outcome => outcome?,
+        };
         check_commands(self.commands)?;
         if completion == Completion::TokenLimit {
             return self.retain_answer(
@@ -466,6 +490,13 @@ where
                 check_commands(self.commands)?;
                 None
             }
+            Err(error) if is_capacity_rejection(error) => {
+                return self.retain_answer(
+                    "Second draft exceeded capacity; Draft A retained",
+                    draft_a,
+                    Completion::Finished,
+                );
+            }
             Err(error) => return Err(error),
         };
         let Some((draft_b, conf_b)) = draft_b_outcome else {
@@ -489,7 +520,7 @@ where
             temperature_nudge: 0.0,
             ..self.options.clone()
         };
-        let synth_messages = bounded_stage_messages(
+        let synth = bounded_stage_messages(
             pending,
             "Synthesize ONE superior, self-consistent final answer from Draft A and Draft B below. \
              Verify claims against the authoritative task, resolve any contradictions, combine stronger \
@@ -504,9 +535,18 @@ where
                     body: draft_b.content.as_ref(),
                 },
             ],
-        )?;
-        let (synthesis, comp_s, _) =
-            self.run_stage(&synth_messages, opt_synth, false, self.auto_continue)?;
+        )
+        .and_then(|messages| self.run_stage(&messages, opt_synth, false, self.auto_continue));
+        let (synthesis, comp_s, _) = match synth {
+            Err(error) if is_capacity_rejection(error) => {
+                return self.retain_answer(
+                    "Synthesis exceeded capacity; best complete draft retained",
+                    best.clone(),
+                    Completion::TokenLimit,
+                );
+            }
+            outcome => outcome?,
+        };
         check_commands(self.commands)?;
         if comp_s == Completion::TokenLimit || synthesis.content.trim().is_empty() {
             return self.retain_answer(

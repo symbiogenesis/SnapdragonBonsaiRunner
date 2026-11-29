@@ -89,8 +89,15 @@ impl EventSender {
                 Err(())
             };
         }
-        if matches!(&event, Event::Draft(text) | Event::RetainedAnswer(text) if text.len() > MAX_BODY)
-        {
+        let retained_bytes = match &event {
+            Event::Draft(text) => text.len(),
+            Event::RetainedAnswer(answer) => answer
+                .content
+                .len()
+                .saturating_add(answer.reasoning_content.as_deref().map_or(0, str::len)),
+            _ => 0,
+        };
+        if retained_bytes > MAX_BODY {
             return Err(());
         }
         let mut queue = self.0.lock().map_err(|_| ())?;

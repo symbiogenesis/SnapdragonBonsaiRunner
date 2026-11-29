@@ -1893,18 +1893,13 @@ impl State {
                 self.retained_draft = text;
                 self.touch_conversation(self.active_or_routed_conversation());
             }
-            Event::Text(text) | Event::RetainedAnswer(text) => {
-                if !text.is_empty() {
-                    self.awaiting_first_token = false;
+            Event::RetainedAnswer(answer) => {
+                if let Some(reasoning) = answer.reasoning_content.as_deref() {
+                    self.transcript.append(reasoning, true);
                 }
-                self.last_answer.push_str(&text);
-                self.transcript.append(&text, false);
-                self.stream_answer(text);
-                self.stage
-                    .unwrap_or("Writing…")
-                    .clone_into(&mut self.status);
-                self.touch_conversation(self.active_or_routed_conversation());
+                self.append_answer_text(answer.content.to_string());
             }
+            Event::Text(text) => self.append_answer_text(text),
             Event::Reasoning(text) => {
                 if !text.is_empty() {
                     self.awaiting_first_token = false;
@@ -1966,6 +1961,19 @@ impl State {
                 self.recovery_flush_now = true;
             }
         }
+    }
+
+    fn append_answer_text(&mut self, text: String) {
+        if !text.is_empty() {
+            self.awaiting_first_token = false;
+        }
+        self.last_answer.push_str(&text);
+        self.transcript.append(&text, false);
+        self.stream_answer(text);
+        self.stage
+            .unwrap_or("Writing…")
+            .clone_into(&mut self.status);
+        self.touch_conversation(self.active_or_routed_conversation());
     }
 
     fn commit_history(&mut self, history: Vec<client::Message>) {

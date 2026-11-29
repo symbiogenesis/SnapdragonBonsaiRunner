@@ -95,26 +95,31 @@ fn generic_send_keeps_stream_bounds_and_retained_answers_have_a_separate_body_li
         .send(Event::Text("x".repeat(MAX_EVENT)))
         .map_err(|()| Failure::Shutdown)?;
     assert_eq!(sender.send(Event::Text("surplus".into())), Err(()));
+    let mut retained = Message {
+        role: "assistant",
+        content: "r".repeat(MAX_BODY - 2).into(),
+        reasoning_content: Some("α".into()),
+        images: Arc::default(),
+    };
     sender
-        .send(Event::RetainedAnswer("r".repeat(MAX_BODY)))
+        .send(Event::RetainedAnswer(retained.clone()))
         .map_err(|()| Failure::Shutdown)?;
     sender
         .send(Event::Complete(Completion::TokenLimit))
         .map_err(|()| Failure::Shutdown)?;
     assert!(matches!(receiver.try_recv(), Ok(Event::Text(text)) if text.len() == MAX_EVENT));
     assert!(
-        matches!(receiver.try_recv(), Ok(Event::RetainedAnswer(text)) if text.len() == MAX_BODY)
+        matches!(receiver.try_recv(), Ok(Event::RetainedAnswer(answer))
+            if Arc::ptr_eq(&answer.content, &retained.content)
+                && answer.reasoning_content.as_deref() == Some("α"))
     );
     assert!(matches!(
         receiver.try_recv(),
         Ok(Event::Complete(Completion::TokenLimit))
     ));
     assert!(sender.send(Event::Text("x".repeat(MAX_EVENT + 1))).is_err());
-    assert!(
-        sender
-            .send(Event::RetainedAnswer("x".repeat(MAX_BODY + 1)))
-            .is_err()
-    );
+    retained.reasoning_content = Some("雪".into());
+    assert!(sender.send(Event::RetainedAnswer(retained)).is_err());
     assert!(sender.send(Event::Draft("x".repeat(MAX_BODY + 1))).is_err());
     assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
     Ok(())

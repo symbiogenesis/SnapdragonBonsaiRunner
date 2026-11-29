@@ -1433,10 +1433,13 @@ mod tests {
         state.submit();
         assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
         state.model_event(client::Event::Draft("Complete draft".into()));
-        state.model_event(client::Event::RetainedAnswer("Complete draft".into()));
+        let mut answer = entry("assistant", "Complete draft");
+        answer.reasoning_content = Some("Original draft reasoning".into());
+        state.model_event(client::Event::Stage("Review exceeded capacity"));
+        state.model_event(client::Event::RetainedAnswer(answer.clone()));
         let mut retained = state.committed.clone();
         retained.push(entry("user", "Careful answer"));
-        retained.push(entry("assistant", "Complete draft"));
+        retained.push(answer);
         state.model_event(client::Event::Committed(retained));
         state.model_event(client::Event::Complete(client::Completion::TokenLimit));
         let final_answer = state
@@ -1446,6 +1449,11 @@ mod tests {
             .ok_or_else(|| std::io::Error::other("retained draft missing"))?;
         assert!(!final_answer.token_limit);
         assert!(!final_answer.can_continue(&state.committed));
+        assert_eq!(final_answer.reasoning, "Original draft reasoning");
+        assert_eq!(
+            final_answer.committed_index(&state.committed),
+            state.committed.len().checked_sub(1)
+        );
         assert!(!state.warning);
         Ok(())
     }
@@ -1775,12 +1783,17 @@ mod tests {
             st.status,
             "Extra effort: Reviewing (3/3) — continuing (part 2)…"
         );
-        st.model_event(client::Event::RetainedAnswer("D1 D2".into()));
-        // Reset transcript to the retained draft as the worker commits it
+        st.model_event(client::Event::Stage(
+            "Revision incomplete; complete draft retained",
+        ));
+        st.model_event(client::Event::RetainedAnswer(entry(
+            "assistant",
+            "D1 D2",
+            None,
+        )));
         let mut ee_hist = st.committed.clone();
         ee_hist.push(entry("user", "Extra effort task", None));
         ee_hist.push(entry("assistant", "D1 D2", None));
-        st.last_answer = "D1 D2".into();
         st.model_event(client::Event::Committed(ee_hist));
         st.model_event(client::Event::Complete(client::Completion::TokenLimit));
         assert_eq!(

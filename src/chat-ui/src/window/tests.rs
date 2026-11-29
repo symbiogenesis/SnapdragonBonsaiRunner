@@ -220,7 +220,12 @@ fn stop_freezes_queued_output_and_preserves_a_new_composer_draft() {
         Event::Reasoning("late reasoning".to_owned()),
         Event::Stage("Late stage"),
         Event::Draft("Late draft".to_owned()),
-        Event::RetainedAnswer("Late restored draft".to_owned()),
+        Event::RetainedAnswer(client::Message {
+            role: "assistant",
+            content: "Late restored draft".into(),
+            reasoning_content: Some("Late restored reasoning".into()),
+            images: std::sync::Arc::default(),
+        }),
         Event::Complete(Completion::Finished),
     ] {
         assert!(events.send(event).is_ok());

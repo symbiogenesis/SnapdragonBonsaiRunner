@@ -1,15 +1,20 @@
 //! Focused orchestration checks with synthetic completions and no model process.
 
 use super::*;
-use crate::client::{CognitiveOptions, ReasoningEffort, serialize_request_with_adapters};
-use std::{collections::VecDeque, sync::mpsc};
+use crate::client::{
+    CONTEXT_LIMIT_MESSAGE, CognitiveOptions, ReasoningEffort, serialize_request_with_adapters,
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, mpsc},
+};
 
 fn message(role: &'static str, content: &str) -> Message {
     Message {
         role,
         content: content.into(),
         reasoning_content: None,
-        images: std::sync::Arc::default(),
+        images: Arc::default(),
     }
 }
 
@@ -20,7 +25,7 @@ fn task() -> Vec<Message> {
             role: "assistant",
             content: "Understood.".into(),
             reasoning_content: Some("Preserved prior reasoning".into()),
-            images: std::sync::Arc::default(),
+            images: Arc::default(),
         },
         message(
             "user",
@@ -278,7 +283,9 @@ fn effort_truncation_stops_later_stages_and_keeps_complete_draft() -> Result<()>
             );
             assert_eq!(completion, Completion::TokenLimit);
             assert!(
-                matches!(notifications.last(), Some(Event::RetainedAnswer(text)) if text == "A complete draft")
+                matches!(notifications.last(), Some(Event::RetainedAnswer(answer))
+                    if answer.content.as_ref() == "A complete draft"
+                        && answer.reasoning_content.as_deref() == Some("Stage 2 reasoning"))
             );
         }
         assert_eq!(
@@ -371,6 +378,107 @@ fn effort_review_failure_leaves_complete_draft_visible() {
     assert!(outgoing.try_iter().any(|event| {
         matches!(event, Event::Draft(text) if text == "Keep this complete draft.")
     }));
+}
+
+#[test]
+fn effort_answers_original_task_when_early_working_material_exceeds_context() -> Result<()> {
+    for failed_stage in [1, 2] {
+        let (_commands, incoming) = mpsc::channel();
+        let (events, outgoing) = crate::client::event_channel();
+        let pending = [message("user", "Original task")];
+        let mut calls = 0;
+        let (answer, completion) = run_with(
+            &pending,
+            ResponseOptions {
+                max_completion_tokens: 512,
+                ..ResponseOptions::default()
+            },
+            &incoming,
+            &events,
+            |request| {
+                calls += 1;
+                let document: serde_json::Value = serde_json::from_slice(&request)
+                    .map_err(|_| Failure::Message("Invalid test request"))?;
+                let prompt = document["messages"][0]["content"]
+                    .as_str()
+                    .ok_or(Failure::Message("Missing test prompt"))?;
+                if calls == failed_stage {
+                    assert!(prompt.contains("[Extra effort workflow]"));
+                    return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
+                }
+                if calls == failed_stage + 1 {
+                    assert_eq!(prompt, "Original task");
+                    return Ok((message("assistant", "Direct answer"), Completion::Finished));
+                }
+                Ok((message("assistant", "A plan"), Completion::Finished))
+            },
+        )?;
+        assert_eq!(calls, failed_stage + 1);
+        assert_eq!(answer.content.as_ref(), "Direct answer");
+        assert_eq!(completion, Completion::Finished);
+        assert!(outgoing.try_iter().any(|event| matches!(
+            event,
+            Event::Stage("Extra effort exceeded capacity; answering in one pass")
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn rsa_keeps_the_best_complete_draft_after_optional_stage_capacity_rejection() -> Result<()> {
+    let options = ResponseOptions {
+        max_completion_tokens: 512,
+        cognitive: CognitiveOptions {
+            extra_effort_strategy: ExtraEffortStrategy::MultiDraftSynthesis,
+            ..CognitiveOptions::default()
+        },
+        ..ResponseOptions::default()
+    };
+    for (failed_stage, expected, expected_completion) in [
+        (2, "Draft A", Completion::Finished),
+        (3, "Draft B", Completion::TokenLimit),
+    ] {
+        let (_commands, incoming) = mpsc::channel();
+        let (events, outgoing) = crate::client::event_channel();
+        let pending = [message("user", "Original task")];
+        let mut calls = 0;
+        let (answer, completion) =
+            run_with_detailed(&pending, &options, &incoming, &events, |_, _| {
+                calls += 1;
+                if calls == failed_stage {
+                    return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
+                }
+                let (text, confidence) = if calls == 1 {
+                    ("Draft A", -1.0)
+                } else {
+                    ("Draft B", -0.5)
+                };
+                Ok((
+                    Message {
+                        reasoning_content: Some("Original reasoning".into()),
+                        ..message("assistant", text)
+                    },
+                    Completion::Finished,
+                    Some(ConfidenceSummary {
+                        tokens: 4,
+                        mean_logprob: confidence,
+                        min_window_logprob: None,
+                        collapsed: false,
+                    }),
+                ))
+            })?;
+        assert_eq!(calls, failed_stage);
+        assert_eq!(answer.content.as_ref(), expected);
+        assert_eq!(completion, expected_completion);
+        assert!(
+            outgoing
+                .try_iter()
+                .any(|event| matches!(event, Event::RetainedAnswer(retained)
+            if Arc::ptr_eq(&retained.content, &answer.content)
+                && retained.reasoning_content.as_deref() == Some("Original reasoning")))
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -844,7 +952,7 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
     assert!(
         events3
             .iter()
-            .any(|e| matches!(e, Event::RetainedAnswer(t) if t == "Draft A1. Draft A2."))
+            .any(|e| matches!(e, Event::RetainedAnswer(answer) if answer.content.as_ref() == "Draft A1. Draft A2."))
     );
     Ok(())
 }
@@ -897,7 +1005,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
     );
     assert!(
         e1.iter()
-            .any(|e| matches!(e, Event::RetainedAnswer(t) if t == &repeated))
+            .any(|e| matches!(e, Event::RetainedAnswer(answer) if answer.content.as_ref() == repeated.as_str()))
     );
 
     // 2. Plan-Draft-Review: Review continuation stops at TokenLimit -> stitched Draft retained
@@ -956,7 +1064,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
     )));
     assert!(
         e2.iter()
-            .any(|e| matches!(e, Event::RetainedAnswer(t) if t == "Draft A. Draft B."))
+            .any(|e| matches!(e, Event::RetainedAnswer(answer) if answer.content.as_ref() == "Draft A. Draft B."))
     );
 
     // 3. RSA Draft A continuation stops at TokenLimit -> Draft B & Synthesis skipped
@@ -1058,10 +1166,9 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
         e,
         Event::Stage("Synthesis incomplete; best complete draft retained")
     )));
-    assert!(
-        e4.iter()
-            .any(|e| matches!(e, Event::RetainedAnswer(t) if t == "Stronger B."))
-    );
+    assert!(e4.iter().any(
+        |e| matches!(e, Event::RetainedAnswer(answer) if answer.content.as_ref() == "Stronger B.")
+    ));
     Ok(())
 }
 
@@ -1118,7 +1225,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                             role: "assistant",
                             content: "Draft ends at boundary.".into(),
                             reasoning_content: Some("Draft initial reasoning".into()),
-                            images: std::sync::Arc::default(),
+                            images: Arc::default(),
                         },
                         Completion::TokenLimit,
                         None,
@@ -1366,8 +1473,8 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
     assert_eq!(res_s.err(), Some(Failure::Stopped));
     assert_eq!(ss, 3);
 
-    // 5. Stitched Draft exceeding MAX_REQUEST when escaped in Review's stage request
-    //    fails cleanly with request_byte_limit() after Event::Draft was emitted.
+    // 5. Review's encoded request can exceed MAX_REQUEST after a complete stitched draft.
+    //    The review is skipped and the exact draft becomes the answer.
     use std::fmt::Write as _;
     let (_c_lim, inc_lim) = mpsc::channel();
     let (ev_lim, out_lim) = crate::client::event_channel();
@@ -1417,12 +1524,16 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         },
         |_cmds, _ms| Ok(()),
     );
-    assert_eq!(res_lim.err(), Some(request_byte_limit()));
+    let (retained, completion) = res_lim?;
+    let expected = draft_part1 + &draft_part2;
+    assert_eq!(retained.content.as_ref(), expected);
+    assert_eq!(completion, Completion::TokenLimit);
     assert_eq!(lim_step, 3);
     assert!(
-        out_lim.try_iter().any(
-            |e| matches!(e, Event::Draft(d) if d.len() == draft_part1.len() + draft_part2.len())
-        )
+        out_lim
+            .try_iter()
+            .any(|event| matches!(event, Event::RetainedAnswer(answer)
+        if Arc::ptr_eq(&answer.content, &retained.content)))
     );
     Ok(())
 }
