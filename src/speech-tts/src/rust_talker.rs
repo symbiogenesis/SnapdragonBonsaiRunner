@@ -16,6 +16,7 @@ use crate::{
         QwenDecoderLayer, TOTAL_CODE_GROUPS, decoder_workspace::DecoderWorkspace,
         predictor_workspace::PredictorWorkspace, rms_norm_into,
     },
+    observation::{PredictorObservation, TalkerObservation},
     sampling::{self, SampleTopKPParams},
     tokenizer::Tokenizer,
     weights::Weights,
@@ -994,9 +995,17 @@ impl Talker {
         sink: &mut (impl FnMut([i32; TOTAL_CODE_GROUPS]) -> io::Result<()> + ?Sized),
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
-        self.generate_observed(text, instruct, reference, sink, cancel, &mut |_| Ok(()))
+        self.generate_with_observer(
+            text,
+            instruct,
+            reference,
+            sink,
+            cancel,
+            None::<&mut fn(TalkerObservation<'_>) -> io::Result<()>>,
+        )
     }
 
+    #[cfg(test)]
     pub(crate) fn generate_observed(
         &mut self,
         text: &str,
@@ -1004,7 +1013,19 @@ impl Talker {
         reference: Option<&Reference>,
         sink: &mut (impl FnMut([i32; TOTAL_CODE_GROUPS]) -> io::Result<()> + ?Sized),
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
-        observe: &mut (impl FnMut(crate::observation::TalkerObservation<'_>) -> io::Result<()> + ?Sized),
+        observe: &mut (impl FnMut(TalkerObservation<'_>) -> io::Result<()> + ?Sized),
+    ) -> io::Result<()> {
+        self.generate_with_observer(text, instruct, reference, sink, cancel, Some(observe))
+    }
+
+    pub(crate) fn generate_with_observer(
+        &mut self,
+        text: &str,
+        instruct: Option<&str>,
+        reference: Option<&Reference>,
+        sink: &mut (impl FnMut([i32; TOTAL_CODE_GROUPS]) -> io::Result<()> + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
+        observe: Option<&mut (impl FnMut(TalkerObservation<'_>) -> io::Result<()> + ?Sized)>,
     ) -> io::Result<()> {
         // Take the snapshots before prompt construction: every failure, including
         // cancelled projection or sink output, discards all reusable state.
@@ -1160,18 +1181,18 @@ impl Talker {
         prefill_cache: &mut Option<PrefillCache>,
         reference_cache: &mut Option<ReferencePromptCache>,
         predictor_workspace: &mut PredictorWorkspace,
-        observe: &mut (impl FnMut(crate::observation::TalkerObservation<'_>) -> io::Result<()> + ?Sized),
+        mut observe: Option<&mut (impl FnMut(TalkerObservation<'_>) -> io::Result<()> + ?Sized)>,
     ) -> io::Result<()> {
-        use crate::observation::TalkerObservation;
-
         cancel()?;
         let prompt =
             self.prompt_with_cache(text, instruct, reference, Some(reference_cache), cancel)?;
-        observe(TalkerObservation::Prompt {
-            rows: &prompt.rows,
-            trailing: &prompt.trailing,
-            cacheable_rows: prompt.cacheable_rows,
-        })?;
+        if let Some(observe) = observe.as_deref_mut() {
+            observe(TalkerObservation::Prompt {
+                rows: &prompt.rows,
+                trailing: &prompt.trailing,
+                cacheable_rows: prompt.cacheable_rows,
+            })?;
+        }
         let (mut caches, mut hidden) = self.prefill(
             &prompt,
             prefill_cache,
@@ -1199,12 +1220,14 @@ impl Talker {
             cancel()?;
             self.head
                 .forward_vec_into(&hidden, None, None, self.threads, &mut logits)?;
-            observe(TalkerObservation::Logits {
-                frame: step,
-                hidden: &hidden,
-                logits: &logits,
-                cache: &caches,
-            })?;
+            if let Some(observe) = observe.as_deref_mut() {
+                observe(TalkerObservation::Logits {
+                    frame: step,
+                    hidden: &hidden,
+                    logits: &logits,
+                    cache: &caches,
+                })?;
+            }
             cancel()?;
             let vocab = i32::try_from(self.geometry.vocab)
                 .map_err(|_| invalid("Speech vocabulary exceeds sampler limits."))?;
@@ -1228,15 +1251,25 @@ impl Talker {
             .ok_or_else(|| invalid("Speech semantic sampling failed."))?;
             let token =
                 i32::try_from(token).map_err(|_| invalid("Invalid speech semantic token."))?;
-            observe(TalkerObservation::Decision {
-                frame: step,
-                token,
-                eos: token == self.specials.eos,
-            })?;
+            if let Some(observe) = observe.as_deref_mut() {
+                observe(TalkerObservation::Decision {
+                    frame: step,
+                    token,
+                    eos: token == self.specials.eos,
+                })?;
+            }
             if token == self.specials.eos {
                 return Ok(());
             }
-            let frame = self.predictor.predict_frame_observed_reusing(
+            let mut observe_predictor = observe.as_deref_mut().map(|observe| {
+                move |observation: PredictorObservation<'_>| {
+                    observe(TalkerObservation::Predictor {
+                        frame: step,
+                        observation,
+                    })
+                }
+            });
+            let frame = self.predictor.predict_frame_inner(
                 &hidden,
                 token,
                 &self.codec_embedding,
@@ -1246,17 +1279,14 @@ impl Talker {
                 self.threads,
                 cancel,
                 predictor_workspace,
-                &mut |observation| {
-                    observe(TalkerObservation::Predictor {
-                        frame: step,
-                        observation,
-                    })
-                },
+                observe_predictor.as_mut(),
             )?;
-            observe(TalkerObservation::Frame {
-                frame: step,
-                codes: &frame,
-            })?;
+            if let Some(observe) = observe.as_deref_mut() {
+                observe(TalkerObservation::Frame {
+                    frame: step,
+                    codes: &frame,
+                })?;
+            }
             sink(frame)?;
             history.push(token);
             if step + 1 == MAX_NEW_TOKENS {
@@ -1864,6 +1894,18 @@ pub(crate) mod tests {
         expected.extend([(6, 0), (1, 1), (2, 1)]);
         assert_eq!(schedule, expected);
         assert_eq!(frames, [[0; 16]]);
+        let mut serving_frames = Vec::new();
+        talker.generate(
+            "x",
+            Some("i"),
+            None,
+            &mut |frame| {
+                serving_frames.push(frame);
+                Ok(())
+            },
+            &mut || Ok(()),
+        )?;
+        assert_eq!(serving_frames, frames);
         Ok(())
     }
 

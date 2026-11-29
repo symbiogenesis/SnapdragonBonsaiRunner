@@ -5646,6 +5646,7 @@ impl CodePredictorModel {
         )
     }
 
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserve serving inputs while borrowing complete state for independent qualification."
@@ -5679,7 +5680,7 @@ impl CodePredictorModel {
         )
     }
 
-    fn predict_frame_inner(
+    pub(crate) fn predict_frame_inner(
         &self,
         talker_hidden: &[f32],
         c0: i32,

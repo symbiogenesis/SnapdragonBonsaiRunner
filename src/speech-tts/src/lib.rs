@@ -216,7 +216,7 @@ fn flush_pcm_chunk<C, O, S>(
     frames: &[[i32; engine::TOTAL_CODE_GROUPS]],
     count: &mut usize,
     cancel: &std::cell::RefCell<C>,
-    observe: &std::cell::RefCell<&mut O>,
+    observe: Option<&std::cell::RefCell<&mut O>>,
     sink: &mut S,
 ) -> io::Result<()>
 where
@@ -229,11 +229,27 @@ where
         .map_err(|error| SynthesisStage::CodecDecode.failure(error))?;
     *count = sample_count_for_rate(&chunk, *count, codec.sample_rate())
         .ok_or_else(|| SynthesisStage::AudioValidation.failure(invalid_audio()))?;
-    observe.borrow_mut()(observation::Observation::Pcm {
-        phase: observation::Phase::Base,
-        samples: &chunk,
-    })?;
+    if let Some(observe) = observe {
+        observe.borrow_mut()(observation::Observation::Pcm {
+            phase: observation::Phase::Base,
+            samples: &chunk,
+        })?;
+    }
     sink(&chunk).map_err(|error| SynthesisStage::AudioOutput.failure(error))
+}
+
+fn talker_observer<'a, O>(
+    observe: Option<&'a std::cell::RefCell<&mut O>>,
+    phase: observation::Phase,
+) -> Option<impl FnMut(observation::TalkerObservation<'_>) -> io::Result<()> + 'a>
+where
+    O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
+{
+    observe.map(|observe| {
+        move |observation: observation::TalkerObservation<'_>| {
+            observe.borrow_mut()(observation::Observation::Talker { phase, observation })
+        }
+    })
 }
 
 const MAX_DERIVED_REFERENCES: usize = 32;
@@ -505,7 +521,7 @@ impl Synthesizer {
         &mut self,
         profile: &str,
         cancel: &std::cell::RefCell<C>,
-        observe: &std::cell::RefCell<&mut O>,
+        observe: Option<&std::cell::RefCell<&mut O>>,
     ) -> io::Result<&mut Voice>
     where
         C: FnMut() -> io::Result<()>,
@@ -547,7 +563,7 @@ impl Synthesizer {
                 };
                 let mut codes = Vec::new();
                 engine::with_explicit_threads(explicit_threads, || {
-                    talker.generate_observed(
+                    talker.generate_with_observer(
                         rust_talker::REFERENCE_TEXT,
                         Some(profile),
                         None,
@@ -556,12 +572,7 @@ impl Synthesizer {
                             Ok(())
                         },
                         &mut || (cancel.borrow_mut())(),
-                        &mut |observation| {
-                            observe.borrow_mut()(observation::Observation::Talker {
-                                phase: observation::Phase::Design,
-                                observation,
-                            })
-                        },
+                        talker_observer(observe, observation::Phase::Design).as_mut(),
                     )
                 })
                 .map_err(|error| SynthesisStage::ReferenceGeneration.failure(error))?;
@@ -579,10 +590,12 @@ impl Synthesizer {
                 if !(min_ref_samples..=max_ref_samples).contains(&count) {
                     return Err(SynthesisStage::ReferenceValidation.failure(invalid_audio()));
                 }
-                observe.borrow_mut()(observation::Observation::Pcm {
-                    phase: observation::Phase::Design,
-                    samples: samples.as_ref(),
-                })?;
+                if let Some(observe) = observe {
+                    observe.borrow_mut()(observation::Observation::Pcm {
+                        phase: observation::Phase::Design,
+                        samples: samples.as_ref(),
+                    })?;
+                }
                 // This is the same ownership handoff exercised by the independent
                 // drop-order control: Design is gone before Base intake, and one
                 // waveform survives through both speaker and acoustic extraction.
@@ -723,7 +736,13 @@ impl Synthesizer {
         sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
         cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
     ) -> io::Result<()> {
-        self.synthesize_stream_observed_cancellable(text, voice, sink, cancel, &mut |_| Ok(()))
+        self.synthesize_stream_inner(
+            text,
+            voice,
+            sink,
+            cancel,
+            None::<&mut fn(observation::Observation<'_>) -> io::Result<()>>,
+        )
     }
 
     /// Synthesize with borrowed observations of both model roles and output.
@@ -732,9 +751,9 @@ impl Synthesizer {
     /// worker count and [`observation::ARITHMETIC_IDENTITY`] before capture.
     /// Independent expected values, original replay bytes and tolerances remain
     /// the caller's responsibility. The observer supplies no parity verdict.
-    /// Callbacks are synchronous and copy no state in the engine. Their work
-    /// shares the caller's original workload deadline. Normal serving uses a
-    /// no-op observer. `Complete` is valid only after this method returns `Ok`.
+    /// Callbacks run synchronously under the caller's original workload deadline.
+    /// Normal serving skips the capture work. `Complete` is valid only after this
+    /// method returns `Ok`.
     ///
     /// # Errors
     /// Returns [`Self::synthesize_stream`] failures or observer refusal. After
@@ -764,6 +783,17 @@ impl Synthesizer {
         cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
         observe: &mut (impl FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized),
     ) -> io::Result<()> {
+        self.synthesize_stream_inner(text, voice, sink, cancel, Some(observe))
+    }
+
+    fn synthesize_stream_inner(
+        &mut self,
+        text: &str,
+        voice: &str,
+        sink: &mut (impl FnMut(&[f32]) -> io::Result<()> + Send + ?Sized),
+        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
+        observe: Option<&mut (impl FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized)>,
+    ) -> io::Result<()> {
         let text = bounded_input(text, MAX_TEXT)?;
         let profile = bounded_input(voice, MAX_VOICE)?;
         let cancelled_by_hook = std::sync::atomic::AtomicBool::new(false);
@@ -775,7 +805,8 @@ impl Synthesizer {
             res
         };
         let cancel_ref = std::cell::RefCell::new(tracked_cancel);
-        let observe = std::cell::RefCell::new(observe);
+        let observe = observe.map(std::cell::RefCell::new);
+        let observe = observe.as_ref();
         let mut guard = SynthesisGuard {
             synthesizer: self,
             profile,
@@ -783,7 +814,7 @@ impl Synthesizer {
         };
         let synthesizer = &mut *guard.synthesizer;
         let result = (|| {
-            let _ = synthesizer.voice(profile, &cancel_ref, &observe)?;
+            let _ = synthesizer.voice(profile, &cancel_ref, observe)?;
             let Self {
                 voices,
                 codec,
@@ -794,10 +825,12 @@ impl Synthesizer {
             let (_, voice) = voices.selected.as_mut().ok_or_else(invalid_audio)?;
             (cancel_ref.borrow_mut())()
                 .map_err(|error| SynthesisStage::CodecPriming.failure(error))?;
-            observe.borrow_mut()(observation::Observation::Speaker(&voice.reference.speaker))?;
-            observe.borrow_mut()(observation::Observation::ReferenceCodes(
-                &voice.reference.codes,
-            ))?;
+            if let Some(observe) = observe {
+                observe.borrow_mut()(observation::Observation::Speaker(&voice.reference.speaker))?;
+                observe.borrow_mut()(observation::Observation::ReferenceCodes(
+                    &voice.reference.codes,
+                ))?;
+            }
             codec
                 .prime_reference_cancellable(&voice.reference.codes, &mut || {
                     (cancel_ref.borrow_mut())()
@@ -809,7 +842,7 @@ impl Synthesizer {
                 Vec::with_capacity(chunk_cfg.steady_chunk_frames);
             let mut count = 0;
             engine::with_explicit_threads(explicit_threads, || {
-                voice.talker.generate_observed(
+                voice.talker.generate_with_observer(
                     text,
                     None,
                     Some(&voice.reference),
@@ -821,7 +854,7 @@ impl Synthesizer {
                                 &pending_frames,
                                 &mut count,
                                 &cancel_ref,
-                                &observe,
+                                observe,
                                 sink,
                             )?;
                             pending_frames.clear();
@@ -830,12 +863,7 @@ impl Synthesizer {
                         Ok(())
                     },
                     &mut || (cancel_ref.borrow_mut())(),
-                    &mut |observation| {
-                        observe.borrow_mut()(observation::Observation::Talker {
-                            phase: observation::Phase::Base,
-                            observation,
-                        })
-                    },
+                    talker_observer(observe, observation::Phase::Base).as_mut(),
                 )
             })
             .map_err(|error| SynthesisStage::Generation.failure(error))?;
@@ -845,7 +873,7 @@ impl Synthesizer {
                     &pending_frames,
                     &mut count,
                     &cancel_ref,
-                    &observe,
+                    observe,
                     sink,
                 )?;
                 pending_frames.clear();
@@ -853,10 +881,12 @@ impl Synthesizer {
             if count == 0 {
                 return Err(SynthesisStage::AudioValidation.failure(invalid_audio()));
             }
-            observe.borrow_mut()(observation::Observation::Complete {
-                samples: count,
-                sample_rate: codec.sample_rate(),
-            })?;
+            if let Some(observe) = observe {
+                observe.borrow_mut()(observation::Observation::Complete {
+                    samples: count,
+                    sample_rate: codec.sample_rate(),
+                })?;
+            }
             Ok(())
         })();
         guard.retain_warm =

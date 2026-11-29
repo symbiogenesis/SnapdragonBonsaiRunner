@@ -209,9 +209,9 @@ source, compiler/target/executable, worker count, all model locks and input byte
 Retain independent provider identities, original expected float bits/codes/PCM,
 dimensions, tolerances, observation schedule and exclusions. Rust events are not
 native-engine captures, and their hashes cannot replace original replay bytes.
-The API retains no capture or duplicate cache. Callback work, output and cleanup
-share the caller's original workload allowance. Normal service uses a no-op
-observer and does not collect values.
+Callback work, output and cleanup share the caller's original workload
+allowance. Normal serving skips observation and the predictor's diagnostic
+K/V snapshots.
 
 Observer refusal stops the request. Unwinding and failures after input admission
 discard voice/codec reuse; invalid input preserves the selected voice. Previously
