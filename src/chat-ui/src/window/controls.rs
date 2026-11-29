@@ -2,6 +2,109 @@
 use super::{RichText, egui};
 use std::time::Duration;
 
+pub(super) const MODAL_BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(145);
+
+pub(super) fn strong_text(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .font(super::appearance::strong_font(size))
+        .strong()
+}
+
+pub(super) fn paint_close_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
+    let center = rect.center();
+    let stroke = egui::Stroke::new(1.6, color);
+    let painter = ui.painter_at(rect);
+    painter.line_segment(
+        [
+            center + egui::vec2(-3.5, -3.5),
+            center + egui::vec2(3.5, 3.5),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(3.5, -3.5),
+            center + egui::vec2(-3.5, 3.5),
+        ],
+        stroke,
+    );
+}
+
+pub(super) fn paint_more_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
+    let center = rect.center();
+    let painter = ui.painter_at(rect);
+    for dx in [-4.5_f32, 0.0, 4.5] {
+        painter.circle_filled(center + egui::vec2(dx, 0.0), 1.4, color);
+    }
+}
+
+pub(super) fn paint_chevron(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    color: egui::Color32,
+    expanded: bool,
+) {
+    let center = rect.center();
+    let stroke = egui::Stroke::new(1.4, color);
+    let painter = ui.painter_at(rect);
+    let points = if expanded {
+        vec![
+            center + egui::vec2(-3.2, -1.5),
+            center + egui::vec2(0.0, 1.8),
+            center + egui::vec2(3.2, -1.5),
+        ]
+    } else {
+        vec![
+            center + egui::vec2(-1.5, -3.2),
+            center + egui::vec2(1.8, 0.0),
+            center + egui::vec2(-1.5, 3.2),
+        ]
+    };
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+pub(super) fn paint_settings_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
+    let painter = ui.painter_at(rect);
+    let stroke = egui::Stroke::new(1.35, color);
+    let left = rect.left() + 1.5;
+    let right = rect.right() - 1.5;
+    let top_y = rect.center().y - 3.2;
+    let bot_y = rect.center().y + 3.2;
+    let top_knob = rect.left() + rect.width() * 0.36;
+    let bot_knob = rect.left() + rect.width() * 0.64;
+    let radius = 2.0_f32;
+    painter.line_segment(
+        [
+            egui::pos2(left, top_y),
+            egui::pos2((top_knob - radius).max(left), top_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2((top_knob + radius).min(right), top_y),
+            egui::pos2(right, top_y),
+        ],
+        stroke,
+    );
+    painter.circle_stroke(egui::pos2(top_knob, top_y), radius, stroke);
+    painter.line_segment(
+        [
+            egui::pos2(left, bot_y),
+            egui::pos2((bot_knob - radius).max(left), bot_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2((bot_knob + radius).min(right), bot_y),
+            egui::pos2(right, bot_y),
+        ],
+        stroke,
+    );
+    painter.circle_stroke(egui::pos2(bot_knob, bot_y), radius, stroke);
+}
+
 /// A width-stable copy action whose caller owns content identity and production.
 #[must_use]
 pub(super) struct CopyButton<'a> {
@@ -11,6 +114,7 @@ pub(super) struct CopyButton<'a> {
     min_size: egui::Vec2,
     corner_radius: Option<u8>,
     primary: bool,
+    quiet: bool,
     confirmation_duration: Duration,
 }
 
@@ -24,6 +128,7 @@ impl<'a> CopyButton<'a> {
             min_size: egui::Vec2::ZERO,
             corner_radius: None,
             primary: false,
+            quiet: false,
             confirmation_duration: Duration::from_millis(1_500),
         }
     }
@@ -49,6 +154,12 @@ impl<'a> CopyButton<'a> {
     /// Use the theme's paired selection colors for a primary action.
     pub(super) const fn primary(mut self, primary: bool) -> Self {
         self.primary = primary;
+        self
+    }
+
+    /// Omit the inactive background frame while preserving hover feedback.
+    pub(super) const fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -81,8 +192,11 @@ impl<'a> CopyButton<'a> {
             None => None,
         };
         let copied = until.is_some();
-        // Match egui's Body-font button theme in both measurement and paint.
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let font = if self.primary {
+            super::appearance::strong_font(egui::TextStyle::Body.resolve(ui.style()).size)
+        } else {
+            egui::TextStyle::Body.resolve(ui.style())
+        };
         let text_color = ui.visuals().text_color();
         let font_size_bits = font.size.to_bits();
         let ppp_bits = ui.ctx().pixels_per_point().to_bits();
@@ -138,8 +252,13 @@ impl<'a> CopyButton<'a> {
         }
         if self.primary {
             button = button.fill(ui.visuals().selection.bg_fill);
+        } else if self.quiet {
+            button = button.frame_when_inactive(false);
         }
-        let response = ui.add(button).accessible_name(self.label);
+        let response = ui
+            .add(button)
+            .accessible_name(self.label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
             ui.ctx().copy_text(contents());
             ui.ctx().data_mut(|data| {
@@ -271,14 +390,21 @@ pub(super) fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
         .inner_margin(20)
 }
 
+fn primary_stroke(visuals: &egui::Visuals) -> egui::Stroke {
+    if super::appearance::is_high_contrast(visuals) {
+        visuals.selection.stroke
+    } else {
+        egui::Stroke::new(1.0, visuals.selection.stroke.color.gamma_multiply(0.20))
+    }
+}
+
 /// Use the current theme's paired selection colors for a primary action.
 pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
     egui::Button::new(
-        RichText::new(text)
-            .strong()
-            .color(ui.visuals().selection.stroke.color),
+        strong_text(text, 14.0).color(ui.visuals().selection.stroke.color),
     )
     .fill(ui.visuals().selection.bg_fill)
+    .stroke(primary_stroke(ui.visuals()))
     .corner_radius(10)
 }
 
@@ -288,20 +414,21 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<
     let spinner = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
         ThrottledSpinner::new().color(color).paint_at(ui, args.rect);
     });
-    egui::Button::new((spinner, RichText::new(text).strong().color(color)))
+    egui::Button::new((spinner, strong_text(text, 14.0).color(color)))
         .gap(8.0)
         .fill(ui.visuals().selection.bg_fill)
+        .stroke(primary_stroke(ui.visuals()))
         .corner_radius(10)
 }
 
 /// A choice announces its selected state, unlike a popup opener.
 pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::Button<'static> {
-    let color = if selected {
-        ui.visuals().selection.stroke.color
+    let label = if selected {
+        strong_text(text, 14.0).color(ui.visuals().selection.stroke.color)
     } else {
-        ui.visuals().text_color()
+        RichText::new(text).color(ui.visuals().text_color())
     };
-    egui::Button::selectable(selected, RichText::new(text).color(color)).corner_radius(10)
+    egui::Button::selectable(selected, label).corner_radius(10)
 }
 
 /// De-emphasize secondary actions while retaining hover and keyboard feedback.
@@ -574,5 +701,34 @@ mod tests {
                 .all(|delay| *delay >= Duration::from_millis(50)),
             "spinner must not request immediate 0ms repaints: {recorded_delays:?}"
         );
+    }
+
+    #[test]
+    fn quiet_copy_button_preserves_geometry_and_accessible_name_on_click() {
+        let mut control = Harness::builder()
+            .with_size([200.0, 100.0])
+            .with_context_setup(super::super::configure)
+            .build_ui(|ui| {
+                let id = ui.make_persistent_id("quiet-copy");
+                CopyButton::new("Copy", id)
+                    .quiet(true)
+                    .min_size(egui::vec2(0.0, 32.0))
+                    .corner_radius(8)
+                    .show(ui, || "Hello".to_owned());
+            });
+        control.run();
+        let before = control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .rect();
+        control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .click();
+        control.run();
+        let after = control
+            .get_by_role_and_label(egui::Role::Button, "Copy")
+            .rect();
+        assert!((before.width() - after.width()).abs() < 0.5);
+        assert!((before.height() - after.height()).abs() < 0.5);
+        assert!(control.query_by_label("Copied").is_some());
     }
 }

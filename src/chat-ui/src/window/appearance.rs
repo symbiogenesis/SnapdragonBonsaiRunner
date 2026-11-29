@@ -2,9 +2,49 @@
 use super::{coalescing_store::CoalescingStore, egui, platform};
 use egui::{Color32, FontId};
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 const MAX_BYTES: u64 = 4_096;
+static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Strong"));
+
+pub(super) fn strong_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)))
+}
+
+pub(super) fn accent_color(visuals: &egui::Visuals) -> Color32 {
+    if is_high_contrast(visuals) {
+        visuals.text_color()
+    } else if visuals.dark_mode {
+        visuals.selection.bg_fill
+    } else {
+        Color32::from_rgb(54, 112, 64)
+    }
+}
+
+pub(super) fn card_shadow(visuals: &egui::Visuals) -> egui::Shadow {
+    if is_high_contrast(visuals) {
+        egui::Shadow::NONE
+    } else if visuals.dark_mode {
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(44),
+        }
+    } else {
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: Color32::from_black_alpha(14),
+        }
+    }
+}
 
 mod fonts;
 
@@ -181,9 +221,14 @@ fn configure_style(ctx: &egui::Context) {
         style
             .text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, strong_font(19.0));
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 9.0);
         style.spacing.interact_size.y = 34.0;
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.handle_min_length = 28.0;
         style.visuals = palette(theme);
         ctx.set_style_of(theme, style);
     }
@@ -198,40 +243,45 @@ pub(super) fn is_high_contrast(visuals: &egui::Visuals) -> bool {
 
 fn palette(theme: egui::Theme) -> egui::Visuals {
     let mut visuals = theme.default_visuals();
+    visuals.handle_shape = egui::style::HandleShape::Circle;
     if theme == egui::Theme::Dark {
-        visuals.panel_fill = Color32::from_rgb(20, 25, 24);
-        visuals.window_fill = Color32::from_rgb(26, 32, 30);
-        visuals.extreme_bg_color = Color32::from_rgb(24, 30, 28);
-        visuals.faint_bg_color = Color32::from_rgb(33, 41, 37);
-        visuals.code_bg_color = Color32::from_rgb(35, 44, 40);
-        visuals.weak_text_color = Some(Color32::from_rgb(154, 166, 156));
+        visuals.panel_fill = Color32::from_rgb(18, 22, 21);
+        visuals.window_fill = Color32::from_rgb(23, 29, 27);
+        visuals.extreme_bg_color = Color32::from_rgb(26, 33, 30);
+        visuals.faint_bg_color = Color32::from_rgb(33, 42, 38);
+        visuals.code_bg_color = Color32::from_rgb(37, 47, 42);
+        visuals.weak_text_color = Some(Color32::from_rgb(158, 171, 160));
         visuals.selection.bg_fill = Color32::from_rgb(154, 182, 150);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(17, 31, 21));
         visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(46, 56, 51));
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 47, 42);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 51, 46);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 62, 55);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 70, 61);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(98, 120, 102));
-        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 76, 65);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(66, 84, 70);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(138, 166, 136));
-        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 62, 55);
-        visuals.widgets.open.bg_fill = Color32::from_rgb(56, 70, 61);
+            egui::Stroke::new(1.0, Color32::from_rgb(46, 57, 52));
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 43);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 53, 47);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(53, 66, 59));
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 63, 56);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 71, 62);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(98, 122, 104));
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 77, 66);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(66, 85, 71);
+        visuals.widgets.active.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(144, 174, 142));
+        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 63, 56);
+        visuals.widgets.open.bg_fill = Color32::from_rgb(56, 71, 62);
         visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
-        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(52, 63, 57));
+        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(52, 64, 58));
         visuals.window_shadow = egui::Shadow {
             offset: [0, 8],
             blur: 24,
             spread: 0,
-            color: Color32::from_black_alpha(110),
+            color: Color32::from_black_alpha(120),
         };
         visuals.popup_shadow = egui::Shadow {
             offset: [0, 4],
             blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(85),
+            color: Color32::from_black_alpha(90),
         };
         visuals.warn_fg_color = Color32::from_rgb(232, 182, 92);
         visuals.error_fg_color = Color32::from_rgb(246, 145, 145);
@@ -242,13 +292,15 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.extreme_bg_color = Color32::from_rgb(255, 254, 250);
         visuals.faint_bg_color = Color32::from_rgb(237, 241, 231);
         visuals.code_bg_color = Color32::from_rgb(230, 236, 224);
-        visuals.weak_text_color = Some(Color32::from_rgb(94, 106, 92));
+        visuals.weak_text_color = Some(Color32::from_rgb(84, 96, 83));
         visuals.selection.bg_fill = Color32::from_rgb(203, 222, 191);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(28, 54, 31));
         visuals.widgets.noninteractive.bg_stroke =
             egui::Stroke::new(1.0, Color32::from_rgb(216, 220, 208));
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 235, 224);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(225, 231, 217);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(206, 212, 198));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(219, 229, 210);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(214, 226, 204);
         visuals.widgets.hovered.bg_stroke =
@@ -262,15 +314,15 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(210, 215, 202));
         visuals.window_shadow = egui::Shadow {
             offset: [0, 8],
-            blur: 24,
+            blur: 22,
             spread: 0,
-            color: Color32::from_black_alpha(32),
+            color: Color32::from_black_alpha(26),
         };
         visuals.popup_shadow = egui::Shadow {
             offset: [0, 4],
             blur: 12,
             spread: 0,
-            color: Color32::from_black_alpha(22),
+            color: Color32::from_black_alpha(18),
         };
         visuals.warn_fg_color = Color32::from_rgb(130, 77, 15);
         visuals.error_fg_color = Color32::from_rgb(164, 48, 48);
@@ -287,15 +339,21 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
     // A global text override also overrides the contrasting selection ink on
     // selectable buttons, including dropdown entries. Theme ordinary widget ink
     // instead, so selected controls can use their own foreground/background pair.
-    let ink = if theme == egui::Theme::Dark {
-        Color32::from_rgb(226, 232, 226)
+    let (ink, strong_ink) = if theme == egui::Theme::Dark {
+        (
+            Color32::from_rgb(224, 231, 225),
+            Color32::from_rgb(242, 247, 242),
+        )
     } else {
-        Color32::from_rgb(39, 49, 40)
+        (
+            Color32::from_rgb(38, 48, 40),
+            Color32::from_rgb(20, 29, 22),
+        )
     };
     visuals.widgets.noninteractive.fg_stroke.color = ink;
     visuals.widgets.inactive.fg_stroke.color = ink;
     visuals.widgets.hovered.fg_stroke.color = ink;
-    visuals.widgets.active.fg_stroke.color = ink;
+    visuals.widgets.active.fg_stroke.color = strong_ink;
     visuals.widgets.open.fg_stroke.color = ink;
     visuals
 }
@@ -483,12 +541,12 @@ mod tests {
 
     #[test]
     fn appearance_store_retries_after_cooldown_and_flushes_on_drop() -> io::Result<()> {
-        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fail_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let saved_values = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let attempts_worker = std::sync::Arc::clone(&attempts);
-        let fail_worker = std::sync::Arc::clone(&fail_first);
-        let saved_worker = std::sync::Arc::clone(&saved_values);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved_values = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let attempts_worker = Arc::clone(&attempts);
+        let fail_worker = Arc::clone(&fail_first);
+        let saved_worker = Arc::clone(&saved_values);
         let cooldown = Duration::from_millis(40);
         let inner = CoalescingStore::spawn(
             "swift-chat-appearance-test",
@@ -537,10 +595,10 @@ mod tests {
 
     #[test]
     fn appearance_store_flush_bypasses_retry_cooldown() -> io::Result<()> {
-        let fail_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let saved_values = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let fail_worker = std::sync::Arc::clone(&fail_first);
-        let saved_worker = std::sync::Arc::clone(&saved_values);
+        let fail_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saved_values = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fail_worker = Arc::clone(&fail_first);
+        let saved_worker = Arc::clone(&saved_values);
         let inner = CoalescingStore::spawn(
             "swift-chat-appearance-flush-test",
             "Appearance saving worker stopped.",
@@ -579,5 +637,76 @@ mod tests {
             .map_err(|_| io::Error::other("poisoned"))?;
         assert_eq!(recorded.as_slice(), &[target]);
         Ok(())
+    }
+
+    fn relative_luminance(color: Color32) -> f64 {
+        let linearize = |channel: u8| {
+            let s = f64::from(channel) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linearize(color.r())
+            + 0.7152 * linearize(color.g())
+            + 0.0722 * linearize(color.b())
+    }
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f64 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (bright, dark) = if la >= lb { (la, lb) } else { (lb, la) };
+        (bright + 0.05) / (dark + 0.05)
+    }
+
+    #[test]
+    fn theme_palettes_meet_wcag_aa_contrast_and_preserve_high_contrast_accents() {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let visuals = palette(theme);
+            let surfaces = [
+                visuals.panel_fill,
+                visuals.window_fill,
+                visuals.faint_bg_color,
+                visuals.extreme_bg_color,
+                visuals.code_bg_color,
+            ];
+            for surface in surfaces {
+                assert!(
+                    contrast_ratio(visuals.text_color(), surface) >= 4.5,
+                    "{theme:?} body text contrast below 4.5 on {surface:?}"
+                );
+                assert!(
+                    contrast_ratio(visuals.strong_text_color(), surface) >= 4.5,
+                    "{theme:?} strong text contrast below 4.5 on {surface:?}"
+                );
+                assert!(
+                    contrast_ratio(visuals.weak_text_color(), surface) >= 4.5,
+                    "{theme:?} weak text contrast below 4.5 on {surface:?}"
+                );
+            }
+            assert!(
+                contrast_ratio(visuals.selection.stroke.color, visuals.selection.bg_fill) >= 4.5,
+                "{theme:?} selection foreground/background contrast below 4.5"
+            );
+            let accent = accent_color(&visuals);
+            for surface in [visuals.panel_fill, visuals.window_fill, visuals.faint_bg_color] {
+                assert!(
+                    contrast_ratio(accent, surface) >= 4.5,
+                    "{theme:?} accent contrast below 4.5 on {surface:?}"
+                );
+            }
+            assert_ne!(card_shadow(&visuals), egui::Shadow::NONE);
+        }
+
+        let mut hc = palette(egui::Theme::Dark);
+        hc.window_fill = Color32::BLACK;
+        hc.panel_fill = Color32::BLACK;
+        hc.faint_bg_color = Color32::BLACK;
+        hc.extreme_bg_color = Color32::BLACK;
+        hc.widgets.inactive.fg_stroke.color = Color32::WHITE;
+        assert!(is_high_contrast(&hc));
+        assert_eq!(accent_color(&hc), Color32::WHITE);
+        assert_eq!(card_shadow(&hc), egui::Shadow::NONE);
     }
 }
