@@ -953,12 +953,12 @@ fn salvage_committed(value: &serde_json::Value) -> Vec<client::Message> {
                 "assistant" => "assistant",
                 _ => break,
             };
-            let images: Vec<std::sync::Arc<str>> = if role == "user" {
+            let images: Vec<Arc<str>> = if role == "user" {
                 loose
                     .images
                     .into_iter()
                     .take(client::MAX_REQUEST_IMAGES)
-                    .map(std::sync::Arc::from)
+                    .map(Arc::from)
                     .collect()
             } else {
                 Vec::new()
@@ -1371,13 +1371,13 @@ mod tests {
                 role: "user",
                 content: "Long prompt".into(),
                 reasoning_content: None,
-                images: std::sync::Arc::default(),
+                images: Arc::default(),
             },
             client::Message {
                 role: "assistant",
                 content: "Capped response".into(),
                 reasoning_content: None,
-                images: std::sync::Arc::default(),
+                images: Arc::default(),
             },
         ];
         original.model_event(client::Event::Committed(history));
@@ -2899,15 +2899,15 @@ mod tests {
         let committed_history = vec![
             client::Message {
                 role: "user",
-                content: std::sync::Arc::from("Prompt"),
+                content: Arc::from("Prompt"),
                 reasoning_content: None,
-                images: std::sync::Arc::default(),
+                images: Arc::default(),
             },
             client::Message {
                 role: "assistant",
-                content: std::sync::Arc::from("Answer"),
+                content: Arc::from("Answer"),
                 reasoning_content: None,
-                images: std::sync::Arc::default(),
+                images: Arc::default(),
             },
         ];
         // Generating turn: Committed defers immediate flush to Complete for the same turn.

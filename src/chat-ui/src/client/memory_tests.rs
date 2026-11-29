@@ -1,7 +1,7 @@
 //! Untimed request ownership checks with inert HTTP/SSE streams.
 
 use super::*;
-use std::{cell::Cell, rc::Rc, sync::mpsc};
+use std::{rc::Rc, sync::mpsc};
 
 struct Body {
     bytes: Vec<u8>,
