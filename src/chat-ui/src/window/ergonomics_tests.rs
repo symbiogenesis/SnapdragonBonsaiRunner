@@ -453,6 +453,134 @@ fn workspace_halves_side_padding_and_keeps_conversation_scrollbar_at_window_edge
     }
 }
 
+fn assert_rect_stable(before: egui::Rect, after: egui::Rect, label: &str) {
+    assert!(
+        (before.left() - after.left()).abs() < 0.01
+            && (before.right() - after.right()).abs() < 0.01
+            && (before.top() - after.top()).abs() < 0.01
+            && (before.bottom() - after.bottom()).abs() < 0.01,
+        "{label} shifted: before={before:?}, after={after:?}"
+    );
+}
+
+#[test]
+fn ergonomics_hovering_settings_and_sidebar_controls_keeps_row_and_separator_stable() {
+    for (theme, size, sidebar_width) in [
+        (appearance::Theme::Dark, [1080.0, 780.0], 256.0),
+        (appearance::Theme::Light, [1080.0, 780.0], 256.0),
+        (appearance::Theme::Dark, [920.0, 640.0], 216.0),
+        (appearance::Theme::Light, [920.0, 640.0], 216.0),
+    ] {
+        let preferences = appearance::Preferences {
+            theme,
+            sidebar_width,
+            ..appearance::Preferences::default()
+        };
+        let mut chat = harness_with_preferences(size, false, preferences);
+        chat.state().app.appearance.apply(&chat.ctx);
+        chat.run();
+        chat.run_steps(4);
+
+        let settings_before = chat
+            .get_by_role_and_label(egui::Role::Button, "Settings")
+            .rect();
+        let nav_before = chat
+            .get_by_role_and_label(egui::Role::Button, "Hide conversations")
+            .rect();
+        let new_chat_before = chat
+            .get_by_role_and_label(egui::Role::Button, "+ New conversation")
+            .rect();
+        let status_before = chat.get_by_label("Ready").rect();
+
+        assert!(
+            (settings_before.top() - nav_before.top()).abs() < 0.5,
+            "theme={theme:?} size={size:?} settings={settings_before:?} nav={nav_before:?}"
+        );
+        assert!(
+            (settings_before.bottom() - nav_before.bottom()).abs() < 0.5,
+            "theme={theme:?} size={size:?} settings={settings_before:?} nav={nav_before:?}"
+        );
+        assert!(
+            (settings_before.height() - 36.0).abs() < 0.5,
+            "theme={theme:?} size={size:?} settings={settings_before:?}"
+        );
+
+        chat.hover_at(settings_before.center());
+        chat.run();
+        chat.run_steps(4);
+
+        assert_rect_stable(
+            settings_before,
+            chat.get_by_role_and_label(egui::Role::Button, "Settings")
+                .rect(),
+            "Settings on hover",
+        );
+        assert_rect_stable(
+            nav_before,
+            chat.get_by_role_and_label(egui::Role::Button, "Hide conversations")
+                .rect(),
+            "Hide conversations while hovering Settings",
+        );
+        assert_rect_stable(
+            status_before,
+            chat.get_by_label("Ready").rect(),
+            "Sidebar status while hovering Settings",
+        );
+
+        chat.hover_at(egui::pos2(0.0, 0.0));
+        chat.run();
+        chat.run_steps(4);
+
+        assert_rect_stable(
+            settings_before,
+            chat.get_by_role_and_label(egui::Role::Button, "Settings")
+                .rect(),
+            "Settings after unhover",
+        );
+        assert_rect_stable(
+            status_before,
+            chat.get_by_label("Ready").rect(),
+            "Sidebar status after unhover",
+        );
+
+        chat.hover_at(new_chat_before.center());
+        chat.run();
+        chat.run_steps(4);
+
+        assert_rect_stable(
+            new_chat_before,
+            chat.get_by_role_and_label(egui::Role::Button, "+ New conversation")
+                .rect(),
+            "+ New conversation on hover",
+        );
+        assert_rect_stable(
+            settings_before,
+            chat.get_by_role_and_label(egui::Role::Button, "Settings")
+                .rect(),
+            "Settings while hovering + New conversation",
+        );
+
+        chat.hover_at(egui::pos2(0.0, 0.0));
+        chat.state_mut().app.transcript.clear();
+        chat.run();
+        chat.run_steps(4);
+
+        let starter_before = chat
+            .get_by_role_and_label(egui::Role::Button, "Find the right words")
+            .rect();
+        chat.hover_at(starter_before.center());
+        chat.run();
+        chat.run_steps(4);
+
+        assert_rect_stable(
+            starter_before,
+            chat.get_by_role_and_label(egui::Role::Button, "Find the right words")
+                .rect(),
+            "Starter prompt button on hover",
+        );
+    }
+}
+
 #[test]
 fn ergonomics_capture_when_requested() -> io::Result<()> {
     let Some(directory) = std::env::var_os("BONSAI_ERGONOMICS_CAPTURE_DIRECTORY") else {

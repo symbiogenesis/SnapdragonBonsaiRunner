@@ -668,4 +668,91 @@ mod tests {
         assert_eq!(recorded.as_slice(), &[target]);
         Ok(())
     }
+
+    #[test]
+    fn button_palette_keeps_consistent_stroke_widths_and_primary_hover_feedback() {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let visuals = palette(theme);
+            assert_eq!(
+                visuals.widgets.inactive.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.hovered.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.active.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.widgets.open.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                visuals.interact_cursor,
+                Some(egui::CursorIcon::PointingHand)
+            );
+            assert!(visuals.slider_trailing_fill);
+            assert_ne!(
+                accent_dot_color(&visuals),
+                visuals.widgets.inactive.weak_bg_fill
+            );
+
+            let mut primary = visuals.clone();
+            apply_primary_button_visuals(&mut primary);
+            assert_ne!(
+                primary.widgets.inactive.bg_fill,
+                primary.widgets.hovered.bg_fill
+            );
+            assert_ne!(
+                primary.widgets.hovered.bg_fill,
+                primary.widgets.active.bg_fill
+            );
+            assert_eq!(
+                primary.widgets.inactive.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.hovered.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.active.bg_stroke.width.to_bits(),
+                1.0_f32.to_bits()
+            );
+            assert_eq!(
+                primary.widgets.inactive.fg_stroke.color,
+                visuals.selection.stroke.color
+            );
+        }
+
+        let mut high_contrast = egui::Visuals {
+            panel_fill: Color32::BLACK,
+            window_fill: Color32::BLACK,
+            faint_bg_color: Color32::BLACK,
+            extreme_bg_color: Color32::BLACK,
+            override_text_color: None,
+            ..egui::Visuals::dark()
+        };
+        high_contrast.widgets.hovered.bg_stroke.width = 2.0;
+        high_contrast.selection.bg_fill = Color32::from_rgb(34, 68, 102);
+        high_contrast.selection.stroke.color = Color32::YELLOW;
+        assert!(is_high_contrast(&high_contrast));
+        assert_eq!(accent_dot_color(&high_contrast), high_contrast.text_color());
+
+        apply_primary_button_visuals(&mut high_contrast);
+        assert_eq!(
+            high_contrast.widgets.hovered.bg_stroke.width.to_bits(),
+            2.0_f32.to_bits()
+        );
+        assert_eq!(
+            high_contrast.widgets.inactive.bg_fill,
+            high_contrast.selection.bg_fill
+        );
+        assert_eq!(
+            high_contrast.widgets.inactive.fg_stroke.color,
+            high_contrast.selection.stroke.color
+        );
+    }
 }
