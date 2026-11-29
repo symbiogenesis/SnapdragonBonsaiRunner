@@ -142,6 +142,19 @@ commit, rerun the preview with `-RefreshRunnerSource` and the same operation nam
 This records the new Runner source while retaining the original Prism versions
 and run ID. Review the updated plan, then resume with `-Publish`.
 
+Keep Runner's `main` at the prepared release commit through publication. If it
+advances before the release is published, leave the old tag and run in place.
+Preview a new Runner patch from current `main` and reuse the published Prism
+crates from the previous operation:
+
+```powershell
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation runner-recovery -ReusePrismFrom release-2026-11
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation runner-recovery -Publish
+```
+
+The new operation verifies the original Prism tag, commit, and successful hosted
+publication. It publishes only the new Runner version.
+
 ### Runner publication gates
 
 The coordinated script dispatches `release.yml` with the exact commit and tag

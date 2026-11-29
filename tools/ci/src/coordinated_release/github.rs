@@ -131,17 +131,25 @@ impl Workflow<'_> {
         write_state(&self.record_path(), &bytes)
     }
 
-    fn prior_run(&self) -> Result<Option<Run>> {
+    fn dispatch_record(&self) -> Result<Option<DispatchRecord>> {
         let Some(raw) = read_optional(&self.record_path())? else {
-            // A workflow newly added to main can take a moment to register.
-            return retry_read(false, || self.existing_run());
+            return Ok(None);
         };
         let record: DispatchRecord =
             serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         if record.revision != self.revision || record.run_id == Some(0) {
             return Err("Recorded workflow dispatch differs from the reviewed source.".into());
         }
-        self.reconcile(record.run_id).map(Some)
+        Ok(Some(record))
+    }
+
+    fn prior_run(&self) -> Result<Option<Run>> {
+        if let Some(record) = self.dispatch_record()? {
+            self.reconcile(record.run_id).map(Some)
+        } else {
+            // A workflow newly added to main can take a moment to register.
+            retry_read(false, || self.existing_run())
+        }
     }
 
     fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
@@ -158,14 +166,18 @@ impl Workflow<'_> {
         Ok((run.display_title.as_deref() == Some(&self.title)).then_some(run))
     }
 
-    fn reconcile(&self, run_id: Option<u64>) -> Result<Run> {
-        let run = retry_read(true, || {
+    fn run_readback(&self, run_id: Option<u64>) -> Result<Option<Run>> {
+        retry_read(true, || {
             if let Some(id) = run_id {
                 self.run_by_id(id)
             } else {
                 self.existing_run()
             }
-        })?.ok_or_else(|| format!(
+        })
+    }
+
+    fn reconcile(&self, run_id: Option<u64>) -> Result<Run> {
+        let run = self.run_readback(run_id)?.ok_or_else(|| format!(
             "GitHub has not made the pending {} dispatch visible. Check Actions and resume with the same operation name. The dispatch record prevents a duplicate submission.",
             self.file
         ))?;
@@ -663,21 +675,53 @@ pub(super) fn release_runner(
     release.watch_release(run)
 }
 
-pub(super) fn publish_prism(
-    root: &Path,
-    revision: &str,
+fn prism_workflow<'a>(
+    root: &'a Path,
+    revision: &'a str,
     version: &str,
-    state: &Path,
-) -> Result<()> {
+    state: &'a Path,
+) -> Result<Workflow<'a>> {
     verify_source_identity(revision, version)?;
-    let workflow = Workflow {
+    Ok(Workflow {
         root,
         revision,
         state,
         repository: PRISM_REPOSITORY,
         file: "publish-crates.yml",
         title: format!("Publish Prism crates {version}"),
-    };
+    })
+}
+
+pub(super) fn verify_published_prism(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
+    let workflow = prism_workflow(root, revision, version, state)?;
+    let id = workflow.dispatch_record()?.and_then(|record| record.run_id);
+    let run = workflow
+        .run_readback(id)?
+        .ok_or("The original Prism operation has no exact-source publish run.")?;
+    if !run.succeeded()? {
+        return Err(format!(
+            "The original Prism publish run {} is still pending.",
+            run.id
+        ));
+    }
+    note(&format!(
+        "Reusing published Prism {version} crates from {revision} (run {}).",
+        run.id
+    ))
+}
+
+pub(super) fn publish_prism(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
+    let workflow = prism_workflow(root, revision, version, state)?;
     let run = if let Some(run) = workflow.prior_run()? {
         run
     } else {

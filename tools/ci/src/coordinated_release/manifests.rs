@@ -241,19 +241,26 @@ pub(super) fn plan(
         .ok_or("Prism is missing its publishable root package")?
         .new
         .clone();
-    let runner_manifest = read_manifest(&runner.join(ROOT_MANIFEST))?;
-    let runner_version = next_patch(required_version(&runner_manifest, true)?.1)?;
+    let runner_version = next_runner_version(runner)?;
     let plan = ReleasePlan {
         prism_base,
         runner_base,
         prism_version,
         runner_version,
         crates,
+        reuse_prism_from: None,
     };
     // Validate both sets of edits before the operation can change either repository.
     prism_updates(prism, &prism_metadata, &plan)?;
     runner_updates(runner, &runner_metadata, &plan)?;
     Ok(plan)
+}
+
+pub(super) fn next_runner_version(root: &Path) -> Result<String, String> {
+    let manifest = read_manifest(&root.join(ROOT_MANIFEST))?;
+    let version = next_patch(required_version(&manifest, true)?.1)?;
+    validate_runner_version(&version)?;
+    Ok(version)
 }
 
 fn read_manifest(path: &Path) -> Result<Document<String>, String> {

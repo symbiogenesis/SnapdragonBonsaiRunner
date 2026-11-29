@@ -22,7 +22,7 @@ use super::push_sanity::canonical_path;
 const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
-                    --operation NAME [--publish | --refresh-runner-source]";
+                    --operation NAME [--publish | --refresh-runner-source | --reuse-prism-from OLD_OPERATION]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -31,9 +31,11 @@ struct ReleasePlan {
     prism_version: String,
     runner_version: String,
     crates: Vec<CrateRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse_prism_from: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 struct CrateRelease {
     name: String,
     manifest: String,
@@ -460,9 +462,66 @@ fn operation_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+fn read_plan(path: &Path) -> Result<Option<ReleasePlan>> {
+    read_optional(path)?
+        .map(|content| serde_json::from_str(&content).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+fn operation_state(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("operation-{name}"))
+}
+
+fn inherit_prism_plan(
+    state_root: &Path,
+    old: &str,
+    runner: &Path,
+    runner_base: String,
+) -> Result<ReleasePlan> {
+    let mut plan = read_plan(&operation_state(state_root, old).join("plan.json"))?
+        .ok_or_else(|| format!("Prism source operation {old} has no saved release plan."))?;
+    plan.reuse_prism_from = Some(plan.reuse_prism_from.unwrap_or_else(|| old.to_owned()));
+    plan.runner_base = runner_base;
+    plan.runner_version = manifests::next_runner_version(runner)?;
+    manifests::verify_runner_source(runner, &plan)?;
+    Ok(plan)
+}
+
+fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
+    let original = read_plan(&state.join("plan.json"))?
+        .ok_or("The original Prism operation has no saved release plan.")?;
+    if original.reuse_prism_from.is_some()
+        || original.prism_base != plan.prism_base
+        || original.prism_version != plan.prism_version
+        || original.crates != plan.crates
+    {
+        return Err("Inherited Prism identities differ from the original release plan.".into());
+    }
+    Ok(())
+}
+
+fn verify_reused_prism(prism: &ReleaseSource<'_>, version: &str) -> Result<()> {
+    let commit = prism
+        .recorded_commit()?
+        .ok_or("The original Prism operation has no recorded commit.")?;
+    let remote = prism.remote_refs()?;
+    if remote.tag.as_deref() != Some(&commit) {
+        return Err("The original Prism release tag does not bind the recorded commit.".into());
+    }
+    prism.check_local_tag(Some(&commit))?;
+    prism.check_remote(&remote, Some(&commit))?;
+    github::verify_published_prism(prism.root, &commit, version, prism.state)
+}
+
 fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<()> {
     thread::scope(|scope| {
-        let prism_preflight = scope.spawn(|| prism.preflight());
+        let prism_preflight = scope.spawn(|| {
+            if plan.reuse_prism_from.is_some() {
+                verify_reused_prism(prism, &plan.prism_version)
+            } else {
+                prism.preflight()
+            }
+        });
         let runner_preflight = scope.spawn(|| runner.preflight());
         let auth = run(
             runner.root,
@@ -477,9 +536,11 @@ fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleaseP
             .map_err(|_| "Runner release preflight failed unexpectedly.")??;
         auth
     })?;
-    let commit = prism.prepare(|root| manifests::edit_prism(root, plan))?;
-    prism.push(&commit)?;
-    github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state)?;
+    if plan.reuse_prism_from.is_none() {
+        let commit = prism.prepare(|root| manifests::edit_prism(root, plan))?;
+        prism.push(&commit)?;
+        github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state)?;
+    }
     // The Runner lockfile resolves the exact new versions from crates.io.
     let commit = runner.prepare(|root| manifests::edit_runner(root, plan))?;
     runner.push(&commit)?;
@@ -492,12 +553,18 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let runner = canonical_path(cursor.expect_path("--runner")?.to_path_buf())?;
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
-    let action = match cursor.next_flag()? {
-        action @ (None | Some("--publish" | "--refresh-runner-source")) => action,
+    let (action, reuse) = match cursor.next_flag()? {
+        action @ (None | Some("--publish" | "--refresh-runner-source")) => (action, None),
+        Some("--reuse-prism-from") => (None, Some(cursor.next_str()?.to_ascii_lowercase())),
         Some(_) => return Err(USAGE.into()),
     };
     cursor.finish()?;
-    if !operation_name(&name) || runner == prism {
+    if !operation_name(&name)
+        || reuse
+            .as_ref()
+            .is_some_and(|old| !operation_name(old) || old == &name)
+        || runner == prism
+    {
         return Err(USAGE.into());
     }
     if action == Some("--publish") && !cfg!(all(windows, target_arch = "aarch64")) {
@@ -516,7 +583,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Err("Run from a normal shell with no Git repository or index override.".into());
     }
     let state_root = common_dir(&runner)?.join("coordinated-releases");
-    let state = state_root.join(format!("operation-{name}"));
+    let state = operation_state(&state_root, &name);
     fs::create_dir_all(&state).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
         .write(true)
@@ -537,16 +604,28 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         ))
     })?;
     let plan_file = state.join("plan.json");
-    let stored = read_optional(&plan_file)?;
-    let mut plan: ReleasePlan = match &stored {
-        Some(content) => serde_json::from_str(content).map_err(|error| error.to_string())?,
-        None => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
+    let stored = read_plan(&plan_file)?;
+    let existing = stored.is_some();
+    let mut plan = match (stored, reuse.as_deref()) {
+        (Some(_), Some(_)) => return Err("ReusePrismFrom requires a new operation name.".into()),
+        (Some(plan), None) => plan,
+        (None, Some(old)) => inherit_prism_plan(&state_root, old, &runner, runner_head.clone())?,
+        (None, None) => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
     };
+    let prism_operation = plan.reuse_prism_from.as_deref().unwrap_or(&name);
+    if plan.reuse_prism_from.is_some()
+        && (!operation_name(prism_operation)
+            || prism_operation != prism_operation.to_ascii_lowercase()
+            || prism_operation == name)
+    {
+        return Err("Invalid original Prism operation name in release plan.".into());
+    }
+    let prism_state = operation_state(&state_root, prism_operation);
     let prism = ReleaseSource {
         root: &prism,
-        state: &state,
+        state: &prism_state,
         base: &plan.prism_base,
-        operation: &name,
+        operation: prism_operation,
         tag: format!("v{}", plan.prism_version),
         kind: "prism",
     };
@@ -559,8 +638,18 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         kind: "runner",
     };
     prism.check_main(&prism_head)?;
+    if plan.reuse_prism_from.is_some() {
+        verify_original_prism_plan(&prism_state, &plan)?;
+        let recorded = prism
+            .recorded_commit()?
+            .ok_or("The original Prism operation has no recorded commit.")?;
+        prism.check_local_tag(Some(&recorded))?;
+    }
+    if reuse.is_some() {
+        runner.check_local_tag(None)?;
+    }
     if action == Some("--refresh-runner-source") {
-        if stored.is_none()
+        if !existing
             || runner.recorded_commit()?.is_some()
             || !is_ancestor(runner.root, runner.base, &runner_head)?
         {
@@ -578,7 +667,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     runner.check_main(&runner_head)?;
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
-    if stored.is_none() {
+    if !existing {
         write_state(&plan_file, summary.as_bytes())?;
     }
     if action.is_none() {
@@ -599,6 +688,29 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_plan_retains_legacy_shape_and_records_prism_reuse() -> Result<()> {
+        let original = serde_json::json!({
+            "prism_base": "a".repeat(40), "runner_base": "b".repeat(40),
+            "prism_version": "0.1.42", "runner_version": "0.3.14", "crates": [],
+        });
+        let mut plan: ReleasePlan =
+            serde_json::from_value(original.clone()).map_err(|error| error.to_string())?;
+        assert!(plan.reuse_prism_from.is_none());
+        assert_eq!(
+            serde_json::to_value(&plan).map_err(|error| error.to_string())?,
+            original
+        );
+        plan.reuse_prism_from = Some("original".into());
+        plan.runner_version = "0.3.15".into();
+        let renewed = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+        assert_eq!(renewed["prism_version"], original["prism_version"]);
+        assert_eq!(renewed["prism_base"], original["prism_base"]);
+        assert_eq!(renewed["reuse_prism_from"], "original");
+        assert_eq!(renewed["runner_version"], "0.3.15");
+        Ok(())
+    }
 
     #[test]
     fn remote_snapshot_requires_exact_refs_and_peels_annotated_tags() -> Result<()> {
