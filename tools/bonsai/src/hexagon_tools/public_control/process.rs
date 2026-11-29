@@ -1,6 +1,5 @@
 //! Native hosted compiler supervision with one absolute allowance and bounded files.
 use crate::Result;
-#[cfg(windows)]
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use serde_json::{Value, json};
 use std::{
@@ -10,11 +9,6 @@ use std::{
     path::Path,
     thread,
     time::{Duration, Instant},
-};
-#[cfg(unix)]
-use std::{
-    os::unix::process::CommandExt as _,
-    process::{Child, Command, Stdio},
 };
 
 pub(super) struct Spec<'a> {
@@ -27,142 +21,20 @@ pub(super) struct Spec<'a> {
     pub(super) stderr: &'a Path,
     pub(super) deadline: Instant,
 }
-struct Owned {
-    #[cfg(windows)]
-    child: OwnedProcess,
-    #[cfg(unix)]
-    child: Child,
-    #[cfg(unix)]
-    group: nix::unistd::Pid,
-    finished: bool,
-}
-impl Owned {
-    fn start(spec: &Spec<'_>) -> Result<Self> {
-        #[cfg(windows)]
-        let child = OwnedProcess::start_tool_with_removed(
-            &ToolProcessSpec {
-                executable: spec.executable.to_owned(),
-                arguments: spec.arguments.to_vec(),
-                working_directory: spec.directory.to_owned(),
-                stdout: spec.stdout.to_owned(),
-                stderr: spec.stderr.to_owned(),
-                environment: spec.environment.clone(),
-            },
-            spec.removed,
-        )
-        .map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        let child = {
-            let _ = spec.removed;
-            let capture = |path: &Path| {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .map_err(|error| error.to_string())
-            };
-            Command::new(spec.executable)
-                .args(spec.arguments)
-                .current_dir(spec.directory)
-                .env_clear()
-                .envs(spec.environment)
-                .stdin(Stdio::null())
-                .stdout(capture(spec.stdout)?)
-                .stderr(capture(spec.stderr)?)
-                .process_group(0)
-                .spawn()
-                .map_err(|error| error.to_string())?
-        };
-        #[cfg(unix)]
-        let group = nix::unistd::Pid::from_raw(
-            i32::try_from(child.id()).map_err(|error| error.to_string())?,
-        );
-        Ok(Self {
-            child,
-            #[cfg(unix)]
-            group,
-            finished: false,
-        })
-    }
-    #[cfg_attr(
-        windows,
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "Unix Child::try_wait requires a mutable process handle."
-        )
-    )]
-    fn wait(&mut self) -> Result<Option<i64>> {
-        #[cfg(windows)]
-        {
-            self.child
-                .try_wait()
-                .map(|status| status.map(i64::from))
-                .map_err(|error| error.to_string())
-        }
-        #[cfg(unix)]
-        {
-            self.child
-                .try_wait()
-                .map(|status| status.map(|status| i64::from(status.code().unwrap_or(-1))))
-                .map_err(|error| error.to_string())
-        }
-    }
-    fn stop(&mut self) -> Result<()> {
-        #[cfg(windows)]
-        self.child
-            .stop(Duration::from_secs(5))
-            .map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        {
-            use nix::{
-                errno::Errno,
-                sys::signal::{Signal, killpg},
-            };
-            if let Err(error) = killpg(self.group, Signal::SIGKILL) {
-                if error != Errno::ESRCH {
-                    return Err(error.to_string());
-                }
-            }
-            let started = Instant::now();
-            while self
-                .child
-                .try_wait()
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                if started.elapsed() >= Duration::from_secs(5) {
-                    return Err("Hosted compiler root cleanup is unconfirmed.".into());
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            loop {
-                match killpg(self.group, None) {
-                    Err(Errno::ESRCH) => break,
-                    Err(error) => return Err(error.to_string()),
-                    Ok(()) => {}
-                }
-                if started.elapsed() >= Duration::from_secs(5) {
-                    return Err("Hosted compiler process group cleanup is unconfirmed.".into());
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-        self.finished = true;
-        Ok(())
-    }
-}
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.stop();
-        }
-    }
-}
-
 pub(super) fn run(spec: &Spec<'_>, record: &mut Value) -> Result<String> {
     let started = Instant::now();
-    let mut child = Owned::start(spec)?;
+    let child = OwnedProcess::start_tool_with_removed(
+        &ToolProcessSpec {
+            executable: spec.executable.to_owned(),
+            arguments: spec.arguments.to_vec(),
+            working_directory: spec.directory.to_owned(),
+            stdout: spec.stdout.to_owned(),
+            stderr: spec.stderr.to_owned(),
+            environment: spec.environment.clone(),
+        },
+        spec.removed,
+    )
+    .map_err(|error| error.to_string())?;
     let result: Result<()> = (|| {
         loop {
             let extent = fs::metadata(spec.stdout)
@@ -179,7 +51,7 @@ pub(super) fn run(spec: &Spec<'_>, record: &mut Value) -> Result<String> {
                     "Hosted command exceeded its original aggregate/output allowance.".into(),
                 );
             }
-            if let Some(code) = child.wait()? {
+            if let Some(code) = child.try_wait().map_err(|error| error.to_string())? {
                 record["completed"] = json!(true);
                 record["exitCode"] = json!(code);
                 break;
@@ -188,7 +60,7 @@ pub(super) fn run(spec: &Spec<'_>, record: &mut Value) -> Result<String> {
         }
         Ok(())
     })();
-    let cleanup = child.stop();
+    let cleanup = child.stop(Duration::from_secs(5));
     record["cleanupConfirmed"] = json!(cleanup.is_ok());
     record["elapsedMilliseconds"] = json!(started.elapsed().as_millis());
     let mut stdout = String::new();
@@ -233,7 +105,7 @@ pub(super) fn run(spec: &Spec<'_>, record: &mut Value) -> Result<String> {
         }
     }
     result?;
-    cleanup?;
+    cleanup.map_err(|error| error.to_string())?;
     super::require(
         captured <= 4 * 1024 * 1024,
         "Hosted command output exceeded its original combined bound.",
@@ -251,14 +123,8 @@ mod tests {
             crate::startup_process::unique()
         ));
         fs::create_dir(&root).map_err(|error| error.to_string())?;
-        #[cfg(windows)]
         let executable = crate::startup_process::resolve(std::ffi::OsStr::new("cmd.exe"))?;
-        #[cfg(windows)]
         let arguments = vec!["/d".into(), "/c".into(), "exit 0".into()];
-        #[cfg(unix)]
-        let executable = std::path::PathBuf::from("/bin/true");
-        #[cfg(unix)]
-        let arguments = Vec::new();
         let spec = Spec {
             executable: &executable,
             arguments: &arguments,

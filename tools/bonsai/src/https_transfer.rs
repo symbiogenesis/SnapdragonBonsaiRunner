@@ -722,6 +722,7 @@ pub(crate) fn metadata(
     )
 }
 
+#[cfg(windows)]
 pub(crate) fn metadata_no_redirects(
     uri: &str,
     timeout: Duration,

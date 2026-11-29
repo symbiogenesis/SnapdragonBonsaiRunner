@@ -1,8 +1,10 @@
 //! Native Windows ARM64 public queue ABI and explicit wire-branch compiler controls.
 use super::*;
+#[cfg(windows)]
 fn arm64(path: &Path) -> Result<()> {
     crate::startup_cache::assert_arm64(path)
 }
+#[cfg(windows)]
 fn version(text: &str, count: std::ops::RangeInclusive<usize>) -> Option<Vec<u32>> {
     let parts = text
         .split('.')
@@ -11,6 +13,7 @@ fn version(text: &str, count: std::ops::RangeInclusive<usize>) -> Option<Vec<u32
         .ok()?;
     count.contains(&parts.len()).then_some(parts)
 }
+#[cfg(windows)]
 fn compiler(control: &mut Control, report: &mut Value) -> Result<PathBuf> {
     let programs = std::env::var_os("ProgramFiles(x86)")
         .map(PathBuf::from)
@@ -246,6 +249,7 @@ fn sorted_dir_paths(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+#[cfg(windows)]
 fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf> {
     let public = json_file(&control.source("public-qaic.lock.json"), 1_048_576)?;
     // Check the complete retained source closure before spending network or
@@ -296,6 +300,7 @@ fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf>
     );
     Ok(inputs)
 }
+#[cfg(windows)]
 fn build(
     control: &mut Control,
     compiler: &Path,
@@ -332,6 +337,7 @@ fn build(
     arm64(&executable)?;
     Ok(executable)
 }
+#[cfg(windows)]
 fn rust(
     control: &mut Control,
     rustc: &Path,
@@ -380,6 +386,7 @@ fn rust(
     pinned(&control.source(source), &source_identity)?;
     Ok((executable, wire::parse(&text)?))
 }
+#[cfg(windows)]
 fn queue(
     control: &mut Control,
     compiler: &Path,
@@ -460,6 +467,7 @@ fn queue_observations(observed: &Value, rust: &Value) -> Result<()> {
     )?;
     fields_equal(rust, observed, &shared)
 }
+#[cfg(windows)]
 fn start_stop(
     control: &mut Control,
     compiler: &Path,
@@ -485,6 +493,7 @@ fn start_stop(
     report["startStopWire"] = json!({"passed":true,"mode":"retained-independent-C-observation-and-fresh-Rust-encoding","originalProviderTarget":"x86_64-linux-gnu","freshRustTarget":"aarch64-pc-windows-msvc","freshCExecution":false,"wholeWindowsHeaderClosureQualified":false,"sdkEquivalenceQualified":false,"observed":observed,"rustObserved":rust,"rustExecutable":identity(&rust_executable)?});
     Ok(())
 }
+#[cfg(windows)]
 pub(super) fn run(request: &Request) -> Result<Value> {
     let mut control = Control::new(request, 600)?;
     let mut report = json!({"schemaVersion":1,"kind":"hosted-windows-arm64-public-queue-wire-control","passed":false,"sourceCommit":std::env::var("GITHUB_SHA").unwrap_or_default(),"runId":std::env::var("GITHUB_RUN_ID").unwrap_or_default(),"runAttempt":std::env::var("GITHUB_RUN_ATTEMPT").unwrap_or_default(),"controller":identity(&request.repository_directory.join("tools/bonsai/src/hexagon_tools/public_control/windows.rs"))?,"driverLoaded":false,"sdkUsed":false,"deviceExecuted":false,"profileEligible":false,"scope":"native public queue/packet ABI plus retained Linux C start/stop observations and fresh Rust encoding","wholeWindowsHeaderClosureQualified":false,"sdkEquivalenceQualified":false});
@@ -532,6 +541,7 @@ pub(super) fn run(request: &Request) -> Result<Value> {
     result.map(|()| json!({"passed":true,"receipt":control.review.join("provenance.json")}))
 }
 
+#[cfg(windows)]
 fn sdk_version(sdk: &Path) -> Result<String> {
     let mut versions = Vec::new();
     for entry in fs::read_dir(sdk.join("Include")).map_err(|e| e.to_string())? {
@@ -556,6 +566,7 @@ fn sdk_version(sdk: &Path) -> Result<String> {
     Ok(sdk_version.clone())
 }
 
+#[cfg(windows)]
 fn negatives(control: &mut Control, compiler: &Path, inputs: &Path) -> Result<Value> {
     let controls = [
         (

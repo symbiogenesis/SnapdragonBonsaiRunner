@@ -686,7 +686,6 @@ dependencies = [
  "flate2",
  "hex",
  "httparse",
- "nix 0.32.0",
  "serde",
  "serde_json",
  "sha2",

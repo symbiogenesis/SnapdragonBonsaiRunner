@@ -1,23 +1,44 @@
 //! Hosted Windows ABI controls and retained independent public-wire replay.
+#[cfg(any(windows, test))]
 use super::{hold, plain};
-use crate::{Result, bounded_input, hexagon_policy, identity as ids, startup_process};
+use crate::Result;
+#[cfg(any(windows, test))]
+use crate::{bounded_input, hexagon_policy, identity as ids, startup_process};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(windows, test))]
+use serde_json::json;
+use std::path::PathBuf;
+#[cfg(any(windows, test))]
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     fs::{self, File},
-    path::{Path, PathBuf},
+    path::Path,
+};
+#[cfg(windows)]
+use std::{
+    ffi::OsString,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 mod process;
+#[cfg(any(windows, test))]
 mod retained;
+#[cfg(any(windows, test))]
 mod windows;
+#[cfg(any(windows, test))]
 mod wire;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "The request keeps the same wire fields when the host cannot execute the control."
+    )
+)]
 pub(super) struct Request {
     operation: String,
     repository_directory: PathBuf,
@@ -32,23 +53,27 @@ fn require(valid: bool, message: &str) -> Result<()> {
         Err(message.to_owned())
     }
 }
+#[cfg(any(windows, test))]
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
     value[name]
         .as_str()
         .ok_or_else(|| format!("Missing string field: {name}"))
 }
+#[cfg(any(windows, test))]
 fn list<'a>(value: &'a Value, name: &str) -> Result<&'a [Value]> {
     value[name]
         .as_array()
         .map(Vec::as_slice)
         .ok_or_else(|| format!("Missing array field: {name}"))
 }
+#[cfg(any(windows, test))]
 fn identity(path: &Path) -> Result<Value> {
     let (file, digest) = hold(path, 512 * 1024 * 1024)?;
     Ok(
         json!({"name":path.file_name().and_then(|s|s.to_str()).ok_or("Invalid input filename.")?,"bytes":file.metadata().map_err(|error|error.to_string())?.len(),"sha256":digest}),
     )
 }
+#[cfg(any(windows, test))]
 fn store_input(path: &Path, bytes: &[u8]) -> Result<Value> {
     {
         let mut output = fs::OpenOptions::new()
@@ -68,6 +93,7 @@ fn store_input(path: &Path, bytes: &[u8]) -> Result<Value> {
     )?;
     Ok(stored)
 }
+#[cfg(any(windows, test))]
 fn pinned(path: &Path, expected: &Value) -> Result<Value> {
     let actual = identity(path)?;
     require(
@@ -76,17 +102,20 @@ fn pinned(path: &Path, expected: &Value) -> Result<Value> {
     )?;
     Ok(actual)
 }
+#[cfg(any(windows, test))]
 fn read(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     plain(path)?;
     bounded_input::read(File::open(path).map_err(|e| e.to_string())?, maximum)
         .map_err(|e| e.into_message("Public control input exceeds byte bound."))
 }
+#[cfg(any(windows, test))]
 fn json_file(path: &Path, maximum: u64) -> Result<Value> {
     hexagon_policy::data_json_with_limit(
         std::str::from_utf8(&read(path, maximum)?).map_err(|e| e.to_string())?,
         usize::try_from(maximum).map_err(|error| error.to_string())?,
     )
 }
+#[cfg(windows)]
 fn save(path: &Path, value: &Value) -> Result<()> {
     let encoded = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     require(
@@ -95,14 +124,17 @@ fn save(path: &Path, value: &Value) -> Result<()> {
     )?;
     fs::write(path, encoded).map_err(|e| e.to_string())
 }
+#[cfg(windows)]
 fn copy(original: &Path, destination: &Path) -> Result<Value> {
     identity(original)?;
     fs::copy(original, destination).map_err(|e| e.to_string())?;
     identity(destination)
 }
+#[cfg(windows)]
 fn directory(path: &Path) -> Result<()> {
     fs::create_dir(path).map_err(|e| e.to_string())
 }
+#[cfg(any(windows, test))]
 fn fields_equal(left: &Value, right: &Value, fields: &[&str]) -> Result<()> {
     for field in fields {
         require(
@@ -114,6 +146,7 @@ fn fields_equal(left: &Value, right: &Value, fields: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(any(windows, test))]
 fn flags_false(value: &Value, names: &[&str]) -> Result<()> {
     for name in names {
         require(
@@ -124,6 +157,7 @@ fn flags_false(value: &Value, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 struct Control {
     root: PathBuf,
     output: PathBuf,
@@ -134,6 +168,7 @@ struct Control {
     commands: Vec<Value>,
 }
 
+#[cfg(windows)]
 const REMOVED_ENVIRONMENT: &[&str] = &[
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -159,26 +194,7 @@ const REMOVED_ENVIRONMENT: &[&str] = &[
     "LDFLAGS",
 ];
 
-fn child_environment(
-    windows: bool,
-    inherited: impl IntoIterator<Item = (String, String)>,
-) -> BTreeMap<String, String> {
-    if windows {
-        // The native Windows launcher inherits system/profile variables and
-        // removes selected names case-insensitively before applying overrides.
-        // Only compiler-specific changes belong in its protected overlay.
-        BTreeMap::new()
-    } else {
-        inherited
-            .into_iter()
-            .filter(|(name, _)| {
-                !REMOVED_ENVIRONMENT
-                    .iter()
-                    .any(|removed| name.eq_ignore_ascii_case(removed))
-            })
-            .collect()
-    }
-}
+#[cfg(windows)]
 impl Control {
     fn provenance(&self, report: &mut Value) -> Result<()> {
         let names = [
@@ -205,15 +221,6 @@ impl Control {
         Ok(())
     }
     fn new(request: &Request, seconds: u64) -> Result<Self> {
-        require(
-            std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-                && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"),
-            "Public compiler controls require hosted execution; owner fallback is unsupported.",
-        )?;
-        require(
-            cfg!(all(windows, target_arch = "aarch64")),
-            "Hosted public compiler target differs from its independent lane.",
-        )?;
         for (name, length) in [
             ("GITHUB_SHA", 40),
             ("GITHUB_RUN_ID", 32),
@@ -245,7 +252,6 @@ impl Control {
         directory(&request.output_directory)?;
         let review = request.output_directory.join("review");
         directory(&review)?;
-        let environment = child_environment(true, std::env::vars());
         let removed = REMOVED_ENVIRONMENT
             .iter()
             .map(|name| (*name).to_owned())
@@ -255,7 +261,9 @@ impl Control {
             output: request.output_directory.clone(),
             review,
             deadline: Instant::now() + Duration::from_secs(seconds),
-            environment,
+            // The native supervisor inherits system/profile variables and removes
+            // selected names before applying compiler-specific overrides.
+            environment: BTreeMap::new(),
             removed,
             commands: Vec::new(),
         })
@@ -350,8 +358,22 @@ impl Control {
 }
 
 pub(super) fn run(request: &Request) -> Result<Value> {
+    const WRONG_HOST: &str = "Hosted public compiler target differs from its independent lane.";
     match request.operation.as_str() {
-        "windows-abi" => windows::run(request),
+        "windows-abi" => {
+            require(
+                std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                    && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted"),
+                "Public compiler controls require hosted execution; owner fallback is unsupported.",
+            )?;
+            #[cfg(windows)]
+            {
+                require(cfg!(target_arch = "aarch64"), WRONG_HOST)?;
+                windows::run(request)
+            }
+            #[cfg(not(windows))]
+            Err(WRONG_HOST.into())
+        }
         "public-qaic" => Err(
             "Public QAIC generation is retired; use the retained independent wire replay.".into(),
         ),
@@ -396,37 +418,6 @@ mod tests {
         fs::remove_file(&path).map_err(|error| error.to_string())?;
         result
     }
-    fn inherited_fixture() -> Vec<(String, String)> {
-        [
-            ("SystemRoot", "protected-root"),
-            ("USERPROFILE", "protected-profile"),
-            ("gH_tOkEn", "fixture-secret"),
-            ("GitHub_Token", "fixture-secret"),
-            ("gHc_OpTiOnS", "unreviewed-options"),
-            ("PATH", "inherited-path"),
-            ("KEEP_PUBLIC_FIXTURE", "retained"),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
-    }
-    #[test]
-    fn compiler_environment_preserves_inheritance_without_protected_overlays() {
-        let windows = child_environment(true, inherited_fixture());
-        assert!(windows.is_empty());
-        let unix = child_environment(false, inherited_fixture());
-        for name in ["gH_tOkEn", "GitHub_Token", "gHc_OpTiOnS"] {
-            assert!(!unix.contains_key(name));
-        }
-        assert_eq!(
-            unix.get("KEEP_PUBLIC_FIXTURE").map(String::as_str),
-            Some("retained")
-        );
-        assert_eq!(
-            unix.get("SystemRoot").map(String::as_str),
-            Some("protected-root")
-        );
-    }
     #[cfg(windows)]
     #[test]
     fn windows_compiler_child_inherits_profile_and_rejects_mixed_case_credential_reintroduction()
@@ -437,8 +428,8 @@ mod tests {
         ));
         directory(&root)?;
         let result = (|| {
-            let mut environment = child_environment(true, inherited_fixture());
-            environment.insert("BONSAI_HEXAGON_ENV_FIXTURE".into(), "expected".into());
+            let environment =
+                BTreeMap::from([("BONSAI_HEXAGON_ENV_FIXTURE".into(), "expected".into())]);
             let removed = REMOVED_ENVIRONMENT
                 .iter()
                 .map(|name| (*name).to_owned())
