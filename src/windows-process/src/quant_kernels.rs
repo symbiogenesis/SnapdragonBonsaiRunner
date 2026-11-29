@@ -202,6 +202,37 @@ pub fn dot_q6_k_8rows(caps: Arm64QuantCaps, rows: [&[u8]; 8], act: &[Q8_KActBloc
     crate::native::quant_q8::dot_q6_k_8rows(caps, rows, act)
 }
 
+/// Computes eight load-validated finite-scale `Q6_K` row dot products using native `FCVTL`/`FCVTL2`
+/// (`0-ULP` vs `dot_q6_k_row`).
+#[must_use]
+pub fn dot_q6_k_8rows_finite_scales(
+    caps: Arm64QuantCaps,
+    rows: [&[u8]; 8],
+    act: &[Q8_KActBlock],
+) -> [f32; 8] {
+    crate::native::quant_q8::dot_q6_k_8rows_finite_scales(caps, rows, act)
+}
+
+/// Computes `strip_count` contiguous 8-row strips (`strip_count * 8` rows starting at `start_row`)
+/// of load-validated finite-scale `Q6_K` dot products with cross-strip prefetching (`0-ULP` vs `dot_q6_k_row`).
+pub fn dot_q6_k_8rows_finite_scales_strips(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    act: &[Q8_KActBlock],
+    out: &mut [f32],
+) {
+    crate::native::quant_q8::dot_q6_k_8rows_finite_scales_strips(
+        caps,
+        data,
+        start_row,
+        strip_count,
+        act,
+        out,
+    );
+}
+
 /// Computes an 8-row by 8-token `Q6_K` tile using `I8MM` (`SMMLA`) or exact `SDOT`/portable fallback.
 #[must_use]
 pub fn gemm_q6_k_8x8(
@@ -2540,5 +2571,154 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn q4_k_panel_bsums_i32_fallback_matches_row_bit_exact() {
+        let det = Arm64QuantCaps::detect();
+        let port = Arm64QuantCaps::portable();
+        let modes = [
+            ("portable", port),
+            (
+                "dotprod",
+                Arm64QuantCaps {
+                    dotprod: det.dotprod,
+                    i8mm: false,
+                },
+            ),
+            ("i8mm", det),
+        ];
+
+        let blocks = 3_usize;
+        let panel_count = 2_usize;
+        let tokens = panel_count * 8;
+        let q4_rows: Vec<Vec<u8>> = (0..8).map(|r| make_edge_q4_k_row(blocks, 41 + r)).collect();
+        let flat_q4: Vec<u8> = q4_rows.iter().flat_map(|r| r.iter().copied()).collect();
+        let Some(repacked) = repack_q4_k_8rows(&flat_q4, blocks * QK_K, 8) else {
+            assert!(false, "repack_q4_k_8rows must succeed");
+            return;
+        };
+
+        let mut flat_acts = Vec::with_capacity(tokens * blocks);
+        for t in 0..tokens {
+            let mut tok_act = make_edge_q8_k_act(blocks, 70 + t);
+            // Force i16 pair-sum overflow on block 0 (positive) and block 2 (negative)
+            // for mixed tokens across both cp_half=0 and cp_half=1, leaving block 1 in-range.
+            if t == 1 {
+                tok_act[0].bsums[2] = 24_000;
+                tok_act[0].bsums[3] = 24_000;
+            }
+            if t == 6 {
+                tok_act[2].bsums[10] = -24_000;
+                tok_act[2].bsums[11] = -24_000;
+            }
+            flat_acts.extend(tok_act);
+        }
+        let mut panels = vec![Q8_KActPanel8::default(); panel_count * blocks];
+        pack_q8_k_act_panels8(&flat_acts, blocks, panel_count, &mut panels);
+
+        assert!(!panels[0].bsums_fit_i16);
+        assert!(panels[1].bsums_fit_i16);
+        assert!(!panels[2].bsums_fit_i16);
+        assert!(panels[blocks].bsums_fit_i16);
+        assert!(panels[blocks + 1].bsums_fit_i16);
+        assert!(panels[blocks + 2].bsums_fit_i16);
+
+        let stride = tokens + 3;
+        for (mode_name, caps) in modes {
+            let mut out = vec![f32::NAN; 8 * stride];
+            gemm_q4_k_repacked8_8x_panels_finite_scales(
+                caps,
+                &repacked,
+                &panels,
+                panel_count,
+                blocks,
+                &mut out,
+                stride,
+            );
+            for r in 0..8 {
+                for t in 0..tokens {
+                    let want =
+                        dot_q4_k_row(port, &q4_rows[r], &flat_acts[t * blocks..(t + 1) * blocks])
+                            .to_bits();
+                    assert_eq!(
+                        out[r * stride + t].to_bits(),
+                        want,
+                        "bsums_fit_i16=false mismatch mode={mode_name} r={r} t={t}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn q6_k_8rows_finite_scales_and_strips_match_row_across_caps_bit_exact() {
+        let det = Arm64QuantCaps::detect();
+        let port = Arm64QuantCaps::portable();
+        let modes = [
+            ("portable", port),
+            (
+                "dotprod",
+                Arm64QuantCaps {
+                    dotprod: det.dotprod,
+                    i8mm: false,
+                },
+            ),
+            ("i8mm", det),
+        ];
+
+        for blocks in [0_usize, 1, 2, 3, 5] {
+            let q6_rows: Vec<Vec<u8>> = (0..24)
+                .map(|r| {
+                    if r % 2 == 0 {
+                        make_edge_q6_k_row(blocks, r + 1)
+                    } else {
+                        make_q6_k_row(blocks, r + 9)
+                    }
+                })
+                .collect();
+            let flat_q6: Vec<u8> = q6_rows.iter().flat_map(|r| r.iter().copied()).collect();
+            let act = make_edge_q8_k_act(blocks, 5);
+            let strip1_refs: [&[u8]; 8] = std::array::from_fn(|r| q6_rows[8 + r].as_slice());
+
+            for &(mode_name, caps) in &modes {
+                let single_strip = dot_q6_k_8rows_finite_scales(caps, strip1_refs, &act);
+                let mut multi_strips = vec![f32::NAN; 16];
+                dot_q6_k_8rows_finite_scales_strips(caps, &flat_q6, 8, 2, &act, &mut multi_strips);
+
+                for r in 0..8 {
+                    let expected = dot_q6_k_row(port, strip1_refs[r], &act).to_bits();
+                    assert_eq!(
+                        single_strip[r].to_bits(),
+                        expected,
+                        "single finite strip mismatch mode={mode_name} blocks={blocks} r={r}"
+                    );
+                }
+                for r in 0..16 {
+                    let expected = dot_q6_k_row(port, &q6_rows[8 + r], &act).to_bits();
+                    assert_eq!(
+                        multi_strips[r].to_bits(),
+                        expected,
+                        "multi finite strips mismatch mode={mode_name} blocks={blocks} r={r}"
+                    );
+                }
+            }
+        }
+
+        // Edge cases: strip_count == 0 or mismatched buffer lengths leave out untouched.
+        let valid = vec![0_u8; 8 * 2 * Q6_K_BLOCK_BYTES];
+        let act = make_edge_q8_k_act(2, 0);
+        let mut untouched = [7.0_f32; 8];
+        dot_q6_k_8rows_finite_scales_strips(det, &valid, 0, 0, &act, &mut untouched);
+        assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 8]);
+        dot_q6_k_8rows_finite_scales_strips(
+            det,
+            &valid[..valid.len() - 1],
+            0,
+            1,
+            &act,
+            &mut untouched,
+        );
+        assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 8]);
     }
 }
