@@ -322,7 +322,7 @@ pub(super) fn has_spoken_text(text: &str) -> bool {
     false
 }
 
-/// Incremental $O(\Delta)$ cursor for [`split_streaming_svg`].
+/// Incremental $O(\Delta)$ cursor for `split_streaming_svg`.
 ///
 /// Tracks the byte offset right after the last complete newline and the active
 /// fence state at that boundary so repeated calls on an append-only streaming
@@ -367,7 +367,7 @@ impl StreamingSvgCursor {
     }
 
     /// Incrementally computes the same `(visible_prefix, in_svg)` tuple as
-    /// [`split_streaming_svg`], caching results by `(revision, text.len())`.
+    /// `split_streaming_svg`, caching results by `(revision, text.len())`.
     pub(super) fn split<'a>(&mut self, text: &'a str, revision: u64) -> (&'a str, bool) {
         if self.last_revision.is_some_and(|prev| revision < prev)
             || text.len() < self.last_len
