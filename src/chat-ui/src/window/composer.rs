@@ -184,7 +184,12 @@ impl State {
                     .fill(fill)
                     .shadow(ui.visuals().popup_shadow)
                     .corner_radius(22)
-                    .inner_margin(14)
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 14,
+                        bottom: 8,
+                    })
                     .show(ui, |ui| {
                         self.composer_attachments(ui);
                         let response = self.composer_editor(ui);
@@ -194,6 +199,13 @@ impl State {
                         self.composer_actions(ui);
                         response.has_focus()
                     });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("composer-frame"),
+                        frame_response.response.rect,
+                    );
+                });
                 let focused = frame_response.inner;
                 let border = if focused {
                     let mut stroke = ui.visuals().widgets.active.bg_stroke;
@@ -251,7 +263,12 @@ impl State {
             .hint_text(hint)
             .desired_rows(2)
             .desired_width(f32::INFINITY)
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: 4,
+                right: 4,
+                top: 2,
+                bottom: 0,
+            }))
             .return_key(Some(egui::KeyboardShortcut::new(
                 egui::Modifiers::SHIFT,
                 egui::Key::Enter,

@@ -2599,3 +2599,40 @@ fn conversation_wheel_scroll_moves_content_on_the_first_frame() {
         before_y + 6.0
     );
 }
+
+#[test]
+fn composer_balances_bottom_action_padding_and_insets_caret() {
+    let mut chat = harness([1180.0, 860.0], false);
+    chat.state_mut().app.input.clear();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message")
+        .focus();
+    chat.run();
+
+    let frame = chat
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("composer-frame")));
+    let geometry = chat.ctx.data(|data| {
+        data.get_temp::<(Option<egui::Rect>, egui::Rect, egui::Vec2)>(egui::Id::unique(
+            "composer-viewport",
+        ))
+    });
+    let send = chat
+        .get_by_role_and_label(egui::Role::Button, "Send  ↑")
+        .rect();
+
+    assert!(
+        frame.is_some_and(|frame| (frame.bottom() - send.bottom() - 8.0).abs() < 1.0),
+        "expected 8pt bottom padding below Send button, got frame={frame:?} send={send:?}"
+    );
+    assert!(
+        geometry.is_some_and(|(caret, viewport, _)| {
+            caret.is_some_and(|caret| {
+                caret.left() >= viewport.left() + 3.5
+                    && caret.top() >= viewport.top() + 1.5
+                    && viewport.contains_rect(caret)
+            })
+        }),
+        "expected focused caret inset right and down inside viewport, got {geometry:?}"
+    );
+}
