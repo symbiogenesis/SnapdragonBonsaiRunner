@@ -2512,3 +2512,39 @@ fn queued_messages_strip_edit_remove_clear_sidebar_badge_and_send_next() {
         assert!(chat.query_by_label("1 queued message").is_none());
     }
 }
+
+#[test]
+fn conversation_wheel_scroll_requests_repaint_until_settled_without_looping() {
+    let mut chat = harness([900.0, 760.0], false);
+    for index in 0..24 {
+        chat.state_mut().app.transcript.push(
+            Role::Assistant,
+            format!("Scrollable message {index}.\nLine 2.\nLine 3."),
+        );
+    }
+    chat.state_mut().app.transcript.remove_empty_response();
+    chat.run();
+
+    let target = chat.get_by_label("Scrollable message 23.\nLine 2.\nLine 3.");
+    let before_y = target.rect().min.y;
+    let scroll_center = target.rect().center();
+    chat.hover_at(scroll_center);
+    chat.step();
+    chat.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 2.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    chat.step();
+    assert!(chat.ctx.has_requested_repaint());
+
+    // Running to completion must settle all smoothing frames without an infinite repaint loop.
+    chat.run();
+    assert!(!chat.ctx.has_requested_repaint());
+    assert!(
+        chat.query_by_label("Scrollable message 23.\nLine 2.\nLine 3.")
+            .is_none_or(|node| node.rect().min.y > before_y)
+    );
+}

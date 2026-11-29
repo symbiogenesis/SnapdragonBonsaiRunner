@@ -130,9 +130,16 @@ impl<'a> CopyButton<'a> {
         let font_size_bits = font.size.to_bits();
         let ppp_bits = ui.ctx().pixels_per_point().to_bits();
         let label_hash = super::fnv1a64(self.label.as_bytes());
+        let width_cache_id = egui::Id::unique((
+            "copy-button-width",
+            self.primary,
+            label_hash,
+            font_size_bits,
+            ppp_bits,
+        ));
         let text_width = ui
             .ctx()
-            .data(|data| data.get_temp::<CopyWidthCache>(self.feedback))
+            .data(|data| data.get_temp::<CopyWidthCache>(width_cache_id))
             .filter(|cached| {
                 cached.font_size_bits == font_size_bits
                     && cached.ppp_bits == ppp_bits
@@ -158,7 +165,7 @@ impl<'a> CopyButton<'a> {
                 });
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(
-                        self.feedback,
+                        width_cache_id,
                         CopyWidthCache {
                             font_size_bits,
                             ppp_bits,

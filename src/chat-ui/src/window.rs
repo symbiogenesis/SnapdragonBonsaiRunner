@@ -3309,6 +3309,10 @@ impl State {
                         }
                         viewport.top()
                     });
+                let final_offset = scroll.state.unclamped_offset().y;
+                if (scroll.inner - final_offset).abs() > 0.01 {
+                    ui.ctx().request_repaint();
+                }
                 if (scroll.inner - scroll.state.clamped_offset().y).abs() >= 0.5 {
                     self.transcript.invalidate_presentation();
                 }

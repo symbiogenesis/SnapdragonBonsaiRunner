@@ -11,6 +11,8 @@ use std::ops::Range;
 
 const MAX_LAYOUTS_PER_FRAME: usize = 8;
 const LAYOUT_BYTES_PER_FRAME: usize = 256 * 1024;
+const ACTIVE_SCROLL_MAX_SPARE_LAYOUTS: usize = 2;
+const ACTIVE_SCROLL_MAX_SPARE_BYTES: usize = 32 * 1024;
 
 #[derive(Default)]
 struct Budget {
@@ -62,6 +64,7 @@ struct Observation {
 pub(super) struct Viewport {
     observation: Option<Observation>,
     budget: Budget,
+    last_scroll_dir: f32,
     pub(super) rows: Vec<Row>,
     priorities: Vec<(usize, bool)>,
     queued: Vec<bool>,
@@ -113,9 +116,29 @@ impl Transcript {
         // Its supplied viewport retains the exact logical scroll offset.
         let offset = viewport.top().max(0.0);
         let viewport_height = (viewport.bottom() - offset).max(0.0);
+        let scroll_delta = self
+            .viewport
+            .observation
+            .as_ref()
+            .map_or(0.0, |previous| offset - previous.offset);
+        let (input_scrolling, smooth_y) = ui.input(|input| {
+            (
+                input.is_scrolling() || input.smooth_scroll_delta().y != 0.0,
+                input.smooth_scroll_delta().y,
+            )
+        });
+        if scroll_delta.abs() >= 0.5 {
+            self.viewport.last_scroll_dir = scroll_delta.signum();
+        } else if smooth_y != 0.0 {
+            self.viewport.last_scroll_dir = (-smooth_y).signum();
+        }
+        let scrolling_up = smooth_y > 0.0;
+        let active_scroll = input_scrolling || scroll_delta.abs() >= 0.5;
         let old_total = position(rows, rows.len(), gap);
         let anchor = self.layout_anchor(rows, offset, viewport_height, gap);
         let follow_bottom = offset > 0.0
+            && !scrolling_up
+            && scroll_delta >= -0.5
             && self
                 .viewport
                 .observation
@@ -136,7 +159,7 @@ impl Transcript {
             &mut priorities,
             &mut queued,
         );
-        self.measure_rows(ui, style, rows, &priorities);
+        self.measure_rows(ui, style, rows, &priorities, active_scroll);
         priorities.clear();
         self.viewport.priorities = priorities;
         self.viewport.queued = queued;
@@ -238,8 +261,11 @@ impl Transcript {
         style: super::LayoutStyleKey,
         rows: &mut [Row],
         priorities: &[(usize, bool)],
+        active_scroll: bool,
     ) {
         let mut pending = false;
+        let mut spare_layouts = 0_usize;
+        let mut spare_bytes = 0_usize;
         for &(index, required) in priorities {
             let message = &mut self.messages[index];
             let row = &mut rows[index];
@@ -255,9 +281,22 @@ impl Transcript {
                 } else {
                     0
                 });
+            if !required
+                && active_scroll
+                && (spare_layouts >= ACTIVE_SCROLL_MAX_SPARE_LAYOUTS
+                    || bytes > ACTIVE_SCROLL_MAX_SPARE_BYTES
+                    || (spare_layouts > 0
+                        && spare_bytes.saturating_add(bytes) > ACTIVE_SCROLL_MAX_SPARE_BYTES))
+            {
+                continue;
+            }
             if !self.viewport.budget.admit(bytes) {
                 pending |= required;
                 continue;
+            }
+            if !required {
+                spare_layouts += 1;
+                spare_bytes = spare_bytes.saturating_add(bytes);
             }
             message.layout_with_style(
                 ui,
@@ -371,16 +410,47 @@ impl Transcript {
         }
         push(anchor, true);
         let mut top = 0.0;
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis: Option<usize> = None;
         for (index, row) in rows.iter().enumerate() {
             if top + row.height >= offset && top <= offset + viewport_height {
                 push(index, true);
+                first_vis.get_or_insert(index);
+                last_vis = Some(index);
             }
             top += row.height + gap;
         }
-        // Spend spare capacity on offscreen rows without keeping an idle window
-        // awake solely to measure them. Their existing sizes remain estimates.
-        for index in 0..rows.len() {
-            push(index, false);
+        // Radiate outward from the viewport biased toward the scroll direction
+        // so upcoming rows are pre-warmed first without disturbing above-viewport rows.
+        let vis_start = first_vis.unwrap_or(anchor);
+        let vis_end = last_vis.unwrap_or(anchor);
+        let mut above = vis_start;
+        let mut below = vis_end + 1;
+        let scroll_down = self.viewport.last_scroll_dir >= 0.0;
+        while above > 0 || below < rows.len() {
+            if scroll_down {
+                for _ in 0..2 {
+                    if below < rows.len() {
+                        push(below, false);
+                        below += 1;
+                    }
+                }
+                if above > 0 {
+                    above -= 1;
+                    push(above, false);
+                }
+            } else {
+                for _ in 0..2 {
+                    if above > 0 {
+                        above -= 1;
+                        push(above, false);
+                    }
+                }
+                if below < rows.len() {
+                    push(below, false);
+                    below += 1;
+                }
+            }
         }
     }
 }
@@ -743,5 +813,203 @@ mod tests {
         chat.set_size(egui::vec2(360.0, 320.0));
         settle(&mut chat, 6);
         assert!((top(chat.state(), 10) - before).abs() < 0.5);
+    }
+
+    #[test]
+    fn layout_priorities_radiate_outward_from_viewport_biased_by_scroll_direction() {
+        let mut transcript = Transcript::default();
+        for index in 0..20 {
+            transcript.push(Role::User, format!("Row {index}"));
+        }
+        let rows = (0..20)
+            .map(|_| Row {
+                matches: 0..0,
+                highlights: HighlightKey {
+                    query_revision: 0,
+                    count: 0,
+                },
+                selected: None,
+                extra_height: 0.0,
+                height: 100.0,
+                ready: false,
+            })
+            .collect::<Vec<_>>();
+        let mut priorities = Vec::new();
+        let mut queued = Vec::new();
+
+        // Viewport covers rows 8..=10; scrolling downward pre-warms 11, 12 before 7 and long before 0.
+        transcript.viewport.last_scroll_dir = 1.0;
+        transcript.layout_priorities(
+            &rows,
+            896.0,
+            250.0,
+            MESSAGE_GAP,
+            8,
+            &mut priorities,
+            &mut queued,
+        );
+        let spare: Vec<usize> = priorities
+            .iter()
+            .filter(|&&(_, req)| !req)
+            .map(|&(idx, _)| idx)
+            .collect();
+        assert_eq!(spare[0], 11);
+        assert_eq!(spare[1], 12);
+        assert_eq!(spare[2], 7);
+        assert_eq!(spare.len() + 3, rows.len());
+
+        // Scrolling upward pre-warms 7, 6 before 11.
+        transcript.viewport.last_scroll_dir = -1.0;
+        transcript.layout_priorities(
+            &rows,
+            896.0,
+            250.0,
+            MESSAGE_GAP,
+            8,
+            &mut priorities,
+            &mut queued,
+        );
+        let spare_up: Vec<usize> = priorities
+            .iter()
+            .filter(|&&(_, req)| !req)
+            .map(|&(idx, _)| idx)
+            .collect();
+        assert_eq!(spare_up[0], 7);
+        assert_eq!(spare_up[1], 6);
+        assert_eq!(spare_up[2], 11);
+    }
+
+    #[test]
+    fn active_scrolling_throttles_distant_spare_layouts_without_skipping_visible_rows() {
+        let mut chat = harness();
+        settle(&mut chat, 5);
+        // Resize so all 24 rows are invalidated; scroll immediately to row 10 so
+        // visible rows measure while spare offscreen work is throttled to <= 2.
+        let target_offset = top(chat.state(), 10) + 10.0;
+        chat.set_size(egui::vec2(360.0, 320.0));
+        chat.state_mut().requested_offset = Some(target_offset);
+        let before: Vec<usize> = chat
+            .state()
+            .transcript
+            .messages
+            .iter()
+            .map(|message| message.body_layouts)
+            .collect();
+        chat.step();
+        let deltas: Vec<usize> = chat
+            .state()
+            .transcript
+            .messages
+            .iter()
+            .zip(before.iter())
+            .map(|(message, prev)| message.body_layouts - prev)
+            .collect();
+        let total_new: usize = deltas.iter().sum();
+        assert!(total_new <= MAX_LAYOUTS_PER_FRAME);
+        // Row 10 (the active visible anchor) must be measured on this frame,
+        // while distant row 0 must remain unmeasured under active scroll throttling.
+        assert_eq!(deltas[10], 1);
+        assert_eq!(deltas[0], 0);
+    }
+
+    #[test]
+    fn upward_wheel_scroll_breaks_bottom_stickiness_immediately_during_streaming() {
+        let mut transcript = Transcript::default();
+        for index in 0..23 {
+            transcript.push(
+                Role::User,
+                format!("Message {index}: {}", "wrapping words 界 🌱 ".repeat(6)),
+            );
+        }
+        transcript.push(Role::Assistant, "Streaming start.".to_owned());
+
+        let mut chat = Harness::builder()
+            .with_size([640.0, 320.0])
+            .with_theme(egui::Theme::Dark)
+            .with_context_setup(|context| {
+                crate::window::appearance::configure_fonts(context);
+                context.add_font_provider(crate::window::test_font_provider());
+                context.style_mut_of(egui::Theme::Dark, |style| {
+                    style.scroll_animation = egui::style::ScrollAnimation::none();
+                });
+            })
+            .build_ui_state(
+                |ui, scene: &mut Scene| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let mut scroll = egui::ScrollArea::vertical()
+                            .animated(false)
+                            .stick_to_bottom(true)
+                            .auto_shrink([false, false]);
+                        if let Some(offset) = scene.requested_offset.take() {
+                            scroll = scroll.vertical_scroll_offset(offset);
+                        }
+                        let output = scroll.show_viewport(ui, |ui, viewport| {
+                            scene.transcript.show(
+                                ui,
+                                ui.available_width().min(600.0),
+                                viewport,
+                                None,
+                                false,
+                            );
+                        });
+                        scene.offset = output.state.clamped_offset().y;
+                    });
+                },
+                Scene {
+                    transcript,
+                    requested_offset: None,
+                    offset: 0.0,
+                },
+            );
+
+        settle(&mut chat, 5);
+        // Scroll to the bottom so `observation.bottom == true`.
+        let max_top = top(chat.state(), 23) + 1000.0;
+        chat.state_mut().requested_offset = Some(max_top);
+        settle(&mut chat, 3);
+        let bottom_offset = chat.state().offset;
+        assert!(bottom_offset > 0.0);
+        assert!(
+            chat.state()
+                .transcript
+                .viewport
+                .observation
+                .as_ref()
+                .is_some_and(|obs| obs.bottom)
+        );
+
+        // Position pointer inside CentralPanel ScrollArea before delivering the wheel event.
+        chat.hover_at(egui::pos2(200.0, 160.0));
+        chat.step();
+
+        // Deliver an upward wheel scroll event and append streaming text in the same frame.
+        chat.state_mut()
+            .transcript
+            .append(&"\nMore streamed output line".repeat(8), false);
+        chat.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        });
+        chat.step();
+
+        assert!(
+            chat.state()
+                .transcript
+                .messages
+                .last()
+                .is_some_and(|msg| msg.body.contains("More streamed output line"))
+        );
+        assert!(chat.state().offset < bottom_offset);
+        assert!(
+            chat.state()
+                .transcript
+                .viewport
+                .observation
+                .as_ref()
+                .is_some_and(|obs| !obs.bottom)
+        );
     }
 }

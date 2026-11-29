@@ -1510,9 +1510,34 @@ impl Message {
         }
     }
 
+    fn estimated_unmeasured_height(&self) -> f32 {
+        let base = 2.0_f32.mul_add(MESSAGE_INSET.y, MESSAGE_ACTION_SIZE) + MESSAGE_CONTENT_GAP;
+        let body_lines = if self.body.is_empty() {
+            1_u16
+        } else {
+            u16::try_from(self.body.len().div_ceil(72))
+                .unwrap_or(u16::MAX)
+                .min(400)
+        };
+        let body_h = (f32::from(body_lines) * 22.0).max(20.0);
+        let attachments_h = if self.attachments.is_empty() {
+            0.0
+        } else {
+            MESSAGE_CONTENT_GAP + attachments_height(640.0, &self.attachments)
+        };
+        let reasoning_h = if self.reasoning.is_empty() {
+            0.0
+        } else {
+            MESSAGE_CONTENT_GAP + MESSAGE_ACTION_SIZE
+        };
+        base + body_h + attachments_h + reasoning_h
+    }
+
     pub(super) fn height(&self) -> f32 {
         let Some(cache) = &self.cache else {
-            return self.measured_height.unwrap_or(100.0);
+            return self
+                .measured_height
+                .unwrap_or_else(|| self.estimated_unmeasured_height());
         };
         let has_body_or_pending = !self.body.is_empty() || self.pending;
         let body_height = if !has_body_or_pending && !self.attachments.is_empty() {
@@ -1874,6 +1899,7 @@ fn render_text_segment(
     highlight_color: Color32,
     target: Option<usize>,
 ) -> Option<egui::Rect> {
+    let clip_rect = ui.clip_rect();
     let response = if text.code_panels.is_empty() {
         ui.add(egui::Label::new(Arc::clone(&text.body)).selectable(true))
     } else {
@@ -1881,32 +1907,41 @@ fn render_text_segment(
         // remain behind glyphs, selection and Find highlights.
         let code_surface = ui.painter().add(egui::Shape::Noop);
         let response = ui.add(egui::Label::new(Arc::clone(&text.body)).selectable(true));
+        let offset = response.rect.min.to_vec2();
+        let code_bg = ui.visuals().code_bg_color;
+        let code_stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         ui.painter().set(
             code_surface,
             egui::Shape::Vec(
                 text.code_panels
                     .iter()
-                    .map(|panel| {
-                        egui::Shape::Rect(egui::epaint::RectShape::new(
-                            panel
-                                .translate(response.rect.min.to_vec2())
-                                .expand2(egui::vec2(6.0, 3.0)),
-                            8.0,
-                            ui.visuals().code_bg_color,
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                            egui::StrokeKind::Inside,
-                        ))
+                    .filter_map(|panel| {
+                        let rect = panel.translate(offset).expand2(egui::vec2(6.0, 3.0));
+                        clip_rect.intersects(rect).then(|| {
+                            egui::Shape::Rect(egui::epaint::RectShape::new(
+                                rect,
+                                8.0,
+                                code_bg,
+                                code_stroke,
+                                egui::StrokeKind::Inside,
+                            ))
+                        })
                     })
                     .collect(),
             ),
         );
         response
     };
+    let offset = response.rect.min.to_vec2();
     for line in &text.underline {
-        ui.painter().line_segment(
-            line.map(|point| point + response.rect.min.to_vec2()),
-            egui::Stroke::new(2.0, highlight_color),
-        );
+        let p0 = line[0] + offset;
+        let p1 = line[1] + offset;
+        let min_y = p0.y.min(p1.y) - 2.0;
+        let max_y = p0.y.max(p1.y) + 2.0;
+        if max_y >= clip_rect.min.y && min_y <= clip_rect.max.y {
+            ui.painter()
+                .line_segment([p0, p1], egui::Stroke::new(2.0, highlight_color));
+        }
     }
     target.map(|offset| {
         let display = text.source_map.offset(offset);
