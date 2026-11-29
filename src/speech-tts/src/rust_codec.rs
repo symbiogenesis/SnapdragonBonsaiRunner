@@ -3249,13 +3249,7 @@ impl Codec {
         Ok(output)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Non-cancellable convenience helper retained for tests."
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn prime_reference(&mut self, codes: &[[i32; 16]]) -> io::Result<()> {
         self.prime_reference_cancellable(codes, &mut || Ok(()))
     }
