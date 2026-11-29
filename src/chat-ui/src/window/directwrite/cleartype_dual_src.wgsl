@@ -2,12 +2,15 @@ enable dual_source_blending;
 
 struct Uniforms {
     screen_size_px: vec2<f32>,
+    inv_atlas_size: vec2<f32>,
     inv_gamma: f32,
     enhanced_contrast: f32,
     clear_type_level: f32,
     is_srgb_target: u32,
     is_high_contrast: u32,
-    _pad: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -44,7 +47,7 @@ fn linear_from_srgb(srgb: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vs_main(
     @location(0) pos_px: vec2<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(1) in_uv: vec2<f32>,
     @location(2) color_u32: u32,
 ) -> VertexOut {
     var out: VertexOut;
@@ -53,7 +56,7 @@ fn vs_main(
         1.0 - 2.0 * pos_px.y / u.screen_size_px.y,
     );
     out.clip_pos = vec4<f32>(ndc, 0.0, 1.0);
-    out.uv = uv;
+    out.uv = in_uv * u.inv_atlas_size;
     out.color = unpack_rgba8(color_u32);
     return out;
 }

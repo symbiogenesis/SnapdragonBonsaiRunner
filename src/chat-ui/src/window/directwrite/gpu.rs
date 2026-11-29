@@ -1,7 +1,9 @@
 //! GPU ClearType dual-source blending pipeline, shelf-packed RGBA8 glyph atlas,
 //! and batched `egui_wgpu::CallbackTrait` rendering.
 
-use super::dwrite::{DirectWriteEngine, GlyphCacheKey, PixelGeometry, SubpixelBin};
+use super::dwrite::{
+    DirectWriteEngine, GlyphCacheKey, MonitorCalibration, PixelGeometry, SubpixelBin,
+};
 use eframe::{
     egui::{self, Color32},
     egui_wgpu,
@@ -18,24 +20,81 @@ const ATLAS_WIDTH: u32 = 2_048;
 const INITIAL_ATLAS_HEIGHT: u32 = 512;
 const MAX_ATLAS_HEIGHT: u32 = 4_096;
 const ATLAS_PADDING: u32 = 1;
+const MAX_DIRTY_RECTS: usize = 16;
 const INITIAL_VERTEX_CAPACITY: usize = 4_096;
 const INITIAL_INDEX_CAPACITY: usize = 6_144;
 
-#[derive(Clone, Copy, Debug)]
-struct GlyphVertex {
-    pos_px: [f32; 2],
-    uv: [f32; 2],
-    color_u32: u32,
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClearTypeUniforms {
+    screen_size_px: [f32; 2],
+    inv_atlas_size: [f32; 2],
+    inv_gamma: f32,
+    enhanced_contrast: f32,
+    clear_type_level: f32,
+    is_srgb_target: u32,
+    is_high_contrast: u32,
 }
 
-impl GlyphVertex {
-    fn write_le_bytes(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.pos_px[0].to_le_bytes());
-        out.extend_from_slice(&self.pos_px[1].to_le_bytes());
-        out.extend_from_slice(&self.uv[0].to_le_bytes());
-        out.extend_from_slice(&self.uv[1].to_le_bytes());
-        out.extend_from_slice(&self.color_u32.to_le_bytes());
+impl ClearTypeUniforms {
+    const BYTE_SIZE: usize = 48;
+
+    fn to_le_bytes(self) -> [u8; Self::BYTE_SIZE] {
+        let mut out = [0_u8; Self::BYTE_SIZE];
+        out[0..4].copy_from_slice(&self.screen_size_px[0].to_le_bytes());
+        out[4..8].copy_from_slice(&self.screen_size_px[1].to_le_bytes());
+        out[8..12].copy_from_slice(&self.inv_atlas_size[0].to_le_bytes());
+        out[12..16].copy_from_slice(&self.inv_atlas_size[1].to_le_bytes());
+        out[16..20].copy_from_slice(&self.inv_gamma.to_le_bytes());
+        out[20..24].copy_from_slice(&self.enhanced_contrast.to_le_bytes());
+        out[24..28].copy_from_slice(&self.clear_type_level.to_le_bytes());
+        out[28..32].copy_from_slice(&self.is_srgb_target.to_le_bytes());
+        out[32..36].copy_from_slice(&self.is_high_contrast.to_le_bytes());
+        out
     }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Direct single-pass quad vertex packing avoids intermediate heap staging."
+)]
+fn pack_quad_vertices(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    color_u32: u32,
+) -> [u8; 80] {
+    let mut out = [0_u8; 80];
+    let color = color_u32.to_le_bytes();
+    let verts = [
+        (x0, y0, u0, v0),
+        (x1, y0, u1, v0),
+        (x1, y1, u1, v1),
+        (x0, y1, u0, v1),
+    ];
+    for (i, (px, py, u, v)) in verts.into_iter().enumerate() {
+        let base = i * 20;
+        out[base..base + 4].copy_from_slice(&px.to_le_bytes());
+        out[base + 4..base + 8].copy_from_slice(&py.to_le_bytes());
+        out[base + 8..base + 12].copy_from_slice(&u.to_le_bytes());
+        out[base + 12..base + 16].copy_from_slice(&v.to_le_bytes());
+        out[base + 16..base + 20].copy_from_slice(&color);
+    }
+    out
+}
+
+fn pack_quad_indices(base: u32) -> [u8; 24] {
+    let mut out = [0_u8; 24];
+    let indices = [base, base + 1, base + 2, base, base + 2, base + 3];
+    for (i, idx) in indices.into_iter().enumerate() {
+        let offset = i * 4;
+        out[offset..offset + 4].copy_from_slice(&idx.to_le_bytes());
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +116,7 @@ pub(super) struct GlyphAtlas {
     row_height: u32,
     pixels: Vec<u8>,
     entries: HashMap<GlyphCacheKey, Option<AtlasGlyphEntry>>,
-    dirty_rect: Option<[u32; 4]>,
+    dirty_rects: Vec<[u32; 4]>,
     recreate_gpu_texture: bool,
 }
 
@@ -81,7 +140,7 @@ impl GlyphAtlas {
             row_height: 0,
             pixels: vec![0_u8; byte_len],
             entries: HashMap::new(),
-            dirty_rect: None,
+            dirty_rects: Vec::new(),
             recreate_gpu_texture: true,
         }
     }
@@ -93,19 +152,42 @@ impl GlyphAtlas {
     }
 
     fn clear(&mut self) {
-        self.height = INITIAL_ATLAS_HEIGHT.min(self.max_height);
-        let byte_len = usize::try_from(self.width)
-            .unwrap_or(512)
-            .saturating_mul(usize::try_from(self.height).unwrap_or(512))
-            .saturating_mul(4);
-        self.pixels.resize(byte_len, 0);
         self.pixels.fill(0);
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.row_height = 0;
         self.entries.clear();
-        self.dirty_rect = None;
-        self.recreate_gpu_texture = true;
+        self.dirty_rects.clear();
+        if !self.recreate_gpu_texture {
+            self.dirty_rects.push([0, 0, self.width, self.height]);
+        }
+    }
+
+    fn record_dirty_rect(&mut self, dst_x: u32, dst_y: u32, max_x: u32, max_y: u32) {
+        if self.dirty_rects.first() == Some(&[0, 0, self.width, self.height]) {
+            return;
+        }
+        if let Some([x0, y0, x1, y1]) = self.dirty_rects.last_mut()
+            && *y0 == dst_y
+            && dst_x >= *x1
+            && dst_x <= x1.saturating_add(ATLAS_PADDING)
+        {
+            *x0 = (*x0).min(dst_x);
+            *x1 = (*x1).max(max_x);
+            *y1 = (*y1).max(max_y);
+            return;
+        }
+        self.dirty_rects.push([dst_x, dst_y, max_x, max_y]);
+        if self.dirty_rects.len() > MAX_DIRTY_RECTS {
+            let mut min_y = u32::MAX;
+            let mut max_y_band = 0_u32;
+            for &[_, ry0, _, ry1] in &self.dirty_rects {
+                min_y = min_y.min(ry0);
+                max_y_band = max_y_band.max(ry1);
+            }
+            self.dirty_rects.clear();
+            self.dirty_rects.push([0, min_y, self.width, max_y_band]);
+        }
     }
 
     fn allocate_and_copy(
@@ -164,14 +246,7 @@ impl GlyphAtlas {
         }
 
         if !self.recreate_gpu_texture {
-            let max_x = dst_x + w;
-            let max_y = dst_y + h;
-            self.dirty_rect = Some(match self.dirty_rect {
-                Some([x0, y0, x1, y1]) => {
-                    [x0.min(dst_x), y0.min(dst_y), x1.max(max_x), y1.max(max_y)]
-                }
-                None => [dst_x, dst_y, max_x, max_y],
-            });
+            self.record_dirty_rect(dst_x, dst_y, dst_x + w, dst_y + h);
         }
 
         Some(AtlasGlyphEntry {
@@ -184,14 +259,15 @@ impl GlyphAtlas {
         })
     }
 
-    fn get_or_rasterize(
+    fn get_cached(&self, key: GlyphCacheKey) -> Option<Option<AtlasGlyphEntry>> {
+        self.entries.get(&key).copied()
+    }
+
+    fn rasterize_and_insert(
         &mut self,
         engine: &DirectWriteEngine,
         key: GlyphCacheKey,
     ) -> Option<AtlasGlyphEntry> {
-        if let Some(entry) = self.entries.get(&key) {
-            return *entry;
-        }
         let entry = engine.rasterize_glyph(key).and_then(|bmp| {
             self.allocate_and_copy(
                 bmp.width,
@@ -246,10 +322,9 @@ pub(super) struct DirectWriteGpuResources {
     screen_size_px: [u32; 2],
     active_frame_id: Option<u64>,
     uploaded_frame_id: Option<u64>,
+    active_calibration: MonitorCalibration,
     active_uses_cleartype: bool,
     is_high_contrast: bool,
-    staging_vertices: Vec<GlyphVertex>,
-    staging_indices: Vec<u32>,
     vertex_upload_bytes: Vec<u8>,
     index_upload_bytes: Vec<u8>,
     atlas_patch_bytes: Vec<u8>,
@@ -269,6 +344,7 @@ impl DirectWriteGpuResources {
         let supports_dual_source = device
             .features()
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let active_calibration = engine.lock().map(|e| e.calibration()).unwrap_or_default();
         let max_tex_dim = device.limits().max_texture_dimension_2d;
         let mut atlas = GlyphAtlas::new(max_tex_dim);
         atlas.recreate_gpu_texture = false;
@@ -284,9 +360,10 @@ impl DirectWriteGpuResources {
             ..Default::default()
         });
 
+        let uniform_size = u64::try_from(ClearTypeUniforms::BYTE_SIZE).unwrap_or(48);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dwrite_uniform_buffer"),
-            size: 32,
+            size: uniform_size,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -300,7 +377,7 @@ impl DirectWriteGpuResources {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(32),
+                        min_binding_size: NonZeroU64::new(uniform_size),
                     },
                     count: None,
                 }],
@@ -441,10 +518,9 @@ impl DirectWriteGpuResources {
             screen_size_px: [1, 1],
             active_frame_id: None,
             uploaded_frame_id: None,
+            active_calibration,
             active_uses_cleartype: false,
             is_high_contrast: false,
-            staging_vertices: Vec::with_capacity(INITIAL_VERTEX_CAPACITY),
-            staging_indices: Vec::with_capacity(INITIAL_INDEX_CAPACITY),
             vertex_upload_bytes: Vec::with_capacity(INITIAL_VERTEX_CAPACITY * 20),
             index_upload_bytes: Vec::with_capacity(INITIAL_INDEX_CAPACITY * 4),
             atlas_patch_bytes: Vec::new(),
@@ -596,19 +672,17 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             return Vec::new();
         };
 
-        let engine_arc = Arc::clone(&res.engine);
-        let Ok(mut engine) = engine_arc.lock() else {
-            return Vec::new();
-        };
-
         res.screen_size_px = screen_descriptor.size_in_pixels;
 
         if res.active_frame_id != Some(self.frame_id) {
             res.active_frame_id = Some(self.frame_id);
-            res.staging_vertices.clear();
-            res.staging_indices.clear();
+            res.vertex_upload_bytes.clear();
+            res.index_upload_bytes.clear();
             res.batch_ranges.clear();
             res.is_high_contrast = self.is_high_contrast;
+            let Ok(mut engine) = res.engine.lock() else {
+                return Vec::new();
+            };
             let prev_geom = engine.calibration().pixel_geometry;
             if engine.refresh_calibration(res.hwnd, false)
                 && engine.calibration().pixel_geometry != prev_geom
@@ -617,14 +691,19 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             } else if res.atlas.fill_ratio() > 0.85 {
                 res.atlas.clear();
             }
-            res.active_uses_cleartype = res.uses_cleartype(engine.calibration().pixel_geometry);
+            let cal = engine.calibration();
+            res.active_calibration = cal;
+            res.active_uses_cleartype = res.uses_cleartype(cal.pixel_geometry);
         }
 
         let clear_type = res.active_uses_cleartype;
-        let inv_w = 1.0 / u32_to_f32(res.atlas.width.max(1));
-        let inv_h = 1.0 / u32_to_f32(res.atlas.height.max(1));
+        res.vertex_upload_bytes
+            .reserve(self.glyphs.len().saturating_mul(80));
+        res.index_upload_bytes
+            .reserve(self.glyphs.len().saturating_mul(24));
 
-        let start_index = u32::try_from(res.staging_indices.len()).unwrap_or(u32::MAX);
+        let start_index = u32::try_from(res.index_upload_bytes.len() / 4).unwrap_or(u32::MAX);
+        let mut engine_guard = None;
         for req in self.glyphs.iter() {
             let key = GlyphCacheKey {
                 face_id: req.face_id,
@@ -633,18 +712,23 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                 bin: req.bin,
                 clear_type,
             };
-            let Some(entry) = res.atlas.get_or_rasterize(&engine, key) else {
+            let entry = if let Some(cached) = res.atlas.get_cached(key) {
+                cached
+            } else {
+                if engine_guard.is_none() {
+                    let Ok(guard) = res.engine.lock() else {
+                        break;
+                    };
+                    engine_guard = Some(guard);
+                }
+                let Some(engine) = engine_guard.as_deref() else {
+                    break;
+                };
+                res.atlas.rasterize_and_insert(engine, key)
+            };
+            let Some(entry) = entry else {
                 continue;
             };
-            // Note: atlas.height could grow during get_or_rasterize; normalize UVs after all allocations
-            // OR compute normalized UVs using current height? Wait: if atlas.height grows mid-batch,
-            // earlier vertices' V coordinates would have divided by old height!
-            // Prevent that cleanly by storing texel UVs OR normalizing during finish_prepare!
-            // Actually, store pixel UV coords in `pos_px`/`uv`? Even simpler: divide by `res.atlas.max_height`?
-            // No — `finish_prepare` doesn't walk vertices! If we simply check/keep texel UVs and multiply
-            // by `1.0 / atlas_size` when serializing `staging_vertices` in `finish_prepare`, then
-            // mid-frame atlas height growth NEVER invalidates any vertex's V coordinate!
-            let _ = (inv_w, inv_h);
             let x0 = i32_to_f32(req.x_int_px.saturating_add(entry.offset_x_px));
             let y0 = i32_to_f32(req.y_int_px.saturating_add(entry.offset_y_px));
             let x1 = x0 + u32_to_f32(entry.width);
@@ -656,41 +740,20 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             let v1 = u32_to_f32(entry.y_px + entry.height);
             let color_u32 = u32::from_le_bytes(req.color.to_array());
 
-            let Ok(base) = u32::try_from(res.staging_vertices.len()) else {
+            let Ok(base) = u32::try_from(res.vertex_upload_bytes.len() / 20) else {
                 break;
             };
-            res.staging_vertices.extend_from_slice(&[
-                GlyphVertex {
-                    pos_px: [x0, y0],
-                    uv: [u0, v0],
-                    color_u32,
-                },
-                GlyphVertex {
-                    pos_px: [x1, y0],
-                    uv: [u1, v0],
-                    color_u32,
-                },
-                GlyphVertex {
-                    pos_px: [x1, y1],
-                    uv: [u1, v1],
-                    color_u32,
-                },
-                GlyphVertex {
-                    pos_px: [x0, y1],
-                    uv: [u0, v1],
-                    color_u32,
-                },
-            ]);
-            res.staging_indices.extend_from_slice(&[
-                base,
-                base + 1,
-                base + 2,
-                base,
-                base + 2,
-                base + 3,
-            ]);
+            if base > u32::MAX - 4 {
+                break;
+            }
+            res.vertex_upload_bytes
+                .extend_from_slice(&pack_quad_vertices(
+                    x0, y0, x1, y1, u0, v0, u1, v1, color_u32,
+                ));
+            res.index_upload_bytes
+                .extend_from_slice(&pack_quad_indices(base));
         }
-        let end_index = u32::try_from(res.staging_indices.len()).unwrap_or(u32::MAX);
+        let end_index = u32::try_from(res.index_upload_bytes.len() / 4).unwrap_or(u32::MAX);
         res.batch_ranges
             .insert(self.batch_id, start_index..end_index);
         Vec::new()
@@ -713,7 +776,7 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
 
         if res.atlas.recreate_gpu_texture {
             res.atlas.recreate_gpu_texture = false;
-            res.atlas.dirty_rect = None;
+            res.atlas.dirty_rects.clear();
             let (tex, bg) = create_atlas_gpu_texture(
                 device,
                 queue,
@@ -725,23 +788,33 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             );
             res.atlas_texture = tex;
             res.atlas_bind_group = bg;
-        } else if let Some([x0, y0, x1, y1]) = res.atlas.dirty_rect.take() {
-            let w = x1.saturating_sub(x0);
-            let h = y1.saturating_sub(y0);
-            if w > 0 && h > 0 {
-                let atlas_w = usize::try_from(res.atlas.width).unwrap_or(1);
+        } else if !res.atlas.dirty_rects.is_empty() {
+            let atlas_w = usize::try_from(res.atlas.width).unwrap_or(1);
+            for [x0, y0, x1, y1] in res.atlas.dirty_rects.drain(..) {
+                let w = x1.saturating_sub(x0);
+                let h = y1.saturating_sub(y0);
+                if w == 0 || h == 0 {
+                    continue;
+                }
                 let x0_u = usize::try_from(x0).unwrap_or(0);
                 let y0_u = usize::try_from(y0).unwrap_or(0);
                 let w_u = usize::try_from(w).unwrap_or(0);
                 let h_u = usize::try_from(h).unwrap_or(0);
-                res.atlas_patch_bytes.clear();
-                res.atlas_patch_bytes
-                    .reserve(w_u.saturating_mul(h_u).saturating_mul(4));
-                for row in y0_u..y0_u + h_u {
-                    let start = (row * atlas_w + x0_u) * 4;
+                let patch_slice: &[u8] = if x0 == 0 && w == res.atlas.width {
+                    let start = y0_u.saturating_mul(atlas_w).saturating_mul(4);
+                    let end = (y0_u + h_u).saturating_mul(atlas_w).saturating_mul(4);
+                    &res.atlas.pixels[start..end]
+                } else {
+                    res.atlas_patch_bytes.clear();
                     res.atlas_patch_bytes
-                        .extend_from_slice(&res.atlas.pixels[start..start + w_u * 4]);
-                }
+                        .reserve(w_u.saturating_mul(h_u).saturating_mul(4));
+                    for row in y0_u..y0_u + h_u {
+                        let start = (row * atlas_w + x0_u) * 4;
+                        res.atlas_patch_bytes
+                            .extend_from_slice(&res.atlas.pixels[start..start + w_u * 4]);
+                    }
+                    &res.atlas_patch_bytes
+                };
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &res.atlas_texture,
@@ -749,7 +822,7 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                         origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &res.atlas_patch_bytes,
+                    patch_slice,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(w * 4),
@@ -764,49 +837,26 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             }
         }
 
-        if res.staging_indices.is_empty() {
+        if res.index_upload_bytes.is_empty() {
             return Vec::new();
         }
 
-        let cal = match res.engine.lock() {
-            Ok(engine) => engine.calibration(),
-            Err(_) => return Vec::new(),
-        };
+        let cal = res.active_calibration;
         let screen_w = u32_to_f32(res.screen_size_px[0].max(1));
         let screen_h = u32_to_f32(res.screen_size_px[1].max(1));
-        let mut uniform_bytes = [0_u8; 32];
-        uniform_bytes[0..4].copy_from_slice(&screen_w.to_le_bytes());
-        uniform_bytes[4..8].copy_from_slice(&screen_h.to_le_bytes());
-        uniform_bytes[8..12].copy_from_slice(&(1.0 / cal.gamma).to_le_bytes());
-        uniform_bytes[12..16].copy_from_slice(&cal.enhanced_contrast.to_le_bytes());
-        uniform_bytes[16..20].copy_from_slice(&cal.clear_type_level.to_le_bytes());
-        let is_srgb = u32::from(res.target_format.is_srgb());
-        let is_hc = u32::from(res.is_high_contrast);
-        uniform_bytes[20..24].copy_from_slice(&is_srgb.to_le_bytes());
-        uniform_bytes[24..28].copy_from_slice(&is_hc.to_le_bytes());
-        queue.write_buffer(&res.uniform_buffer, 0, &uniform_bytes);
-
         let inv_w = 1.0 / u32_to_f32(res.atlas.width.max(1));
         let inv_h = 1.0 / u32_to_f32(res.atlas.height.max(1));
-
-        res.vertex_upload_bytes.clear();
-        res.vertex_upload_bytes
-            .reserve(res.staging_vertices.len().saturating_mul(20));
-        for v in &res.staging_vertices {
-            GlyphVertex {
-                pos_px: v.pos_px,
-                uv: [v.uv[0] * inv_w, v.uv[1] * inv_h],
-                color_u32: v.color_u32,
-            }
-            .write_le_bytes(&mut res.vertex_upload_bytes);
+        let uniform_bytes = ClearTypeUniforms {
+            screen_size_px: [screen_w, screen_h],
+            inv_atlas_size: [inv_w, inv_h],
+            inv_gamma: 1.0 / cal.gamma,
+            enhanced_contrast: cal.enhanced_contrast,
+            clear_type_level: cal.clear_type_level,
+            is_srgb_target: u32::from(res.target_format.is_srgb()),
+            is_high_contrast: u32::from(res.is_high_contrast),
         }
-
-        res.index_upload_bytes.clear();
-        res.index_upload_bytes
-            .reserve(res.staging_indices.len().saturating_mul(4));
-        for idx in &res.staging_indices {
-            res.index_upload_bytes.extend_from_slice(&idx.to_le_bytes());
-        }
+        .to_le_bytes();
+        queue.write_buffer(&res.uniform_buffer, 0, &uniform_bytes);
 
         let needed_v_bytes = u64::try_from(res.vertex_upload_bytes.len()).unwrap_or(0);
         if needed_v_bytes > res.vertex_capacity_bytes {
@@ -1179,5 +1229,143 @@ mod tests {
         }
         drop(data);
         readback.unmap();
+    }
+
+    #[test]
+    fn multi_rect_shelf_wrap_dirty_tracking_and_coalescing() {
+        let mut atlas = GlyphAtlas::new(2048);
+        atlas.recreate_gpu_texture = false;
+
+        let glyph_rgba = vec![255_u8; 16 * 12 * 4];
+        // Two allocations on the first shelf merge into one tight rect.
+        let Some(e1) = atlas.allocate_and_copy(16, 10, 0, 0, &glyph_rgba) else {
+            assert_eq!(atlas.width, 0, "first glyph allocation failed unexpectedly");
+            return;
+        };
+        let Some(e2) = atlas.allocate_and_copy(12, 12, 0, 0, &glyph_rgba) else {
+            assert_eq!(
+                atlas.width, 0,
+                "second glyph allocation failed unexpectedly"
+            );
+            return;
+        };
+        assert_eq!(e1.y_px, e2.y_px);
+        assert_eq!(atlas.dirty_rects, vec![[0, 0, 16 + 1 + 12, 12]]);
+
+        // Force a shelf wrap by allocating a wide glyph that does not fit in remaining width.
+        let wide_w = atlas.width - 10;
+        let wide_rgba = vec![128_u8; usize::try_from(wide_w * 8 * 4).unwrap_or(0)];
+        let Some(e3) = atlas.allocate_and_copy(wide_w, 8, 0, 0, &wide_rgba) else {
+            assert_eq!(
+                atlas.width, 0,
+                "wrapped glyph allocation failed unexpectedly"
+            );
+            return;
+        };
+        assert_eq!(e3.x_px, 0);
+        assert_eq!(e3.y_px, 12 + ATLAS_PADDING);
+        assert_eq!(atlas.dirty_rects, vec![[0, 0, 29, 12], [0, 13, wide_w, 21]]);
+
+        // Wrap 15 more times so rect count exceeds MAX_DIRTY_RECTS (16) and coalesces to a y-band.
+        for _ in 0..15 {
+            let entry = atlas.allocate_and_copy(wide_w, 8, 0, 0, &wide_rgba);
+            assert!(entry.is_some());
+        }
+        assert_eq!(atlas.dirty_rects.len(), 1);
+        let band = atlas.dirty_rects[0];
+        assert_eq!(band[0], 0);
+        assert_eq!(band[1], 0);
+        assert_eq!(band[2], atlas.width);
+        assert!(band[3] >= 13 + 15 * 9);
+    }
+
+    #[test]
+    fn single_pass_uniform_and_vertex_packing_layout() {
+        let uniforms = ClearTypeUniforms {
+            screen_size_px: [1280.0, 720.0],
+            inv_atlas_size: [1.0 / 2048.0, 1.0 / 1024.0],
+            inv_gamma: 1.0 / 1.8,
+            enhanced_contrast: 0.5,
+            clear_type_level: 1.0,
+            is_srgb_target: 1,
+            is_high_contrast: 0,
+        };
+        let bytes = uniforms.to_le_bytes();
+        assert_eq!(bytes.len(), 48);
+        assert_eq!(&bytes[0..4], &1280.0_f32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &720.0_f32.to_le_bytes());
+        assert_eq!(&bytes[8..12], &(1.0_f32 / 2048.0).to_le_bytes());
+        assert_eq!(&bytes[12..16], &(1.0_f32 / 1024.0).to_le_bytes());
+        assert_eq!(&bytes[16..20], &(1.0_f32 / 1.8).to_le_bytes());
+        assert_eq!(&bytes[20..24], &0.5_f32.to_le_bytes());
+        assert_eq!(&bytes[24..28], &1.0_f32.to_le_bytes());
+        assert_eq!(&bytes[28..32], &1_u32.to_le_bytes());
+        assert_eq!(&bytes[32..36], &0_u32.to_le_bytes());
+        assert_eq!(&bytes[36..48], &[0_u8; 12]);
+
+        let verts = pack_quad_vertices(
+            10.0,
+            20.0,
+            22.0,
+            36.0,
+            64.0,
+            128.0,
+            76.0,
+            144.0,
+            0x1122_3344,
+        );
+        assert_eq!(verts.len(), 80);
+        // Vertex 0: (10, 20), uv (64, 128), color
+        assert_eq!(&verts[0..4], &10.0_f32.to_le_bytes());
+        assert_eq!(&verts[4..8], &20.0_f32.to_le_bytes());
+        assert_eq!(&verts[8..12], &64.0_f32.to_le_bytes());
+        assert_eq!(&verts[12..16], &128.0_f32.to_le_bytes());
+        assert_eq!(&verts[16..20], &0x1122_3344_u32.to_le_bytes());
+        // Vertex 2: (22, 36), uv (76, 144)
+        assert_eq!(&verts[40..44], &22.0_f32.to_le_bytes());
+        assert_eq!(&verts[44..48], &36.0_f32.to_le_bytes());
+        assert_eq!(&verts[48..52], &76.0_f32.to_le_bytes());
+        assert_eq!(&verts[52..56], &144.0_f32.to_le_bytes());
+
+        let indices = pack_quad_indices(8);
+        assert_eq!(indices.len(), 24);
+        let decoded: Vec<u32> = indices
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(decoded, vec![8, 9, 10, 8, 10, 11]);
+    }
+
+    #[test]
+    fn atlas_clear_retains_height_above_85_percent() {
+        let mut atlas = GlyphAtlas::new(4096);
+        atlas.recreate_gpu_texture = false;
+        assert_eq!(atlas.height, INITIAL_ATLAS_HEIGHT);
+
+        let row_h = 500_u32;
+        let row_w = atlas.width;
+        let rgba = vec![200_u8; usize::try_from(row_w * row_h * 4).unwrap_or(0)];
+        // Fill past 85% of max_height (4096 * 0.85 = 3481.6) so atlas grows up to 4096.
+        for _ in 0..7 {
+            let entry = atlas.allocate_and_copy(row_w, row_h, 0, 0, &rgba);
+            assert!(entry.is_some());
+        }
+        assert_eq!(atlas.height, 4096);
+        assert!(atlas.fill_ratio() > 0.85);
+
+        // Simulate finish_prepare resetting recreate_gpu_texture before next frame's clear.
+        atlas.recreate_gpu_texture = false;
+        atlas.dirty_rects.clear();
+        atlas.clear();
+
+        assert_eq!(atlas.height, 4096);
+        assert_eq!(atlas.fill_ratio(), 0.0);
+        assert!(atlas.entries.is_empty());
+        assert!(!atlas.recreate_gpu_texture);
+        assert_eq!(atlas.dirty_rects, vec![[0, 0, atlas.width, 4096]]);
+        assert_eq!(
+            atlas.pixels.len(),
+            usize::try_from(atlas.width * 4096 * 4).unwrap_or(0)
+        );
     }
 }
