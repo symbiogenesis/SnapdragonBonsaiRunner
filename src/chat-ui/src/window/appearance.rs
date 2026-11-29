@@ -81,7 +81,7 @@ pub(super) fn accent_color(visuals: &egui::Visuals) -> Color32 {
     } else if visuals.dark_mode {
         visuals.selection.bg_fill
     } else {
-        Color32::from_rgb(54, 112, 64)
+        Color32::from_rgb(42, 108, 60)
     }
 }
 
@@ -93,14 +93,14 @@ pub(super) fn card_shadow(visuals: &egui::Visuals) -> egui::Shadow {
             offset: [0, 1],
             blur: 8,
             spread: 0,
-            color: Color32::from_black_alpha(44),
+            color: Color32::from_black_alpha(36),
         }
     } else {
         egui::Shadow {
             offset: [0, 1],
             blur: 6,
             spread: 0,
-            color: Color32::from_black_alpha(14),
+            color: Color32::from_black_alpha(10),
         }
     }
 }
@@ -311,13 +311,7 @@ pub(super) fn is_high_contrast(visuals: &egui::Visuals) -> bool {
 }
 
 pub(super) fn accent_dot_color(visuals: &egui::Visuals) -> Color32 {
-    if is_high_contrast(visuals) {
-        visuals.text_color()
-    } else if visuals.dark_mode {
-        visuals.selection.bg_fill
-    } else {
-        visuals.selection.stroke.color
-    }
+    accent_color(visuals)
 }
 
 pub(super) fn apply_primary_button_visuals(visuals: &mut egui::Visuals) {
@@ -342,46 +336,46 @@ pub(super) fn apply_primary_button_visuals(visuals: &mut egui::Visuals) {
         [
             (
                 &mut visuals.widgets.noninteractive,
-                Color32::from_rgb(154, 182, 150),
-                Color32::from_rgb(154, 182, 150),
+                Color32::from_rgb(236, 236, 236),
+                Color32::from_rgb(236, 236, 236),
             ),
             (
                 &mut visuals.widgets.inactive,
-                Color32::from_rgb(154, 182, 150),
-                Color32::from_rgb(166, 194, 162),
+                Color32::from_rgb(236, 236, 236),
+                Color32::from_rgb(236, 236, 236),
             ),
             (
                 &mut visuals.widgets.hovered,
-                Color32::from_rgb(170, 197, 166),
-                Color32::from_rgb(192, 216, 188),
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(255, 255, 255),
             ),
             (
                 &mut visuals.widgets.active,
-                Color32::from_rgb(138, 168, 134),
-                Color32::from_rgb(192, 216, 188),
+                Color32::from_rgb(212, 212, 212),
+                Color32::from_rgb(212, 212, 212),
             ),
         ]
     } else {
         [
             (
                 &mut visuals.widgets.noninteractive,
-                Color32::from_rgb(203, 222, 191),
-                Color32::from_rgb(186, 206, 175),
+                Color32::from_rgb(24, 24, 24),
+                Color32::from_rgb(24, 24, 24),
             ),
             (
                 &mut visuals.widgets.inactive,
-                Color32::from_rgb(203, 222, 191),
-                Color32::from_rgb(176, 198, 164),
+                Color32::from_rgb(24, 24, 24),
+                Color32::from_rgb(24, 24, 24),
             ),
             (
                 &mut visuals.widgets.hovered,
-                Color32::from_rgb(190, 213, 177),
-                Color32::from_rgb(132, 160, 122),
+                Color32::from_rgb(46, 46, 46),
+                Color32::from_rgb(46, 46, 46),
             ),
             (
                 &mut visuals.widgets.active,
-                Color32::from_rgb(176, 202, 162),
-                Color32::from_rgb(92, 124, 88),
+                Color32::from_rgb(68, 68, 68),
+                Color32::from_rgb(68, 68, 68),
             ),
         ]
     };
@@ -397,87 +391,87 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
     let mut visuals = theme.default_visuals();
     visuals.handle_shape = egui::style::HandleShape::Circle;
     if theme == egui::Theme::Dark {
-        visuals.panel_fill = Color32::from_rgb(18, 22, 21);
-        visuals.window_fill = Color32::from_rgb(23, 29, 27);
-        visuals.extreme_bg_color = Color32::from_rgb(26, 33, 30);
-        visuals.faint_bg_color = Color32::from_rgb(33, 42, 38);
-        visuals.code_bg_color = Color32::from_rgb(37, 47, 42);
-        visuals.weak_text_color = Some(Color32::from_rgb(158, 171, 160));
-        visuals.selection.bg_fill = Color32::from_rgb(154, 182, 150);
-        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(17, 31, 21));
+        visuals.panel_fill = Color32::from_rgb(33, 33, 33);
+        visuals.window_fill = Color32::from_rgb(23, 23, 23);
+        visuals.extreme_bg_color = Color32::from_rgb(38, 38, 38);
+        visuals.faint_bg_color = Color32::from_rgb(47, 47, 47);
+        visuals.code_bg_color = Color32::from_rgb(24, 24, 24);
+        visuals.weak_text_color = Some(Color32::from_rgb(168, 168, 168));
+        visuals.selection.bg_fill = Color32::from_rgb(154, 196, 158);
+        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(15, 26, 17));
         visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(50, 62, 56));
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 43);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 53, 47);
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(66, 80, 72));
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 63, 56);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 71, 62);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(98, 122, 104));
-        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 77, 66);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(66, 85, 71);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(144, 174, 142));
-        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 63, 56);
-        visuals.widgets.open.bg_fill = Color32::from_rgb(56, 71, 62);
-        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
-        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(52, 64, 58));
+            egui::Stroke::new(1.0, Color32::from_rgb(56, 56, 56));
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 44, 44);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(48, 48, 48);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(62, 62, 62));
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 56, 56);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(60, 60, 60);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(82, 82, 82));
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(68, 68, 68);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(72, 72, 72);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(116, 116, 116));
+        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(56, 56, 56);
+        visuals.widgets.open.bg_fill = Color32::from_rgb(60, 60, 60);
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(76, 76, 76));
+        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(56, 56, 56));
         visuals.window_shadow = egui::Shadow {
             offset: [0, 8],
             blur: 24,
             spread: 0,
-            color: Color32::from_black_alpha(120),
+            color: Color32::from_black_alpha(100),
+        };
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(76),
+        };
+        visuals.hyperlink_color = Color32::from_rgb(142, 202, 150);
+        visuals.warn_fg_color = Color32::from_rgb(232, 182, 92);
+        visuals.error_fg_color = Color32::from_rgb(246, 145, 145);
+        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(236, 236, 236));
+    } else {
+        visuals.panel_fill = Color32::from_rgb(255, 255, 255);
+        visuals.window_fill = Color32::from_rgb(249, 249, 249);
+        visuals.extreme_bg_color = Color32::from_rgb(255, 255, 255);
+        visuals.faint_bg_color = Color32::from_rgb(243, 243, 243);
+        visuals.code_bg_color = Color32::from_rgb(245, 245, 245);
+        visuals.weak_text_color = Some(Color32::from_rgb(102, 102, 102));
+        visuals.selection.bg_fill = Color32::from_rgb(24, 24, 24);
+        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(255, 255, 255));
+        visuals.widgets.noninteractive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(229, 229, 229));
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(242, 242, 242);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(238, 238, 238);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(220, 220, 220));
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(232, 232, 232);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(228, 228, 228);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(198, 198, 198));
+        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(220, 220, 220);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(216, 216, 216);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(164, 164, 164));
+        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(232, 232, 232);
+        visuals.widgets.open.bg_fill = Color32::from_rgb(228, 228, 228);
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(198, 198, 198));
+        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(229, 229, 229));
+        visuals.window_shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(22),
         };
         visuals.popup_shadow = egui::Shadow {
             offset: [0, 4],
             blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(14),
         };
-        visuals.hyperlink_color = Color32::from_rgb(154, 198, 152);
-        visuals.warn_fg_color = Color32::from_rgb(232, 182, 92);
-        visuals.error_fg_color = Color32::from_rgb(246, 145, 145);
-        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(154, 182, 150));
-    } else {
-        visuals.panel_fill = Color32::from_rgb(250, 248, 242);
-        visuals.window_fill = Color32::from_rgb(243, 241, 233);
-        visuals.extreme_bg_color = Color32::from_rgb(255, 254, 250);
-        visuals.faint_bg_color = Color32::from_rgb(237, 241, 231);
-        visuals.code_bg_color = Color32::from_rgb(230, 236, 224);
-        visuals.weak_text_color = Some(Color32::from_rgb(84, 96, 83));
-        visuals.selection.bg_fill = Color32::from_rgb(203, 222, 191);
-        visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(28, 54, 31));
-        visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(208, 214, 200));
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 235, 224);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(225, 231, 217);
-        visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(186, 196, 178));
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(219, 229, 210);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(214, 226, 204);
-        visuals.widgets.hovered.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
-        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(202, 219, 191);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(196, 216, 184);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(92, 124, 88));
-        visuals.widgets.open.weak_bg_fill = Color32::from_rgb(219, 229, 210);
-        visuals.widgets.open.bg_fill = Color32::from_rgb(214, 226, 204);
-        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
-        visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(210, 215, 202));
-        visuals.window_shadow = egui::Shadow {
-            offset: [0, 8],
-            blur: 22,
-            spread: 0,
-            color: Color32::from_black_alpha(26),
-        };
-        visuals.popup_shadow = egui::Shadow {
-            offset: [0, 4],
-            blur: 12,
-            spread: 0,
-            color: Color32::from_black_alpha(18),
-        };
-        visuals.hyperlink_color = Color32::from_rgb(36, 102, 56);
+        visuals.hyperlink_color = Color32::from_rgb(32, 106, 56);
         visuals.warn_fg_color = Color32::from_rgb(130, 77, 15);
         visuals.error_fg_color = Color32::from_rgb(164, 48, 48);
-        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(56, 94, 58));
+        visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(23, 23, 23));
     }
     visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     visuals.slider_trailing_fill = true;
@@ -494,11 +488,11 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
     // instead, so selected controls can use their own foreground/background pair.
     let (ink, strong_ink) = if theme == egui::Theme::Dark {
         (
-            Color32::from_rgb(224, 231, 225),
-            Color32::from_rgb(242, 247, 242),
+            Color32::from_rgb(236, 236, 236),
+            Color32::from_rgb(249, 249, 249),
         )
     } else {
-        (Color32::from_rgb(38, 48, 40), Color32::from_rgb(20, 29, 22))
+        (Color32::from_rgb(23, 23, 23), Color32::from_rgb(13, 13, 13))
     };
     visuals.widgets.noninteractive.fg_stroke.color = ink;
     visuals.widgets.inactive.fg_stroke.color = ink;
