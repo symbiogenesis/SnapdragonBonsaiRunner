@@ -12,9 +12,6 @@ use std::{
 const MAX_BYTES: u64 = 4_096;
 static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::STRONG_FAMILY));
 static SEMIBOLD_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::SEMIBOLD_FAMILY));
-static ITALIC_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::ITALIC_FAMILY));
-static STRONG_ITALIC_FAMILY: LazyLock<Arc<str>> =
-    LazyLock::new(|| Arc::from(fonts::STRONG_ITALIC_FAMILY));
 
 fn strong_font_ready_id() -> egui::Id {
     egui::Id::unique("bonsai-strong-font-ready")
@@ -39,28 +36,8 @@ pub(super) fn strong_font(ctx: &egui::Context, size: f32) -> FontId {
     named_font_or_proportional(ctx, &STRONG_FAMILY, size)
 }
 
-#[allow(
-    dead_code,
-    reason = "Exposed alongside strong_font for medium-weight UI labels."
-)]
 pub(super) fn semibold_font(ctx: &egui::Context, size: f32) -> FontId {
     named_font_or_proportional(ctx, &SEMIBOLD_FAMILY, size)
-}
-
-#[allow(
-    dead_code,
-    reason = "Exposed for true native italic labels across controls."
-)]
-pub(super) fn italic_font(ctx: &egui::Context, size: f32) -> FontId {
-    named_font_or_proportional(ctx, &ITALIC_FAMILY, size)
-}
-
-#[allow(
-    dead_code,
-    reason = "Exposed for true native bold-italic labels across controls."
-)]
-pub(super) fn strong_italic_font(ctx: &egui::Context, size: f32) -> FontId {
-    named_font_or_proportional(ctx, &STRONG_ITALIC_FAMILY, size)
 }
 
 pub(super) fn has_native_italics() -> bool {

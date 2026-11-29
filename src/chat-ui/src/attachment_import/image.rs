@@ -263,11 +263,8 @@ fn bgrx_stride_to_rgba_validated(src: &[u8], layout: &BgrxLayout) -> Result<Vec<
     Ok(out)
 }
 
-#[allow(
-    dead_code,
-    reason = "Used by video frame worker, 1:1 pass-through, and unit tests."
-)]
-pub(super) fn bgrx_stride_to_rgba(
+#[cfg(test)]
+fn bgrx_stride_to_rgba(
     src: &[u8],
     width: u32,
     height: u32,
@@ -278,10 +275,6 @@ pub(super) fn bgrx_stride_to_rgba(
 }
 
 /// Converts stride-padded BGRX pixels and box-downscales directly to RGBA without a full-resolution intermediate buffer.
-#[allow(
-    dead_code,
-    reason = "Used by AppContainer video frame worker on Windows and unit tests."
-)]
 pub(super) fn downscale_bgrx_stride_to_rgba(
     src: &[u8],
     src_w: u32,
@@ -298,7 +291,6 @@ pub(super) fn downscale_bgrx_stride_to_rgba(
     box_downscale::<true>(&dims, |sy| bgrx_row_pixels(src, &layout, sy))
 }
 
-#[allow(dead_code, reason = "Used by AppContainer worker and unit tests.")]
 pub(super) fn encode_rgba_png(
     rgba: &[u8],
     width: u32,

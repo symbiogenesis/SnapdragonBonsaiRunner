@@ -124,7 +124,6 @@ pub(super) fn import_media(
     )
 }
 
-#[allow(dead_code, reason = "Used across host pipe reader and unit tests.")]
 fn read_packet_and_eof(
     read: &mut impl Read,
     name: &str,
@@ -142,8 +141,7 @@ fn read_packet_and_eof(
     Ok(attachment)
 }
 
-#[allow(dead_code, reason = "Used across host pipe reader and unit tests.")]
-pub(super) fn read_packet(
+fn read_packet(
     read: &mut impl Read,
     name: &str,
     expected_kind: MediaKind,
@@ -244,7 +242,6 @@ pub(super) fn read_packet(
     }
 }
 
-#[allow(dead_code, reason = "Used across host pipe reader and unit tests.")]
 fn read_length_prefixed_png(
     read: &mut impl Read,
     max_edge: u32,
@@ -266,7 +263,6 @@ fn read_length_prefixed_png(
     Ok(png)
 }
 
-#[allow(dead_code, reason = "Used across host pipe reader and unit tests.")]
 fn read_frame_png(
     read: &mut impl Read,
     expected_w: u32,

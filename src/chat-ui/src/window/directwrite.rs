@@ -673,10 +673,7 @@ struct RewrittenTextParts {
     underlines: Vec<Shape>,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "Public-to-module wrapper used in unit tests.")
-)]
+#[cfg(test)]
 struct RewrittenTextOutput {
     bg_mesh: epaint::Mesh,
     callback_rect: Rect,
@@ -685,13 +682,7 @@ struct RewrittenTextOutput {
     underlines: Vec<Shape>,
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Used directly by unit tests for single-shape rewrite checks."
-    )
-)]
+#[cfg(test)]
 #[allow(
     clippy::too_many_arguments,
     reason = "Pure rewrite helper isolates shape transformation from GPU resource locking."
@@ -738,13 +729,7 @@ fn rewrite_text_shape(
     Some(Shape::Vec(out))
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Used directly by unit tests to inspect callback output."
-    )
-)]
+#[cfg(test)]
 #[allow(
     clippy::too_many_arguments,
     reason = "Pure text decomposition helper captures all immutable frame inputs cleanly."

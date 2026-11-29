@@ -1049,13 +1049,7 @@ impl Message {
         response.clicked()
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "Convenience layout entry point is exercised by unit tests."
-        )
-    )]
+    #[cfg(test)]
     fn layout(
         &mut self,
         ui: &egui::Ui,
