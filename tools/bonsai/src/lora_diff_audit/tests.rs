@@ -1395,6 +1395,10 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
     assert_eq!(lock_res["lock"]["targetCount"], 2);
     assert_eq!(lock_res["lock"]["dtype"], "f16");
     assert_eq!(lock_res["lock"]["envelope"], "npu-friendly");
+    assert_eq!(
+        lock_res["lock"]["baseModelSha256"],
+        bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256()
+    );
     assert_eq!(lock_res["lock"]["defaultEnabled"], true);
     assert_eq!(lock_res["lock"]["defaultScaleTenths"], 10);
 
@@ -1404,8 +1408,11 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
     } else {
         Path::new("/tmp/swift-data")
     };
-    let artifact = bonsai_cpu_policy::daisyrose_lora_artifact_from_lock(dummy_data, &lock_raw)
-        .map_err(|e| e.to_string())?;
+    let artifact = bonsai_cpu_policy::DaisyRoseLoraArtifact::for_bonsai25_lock(
+        dummy_data,
+        bonsai_cpu_policy::Bonsai25Variant::Pq2,
+        &lock_raw,
+    )?;
     assert_eq!(artifact.sha256, written.sha256);
     assert_eq!(artifact.effective_default_scale_tenths(), 10);
 
@@ -1427,6 +1434,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
         "adapterPath": candidate_gguf,
         "outputPath": gh_rel_lock_path,
         "lockSource": gh_rel_source,
+        "baseModel": "swift-pq2",
         "defaultEnabled": true,
         "defaultScaleTenths": 10
     }))?;
@@ -1503,6 +1511,7 @@ fn dr_g2_plan_and_score_enforce_all_four_gates_fail_closed() -> crate::Result<()
         "schemaVersion": 1,
         "operation": "dr-g2-plan",
         "screenConfig": {
+            "baseModel": "swift-pq2",
             "candidateAdapterSha256": cand_sha,
             "candidateMaxRank": 16,
             "candidateTargetCount": 128
@@ -2295,17 +2304,14 @@ fn reallocate_ranks_equal_byte_kl_fisher_knapsack_and_split_disjointness() -> cr
         .as_str()
         .ok_or("Missing baseModelSha256.")?
         .to_owned();
-    let orca_sha = plan["contract"]["orcaAdapterSha256"]
-        .as_str()
-        .ok_or("Missing orcaAdapterSha256.")?
-        .to_owned();
     let make_evidence = |train: &Value, coding_digest: &str| {
         json!({
             "schemaVersion": 1,
             "contractSha256": contract_sha,
+            "baseModel": plan["evidenceTemplate"]["baseModel"],
             "baseModelSha256": base_sha,
-            "orcaAdapterSha256": orca_sha,
-            "orcaScale": 1.3,
+            "orcaAdapterSha256": plan["evidenceTemplate"]["orcaAdapterSha256"],
+            "orcaScale": plan["evidenceTemplate"]["orcaScale"],
             "candidateAdapterSha256": cand_sha,
             "candidateMaxRank": 32,
             "candidateTargetCount": 2,

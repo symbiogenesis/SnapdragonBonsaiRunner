@@ -29,7 +29,6 @@ const MULTIMODAL_DEFAULT_CATEGORY: &str = "multimodal";
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum BaseModelProfile {
-    #[default]
     #[serde(rename = "swift-pq2")]
     SwiftPq2,
     #[serde(rename = "nariq-2.5bpw")]
@@ -38,6 +37,7 @@ pub(super) enum BaseModelProfile {
     Nariq3_0Bpw,
     #[serde(rename = "nariq-2.0bpw")]
     Nariq2_0Bpw,
+    #[default]
     #[serde(rename = "bonsai-2.5-pq2")]
     Bonsai25Pq2,
     #[serde(rename = "bonsai-2.5-ptq1")]
@@ -523,7 +523,7 @@ pub(super) fn run_generate_lock(request: &Request) -> crate::Result<Value> {
         }
     }
 
-    let base_profile = request.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
+    let base_profile = request.base_model.unwrap_or_default();
     let base_model_sha256 = base_profile.base_model_sha256()?;
     let lock = bonsai_cpu_policy::DaisyRoseLoraLock {
         schema_version: 1,
@@ -722,7 +722,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         .screen_config
         .as_ref()
         .and_then(|cfg| cfg.base_model)
-        .unwrap_or(BaseModelProfile::SwiftPq2);
+        .unwrap_or_default();
     let include_orca_override = request
         .screen_config
         .as_ref()
@@ -851,7 +851,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
             "zeroScaleResponseSha256": "COPY_ZERO_SCALE_RESPONSE_SHA256"
         }]
     });
-    if base_profile.is_nariq() {
+    if base_profile != BaseModelProfile::SwiftPq2 {
         evidence_template["baseModel"] = json!(base_profile);
     }
     if include_multimodal {
@@ -942,6 +942,7 @@ pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result
     if !crate::identity::is_lower_hex(&evidence.contract_sha256, 64) {
         return Err("DR-G2 evidence contractSha256 must be a lowercase 64-hex SHA-256.".into());
     }
+    // V1 Swift evidence omitted the profile when hashing the contract.
     let profile = evidence.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
     let expected_base_sha = profile.base_model_sha256()?;
     if evidence.base_model_sha256 != expected_base_sha {
@@ -2236,23 +2237,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::run;
-    use super::BaseModelProfile;
+    use super::{BaseModelProfile, DrG2Evidence, validate_evidence_header};
     use crate::bounded_input::ScratchDir;
 
     #[test]
     fn dr_g2_plan_preserves_swift_pq2_contract_sha256_backward_compatibility() -> crate::Result<()>
     {
         let cand_sha = "1b850494b8759e24c511aac39621db3e88a4d708a075012b47dca2682001c569";
-        let default_plan = run(json!({
-            "schemaVersion": 1,
-            "operation": "dr-g2-plan",
-            "screenConfig": {
-                "candidateAdapterSha256": cand_sha,
-                "candidateMaxRank": 16,
-                "candidateTargetCount": 128,
-                "scaleGrid": [0.0, 0.5, 1.0, 1.5, 2.0]
-            }
-        }))?;
         let explicit_swift_plan = run(json!({
             "schemaVersion": 1,
             "operation": "dr-g2-plan",
@@ -2266,19 +2257,43 @@ mod tests {
             }
         }))?;
         assert_eq!(
-            default_plan["contractSha256"],
+            explicit_swift_plan["contractSha256"],
             "963b26d9cb7d2e5dcba0cf4e3b5290706594f7e89dac7f0cfbb8a6661dc39413"
         );
-        assert_eq!(
-            explicit_swift_plan["contractSha256"],
-            default_plan["contractSha256"]
-        );
-        assert!(default_plan["contract"].get("baseModel").is_none());
+        assert!(explicit_swift_plan["contract"].get("baseModel").is_none());
         assert!(
-            default_plan["contract"]["thresholds"]
+            explicit_swift_plan["evidenceTemplate"]
+                .get("baseModel")
+                .is_none()
+        );
+        assert!(
+            explicit_swift_plan["contract"]["thresholds"]
                 .get("requireMultimodalVisualPreservation")
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dr_g2_plan_defaults_to_an_adapter_free_bonsai25_pq2_and_scores_its_header()
+    -> crate::Result<()> {
+        let mut request = json!({"schemaVersion": 1, "operation": "dr-g2-plan"});
+        let plan = run(request.clone())?;
+        request["screenConfig"] = json!({"baseModel": "bonsai-2.5-pq2", "includeOrca": false});
+        assert_eq!(plan, run(request)?);
+        assert_eq!(plan["contract"]["baseModel"], "bonsai-2.5-pq2");
+        assert_eq!(
+            plan["contract"]["baseModelSha256"],
+            bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256()
+        );
+        assert_eq!(plan["contract"]["orcaAdapterSha256"], Value::Null);
+        assert_eq!(plan["contract"]["orcaScale"], 0.0);
+        assert_eq!(plan["evidenceTemplate"]["baseModel"], "bonsai-2.5-pq2");
+
+        let mut evidence = plan["evidenceTemplate"].clone();
+        evidence["candidateAdapterSha256"] = json!("ab".repeat(32));
+        let evidence: DrG2Evidence = serde_json::from_value(evidence).map_err(|e| e.to_string())?;
+        assert_eq!(validate_evidence_header(&evidence)?, "policy-and-grid");
         Ok(())
     }
 
@@ -2598,19 +2613,16 @@ mod tests {
             .as_str()
             .ok_or("Missing baseModelSha256.")?
             .to_owned();
-        let orca_sha = plan["contract"]["orcaAdapterSha256"]
-            .as_str()
-            .ok_or("Missing orcaAdapterSha256.")?
-            .to_owned();
         let train_sha = "99".repeat(32);
 
         let unreviewed_evidence = json!({
             "schemaVersion": 1,
             "includeMultimodalChecks": true,
             "contractSha256": plan["contractSha256"],
+            "baseModel": plan["evidenceTemplate"]["baseModel"],
             "baseModelSha256": base_sha,
-            "orcaAdapterSha256": orca_sha,
-            "orcaScale": 1.3,
+            "orcaAdapterSha256": plan["evidenceTemplate"]["orcaAdapterSha256"],
+            "orcaScale": plan["evidenceTemplate"]["orcaScale"],
             "candidateAdapterSha256": cand_sha,
             "candidateMaxRank": 16,
             "candidateTargetCount": 128,

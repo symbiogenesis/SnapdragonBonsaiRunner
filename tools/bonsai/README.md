@@ -159,13 +159,16 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   and `133.3 MiB` `r = 32` GitHub Release assets without Hugging Face tokens),
   rejects synthetic fixtures with `defaultEnabled: true`, round-trips through
   `bonsai-cpu-policy`, and writes a candidate DaisyRose lock at fresh external
-  `outputPath`.
+  `outputPath`. An omitted `baseModel` binds to `bonsai-2.5-pq2`.
 - `"dr-g2-plan"` / `"dr-g2-score"`: emits the canonical `DR-G2` three-way
-  screen contract/template (`screenConfig`: `baseModel` in `"swift-pq2"`,
-  `"nariq-2.5bpw"`, `"nariq-3.0bpw"`, `"nariq-2.0bpw"`, where NariQ requires
-  `orcaAdapterSha256: null` and `orcaScale: 0.0`; `includeMultimodalChecks`;
-  `candidateAdapterSha256`; `candidateMaxRank`; `candidateTargetCount`;
-  `scaleGrid`; plus optional `outputPath`) and scores `evidencePath` fail-closed
+  screen contract and template. `screenConfig.baseModel` defaults to
+  `"bonsai-2.5-pq2"` and also accepts `"bonsai-2.5-ptq1"`, `"nariq-2.5bpw"`,
+  `"nariq-3.0bpw"`, `"nariq-2.0bpw"`, and historical `"swift-pq2"`.
+  The default baseline has `orcaAdapterSha256: null` and `orcaScale: 0.0`.
+  In existing evidence, an omitted `baseModel` identifies historical Swift PQ2.
+  The planner accepts `includeMultimodalChecks`, `candidateAdapterSha256`,
+  `candidateMaxRank`, `candidateTargetCount`, `scaleGrid`, and optional
+  `outputPath`. The scorer checks `evidencePath` fail-closed
   across capability gain, Thinking-ON `<= 1.10x` anti-looping, Thinking-OFF
   creative/Orca non-regression, optional `Selective-RL` `multimodalPrompts`
   (`visualGroundingPreserved` / `>= 3.0` floor), split disjointness, and
@@ -179,7 +182,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `humanReviewed: true` scores into `outputPath`, and scores fail-closed via
   `dr-g2-score`.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
-  `modelPath`, optional `orcaAdapterPath`, `candidateAdapterPath`, `baseModel`,
+  `modelPath`, `candidateAdapterPath`, `baseModel` defaulting to `bonsai-2.5-pq2`,
+  `orcaAdapterPath` for a legacy server with an explicit `baseModel`,
   `selectedScale`, `scaleGrid`, `candidateMaxRank`, `candidateTargetCount`,
   `rowWorkers`, `kvCache`, `contextTokens`, `cpuPrefillTokens`, `placement`,
   `timeBudgetSeconds` in `30..=900`, `responsesOutputPath`, optional
