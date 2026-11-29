@@ -89,7 +89,6 @@ fn package_identity(value: &Value, revision: &str, run: &str, attempt: &str) -> 
 
 struct Bridge {
     hard_deadline: u64,
-    work_deadline: u64,
     hard_seconds: u64,
     case_seconds: u64,
     elapsed_seconds: f64,
@@ -132,7 +131,6 @@ fn bridge(limits: &Value, snapshot: u64, now: u64, frequency: u64) -> crate::Res
     let elapsed_seconds = (now - snapshot) as f64 / frequency as f64;
     Ok(Bridge {
         hard_deadline: deadline(hard)?,
-        work_deadline: deadline(case)?,
         hard_seconds,
         case_seconds,
         elapsed_seconds,
@@ -232,7 +230,6 @@ mod tests {
         let limits = json!({"HardLimitSeconds":150,"CaseBudgetSeconds":140,"OwnerDeadlineApplied":true,"OwnerElapsedSeconds":0.25,"OwnerWorkSeconds":140,"OwnerProcessExitReserveSeconds":10,"PreparationElapsedSeconds":0.5});
         let result = bridge(&limits, 1000, 1001, 100)?;
         assert_eq!(result.hard_deadline, 16_000);
-        assert_eq!(result.work_deadline, 15_000);
         assert_eq!(result.hard_seconds, 149);
         assert_eq!(result.case_seconds, 139);
         let mut report = json!({});
