@@ -196,6 +196,16 @@ pub(super) fn is_high_contrast(visuals: &egui::Visuals) -> bool {
         && visuals.extreme_bg_color == visuals.panel_fill
 }
 
+pub(super) fn accent_dot_color(visuals: &egui::Visuals) -> Color32 {
+    if is_high_contrast(visuals) {
+        visuals.text_color()
+    } else if visuals.dark_mode {
+        visuals.selection.bg_fill
+    } else {
+        visuals.selection.stroke.color
+    }
+}
+
 pub(super) fn apply_primary_button_visuals(visuals: &mut egui::Visuals) {
     let text_color = visuals.selection.stroke.color;
     if is_high_contrast(visuals) {

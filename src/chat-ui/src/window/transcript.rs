@@ -802,16 +802,9 @@ impl Transcript {
         ui.painter()
             .add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
         let response = ui
-            .place(
-                rect,
-                egui::Button::new(())
-                    .min_size(size)
-                    .corner_radius(18)
-                    .stroke(ui.visuals().window_stroke),
-            )
+            .place(rect, egui::Button::new(()).min_size(size).corner_radius(18))
             .accessible_name("Latest")
-            .on_hover_text("Jump to the latest message")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_text("Jump to the latest message");
         let center = response.rect.center();
         let stroke = ui.style().interact(&response).fg_stroke;
         let painter = ui.painter_at(response.rect);

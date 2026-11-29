@@ -90,7 +90,6 @@ impl Row<'_> {
                             button.right_text(())
                         };
                         ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT], button)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                     })
                     .inner;
                 if response.on_hover_text(&self.conversation.title).clicked() {
@@ -181,7 +180,7 @@ pub(super) fn search_field(
     let stroke_color = if focused {
         ui.visuals().widgets.active.bg_stroke.color
     } else {
-        ui.visuals().widgets.noninteractive.bg_stroke.color
+        ui.visuals().widgets.inactive.bg_stroke.color
     };
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)

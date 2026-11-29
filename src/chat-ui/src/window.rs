@@ -2607,8 +2607,8 @@ impl State {
             egui::Margin {
                 left: 0,
                 right: 0,
-                top: 8,
-                bottom: 0,
+                top: 10,
+                bottom: 2,
             },
             true,
             |ui| self.sidebar_footer(ui),
@@ -2621,11 +2621,9 @@ impl State {
                 self.model.workspace_available(),
                 egui::Button::new(RichText::new("+ New conversation").strong())
                     .min_size(egui::vec2(ui.available_width(), 44.0))
-                    .corner_radius(10)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                    .corner_radius(10),
             )
             .on_hover_text("Start fresh · Ctrl+N")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             self.new_chat();
@@ -2635,8 +2633,7 @@ impl State {
     }
 
     fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         ui.horizontal(|ui| {
             if ui.ctx().content_rect().width() >= navigation::DOCK_THRESHOLD {
                 self.navigation_button(ui, false);
@@ -2645,23 +2642,25 @@ impl State {
                 .updates
                 .as_ref()
                 .is_some_and(updates::Updates::available);
+            let settings_icon = egui::Atom::paint(egui::Vec2::splat(14.0), |ui, args| {
+                paint_settings_icon(ui, args.rect, args.fallback_text_color);
+            });
             let response = ui
-                .add_sized(
-                    [ui.available_width(), 36.0],
-                    egui::Button::new("Settings")
-                        .corner_radius(8)
-                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                .add(
+                    egui::Button::new((settings_icon, "Settings"))
+                        .gap(7.0)
+                        .min_size(egui::vec2(ui.available_width(), 36.0))
+                        .corner_radius(8),
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .accessible_name(if pending {
                     "Settings, update pending"
                 } else {
                     "Settings"
                 });
             if pending {
-                let center = egui::pos2(response.rect.right() - 12.0, response.rect.top() + 10.0);
+                let center = egui::pos2(response.rect.right() - 14.0, response.rect.center().y);
                 ui.painter()
-                    .circle_filled(center, 4.0, ui.visuals().selection.stroke.color);
+                    .circle_filled(center, 3.5, appearance::accent_dot_color(ui.visuals()));
             }
             let response = response.on_hover_text(if pending {
                 "Settings · update pending"
@@ -2676,7 +2675,6 @@ impl State {
                 });
             }
         });
-        ui.add_space(4.0);
         self.sidebar_status(ui);
     }
 
@@ -2926,11 +2924,9 @@ impl State {
                 if ui
                     .add(
                         egui::Button::new(title)
-                            .min_size(egui::vec2(280.0, 42.0))
-                            .corner_radius(12)
-                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                            .min_size(egui::vec2(ui.available_width().min(280.0), 42.0))
+                            .corner_radius(12),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     prompt.clone_into(&mut self.input);
@@ -3295,6 +3291,40 @@ impl State {
                 } => self.start_image_export(&ctx, svg.into_arc(), suggested_stem),
             }
         }
+    }
+}
+
+fn paint_settings_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
+    const DIRECTIONS: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (0.0, 1.0),
+        (
+            -std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (-1.0, 0.0),
+        (
+            -std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (0.0, -1.0),
+        (
+            std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        ),
+    ];
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    painter.circle_stroke(center, 2.2, egui::Stroke::new(1.25, color));
+    painter.circle_stroke(center, 4.6, egui::Stroke::new(1.25, color));
+    let tooth_stroke = egui::Stroke::new(1.5, color);
+    for (dx, dy) in DIRECTIONS {
+        let dir = egui::vec2(dx, dy);
+        painter.line_segment([center + dir * 4.6, center + dir * 6.3], tooth_stroke);
     }
 }
 

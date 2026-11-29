@@ -351,77 +351,99 @@ impl Search {
         }
         let accepts_input =
             ui.is_enabled() && ui.memory(|memory| memory.allows_interaction(ui.layer_id()));
-        ui.horizontal_wrapped(|ui| {
-            let field_id = ui.make_persistent_id("find-query");
-            if accepts_input {
-                self.navigate_on_enter(ui.ctx(), field_id);
-            }
-            let input = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .id(field_id)
-                        .return_key(None)
-                        .hint_text("Find in conversation")
-                        .desired_width(190.0)
-                        .char_limit(256),
-                )
-                .accessible_name("Find in conversation");
-            if accepts_input && self.visibility == Visibility::Focus {
-                input.request_focus();
-                self.visibility = Visibility::Open;
-            }
-            if input.changed() {
-                self.query_changed(messages);
-            }
-            self.refresh(messages);
-            let count = self.matches.len();
-            let label: Cow<'static, str> = if count == 0 {
-                if self.query.is_empty() {
-                    Cow::Borrowed("Message text only")
-                } else {
-                    Cow::Borrowed("No matches")
-                }
-            } else {
-                Cow::Owned(format!(
-                    "{} of {count}{}",
-                    self.active + 1,
-                    if self.limited { "+" } else { "" }
-                ))
-            };
-            ui.label(egui::RichText::new(label.as_ref()).small().weak());
-            let previous = ui.add_enabled(count > 0, egui::Button::new("Previous match"));
-            let next = ui.add_enabled(count > 0, egui::Button::new("Next match"));
-            let nav = if previous.clicked() {
-                Some(true)
-            } else if next.clicked() {
-                Some(false)
-            } else if accepts_input {
-                ui.input_mut(|input| {
-                    if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
+        let close = ui
+            .scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
+                ui.spacing_mut().interact_size.y = 30.0;
+                ui.horizontal_wrapped(|ui| {
+                    let field_id = ui.make_persistent_id("find-query");
+                    if accepts_input {
+                        self.navigate_on_enter(ui.ctx(), field_id);
+                    }
+                    let input = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .id(field_id)
+                                .return_key(None)
+                                .hint_text("Find in conversation")
+                                .desired_width(190.0)
+                                .char_limit(256),
+                        )
+                        .accessible_name("Find in conversation");
+                    if accepts_input && self.visibility == Visibility::Focus {
+                        input.request_focus();
+                        self.visibility = Visibility::Open;
+                    }
+                    if input.changed() {
+                        self.query_changed(messages);
+                    }
+                    self.refresh(messages);
+                    let count = self.matches.len();
+                    let label: Cow<'static, str> = if count == 0 {
+                        if self.query.is_empty() {
+                            Cow::Borrowed("Message text only")
+                        } else {
+                            Cow::Borrowed("No matches")
+                        }
+                    } else {
+                        Cow::Owned(format!(
+                            "{} of {count}{}",
+                            self.active + 1,
+                            if self.limited { "+" } else { "" }
+                        ))
+                    };
+                    ui.label(egui::RichText::new(label.as_ref()).small().weak());
+                    let previous = ui.add_enabled(
+                        count > 0,
+                        egui::Button::new("Previous match")
+                            .min_size(egui::vec2(0.0, 30.0))
+                            .corner_radius(8),
+                    );
+                    let next = ui.add_enabled(
+                        count > 0,
+                        egui::Button::new("Next match")
+                            .min_size(egui::vec2(0.0, 30.0))
+                            .corner_radius(8),
+                    );
+                    let nav = if previous.clicked() {
                         Some(true)
-                    } else if input.consume_key(egui::Modifiers::NONE, egui::Key::F3) {
+                    } else if next.clicked() {
                         Some(false)
+                    } else if accepts_input {
+                        ui.input_mut(|input| {
+                            if input.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
+                                Some(true)
+                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::F3) {
+                                Some(false)
+                            } else {
+                                None
+                            }
+                        })
                     } else {
                         None
+                    };
+                    if let Some(backwards) = nav {
+                        self.navigate(backwards);
                     }
+                    let close = ui
+                        .add(
+                            crate::window::controls::quiet_button("×")
+                                .min_size(egui::Vec2::splat(30.0)),
+                        )
+                        .accessible_name("Close find")
+                        .on_hover_text("Close find · Escape")
+                        .clicked();
+                    if close {
+                        self.close();
+                    }
+                    close
                 })
-            } else {
-                None
-            };
-            if let Some(backwards) = nav {
-                self.navigate(backwards);
-            }
-            let close = ui
-                .add(crate::window::controls::quiet_button("×").min_size(egui::Vec2::splat(30.0)))
-                .accessible_name("Close find")
-                .on_hover_text("Close find · Escape")
-                .clicked();
-            if close {
-                self.close();
-            }
-            close
-        })
-        .inner
+                .inner
+            })
+            .inner;
+        ui.add_space(4.0);
+        ui.separator();
+        close
     }
 }
 

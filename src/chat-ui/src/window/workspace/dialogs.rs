@@ -97,12 +97,22 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!title.trim().is_empty(), egui::Button::new("Save name"))
+                    .add_enabled(
+                        !title.trim().is_empty(),
+                        crate::window::controls::primary_button(ui, "Save name")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
                     .clicked()
                 {
                     decision = Decision::Confirm;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui
+                    .add(
+                        crate::window::controls::action_button("Cancel")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
+                    .clicked()
+                {
                     decision = Decision::Cancel;
                 }
             });
@@ -128,7 +138,13 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
             ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                if ui.button("Keep conversation").clicked() {
+                if ui
+                    .add(
+                        crate::window::controls::action_button("Keep conversation")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
+                    .clicked()
+                {
                     decision = Decision::Cancel;
                 }
                 if ui
@@ -136,7 +152,9 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
                         can_remove,
                         egui::Button::new(
                             RichText::new("Delete conversation").color(ui.visuals().error_fg_color),
-                        ),
+                        )
+                        .min_size(egui::vec2(0.0, 34.0))
+                        .corner_radius(8),
                     )
                     .clicked()
                 {

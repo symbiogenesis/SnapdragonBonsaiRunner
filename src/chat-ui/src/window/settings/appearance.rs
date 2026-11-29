@@ -63,6 +63,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                 .corner_radius(10)
                 .inner_margin(14)
                 .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(RichText::new("A little space to think.").strong().size(f32::from(preferences.text_size)));
                     ui.add_space(8.0);
                     ui.label(RichText::new("Follow an idea at your own pace. Find the words, take a breath, and leave room for what comes next.").size(f32::from(preferences.text_size)));
