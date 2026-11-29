@@ -3548,9 +3548,14 @@ struct RopeDivisors {
 }
 
 #[derive(Default)]
-struct RopeCache {
-    divisors: [Option<RopeDivisors>; 4],
+struct RopeDivisorCache {
+    slots: [Option<RopeDivisors>; 4],
     next_slot: usize,
+}
+
+#[derive(Default)]
+struct RopeCache {
+    divisors: RopeDivisorCache,
     step_key: Option<(usize, u32, usize)>,
     step_cos: Vec<f32>,
     step_sin: Vec<f32>,
@@ -3559,39 +3564,41 @@ struct RopeCache {
     batch_sin: Vec<f32>,
 }
 
-impl RopeCache {
-    fn divisors_for(&mut self, head_dim: usize, theta: f32) -> &[f32] {
+impl RopeDivisorCache {
+    fn get_or_build(&mut self, head_dim: usize, theta: f32) -> &[f32] {
         let half = head_dim / 2;
         let theta_bits = theta.to_bits();
-        if let Some(idx) = self.divisors.iter().position(|entry| {
-            matches!(
-                entry,
-                Some(d) if d.head_dim == head_dim && d.theta_bits == theta_bits && d.values.len() == half
-            )
+        if let Some(cached) = self.slots.iter().flatten().find(|divisors| {
+            divisors.head_dim == head_dim
+                && divisors.theta_bits == theta_bits
+                && divisors.values.len() == half
         }) {
-            return self.divisors[idx].as_ref().map_or(&[], |d| &d.values);
+            return &cached.values;
         }
         let hd_f = usize_to_f32(head_dim);
         let values: Vec<f32> = (0..half)
             .map(|i| theta.powf(usize_to_f32(2 * i) / hd_f))
             .collect();
         let slot_idx = self
-            .divisors
+            .slots
             .iter()
             .position(Option::is_none)
             .unwrap_or_else(|| {
                 let idx = self.next_slot;
-                self.next_slot = (self.next_slot + 1) % self.divisors.len();
+                self.next_slot = (self.next_slot + 1) % self.slots.len();
                 idx
             });
-        self.divisors[slot_idx] = Some(RopeDivisors {
-            head_dim,
-            theta_bits,
-            values,
-        });
-        self.divisors[slot_idx].as_ref().map_or(&[], |d| &d.values)
+        &self.slots[slot_idx]
+            .insert(RopeDivisors {
+                head_dim,
+                theta_bits,
+                values,
+            })
+            .values
     }
+}
 
+impl RopeCache {
     fn ensure_step(&mut self, head_dim: usize, pos: usize, theta: f32) -> (&[f32], &[f32]) {
         let half = head_dim / 2;
         let key = (head_dim, theta.to_bits(), pos);
@@ -3599,23 +3606,19 @@ impl RopeCache {
         {
             return (&self.step_cos[..half], &self.step_sin[..half]);
         }
-        self.divisors_for(head_dim, theta);
-        let theta_bits = theta.to_bits();
+        let divisors = self.divisors.get_or_build(head_dim, theta);
         let pos_f = usize_to_f32(pos);
         self.step_cos.resize(half, 0.0);
         self.step_sin.resize(half, 0.0);
-        if let Some(divs) = self.divisors.iter().flatten().find(|d| {
-            d.head_dim == head_dim && d.theta_bits == theta_bits && d.values.len() == half
-        }) {
-            for ((dst_cos, dst_sin), &div) in self.step_cos[..half]
-                .iter_mut()
-                .zip(&mut self.step_sin[..half])
-                .zip(&divs.values)
-            {
-                let (sin_v, cos_v) = (pos_f / div).sin_cos();
-                *dst_cos = cos_v;
-                *dst_sin = sin_v;
-            }
+        for ((dst_cos, dst_sin), &div) in self
+            .step_cos
+            .iter_mut()
+            .zip(&mut self.step_sin)
+            .zip(divisors)
+        {
+            let (sin_v, cos_v) = (pos_f / div).sin_cos();
+            *dst_cos = cos_v;
+            *dst_sin = sin_v;
         }
         self.step_key = Some(key);
         (&self.step_cos[..half], &self.step_sin[..half])
@@ -3637,24 +3640,17 @@ impl RopeCache {
         {
             return (&self.batch_cos[..needed], &self.batch_sin[..needed]);
         }
-        self.divisors_for(head_dim, theta);
-        let theta_bits = theta.to_bits();
+        let divisors = self.divisors.get_or_build(head_dim, theta);
         self.batch_cos.resize(needed, 0.0);
         self.batch_sin.resize(needed, 0.0);
-        if let Some(divs) = self.divisors.iter().flatten().find(|d| {
-            d.head_dim == head_dim && d.theta_bits == theta_bits && d.values.len() == half
-        }) {
-            for t in 0..seq_len {
-                let pos_f = usize_to_f32(initial_seq + t);
-                let row_cos = &mut self.batch_cos[t * half..(t + 1) * half];
-                let row_sin = &mut self.batch_sin[t * half..(t + 1) * half];
-                for ((dst_cos, dst_sin), &div) in
-                    row_cos.iter_mut().zip(row_sin.iter_mut()).zip(&divs.values)
-                {
-                    let (sin_v, cos_v) = (pos_f / div).sin_cos();
-                    *dst_cos = cos_v;
-                    *dst_sin = sin_v;
-                }
+        for t in 0..seq_len {
+            let pos_f = usize_to_f32(initial_seq + t);
+            let row_cos = &mut self.batch_cos[t * half..(t + 1) * half];
+            let row_sin = &mut self.batch_sin[t * half..(t + 1) * half];
+            for ((dst_cos, dst_sin), &div) in row_cos.iter_mut().zip(row_sin).zip(divisors) {
+                let (sin_v, cos_v) = (pos_f / div).sin_cos();
+                *dst_cos = cos_v;
+                *dst_sin = sin_v;
             }
         }
         self.batch_key = Some(key);
@@ -3665,8 +3661,10 @@ impl RopeCache {
 thread_local! {
     static ROPE_CACHE: std::cell::RefCell<RopeCache> =
         const { std::cell::RefCell::new(RopeCache {
-            divisors: [const { None }; 4],
-            next_slot: 0,
+            divisors: RopeDivisorCache {
+                slots: [const { None }; 4],
+                next_slot: 0,
+            },
             step_key: None,
             step_cos: Vec::new(),
             step_sin: Vec::new(),
