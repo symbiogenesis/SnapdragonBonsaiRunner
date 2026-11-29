@@ -13,6 +13,15 @@ without adding another hardware target or qualification obligation.
 
 Prioritize native daily use, then correctness, isolation, creative quality and
 comfort, then measured optimization. Task IDs identify related work across docs.
+
+The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#native-default-ternary-bonsai-25-27b-representations).
+Qualify explicit PQ2 and PTQ1 separately from automatic weight selection. Use
+adapter-free PQ2 as an independent baseline and qualify the locally verified
+DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 remains an
+explicit publisher-engine fallback and a historical assessment artifact. Bind
+historical native Swift and rank-one Orca evidence to its original source,
+weights and invocation. Names such as `swift_model_check` and
+`SwiftExecutionShape` still identify current code.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
 [execution budgets](docs/validation.md) and
 [promotion criteria](docs/validation.md#promotion-criteria). Local checks leave
@@ -154,10 +163,10 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify Prism's Foundation scheduling and source-package/Hexagon caches
   on matching hosted images, preserving complete correctness, mutation, packaging
   and independent ABI/SDK obligations.
-- [ ] **R1 — Qualify the Runner release candidate with pinned Prism 0.1.35.**
-  Complete actual-model, state, resource, quality and device acceptance using
-  the source-bound package identities in the [distribution guide](docs/releases.md).
-  Model-free release checks leave these development-runtime gates pending.
+- [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
+  Bind the exact [runtime lock](config/prism-inference.lock.json) (currently
+  Prism `0.1.41`) and [distributed package](docs/releases.md) to the Runner source.
+  Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
   stored/deflated package compatibility, malformed compression and expansion limits.
@@ -196,11 +205,14 @@ adoption decisions without displacing native daily-use acceptance.
 
 ### Actual-model acceptance
 
-- [ ] **A1 — Qualify the Rust/PQ2 daily-use path.** Prepare the exact-source
-  [acceptance package](docs/validation.md#actual-model-application-acceptance)
-  after C1, with strict Release analyzers, production linking and fresh typed
-  workflow receipts. Qualify explicit DX12 startup, authenticated four-worker
-  readiness, Stop/Retry, recovery and explicit publisher rollback.
+- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, prepare a
+  current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
+  with pinned runtime and model digests, strict Release analysis and production
+  linking. Prepare an exact-source producer and owner handoff for the bounded
+  `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
+  readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
+  verified DaisyRose service separately, then exercise explicit publisher
+  fallback against its own locks.
 - [ ] Qualify acknowledged model/broker shutdown, descendant teardown, empty
   Jobs, released listeners and fresh-owner replay. Include startup timeout,
   failed-cleanup receipt retention and one shared absolute deadline. Qualify
@@ -214,8 +226,8 @@ adoption decisions without displacing native daily-use acceptance.
   and keep raw compiler captures out of presentation. Close the focused compiled
   controls and owning-lane checks; the [local workload](docs/evidence/daily-use-readiness.md)
   supplied no passing Rust-test verdict.
-- [ ] Diagnose publisher PQ2/PTQ1 exits before HTTP readiness, including missing
-  backend exit codes and bounded diagnostics, before selecting more timing work.
+- [ ] Diagnose explicit publisher PQ2 exits before HTTP readiness, including
+  missing backend exit codes and bounded diagnostics, before further timing work.
 - [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
   bounded parallel artifact preparation, runtime/broker overlap, peer cancellation
   and descendant cleanup. Measure cold and unchanged launches separately, including
@@ -262,11 +274,11 @@ adoption decisions without displacing native daily-use acceptance.
   responses format before model preparation and after model setup failures using
   the launcher's prepared image, including explicit nonadjacent broker paths,
   initial bottom scrolling, offscreen backlogs and the under-one-second rendering
-  target. Require the first formatted viewport before Swift/TTS work and
+  target. Require the first formatted viewport before model and TTS work and
   unchanged-source asynchronous layout invalidation and repaint after request
   admission in an idle window. Include the source launch's
   early broker build and preserved source-lock provenance; explicit parser warmup
-  without a source request, readiness before Swift/TTS preparation in staged and
+  without a source request, readiness before model and TTS preparation in staged and
   direct configured launches, responsive browsing/drafting during the handshake,
   and terminal-failure release of setup without parser retry. Older launchers
   without an image handoff retain deferred formatting. Parser entry must precede
@@ -301,7 +313,7 @@ adoption decisions without displacing native daily-use acceptance.
   opt-out, unreadable-byte preservation, monitor/DPI changes and no automatic
   request replay, microphone capture or playback after restore.
 - [ ] Qualify Qwen3-ASR microphone permission, explicit/25-second completion,
-  autodetection, cancellation, draft insertion and explicit Swift submission. Cover
+  autodetection, cancellation, draft insertion and explicit chat submission. Cover
   unavailable-model drafts, late results, ASR/TTS exclusion and recorder cleanup.
 - [ ] Qualify microphone model preparation after permission and successful
   recording startup: loading/capture overlap, empty/invalid final clips,
@@ -328,14 +340,13 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify speech after X1/X2 data-directory moves, CPU-feature or Windows
   changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
   listening and lifecycle gates.
-- [ ] Qualify Swift `mmproj` provisioning/verification
-  (`Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf`), `768 MiB` memory-planner reserve
-  and `--no-mmproj` opt-out across X1/X2 memory configurations,
-  `--publisher-engine` multimodal image and video-keyframe turns
-  (`Input modalities: text, image`), future native Rust `mmproj` enablement once
-  supported by a pinned Prism release, composer `+` menu ASR loading state and
-  draft-only attachment staging while Swift prepares, and DPAPI attachment
-  persistence.
+- [ ] Qualify [Bonsai 2.5 `mmproj`](config/bonsai-2-5-27b.lock.json)
+  verification and provisioning, the `768 MiB` reserve, and `--no-mmproj` across
+  X1/X2 memory configurations. Exercise image and video-keyframe turns and
+  advertised modalities in native PQ2/PTQ1 and the separate publisher fallback.
+  Cover projector suppression with suffix speculation and text-only profiles,
+  composer loading state, draft staging during model preparation and encrypted
+  attachment persistence.
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
   `bounded_history` and `stalled_consumer` workloads under the acceptance contract.
@@ -428,11 +439,12 @@ adoption decisions without displacing native daily-use acceptance.
   ready prefixes, chat/speech overlap, PCM/WASAPI reuse, final-storage intake,
   fragmented framing, caps/tails/truncation, failed writes, device invalidation,
   Stop/recovery, task latency and peak memory.
-- [ ] Qualify all 33 Swift control-token spellings in real template/tokenizer
-  sessions, including escaped/split content, history/reasoning and lookalikes;
-  require fixed-400 recovery and identical count/generation handling. Qualify the
-  reference vocabulary separately under the
-  [token contract](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
+- [ ] Bind control-token inventories to the current model tokenizer identities.
+  Qualify native Bonsai 2.5 and NariQ count/generation sessions for escaped and
+  split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
+  canonical request parity. Use the existing 33-spelling Swift fixture for its
+  bound tokenizer and retain separate publisher/reference vocabulary controls.
+  See the [token contract](docs/prism-upstream-tests.md#chat-parser-and-tokenizer-contracts).
 - [ ] Qualify load/allocation/backend-loss recovery, bounded restore attempts and
   unchanged workspace on failure, with no restart loops, silent profile changes,
   corruption or automatic cloud fallback.
@@ -453,36 +465,27 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
-- [ ] Run actual-PQ2 `swift_model_check rollback`: compare every token/logit and
-  complete KV/GDN/convolution bits before reset, then continuation against fresh
-  computation under the [runtime contract](docs/native-rust-engine.md).
-- [ ] Qualify full-context/output scalar/NEON behavior, rank-one zero/nonzero
-  adapter application and writer basis, sampling, termination and full-state
-  lifecycle at the declared numerical tolerance.
+- [ ] Run `swift_model_check rollback` on a source-bound Bonsai 2.5 PQ2 build.
+  Compare every token/logit and complete KV/GDN/convolution bits before reset,
+  then compare continuation against fresh computation under the
+  [runtime contract](docs/native-rust-engine.md).
+- [ ] Qualify scalar/NEON full-context and output behavior, multi-rank writer
+  basis, no-adapter/zero-scale identity, nonzero effect, sampling, termination
+  and full-state lifecycle for the selected Bonsai 2.5 profile.
 - [ ] **R3 — Share complete-state/fault tooling.** Map each prefix, prefill,
   speculation and accelerator path to its own independent logits, KV/GDN/conv,
   sampler, restore, adapter and resource assertions under
   [qualification reuse](docs/validation.md#reusing-qualification-controls).
 - [ ] Use batch-one attribution to select allocation/copy work. Qualify existing
-  reset checkpoints, top-20/finite-logit checks, rank-one/attention changes,
+  reset checkpoints, top-20/finite-logit checks, adapter/attention changes,
   immutable logits and BPE/special parsing under the
   [engine contract](docs/native-rust-engine.md) and
   [Hexagon execution contract](docs/hexagon.md).
-- [ ] Qualify explicit `--cpu-prefill-tokens 8|16|32`, spin-then-park
-  `NativeRowPool`, `6:1` grouped GQA packed-KV decode/tile attention, consumer
-  `[token][head]` attention probabilities and KV-group-aligned balanced tail
-  tasks, chunkwise `--cpu-prefill-gdn wy-f32` (`:gdn-wy-f32-v1`), and
-  mixed-phase handoff (`install_default_hexagon_executor` keeping resident
-  Hexagon decode active alongside `--cpu-prefill-tokens` when
-  `cpu_speculation` is absent and `supports_tile_tokens() == false`), all
-  pinned in Prism `0.1.34` (incorporating `0.1.32`, rotated-KV `wy-f32` via
-  `WY_F32_ROTATED_KV_RELEASE`, NEON 8-row triangular updates in `prefill_gdn.rs`,
-  `7186e81` + Runner `a57a3afd`, full-K spill-free `PQ2`/`PTQ1`/`Q8_0` 8-row and
-  `16`-row kernels `14ff98e`/`ce0a00c`/`43809de`/`c4b94e4`/`da699ed`/`ec4bcfa`, and
-  4-way register-blocked `MultiRankAdapter` NEON kernels at `0 ULP`; pending Runner
-  hosted CI and complete X1/X2 device qualification). Verify selected-cache
-  service consumers and independent packed-KV head workers: scratch/admission,
-  complete state, adapters, cancellation and whole-request benefit.
+- [ ] Qualify tiled CPU prefill (8/16/32/64 tokens), spin-then-park workers,
+  grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
+  with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
+  and adapter. Verify scratch/admission, complete state, cancellation, fallback
+  and whole-request benefit on X1/X2.
 - [ ] Qualify six-head/paired-token score/value reuse. Extend score/value or
   online-softmax work only if selected-context attention is a measured bottleneck.
   (Prism commit `9dca673` additionally added zero-spill 2-pass `dot_pair_six_neon` /
@@ -494,42 +497,25 @@ adoption decisions without displacing native daily-use acceptance.
   Include the [vLLM checkpoint review cases](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state):
   allocated-but-unwritten checkpoints, complete recurrent/convolution history,
   and shared attention prefixes without a usable matching recurrent checkpoint.
-- [ ] After `latest-prefix reuse` acceptance, qualify bounded sparse multi-branch
-  prefix checkpoints (`BranchCheckpoints` `1..=8` via
-  `--prompt-reuse prompt-end-and-latest`, `--prompt-reuse-checkpoints` and
-  `--prompt-reuse-checkpoint-bytes` in `prism-inference` `main`, paired with
-  `MAX_REUSABLE_BRANCH_CHECKPOINTS = 8` / `SwiftExecutionShape::reuse_recurrent_copies`
-  in `bonsai-cpu-policy`; pending repin and Runner CLI/device qualification) so
-  edited, regenerated and switched conversation branches retain multi-turn TTFT
-  reuse without unbounded RAM.
-- [ ] Qualify the batched target verifier and integrated Swift sampled suffix
-  consumer: per-position logits, actual sampler/RNG progression, checkpoint
-  admission, accepted-prefix restoration, EOS/Stop/failure and complete-cycle benefit.
+- [ ] After `latest-prefix reuse` acceptance, qualify the exposed sparse
+  multi-branch checkpoints (`--prompt-reuse prompt-end-and-latest`,
+  `--prompt-reuse-checkpoints 1..=8`, `--prompt-reuse-checkpoint-bytes`) on
+  edited, regenerated and switched conversations. Check count and byte limits,
+  complete recurrent-state restoration, bounded RAM and multi-turn TTFT.
+- [ ] Qualify the batched verifier and sampled suffix on Bonsai 2.5: per-position
+  logits, sampler/RNG progression, checkpoint admission, accepted-prefix
+  restoration, EOS/Stop/failure and complete-cycle benefit.
 - [ ] After a useful verifier, screen short suffix chains, then a compatible
   published Bonsai DFlash2 drafter, then bounded adaptive length. Charge target
   features, shared embeddings/head, adapters/tokenizers, both models and rejected
   work under [speculation contracts](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
-- [ ] Implement and qualify folded accepted-prefix GDN/conv replay, moving
-  source-cursor suffix matching, and self-calibrating adaptive break-even
-  speculation gating in `prism-inference` under
-  [speculative suffix replay folding and adaptive gating](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating)
-  (pinned [LookAtMyQuant runtime reference](docs/research-register.md#hybrid-recurrence-prefix-caching-and-speculative-decoding),
-  `51069235`, MIT). Fold partial-rejection accepted-prefix GDN/conv replay into
-  the next verification block with explicit flush on serial exit, stop,
-  cancellation, deadline and checkpoint capture; pair `--spec-type suffix` with
-  a bounded moving source cursor and rolling `verify / serial` break-even gating
-  so DaisyRose coding/copying gains do not regress Swift creative prose. Require
-  bit-exact state/logit parity against eager replay, exact
-  `generate_sampled_speculative_until` sampler/RNG order, stacked Orca +
-  DaisyRose adapter compatibility, and matched-power X1/X2 complete-cycle
-  benefit before serving enablement.
-  (Source landed in `prism-inference` commits `f27213d`, `93bd46c`, and `2d4e0d7`,
-  with `98e79fc` adding an O(1) `SuffixTree` root edge index and unblocking
-  mixed-phase folded suffix speculation alongside non-tile-capable Hexagon/Composite
-  executors, with synthetic hybrid/adapter unit controls in `speculative::tests`,
-  `graph::prefill::folded_tests`, `runtime::sampled_speculation::tests`, and
-  `native_backend::tests`; hosted CI, full serving enablement, and matched-power
-  X1/X2 complete-cycle benefit qualification remain open.)
+- [ ] Qualify folded accepted-prefix GDN/conv replay, moving suffix cursor and
+  adaptive break-even gating under the
+  [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating).
+  Verify flush on serial exit, Stop, cancellation, deadline and checkpoint
+  capture. Compare state/logits with eager replay and assert exact sampler/RNG
+  order. Measure matched-power whole-request benefit separately for standalone
+  Bonsai 2.5 creative prose and DaisyRose coding/copying before enablement.
 - [ ] Apply reviewed [cache/batch/transfer planning](docs/inference-algorithms.md#cache-batch-and-transfer-planning)
   to selected consumers: complete page identities, one cache owner, bounded
   transfer queues, terminal completion and cancellation before publication/reuse.
@@ -574,7 +560,7 @@ adoption decisions without displacing native daily-use acceptance.
   explicit Rust-only service against pinned Qwen3-ASR 1.7B controls. Complete
   owning hosted build/link and native-control regressions; preserve independent
   frontend/numerical/tokenizer observations. Qualify transcript/state,
-  microphone-to-Swift submission, quality, cancellation, lifecycle and resources
+  microphone-to-chat submission, quality, cancellation, lifecycle and resources
   before replacing production or removing native dependencies.
   Supply a reviewed upstream numerical observation ABI and capture every generation
   step's raw logits and complete all-layer committed KV through the bounded packet
@@ -678,11 +664,8 @@ adoption decisions without displacing native daily-use acceptance.
   [Recursive Self-Aggregation (RSA)](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (iterative multi-draft synthesis for open-ended prose/planning) alongside current 3-stage
   [Extra effort](docs/inference-defaults.md#experimental-extra-effort-mode).
-- [ ] Qualify [standard LoRA](docs/swift-lora.md#standard-profile-qualification)
-  writer basis, loaded-zero/no-adapter identity, nonzero effect and application
-  at scale 1.3; retain scale-specific throughput, complete-answer quality and RAM.
-  Run the full 28-sample LoRA/14-sample PTQ1 matrix only in its owning CI, or select
-  one independently useful bounded capture.
+- [ ] Qualify the active DaisyRose PQ2 writer basis, loaded-zero/no-adapter
+  identity, nonzero effect and configured-scale behavior through DR-C1/DR-C2.
 - [ ] Qualify Q8/Q4 speech and thread choices, punctuation/live read-aloud,
   sampling/accent/reference changes and boundary smoothing. Distinguish retained
   PCM continuity from audible continuity under [speech measurement](docs/performance-expectations.md).
@@ -746,9 +729,8 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   cheaper execution.** Investigate long-context attention/KV approximations and
   selected FFN/layer/projection skipping or learned gating, with the packed base
   weights immutable; select one measured bottleneck/profile first. Scope native
-  graph/loading/state changes and additional adapter targets/rank needed to
-  compensate; existing rank-one output adapters
-  need not suffice. Bound calibration/distillation cost before selecting work.
+  graph/loading/state changes and the adapter targets and rank needed for
+  compensation. Bound calibration/distillation cost before selecting work.
   Compare the original graph, the cheaper graph without new compensation and the
   same cheaper graph with frozen adapter edits; retain existing adapter behavior
   at surviving sites and explicitly scope skipped targets. Bind execution/state
@@ -758,7 +740,7 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   skipped computation from unloaded weights and reduced KV state; an FFN-down
   adapter cannot replace a whole skipped FFN while still requiring its hidden
   activations. Consider expert-routing edits only for a separately authenticated
-  compatible MoE model; current dense Swift has no expert router.
+  compatible MoE model.
 - [ ] **W8.1 — Screen structured FFN omission with small recovery adapters.**
   Prioritize retaining most nonlinear computation over replacing a complete FFN
   with a linear map. Qualify source-only paired full/retained capture, the native
@@ -797,7 +779,7 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   changed-prefix composition. Measure real process resources; a bypass retaining
   tensors saves no RAM. (Source support for opt-in FFN group-omission compaction
   (`CompactedFfnPlan`, `Qwen35::with_compacted_ffn`, `:w8-compacted-ffn-v1:<sha256>`,
-  surviving `RankOneAdapter`/`MultiRankAdapter::compact_ffn_down_layers`,
+  surviving `MultiRankAdapter::compact_ffn_down_layers`,
   per-layer sign separation, and `FfnCompensation` decode/tiled wiring) landed
   locally in Prism commit `cca199b` with offline `0-ULP` parity against
   `FfnProbe`; real-model qualification, `ffn-plan` sizing, and process-RAM
@@ -818,14 +800,14 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   latency and memory gates; shorter answers alone cannot establish ability.
   Retain all no-go outcomes, per-category
   review, source-bound resources and matched power; promote only after existing
-  release/application gates. No simultaneous Swift benefit is established yet.
+  release/application gates.
 
 #### Secondary: adapter compression, refitting and qualification
 
-W1-W3 assess the frozen pruning candidate if its expected benefit justifies more
-work; W4 remains conditional, W5 qualifies selected candidates and W6 gates app
-use. W7 concerns the original Swift correction's source and blocks neither W8
-nor editing the available Abliteration factors.
+Use W1–W6 for a selected adapter on the active base after measuring material
+factor overhead. The [historical Orca pruning study](docs/evidence/lora-weight-edit.md)
+supplies evaluator controls. A new candidate needs its own factors, basis,
+derivation and held-out evidence.
 
 - [ ] **W1 — Freeze the accuracy, speed and memory decision contract.** Define
   representative calibration/development/held-out answer groups covering facts,
@@ -840,14 +822,11 @@ nor editing the available Abliteration factors.
   final factors and execution profile. Reuse native completion supervision;
   enforce aggregate budgets, arm order/cache policy, power eligibility, scoring
   and minimal replay evidence in Rust before selecting device work.
-- [ ] **W3 — Characterize the frozen half-retained candidate using W1/W2.**
-  Establish independent per-site correction/logit tolerances for the same edited
-  weights under dense/sparse execution, and complete-state reset, rollback,
-  cancellation, zero/nonzero scale and checkpoint isolation for the edited profile.
-  Assess complete answers and
-  attribute factor capacity, steady/peak process memory and adapter work before
-  selecting further optimization. Keep P1/writer-basis and other backend gates
-  open; historical pilot clocks stay closed and authorize no repeat.
+- [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
+  per-site correction/logit tolerances under dense and sparse execution.
+  Verify complete-state reset, rollback, cancellation, zero/nonzero scale
+  and checkpoint isolation. Attribute factor capacity, process memory and
+  adapter work before selecting further optimization.
 - [ ] **W4 — If W3 identifies useful headroom, implement direct A-factor refitting.**
   Capture bounded original-basis FFN activations with source/profile provenance
   and disjoint fitting groups; do not transfer scalar/unfused probe verdicts to
@@ -872,37 +851,18 @@ nor editing the available Abliteration factors.
   retain approved-adapter rollback and qualify selected CPU/backend, broker,
   packaging and application paths. Gate extra kernels, factor precision or disk
   formats on measured benefit; research success alone changes no default.
-- [ ] **W7 — Obtain original Swift LoRA factors before editing that correction.**
-  Authenticate floating-point factors, base revision, target/basis mapping,
-  merge/quantization recipe and license if they become available. Do not recover
-  or substitute them by differencing quantized checkpoints or selecting a
-  different model's adapter. Define a separate merge/requantization and complete
-  acceptance pipeline before any packed-base change.
 - [ ] For a separate behavioral correction, complete [fault assessment](docs/weight-space-programming.md#practical-investigation-order)
   and ordinary controls before selecting a direction/LP fit. Compare constant
   steering at the same site, preserve the original activation basis and qualify
   held-out complete answers, composition, state and resources before serving.
-- [ ] **Orca runtime residual projection (opt-in landed; default promotion pending `v0.1.42+` & X2 Arm 4 / `DR-G2`).**
-  Runtime output-space projection (`y' = y - alpha * (y · d) * d`, optional exact L2 norm
-  preservation, orthogonal atop `DaisyRose` + `NariQ`) is implemented across Prism (`8be54ed`,
-  CPU + Adreno Vulkan) and Runner (`ac7c7d01`, `91434805`, `59474d44`, `6cad9fc1`:
-  `config/swift-lora.direction.json` `runtimeProjection`, `bonsai-cpu-policy`, `bonsai-broker`
-  `v0.1.42` gate & `/v1/models` identity, `bonsai-tools` `residual-direction` provisioning +
-  CLI/PowerShell flags, and `bonsai-chat` native Settings controls). X2 Trial #1 passed `0.0`
-  bit-exact parity, 64-layer direction probe (`peak L58 = 0.022814`), and `:1.0:np` rollback
-  while Arm 4 hit a startup `stage=memory` block (`11.2 GiB` free RAM while `vmmemWSL` held
-  `14.1 GiB`; [orca-residual-projection-x2-vet](docs/evidence/orca-residual-projection-x2-vet.md)).
-  `defaultEnabled` and `defaultEnabledNariq` stay `false` (opt-in defaults: `alpha = 1.0`,
-  `normPreserving = true`) until `Prism v0.1.42+` is pinned and Arm 4 + blind `DR-G2` A/B pass
-  with `>= 16 GiB` free host RAM on Bonsai 2.5 (+ DaisyRose) and NariQ, plus owning CI.
-- [ ] Audit pinned opt-in/rollback-only Orca rank-1 abliteration (128 sites, `scale 1.3`
-  via `--use-abliterate-lora` or `--use-original-pq2` / `--publisher-engine` rollback)
-  for Qwen3.8-27B coding/reasoning self-correction regressions (`Abliterlitics` / `Heretic`
-  / iterative LoRA self-distillation findings in
-  [the research register](docs/research-register.md#qwen38-27b-adapters-surgical-abliteration-weight-editing-and-low-bit-recovery)),
-  comparing unchanged Orca against in-band (`layerMin: 20, layerMax: 47`) and `ssm_out: 0.0`
-  candidates exported via extended `bonsai-tools adapter-edit` (`linear-a-band-magnitude-edit-v1`)
-  across per-layer KL, self-correction loops, refusal behavior and held-out complete answers.
+- [ ] **Qualify opt-in runtime residual projection on the active base.**
+  After the `0.1.42+` release gate opens, verify the locked direction,
+  model compatibility, discovery and graph identity, exact `0.0` bypass, norm behavior,
+  full-state rollback and DaisyRose composition. The
+  [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) records the
+  memory-blocked arm. Admit any new run under a new bounded workload and the
+  existing startup memory gate. Keep separate Bonsai 2.5 and NariQ results,
+  and require owning compiled gates and independent blind quality before promotion.
 - [ ] **W9 — Conditional base-native low-rank (`r = 1..4`) behavioral steering adapters (opt-in only).**
   Trigger only when observed active usage on `Ternary-Bonsai-2.5-27B-PQ2_0` (or a future
   base) exhibits concrete false-positive refusals, prose-slop/sycophancy habits, or
@@ -916,310 +876,81 @@ nor editing the available Abliteration factors.
   [future native low-rank steering adapters](docs/swift-lora.md#future-native-low-rank-steering-adapters)
   and [weight-space steering](docs/weight-space-programming.md#offline-fitting-and-an-explicit-native-research-path).
 
-### DaisyRose-27B + Swift-Bonsai-2 hybrid composition
+### DaisyRose-27B and Bonsai 2.5 composition
 
-Gate 1 (`DR1`) of raw BF16 task-vector LoRA extraction from Apache-2.0
-[DaisyRose-27B](https://www.radixark.com/blog/daisyrose-27b)
-(`RadixArk/DaisyRose-27B` vs `Qwen/Qwen3.8-27B`, `qwen35`) onto immutable
-`Swift-Bonsai-2` closed **no-go (`no-go-high-rank`)** ([DR1 summary](docs/evidence/daisyrose-task-vector-audit.md)),
-and Gate `DR-A1` (`bonsai-tools lora-diff-audit` Rademacher-null +
-Gavish–Donoho denoising across 16 `npu-friendly` matrices in `[0, 3, 31, 63]`)
-stripped `81.98%` bulk noise and isolated `15.71%` coherent spike energy
-(`6.75x` mean / `14.92x` peak, `E_denoised(16) = 69.21%`, `E_denoised(32) = 85.27%`)
-while `13/16` matrices remained above the bulk edge at rank 64
-(`meanAboveBulkRank = 57.69`; see [DR-A1 summary](docs/evidence/daisyrose-spectral-denoising-audit.md)).
-Full-on retraining and external GPU On-Policy Distillation (`Track B` / `DR-B1`)
-are **permanently retired**, superseding the prior `DR-A1` standalone-export
-stop. Under the [hybrid composition contract](docs/daisyrose-composition.md),
-the active plan is **zero-retraining direct stacking (`DR-E1` -> `DR-G2`)** under
-the `npu-friendly` envelope (`ffn_down` + full-attention
-`attn_q`/`attn_k`/`attn_v`/`attn_output` at `4.00 MiB/rank` F16, preserving all
-64 Hexagon NPU `external_ffn_swiglu` chains and excluding `ssm_out` until `P1`
-resolves grouped-SSM channel order), with **pure-Rust direct weight editing (`DR-W1`)**
-as the remediation path only if the unedited stacked LoRA fails `DR-G2`. Direct
-quantized `DaisyRose-27B` remains under the separate high-RAM reference boundary in
-[model selection](docs/model-selection.md#selection-boundary). Checked-in
-`bonsai-tools lora-diff-audit`, `bonsai_windows_process::SystemAwakeGuard`, and
-`https_transfer::fetch_range` still require owning CI (`source-checks`,
-`foundation`) acceptance.
-
-- [ ] **DR-E1 — Extract full 64-layer zero-retraining spectral-denoised `npu-friendly` LoRA and verify in pure Rust.**
-  Run `bonsai-tools lora-diff-audit` `operation: "export-denoised"` across all
-  64 layers (`128` `npu-friendly` pairs, `F16`, `r = 16` first at `64 MiB`,
-  optional `r = 32` at `128 MiB`) from pinned `RadixArk/DaisyRose-27B` vs
-  `Qwen/Qwen3.8-27B` (using local shards or a dedicated extraction pass
-  decoupled from inference timers; if live HF streaming exceeds
-  `timeBudgetSeconds <= 900`, add pure-Rust layer-chunked GGUF merge rather than
-  inflating inference trials), then verify finiteness, dual alpha equality, and
-  NPU/SSM bounds with `verify-adapter`. Local pure-Rust `merge-adapters` &
-  `edit-adapter` (`937b27c0`), `export-denoised` `shrinkageMode`/`shrinkageBlend`
-  (`"gavish-donoho"`, `"unshrunk"`, `"blended"`, `12c28ee0`), full 64-layer
-  chunked extraction (`r = 32`, `133,326,912` bytes, SHA-256 `8820b56a...`),
-  offline `r = 16` derivation (`66,930,944` bytes, `128` pairs, SHA-256
-  `1b850494...`), and `verify-adapter` verification are complete locally
-  ([DR-E1/DR-G2 screen summary](docs/evidence/daisyrose-dr-e1-dr-g2-screen.md));
-  immutable remote hosting and owning CI remain open.
-- [ ] **DR-G2 — Direct-stack three-way empirical screen on `Swift-Bonsai-2` + Orca `1.3`.**
-  Stack the unedited `DR-E1` LoRA directly on top of `Swift-Bonsai-2-PQ2_0.gguf`
-  + Orca `1.3` across `scaleGrid` (e.g. `[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`)
-  and score fail-closed with `dr-g2-plan` / `dr-g2-score`
-  (`trainingPromptSha256s: []`) under the
-  [zero-retraining workflow and promotion checklist](docs/daisyrose-composition.md#zero-retraining-workflow-direct-edit-fallback-and-promotion-checklist):
-  require (1) Thinking-ON coding/reasoning/IF gain over `scale = 0.0` with zero
-  category regression, (2) Swift anti-looping preservation (`<= 1.10x` thinking
-  tokens, zero extra loops or `4,096`-token truncations), (3) Thinking-OFF
-  creative prose & Orca non-regression (plus `multimodalPreservation` when
-  enabled), and (4) zero-scale bit identity. If it passes as-is, skip `DR-W1`
-  and proceed directly to `DR-C1`/`DR-C2`; if it fails, capture exact
-  per-category/prompt failure modes for `DR-W1`. Pure-Rust
-  `dr-g2-plan`/`dr-g2-score` (`574b961a`), `BaseModelProfile` NariQ profiles,
-  `Selective-RL` `includeMultimodalChecks`/`multimodalPrompts`, integrity-hashed
-  blinded review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`, `3f4b0b8d`),
-  `bonsai_windows_process::SystemAwakeGuard` (`14fb0c70`,
-  `SetThreadExecutionState`), and the native sleep-inhibited two-server
-  `dr-g2-capture` harness (`0dd8a7e8`, updated to retain completed-arm timings
-  and support optional `reasoningEffort` / `reasoningBudget` / `cpuPrefillGdn`)
-  are checked in locally. Closed local `prism-inference-server` runs verified
-  bit-exact `scale = 0.0` parity (`zero-ctrl-001`..`008`), diagnostic
-  `r = 16 @ 1.0` (`if-001`..`004` byte-identical JSON) and `r = 32 @ 2.0` runs
-  on `51a5a84` (`*-005` `4/4` in `573.9 s`, `*-006` `coding-006` win, `*-007`
-  `coding-007` syntax regression triggering `DR-W1`), plus a complete
-  `4/4`-category untouched held-out awake AC capture on `DR-W1`
-  `daisyrose-npu-r16-drw1.gguf @ 1.0` (`*-008`, `664.15 s` <= `900 s`,
-  `1.0149x` median thinking ratio, `0` loops/truncations,
-  `zeroScaleMismatches = 0`, sealed as `packetSha256 = 399d08ed...`;
-  [DR-E1/DR-G2 screen summary](docs/evidence/daisyrose-dr-e1-dr-g2-screen.md)).
-  Blinded owner review (`humanReviewed: true` via `dr-g2-apply-reviews`) and
-  fail-closed `dr-g2-score` on the sealed `*-008` packet remain open.
-- [ ] **DR-W1 — Conditional pure-Rust direct weight editing on the multi-rank LoRA if `DR-G2` fails (zero retraining).**
-  Triggered only if the unedited `DR-E1` stack fails `DR-G2`; keep
-  `Swift-Bonsai-2`'s packed ternary base immutable and stay inside `npu-friendly`
-  with zero GPU/gradient retraining. Start with algebraic factor edits (rank
-  `16 -> 32`, shrinkage / unshrunk-spike retention, per-family/per-layer gain,
-  sparse `layerGains` & depth masking, singular-mode/coefficient pruning and norm
-  capping generalizing `adapter-edit`, Orca subspace orthogonalization at overlapping
-  sites, plus closed-form/null-space helpers `CANS`, `Attention Residuals` depth
-  steering, `Selective-RL` `mmproj` preservation, `LS-LoRA`, `AlphaEdit`, and
-  `Off-Policy Merging` per
-  [the research register](docs/research-register.md#qwen38-27b-adapters-surgical-abliteration-weight-editing-and-low-bit-recovery));
-  if behavioral or manifold defects persist, apply bounded closed-form
-  activation-guided pure-Rust edits (equal-byte per-site KL-gap &
-  Softmax-Fisher variable-rank reallocation `r = 0..32` across the 128
-  `npu-friendly` sites within `<= 64 MiB` F16 — prioritizing high-SNR late
-  reasoning layers while trimming noisy or Thinking-OFF creative/Orca-interfering
-  sites per [DR-W1 direct weight editing](docs/daisyrose-composition.md#stage-3-dr-w1-direct-weight-editing-remediation-zero-retraining-pure-rust)
-  and [LookAtMyQuant sensitivity allocation](docs/research-register.md#small-edits-around-cheaper-execution),
-  `weight-patch` PDHG sparse LP vs constant-steering baseline folded/appended at
-  `ffn_down`, or `ffn-surrogate`-style closed-form ridge realignment of `A`/`B`
-  on bounded `Swift-Bonsai-2` captures). Keep any diagnostic/fit prompts strictly disjoint
-  from final untouched held-out `DR-G2` prompts (`trainingPromptSha256s`),
-  re-verify with `verify-adapter`, and re-score fail-closed with `dr-g2-score`;
-  if bounded direct edits still fail `DR-G2`, record the no-go outcome and
-  leave `config/daisyrose-lora.lock.json` unpinned.
-  (All pure-Rust `DR-W1` editing engines landed locally with unit controls:
-  `export-denoised` `shrinkageMode`/`shrinkageBlend` (`12c28ee0`),
-  `edit-adapter` algebraic levers `dropModes`/`modeWeights`, rational & threshold
-  pruning (`pruneKeepNumerator`/`pruneKeepDenominator`/`pruneTarget`/`minCoeffAbs`),
-  `depthGainCurve` (`linear`/`cosine`/`power`/`depthGainExponent`), norm bounds,
-  `LS-LoRA` (`lsLoraReferenceAdapterPath`/`lsLoraMinCosine`), `CANS`
-  (`cansNeuronScales`), and `AlphaEdit`/multi-rank orthogonalization (`86b318fd`),
-  `calibration_metrics` KL-gap/Softmax-Fisher/MCKP `reallocate-ranks`,
-  `fold-patch` (`append` & `fold-svd`, `e17d2c96`), and `realign-factors`
-  (`realign-b`/`realign-a`/`alternating-ab` Tikhonov ridge with fail-closed
-  `allowDevelopmentRegression` gate, `60a0591c`); `DR-W1` was triggered by
-  `coding-007` uniform-gain syntax regression, producing verified
-  `daisyrose-npu-r16-drw1.gguf` (`66,930,944` B, SHA-256 `ba307a5f...`, cosine
-  depth steering `0.35 -> 1.75`, SNR `familyScales`, Orca B-side
-  orthogonalization across `80` sites, sealed held-out `*-008` capture
-  complete); owner blinded review (`dr-g2-score`), X1/X2 device qualification,
-  and owning CI remain open.)
-- [ ] **DR-C1 — Extend `prism-inference` for stackable `MultiRankAdapter` after `DR-G2` passes.**
-  Generalize `prism-inference` (`src/model/lora.rs`) beyond rank-1
-  `RankOneAdapter` to support a stackable `MultiRankAdapter` alongside
-  `RankOneAdapter`, preserving exact `scale = 0.0` bypass, `graph.identity`
-  invalidation, `adapter_affects_any` fused Hexagon NPU FFN execution across all
-  64 layers, scalar/NEON/tiled-prefill parity and `swift_model_check rollback`
-  bit-exact state before repinning Prism. Local `..\prism-inference` source
-  wiring (`39ae592`, `4c49f6f`, `5aab2f4`, `7d63f8a`), green Foundation `main`
-  (`91298a4c`, shipped in `0.1.34`), `examples/swift_model_check` `--nariq` &
-  `--multi-rank-adapter` across `trajectory`/`request-timing`/`ffn-timing`
-  (`7fe4bbf`), Adreno Vulkan per-site heterogeneous rank staging & scratch
-  layout (`tools/adreno-vulkan/src/graph.rs` `prepare_adapters_upload`,
-  `51a5a84`), sparse heterogeneous Hexagon fusion / `rsq4kvf` / NariQ trellis /
-  folded speculation parity tests (`src/graph.rs`, `prefill_ffn_tests.rs`,
-  `prefill_folded_tests.rs`, `51a5a84`), bounded 27B `scale = 0.0` parity vets,
-  an offline AC-powered 27B 4-layer `:0.0`/`:0.5` vet (`33.875 s`), and full
-  64-layer (`128`-pair `daisyrose-npu-r16.gguf`) parity / perturbation /
-  rollback / matched-AC overhead vets (`138.61 s` on battery; `48.518 s` /
-  `5.07%` mean overhead on `28d47fe`; `65.152 s` / **`3.16%` mean / `3.56%`
-  median overhead** `<= 10%`, `+74.05 MiB` WS / `+74.20 MiB` private RAM,
-  bit-exact `0.0`, `6/6` rollback on `91298a4c`; `51a5a84` matched-AC vets on
-  `daisyrose-npu-r32.gguf @ 2.0` (`49.193 s`, `-1.9%` mean / `5.01%` median,
-  `+137.60 MiB` WS) and `DR-W1` `daisyrose-npu-r16-drw1.gguf @ 1.0` (`56.714 s`,
-  `6.66%` mean / `8.27%` median, `+64.28 MiB` WS, `8/8` bit-exact `0.0`, `6/6`
-  rollback);
-  [DR-E1/DR-G2 screen summary](docs/evidence/daisyrose-dr-e1-dr-g2-screen.md))
-  and `prism-inference` `v0.1.35` (`3bc76f135bf23c538b3bb789aef382143ff36839`,
-  Foundation bundle `45546690940`, Runner pin + `NARIQ_TRELLIS_RELEASE` /
-  `RSQ4KVF_RELEASE` promotion) are complete locally; `DR-G2` human review
-  and remote hosting remain open.
-- [ ] **DR-C2 — Wire Runner lockfile, memory accounting, UI controls and qualification gates.**
-  Pin the verified adapter in `config/daisyrose-lora.lock.json`, charge exact
-  factor payload (`4.00 MiB/rank` F16) and multi-rank scratch in
-  `bonsai-cpu-policy::context`, expose an opt-in default-off Settings toggle/scale
-  with canonical broker validation, and close owning CI (`source-checks`,
-  `foundation`), matched-power X1/X2 throughput/RAM measurements and held-out
-  human review under [Swift LoRA qualification](docs/swift-lora.md#standard-profile-qualification)
-  and [promotion criteria](docs/validation.md#promotion-criteria). Local opt-in
-  Runner wiring (`647dc42e`, `fa982da5`, `82e100f5`, `fb5af9b5`, `f67f6b7a`),
-  pure-Rust `generate-test-adapter` and `generate-lock` candidate lock tooling
-  (`574b961a`), gated-off download provenance, provisioning and opt-out plumbing
-  (`bonsai-cpu-policy::daisyrose` lock schema/resolver with
-  `pinned_daisyrose_lora_artifact` returning `Ok(None)`, `bonsai-tools provision`
-  `daisyrose-lora` with `verify_multi_rank_lora_gguf`, `chat_launch::setup`
-  auto-setup hook + `bonsai-chat` startup progress stage, `--no-daisyrose-lora`
-  across CLI/`chat_launch`/`chat_package`/`bonsai-chat`/`bonsai-broker`,
-  promoted default-on broker/UI plumbing with `MULTI_RANK_LORA_RELEASE` already
-  enabled on pinned Prism `0.1.34` (`REVIEWED_0_1_34`, `c64c9648...`),
-  NariQ-base lock resolution (`daisyrose_lora_artifact_for_base_sha256` &
-  `DaisyRoseLoraArtifact::for_nariq_lock`) and rank budget estimation
-  (`MultiRankAdapterBudget::for_npu_friendly_rank`) (`7091d129`), broker
-  `Placement::Composite` AppContainer readonly Hexagon fix, NariQ PQ2
-  auto-attach guard, and `Vulkan`/`Composite` suffix-speculation readiness
-  checks (`449d97e9`), and native UI loaded rank/fingerprint display
-  (`Loaded: rank ≤<rank> · <prefix>`) plus `+ <N> MiB DaisyRose` footprint
-  diagnostics (`418c123b`), `51a5a84` matched-AC `r = 32` / `DR-W1 r = 16` vets,
-  published `prism-inference` `v0.1.35` (`3bc76f135bf23c538b3bb789aef382143ff36839`)
-  pinned and `NARIQ_TRELLIS_RELEASE` / `RSQ4KVF_RELEASE` promoted (`648fcadf`),
-  and sealed `4/4` `*-008` `DR-G2` capture (`packetSha256 = 399d08ed...`),
-  Bonsai 2.5 PQ2 `n = 1` Trial #2+#3 packet (`6dc82c06...`, `drG2Passed: false`
-  `9d8e9a71...` on `creative-b25-001` `3.2 < 3.5`), and Trial #4 `n = 3` disjoint
-  Thinking-OFF supplement (`459.9 s` AC `creative-b25-002..004`, sealed packet
-  `c708ef98...`, delegated blinded `dr-g2-apply-reviews` `e31ed2ac...` /
-  `dr-g2-score` `eff37bb1...` returning **`drG2Passed: true`** across `4/4`
-  gates: `+0.8333` Thinking-ON mean `3.17` vs `2.33`, `1.0042x` thinking ratio,
-  creative median `3.5 >= 3.1` with `3/3` wins & `0` refusals, `0` zero-scale
-  mismatches), plus checked-in [config/daisyrose-lora.lock.json](config/daisyrose-lora.lock.json)
-  (`defaultEnabled: false`, `defaultScaleTenths: 10`), `DaisyRoseLoraArtifact::pinned_for_base_sha256`
-  base-SHA-matched local auto-attach onto the new `Ternary-Bonsai-2.5-27B-PQ2_0`
-  (Orca-free, 100% Apache-2.0) native default, and Apache-2.0 `NOTICE`/`docs/licensing.md`
-  attribution complete locally; immutable remote hosting (`huggingface`/`github-release`)
-  to enable `defaultEnabled: true` automatic downloads on fresh installs, independent
-  human review, physical X1/X2 matched-power throughput/RAM qualification, and
-  owning CI remain open.
-- [ ] **DR-Alt — Conditional alternative Qwen3.8-27B donor & quantization-residual `MultiRankAdapter` lane.**
-  Using `MultiRankAdapter` without retraining Swift's ternary base, audit and
-  screen alternative donors tracked in
-  [alternative donor classes](docs/daisyrose-composition.md#alternative-donor-classes-and-low-bit-residual-adapters):
-  native clean Thinking-OFF RL LoRAs (`harness-hub` `pi-adapted` / `opencode-adapted` /
-  `hermes-adapted` / `super-adapter`), creative-prose/reasoning distillations (`Opus-Distill` /
-  `qwen3.8-max-distillation-50k`), and `SVDQuant`/`Recover-LoRA`/`OnQ`/`OnlineQAT`
-  quantization-residual adapters (fitting against Swift's own rollouts or projecting
-  orthogonal to Swift's merged anti-overthinking subspace rather than naively
-  subtracting `W_Qwen3.8 - dequant(W_Swift)`). Generic `SourceSpec`
-  `"pinned-huggingface"` diff auditing (`5264193c`), pure-Rust
-  `import-peft-lora` PEFT `safetensors` intake/orthogonalization/Jacobi-SVD
-  compression (`ccf75998`), and `Selective-RL` `multimodalPrompts` checks
-  (`3f4b0b8d`) landed locally; license/revision audits, `verify-adapter` NPU
-  bounds, empirical `DR-G2` scoring, and device qualification remain open.
-- [ ] **NQ-1 — Opt-in `Qwen3.8-27B-NariQ-GGUF` (`2.0bpw` / `2.5bpw` / `3.0bpw`) native trellis representation + DaisyRose stackability.**
-  Source wiring is complete across `..\prism-inference` (trellis `TRL1..=TRL6` /
-  `TrellisBandedHead` / `token_embd.vocab_gather` `embed_bands=16` fixes,
-  `Representation::{NariQ2_5Bpw, NariQ3_0Bpw, NariQ2_0Bpw}`, `swift_state`,
-  `swift_chat`, `swift_session` calibrated headroom, `prism-inference-server --nariq`,
-  `swift_model_check --nariq` + `--multi-rank-adapter` across `trajectory` /
-  `request-timing` / `ffn-timing` (`7fe4bbf`), and 4-layer trellis heterogeneous
-  `MultiRankAdapter` + `rsq4kvf` parity (`51a5a84`))
-  and `SwiftBonsai2Runner` (`config/nariq-qwen38.lock.json`,
-  `bonsai-cpu-policy::{nariq, context}`, `DaisyRoseLoraArtifact::for_nariq_lock`
-  (`7091d129`), `bonsai-broker` `--nariq` policy/artifacts/identity and
-  PQ2 auto-attach guard (`449d97e9`), `dr-g2-plan`/`dr-g2-score`/`dr-g2-capture`
-  `BaseModelProfile::Nariq*` support (`3f4b0b8d`, `0dd8a7e8`), and
-  `bonsai-tools` CLI/`provision`/`chat_launch`), keeping `Ternary-Bonsai-2.5-27B-PQ2_0`
-  (Orca-free) + local-verified DaisyRose as the native default (with
-  `Swift-Bonsai-2-PQ2_0` + Orca rollback) while stacking NariQ cleanly with
-  `MultiRankAdapter` (DaisyRose) and Prism `K4/V4` (`rsq4`), and rejecting
-  `abliterate_lora`, GPU/NPU offload, and `mmproj`. Prism `v0.1.35` (`3bc76f135bf23c538b3bb789aef382143ff36839`)
-  is now published/pinned and `NARIQ_TRELLIS_RELEASE` promoted (`648fcadf`). Remaining open: owning
-  CI (`source-checks`, `foundation`), verifying DaisyRose (`DR-G2`) compatibility
-  on NariQ vs Swift-Bonsai-2, and matched-power X1/X2 throughput/RAM and held-out
-  creative/coding quality comparisons across `2.0bpw`, `2.5bpw`, `3.0bpw`, and `PQ2_0`.
-- [ ] **B25-1 — Default `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` (`PQ2_0` & opt-in `PTQ1_0`) + DaisyRose composition.**
-  Source wiring is complete across `..\prism-inference`
-  (`BONSAI_2_5_PQ2`/`BONSAI_2_5_PTQ1`, `Representation::{Bonsai25Pq2, Bonsai25Ptq1}`,
-  `ssm_alpha.weight`/`ssm_beta.weight` `F32` layout contract, `F32` recurrent gate
-  folded-verification + stacked-adapter parity tests, Hexagon NPU native `PQ2`/`PTQ1`
-  admission for both variants, Orca/DaisyRose/mmproj/Vulkan/Composite preservation,
-  `prism-inference --bonsai-2-5 pq2|ptq1`, `prism-inference-server`, and `swift_model_check`)
-  and `SwiftBonsai2Runner` (`config/bonsai-2-5-27b.lock.json`,
-  `bonsai-cpu-policy::{bonsai25, context}`, `DaisyRoseLoraArtifact::for_bonsai25_lock`,
-  `bonsai-broker` `--bonsai-2-5` policy/artifacts/identity/`BONSAI_2_5_RELEASE`,
-  `bonsai-chat` `--bonsai-2-5` + `WeightPacking::Bonsai25*` footprint diagnostics, `Start-Chat.ps1`,
-  `bonsai-tools` CLI/`provision`/`chat_launch`, and
-  `dr-g2-plan`/`dr-g2-score`/`dr-g2-capture`/`generate-lock` `BaseModelProfile::Bonsai25*`
-  with Orca-free default and optional Orca stacking), `prism-inference` `v0.1.35`
-  (`3bc76f135bf23c538b3bb789aef382143ff36839`) is published/pinned with `BONSAI_2_5_RELEASE`
-  promoted (`648fcadf`), X2 Trial #1 (`106.1 s` AC: `PTQ1_0` `-1.173 GiB` Peak WS / `8/8` greedy parity vs `PQ2_0` `177.8 ms/tok` decode, Orca `1.3` digests, DaisyRose `r16` `:0.0` / `:1.0` / `6/6` rollback)
-  and Trial #2 (`887.0 s` AC `bonsai-2.5-pq2` Orca-free `DR-G2` zero-scale + `3/3` Thinking-ON blind packet `4b221d19...`), Trial #3 (`138.8 s` AC `n = 1` Thinking-OFF `creative-b25-001` supplement `6dc82c06...`, delegated blinded `drG2Passed: false` `9d8e9a71...` on `3.2 < 3.5`), and Trial #4 (`459.9 s` AC `n = 3` disjoint Thinking-OFF `creative-b25-002..004` supplement merged against sealed Trial #2 into `c708ef98...`, delegated blinded `dr-g2-score` `eff37bb1...` returning **`drG2Passed: true`** across all `4/4` gates; [bonsai-2-5-x2-vet](docs/evidence/bonsai-2-5-x2-vet.md)) passed locally, promoting 100% Apache-2.0 `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) + local-verified `daisyrose-npu-r16-drw1.gguf @ 1.0` ([config/daisyrose-lora.lock.json](config/daisyrose-lora.lock.json)) as the native Rust default while retaining `Swift-Bonsai-2-PQ2_0` + Orca via `--use-original-pq2` / `--publisher-engine` rollback and `--use-abliterate-lora` opt-in. A separate Swifting Bonsai 2.5 exploration (`Swift-Bonsai-2` PQ2 scale-only diff plus BF16 `Swift-1.5-Qwen3.8-27b` `npu-friendly` and full-linear `AnyLinear` LoRAs) closed **no-go** (multi-step logic thinking increased `+6.4%` to `+8.9%`, decode latency `+9.4%` to `+16.9%`, breaks Hexagon NPU FFN chains) and was completely stripped ([Swifting no-go record](docs/evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)). Remaining open: immutable DaisyRose remote hosting for clean-install auto-download (`defaultEnabled: true`), independent human `DR-G2` review, owning CI (`source-checks`, `foundation`), and X1/X2 full-device comparisons on Bonsai 2.5 vs Swift-Bonsai-2.
-- [ ] **B25-2 — Wire reserved Bonsai 2.5 `*-mtp` (`qwen35.nextn_predict_layers = 1`) speculative draft checkpoints (`v0.1.36+`).**
-  Primary intelligence-per-GB latency lever alongside `DaisyRose` / future Apache-2.0
-  multi-rank RL donors, NPU/Vulkan offload, and future base upgrades: activate the
-  `866`-tensor `pq2-mtp` (`+239 MB` over `PQ2_0`) / `ptq1-mtp` checkpoints pinned in
-  [config/bonsai-2-5-27b.lock.json](config/bonsai-2-5-27b.lock.json) (`runtimeWired: false`)
-  across `prism-inference` `v0.1.36+` and Runner so faster speculative decode buys room
-  for deeper thinking or `PQ2_0` over `PTQ1_0` within tight laptop RAM/latency budgets.
-  Require exact target-distribution parity, stacked `DaisyRose` (`MultiRankAdapter`)
-  compatibility, atomic KV/GDN/convolution/sampler rollback, and matched-power X1/X2
-  complete-cycle benefit before promotion.
+- [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
+  [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
+  blinded human review if its packet and responses verify. Preserve the losing
+  creative screen. For a new capture, bind base, adapter and runtime hashes,
+  disjoint prompts, scale `0.0`/`1.0`, loaded-zero/absent adapter identity and
+  measured resources. Score capability gain, reasoning/loop behavior, creative
+  nonregression and zero-scale identity under the
+  [DR-G2 contract](docs/daisyrose-composition.md#zero-retraining-workflow-direct-edit-fallback-and-promotion-checklist).
+- [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
+  Keep the packed base and NPU-friendly envelope fixed. Bind one measured
+  edit to its parent factors, basis, rank, targets, gain and digest. Keep
+  fit/held-out prompts disjoint, then re-verify and score the selected edit.
+- [ ] **DR-C1 — Qualify multi-rank execution on active profiles.** Verify
+  loaded-zero/absent identity, finite nonzero application, scalar/NEON/tiled
+  logits and complete rollback, identity changes, and Hexagon FFN fusion or
+  supported fallback. Qualify Adreno and composite separately and include
+  adapter bytes and scheduler/scratch costs.
+- [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
+  base-SHA match, local verified attachment, disable/scale, missing/corrupt
+  adapter recovery, clean-install base behavior and independent X1/X2
+  throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes
+  and the clean-install lifecycle before considering automatic download.
+- [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
+  authenticated licensed factors, compatible writer basis and the NPU-friendly
+  envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
+  before runtime work. The [high-rank extraction](docs/evidence/daisyrose-task-vector-audit.md)
+  and [Swifting transfer](docs/evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)
+  trials remain closed.
+- [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
+  `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state
+  and cache. Verify text-only admission and unsupported-placement rejection.
+  Compare quality, throughput and RAM against current Bonsai 2.5 PQ2, with owning
+  CI and matched-power X1/X2 evidence.
+- [ ] **B25-1 — Qualify Bonsai 2.5 selection and fallback.** Cover explicit
+  PQ2/PTQ1, cached-only and memory-selected startup, interrupted and offline
+  preparation, and independent publisher rollback. Verify clean install,
+  authenticated representation and effective placement on X1/X2. Use P2–P5
+  for PTQ1 and DR-G2/DR-C1/DR-C2 for DaisyRose.
+- [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
+  source-bound native support for the single `nextn_predict_layers` draft block
+  and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
+  standard PQ2. Charge extra weights, staging, KV/recurrent/sampler checkpoints
+  and rejected work. Require exact target-distribution parity, atomic rollback,
+  compatible DaisyRose and matched-power whole-request benefit. Evaluate PTQ1
+  and Runner serving after a useful verified PQ2 candidate.
 
 ### Memory and profiles
 
-- [ ] **P1 — Run public adapter reconstruction.** Execute the declared all-48
-  A-factor [public-pack recipe](docs/adapter-public-reference.md), then independently
-  replay retained comparisons with the schema-2 scalar auditor (unlocking GDN query-forming
-  `ssm_out` LoRA/editing sites highlighted by
-  [`Who Asks, Who Answers`](docs/research-register.md#hybrid-gated-deltanet-full-attention-and-multimodal-efficiency)). Separately obtain
-  authenticated original checkpoint/conversion/invocation/toolchain inputs and
-  verify native writer mappings through [authoring intake](docs/adapter-authoring-intake.md).
-- [ ] **P2 — Qualify PTQ1 numerical execution.** Bind one released-source
-  candidate, selected worker/backend/cache/placement and adapter policy. Qualify
-  scalar/explicit-NEON logits and complete live
-  state for the selected worker policy, including loaded-zero identity, nonzero
-  effect, scale/history changes and prefix reuse. Keep the CPU/FP16 reference
-  policy, one-token smoke and development K4/V4 acceptance distinct; P1's
-  authenticated authoring/basis requirements remain independent. Run owning
-  strict Release analyzers and the artifact-pin, retained-greedy and promotion
-  receipt regressions; local validation stopped before Rust compilation.
-- [ ] **P3 — Qualify PTQ1 application service and rollback.** Prepare a newly
-  source-bound PTQ1 service/rollback packet for the selected
-  runtime. Qualify scale/count/context rejection, active interruption, independent
-  fresh-owner replay, original-PQ2 rollback and final file verification under
-  [application acceptance](docs/validation.md#actual-model-application-acceptance).
-  Execute the CPU/cache/reuse, power, incomplete-response and malformed-transport
-  cleanup regressions before actual-model capture; source review is not execution.
-- [ ] **P4 — Measure the PTQ1 deployment benefit.** After correctness, run matched
-  complete-answer CPU PQ2/PTQ1 comparisons with the same cache, backend, workers
-  and standard adapter. Verify explicit CPU readiness; retain startup, prefill,
-  decode, end-to-end latency, separate process-memory domains and losing outcomes.
-  Separately compare against automatic PQ2 placement on X2. Qualify repeated
-  benefit and per-prompt adapter gates in owning CI with eligible aggregate/per-arm
-  power observations. Serialized savings and short tree-name pairs establish no
-  actual usable RAM, energy, quality or repeated performance benefit.
-- [ ] **P5 — Complete PTQ1 profile acceptance.** Close independent human
-  quality/comfort, selected-cache/prefix/full context/output, resources, isolation,
-  recovery and clean installation before reconsidering
-  [PTQ1 default promotion](docs/swift-memory.md#release-decision). Follow the
-  [vetting sequence](docs/swift-memory.md#vetting-the-cpu-option), keep X1/X2
-  evidence separate and require all nineteen reference-policy gates plus the
-  selected production-profile acceptance; missing gates remain pending.
-- [ ] Qualify source request-timing attribution after owning hosted checks; use
-  actual operation measurements before selecting hotspots.
-- [ ] Qualify native adapter allocation reuse: omit unused serialized
-  linear A copies and preserve exact decoded B sharing. Verify the calculated
-  8.25 MiB approved-adapter payload reduction against process resources and
-  unchanged request performance, rounding/order, dynamic scales and
-  load-without-apply under [allocation semantics](docs/swift-lora.md#allocation-semantics).
-  Keep publisher reservation/allocator attribution separate.
+- [ ] **P1 — Run independent public adapter writer-basis replay.**
+  Execute the declared all-48 A-factor [public-pack recipe](docs/adapter-public-reference.md)
+  and replay retained comparisons with the schema-2 scalar auditor. Authenticate
+  any selected GDN writer's own source inputs under
+  [authoring intake](docs/adapter-authoring-intake.md).
+- [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit
+  `--bonsai-2-5 ptq1`, released runtime, workers, placement and cache. Compare
+  scalar/NEON logits, complete state, reset, history changes and prefix reuse.
+  Keep CPU/FP16 controls separate from K4/V4 service acceptance.
+- [ ] **P3 — Qualify Bonsai 2.5 PTQ1 service and rollback.** Prepare a
+  source-bound service packet for count/context rejection, interruption,
+  fresh-owner replay, explicit native PQ2 recovery and final file verification.
+  Follow [application acceptance](docs/validation.md#actual-model-application-acceptance).
+- [ ] **P4 — Measure Bonsai 2.5 PTQ1 deployment benefit.** After P2/P3, pair
+  adapter-free CPU PQ2/PTQ1 with the same cache, workers and complete answers.
+  Verify CPU readiness and retain setup, prefill, decode, end-to-end latency,
+  process-memory domains and losing outcomes. Compare automatic PQ2 placement
+  on X2 separately. Use owning CI for repeated comparisons.
+- [ ] **P5 — Qualify Bonsai 2.5 PTQ1 for daily use.** Close independent human
+  quality and comfort, cache/reuse/full context and output, resources, isolation,
+  recovery and clean installation before changing automatic selection policy.
+  Keep X1/X2 and historical Swift evidence distinct.
+- [ ] Qualify source request-timing attribution for active profiles. Add a
+  Bonsai 2.5 collector and receipt contract before live capture, keeping the
+  original Swift/Orca timing contract tied to its historical source.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
   budget plus 4 GiB host reserve is admissible; retain explicit model selection.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
@@ -1263,49 +994,23 @@ quantized `DaisyRose-27B` remains under the separate high-RAM reference boundary
   raising serialized request limits, coordinate Prism server/message/tokenizer/
   worker limits with Runner request/recovery bounds and qualify Unicode/escaped
   byte limits as well as exact token limits.
-- [ ] Qualify `#14`'s itemized worst-case execution-shape ledger (`SwiftExecutionShape`,
-  `SwiftMemoryBreakdown`, `SwiftKvCacheFormat::Rotated4FittedValues` at `16,896` B/tok
-  and monotonic `SwiftContextPlan::for_execution_shape`) in compiled CI and M1–M3 model
-  checks. `bonsai-cpu-policy` (`context.rs`) now implements opt-in
-  `SwiftWeightPacking` (`Pq2_0`, `Ptq1_0`), `evictable_mapped_weight_bytes`,
-  `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
-  `private_job_commit_with_mapped_credit`, opt-in `SwiftExecutionShape` builders
-  and `SwiftContextPlan::for_append_only_cow_shape`, alongside
-  `context_capacity.rs` footprint diagnostics in `bonsai-chat` (including
-  `physical_cow_kv_bytes` and `physical_cow_footprint_bytes`); once M1–M3
-  Job-commit measurements and rollback/eviction contracts pass, qualify
-  promoting calibrated per-packing `weights_and_fixed_runtime_bytes`, mapped
-  evictable credit and append-only CoW sealed-page KV admission (`live_kv_copies = 1`
-  + bounded mutable tail, saving up to `~4.1 GiB` physical KV at 262,144
-  `K4/V4` tokens) as default admission rules instead of arbitrary non-extending
-  `2×` rollback admission. Runner (`bonsai-windows-credentials`/`bonsai-artifacts`)
-  uses mapped `PrefetchVirtualMemory` + cancellable `4 MiB` chunked CNG SHA-256
-  verification (`>= 4 MiB`) and also adds parallel mapped-chunk digest helpers
-  (`compute_mapped_chunk_digests[_with]`, `VerifiedFile::verify_chunked[_with]`,
-  `verify_files_bounded_parallel`) alongside `OwnedProcess::start_sandboxed_broker_pipe_with_sections`
-  / `PipeBackend::connect_stdio_with_sections`; `prism-inference` `main` implements
-  zero-copy `MappedSlice` GGUF mapping, 8-worker parallel tensor payload validation,
-  `ServerEndpoint::verified_sections`, `"SB2HQ2C1"` `NativeQ2ArenaCache` and
-  `Qwen35::release_executor_resident_host_weights` (now pinned in Prism `0.1.34`,
-  including `74d8884`, `c362ae0`, `7532363`, and `89ce18b` for `SwiftSession::model_identity`,
-  opt-in `--hexagon-arena-cache <dir>` under `HEXAGON_ARENA_CACHE_RELEASE`, `#41` dynamic
-  VTCM placement, `PTQ1_0` (`kind = 143`) on `supports_f32` executors, and `#18`
-  resident handle rebinding via `release_host_weight_binding` / `has_released_host_weight`,
-  keeping `VulkanPq2Executor` fail-closed; pending Runner hosted Foundation and
-  X1/X2 device qualification). Deferred screening leads `#16` (aligned staging reuse), `#17`
-  (optional Windows unbuffered direct I/O) and end-to-end `#18` qualification
-  remain gated behind measured cold-start/I/O/mapping bottlenecks and
-  retained-handle/alignment/Job-commit contracts.
+- [ ] Qualify the default calibrated CoW admission and itemized execution-shape
+  ledger (`#14`) for Bonsai 2.5 PQ2/PTQ1 in compiled CI and M1–M3. Compare
+  modeled fixed costs, `rsq4kvf`'s `16,896` B/token, mutable tails, shared
+  pages, rollback state, Job commit and physical memory. Validate per-packing
+  and placement-specific evictable mapped credit only after measured residency
+  and recovery. Keep artifact mapping, verified-section handoff and arena
+  sealing qualification under `#15`–`#18` and `#41`.
 
 ## Bounded calibration and optional precision
 
 Use the [Unsloth principle review](docs/research-register.md#unsloth-calibration-sensitivity-and-evaluation-principles)
 to refine W1/W8, Q1 and K1 without switching models or importing an upstream-Qwen
-quantization recipe. Keep Swift's packed base and existing defaults fixed; its
-unchanged current graph supplies the teacher for execution approximations.
-The tasks below do not displace native daily-use acceptance or reopen past trials.
+quantization recipe. Use the exact unchanged Bonsai 2.5 graph as the teacher
+for execution approximations. Preserve the packed base and defaults, and
+schedule calibration after native daily-use acceptance.
 
-- [ ] **U1 — Prepare representative, source-bound Swift calibration.** Reuse W1/W2
+- [ ] **U1 — Prepare representative Bonsai 2.5 calibration.** Reuse W1/W2
   and W8 capture intake to define a bounded native manifest with canonical rendered
   token/template identities, adapter/scale, effective Thinking/effort, activation
   basis, graph/profile, token positions and content-group ownership. Cover dialogue,
@@ -1314,8 +1019,8 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   exact duplicate inputs crossing splits regardless of declared IDs, and review
   semantic overlap separately. Retain finite second moments/counts, coverage,
   outliers and explicit missing observations only when a selected consumer needs
-  them; choose and budget one capture before device work. Do not use upstream
-  Qwen's imatrix as Swift calibration or retain private prompt text unnecessarily.
+  them. Choose one bounded capture and keep retained data specific to the
+  selected model and consumer.
 - [ ] **U2 — Allocate approximation and recovery by measured sensitivity.** Extend
   W8.1 with a bounded one-site-at-a-time screen using U1 and the same normalized
   inputs: activation-weighted branch error, local output/logit effects and
@@ -1350,7 +1055,7 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   static policy establishes useful benefit and its state-transition costs fit.
 - [ ] **U4 — Add multi-token diagnostics without replacing complete-task review.**
   Extend W2/Q1/K1 with bounded teacher-forced top-1 agreement and distribution
-  error on common current-Swift prefixes, plus separately identified free-running
+  error on common Bonsai 2.5 prefixes, plus separately identified free-running
   divergence and complete sampled continuations. Bind prompts, rendered tokens,
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
@@ -1368,23 +1073,13 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   selected frozen outputs independently before trusting a score change. Do not
   silently turn parser/timeouts or host contention into answer failures, discard
   losing candidates, or retry a closed owner-device trial.
-- [ ] **U6 — Evaluate explicit reasoning/sampling profiles on unchanged Swift.**
-  Use Q1's held-out tasks to compare enabled Thinking at `low`/`medium` against
-  current `xhigh`, and assess publisher non-thinking sampler guidance,
-  [`TempQuant`](docs/research-register.md#decoding-samplers-and-test-time-scaling)
-  temperature/`top_p` recalibration (`fit_tempquant_temperature` /
-  `fit_tempquant_top_p` pure-Rust offline fitters landed in
-  `tools/bonsai/src/calibration_metrics.rs`), and opt-in decode-time DRY anti-repetition
-  separately from effort. Qualify the exposed effort (`low`/`medium`/`xhigh`), soft
-  `</think>` `ReasoningBudget`, calibrated sampling preset, and DRY controls (source path now
-  implemented end-to-end across `prism-inference`, `prism-inference-server`, `bonsai-broker`,
-  and `bonsai-chat`, gated by runtime capability discovery so pinned `0.1.34` remains byte-identical)
-  through exact context reservation and live X1/X2 device comparisons; preserve current
-  defaults. Review reasoning replay policy as a separate context/quality tradeoff
-  rather than dropping it silently. Count complete answers, truncation,
-  useful-answer latency and RAM; shorter reasoning or fewer tokens alone cannot
-  establish a win. No automatic penalty, forced-thinking, early-exit or
-  model-switch heuristic is selected by default.
+- [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Bind
+  effective template effort and reason-budget behavior to the selected runtime.
+  Compare supported explicit Thinking/budget choices with the current default
+  using Q1's held-out tasks. Qualify sampler/TempQuant/DRY choices separately
+  and check context reservation, termination, complete-answer quality,
+  useful-answer latency and memory. Treat reasoning replay as a separate
+  context/quality tradeoff.
 - [ ] **K1 — Qualify K4/V4 independently on X1/X2.** Complete the
   [three-task paired packet](docs/quantized-kv.md#first-practical-promotion-packet)
   for held-out retrieval, instructions and creative continuation: at least 65%
@@ -1425,8 +1120,8 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   scales need bounded native layerwise cost and held-out quality preflight under
   [compression constraints](docs/inference-algorithms.md#compression-and-approximation-constraints).
 - [ ] Investigate multi-head latent attention (MLA) only for a measured
-  full-attention/cache bottleneck and with compatible trained/converted Swift
-  weights, quantization/adapter identities and reviewed native Rust kernels.
+  full-attention/cache bottleneck and compatible trained or converted weights
+  for the selected base, with reviewed quantization, adapters and Rust kernels.
   Scope conversion to the 16 GQA full-attention layers; preserve the 48
   GDN/convolution layers. Use a separate model/graph identity and explicit rollback.
   Compare against current GQA/K4/V4 for held-out complete-answer and long-context
@@ -1482,9 +1177,6 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   under [CPU acceptance](docs/cpu-kernels.md#numerical-and-resource-acceptance).
   Preserve matching helper/runtime source identities; apply [cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
   only within its reviewed shared-path scope.
-- [ ] Publish and run the prepared [native CPU bundle comparison](tools/cpu-bundle/README.md):
-  retain its fixed 0.1.23 baseline versus registry 0.1.25, FP16 cache, four workers
-  and adapter 1.3. Keep thread screening and one-token attribution separate.
 - [ ] Qualify CPU/prefill changes already consumed by the comparison baseline
   without requiring another repin; release newer candidates with exact source locks.
 - [ ] Qualify the [current-source X1 CPU comparison](docs/cpu-kernels.md#current-source-comparison-admission).
@@ -1566,17 +1258,9 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   scratch, scalar/NEON identity and complete-request cost.
 - [ ] Bound selected CPU screens to at most four NEON layouts on three shapes
   and at most two exact LUT candidates before choosing further integration.
-- [ ] Qualify explicit `--cpu-prefill-tokens 8|16|32`, zero-alloc spin-then-park
-  `NativeRowPool`, and bit-exact `G in {2, 3, 6}` grouped GQA packed-KV
-  attention alongside the promoted CPU candidates now pinned in Prism `0.1.34`
-  (`75e1a69` cache-line padded Dekker `NativeRowPool`, `f2efd9c` spill-free
-  `neon-dot` + fused `8x32` `I8MM`/`SDOT` PQ2 prefill, `af6274d` tile-capable
-  verification; pending Runner hosted Foundation and X1/X2 qualification, with
-  single-arm AC X2E94100 observation `SWIFT_ARM_A_CPU_TILED` at `21.27 tok/s`
-  prefill / `10.21 tok/s` decode awaiting paired qualification packets), and
-  integrate further selected cross-token and 8/16/32-token tiled-prefill consumers
-  preserving transformed bases, causal state, bounded scratch and rollback
-  before timing the complete request.
+- [ ] Extend selected cross-token and tiled-prefill consumers only after the
+  runtime correctness and current-source CPU comparisons identify a gap.
+  Preserve transformed bases, causal state, bounded scratch and rollback.
 - [ ] Use signed constant floor division only inside a measured parent hotspot
   with unchanged rounding/rejection and charged setup/dispatch costs.
 - [ ] After the selected CPU candidate's acceptance, review
@@ -1600,59 +1284,15 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
 
 ## Adreno Vulkan
 
-- [ ] After packed-projection serving integration and hosted CI acceptance, compare
-  and qualify bounded fused and [decomposed attention](docs/adreno.md#decomposed-attention-candidate)
-  from local Prism `bonsai-adreno-vulkan` (`..\prism-inference\tools\adreno-vulkan`,
-  SPIR-V 1.6 + Vulkan 1.3 core) in complete serving workflows. Runner unblocked X2
-  WDDM/DXCore ICD initialization via `MitigationProfile::GraphicsProbe`
-  (`graphics-probe-worker` allowlisted for `host-gpu-query`, `host-opencl-query`, and
-  `opencl-projection-worker`), dynamic `user32.dll` lookup in `error_dialog`, raised
-  `host_gpu` module hash limits (`64 MiB`/file, `192 MiB`/total, `1500 ms`), and extended
-  Vulkan capability queries (verified live on X2E94100 `Adreno(TM) X2-90 GPU` Vulkan
-  `1.3.301`/`1.4.327`, `qcvkarm64xum.dll` `32,157,248` B, and OpenCL `3.0 build 863.0`).
-  Post-lock local Prism commits `6c0a3b5`, `0489989`, `1bfdb25`, `7697d3c`, `e8c96be`,
-  and `3fafc84` added persistent mappings, `256 MiB` `WeightArena`, coalesced 64-row
-  GEMV/GEMM, GPU `Q8_K` quantize with `exact_fdiv_dekker` (`OpLogicalOr = 166`), fused FFN
-  chains + LoRA, full `OwnedCompositeProjectionExecutor` forwarding, and server
-  `--placement vulkan|composite`, passing `5/5` unit and `9/9` live X2-90 parity tests.
-  However, the bounded AC-logged X2E94100 end-to-end trial (`3fafc84`, `282.29 s` total on AC
-  `BatteryStatus = 2`) recorded a **losing/no-go verdict for per-projection synchronous
-  Vulkan**: while GPU FFN kernels hit `1.388 ms` min (`ARM4`), ~256 per-projection
-  `vkQueueSubmit` + `vkWaitForFences` round-trips per token left sequential `Swift-Bonsai-2`
-  at `0.34 tok/s` prefill / `0.37 tok/s` decode (`257.3 s`) vs 12-worker CPU tiled `21.27` /
-  `10.21 tok/s` (`5.01 s`). Moving norms, RoPE, attention/GDN, and projections into
-  whole-layer / whole-graph command-buffer batching (plus hosted CI, physical X1-85
-  verification, lock promotion, LoRA/full-state coverage, and TDR qualification) is required
-  before selecting Adreno Vulkan (`backend_ready: false`). Source support for
-  batched whole-layer / chunked multi-layer GPU execution landed locally in Prism
-  commits `420d386`, `1ce84f4`, and `f817e08` (`CommandBatchRecorder`, raised
-  submit descriptor pool capacities, SPIR-V 1.6 layer shaders including
-  `gdn_step_f32`/`conv1d_silu_f32`/`rms_norm_f32`/`rope_f32`/`l2_norm_f32`,
-  `TdrChunkPolicy`, and `VulkanBatchedGraphExecutor`), followed by Prism commit
-  `48aa711` adding direct packed-FP16 KV attention (`UnpackHalf2x16` `_f16kv`
-  shaders eliminating per-token `kv_unpack_f16` dispatches and unpacked K/V
-  scratch buffers), GPU-resident `RankOneAdapter`/`MultiRankAdapter` execution
-  (`lora_b_accum_f32`, `0.0` bypass, scale-sensitive identity invalidation),
-  and `bonsai_prism_runtime::Decoder` implementation with live Adreno parity
-  tests, Prism commit `edcd18e` adding multi-token batched GPU prefill
-  (`ingest_tokens_batched` / `Decoder::ingest_block` with
-  `VulkanBatchedConfig::prefill_tile_tokens` defaulting to `16` and 4-token
-  batched SPIR-V shaders), and Prism commit `64cdf35` wiring `VulkanSwiftSession`
-  end-to-end in `prism-inference-server` under `--placement vulkan` (dropping
-  host `Model` after GPU upload, `block_tokens: 16` prefill, `f16` KV default),
-  while Runner wired opt-in
-  release-gated `--placement vulkan|composite` routing in commit `a57a3afd`
-  (`VULKAN_PLACEMENT_RELEASE = None`), and Prism commits `8ef7ca4` and `92d1a79`
-  added native coalesced `Q8_0` GPU weight kernels/dispatch (avoiding F32
-  dequantization of `output.weight`/`lm_head`) plus single-dispatch
-  register-resident batched GDN scan, in-place `conv1d_silu`, and strided
-  `l2_norm`, and Prism commits `5199218`/`7ec9f63`/`68ea175` added pipelined
-  multi-CB submits, inline stage storage, persistent pre-baked descriptors,
-  `HOST_CACHED` readback, fused `Permute+MulSign+Hadamard1024+QuantQ8K/Q8_0`,
-  inter-layer `AddRMSNorm`, register-resident decode GDN, `local_size=(64,8,1)`
-  16-token shared-weight prefill GEMMs, and streaming `PTQ1_0` trit decode
-  (verified in live `Adreno(TM) X2-90 GPU` parity tests); physical X2/X1-85 hardware parity, TDR
-  qualification, and release lock promotion remain open.
+- [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
+  active Bonsai 2.5 profiles. Verify actual placement, admitted weights and
+  scratch, complete logits/state, multi-rank adapters, fallback and cleanup.
+  Compare whole-layer/graph batching with matched CPU and qualified Hexagon
+  serving under TDR, pressure and cancellation controls on X1-85 and X2-90.
+  Retain the [historical synchronous per-projection X2 loss](docs/adreno.md)
+  as a design limit. Compare bounded fused and
+  [decomposed attention](docs/adreno.md#decomposed-attention-candidate) only
+  after attributing complete-request cost.
 - [ ] Qualify the opt-in native ARM64 OpenCL original-PQ2/Q8_K projection
   pilot under unchanged mitigations, including owning hosted analysis/linking,
   exact input/kernel/device identities, every-block scalar replay and terminal
@@ -1673,8 +1313,7 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
 - [ ] Qualify full-device benefit, pressure/device-loss/cancellation recovery,
   rollback, resources and safety before selecting a GPU profile. Keep serving-level Adreno
   GPU, async storage and DCVS/power-scaling gates from screening items `#39`–`#44`
-  behind hosted CI, X1-85 hardware evidence, pinned release-lock promotion, and
-  matched host/device attribution.
+  behind hosted CI, physical hardware evidence and matched host/device attribution.
 
 ## Hexagon NPU
 
@@ -1705,22 +1344,15 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation
-  parser. Preserve the legacy readiness contract for an explicit 0.1.27 rollback.
+  parser. Bind the receipt to the selected active profile and exact runtime.
 - [ ] Qualify existing full-FFN chains, sibling packets, multi-tile N=1 and
   tile-major reuse independently. Implement true N>1 prefill only with a supported
   signed solver, causal state, bounded VTCM/DMA and measured total-cost benefit.
-- [ ] Qualify Prism `0.1.34` per-layer active-target gating (`adapter_affects_any`,
-  which keeps `external_ffn_chain` active when `[ffn_gate, ffn_up, ffn_down]`
-  have no active LoRA and unlocks `external_ffn_swiglu` across all 64 Swift
-  layers under active `RankOneAdapter`) and full Hexagon `ffn_down`
-  LoRA side-branch fusion (`supports_ffn_chain_lora` /
-  `submit_resident_ffn_chain_lora` and `supports_f32_ffn_chain_lora` /
-  `project_f32_ffn_chain_lora`, evaluating `RankOneAdapter::dense_rank_one_factor`
-  into a single finite scalar `lora_dot` without spilling intermediate `17,408`
-  FFN activations back to host DRAM), pending signed Hexagon driver parity,
-  full-model logit checks, and X1/X2 device qualification so daily-use standard
-  LoRA (`scale 1.3`) retains full fused NPU packet execution including
-  `ffn_down` under [Hexagon policy](docs/hexagon.md#resident-packets-and-prefill).
+- [ ] Qualify per-layer active-target gating and resident `ffn_down`
+  multi-rank side branches on Bonsai 2.5. Verify completed fused packets with
+  adapter-free, loaded-zero and configured DaisyRose conditions, including
+  model-state/logit parity, finite factors, signed driver behavior and bounded
+  scratch on X1/X2. See [resident packets and prefill](docs/hexagon.md#resident-packets-and-prefill).
 - [ ] Integrate remaining RMSNorm/RoPE/attention/conv/GDN VTCM chains only where
   signed operation support, transformed bases, full-state ownership and measured
   benefit justify placement.
@@ -1742,13 +1374,14 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
 ### Promotion sequence
 
 - [ ] **NPU-1 — Prepare the qualification packet.** Freeze Runner/Prism/compiler/
-  executable, original-PQ2/adapter, X2 SKU, driver/runtime/catalog and DSP identities;
-  close applicable prerequisites and retain independent raw inputs, outputs,
-  hashes, oracles, cleanup codes and driver-owner lifetime policy.
+  executable, Bonsai 2.5 PQ2/adapter, X1 or X2 SKU, driver/runtime/catalog and
+  DSP identities. Close prerequisites and retain independent raw inputs,
+  outputs, hashes, oracles, cleanup codes and driver-owner lifetime policy.
 - [ ] **NPU-2 — Qualify arithmetic and adapters.** Compare every offloaded result,
   final logits and complete state with the same-artifact CPU oracle for varied
-  prompts/shapes/generated history, selected scalar/NEON/four-worker policy,
-  loaded-zero identity and scale-1.3/change-history cases. PTQ1/Q8_0 stay separate.
+  prompts, shapes and generated history with the selected CPU worker and backend
+  policy. Include loaded-zero identity, the configured DaisyRose scale and
+  history changes. Qualify PTQ1 and Q8_0 separately.
 - [ ] **NPU-3 — Qualify placement, resources and lifetime admission.** Bind actual
   DSP/VTCM/DMA/mapping/cache behavior to tensors; charge host/device resources
   outside Job commit. Reserve whole-request work and qualify the guarded bridge's
@@ -1768,7 +1401,7 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   Rust helpers and signed kernels; verify broker/launcher placement/readiness,
   authentication/counting/one-slot/cancellation, child-only environment, override
   rejection and isolation beyond one Job. Cover clean install, absent/changed
-  drivers/runtime, upgrades, pressure and original-PQ2 CPU rollback.
+  drivers/runtime, upgrades, pressure and Bonsai 2.5 PQ2 CPU rollback.
 - [ ] **NPU-7 — Independently review and promote the scoped release.** Score all
   correctness, adapter, lifecycle, resource, quality, benefit, packaging/isolation
   and rollback gates against one settled source/release/device tuple. Retain
@@ -1795,18 +1428,10 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 
 ### CI and device qualification of landed screening controls
 
-- [ ] Complete hosted `source-checks` and `foundation` compiler, strict Release
-  analyzer and full regression-suite verdicts in `SwiftBonsai2Runner` under
-  [promotion criteria](docs/validation.md#promotion-criteria) (`prism-inference`
-  `v0.1.35` at `3bc76f135bf23c538b3bb789aef382143ff36839` passed `Foundation bundle`
-  [`45546690940`], after `a5630e2` fixed the `v0.1.34` full-`Foundation` blockers
-  on `bonsai-adreno-vulkan` private intra-doc links, `x86_64` dead-code lints, and
-  `tests/graph/verification.rs`; local Runner checks ran scoped Clippy and
-  external-target suites; subsequent `prism-inference` `main` commits `bd0b247`,
-  `79fc737`, `2e0ba2e`, `5e13f2c`, `ac3b578`, `3d43e24`, `a4753f9`, `1f6b4c9`,
-  and `3efaec2` adopting upstream Prism open PRs `#438`, `#439`, `#495`, `#485`,
-  `#501`, `#441`, `#232`, `#208`, `#488`, and `#310` await repin beyond `0.1.35`,
-  hosted CI, and X1/X2 device qualification).
+- [ ] Complete owning hosted Source checks and Foundation verdicts for current
+  Runner and the pinned Prism source. Qualify the landed screening controls
+  under the [promotion criteria](docs/validation.md#promotion-criteria) and
+  keep each scoped device gate below.
 - [ ] Qualify landed controls on actual weights and X1/X2 hardware within
   predeclared 5-to-15-minute AC/battery-logged allowances:
   - [ ] `#8`: Exercise live long-prefill HTTP Stop/disconnect,
@@ -1826,7 +1451,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 #### Memory, loading and approximate cache
 
 - [ ] **Single-pass verified-handle inheritance, parallel chunked `SHA256` and
-  cached Hexagon arenas.** Runner (`0.1.34` pin) and Prism implement and wire
+  cached Hexagon arenas.** Qualify the shipped Runner/Prism implementation of
   end-to-end section inheritance (`--verified-sections` /
   `OwnedProcess::start_sandboxed_broker_pipe_with_sections` /
   `PipeBackend::connect_stdio_with_sections`), `bonsai-windows-credentials`
@@ -1855,7 +1480,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
   `private_job_commit_with_mapped_credit`, opt-in `SwiftExecutionShape` /
   `bonsai-chat` `window/context_capacity.rs` live footprint diagnostics and
-  default `--admission-policy calibrated-cow` admission are wired on `0.1.34`;
+  default `--admission-policy calibrated-cow` admission are wired;
   selective tensor-range mapping, M1–M3 Job-commit verification, physical-RAM
   watchdog checks and explicit NPU-fault recovery qualification remain open.
 - [ ] **#21 — Calibrated K-cache mean centering.** Evaluate subtracting a
@@ -1928,7 +1553,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 
 - [ ] **#35 — Shared target embeddings and LM head for learned drafters.** Share
   transformed embeddings/head with strict tokenizer, basis, scale, adapter and
-  feature-order identity checks only after a compatible published Swift drafter is
+  feature-order identity checks only after a compatible Bonsai 2.5 drafter is
   available under
   [inference algorithms](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
 - [ ] **#37 — Checkpointable delayed recurrent updates (`ReplaySSM`).** Include ring
@@ -1965,7 +1590,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   complete serving latency vs CPU, and sustained TDR/pressure gates remain open.
 - [ ] **#41 — Hexagon `PQ2`/`PTQ1` tile packing, VTCM sizing and IOVA placement.**
   Tailor host repacking and mapping placement to actual queried VTCM capacity and
-  Swift's `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md). (Source
+  active Bonsai 2.5 `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md). (Source
   support for lossless `PTQ1_0` transcoding and `#41` VTCM-aware dynamic
   multi-arena placement landed locally in Prism `bonsai-hexagon-runtime` commits
   `a2551de` and `359f88a`, `prism-inference-server` wired `#41` dynamic
@@ -1980,7 +1605,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   while Prism commits `b135ffd` and `0a7eade` added word-packed `PTQ1_0` LUT
   cold transcoding, streamlined `PQ2` packing, and `4 MiB` buffered fail-closed
   SHA-256 `SB2HQ2C1` arena cache I/O;
-  physical NPU device qualification and release lock promotion remain open.)
+  physical NPU device qualification remains open.)
 - [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Gate under an
   explicit separate numerical profile (HMX FP16 intermediates do not preserve the
   FP32 GDN contract) with a small-token CPU/HVX fallback and a `T15` Crouzeix
@@ -1998,7 +1623,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 - [ ] **F1 — Conditional research.** After a useful verifier and compatible
   published auxiliary exist, screen trained parallel/phrase proposals — including
   Apache-2.0 [`DSpine`](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
-  (`arXiv:2609.36173`, conditional on a compact ternary/Swift-compatible draft),
+  (`arXiv:2609.36173`, conditional on a compact Bonsai-compatible draft),
   compact extracted native `Qwen3.8` `draft-mtp` heads,
   [Test-Time Speculation](docs/research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
   (`arXiv:2605.09329`), and [Architectural Sampling](docs/research-register.md#decoding-samplers-and-test-time-scaling)
@@ -2032,7 +1657,7 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   `VP != VNP`, `ETH`, `omega = 9/4`, sub-`n log n` FFT, `3SUM`/`APSP`, factoring/games
   recorded in [open math conjectures](docs/open-math-conjectures.md)) closed for
   inference-engine implementation unless a finite-size, numerically stable,
-  low-constant construction meets Swift's geometry and matched-power acceptance gates.
+  low-constant construction fits the active graph and matched-power acceptance gates.
 
 ## Future Qwen MoE migration
 
@@ -2045,11 +1670,11 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   only as a conditional reference for large-`k` tiered expert/KV eviction while
   preserving deterministic policy controls), then qualify state/resources,
   quality, Stop/Retry, cleanup, native application behavior and practical benefit
-  with explicit Swift rollback.
+  with explicit Bonsai 2.5 rollback.
 
 ## Deferred Prism migration
 
-- [ ] Reopen broader Prism work only for a Swift dependency or chosen milestone;
+- [ ] Reopen broader Prism work for an active Runner dependency or selected milestone;
   close reference provenance/backend, geometry/performance and Windows-source
   inventories under [conformance](docs/prism-upstream-tests.md).
 - [ ] Replace remaining numerical/codec operations, callbacks, backward graphs,

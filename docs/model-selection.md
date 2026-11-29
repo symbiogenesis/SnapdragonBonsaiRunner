@@ -1,16 +1,16 @@
 # Qwen reference model
 
 [runtime.lock.json](../config/runtime.lock.json) pins Qwen as a reproducible,
-development-only reference. [Swift](swift-memory.md) remains the implementation
-priority; neither profile has daily-service acceptance.
+development-only reference. The native application selects
+[Bonsai 2.5](#native-default-ternary-bonsai-25-27b-representations).
 
 The reference is **Qwen3.8-27B UD-Q3_K_XL**, revision
 `4ca720788d1e01f1bff70c033e0d0028fd02e502`, with **Gemma 4 12B IT QAT Q4_0** as a
 literature-nominated fallback. Published evidence gives moderate confidence in the
 base-model creative preference, but low confidence in this quantization and laptop
-comfort. There is no local candidate benchmark. Generic model provisioning without
-a lock override selects Qwen; native chat separately selects Swift and requires its
-automatic [in-app setup](development-guide.md#native-chat-app). The Gemma
+comfort. There is no local candidate benchmark. Generic reference provisioning
+without a lock override selects Qwen. Native chat uses its own
+[in-app setup](development-guide.md#native-chat-app). The Gemma
 fallback is not selected.
 
 ## Selection boundary
@@ -102,7 +102,7 @@ supplies design references, not Snapdragon qualification:
 
 Any selected upgrade needs native Rust support, complete state/resource admission,
 quality, cancellation, Stop/Retry, cleanup, native application acceptance and
-measured benefit before profile selection. Preserve explicit Swift rollback and
+measured benefit before profile selection. Preserve explicit Bonsai 2.5 rollback and
 the [native UI boundary](ui-architecture.md). Colibri CUDA/Vulkan results establish
 neither Adreno/Hexagon behavior nor local disk latency; use the existing
 [qualification budgets and power observations](validation.md).
@@ -112,10 +112,8 @@ neither Adreno/Hexagon behavior nor local disk latency; use the existing
 [nariq-qwen38.lock.json](../config/nariq-qwen38.lock.json) pins the Apache-2.0
 [`nari-labs/Qwen3.8-27B-NariQ-GGUF`](https://huggingface.co/nari-labs/Qwen3.8-27B-NariQ-GGUF)
 repository at revision `17886395feb8a752b5ca5f02ad0c25543950915e` as an opt-in
-native CPU representation (`--nariq 2.5bpw|3.0bpw|2.0bpw`), while native Rust chat
-defaults to `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) + local-verified DaisyRose
-(`Swift-Bonsai-2-PQ2_0` + Orca remains available via `--use-original-pq2` /
-`--publisher-engine` rollback):
+native CPU representation (`--nariq 2.5bpw|3.0bpw|2.0bpw`). Without an explicit
+NariQ selection, native chat uses Bonsai 2.5.
 
 | Variant | Filename | Bytes | SHA-256 | Tensors | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -126,23 +124,23 @@ defaults to `Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free) + local-verified DaisyRos
 The lock also records `Qwen3.8-27B-NariQ-mmproj-BF16.gguf` (`931,145,760` bytes,
 SHA-256 `8832425f593068d3278e08eda4c1591072c7a2d8dc90f21e4f86394e4b2eb002`) as a
 reserved text-excluded projector (runtime vision remains disabled for NariQ).
-Native CPU NariQ stacks with `MultiRankAdapter` (DaisyRose) and Prism's
-`K4/V4` (`rsq4`) KV cache, excludes Orca `abliterate_lora`, Vulkan/Hexagon
-offload, and uncalibrated fallback sizing, and is broker-enabled on pinned Prism
-`0.1.35` (`NARIQ_TRELLIS_RELEASE`), with full X1/X2 device and quality
-qualification still pending.
+Native CPU NariQ supports a base-matched `MultiRankAdapter` and Prism's
+`K4/V4` (`rsq4`) KV cache. NariQ is text-only and CPU-only. X1/X2 device and
+quality qualification remain pending.
 
 ## Native default Ternary Bonsai 2.5 27B representations
 
 [bonsai-2-5-27b.lock.json](../config/bonsai-2-5-27b.lock.json) pins the Apache-2.0
 [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)
-repository at revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf`. On native
-Rust (`--native-engine`), **`Ternary-Bonsai-2.5-27B-PQ2_0` (Orca-free, 100%
-Apache-2.0)** + local-verified `daisyrose-npu-r16-drw1.gguf` (`scale 1.0`,
-[daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json)) is now the
-default (`--bonsai-2-5 ptq1` selects `PTQ1_0`; `--use-abliterate-lora` opts into
-Orca `1.3`; `--use-original-pq2` and `--publisher-engine` retain
-`Swift-Bonsai-2-PQ2_0` + Orca rollback):
+repository at revision `28a7093cc25bc151cc2b284c5570f12ce343fdcf`.
+Use `--bonsai-2-5 pq2|ptq1` to select an exact native representation. Automatic
+selection reuses a single cached variant. When both or neither are cached,
+memory-constrained hosts select PTQ1 and other hosts select PQ2. Native PQ2
+can attach the locally verified `daisyrose-npu-r16-drw1.gguf` at its configured
+scale, initially `1.0`. Clean installs run standalone until the locked adapter
+is available locally. See the [DaisyRose lock](../config/daisyrose-lora.lock.json).
+`--publisher-engine` remains explicit rollback to the original Swift PQ2
+publisher runtime. Native Swift and Orca rank-one launch paths are retired.
 
 | Variant | Filename | Bytes | SHA-256 | Tensors | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -152,13 +150,12 @@ Orca `1.3`; `--use-original-pq2` and `--publisher-engine` retain
 | `pq2-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf` | `7,492,338,944` | `ededc9fc0a8a6a8dd30914d107b2d2ce7674d789f1d05a1a481f240609aa6c23` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 | `ptq1-mtp` (reserved) | `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` | `6,232,818,944` | `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431` | `866` | `qwen35.nextn_predict_layers = 1`, `runtimeWired = false` |
 
-Unlike NariQ, Bonsai 2.5 preserves `qwen35` geometry, Hadamard sign transforms,
-tokenizer/template (`c3cf9e34...`), Hexagon NPU `PQ2`/`PTQ1` FFN fusion, Adreno
-Vulkan / Composite placement, and bit-identical `mmproj` Vision, while allowing
-Orca (`scale 1.3`) and `MultiRankAdapter` (`DaisyRose-27B`) stacking either
-Orca-free or Orca-stacked. Runtime launch is broker-enabled on pinned Prism
-`0.1.35` (`BONSAI_2_5_RELEASE = REVIEWED_0_1_35`, `3bc76f135bf23c538b3bb789aef382143ff36839`);
-bounded X2 Trial #1 (`106.1 s`) verified `PTQ1_0` (`-1.173 GiB` Peak WS, `8/8` greedy parity, slower warm decode `226.3 ms/tok`) vs `PQ2_0` (`177.8 ms/tok` warm decode), Orca `1.3` digest parity on both, and DaisyRose `r16` `:0.0` bit-exactness / `:1.0` `+4.30%` overhead / `6/6` rollback, and Trial #4 (`459.9 s` AC `n = 3` disjoint Thinking-OFF supplement merged with Trial #2) passed `4/4` `DR-G2` gates under delegated blinded review (`drG2Passed: true`, `eff37bb1...`). For `DR-G2` thinking-mode captures on `bonsai-2.5-pq2`, prefer `reasoningEffort: "medium"` (`reasoningBudget: 448`), noting `low` is unsupported upstream; clean installs without local DaisyRose degrade to standalone `Ternary-Bonsai-2.5-27B-PQ2_0` until remote hosting populates `config/daisyrose-lora.lock.json`, independent human review and full X1/X2 acceptance remain open, and reserved `866`-tensor `*-mtp` (`nextn_predict_layers = 1`) speculative draft checkpoints target `v0.1.36+` (see [Bonsai 2.5 X2 vetting](evidence/bonsai-2-5-x2-vet.md)).
+Bonsai 2.5 uses `qwen35` geometry, Hadamard sign transforms and the verified
+projector. The [Prism lock](../config/prism-inference.lock.json) supplies the
+exact native runtime. See the [X2 vetting record](evidence/bonsai-2-5-x2-vet.md)
+for historical PQ2/PTQ1 observations, the delegated DaisyRose review and its
+limits. Independent human review, full X1/X2 acceptance and reserved MTP
+runtime support remain open in [PLAN](../PLAN.md).
 
 ## Stop and reopen conditions
 

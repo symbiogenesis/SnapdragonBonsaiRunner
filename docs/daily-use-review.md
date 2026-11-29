@@ -23,18 +23,17 @@ gh workflow run source-checks.yml --ref main
 gh workflow run foundation.yml --ref main
 ```
 
-*(The legacy Swift Bonsai 2 `native-runtime-acceptance.yml` workflow has been retired.)*
+Prepare a current native Bonsai 2.5 PQ2 acceptance handoff under A1. Bind its
+strict Release analyzer, production-link and exact-inventory receipts before
+device work. The bounded `bonsai25-pq2-no-adapter-row4` case covers authenticated
+CPU readiness, supplied-history streaming, owned Stop, disconnect and fresh
+restart. It requires a current exact-source producer and owner handoff.
+The retired Swift workflow's four-token Orca stream remains historical evidence.
+A bundle-only Prism run supplies the runtime package while the owning Foundation
+and Runner acceptance gates remain separate.
 
-Inspect the preparation run's successful strict Release analyzer, production-link,
-workflow-contract and exact-inventory receipts before device work. A bundle-only
-Prism run does not qualify Foundation or supply Runner's acceptance package.
-
-Select one feasible application workload before dispatch. The minimal production
-adapter profile expected one four-token stream with original PQ2,
-adapter 1.3 and four workers, readiness and cleanup. It did not exercise full
-Stop/Retry, long histories, complete-answer quality or performance.
-
-Do not use that command until a conservative whole-job estimate covers setup,
+Select one feasible application workload and record whether it uses standalone
+PQ2 or verified DaisyRose. Require a conservative whole-job estimate covering setup,
 intake, hashes, model loading, output, power observations, teardown and retention
 within five minutes. If it cannot fit, leave it pending or predeclare the smallest
 justified supported extension under the existing budget contract. Never use
@@ -90,10 +89,10 @@ Internet/proxy, clean-machine or distribution acceptance.
 
 ## Creative writing packet
 
-Use complete answers with the pinned standard adapter at 1.3. Freeze the exact
-prompt bytes, rendered/template identity, sampler/seed, Thinking, Extra effort,
-output limit, context and branch history before capture. Choose the production
-settings being reviewed; do not inherit a historical fixed-greedy verdict.
+Use complete Bonsai 2.5 PQ2 answers. Bind the standalone or verified DaisyRose
+condition and actual adapter scale. Freeze the exact prompt bytes,
+rendered/template identity, sampler/seed, Thinking, Extra effort, output limit,
+context and branch history before capture. Choose the production settings being reviewed.
 Reasoning and intermediate revisions count toward the declared workload but are
 distinct from the final answer. A token-cap or interrupted ending is incomplete.
 
