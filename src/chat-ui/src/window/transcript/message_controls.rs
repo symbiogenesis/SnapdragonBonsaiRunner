@@ -195,6 +195,7 @@ impl Message {
         controls: &MessageControls<'_>,
     ) -> Option<MessageAction> {
         ui.set_min_width(176.0);
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
         let mut action = None;
         let options =
             self.iteration_options(controls.history, controls.can_send, controls.can_branch);
@@ -203,7 +204,7 @@ impl Message {
                 .add_enabled(
                     enabled,
                     egui::Button::selectable(false, label)
-                        .min_size(egui::vec2(ui.available_width(), 30.0))
+                        .min_size(egui::vec2(0.0, 30.0))
                         .corner_radius(6),
                 )
                 .on_hover_text(help)
@@ -240,19 +241,25 @@ impl Message {
             "Create a conversation from this point without sending a message.",
             MessageAction::Branch(self.id),
         );
-        if !controls.can_branch {
-            ui.separator();
-            ui.label("Branching needs a free conversation slot and an available workspace.");
+        let disabled_note = if !controls.can_branch {
+            Some("Branching needs a free conversation slot and an available workspace.")
         } else if !controls.can_send {
-            ui.separator();
-            ui.label("Sending is available when the model is ready.");
+            Some("Sending is available when the model is ready.")
         } else if !options.edit
             && !options.regenerate
             && !options.branch
             && !options.continue_response
         {
+            Some("These actions require a message included in Swift's conversation context.")
+        } else {
+            None
+        };
+        if let Some(note) = disabled_note {
             ui.separator();
-            ui.label("These actions require a message included in Swift's conversation context.");
+            ui.scope(|ui| {
+                ui.set_max_width(220.0);
+                ui.add(egui::Label::new(note).wrap());
+            });
         }
         action
     }

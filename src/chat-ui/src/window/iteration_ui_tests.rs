@@ -768,3 +768,40 @@ fn branch_comparison_escape_and_previous_branch_comparison_preserve_sources() {
     assert!(chat.state().app.branch_comparison.is_none());
     assert_eq!(chat.state().app.input, "Branch draft before compare");
 }
+
+#[test]
+fn message_actions_menu_stays_compact_and_uniform() {
+    for size in [[1180.0, 860.0], [480.0, 640.0]] {
+        let mut chat = harness(size);
+        open_actions(&mut chat, 2);
+
+        let regenerate = chat
+            .get_by_role_and_label(egui::Role::Button, "Regenerate")
+            .rect();
+        let continue_response = chat
+            .get_by_role_and_label(egui::Role::Button, "Continue response")
+            .rect();
+        let branch = chat
+            .get_by_role_and_label(egui::Role::Button, "Branch from here")
+            .rect();
+        for (name, rect) in [
+            ("Regenerate", regenerate),
+            ("Continue response", continue_response),
+            ("Branch from here", branch),
+        ] {
+            assert!(
+                rect.width() >= 175.0 && rect.width() <= 260.0,
+                "size={size:?} {name} menu button unexpectedly sized: {rect:?}"
+            );
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= size[0],
+                "size={size:?} {name} menu button exceeded viewport: {rect:?}"
+            );
+        }
+        assert!(
+            (regenerate.width() - continue_response.width()).abs() < 1.0
+                && (continue_response.width() - branch.width()).abs() < 1.0,
+            "size={size:?} menu buttons had mismatched widths: regenerate={regenerate:?} continue={continue_response:?} branch={branch:?}"
+        );
+    }
+}
