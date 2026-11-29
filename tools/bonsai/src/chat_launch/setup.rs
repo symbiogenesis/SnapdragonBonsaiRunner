@@ -488,7 +488,7 @@ mod tests {
         }))
         .map_err(|error| error.to_string())?;
         let variant = bonsai_cpu_policy::Bonsai25Variant::Pq2;
-        let selected = model(&request)?;
+        let selected = select_model_artifact(&request)?;
         let pinned = bonsai_cpu_policy::bonsai25_model_artifact(&data, variant)?;
         assert_eq!(selected.path, pinned.path);
         assert_eq!(selected.bytes, pinned.bytes);
@@ -515,7 +515,7 @@ mod tests {
         };
         // A tiny placeholder keeps this pure callback control independent of
         // the owner's free storage; no model bytes or network are consumed.
-        let selected = model(&request()?)?;
+        let selected = select_model_artifact(&request()?)?;
         fs::create_dir_all(selected.path.parent().ok_or("Missing parent.")?)
             .map_err(|error| error.to_string())?;
         fs::write(&selected.path, b"intentionally invalid model-free fixture")
@@ -587,7 +587,7 @@ mod tests {
             "NoMmproj": true,
         }))
         .map_err(|error| error.to_string())?;
-        let selected = model(&request)?;
+        let selected = select_model_artifact(&request)?;
         fs::create_dir_all(selected.path.parent().ok_or("Missing parent.")?)
             .map_err(|error| error.to_string())?;
         fs::write(&selected.path, b"model-free placeholder").map_err(|error| error.to_string())?;
@@ -784,7 +784,7 @@ mod tests {
             "NariqVariant": "2.5bpw",
         }))
         .map_err(|error| error.to_string())?;
-        let selected = model(&request)?;
+        let selected = select_model_artifact(&request)?;
         let pinned_nariq = bonsai_cpu_policy::nariq_model_artifact(
             &data,
             bonsai_cpu_policy::NariqVariant::Bpw2_5,
@@ -862,7 +862,7 @@ mod tests {
             "Bonsai25Variant": "ptq1",
         }))
         .map_err(|error| error.to_string())?;
-        let selected = model(&request)?;
+        let selected = select_model_artifact(&request)?;
         let pinned_b25 = bonsai_cpu_policy::bonsai25_model_artifact(
             &data,
             bonsai_cpu_policy::Bonsai25Variant::Ptq1,

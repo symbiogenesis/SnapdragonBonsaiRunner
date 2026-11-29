@@ -400,7 +400,7 @@ fn placement_survives_deferred_preparation_and_rejects_publisher_selection() -> 
         let serialized = fs::read(&request_path).map_err(|error| error.to_string())?;
         let restored: Request =
             serde_json::from_slice(&serialized).map_err(|error| error.to_string())?;
-        assert_eq!(restored.placement.map(Placement::name), Some(value));
+        assert_eq!(restored.placement.map(Placement::as_str), Some(value));
         let result = prepare_backend(prepare(restored, true)?, &mut recorder, &fixture.working)?;
         let arguments = result["Arguments"].as_array().ok_or("Missing arguments.")?;
         assert_eq!(
