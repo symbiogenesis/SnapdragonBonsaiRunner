@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "39cd7efe76e3b93db8d6da0ae135f888ee5842a2",
+  "sourceRevision": "f7b56de4b55b7109515d3aa8a230837761b30c1a",
   "exclusions": [
     {
       "path": ".git",
@@ -213,8 +213,8 @@
     },
     {
       "path": "tools/bonsai/src/ptq1_capture.rs",
-      "bytes": 20958,
-      "sha256": "82e5193e174b66a450887352c8c4657effecac9c928732e6a7687e144da22896",
+      "bytes": 20980,
+      "sha256": "2a80439bbf9c9142b150f9a83be6513a8267eb536050ba04b9a5ce54911831c4",
       "family": "publisher-runtime"
     },
     {
