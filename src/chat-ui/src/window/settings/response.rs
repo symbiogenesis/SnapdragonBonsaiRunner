@@ -129,24 +129,34 @@ impl ThinkingPreferences<'_> {
                 thinking.request_focus();
             }
             let mut changed = thinking.changed();
-            ui.horizontal(|ui| {
-                ui.add_space(22.0);
-                ui.label(
-                    RichText::new("Reason before answering. Uses part of the reply limit.")
-                        .small()
-                        .weak(),
-                );
-            });
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 22,
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Reason before answering. Uses part of the reply limit.")
+                            .small()
+                            .weak(),
+                    );
+                });
             ui.add_space(12.0);
             changed |= ui.checkbox(self.extra_effort, "Extra effort").changed();
-            ui.horizontal(|ui| {
-                ui.add_space(22.0);
-                ui.label(
-                    RichText::new("Plan, draft and review. Experimental; takes longer and may not improve answers.")
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 22,
+                    ..Default::default()
+                })
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Plan, draft and review. Experimental; takes longer and may not improve answers.",
+                        )
                         .small()
                         .weak(),
-                );
-            });
+                    );
+                });
             changed
         })
         .inner
@@ -169,7 +179,8 @@ fn reply_preferences(
             .spacing([16.0, 6.0])
             .min_row_height(32.0)
             .show(ui, |ui| {
-                let label = ui.label("Output cap");
+                let label =
+                    ui.add(egui::Label::new("Output cap").wrap_mode(egui::TextWrapMode::Extend));
                 egui::ComboBox::from_id_salt("output-cap")
                     .selected_text(format!(
                         "{} tokens",
@@ -298,7 +309,12 @@ fn cognitive_preferences(
         .min_row_height(32.0)
         .show(ui, |ui| {
             let label = ui
-                .add_enabled_ui(editable, |ui| ui.label("Extra effort strategy"))
+                .add_enabled_ui(editable, |ui| {
+                    ui.add(
+                        egui::Label::new("Extra effort strategy")
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                })
                 .inner;
             ui.add_enabled_ui(editable, |ui| {
                 egui::ComboBox::from_id_salt("extra-effort-strategy")
@@ -321,7 +337,11 @@ fn cognitive_preferences(
             ui.end_row();
 
             let label = ui
-                .add_enabled_ui(runtime_editable, |ui| ui.label("Reasoning effort"))
+                .add_enabled_ui(runtime_editable, |ui| {
+                    ui.add(
+                        egui::Label::new("Reasoning effort").wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                })
                 .inner;
             ui.add_enabled_ui(runtime_editable, |ui| {
                 egui::ComboBox::from_id_salt("reasoning-effort")
@@ -346,7 +366,11 @@ fn cognitive_preferences(
 
             let budget_enabled = runtime_editable && thinking_enabled;
             let label = ui
-                .add_enabled_ui(budget_enabled, |ui| ui.label("Thinking budget"))
+                .add_enabled_ui(budget_enabled, |ui| {
+                    ui.add(
+                        egui::Label::new("Thinking budget").wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                })
                 .inner;
             ui.add_enabled_ui(budget_enabled, |ui| {
                 egui::ComboBox::from_id_salt("thinking-budget")
@@ -371,7 +395,11 @@ fn cognitive_preferences(
             ui.end_row();
 
             let label = ui
-                .add_enabled_ui(runtime_editable, |ui| ui.label("Sampling preset"))
+                .add_enabled_ui(runtime_editable, |ui| {
+                    ui.add(
+                        egui::Label::new("Sampling preset").wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                })
                 .inner;
             ui.add_enabled_ui(runtime_editable, |ui| {
                 egui::ComboBox::from_id_salt("sampling-preset")
