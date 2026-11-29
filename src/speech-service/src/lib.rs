@@ -1,7 +1,7 @@
 //! Native companion transport shared by Qwen3-ASR recognition and Qwen `VoiceDesign`.
 //!
-//! Load the actual engine before calling [`serve`]. This library belongs in a
-//! separately owned speech companion process: its inference watchdog terminates
+//! Load the actual engine before calling [`serve_with_ready`]. The speech
+//! companion runs in its own process, and its inference watchdog terminates
 //! that process on client cancellation or an expired model deadline. It never
 //! records microphone input, plays sound, logs model input or writes audio files.
 #![forbid(unsafe_code)]
@@ -25,8 +25,6 @@ mod tests;
 
 /// The only supported recognition checkpoint identity.
 pub const ASR_MODEL: &str = "Qwen/Qwen3-ASR-1.7B";
-/// Legacy recognition constant retained for source compatibility; identifies Qwen3-ASR.
-pub const CANARY_MODEL: &str = ASR_MODEL;
 /// The only supported voice-design checkpoint identity.
 pub const TTS_MODEL: &str = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign";
 
@@ -70,20 +68,10 @@ pub enum Request<'a> {
     },
 }
 
-/// A complete generated mono waveform. Truncated generation must return an error.
-pub struct Audio {
-    /// Finite samples, clipped only when encoded into signed PCM16 output.
-    pub samples: Vec<f32>,
-    /// Output must use a supported service rate (24,000 Hz or 48,000 Hz).
-    pub sample_rate: u32,
-}
-
 /// Completed inference output, retained in memory until its HTTP response ends.
 pub enum Output<S = Vec<f32>> {
     /// Plain recognition output; the client owns subsequent chat submission.
     Transcript(String),
-    /// Complete voice-design waveform with no reference recording or preset.
-    Audio(Audio),
     /// Complete waveform retained by its original allocation owner.
     ///
     /// Native engines can keep their matching release guard here instead of
@@ -144,20 +132,6 @@ pub trait Engine {
     }
 }
 
-/// Serves an authenticated numeric-loopback endpoint after the engine is loaded.
-///
-/// One connection is handled at a time, with an OS backlog of one. Inference is
-/// bounded to 120 seconds for recognition and 180 seconds for synthesis. A peer
-/// disconnect, extra queued request data or inference timeout terminates only
-/// this companion process; its caller must own the companion's full lifetime.
-///
-/// # Errors
-/// Rejects privileged ports, unsafe credentials, failed exclusive binding and
-/// failed listener accepts. Malformed individual requests receive bounded errors.
-pub fn serve(engine: impl Engine, port: u16, key_file: &Path) -> io::Result<()> {
-    serve_with_ready(engine, port, key_file, |_| Ok(()))
-}
-
 fn accept_next<T>(mut accept: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     accept_next_with_backoff(&mut accept, || {
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -182,14 +156,21 @@ fn accept_next_with_backoff<T>(
     }
 }
 
-/// Serves a loaded companion and invokes a value-free notification after binding.
+/// Serves an authenticated numeric-loopback endpoint and notifies after binding.
 ///
 /// The callback runs only after credential validation and exclusive listening
 /// have succeeded. It must not log credential bytes, text or audio.
 ///
+/// One connection is handled at a time, with an OS backlog of one. Inference is
+/// bounded to 120 seconds for recognition and 180 seconds for synthesis. A peer
+/// disconnect, extra queued request data or inference timeout terminates only
+/// this companion process; its caller must own the companion's full lifetime.
+///
 /// # Errors
-/// Returns the same listener/credential failures as [`serve`], or callback I/O
-/// failure. The engine must already have loaded its independently verified files.
+/// Rejects privileged ports, unsafe credentials, failed exclusive binding,
+/// failed listener accepts and callback I/O failures. Malformed individual
+/// requests receive bounded errors. The engine must already have loaded its
+/// independently verified files.
 pub fn serve_with_ready(
     mut engine: impl Engine,
     port: u16,

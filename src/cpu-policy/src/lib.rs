@@ -198,16 +198,8 @@ pub fn validate_chunk_manifest(
     chunk_bytes: Option<usize>,
     chunk_sha256s: Option<Vec<String>>,
 ) -> Result<Option<ChunkManifest>, String> {
-    match (chunk_bytes, chunk_sha256s) {
-        (None, None) => Ok(None),
-        (Some(chunk_bytes), Some(chunk_sha256s)) => {
-            validate_chunk_manifest_ref(bytes, Some(chunk_bytes), Some(&chunk_sha256s))?;
-            Ok(Some((chunk_bytes, chunk_sha256s)))
-        }
-        (Some(_), None) | (None, Some(_)) => {
-            Err("chunkBytes and chunkSha256s must both be present or both omitted.".into())
-        }
-    }
+    validate_chunk_manifest_ref(bytes, chunk_bytes, chunk_sha256s.as_deref())?;
+    Ok(chunk_bytes.zip(chunk_sha256s))
 }
 
 /// Validate optional borrowed chunk manifest slices against an artifact byte length.
@@ -744,10 +736,7 @@ struct AdapterEntry {
     chunk_sha256s: Option<Vec<String>>,
 }
 
-fn validate_adapter_with_chunks(
-    adapter: &Value,
-    lock: &Value,
-) -> Result<(AdapterEntry, Option<ChunkManifest>), String> {
+fn validate_adapter(adapter: &Value, lock: &Value) -> Result<AdapterEntry, String> {
     require(
         adapter.is_object()
             && adapter["schemaVersion"].as_u64() == Some(1)
@@ -776,14 +765,12 @@ fn validate_adapter_with_chunks(
             && adapter["compatibility"]["runtimeCommit"] == lock["runtime"]["commit"],
         "Review adapter compatibility and memory accounting for the pinned model/runtime.",
     )?;
-    let chunks =
-        validate_chunk_manifest(entry.bytes, entry.chunk_bytes, entry.chunk_sha256s.clone())?;
-    Ok((entry, chunks))
-}
-
-fn validate_adapter(adapter: &Value, lock: &Value) -> Result<(), String> {
-    let _ = validate_adapter_with_chunks(adapter, lock)?;
-    Ok(())
+    validate_chunk_manifest_ref(
+        entry.bytes,
+        entry.chunk_bytes,
+        entry.chunk_sha256s.as_deref(),
+    )?;
+    Ok(entry)
 }
 
 /// The sole reviewed pretrained adapter, resolved under an external data directory.
@@ -819,14 +806,13 @@ pub fn abliterate_lora_artifact_from_locks(
     )?;
     let adapter = parse(adapter_lock_json)?;
     let swift_lock = parse(swift_lock_json)?;
-    let (entry, chunks) = validate_adapter_with_chunks(&adapter, &swift_lock)?;
-    let (chunk_bytes, chunk_sha256s) = chunks.map_or((None, None), |(cb, cs)| (Some(cb), Some(cs)));
+    let entry = validate_adapter(&adapter, &swift_lock)?;
     Ok(AbliterateLoraArtifact {
         path: artifact_path(data, "adapters", &adapter["adapter"], &entry.filename)?.into(),
         bytes: entry.bytes,
         sha256: entry.sha256,
-        chunk_bytes,
-        chunk_sha256s,
+        chunk_bytes: entry.chunk_bytes,
+        chunk_sha256s: entry.chunk_sha256s,
     })
 }
 
@@ -934,10 +920,7 @@ struct MmprojLock {
     compatibility: MmprojCompatibility,
 }
 
-fn validate_mmproj(
-    mmproj_lock: &Value,
-    swift_lock: &Value,
-) -> Result<(MmprojLock, Option<ChunkManifest>), String> {
+fn validate_mmproj(mmproj_lock: &Value, swift_lock: &Value) -> Result<MmprojLock, String> {
     require(
         mmproj_lock.is_object(),
         "Invalid or incompatible Swift mmproj artifact configuration.",
@@ -974,9 +957,12 @@ fn validate_mmproj(
             && compatibility.memory_reserve_bytes == MMPROJ_RESERVE_BYTES,
         "Invalid or incompatible Swift mmproj artifact configuration.",
     )?;
-    let chunks =
-        validate_chunk_manifest(entry.bytes, entry.chunk_bytes, entry.chunk_sha256s.clone())?;
-    Ok((parsed, chunks))
+    validate_chunk_manifest_ref(
+        entry.bytes,
+        entry.chunk_bytes,
+        entry.chunk_sha256s.as_deref(),
+    )?;
+    Ok(parsed)
 }
 
 /// Resolve the pinned Swift Qwen3-VL vision projector (`mmproj`) from explicit lock JSON documents.
@@ -995,10 +981,9 @@ pub fn swift_mmproj_artifact_from_locks(
     )?;
     let mmproj_lock = parse(mmproj_lock_json)?;
     let swift_lock = parse(swift_lock_json)?;
-    let (parsed, chunks) = validate_mmproj(&mmproj_lock, &swift_lock)?;
+    let parsed = validate_mmproj(&mmproj_lock, &swift_lock)?;
     let entry = &mmproj_lock["mmproj"];
     let path_string = artifact_path(data, "mmproj", entry, &parsed.mmproj.filename)?;
-    let (chunk_bytes, chunk_sha256s) = chunks.map_or((None, None), |(cb, cs)| (Some(cb), Some(cs)));
     Ok(SwiftMmprojArtifact {
         path: PathBuf::from(path_string),
         bytes: MMPROJ_BYTES,
@@ -1007,8 +992,8 @@ pub fn swift_mmproj_artifact_from_locks(
         revision: MMPROJ_REVISION.to_owned(),
         filename: MMPROJ_FILENAME.to_owned(),
         url: parsed.mmproj.url,
-        chunk_bytes,
-        chunk_sha256s,
+        chunk_bytes: parsed.mmproj.chunk_bytes,
+        chunk_sha256s: parsed.mmproj.chunk_sha256s,
     })
 }
 

@@ -179,8 +179,16 @@ fn respond(
             }
             send(peer, 200, "application/json", body.as_bytes())
         }
-        (Kind::QwenTts, Ok(audio @ (Output::Audio(_) | Output::Waveform { .. }))) => {
-            return complete_wave(audio, |samples, header| send_wave(peer, samples, header));
+        (
+            Kind::QwenTts,
+            Ok(Output::Waveform {
+                samples,
+                sample_rate,
+            }),
+        ) => {
+            return complete_wave(samples, sample_rate, |samples, header| {
+                send_wave(peer, samples, header)
+            });
         }
         _ => return Err(Error::new(502, "model_failure")),
     }
@@ -188,23 +196,13 @@ fn respond(
 }
 
 fn complete_wave<S: AsRef<[f32]>>(
-    audio: Output<S>,
+    owner: S,
+    sample_rate: u32,
     send: impl FnOnce(&[f32], &[u8; 44]) -> io::Result<()>,
 ) -> Result<(), Error> {
-    let (samples, sample_rate) = match &audio {
-        Output::Audio(audio) => (audio.samples.as_slice(), audio.sample_rate),
-        Output::Waveform {
-            samples,
-            sample_rate,
-        } => (samples.as_ref(), *sample_rate),
-        Output::Transcript(_) => return Err(Error::new(502, "model_failure")),
-    };
+    let samples = owner.as_ref();
     let header = wave::header(samples, sample_rate)?;
-    // Both storage owners stay alive until bounded conversion/writes finish.
-    // Returning through validation or I/O errors releases the same owner.
-    let result = send(samples, &header).map_err(|_| Error::new(0, "response_failed"));
-    drop(audio);
-    result
+    send(samples, &header).map_err(|_| Error::new(0, "response_failed"))
 }
 
 fn stream(
@@ -747,7 +745,7 @@ mod intake_tests {
 
 #[cfg(test)]
 mod pcm_tests {
-    use super::{Error, Output, PcmFrame, complete_wave, wave, write_pcm};
+    use super::{Error, PcmFrame, complete_wave, wave, write_pcm};
     use std::{cell::Cell, io, rc::Rc};
 
     struct SampleOwner {
@@ -783,16 +781,14 @@ mod pcm_tests {
                 _ => vec![-1.0, 0.0, 0.5, 1.0],
             };
             let storage = samples.as_ptr();
-            let audio = Output::Waveform {
-                samples: SampleOwner {
-                    samples,
-                    drops: Rc::clone(&drops),
-                    borrows: Rc::clone(&borrows),
-                },
-                sample_rate: if case == 5 { 16_000 } else { 24_000 },
+            let audio = SampleOwner {
+                samples,
+                drops: Rc::clone(&drops),
+                borrows: Rc::clone(&borrows),
             };
+            let sample_rate = if case == 5 { 16_000 } else { 24_000 };
             let mut writes = 0;
-            let result = complete_wave(audio, |samples, header| {
+            let result = complete_wave(audio, sample_rate, |samples, header| {
                 writes += 1;
                 assert_eq!(drops.get(), 0, "Original sample owner was released early");
                 assert_eq!(samples.as_ptr(), storage, "A full waveform copy was made");

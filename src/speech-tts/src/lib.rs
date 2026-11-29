@@ -830,10 +830,9 @@ impl Synthesizer {
                     (cancel_ref.borrow_mut())()
                 })
                 .map_err(|error| SynthesisStage::CodecPriming.failure(error))?;
-            let chunk_cfg = engine::StreamChunkConfig::dyadic_ramp();
             let mut chunk_idx = 0_usize;
             let mut pending_frames: Vec<[i32; engine::TOTAL_CODE_GROUPS]> =
-                Vec::with_capacity(chunk_cfg.steady_chunk_frames);
+                Vec::with_capacity(engine::STEADY_STREAM_CHUNK_FRAMES);
             let mut count = 0;
             engine::with_explicit_threads(explicit_threads, || {
                 voice.talker.generate_with_observer(
@@ -842,7 +841,7 @@ impl Synthesizer {
                     Some(&voice.reference),
                     &mut |frame| {
                         pending_frames.push(frame);
-                        if pending_frames.len() >= chunk_cfg.dyadic_frames_for_chunk(chunk_idx) {
+                        if pending_frames.len() >= engine::stream_chunk_frames(chunk_idx) {
                             flush_pcm_chunk(
                                 codec,
                                 &pending_frames,

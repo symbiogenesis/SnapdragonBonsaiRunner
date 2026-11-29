@@ -1734,8 +1734,8 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 - [ ] Reopen MXC supervisor, wgpu backend removal or archive splitting only for
   demonstrated need and support/device/fallback/build-size acceptance under the
   [dependency audit](docs/dependency-audit.md).
-- [ ] Integrate candidate speech SIMD projections, parallel projections,
-  four-frame streaming and FastConformer transpose into serving before model
+- [ ] Integrate candidate speech SIMD projections, parallel projections and
+  four-frame streaming into serving before model
   qualification (source support implemented for `bonsai-speech-tts` and
   `bonsai-speech-asr` `--threads` / X1 cluster-aware budgets, bit-exact non-FMA
   SIMD kernels, 4-frame frontend and batched causal prefill/encoder; model and

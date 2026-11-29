@@ -1,6 +1,6 @@
 //! Synthetic protocol checks; no model, microphone or playback is activated.
 
-use crate::{Audio, Engine, Kind, Output, Request, http, request, wave};
+use crate::{Engine, Kind, Output, Request, http, request, wave};
 use std::{
     fmt::Write as _,
     io::{self, Read, Write},
@@ -48,10 +48,10 @@ impl Engine for Fake {
                 assert_eq!(text, "Hello.");
                 assert_eq!(voice_description, "Warm and clear.");
                 assert_eq!(language, "Auto");
-                Ok(Output::Audio(Audio {
+                Ok(Output::Waveform {
                     samples: vec![-1.0, 0.0, 1.0],
                     sample_rate: 24_000,
-                }))
+                })
             }
         }
     }
@@ -628,7 +628,7 @@ fn wait_child_exit(
     }
 }
 
-struct CompletionFake(bool);
+struct CompletionFake;
 
 impl Engine for CompletionFake {
     type Waveform = Vec<f32>;
@@ -640,17 +640,10 @@ impl Engine for CompletionFake {
         true
     }
     fn infer(&mut self, _: Request<'_>) -> io::Result<Output> {
-        self.0 = !self.0;
-        if self.0 {
-            return Ok(Output::Waveform {
-                samples: vec![0.0; 4],
-                sample_rate: 24_000,
-            });
-        }
-        Ok(Output::Audio(Audio {
+        Ok(Output::Waveform {
             samples: vec![0.0; 4],
             sample_rate: 24_000,
-        }))
+        })
     }
     fn infer_stream(
         &mut self,
@@ -673,7 +666,7 @@ fn completed_response_child() -> io::Result<()> {
         out.write_all(format!("BONSAI_PORT:{port}\n").as_bytes())?;
         out.flush()?;
     }
-    let mut engine = CompletionFake(false);
+    let mut engine = CompletionFake;
     let mut scratch = http::Scratch::default();
     for _ in 0..COMPLETED_REQUESTS {
         let (mut peer, _) = listener.accept()?;
@@ -824,9 +817,7 @@ fn protected_credential_keeps_a_read_handle_that_denies_writes() -> io::Result<(
     Ok(())
 }
 
-struct AudioFake(Option<Audio>);
-
-struct WaveformFake(Option<Audio>);
+struct WaveformFake(Option<(Vec<f32>, u32)>);
 
 impl Engine for WaveformFake {
     type Waveform = Vec<f32>;
@@ -836,82 +827,27 @@ impl Engine for WaveformFake {
     }
 
     fn infer(&mut self, _: Request<'_>) -> io::Result<Output> {
-        let audio = self
+        let (samples, sample_rate) = self
             .0
             .take()
             .ok_or_else(|| io::Error::other("Waveform already taken."))?;
         Ok(Output::Waveform {
-            samples: audio.samples,
-            sample_rate: audio.sample_rate,
+            samples,
+            sample_rate,
         })
-    }
-}
-
-#[test]
-fn native_owned_and_vector_waveforms_emit_identical_complete_http_responses() -> io::Result<()> {
-    let body = speech();
-    let audio = || Audio {
-        samples: vec![-2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, 2.0],
-        sample_rate: 24_000,
-    };
-    let headers = [
-        ("Content-Type", "application/json"),
-        ("Content-Length", &body.len().to_string()),
-    ];
-    let owned = exchange_engine(
-        "POST /v1/audio/speech",
-        &headers,
-        &body,
-        WaveformFake(Some(audio())),
-    )?;
-    let vector = exchange_engine(
-        "POST /v1/audio/speech",
-        &headers,
-        &body,
-        AudioFake(Some(audio())),
-    )?;
-    assert!(owned.starts_with(b"HTTP/1.1 200"));
-    assert_eq!(owned, vector);
-    Ok(())
-}
-
-impl Engine for AudioFake {
-    type Waveform = Vec<f32>;
-
-    fn kind(&self) -> Kind {
-        Kind::QwenTts
-    }
-
-    fn infer(&mut self, _: Request<'_>) -> io::Result<Output> {
-        self.0
-            .take()
-            .map(Output::Audio)
-            .ok_or_else(|| io::Error::other("Synthetic audio already taken."))
     }
 }
 
 #[test]
 fn wave_response_validates_before_headers_and_preserves_pcm_bytes() -> io::Result<()> {
     let body = speech();
-    for audio in [
-        Audio {
-            samples: vec![0.0, f32::NAN],
-            sample_rate: 24_000,
-        },
-        Audio {
-            samples: vec![0.0],
-            sample_rate: 16_000,
-        },
-        Audio {
-            samples: vec![],
-            sample_rate: 24_000,
-        },
-        Audio {
-            samples: vec![-2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, 2.0],
-            sample_rate: 24_000,
-        },
+    for (samples, sample_rate) in [
+        (vec![0.0, f32::NAN], 24_000),
+        (vec![0.0], 16_000),
+        (vec![], 24_000),
+        (vec![-2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, 2.0], 24_000),
     ] {
-        let valid = audio.samples.len() == 8;
+        let valid = samples.len() == 8;
         let response = exchange_engine(
             "POST /v1/audio/speech",
             &[
@@ -919,7 +855,7 @@ fn wave_response_validates_before_headers_and_preserves_pcm_bytes() -> io::Resul
                 ("Content-Length", &body.len().to_string()),
             ],
             &body,
-            AudioFake(Some(audio)),
+            WaveformFake(Some((samples, sample_rate))),
         )?;
         assert_eq!(
             response

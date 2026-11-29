@@ -41,88 +41,18 @@ pub(crate) mod row_workers;
 
 /// Number of residual acoustic codebooks predicted by `CodePredictor` (`15`).
 pub const NUM_ACOUSTIC_CODEBOOKS: usize = 15;
-/// Default low-latency streaming chunk size in 12.5 Hz codec frames (`4` frames = `320` ms).
-pub const DEFAULT_STREAM_CHUNK_FRAMES: usize = 4;
-/// Minimum supported streaming chunk size in 12.5 Hz codec frames (`1` frame = `80` ms).
-pub const MIN_STREAM_CHUNK_FRAMES: usize = 1;
-/// Maximum supported streaming chunk size in 12.5 Hz codec frames (`32` frames = `2.56` s).
-pub const MAX_STREAM_CHUNK_FRAMES: usize = 32;
+pub(super) const STEADY_STREAM_CHUNK_FRAMES: usize = 8;
 
-/// Configurable streaming codec emission schedule (`streaming-qwen3-tts` / `qwen3-tts-rs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreamChunkConfig {
-    /// Number of 12.5 Hz frames in the first emitted audio chunk (`1..=32`, default `4`).
-    pub first_chunk_frames: usize,
-    /// Number of 12.5 Hz frames in subsequent steady-state chunks (`1..=32`, default `4`).
-    pub steady_chunk_frames: usize,
-}
-
-impl StreamChunkConfig {
-    /// Low-latency 4-frame (`320` ms) streaming schedule halving first-chunk TTFA vs. 8-frame chunking.
-    #[must_use]
-    pub const fn low_latency_4_frame() -> Self {
-        Self {
-            first_chunk_frames: DEFAULT_STREAM_CHUNK_FRAMES,
-            steady_chunk_frames: DEFAULT_STREAM_CHUNK_FRAMES,
-        }
-    }
-
-    /// Standard 8-frame (`640` ms) streaming schedule.
-    #[must_use]
-    pub const fn standard_8_frame() -> Self {
-        Self {
-            first_chunk_frames: 8,
-            steady_chunk_frames: 8,
-        }
-    }
-
-    /// Dyadic latency ramp (`1 -> 2 -> 4 -> 8` frames) for `80` ms TTFA converging to `640` ms chunks.
-    #[must_use]
-    pub const fn dyadic_ramp() -> Self {
-        Self {
-            first_chunk_frames: 1,
-            steady_chunk_frames: 8,
-        }
-    }
-
-    /// Validate that both first and steady chunk sizes lie within `MIN_STREAM_CHUNK_FRAMES..=MAX_STREAM_CHUNK_FRAMES`.
-    pub fn validate(self) -> io::Result<Self> {
-        if self.first_chunk_frames < MIN_STREAM_CHUNK_FRAMES
-            || self.first_chunk_frames > MAX_STREAM_CHUNK_FRAMES
-            || self.steady_chunk_frames < MIN_STREAM_CHUNK_FRAMES
-            || self.steady_chunk_frames > MAX_STREAM_CHUNK_FRAMES
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "StreamChunkConfig frame counts must be within 1..=32.",
-            ));
-        }
-        Ok(self)
-    }
-
-    /// Target frame count for emission `chunk_index` (`0` for first chunk, `> 0` for steady state).
-    #[must_use]
-    pub const fn frames_for_chunk(self, chunk_index: usize) -> usize {
-        if chunk_index == 0 {
-            self.first_chunk_frames
-        } else {
-            self.steady_chunk_frames
-        }
-    }
-
-    /// Progressive target frame count (`first -> 2*first -> 4*first -> steady`, capped at `steady`).
-    #[must_use]
-    pub const fn dyadic_frames_for_chunk(self, chunk_index: usize) -> usize {
-        let cap = self.steady_chunk_frames;
-        let scaled = match chunk_index {
-            0 => self.first_chunk_frames,
-            1 => self.first_chunk_frames.saturating_mul(2),
-            2 => self.first_chunk_frames.saturating_mul(4),
-            _ => cap,
-        };
-        if scaled < cap { scaled } else { cap }
+// Emit the first 12.5 Hz codec frame promptly, then reach the steady chunk size.
+pub(super) const fn stream_chunk_frames(chunk_index: usize) -> usize {
+    match chunk_index {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        _ => STEADY_STREAM_CHUNK_FRAMES,
     }
 }
+
 /// Total RVQ codebooks per 12.5 Hz frame (`1` semantic + `15` acoustic = `16`).
 pub const TOTAL_CODE_GROUPS: usize = 16;
 
@@ -6649,16 +6579,8 @@ mod tests {
 
     #[test]
     fn stream_chunk_config_and_parallel_projection_match_sequential() -> std::io::Result<()> {
-        let cfg = super::StreamChunkConfig::low_latency_4_frame().validate()?;
-        assert_eq!(cfg.frames_for_chunk(0), 4);
-        assert_eq!(cfg.frames_for_chunk(1), 4);
         assert_eq!(
-            super::StreamChunkConfig::standard_8_frame().frames_for_chunk(0),
-            8
-        );
-        let dyadic = super::StreamChunkConfig::dyadic_ramp().validate()?;
-        assert_eq!(
-            [0, 1, 2, 3, 4].map(|idx| dyadic.dyadic_frames_for_chunk(idx)),
+            [0, 1, 2, 3, 4].map(super::stream_chunk_frames),
             [1, 2, 4, 8, 8]
         );
 
