@@ -239,9 +239,10 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     pending_head: &mut Option<&[u8]>,
     deadline: RequestDeadline,
 ) -> Result<bool, ResponseError> {
-    // At the cap, probe one byte to distinguish exact-limit EOF from
-    // surplus without forwarding any byte beyond the limit.
-    let bound = RESPONSE_BUFFER_BYTES.min(MAX_RESPONSE_BYTES - *sent + 1);
+    // Send the last admitted bytes before probing at the cap. Reading the
+    // surplus byte in the same group could discard an otherwise usable prefix.
+    let remaining = MAX_RESPONSE_BYTES - *sent;
+    let bound = RESPONSE_BUFFER_BYTES.min(remaining.max(1));
     let (count, status) = read_sse_group(
         body,
         &mut buffer[CHUNK_PREFIX_BYTES..CHUNK_PREFIX_BYTES + bound],
@@ -251,7 +252,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     if count == 0 {
         return Ok(false);
     }
-    if count > MAX_RESPONSE_BYTES - *sent {
+    if count > remaining {
         return Err(ResponseError::BodyLimit);
     }
     let chunk = sse_frame(buffer, count);

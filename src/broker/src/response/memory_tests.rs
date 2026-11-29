@@ -323,6 +323,48 @@ fn borrowed_sse_does_not_complete_after_read_or_vectored_write_failure() -> io::
 }
 
 #[test]
+fn sse_sends_final_admitted_prefix_before_probing_for_surplus() -> io::Result<()> {
+    runtime()?.block_on(async {
+        let mut source = Source::new(b"last!".to_vec(), usize::MAX);
+        let mut client = VectoredClient::new(usize::MAX);
+        let mut frame = [0; CHUNK_PREFIX_BYTES + RESPONSE_BUFFER_BYTES + 2];
+        let mut sent = MAX_RESPONSE_BYTES - b"last".len();
+        let mut head = None;
+        assert_eq!(
+            forward_sse_chunk(
+                &mut client,
+                &mut source,
+                &mut frame,
+                &mut sent,
+                &mut head,
+                deadline(),
+            )
+            .await,
+            Ok(true)
+        );
+        assert_eq!(sent, MAX_RESPONSE_BYTES);
+        assert_eq!(source.state.borrow().consumed, 4);
+        assert_eq!(client.bytes, b"4\r\nlast\r\n");
+        assert_eq!(
+            forward_sse_chunk(
+                &mut client,
+                &mut source,
+                &mut frame,
+                &mut sent,
+                &mut head,
+                deadline(),
+            )
+            .await,
+            Err(ResponseError::BodyLimit)
+        );
+        assert_eq!(source.state.borrow().consumed, 5);
+        assert_eq!(client.bytes, b"4\r\nlast\r\n");
+        assert!(!client.shutdown);
+        Ok(())
+    })
+}
+
+#[test]
 fn borrowed_sse_preserves_exact_cap_probe_and_deadline_failure() -> io::Result<()> {
     runtime()?.block_on(async {
         for length in [MAX_RESPONSE_BYTES, MAX_RESPONSE_BYTES + 1] {
