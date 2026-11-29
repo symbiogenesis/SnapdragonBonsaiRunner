@@ -9,6 +9,7 @@ use std::{
 };
 
 const MODEL_FREE_CASES: &[&str] = &[
+    "native_bonsai25_lifecycle_uses_explicit_model_and_rejects_legacy_fallback",
     "native_profile_selection_and_scale_receipts_preserve_bounded_scope",
     "native_row4_profile_is_explicit_original_pq2_and_one_stream_only",
     "native_owned_resource_receipt_preserves_scopes_and_missing_queries",
@@ -83,6 +84,7 @@ const MODEL_FREE_CASES: &[&str] = &[
     "native_case_budget_cancels_owned_tasks_before_followup",
 ];
 const IGNORED_CASES: &[&str] = &[
+    super::BONSAI25_CASE,
     "pinned_native_ptq1_adapter_checks_scale_change_rejection_and_history",
     "pinned_native_ptq1_adapter_row4_checks_scale_change_rejection_and_history",
     "adapter_boundaries::pinned_native_ptq1_adapter_row4_checks_scale_boundaries_and_reset",
@@ -285,8 +287,8 @@ mod tests {
     }
     #[test]
     fn full_hosted_inventory_is_admitted_before_any_selected_test() -> crate::Result<()> {
-        assert_eq!(MODEL_FREE_CASES.len(), 72);
-        assert_eq!(IGNORED_CASES.len(), 10);
+        assert_eq!(MODEL_FREE_CASES.len(), 73);
+        assert_eq!(IGNORED_CASES.len(), 11);
         let mut valid = MODEL_FREE_CASES
             .iter()
             .chain(IGNORED_CASES)

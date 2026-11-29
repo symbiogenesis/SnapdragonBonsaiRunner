@@ -17,6 +17,7 @@ use bonsai_broker::{
     launcher::{LaunchConfig, LaunchError, LaunchedService, StartupPhase, StartupProgress},
     runtime::{BackendResources, RunExit, RunReport},
 };
+use bonsai_cpu_policy::Bonsai25Variant;
 use serde_json::{Value, json};
 use std::{
     env, ffi::OsString, fs, future::pending, io, net::TcpListener, path::Path, sync::Mutex,
@@ -54,6 +55,9 @@ mod token_timing;
 use harness::*;
 
 const CASE: &str = "pinned_native_model_streams_recovers_and_restarts_in_required_sandbox";
+const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
+const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
+const BONSAI25_ROW_WORKERS: u8 = 4;
 const PTQ1_ADAPTER_CASE: &str =
     "pinned_native_ptq1_adapter_starts_and_streams_within_device_budget";
 const PTQ1_ADAPTER_LIFECYCLE_CASE: &str =
@@ -132,6 +136,12 @@ fn case_budget() -> Duration {
 struct Workloads {
     extended_history: bool,
     stalled_consumer: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LifecycleModel {
+    LegacySwift,
+    Bonsai25Pq2,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -441,43 +451,95 @@ fn ci_only() {
     assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
 
-fn configuration(data: &Path, evidence: &Path) -> LaunchConfig {
-    // Production PID checks detect any race between releasing this reservation
-    // and the child binding it. No existing listener is ever accepted.
-    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = reservation.local_addr().unwrap().port().to_string();
-    drop(reservation);
+fn lifecycle_arguments(model: LifecycleModel, port: &str) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--launch-development",
         "--require-native-sandbox",
         "--native-engine",
-        "--native-row-workers",
-        "1",
         "--profile",
         "swift-pq2-assessment",
         "--frontend-port",
         "0",
         "--backend-port",
-        &port,
-        "--data-directory",
+        port,
     ]
     .into_iter()
     .map(OsString::from)
     .collect();
-    args.push(data.as_os_str().to_owned());
+    match model {
+        // The retired native artifact must never resolve to the new implicit default.
+        LifecycleModel::LegacySwift => {
+            args.extend(["--native-row-workers", "1", "--use-original-pq2"].map(OsString::from));
+        }
+        LifecycleModel::Bonsai25Pq2 => {
+            let workers = BONSAI25_ROW_WORKERS.to_string();
+            args.extend(
+                [
+                    "--native-row-workers",
+                    &workers,
+                    "--prefill-row-workers",
+                    &workers,
+                    "--bonsai-2-5",
+                    "pq2",
+                    "--placement",
+                    "cpu",
+                    "--no-daisyrose-lora",
+                    "--no-residual-direction",
+                    "--no-mmproj",
+                ]
+                .map(OsString::from),
+            );
+        }
+    }
+    args
+}
+
+fn configuration(model: LifecycleModel, data: &Path, evidence: &Path) -> LaunchConfig {
+    // Production PID checks detect any race between releasing this reservation
+    // and the child binding it. No existing listener is ever accepted.
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = reservation.local_addr().unwrap().port().to_string();
+    drop(reservation);
+    let mut args = lifecycle_arguments(model, &port);
+    args.extend(["--data-directory".into(), data.as_os_str().to_owned()]);
     args.push("--evidence-parent".into());
     args.push(evidence.as_os_str().to_owned());
     LaunchConfig::parse(args).unwrap()
 }
 
-async fn start(data: &Path, evidence: &Path) -> LaunchedService {
-    timeout(
+async fn start(
+    model: LifecycleModel,
+    data: &Path,
+    evidence: &Path,
+    report: &mut Value,
+) -> LaunchedService {
+    let owner = timeout(
         WAIT,
-        configuration(data, evidence).start(pending::<io::Result<()>>()),
+        configuration(model, data, evidence).start(pending::<io::Result<()>>()),
     )
     .await
     .unwrap()
-    .unwrap()
+    .unwrap();
+    if matches!(model, LifecycleModel::Bonsai25Pq2) {
+        // Start returns only after the private /v1/models response authenticates
+        // and verifies the selected model digest and both requested worker budgets.
+        assert!(!owner.daisyrose_enabled());
+        assert!(!owner.residual_projection_enabled());
+        assert!(!owner.vision_enabled());
+        let observation = json!({
+            "phase": report["phase"],
+            "verifiedModelSha256": Bonsai25Variant::Pq2.sha256(),
+            "verifiedNativeRowWorkers": BONSAI25_ROW_WORKERS,
+            "verifiedPrefillRowWorkers": BONSAI25_ROW_WORKERS,
+            "contextTokens": owner.context_tokens(),
+        });
+        report["authenticatedReadiness"]
+            .as_array_mut()
+            .unwrap()
+            .push(observation);
+        save_acceptance_report(evidence, report);
+    }
+    owner
 }
 
 fn key(owner: &LaunchedService) -> String {
@@ -843,6 +905,7 @@ async fn history_and_context_acceptance(
 }
 
 async fn acceptance(
+    model: LifecycleModel,
     data: &Path,
     evidence: &Path,
     workloads: &Workloads,
@@ -853,12 +916,22 @@ async fn acceptance(
     power::begin(report);
     report["phase"] = json!("initial-owner-startup");
     save_acceptance_report(evidence, report);
-    let owner = start(data, evidence).await;
+    let owner = start(model, data, evidence, report).await;
     let port = owner.port();
     let credential = key(&owner);
     let (stop, stopped) = oneshot::channel();
     let running = spawn_local(owner.run(async { stopped.await.map_err(io::Error::other) }));
-    history_and_context_acceptance(port, &credential, evidence, report).await;
+    match model {
+        LifecycleModel::LegacySwift => {
+            history_and_context_acceptance(port, &credential, evidence, report).await;
+        }
+        LifecycleModel::Bonsai25Pq2 => {
+            report["phase"] = json!("supplied-history");
+            save_acceptance_report(evidence, report);
+            report["suppliedHistoryStream"] = supplied_history_acceptance(port, &credential).await;
+            save_acceptance_report(evidence, report);
+        }
+    }
     let extended_enabled = optional_workload_enabled(
         workloads.extended_history,
         bonsai_broker::deadline::remaining_until(deadline),
@@ -909,7 +982,7 @@ async fn acceptance(
         skipped_workload(workloads.stalled_consumer)
     };
     report["stalledConsumerWorkload"] = stalled_report.clone();
-    fresh_owner_recovery(data, evidence, report).await;
+    fresh_owner_recovery(model, data, evidence, report).await;
     if stalled_enabled {
         stalled_report["freshRestartAfterStopPassed"] = json!(true);
         stalled_report["status"] = json!("passed");
@@ -926,10 +999,15 @@ async fn acceptance(
     save_acceptance_report(evidence, report);
 }
 
-async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) {
+async fn fresh_owner_recovery(
+    model: LifecycleModel,
+    data: &Path,
+    evidence: &Path,
+    report: &mut Value,
+) {
     report["phase"] = json!("fresh-owner-abandonment");
     save_acceptance_report(evidence, report);
-    let owner = start(data, evidence).await;
+    let owner = start(model, data, evidence, report).await;
     let port = owner.port();
     let credential = key(&owner);
     let running = spawn_local(owner.run(pending::<io::Result<()>>()));
@@ -948,7 +1026,7 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     // Fresh ownership after a cancelled generation must work without replay.
     report["phase"] = json!("fresh-owner-complete-stream-and-cleanup");
     save_acceptance_report(evidence, report);
-    let owner = start(data, evidence).await;
+    let owner = start(model, data, evidence, report).await;
     let port = owner.port();
     let credential = key(&owner);
     let (stop, stopped) = oneshot::channel();
@@ -1369,7 +1447,14 @@ fn pinned_native_model_streams_recovers_and_restarts_in_required_sandbox() {
     });
     run_timed(
         budget,
-        acceptance(data, evidence, &workloads, budget, &mut report),
+        acceptance(
+            LifecycleModel::LegacySwift,
+            data,
+            evidence,
+            &workloads,
+            budget,
+            &mut report,
+        ),
     );
     // Cleanup and fresh-owner recovery finish before a skipped requested gate
     // fails the CI case. A successful core lifecycle cannot qualify that gate.
@@ -1379,12 +1464,84 @@ fn pinned_native_model_streams_recovers_and_restarts_in_required_sandbox() {
     );
 }
 
+#[test]
+#[ignore = "Actual Bonsai 2.5 lifecycle requires a source-bound, explicitly selected owner workload."]
+fn pinned_bonsai25_pq2_row4_streams_recovers_and_restarts() {
+    ci_only();
+    let budget = case_budget();
+    let data = env::var_os("BONSAI_NATIVE_DATA").unwrap();
+    let evidence = env::var_os("BONSAI_NATIVE_EVIDENCE").unwrap();
+    let workloads = Workloads {
+        extended_history: false,
+        stalled_consumer: false,
+    };
+    let mut report = json!({
+        "schemaVersion":1,"case":BONSAI25_CASE,"profile":BONSAI25_PROFILE,
+        "revision":env::var("GITHUB_SHA").unwrap(),"runId":env::var("GITHUB_RUN_ID").unwrap(),
+        "runAttempt":env::var("GITHUB_RUN_ATTEMPT").unwrap(),"runtimeLock":runtime_lock(),
+        "scope":"bounded-bonsai25-pq2-adapter-free-broker-lifecycle",
+        "modelSha256":Bonsai25Variant::Pq2.sha256(),
+        "weightRepresentation":Bonsai25Variant::Pq2.representation_name(),
+        "configuredNativeRowWorkers":BONSAI25_ROW_WORKERS,"adapterEnabled":false,
+        "requiredNativeSandbox":true,"authenticatedReadiness":[],
+        "aggregateModelCaseBudgetSeconds":budget.as_secs(),
+        "maximumModelCaseBudgetSeconds":maximum_case_budget().as_secs(),
+        "wholeJobMaximumSeconds":whole_job_budget().as_secs(),
+        "boundedHistoryRequested":false,"stalledConsumerRequested":false,
+        "contextRejection":{"status":"not-requested"},
+        "passed":false,"lifecyclePassed":false,"allRequestedWorkloadsPassed":false,
+        "fullContextQualified":false,"fullModelNumericalParityQualified":false,
+        "performanceQualified":false,"dailyServiceIsolationQualified":false,
+        "defaultRuntimeQualified":false,
+    });
+    run_timed(
+        budget,
+        acceptance(
+            LifecycleModel::Bonsai25Pq2,
+            Path::new(&data),
+            Path::new(&evidence),
+            &workloads,
+            budget,
+            &mut report,
+        ),
+    );
+    assert_eq!(
+        report["passed"], true,
+        "Bonsai 2.5 lifecycle remains pending."
+    );
+}
+
+#[test]
+fn native_bonsai25_lifecycle_uses_explicit_model_and_rejects_legacy_fallback() {
+    let parse = |model| {
+        let path = env::temp_dir().into_os_string();
+        let mut args = lifecycle_arguments(model, "12345");
+        args.extend([
+            "--data-directory".into(),
+            path.clone(),
+            "--evidence-parent".into(),
+            path,
+        ]);
+        LaunchConfig::parse(args)
+    };
+    let config = parse(LifecycleModel::Bonsai25Pq2).unwrap();
+    assert!(config.uses_native_engine() && config.requires_native_sandbox());
+    assert!(parse(LifecycleModel::LegacySwift).is_err());
+    assert_eq!(
+        profile_case(BONSAI25_PROFILE, false, false),
+        Some(BONSAI25_CASE)
+    );
+    assert_eq!(profile_case(BONSAI25_PROFILE, true, false), None);
+    assert_eq!(profile_case(BONSAI25_PROFILE, false, true), None);
+}
+
 fn profile_case(profile: &str, extended: bool, stalled: bool) -> Option<&'static str> {
     if profile != "pq2-no-adapter" && (extended || stalled) {
         return None;
     }
     match profile {
         "pq2-no-adapter" => Some(CASE),
+        BONSAI25_PROFILE => Some(BONSAI25_CASE),
         PQ2_ADAPTER_SPEED_PROFILE => Some(PQ2_ADAPTER_SPEED_CASE),
         representation::PROFILE => Some(representation::CASE),
         representation::ROW4_PROFILE => Some(representation::ROW4_CASE),
