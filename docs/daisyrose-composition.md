@@ -1,12 +1,13 @@
-# DaisyRose-27B + Swift-Bonsai-2 Hybrid Composition
+# DaisyRose-27B adapter composition
 
-This contract governs the hybrid composition of **DaisyRose-27B** reasoning,
-coding, and instruction-following capability on top of **Swift-Bonsai-2**
-(`PQ2_0` / `PTQ1_0`) with **zero retraining**:
+This contract covers offline extraction and evaluation of a **DaisyRose-27B**
+adapter for coding, reasoning, and instruction following. Current Runner
+qualification uses **Ternary Bonsai 2.5 27B**. The original Swift-Bonsai-2 and
+Orca screens are historical controls with separate model and adapter identities.
 
 1. Extract the pure-Rust Rademacher-null + Gavish–Donoho spectral-denoised
-   multi-rank F16 LoRA (`export-denoised`) and stack ("plop") it directly on top
-   of immutable `Swift-Bonsai-2` + pinned Orca `1.3`.
+   multi-rank F16 LoRA (`export-denoised`) and stack it on the selected immutable
+   base.
 2. Screen that unedited stacked adapter empirically via `DR-G2`. If it passes
    all four gates as-is, skip weight editing and advance straight to `DR-C1` /
    `DR-C2`.
@@ -25,7 +26,7 @@ Pinned components:
    `~5.95–7.21 GiB`): preserves compact laptop footprint, Hadamard-folded
    ternary kernels, and Hexagon NPU fused `external_ffn_swiglu` /
    `external_ffn_chain` execution.
-3. **Swift** (`ukisai/Swift-Bonsai-2-GGUF`, revision
+3. **Historical Swift control** (`ukisai/Swift-Bonsai-2-GGUF`, revision
    `a3bdac086bbb6b04d87d0108d18943b5f63868f7`): preserves anti-overthinking /
    cognitive-loop suppression (`~39.8%` fewer thinking tokens) and orthogonal
    stacking with the pinned Orca abliteration rank-1 adapter (`scale 1.3`).
@@ -132,12 +133,13 @@ shrinkage**:
 
 1. Verify the extracted full 64-layer GGUF via `bonsai-tools lora-diff-audit`
    `operation: "verify-adapter"`.
-2. Stack the unedited LoRA directly on `Swift-Bonsai-2-PQ2_0.gguf` + pinned Orca
-   `1.3` (or opt-in `NariQ` without Orca) across a scale grid starting at
-   `0.0` (for example `[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`; `dr-g2-plan`,
+2. Compare the LoRA on the selected base across a scale grid starting at `0.0`.
+   New screens default to Bonsai 2.5 PQ2 with an adapter-free baseline. The
+   historical Swift screens stacked DaisyRose over Orca at `1.3`.
+   Use a grid such as `[0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]`. `dr-g2-plan`,
    `dr-g2-capture`, and `dr-g2-score` accept any strictly increasing grid in
    `[0.0, 2.0]`, and scales `> 1.0` are directly relevant given
-   `relDelta ~ 0.0005–0.0018` and Gavish–Donoho shrinkage):
+   `relDelta ~ 0.0005–0.0018` and Gavish–Donoho shrinkage.
    - **Native sleep-inhibited capture (`dr-g2-capture`):** Spawns two owned
      `prism-inference-server` child Jobs (`Server A` baseline vs `Server B`
      with `--daisyrose-lora`, `--daisyrose-lora-bytes`, and
@@ -158,15 +160,14 @@ shrinkage**:
      (`applyConfig`: `reviewPath`, `blindKeyPath`) verifies text and key
      digests, populates `humanReviewed: true` back into `DrG2Evidence`, and runs
      `dr-g2-score` fail-closed.
-   - **Base-profile and `Selective-RL` multimodal options:** `dr-g2-plan`
-     (`screenConfig`) and `dr-g2-score` support `baseModel`
-     (`BaseModelProfile`: `"swift-pq2"` default, `"nariq-2.5bpw"`,
-     `"nariq-3.0bpw"`, `"nariq-2.0bpw"` — where NariQ profiles validate against
-     `NariqVariant::sha256()` and require `orcaAdapterSha256: null` and
-     `orcaScale: 0.0`, plus `"bonsai-2.5-pq2"` and `"bonsai-2.5-ptq1"` — which
-     default to `orcaAdapterSha256: null, orcaScale: 0.0` via
-     `includeOrca: false` or stack Orca via `includeOrca: true`, also
-     supported by `dr-g2-capture` and `generate-lock`), plus
+   - `dr-g2-plan` (`screenConfig`), `dr-g2-capture` (`captureConfig`), and
+     `generate-lock` default to `baseModel: "bonsai-2.5-pq2"`. Set `baseModel`
+     explicitly for Bonsai 2.5 PTQ1 or one of the three NariQ packings. The
+     default baseline records `orcaAdapterSha256: null` and `orcaScale: 0.0`.
+     For historical replay, `dr-g2-score` interprets omitted `baseModel` as
+     `"swift-pq2"` under the original contract hash. To recreate a legacy Orca
+     capture, specify the original `baseModel` and use its matching archived
+     server binary. Multimodal evaluation uses
      `includeMultimodalChecks: true` / `multimodalPrompts`
      (`MultimodalPromptPair` carrying `imageSha256` and
      `visualGroundingPreserved` under a `>= 3.0` median/floor
@@ -192,10 +193,11 @@ and strict instruction following (`IFBench`, `Terminal-Bench`, `SWE-bench Pro`).
 Because Bonsai 2.5 preserves exact `qwen35` geometry, all 128 `npu-friendly` matrix
 shapes, identical Hadamard signs, identical tokenizer/template (`c3cf9e34...`),
 and bit-for-bit identical `mmproj-Q8_0.gguf`, `MultiRankAdapter` (`DaisyRose`)
-GGUFs stack directly onto `--bonsai-2-5 pq2|ptq1` — both **Orca-free** (default
-for `bonsai-2.5-*` `DR-G2` plans, omitting `--abliterate-lora`) and
-**Orca-stacked** (`--use-abliterate-lora`, `scale 1.3`) — while preserving Hexagon
-NPU FFN chains, Adreno Vulkan, Composite placement, and Vision.
+GGUFs can be screened with `--bonsai-2-5 pq2|ptq1` using an adapter-free
+baseline. The local auto-attach lock binds specifically to Bonsai 2.5 PQ2.
+Historical Orca-stacked trials used a legacy server. Hexagon NPU FFN chains,
+Adreno Vulkan, Composite placement, and Vision each have independent acceptance
+gates.
 
 ### Stage 3 (`DR-W1`): Direct weight editing remediation (zero retraining, pure Rust)
 
@@ -590,7 +592,7 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"export-deno
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"verify-adapter","adapterPath":"C:/External/daisyrose-r16.gguf","verifyPolicy":{"requireNpuFriendly":true,"requireNoGroupedSsm":true,"maxAllowedRank":32}}'
 
 # 3. Emit canonical DR-G2 contract + evidenceTemplate (or capture directly with SystemAwakeGuard via dr-g2-capture)
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan","screenConfig":{"baseModel":"swift-pq2","includeMultimodalChecks":false,"candidateAdapterSha256":"<CANDIDATE_SHA256>","candidateMaxRank":16,"candidateTargetCount":128,"scaleGrid":[0.0,0.25,0.5,0.75,1.0,1.5,2.0]}}'
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan","screenConfig":{"baseModel":"bonsai-2.5-pq2","includeMultimodalChecks":false,"candidateAdapterSha256":"<CANDIDATE_SHA256>","candidateMaxRank":16,"candidateTargetCount":128,"scaleGrid":[0.0,0.25,0.5,0.75,1.0,1.5,2.0]}}'
 
 # 3b. Sleep-inhibited two-server loopback capture, then generate blinded owner review packet + unblind/score
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-capture-request.json
@@ -608,17 +610,15 @@ bonsai-tools lora-diff-audit --request C:/External/realign-factors-request.json
 bonsai-tools lora-diff-audit --request C:/External/import-peft-request.json
 
 # 5. After DR-G2 passes, write schema-validated candidate lock JSON (refuses synthetic fixtures when defaultEnabled=true; supports host "huggingface", "github", or "github-release")
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lock","adapterPath":"C:/External/daisyrose-r16.gguf","outputPath":"C:/External/daisyrose-lora.lock.json","lockSource":{"host":"github-release","repository":"<OWNER>/<REPO>","release":"<TAG>","revision":"<40_HEX>","path":"<FILE>.gguf","filename":"<FILE>.gguf","url":"https://github.com/<OWNER>/<REPO>/releases/download/<TAG>/<FILE>.gguf","license":"Apache-2.0"},"defaultEnabled":true,"defaultScaleTenths":10}'
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lock","baseModel":"bonsai-2.5-pq2","adapterPath":"C:/External/daisyrose-r16.gguf","outputPath":"C:/External/daisyrose-lora.lock.json","lockSource":{"host":"github-release","repository":"<OWNER>/<REPO>","release":"<TAG>","revision":"<40_HEX>","path":"<FILE>.gguf","filename":"<FILE>.gguf","url":"https://github.com/<OWNER>/<REPO>/releases/download/<TAG>/<FILE>.gguf","license":"Apache-2.0"},"defaultEnabled":true,"defaultScaleTenths":10}'
 #    For Hugging Face or raw GitHub tree files (no release tag), set host to "huggingface" (https://huggingface.co/<OWNER>/<REPO>/resolve/<40_HEX>/<POSIX_PATH>) or "github" (https://raw.githubusercontent.com/<OWNER>/<REPO>/<40_HEX>/<POSIX_PATH>).
 ```
 
 ### Default-on promotion flip checklist
 
-1. `MULTI_RANK_LORA_RELEASE`, `RSQ4KVF_RELEASE`, `NARIQ_TRELLIS_RELEASE`, and
-   `BONSAI_2_5_RELEASE` in [inference.rs](../src/broker/src/inference.rs) are
-   now pinned to `REVIEWED_0_1_35`
-   (`0.1.35`, `3bc76f135bf23c538b3bb789aef382143ff36839`) in
-   [prism-inference.lock.json](../config/prism-inference.lock.json).
+1. Bind acceptance to the exact source and artifact in the current
+   [Prism runtime lock](../config/prism-inference.lock.json). The existing X2
+   screen used Prism 0.1.35 and keeps that provenance.
 2. [daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json) is committed
    with exact schema-1 `bonsai-2.5-pq2` identity (`defaultScaleTenths: 10`,
    `defaultEnabled: false` pending immutable remote `source`) and wired into
@@ -627,10 +627,9 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
    auto-attach on native `Ternary-Bonsai-2.5-27B-PQ2_0` (updating
    `source` + `defaultEnabled: true` via `generate-lock` once uploaded to an
    immutable remote host enables `pinned_daisyrose_lora_artifact` auto-download).
-3. Add `config/daisyrose-lora.lock.json` to `package_inputs` (`bonsai-cpu-policy`
-   and `bonsai-tools`) and `groups.release.paths` in
-   [impact.json](../.github/ci/impact.json), and add the Apache-2.0 artifact
-   notice in [licensing.md](licensing.md) and [NOTICE](../NOTICE).
+3. Keep package and release coverage in [impact.json](../.github/ci/impact.json)
+   and the artifact identity in [licensing.md](licensing.md) and
+   [NOTICE](../NOTICE) consistent with an approved lock update.
 4. Pass owning CI (`source-checks`, `foundation`), matched-power full-adapter
    X1/X2 throughput/RAM qualification, and independent held-out human review
    before shipping default-on.

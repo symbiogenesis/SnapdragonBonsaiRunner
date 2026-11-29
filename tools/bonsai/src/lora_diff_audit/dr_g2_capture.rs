@@ -273,7 +273,13 @@ pub(super) fn validate_capture_request(
     if config.candidate_target_count == Some(0) {
         return Err("captureConfig.candidateTargetCount must be positive.".into());
     }
-    let profile = config.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
+    if config.base_model.is_none() && config.orca_adapter_path.is_some() {
+        return Err(
+            "captureConfig.orcaAdapterPath for a legacy runtime requires explicit baseModel."
+                .into(),
+        );
+    }
+    let profile = config.base_model.unwrap_or_default();
     if profile.is_nariq() {
         if config.orca_adapter_path.is_some() {
             return Err(
@@ -572,7 +578,7 @@ fn build_server_arguments(
     candidate_bytes: u64,
     candidate_sha256: &str,
 ) -> crate::Result<Vec<OsString>> {
-    let profile = config.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
+    let profile = config.base_model.unwrap_or_default();
     let row_workers = config.row_workers.unwrap_or(DEFAULT_ROW_WORKERS);
     let kv_cache = config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE);
     let kv_format = parse_kv_cache_format(kv_cache)?;
@@ -755,7 +761,7 @@ fn resolve_capture_contract(
     config: &DrG2CaptureConfig,
     candidate_meta: &CandidateAdapterMeta,
 ) -> crate::Result<ResolvedCaptureContract> {
-    let profile = config.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
+    let profile = config.base_model.unwrap_or_default();
     let has_orca_adapter = config.orca_adapter_path.is_some();
     let base_model_sha256 = profile.base_model_sha256()?;
     let orca_adapter_sha256 = if has_orca_adapter {
@@ -2753,9 +2759,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CapturePromptInput, CaptureZeroControlInput, ChatRequestControls, DrG2CaptureConfig,
-        build_chat_completion_payload, build_server_arguments, detect_repetition_loop,
-        run_capture_against_endpoints, validate_capture_request,
+        CandidateAdapterMeta, CapturePromptInput, CaptureZeroControlInput, ChatRequestControls,
+        DrG2CaptureConfig, build_chat_completion_payload, build_server_arguments,
+        detect_repetition_loop, resolve_capture_contract, run_capture_against_endpoints,
+        validate_capture_request,
     };
     use crate::bounded_input::ScratchDir;
     use crate::lora_diff_audit::{Operation, Request, Scope, readiness::BaseModelProfile};
@@ -2794,7 +2801,7 @@ mod tests {
             model_path: PathBuf::from(r"C:\Dummy\model.gguf"),
             orca_adapter_path: Some(PathBuf::from(r"C:\Dummy\orca.gguf")),
             candidate_adapter_path: PathBuf::from(r"C:\Dummy\daisyrose.gguf"),
-            base_model: None,
+            base_model: Some(BaseModelProfile::SwiftPq2),
             selected_scale: 0.5,
             scale_grid: Some(vec![0.0, 0.25, 0.5, 1.0]),
             candidate_max_rank: Some(16),
@@ -2862,6 +2869,49 @@ mod tests {
         assert!(detect_repetition_loop(&repeated_words));
         let repeated_tail = format!("Normal prefix text.\n{}", "0123456789abcdef".repeat(6));
         assert!(detect_repetition_loop(&repeated_tail));
+    }
+
+    #[test]
+    fn dr_g2_capture_default_matches_the_bonsai25_pq2_plan() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-CaptureDefault")?;
+        let out_path = scratch.join("evidence.json");
+        let mut config = base_capture_config(None);
+        config.base_model = None;
+        let request = dummy_request_with_config(config.clone(), out_path.clone());
+        assert!(validate_capture_request(&request, &config, &out_path).is_err());
+
+        config.orca_adapter_path = None;
+        let request = dummy_request_with_config(config.clone(), out_path.clone());
+        validate_capture_request(&request, &config, &out_path)?;
+        let candidate = CandidateAdapterMeta {
+            sha256: "ab".repeat(32),
+            bytes: 1024,
+            max_rank: config.candidate_max_rank,
+            target_count: config.candidate_target_count,
+        };
+        let contract = resolve_capture_contract(&config, &candidate)?;
+        let plan = super::super::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-plan",
+            "screenConfig": {
+                "candidateAdapterSha256": candidate.sha256,
+                "candidateMaxRank": candidate.max_rank,
+                "candidateTargetCount": candidate.target_count,
+                "scaleGrid": config.scale_grid,
+            }
+        }))?;
+        assert_eq!(plan["contractSha256"], contract.contract_sha256);
+        let args = build_server_arguments(
+            &config,
+            18080,
+            &scratch.join("a.key"),
+            false,
+            candidate.bytes,
+            &candidate.sha256,
+        )?;
+        assert!(args.windows(2).any(|pair| pair == ["--bonsai-2-5", "pq2"]));
+        assert!(!args.iter().any(|arg| arg == "--abliterate-lora"));
+        Ok(())
     }
 
     #[test]
