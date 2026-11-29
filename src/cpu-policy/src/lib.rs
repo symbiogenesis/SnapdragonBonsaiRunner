@@ -41,8 +41,8 @@ pub use nariq::{
 mod bonsai25;
 pub use bonsai25::{
     BONSAI_2_5_LOCK, BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES, Bonsai25CachedVariants,
-    Bonsai25MemorySnapshot, Bonsai25ModelArtifact, Bonsai25Variant, bonsai25_model_artifact,
-    is_super_memory_constrained_for_pq2, select_default_bonsai25_variant,
+    Bonsai25MemorySnapshot, Bonsai25ModelArtifact, Bonsai25Variant, bonsai25_mmproj_artifact,
+    bonsai25_model_artifact, is_super_memory_constrained_for_pq2, select_default_bonsai25_variant,
 };
 
 const REFERENCE_LOCK: &str = include_str!("../../../config/runtime.lock.json");
@@ -58,9 +58,7 @@ const ADAPTER_BYTES: u64 = 9_682_464;
 pub const DAISYROSE_NPU_FRIENDLY_BYTES_PER_RANK_F16: u64 = 4_194_304;
 /// Conservative runtime execution scratch reserve (`16 MiB`) budgeted for an active multi-rank adapter.
 pub const DAISYROSE_SCRATCH_HEADROOM_BYTES: u64 = 16 * 1024 * 1024;
-/// Embedded pinned Swift vision projector (`mmproj`) lock document.
-pub const MMPROJ_LOCK: &str = include_str!("../../../config/swift-mmproj.lock.json");
-/// Exact byte length of the pinned Swift vision projector (`Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf`).
+/// Exact byte length of the pinned Bonsai 2.5 vision projector.
 pub const MMPROJ_BYTES: u64 = 629_246_976;
 /// Conservative process memory reserve (`768 MiB`) budgeted when vision is enabled.
 pub const MMPROJ_RESERVE_BYTES: u64 = 768 * 1024 * 1024;
@@ -72,9 +70,6 @@ pub const DEFAULT_IMAGE_MAX_TOKENS: usize = 1_024;
 pub const MIN_MAPPED_HASH_BYTES: u64 = 4 * 1024 * 1024;
 /// Validated optional chunk manifest `(chunk_bytes, chunk_sha256s)`.
 pub type ChunkManifest = (usize, Vec<String>);
-const MMPROJ_REPOSITORY: &str = "prism-ml/Ternary-Bonsai-2-27B-gguf";
-const MMPROJ_REVISION: &str = "6ed5e12bf84b7a63069882c91dd9e9218647d17b";
-const MMPROJ_FILENAME: &str = "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf";
 const MMPROJ_SHA256: &str = "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903";
 const PTQ1_FILENAME: &str = "Swift-Bonsai-2-current-repacked-PTQ1_0.gguf";
 const PTQ1_SHA256: &str = "e658f0f0736a03a4549535a439f9b07254ebf8ab88ae27cbe6e52d098ca5d1f5";
@@ -863,10 +858,10 @@ pub(crate) fn unexpanded_variable(path: &str) -> bool {
     false
 }
 
-/// Verified identity and installation path of the pinned Swift vision projector (`mmproj`).
+/// Pinned Bonsai 2.5 vision projector identity and shared cache path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwiftMmprojArtifact {
-    /// Lexical target file path inside `data/mmproj/<revision>/<filename>`.
+    /// Lexical target path in the shared projector cache.
     pub path: PathBuf,
     /// Pinned exact byte length.
     pub bytes: u64,
@@ -876,7 +871,7 @@ pub struct SwiftMmprojArtifact {
     pub repository: String,
     /// Pinned commit revision.
     pub revision: String,
-    /// Pinned GGUF filename.
+    /// Pinned upstream GGUF filename.
     pub filename: String,
     /// Pinned immutable download URL.
     pub url: String,
@@ -884,126 +879,6 @@ pub struct SwiftMmprojArtifact {
     pub chunk_bytes: Option<usize>,
     /// Optional ordered lowercase 64-hex SHA-256 digests covering `0..bytes`.
     pub chunk_sha256s: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MmprojEntry {
-    repository: String,
-    revision: String,
-    filename: String,
-    bytes: u64,
-    sha256: String,
-    url: String,
-    license: String,
-    #[serde(default)]
-    chunk_bytes: Option<usize>,
-    #[serde(default)]
-    chunk_sha256s: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MmprojCompatibility {
-    model_repository: String,
-    model_revision: String,
-    architecture: String,
-    default_image_max_tokens: u64,
-    memory_reserve_bytes: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MmprojLock {
-    schema_version: u8,
-    mmproj: MmprojEntry,
-    compatibility: MmprojCompatibility,
-}
-
-fn validate_mmproj(mmproj_lock: &Value, swift_lock: &Value) -> Result<MmprojLock, String> {
-    require(
-        mmproj_lock.is_object(),
-        "Invalid or incompatible Swift mmproj artifact configuration.",
-    )?;
-    let parsed = MmprojLock::deserialize(mmproj_lock)
-        .map_err(|_| "Invalid or incompatible Swift mmproj artifact configuration.")?;
-    let entry = &parsed.mmproj;
-    let compatibility = &parsed.compatibility;
-    let expected_url = format!(
-        "https://huggingface.co/{}/resolve/{}/{}",
-        entry.repository, entry.revision, entry.filename
-    );
-    let default_tokens =
-        u64::try_from(DEFAULT_IMAGE_MAX_TOKENS).map_err(|_| "Invalid default image tokens.")?;
-    require(
-        parsed.schema_version == 1
-            && entry.repository == MMPROJ_REPOSITORY
-            && entry.revision == MMPROJ_REVISION
-            && hex(&entry.revision, 40)
-            && entry.filename == MMPROJ_FILENAME
-            && entry.bytes > 0
-            && entry.bytes == MMPROJ_BYTES
-            && hex(&entry.sha256, 64)
-            && entry.sha256 == MMPROJ_SHA256
-            && entry.url == expected_url
-            && !entry.license.is_empty()
-            && Some(compatibility.model_repository.as_str())
-                == swift_lock["model"]["repository"].as_str()
-            && Some(compatibility.model_revision.as_str())
-                == swift_lock["model"]["revision"].as_str()
-            && Some(compatibility.architecture.as_str())
-                == swift_lock["model"]["architecture"].as_str()
-            && compatibility.default_image_max_tokens == default_tokens
-            && compatibility.memory_reserve_bytes == MMPROJ_RESERVE_BYTES,
-        "Invalid or incompatible Swift mmproj artifact configuration.",
-    )?;
-    validate_chunk_manifest_ref(
-        entry.bytes,
-        entry.chunk_bytes,
-        entry.chunk_sha256s.as_deref(),
-    )?;
-    Ok(parsed)
-}
-
-/// Resolve the pinned Swift Qwen3-VL vision projector (`mmproj`) from explicit lock JSON documents.
-///
-/// # Errors
-/// Rejects invalid data directories and malformed or inconsistent mmproj lock metadata.
-pub fn swift_mmproj_artifact_from_locks(
-    data: &Path,
-    mmproj_lock_json: &str,
-    swift_lock_json: &str,
-) -> Result<SwiftMmprojArtifact, String> {
-    let data_text = data.to_str().ok_or("Invalid data directory.")?;
-    require(
-        data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
-        "An expanded absolute data directory is required.",
-    )?;
-    let mmproj_lock = parse(mmproj_lock_json)?;
-    let swift_lock = parse(swift_lock_json)?;
-    let parsed = validate_mmproj(&mmproj_lock, &swift_lock)?;
-    let entry = &mmproj_lock["mmproj"];
-    let path_string = artifact_path(data, "mmproj", entry, &parsed.mmproj.filename)?;
-    Ok(SwiftMmprojArtifact {
-        path: PathBuf::from(path_string),
-        bytes: MMPROJ_BYTES,
-        sha256: MMPROJ_SHA256.to_owned(),
-        repository: MMPROJ_REPOSITORY.to_owned(),
-        revision: MMPROJ_REVISION.to_owned(),
-        filename: MMPROJ_FILENAME.to_owned(),
-        url: parsed.mmproj.url,
-        chunk_bytes: parsed.mmproj.chunk_bytes,
-        chunk_sha256s: parsed.mmproj.chunk_sha256s,
-    })
-}
-
-/// Resolve the pinned Swift Qwen3-VL vision projector (`mmproj`) path and digest under `data`.
-///
-/// # Errors
-/// Rejects non-absolute, NUL-containing, or unexpanded data directories, and rejects
-/// malformed or inconsistent compiled mmproj lock metadata.
-pub fn swift_mmproj_artifact(data: &Path) -> Result<SwiftMmprojArtifact, String> {
-    swift_mmproj_artifact_from_locks(data, MMPROJ_LOCK, SWIFT_LOCK)
 }
 
 /// Build the fixed completion plan for one explicit profile and option selection.

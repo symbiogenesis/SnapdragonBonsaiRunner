@@ -18,7 +18,6 @@ use crate::startup_download::RepairActivity;
 const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
 const INFERENCE: &str = include_str!("../../../config/prism-inference.lock.json");
 const ADAPTER: &str = include_str!("../../../config/swift-lora.lock.json");
-const MMPROJ: &str = include_str!("../../../config/swift-mmproj.lock.json");
 const MAX_LOCK_BYTES: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -304,22 +303,17 @@ fn engine(_request: &Request, _working: &Path) -> crate::Result<Value> {
 }
 
 fn mmproj(request: &Request, working: &Path) -> crate::Result<Value> {
-    let lock = read_lock(None, MMPROJ)?;
-    let pin = &lock["mmproj"];
-    let selected = bonsai_cpu_policy::swift_mmproj_artifact(&request.data_directory)?;
-    if pin["bytes"].as_u64() != Some(selected.bytes)
-        || text(pin, "sha256")? != selected.sha256
-        || text(pin, "url")? != selected.url
-        || text(pin, "repository")? != selected.repository
-        || text(pin, "revision")? != selected.revision
-        || text(pin, "filename")? != selected.filename
-    {
-        return Err("Vision projector repository, revision, path and URL disagree.".into());
-    }
+    let selected = bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory)?;
     if request.verify_only {
         crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
     } else {
-        receive(request, pin, &selected.url, &selected.path, working)?;
+        crate::startup_download::receive(
+            &selected.url,
+            &selected.path,
+            selected.bytes,
+            &selected.sha256,
+            working,
+        )?;
     }
     Ok(json!({
         "Status": "verified",
@@ -1901,7 +1895,7 @@ mod tests {
             "Bonsai-Provision-Mmproj-{}",
             crate::startup_process::unique()
         ));
-        let artifact = bonsai_cpu_policy::swift_mmproj_artifact(&data)?;
+        let artifact = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
         let missing = run(json!({
             "operation": "mmproj",
             "dataDirectory": data,

@@ -418,9 +418,10 @@ fn family_thread_budgets_and_speculation_arguments_stay_bounded() -> Result<(), 
 }
 
 #[test]
-fn swift_mmproj_lock_and_server_arguments_enforce_identity_and_path_bounds() -> Result<(), String> {
+fn bonsai25_mmproj_lock_and_server_arguments_enforce_identity_and_path_bounds() -> Result<(), String>
+{
     let data = std::env::temp_dir().join("Bonsai mmproj policy fixture");
-    let artifact = swift_mmproj_artifact(&data)?;
+    let artifact = bonsai25_mmproj_artifact(&data)?;
     assert_eq!(artifact.bytes, MMPROJ_BYTES);
     assert_eq!(
         artifact.sha256,
@@ -432,7 +433,21 @@ fn swift_mmproj_lock_and_server_arguments_enforce_identity_and_path_bounds() -> 
             .join("6ed5e12bf84b7a63069882c91dd9e9218647d17b")
             .join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf")
     );
-    assert!(swift_mmproj_artifact(Path::new("relative\\data")).is_err());
+    assert_eq!(artifact.filename, "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf");
+    assert_eq!(artifact.repository, "prism-ml/Ternary-Bonsai-2.5-27B-GGUF");
+    assert_eq!(
+        artifact.url,
+        format!(
+            "https://huggingface.co/{}/resolve/{}/{}",
+            artifact.repository, artifact.revision, artifact.filename
+        )
+    );
+    assert!(bonsai25_mmproj_artifact(Path::new("relative\\data")).is_err());
+    let mut invalid_lock = parse(BONSAI_2_5_LOCK)?;
+    invalid_lock["mmproj"]["sha256"] = json!("f".repeat(64));
+    assert!(
+        bonsai25::bonsai25_mmproj_artifact_from_lock(&data, &invalid_lock.to_string()).is_err()
+    );
 
     let text_args = server::arguments_with_mmproj(
         "C:\\models\\Swift.gguf",
@@ -1173,7 +1188,7 @@ fn compiled_model_mmproj_and_adapter_locks_validate_optional_chunk_manifests() -
     let base_adapter = abliterate_lora_artifact(&data)?;
     assert_eq!(base_adapter.chunk_bytes, None);
     assert_eq!(base_adapter.chunk_sha256s, None);
-    let base_mmproj = swift_mmproj_artifact(&data)?;
+    let base_mmproj = bonsai25_mmproj_artifact(&data)?;
     assert_eq!(base_mmproj.chunk_bytes, None);
     assert_eq!(base_mmproj.chunk_sha256s, None);
 
@@ -1204,11 +1219,11 @@ fn compiled_model_mmproj_and_adapter_locks_validate_optional_chunk_manifests() -
         .map_err(|error| error.to_string())?;
     assert_eq!(mmproj_expected, 38);
     let mmproj_digests = vec!["c".repeat(64); mmproj_expected];
-    let mut mmproj_lock = parse(MMPROJ_LOCK)?;
+    let mut mmproj_lock = parse(BONSAI_2_5_LOCK)?;
     mmproj_lock["mmproj"]["chunkBytes"] = json!(mmproj_chunk);
     mmproj_lock["mmproj"]["chunkSha256s"] = json!(mmproj_digests);
     let parsed_mmproj =
-        swift_mmproj_artifact_from_locks(&data, &mmproj_lock.to_string(), SWIFT_LOCK)?;
+        bonsai25::bonsai25_mmproj_artifact_from_lock(&data, &mmproj_lock.to_string())?;
     assert_eq!(parsed_mmproj.chunk_bytes, Some(mmproj_chunk));
     assert_eq!(parsed_mmproj.chunk_sha256s, Some(mmproj_digests));
 
@@ -1307,7 +1322,7 @@ fn compiled_model_mmproj_and_adapter_locks_validate_optional_chunk_manifests() -
         },
     ] {
         assert!(
-            swift_mmproj_artifact_from_locks(&data, &bad_mmproj.to_string(), SWIFT_LOCK).is_err()
+            bonsai25::bonsai25_mmproj_artifact_from_lock(&data, &bad_mmproj.to_string()).is_err()
         );
     }
     Ok(())

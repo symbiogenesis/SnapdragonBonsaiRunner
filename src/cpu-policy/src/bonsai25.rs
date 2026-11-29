@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{hex, require, unexpanded_variable};
+use crate::{SwiftMmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest};
 
 /// Embedded compiled lock document for `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`.
 pub const BONSAI_2_5_LOCK: &str = include_str!("../../../config/bonsai-2-5-27b.lock.json");
@@ -261,6 +261,10 @@ struct Bonsai25MmprojLock {
     url: String,
     shared_with_swift_mmproj: bool,
     runtime_wired: bool,
+    #[serde(default)]
+    chunk_bytes: Option<usize>,
+    #[serde(default)]
+    chunk_sha256s: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -324,14 +328,54 @@ pub fn bonsai25_model_artifact(
     data: &Path,
     variant: Bonsai25Variant,
 ) -> Result<Bonsai25ModelArtifact, String> {
+    validate_data_directory(data)?;
+    bonsai25_model_artifact_from_lock(data, variant, BONSAI_2_5_LOCK)
+}
+
+fn validate_data_directory(data: &Path) -> Result<(), String> {
     let data_text = data
         .to_str()
         .ok_or("DataDirectory must be valid Unicode.")?;
     require(
         data.is_absolute() && !data_text.contains('\0') && !unexpanded_variable(data_text),
         "An expanded absolute data directory is required.",
-    )?;
-    bonsai25_model_artifact_from_lock(data, variant, BONSAI_2_5_LOCK)
+    )
+}
+
+/// Resolves the Bonsai 2.5 vision projector at the existing shared cache path.
+///
+/// # Errors
+/// Rejects invalid data directories or inconsistent compiled projector metadata.
+pub fn bonsai25_mmproj_artifact(data: &Path) -> Result<SwiftMmprojArtifact, String> {
+    bonsai25_mmproj_artifact_from_lock(data, BONSAI_2_5_LOCK)
+}
+
+pub(super) fn bonsai25_mmproj_artifact_from_lock(
+    data: &Path,
+    lock_json: &str,
+) -> Result<SwiftMmprojArtifact, String> {
+    validate_data_directory(data)?;
+    let parsed = validated_lock(lock_json)?;
+    let entry = parsed.mmproj;
+    let (chunk_bytes, chunk_sha256s) =
+        validate_chunk_manifest(entry.bytes, entry.chunk_bytes, entry.chunk_sha256s)?
+            .map_or((None, None), |(size, digests)| (Some(size), Some(digests)));
+    // Preserve the cache shared with earlier releases. Bonsai 2.5 pins identical bytes.
+    let path = data
+        .join("mmproj")
+        .join("6ed5e12bf84b7a63069882c91dd9e9218647d17b")
+        .join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf");
+    Ok(SwiftMmprojArtifact {
+        path,
+        bytes: entry.bytes,
+        sha256: entry.sha256,
+        repository: parsed.repository,
+        revision: parsed.revision,
+        filename: entry.filename,
+        url: entry.url,
+        chunk_bytes,
+        chunk_sha256s,
+    })
 }
 
 fn validate_mtp_entry(
@@ -355,11 +399,7 @@ fn validate_mtp_entry(
     )
 }
 
-fn bonsai25_model_artifact_from_lock(
-    data: &Path,
-    variant: Bonsai25Variant,
-    lock_json: &str,
-) -> Result<Bonsai25ModelArtifact, String> {
+fn validated_lock(lock_json: &str) -> Result<Bonsai25LockFile, String> {
     let parsed: Bonsai25LockFile = serde_json::from_str(lock_json)
         .map_err(|_| "Invalid Ternary Bonsai 2.5 lock JSON.".to_owned())?;
     require(
@@ -405,7 +445,15 @@ fn bonsai25_model_artifact_from_lock(
         &parsed.repository,
         &parsed.revision,
     )?;
+    Ok(parsed)
+}
 
+fn bonsai25_model_artifact_from_lock(
+    data: &Path,
+    variant: Bonsai25Variant,
+    lock_json: &str,
+) -> Result<Bonsai25ModelArtifact, String> {
+    let parsed = validated_lock(lock_json)?;
     let entry = match variant {
         Bonsai25Variant::Pq2 => parsed.variants.pq2,
         Bonsai25Variant::Ptq1 => parsed.variants.ptq1,
@@ -427,7 +475,7 @@ fn bonsai25_model_artifact_from_lock(
         "Bonsai 2.5 variant lock entry disagrees with compiled identity.",
     )?;
     let (chunk_bytes, chunk_sha256s) =
-        crate::validate_chunk_manifest(entry.bytes, entry.chunk_bytes, entry.chunk_sha256s)?
+        validate_chunk_manifest(entry.bytes, entry.chunk_bytes, entry.chunk_sha256s)?
             .map_or((None, None), |(cb, cs)| (Some(cb), Some(cs)));
 
     Ok(Bonsai25ModelArtifact {
