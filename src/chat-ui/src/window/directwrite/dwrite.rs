@@ -11,7 +11,8 @@ use crate::window::{
     fnv1a64,
 };
 use std::{
-    cell::RefCell, collections::HashMap, mem::ManuallyDrop, path::Path, ptr, rc::Rc, sync::Arc,
+    cell::RefCell, collections::HashMap, mem::ManuallyDrop, ops::Range, path::Path, ptr, rc::Rc,
+    sync::Arc,
 };
 use windows::{
     Win32::{
@@ -165,13 +166,12 @@ pub(super) struct GlyphCacheKey {
     pub(super) clear_type: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct RasterizedAlphaBitmap {
+pub(super) struct RasterizedGlyphRef<'a> {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) offset_x_px: i32,
     pub(super) offset_y_px: i32,
-    pub(super) rgba8: Vec<u8>,
+    pub(super) rgba8: &'a [u8],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -450,6 +450,38 @@ mod com_analysis {
     }
 }
 
+struct RegisteredFace {
+    face5: IDWriteFontFace5,
+    face_base: IDWriteFontFace,
+    ascii_mask: u128,
+}
+
+impl RegisteredFace {
+    fn has_char(&self, ch: char) -> bool {
+        let code = u32::from(ch);
+        if (0x20..=0x7E).contains(&code) {
+            (self.ascii_mask & (1_u128 << code)) != 0
+        } else {
+            // SAFETY: `self.face5` is a valid `IDWriteFontFace5` (inherits `IDWriteFontFace3`).
+            unsafe { self.face5.HasCharacter(code) }.as_bool()
+        }
+    }
+}
+
+#[derive(Default)]
+struct ShapingScratch {
+    char_entries: Vec<(usize, usize, char, usize, usize)>,
+    utf16: Vec<u16>,
+    cluster_map: Vec<u16>,
+    text_props: Vec<DWRITE_SHAPING_TEXT_PROPERTIES>,
+    glyph_indices: Vec<u16>,
+    glyph_props: Vec<DWRITE_SHAPING_GLYPH_PROPERTIES>,
+    advances: Vec<f32>,
+    offsets: Vec<DWRITE_GLYPH_OFFSET>,
+    raw_alpha: Vec<u8>,
+    rgba_scratch: Vec<u8>,
+}
+
 pub(super) struct DirectWriteEngine {
     factory6: IDWriteFactory6,
     factory3: IDWriteFactory3,
@@ -458,11 +490,13 @@ pub(super) struct DirectWriteEngine {
     fallback: Option<IDWriteFontFallback1>,
     rendering_params: IDWriteRenderingParams,
     calibration: MonitorCalibration,
+    latin_script: DWRITE_SCRIPT_ANALYSIS,
     last_monitor: isize,
     faces_by_key: HashMap<FaceKey, u32>,
     faces_by_ptr: HashMap<usize, u32>,
-    faces: Vec<IDWriteFontFace5>,
+    faces: Vec<RegisteredFace>,
     shaped_cache: ShapedRunCache,
+    scratch: ShapingScratch,
 }
 
 struct ShapedRunCache {
@@ -471,7 +505,7 @@ struct ShapedRunCache {
 }
 
 // SAFETY: `factory6`/`factory3`/`factory`/`analyzer`/`fallback`/`rendering_params`
-// and `IDWriteFontFace5` are created from `DWRITE_FACTORY_TYPE_SHARED`, which Microsoft
+// and `IDWriteFontFace5`/`IDWriteFontFace` are created from `DWRITE_FACTORY_TYPE_SHARED`, which Microsoft
 // documents as thread-safe; mutable caches are only accessed under external `&mut` or `Mutex`.
 unsafe impl Send for DirectWriteEngine {}
 // SAFETY: Shared access only reads immutable COM factories or is synchronized via external `Mutex`.
@@ -495,6 +529,7 @@ impl DirectWriteEngine {
 
         let (rendering_params, calibration, last_monitor) =
             query_monitor_calibration(&factory, hwnd);
+        let latin_script = query_latin_script_analysis(&analyzer);
 
         Some(Self {
             factory6,
@@ -504,6 +539,7 @@ impl DirectWriteEngine {
             fallback,
             rendering_params,
             calibration,
+            latin_script,
             last_monitor,
             faces_by_key: HashMap::new(),
             faces_by_ptr: HashMap::new(),
@@ -512,6 +548,7 @@ impl DirectWriteEngine {
                 entries: HashMap::new(),
                 tick: 0,
             },
+            scratch: ShapingScratch::default(),
         })
     }
 
@@ -533,15 +570,27 @@ impl DirectWriteEngine {
         changed
     }
 
-    fn register_face(&mut self, face: IDWriteFontFace5) -> u32 {
-        let ptr_key = face.as_raw().addr();
+    fn register_face(&mut self, face5: IDWriteFontFace5) -> Option<u32> {
+        let ptr_key = face5.as_raw().addr();
         if let Some(&id) = self.faces_by_ptr.get(&ptr_key) {
-            return id;
+            return Some(id);
+        }
+        let face_base: IDWriteFontFace = face5.cast().ok()?;
+        let mut ascii_mask = 0_u128;
+        for code in 0x20_u32..=0x7E_u32 {
+            // SAFETY: `face5` is a valid `IDWriteFontFace5` (inherits `IDWriteFontFace3`).
+            if unsafe { face5.HasCharacter(code) }.as_bool() {
+                ascii_mask |= 1_u128 << code;
+            }
         }
         let id = u32::try_from(self.faces.len()).unwrap_or(u32::MAX);
-        self.faces.push(face);
+        self.faces.push(RegisteredFace {
+            face5,
+            face_base,
+            ascii_mask,
+        });
         self.faces_by_ptr.insert(ptr_key, id);
-        id
+        Some(id)
     }
 
     fn load_face_from_path(
@@ -628,7 +677,7 @@ impl DirectWriteEngine {
             slot.uses_opsz(),
             key.synthetic_oblique,
         )?;
-        let id = self.register_face(face);
+        let id = self.register_face(face)?;
         self.faces_by_key.insert(key, id);
         Some(id)
     }
@@ -722,15 +771,43 @@ impl DirectWriteEngine {
         weight: f32,
         opsz: f32,
     ) -> ShapedRun {
-        let mut char_entries: Vec<(usize, usize, char, usize, usize)> = Vec::new();
-        let mut utf16: Vec<u16> = Vec::with_capacity(text.len());
+        self.shape_run_uncached_impl(slot, primary_id, text, em_size_px, weight, opsz, true)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Internal shaping entry point supports disabling the ASCII fast path in parity tests."
+    )]
+    fn shape_run_uncached_impl(
+        &mut self,
+        slot: FontSlot,
+        primary_id: Option<u32>,
+        text: &str,
+        em_size_px: f32,
+        weight: f32,
+        opsz: f32,
+        allow_ascii_fast_path: bool,
+    ) -> ShapedRun {
+        self.scratch.char_entries.clear();
+        self.scratch.utf16.clear();
         let mut buf_16 = [0_u16; 2];
+        let mut all_printable_ascii = allow_ascii_fast_path;
+        let mut ascii_used_mask = 0_u128;
         for (byte_start, ch) in text.char_indices() {
-            let u16_start = utf16.len();
-            let encoded = ch.encode_utf16(&mut buf_16);
-            utf16.extend_from_slice(encoded);
-            let u16_end = utf16.len();
-            char_entries.push((
+            let u16_start = self.scratch.utf16.len();
+            let code = u32::from(ch);
+            if (0x20..=0x7E).contains(&code) {
+                ascii_used_mask |= 1_u128 << code;
+                self.scratch
+                    .utf16
+                    .push(u16::try_from(code).unwrap_or_default());
+            } else {
+                all_printable_ascii = false;
+                let encoded = ch.encode_utf16(&mut buf_16);
+                self.scratch.utf16.extend_from_slice(encoded);
+            }
+            let u16_end = self.scratch.utf16.len();
+            self.scratch.char_entries.push((
                 byte_start,
                 byte_start + ch.len_utf8(),
                 ch,
@@ -739,14 +816,42 @@ impl DirectWriteEngine {
             ));
         }
 
-        let source_obj = com_analysis::AnalysisSource::new(utf16.clone());
+        let char_len = self.scratch.char_entries.len();
+        let utf16_len = self.scratch.utf16.len();
+        let mut clusters: Vec<ShapedCluster> = Vec::with_capacity(char_len);
+        let mut glyphs: Vec<ShapedGlyphItem> = Vec::with_capacity(char_len);
+
+        if all_printable_ascii
+            && let Some(face_id) = primary_id
+            && self
+                .faces
+                .get(usize::try_from(face_id).unwrap_or(usize::MAX))
+                .is_some_and(|face| (face.ascii_mask & ascii_used_mask) == ascii_used_mask)
+        {
+            let latin_script = self.latin_script;
+            self.shape_segment_into_clusters(
+                face_id,
+                em_size_px,
+                0..utf16_len,
+                0..char_len,
+                &latin_script,
+                &mut clusters,
+                &mut glyphs,
+            );
+            return ShapedRun {
+                clusters: clusters.into_boxed_slice(),
+                glyphs: glyphs.into_boxed_slice(),
+            };
+        }
+
+        let source_obj = com_analysis::AnalysisSource::new(self.scratch.utf16.clone());
         let source_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource =
             source_obj.into();
         let sink_runs = Rc::new(RefCell::new(Vec::new()));
         let sink_obj = com_analysis::ScriptSink::new(Rc::clone(&sink_runs));
         let sink_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSink =
             sink_obj.into();
-        let utf16_len_u32 = u32::try_from(utf16.len()).unwrap_or(u32::MAX);
+        let utf16_len_u32 = u32::try_from(utf16_len).unwrap_or(u32::MAX);
         // SAFETY: `source_iface` and `sink_iface` are valid COM objects for this call.
         let analyzed = unsafe {
             self.analyzer
@@ -772,8 +877,6 @@ impl DirectWriteEngine {
             }]
         };
 
-        let mut clusters: Vec<ShapedCluster> = Vec::with_capacity(char_entries.len());
-        let mut glyphs: Vec<ShapedGlyphItem> = Vec::with_capacity(char_entries.len());
         let mut char_cursor = 0_usize;
         let fallback = self.fallback.clone();
         let base_family = slot.fallback_family_name();
@@ -793,37 +896,38 @@ impl DirectWriteEngine {
             let s_start = usize::try_from(s_run.start).unwrap_or(0);
             let s_end = s_start
                 .saturating_add(usize::try_from(s_run.len).unwrap_or(0))
-                .min(utf16.len());
+                .min(utf16_len);
             let mut pos_u16 = s_start;
             while pos_u16 < s_end {
-                while char_cursor < char_entries.len() && char_entries[char_cursor].4 <= pos_u16 {
+                while char_cursor < char_len && self.scratch.char_entries[char_cursor].4 <= pos_u16
+                {
                     char_cursor += 1;
                 }
-                if char_cursor >= char_entries.len() {
+                if char_cursor >= char_len {
                     break;
                 }
-                let ch = char_entries[char_cursor].2;
+                let ch = self.scratch.char_entries[char_cursor].2;
                 let primary_has = primary_id.is_some_and(|id| {
-                    let face = &self.faces[usize::try_from(id).unwrap_or(0)];
-                    // SAFETY: `face` is a valid `IDWriteFontFace5` (inherits `IDWriteFontFace3`).
-                    unsafe { face.HasCharacter(u32::from(ch)) }.as_bool()
+                    self.faces
+                        .get(usize::try_from(id).unwrap_or(usize::MAX))
+                        .is_some_and(|face| face.has_char(ch))
                 });
 
                 let (seg_face_id, seg_end_u16, seg_em_size) = if primary_has {
                     let mut end_idx = char_cursor + 1;
-                    while end_idx < char_entries.len() && char_entries[end_idx].3 < s_end {
-                        let next_ch = char_entries[end_idx].2;
+                    while end_idx < char_len && self.scratch.char_entries[end_idx].3 < s_end {
+                        let next_ch = self.scratch.char_entries[end_idx].2;
                         let ok = primary_id.is_some_and(|id| {
-                            let face = &self.faces[usize::try_from(id).unwrap_or(0)];
-                            // SAFETY: `face` is a valid `IDWriteFontFace5`.
-                            unsafe { face.HasCharacter(u32::from(next_ch)) }.as_bool()
+                            self.faces
+                                .get(usize::try_from(id).unwrap_or(usize::MAX))
+                                .is_some_and(|face| face.has_char(next_ch))
                         });
                         if !ok {
                             break;
                         }
                         end_idx += 1;
                     }
-                    let end_u16 = char_entries[end_idx - 1].4.min(s_end);
+                    let end_u16 = self.scratch.char_entries[end_idx - 1].4.min(s_end);
                     (primary_id, end_u16, em_size_px)
                 } else if let Some(fb) = &fallback {
                     let mut mapped_len = 0_u32;
@@ -847,12 +951,12 @@ impl DirectWriteEngine {
                     };
                     let mapped_u16 = usize::try_from(mapped_len)
                         .unwrap_or(0)
-                        .max(char_entries[char_cursor].4 - pos_u16);
+                        .max(self.scratch.char_entries[char_cursor].4 - pos_u16);
                     let end_u16 = (pos_u16 + mapped_u16).min(s_end);
                     if res.is_ok()
                         && let Some(face) = mapped_face
+                        && let Some(id) = self.register_face(face)
                     {
-                        let id = self.register_face(face);
                         let scaled_em = if scale.is_finite() && scale > 0.1 && scale < 4.0 {
                             em_size_px * scale
                         } else {
@@ -863,29 +967,34 @@ impl DirectWriteEngine {
                         (None, end_u16, em_size_px)
                     }
                 } else {
-                    (None, char_entries[char_cursor].4.min(s_end), em_size_px)
+                    (
+                        None,
+                        self.scratch.char_entries[char_cursor].4.min(s_end),
+                        em_size_px,
+                    )
                 };
 
                 let seg_chars_start = char_cursor;
-                while char_cursor < char_entries.len() && char_entries[char_cursor].4 <= seg_end_u16
+                while char_cursor < char_len
+                    && self.scratch.char_entries[char_cursor].4 <= seg_end_u16
                 {
                     char_cursor += 1;
                 }
-                let seg_chars = &char_entries[seg_chars_start..char_cursor];
 
                 if let Some(face_id) = seg_face_id {
                     self.shape_segment_into_clusters(
                         face_id,
                         seg_em_size,
-                        &utf16[pos_u16..seg_end_u16],
-                        pos_u16,
-                        seg_chars,
+                        pos_u16..seg_end_u16,
+                        seg_chars_start..char_cursor,
                         &s_run.analysis,
                         &mut clusters,
                         &mut glyphs,
                     );
                 } else {
-                    for &(b_start, b_end, ch, _, _) in seg_chars {
+                    for &(b_start, b_end, ch, _, _) in
+                        &self.scratch.char_entries[seg_chars_start..char_cursor]
+                    {
                         clusters.push(ShapedCluster {
                             byte_start: b_start,
                             byte_end: b_end,
@@ -907,24 +1016,24 @@ impl DirectWriteEngine {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "Segment shaping passes explicit UTF-16 slice, offsets, script analysis, and output buffers."
+        reason = "Segment shaping passes explicit UTF-16 and char index ranges, script analysis, and output buffers."
     )]
     fn shape_segment_into_clusters(
-        &self,
+        &mut self,
         face_id: u32,
         em_size_px: f32,
-        seg_utf16: &[u16],
-        seg_u16_base: usize,
-        seg_chars: &[(usize, usize, char, usize, usize)],
+        u16_range: Range<usize>,
+        char_range: Range<usize>,
         script: &DWRITE_SCRIPT_ANALYSIS,
         out: &mut Vec<ShapedCluster>,
         out_glyphs: &mut Vec<ShapedGlyphItem>,
     ) {
-        let Some(face5) = self
+        let seg_u16_base = u16_range.start;
+        let Some(registered) = self
             .faces
             .get(usize::try_from(face_id).unwrap_or(usize::MAX))
         else {
-            for &(b_start, b_end, ch, _, _) in seg_chars {
+            for &(b_start, b_end, ch, _, _) in &self.scratch.char_entries[char_range] {
                 out.push(ShapedCluster {
                     byte_start: b_start,
                     byte_end: b_end,
@@ -934,9 +1043,10 @@ impl DirectWriteEngine {
             }
             return;
         };
-        let Ok(face_base) = face5.cast::<IDWriteFontFace>() else {
-            return;
-        };
+        let face_base = &registered.face_base;
+        let scratch = &mut self.scratch;
+        let seg_utf16 = &scratch.utf16[u16_range];
+        let seg_chars = &scratch.char_entries[char_range];
         let text_len = seg_utf16.len();
         let Ok(text_len_u32) = u32::try_from(text_len) else {
             return;
@@ -946,10 +1056,18 @@ impl DirectWriteEngine {
         }
 
         let mut max_glyphs = text_len * 3 / 2 + 16;
-        let mut cluster_map = vec![0_u16; text_len];
-        let mut text_props = vec![DWRITE_SHAPING_TEXT_PROPERTIES::default(); text_len];
-        let mut glyph_indices = vec![0_u16; max_glyphs];
-        let mut glyph_props = vec![DWRITE_SHAPING_GLYPH_PROPERTIES::default(); max_glyphs];
+        scratch.cluster_map.clear();
+        scratch.cluster_map.resize(text_len, 0);
+        scratch.text_props.clear();
+        scratch
+            .text_props
+            .resize(text_len, DWRITE_SHAPING_TEXT_PROPERTIES::default());
+        scratch.glyph_indices.clear();
+        scratch.glyph_indices.resize(max_glyphs, 0);
+        scratch.glyph_props.clear();
+        scratch
+            .glyph_props
+            .resize(max_glyphs, DWRITE_SHAPING_GLYPH_PROPERTIES::default());
         let mut actual_glyph_count = 0_u32;
 
         let text_pcwstr = PCWSTR::from_raw(seg_utf16.as_ptr());
@@ -960,7 +1078,7 @@ impl DirectWriteEngine {
                 self.analyzer.GetGlyphs(
                     text_pcwstr,
                     text_len_u32,
-                    &face_base,
+                    face_base,
                     false,
                     false,
                     script,
@@ -970,10 +1088,10 @@ impl DirectWriteEngine {
                     None,
                     0,
                     max_u32,
-                    cluster_map.as_mut_ptr(),
-                    text_props.as_mut_ptr(),
-                    glyph_indices.as_mut_ptr(),
-                    glyph_props.as_mut_ptr(),
+                    scratch.cluster_map.as_mut_ptr(),
+                    scratch.text_props.as_mut_ptr(),
+                    scratch.glyph_indices.as_mut_ptr(),
+                    scratch.glyph_props.as_mut_ptr(),
                     &raw mut actual_glyph_count,
                 )
             };
@@ -983,8 +1101,10 @@ impl DirectWriteEngine {
                     if err.code() == INSUFFICIENT_BUFFER_HR && max_glyphs < text_len * 4 + 64 =>
                 {
                     max_glyphs = (max_glyphs * 2).min(text_len * 4 + 64);
-                    glyph_indices.resize(max_glyphs, 0);
-                    glyph_props.resize(max_glyphs, DWRITE_SHAPING_GLYPH_PROPERTIES::default());
+                    scratch.glyph_indices.resize(max_glyphs, 0);
+                    scratch
+                        .glyph_props
+                        .resize(max_glyphs, DWRITE_SHAPING_GLYPH_PROPERTIES::default());
                 }
                 Err(_) => {
                     for &(b_start, b_end, ch, _, _) in seg_chars {
@@ -1004,19 +1124,23 @@ impl DirectWriteEngine {
         if glyph_count == 0 {
             return;
         }
-        let mut advances = vec![0.0_f32; glyph_count];
-        let mut offsets = vec![DWRITE_GLYPH_OFFSET::default(); glyph_count];
+        scratch.advances.clear();
+        scratch.advances.resize(glyph_count, 0.0_f32);
+        scratch.offsets.clear();
+        scratch
+            .offsets
+            .resize(glyph_count, DWRITE_GLYPH_OFFSET::default());
         // SAFETY: Output slices have length `glyph_count == actual_glyph_count`.
         let placed = unsafe {
             self.analyzer.GetGlyphPlacements(
                 text_pcwstr,
-                cluster_map.as_ptr(),
-                text_props.as_mut_ptr(),
+                scratch.cluster_map.as_ptr(),
+                scratch.text_props.as_mut_ptr(),
                 text_len_u32,
-                glyph_indices.as_ptr(),
-                glyph_props.as_ptr(),
+                scratch.glyph_indices.as_ptr(),
+                scratch.glyph_props.as_ptr(),
                 actual_glyph_count,
-                &face_base,
+                face_base,
                 em_size_px,
                 false,
                 false,
@@ -1025,8 +1149,8 @@ impl DirectWriteEngine {
                 None,
                 None,
                 0,
-                advances.as_mut_ptr(),
-                offsets.as_mut_ptr(),
+                scratch.advances.as_mut_ptr(),
+                scratch.offsets.as_mut_ptr(),
             )
         };
         if placed.is_err() {
@@ -1045,11 +1169,12 @@ impl DirectWriteEngine {
         let mut idx = 0_usize;
         while idx < seg_chars.len() {
             let rel_u16 = seg_chars[idx].3.saturating_sub(seg_u16_base);
-            let g_start = usize::from(cluster_map.get(rel_u16).copied().unwrap_or(0));
+            let g_start = usize::from(scratch.cluster_map.get(rel_u16).copied().unwrap_or(0));
             let mut end_idx = idx + 1;
             while end_idx < seg_chars.len() {
                 let next_rel_u16 = seg_chars[end_idx].3.saturating_sub(seg_u16_base);
-                let next_g = usize::from(cluster_map.get(next_rel_u16).copied().unwrap_or(0));
+                let next_g =
+                    usize::from(scratch.cluster_map.get(next_rel_u16).copied().unwrap_or(0));
                 if next_g != g_start {
                     break;
                 }
@@ -1057,7 +1182,8 @@ impl DirectWriteEngine {
             }
             let g_end = if end_idx < seg_chars.len() {
                 let next_rel_u16 = seg_chars[end_idx].3.saturating_sub(seg_u16_base);
-                usize::from(cluster_map.get(next_rel_u16).copied().unwrap_or(0)).min(glyph_count)
+                usize::from(scratch.cluster_map.get(next_rel_u16).copied().unwrap_or(0))
+                    .min(glyph_count)
             } else {
                 glyph_count
             };
@@ -1067,7 +1193,7 @@ impl DirectWriteEngine {
             let any_cjk = seg_chars[idx..end_idx].iter().any(|entry| is_cjk(entry.2));
 
             let slice = if g_start < g_end && g_end <= glyph_count {
-                &glyph_indices[g_start..g_end]
+                &scratch.glyph_indices[g_start..g_end]
             } else {
                 &[]
             };
@@ -1079,10 +1205,10 @@ impl DirectWriteEngine {
                 u32::try_from(out_glyphs.len().saturating_add(g_end - g_start)),
             ) {
                 out_glyphs.extend((g_start..g_end).map(|g| ShapedGlyphItem {
-                    glyph_id: glyph_indices[g],
-                    x_offset_px: offsets[g].advanceOffset,
-                    y_offset_px: offsets[g].ascenderOffset,
-                    advance_px: advances[g],
+                    glyph_id: scratch.glyph_indices[g],
+                    x_offset_px: scratch.offsets[g].advanceOffset,
+                    y_offset_px: scratch.offsets[g].ascenderOffset,
+                    advance_px: scratch.advances[g],
                 }));
                 ClusterShape::Glyphs {
                     face_id,
@@ -1103,9 +1229,12 @@ impl DirectWriteEngine {
         }
     }
 
-    pub(super) fn rasterize_glyph(&self, key: GlyphCacheKey) -> Option<RasterizedAlphaBitmap> {
-        let face5 = self.faces.get(usize::try_from(key.face_id).ok()?)?;
-        let face_base: IDWriteFontFace = face5.cast().ok()?;
+    pub(super) fn rasterize_glyph(&mut self, key: GlyphCacheKey) -> Option<RasterizedGlyphRef<'_>> {
+        let face_base = self
+            .faces
+            .get(usize::try_from(key.face_id).ok()?)?
+            .face_base
+            .clone();
         let em_size_px = f32::from(key.em_size_q8) / 256.0;
         let glyph_id = key.glyph_id;
         let advance = 0.0_f32;
@@ -1160,43 +1289,75 @@ impl DirectWriteEngine {
             .ok()?
             .checked_mul(usize::try_from(height).ok()?)?;
 
-        let rgba8 = if key.clear_type {
-            let mut raw = vec![0_u8; pixel_count.checked_mul(3)?];
-            // SAFETY: `raw` is sized to `width * height * 3` for `DWRITE_TEXTURE_CLEARTYPE_3x1`.
-            unsafe { analysis.CreateAlphaTexture(texture_type, &raw const bounds, &mut raw) }
-                .ok()?;
-            let mut out = Vec::with_capacity(pixel_count.checked_mul(4)?);
+        let rgba_len = pixel_count.checked_mul(4)?;
+        self.scratch.rgba_scratch.clear();
+        self.scratch.rgba_scratch.reserve(rgba_len);
+
+        if key.clear_type {
+            let raw_len = pixel_count.checked_mul(3)?;
+            self.scratch.raw_alpha.clear();
+            self.scratch.raw_alpha.resize(raw_len, 0);
+            // SAFETY: `self.scratch.raw_alpha` is sized to `width * height * 3` for `DWRITE_TEXTURE_CLEARTYPE_3x1`.
+            unsafe {
+                analysis.CreateAlphaTexture(
+                    texture_type,
+                    &raw const bounds,
+                    &mut self.scratch.raw_alpha,
+                )
+            }
+            .ok()?;
             let bgr = self.calibration.pixel_geometry == PixelGeometry::Bgr;
-            for rgb in raw.chunks_exact(3) {
+            for rgb in self.scratch.raw_alpha.chunks_exact(3) {
                 let (r, g, b) = if bgr {
                     (rgb[2], rgb[1], rgb[0])
                 } else {
                     (rgb[0], rgb[1], rgb[2])
                 };
                 let a = r.max(g).max(b);
-                out.extend_from_slice(&[r, g, b, a]);
+                self.scratch.rgba_scratch.extend_from_slice(&[r, g, b, a]);
             }
-            out
         } else {
-            let mut raw = vec![0_u8; pixel_count];
-            // SAFETY: `raw` is sized to `width * height` for `DWRITE_TEXTURE_ALIASED_1x1`.
-            unsafe { analysis.CreateAlphaTexture(texture_type, &raw const bounds, &mut raw) }
-                .ok()?;
-            let mut out = Vec::with_capacity(pixel_count.checked_mul(4)?);
-            for a in raw {
-                out.extend_from_slice(&[a, a, a, a]);
+            self.scratch.raw_alpha.clear();
+            self.scratch.raw_alpha.resize(pixel_count, 0);
+            // SAFETY: `self.scratch.raw_alpha` is sized to `width * height` for `DWRITE_TEXTURE_ALIASED_1x1`.
+            unsafe {
+                analysis.CreateAlphaTexture(
+                    texture_type,
+                    &raw const bounds,
+                    &mut self.scratch.raw_alpha,
+                )
             }
-            out
-        };
+            .ok()?;
+            for &a in &self.scratch.raw_alpha {
+                self.scratch.rgba_scratch.extend_from_slice(&[a, a, a, a]);
+            }
+        }
 
-        Some(RasterizedAlphaBitmap {
+        Some(RasterizedGlyphRef {
             width,
             height,
             offset_x_px: bounds.left,
             offset_y_px: bounds.top,
-            rgba8,
+            rgba8: &self.scratch.rgba_scratch,
         })
     }
+}
+
+fn query_latin_script_analysis(analyzer: &IDWriteTextAnalyzer) -> DWRITE_SCRIPT_ANALYSIS {
+    let source_obj = com_analysis::AnalysisSource::new(vec![u16::from(b'a')]);
+    let source_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource =
+        source_obj.into();
+    let sink_runs = Rc::new(RefCell::new(Vec::new()));
+    let sink_obj = com_analysis::ScriptSink::new(Rc::clone(&sink_runs));
+    let sink_iface: windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSink =
+        sink_obj.into();
+    // SAFETY: `source_iface` and `sink_iface` are valid COM objects for this call.
+    if unsafe { analyzer.AnalyzeScript(&source_iface, 0, 1, &sink_iface) }.is_ok()
+        && let Some(first) = sink_runs.borrow().first()
+    {
+        return first.analysis;
+    }
+    DWRITE_SCRIPT_ANALYSIS::default()
 }
 
 fn monitor_from_hwnd(hwnd: Option<isize>) -> Option<HMONITOR> {
@@ -1541,5 +1702,156 @@ mod tests {
         for (input, expected) in u16_cases {
             assert_eq!(f32_to_u16_exact(input), expected, "input={input}");
         }
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_full_analyze_script_path() {
+        let Some(mut engine) = DirectWriteEngine::new(None) else {
+            return;
+        };
+        let cases = [
+            (
+                FontSlot::Proportional,
+                "Hello, typography!",
+                20.0,
+                400.0,
+                20.0,
+            ),
+            (FontSlot::Strong, "123 + 456 = 579", 18.0, 700.0, 18.0),
+            (FontSlot::CodeBlock, "a -> b !== c", 16.0, 400.0, 16.0),
+            (
+                FontSlot::Proportional,
+                "   leading and trailing   ",
+                16.0,
+                400.0,
+                16.0,
+            ),
+            (
+                FontSlot::Monospace,
+                "!@#$%^&*()_+-=[]{}|;':\",./<>?",
+                15.0,
+                400.0,
+                15.0,
+            ),
+        ];
+
+        for (slot, text, em_size_px, weight, opsz) in cases {
+            let primary_id = engine.resolve_primary_face_id(slot, weight, opsz, false);
+            assert!(primary_id.is_some(), "Expected primary face for {slot:?}");
+            let fast = engine
+                .shape_run_uncached_impl(slot, primary_id, text, em_size_px, weight, opsz, true);
+            let full = engine
+                .shape_run_uncached_impl(slot, primary_id, text, em_size_px, weight, opsz, false);
+
+            assert_eq!(fast.clusters.len(), full.clusters.len(), "text={text:?}");
+            assert_eq!(fast.glyphs.len(), full.glyphs.len(), "text={text:?}");
+            for (fc, sc) in fast.clusters.iter().zip(full.clusters.iter()) {
+                assert_eq!(fc.byte_start, sc.byte_start);
+                assert_eq!(fc.byte_end, sc.byte_end);
+                assert_eq!(fc.is_cjk, sc.is_cjk);
+                match (fc.shape, sc.shape) {
+                    (
+                        ClusterShape::Glyphs {
+                            face_id: f1,
+                            em_size_px: e1,
+                            glyph_start: s1,
+                            glyph_end: n1,
+                        },
+                        ClusterShape::Glyphs {
+                            face_id: f2,
+                            em_size_px: e2,
+                            glyph_start: s2,
+                            glyph_end: n2,
+                        },
+                    ) => {
+                        assert_eq!(f1, f2);
+                        assert!((e1 - e2).abs() < 1e-6);
+                        assert_eq!(s1, s2);
+                        assert_eq!(n1, n2);
+                    }
+                    (ClusterShape::FallbackToEpaint, ClusterShape::FallbackToEpaint) => {}
+                    _ => assert!(false, "ClusterShape mismatch for {text:?}"),
+                }
+            }
+            for (fg, sg) in fast.glyphs.iter().zip(full.glyphs.iter()) {
+                assert_eq!(fg.glyph_id, sg.glyph_id);
+                assert!((fg.x_offset_px - sg.x_offset_px).abs() < 1e-6);
+                assert!((fg.y_offset_px - sg.y_offset_px).abs() < 1e-6);
+                assert!((fg.advance_px - sg.advance_px).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn shaping_and_rasterization_reuse_scratch_buffers() {
+        let Some(mut engine) = DirectWriteEngine::new(None) else {
+            return;
+        };
+        let long_text = "The quick brown fox jumps over the lazy dog 0123456789 repeatedly!";
+        let long_run =
+            engine.shape_run(FontSlot::Proportional, long_text, 20.0, 400.0, 20.0, false);
+        assert!(!long_run.glyphs.is_empty());
+
+        let cap_utf16 = engine.scratch.utf16.capacity();
+        let cap_char = engine.scratch.char_entries.capacity();
+        let cap_cmap = engine.scratch.cluster_map.capacity();
+        let cap_glyphs = engine.scratch.glyph_indices.capacity();
+        let cap_adv = engine.scratch.advances.capacity();
+
+        let short_run = engine.shape_run(FontSlot::Proportional, "Hi!", 20.0, 400.0, 20.0, false);
+        assert!(!short_run.glyphs.is_empty());
+        assert_eq!(engine.scratch.utf16.capacity(), cap_utf16);
+        assert_eq!(engine.scratch.char_entries.capacity(), cap_char);
+        assert_eq!(engine.scratch.cluster_map.capacity(), cap_cmap);
+        assert_eq!(engine.scratch.glyph_indices.capacity(), cap_glyphs);
+        assert_eq!(engine.scratch.advances.capacity(), cap_adv);
+
+        if let Some(ClusterShape::Glyphs {
+            face_id,
+            em_size_px,
+            glyph_start,
+            glyph_end,
+        }) = long_run.clusters.first().map(|c| c.shape)
+        {
+            let glyphs = long_run.cluster_glyphs(glyph_start, glyph_end);
+            let em_q8 = quantize_q8(em_size_px);
+            let _ = engine.rasterize_glyph(GlyphCacheKey {
+                face_id,
+                glyph_id: glyphs[0].glyph_id,
+                em_size_q8: em_q8,
+                bin: SubpixelBin::Zero,
+                clear_type: true,
+            });
+            let cap_raw = engine.scratch.raw_alpha.capacity();
+            let cap_rgba = engine.scratch.rgba_scratch.capacity();
+            assert!(cap_raw > 0 && cap_rgba > 0);
+
+            let second = engine.rasterize_glyph(GlyphCacheKey {
+                face_id,
+                glyph_id: glyphs[0].glyph_id,
+                em_size_q8: em_q8,
+                bin: SubpixelBin::Two,
+                clear_type: false,
+            });
+            assert!(second.is_some());
+            assert!(engine.scratch.raw_alpha.capacity() >= cap_raw);
+            assert!(engine.scratch.rgba_scratch.capacity() >= cap_rgba);
+        }
+    }
+
+    #[test]
+    fn non_ascii_and_emoji_fallback_preserved() {
+        let Some(mut engine) = DirectWriteEngine::new(None) else {
+            return;
+        };
+        let mixed = "Hello 世界 🚀 café";
+        let run = engine.shape_run(FontSlot::Proportional, mixed, 20.0, 400.0, 20.0, false);
+        assert!(!run.clusters.is_empty());
+        assert_eq!(run.clusters.first().map(|c| c.byte_start), Some(0));
+        assert_eq!(run.clusters.last().map(|c| c.byte_end), Some(mixed.len()));
+        for pair in run.clusters.windows(2) {
+            assert_eq!(pair[0].byte_end, pair[1].byte_start);
+        }
+        assert!(run.clusters.iter().any(|c| c.is_cjk));
     }
 }

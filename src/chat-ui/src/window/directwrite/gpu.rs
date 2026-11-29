@@ -265,7 +265,7 @@ impl GlyphAtlas {
 
     fn rasterize_and_insert(
         &mut self,
-        engine: &DirectWriteEngine,
+        engine: &mut DirectWriteEngine,
         key: GlyphCacheKey,
     ) -> Option<AtlasGlyphEntry> {
         let entry = engine.rasterize_glyph(key).and_then(|bmp| {
@@ -274,7 +274,7 @@ impl GlyphAtlas {
                 bmp.height,
                 bmp.offset_x_px,
                 bmp.offset_y_px,
-                &bmp.rgba8,
+                bmp.rgba8,
             )
         });
         self.entries.insert(key, entry);
@@ -721,7 +721,7 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                     };
                     engine_guard = Some(guard);
                 }
-                let Some(engine) = engine_guard.as_deref() else {
+                let Some(engine) = engine_guard.as_deref_mut() else {
                     break;
                 };
                 res.atlas.rasterize_and_insert(engine, key)
