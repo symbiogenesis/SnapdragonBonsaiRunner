@@ -384,6 +384,14 @@ impl ReleaseSource<'_> {
         if head != commit {
             run(self.root, "git", &["merge", "--ff-only", commit])?;
         }
+        if self.kind == "runner" {
+            // The tracked hook can rebuild its committed checker offline after the lock changes.
+            run(
+                self.root,
+                "cargo",
+                &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
+            )?;
+        }
         #[cfg(windows)]
         if self.kind == "prism" {
             log(
@@ -391,9 +399,9 @@ impl ReleaseSource<'_> {
             )?;
             let output = super::push_sanity::prepare_prism(self.root, commit)?;
             log(output.trim_end())?;
-            if revision(self.root, "HEAD")? != commit {
-                return Err("Prism main moved during push checker preparation.".into());
-            }
+        }
+        if revision(self.root, "HEAD")? != commit {
+            return Err(format!("{} main moved during push preparation.", self.kind));
         }
         let tag_ref = format!("refs/tags/{}", self.tag);
         if git(self.root, &["tag", "--list", &self.tag])?.is_empty() {
