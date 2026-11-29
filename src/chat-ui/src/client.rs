@@ -31,6 +31,7 @@ mod continuation;
 mod conversation_search;
 mod effort;
 mod event_queue;
+mod history_window;
 #[cfg(test)]
 mod memory_tests;
 mod owner_control;
@@ -52,21 +53,26 @@ const STARTUP_TIMEOUT: Duration = Duration::from_mins(10);
 // and outer-Job cleanup. All phases share this one absolute deadline.
 const BROKER_STOP: Duration = Duration::from_secs(15);
 const MAX_HEAD: usize = 16 * 1024;
-const MAX_BODY: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_BODY: usize = 4 * 1024 * 1024;
 // Keep aligned with bonsai_broker::MAX_BODY_BYTES. The pinned native runtime's
 // worker frames and tokenizer retain independent 1 MiB limits; increasing only
 // the desktop HTTP limit would admit requests the selected runtime cannot use.
 const MAX_REQUEST: usize = 1024 * 1024;
-const MAX_MULTIMODAL_REQUEST: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_MULTIMODAL_REQUEST: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_IMAGES: usize = 24;
+pub(crate) const MAX_STORED_HISTORY_MESSAGES: usize = 512;
+pub(crate) const MAX_STORED_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_WIRE_HISTORY_MESSAGES: usize = 127;
 const MAX_EVENT: usize = 1024 * 1024;
 const MAX_ERROR_BODY: usize = 256;
 const READ_SIZE: usize = 8192;
 const EVIDENCE_PREFIX: &str = "Protected credentials and technical evidence: ";
 const RUNNING_MEMORY_MESSAGE: &str = "Swift stopped because its running memory requirements were no longer met. Close other apps, then select Retry model. Completed conversation turns remain in memory.";
 const LOCAL_CONNECTION_CLOSED: &str = "The connection to the model on this computer closed before a complete reply was received. The cause was not reported.";
-const CONTEXT_LIMIT_MESSAGE: &str = "This conversation and the selected output cap do not fit within the model's selected context limit. Choose a smaller output cap or start a new conversation, then send again.";
-const REQUEST_LIMIT_MESSAGE: &str = "This conversation is too large for the local model's request limit. Shorten the message or start a new conversation, then send again.";
+const CONTEXT_LIMIT_MESSAGE: &str = "The input and selected output cap do not fit within the model's context. Shorten the message or choose a smaller output cap, then send again.";
+const REQUEST_LIMIT_MESSAGE: &str = "The input exceeds the local model's request limit. Shorten the message or remove attachments, then send again.";
+const MESSAGE_LIMIT_MESSAGE: &str = "The model request exceeds the 127-message limit.";
+const IMAGE_LIMIT_MESSAGE: &str = "The model request exceeds the 24-image limit, including video keyframes. Remove some media attachments, then send again.";
 const INVALID_REQUEST_MESSAGE: &str = "The local model could not accept this conversation or its response settings. Edit the message or start a new conversation, then send again.";
 const TOKEN_COUNT_FAILURE_MESSAGE: &str = "The local model failed while checking this conversation before generation. No reply was started.";
 const GENERATION_FAILURE_MESSAGE: &str =
@@ -680,6 +686,7 @@ pub(crate) enum Event {
     Text(String),
     Reasoning(String),
     SearchConversations(std::sync::mpsc::SyncSender<SearchSnapshot>),
+    HistoryLimited,
     Continuing(u32),
     Complete(Completion),
     Committed(Vec<Message>),
@@ -963,6 +970,7 @@ struct ResponseOptions {
     request_logprobs: bool,
     temperature_nudge: f32,
     reasoning_budget_override: Option<u32>,
+    history_start: usize,
 }
 
 /// Launch the owned broker, then serve one in-memory conversation until shutdown.
@@ -1374,25 +1382,21 @@ fn serve_broker(
                     request_logprobs: false,
                     temperature_nudge: 0.0,
                     reasoning_budget_override: None,
+                    history_start: 0,
                 };
                 let outcome = if extra_effort {
-                    serialize_request_with_options(&pending, &options).and_then(|request| {
-                        // Validate the original request locally; effort
-                        // constructs its own stage bodies.
-                        drop(request);
-                        effort::run(
-                            config.frontend_port,
-                            key.as_hex(),
-                            &pending,
-                            &options,
-                            auto_continue,
-                            context_tokens,
-                            config.prompt_reuse,
-                            commands,
-                            events,
-                            Some(broker),
-                        )
-                    })
+                    effort::run(
+                        config.frontend_port,
+                        key.as_hex(),
+                        &pending,
+                        &options,
+                        auto_continue,
+                        context_tokens,
+                        config.prompt_reuse,
+                        commands,
+                        events,
+                        Some(broker),
+                    )
                 } else if auto_continue {
                     continuation::run(
                         config.frontend_port,
@@ -1924,6 +1928,38 @@ fn evidence_directory(output: &[u8]) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+pub(crate) fn stored_message_bytes(message: &Message) -> usize {
+    let text_bytes = message
+        .content
+        .len()
+        .saturating_add(message.reasoning_content.as_deref().map_or(0, str::len));
+    message
+        .images
+        .iter()
+        .fold(text_bytes, |bytes, image| bytes.saturating_add(image.len()))
+}
+
+pub(crate) fn trim_stored_history(history: &mut Vec<Message>) -> usize {
+    let excess = history.len().saturating_sub(MAX_STORED_HISTORY_MESSAGES);
+    let count_start = excess.next_multiple_of(2);
+    let mut retained = 0;
+    let mut bytes = 0_usize;
+    for pair in history[count_start..].rchunks(2) {
+        bytes = pair.iter().fold(bytes, |bytes, message| {
+            bytes.saturating_add(stored_message_bytes(message))
+        });
+        if bytes > MAX_STORED_HISTORY_BYTES && retained != 0 {
+            break;
+        }
+        retained += pair.len();
+    }
+    let dropped = history.len() - retained;
+    if dropped != 0 {
+        drop(history.drain(..dropped));
+    }
+    dropped
+}
+
 fn finish_turn(
     history: &mut Vec<Message>,
     mut pending: Vec<Message>,
@@ -1937,6 +1973,7 @@ fn finish_turn(
     match check_commands(commands).and(outcome) {
         Ok((answer, completion)) => {
             pending.push(answer);
+            trim_stored_history(&mut pending);
             *history = pending;
             notify(events, Event::Committed(history.clone()))?;
             notify(events, Event::Complete(completion))
@@ -2120,19 +2157,15 @@ fn serialize_request_with_options(
             "Choose an output budget between 1 and 4,096 tokens.",
         ));
     }
-    if history.len() > 127 {
-        return Err(Failure::Rejected(
-            "This conversation reached the 127-message limit. Select New conversation before sending again.",
-        ));
+    if history.len() > MAX_WIRE_HISTORY_MESSAGES {
+        return Err(Failure::Rejected(MESSAGE_LIMIT_MESSAGE));
     }
     let total_images = history
         .iter()
         .map(|message| message.images.len())
         .fold(0_usize, usize::saturating_add);
     if total_images > MAX_REQUEST_IMAGES {
-        return Err(Failure::Rejected(
-            "This conversation reached the 24-image limit, including video keyframes. Remove media attachments or select New conversation before sending again.",
-        ));
+        return Err(Failure::Rejected(IMAGE_LIMIT_MESSAGE));
     }
     let limit = if total_images > 0 {
         MAX_MULTIMODAL_REQUEST
@@ -2185,13 +2218,13 @@ fn serialize_request_with_options(
 
 const fn request_byte_limit() -> Failure {
     Failure::Rejected(
-        "This conversation exceeded the 1 MiB request limit, including history and text escaping. Shorten your message or select New conversation. Your draft is kept.",
+        "The input exceeded the 1 MiB request limit, including text escaping. Shorten your message and send again. Your draft is kept.",
     )
 }
 
 const fn multimodal_request_byte_limit() -> Failure {
     Failure::Rejected(
-        "This conversation exceeded the 16 MiB multimodal request limit, including attached images and history. Remove some media attachments or select New conversation. Your draft is kept.",
+        "The input exceeded the 16 MiB multimodal request limit. Shorten your message or remove attachments, then send again. Your draft is kept.",
     )
 }
 

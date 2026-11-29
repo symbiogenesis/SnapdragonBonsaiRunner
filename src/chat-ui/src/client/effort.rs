@@ -281,6 +281,7 @@ where
             },
         )?;
         self.options.search_conversations = false;
+        self.options.history_start = stage_options.history_start;
         self.options
             .system_appendix
             .clone_from(&stage_options.system_appendix);
@@ -293,7 +294,7 @@ where
         let generate = &mut self.generate;
         let wait_rate_limit = &mut self.wait_rate_limit;
         let (stitched, cont_completion) = super::continuation::continue_after_token_limit(
-            stage_messages,
+            &stage_messages[stage_options.history_start..],
             msg,
             &stage_options,
             self.context_tokens,

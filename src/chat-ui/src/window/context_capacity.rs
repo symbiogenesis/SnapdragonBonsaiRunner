@@ -113,9 +113,13 @@ impl State {
     pub(super) fn context_estimate(&mut self) -> Estimate {
         let input_sig = InputSignature::compute(self.input_revision, &self.input);
         let memory = self.cached_memory_tokens(input_sig);
-        let history = *self
-            .context_history
-            .get_or_insert_with(|| context::history_tokens(&self.committed));
+        let history = *self.context_history.get_or_insert_with(|| {
+            let start = self
+                .committed
+                .len()
+                .saturating_sub(crate::client::MAX_WIRE_HISTORY_MESSAGES - 1);
+            context::history_tokens(&self.committed[start..])
+        });
         let output = self.selected_output_cap();
         let attachments_empty = self.draft_attachments.is_empty();
         let draft_matches = if attachments_empty {
@@ -336,7 +340,7 @@ impl State {
                 });
             });
             ui.label(
-                RichText::new("Estimate · exact count checked on send")
+                RichText::new("Estimate · the model checks the exact input on Send")
                     .small()
                     .weak(),
             );
@@ -506,15 +510,18 @@ impl State {
     }
 
     fn context_guidance(&mut self, ui: &mut egui::Ui, estimate: Estimate) {
+        let guidance = if estimate.pressure() == Pressure::Near {
+            "This conversation is nearing the model’s context limit."
+        } else if estimate.overflow() > estimate.history {
+            "This message and reply limit may exceed the model’s context."
+        } else {
+            "Older turns may be omitted to fit this reply."
+        };
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(if estimate.pressure() == Pressure::Over {
-                    "This message may be too long for this conversation."
-                } else {
-                    "This conversation is getting full."
-                })
-                .small()
-                .color(ui.visuals().warn_fg_color),
+                RichText::new(guidance)
+                    .small()
+                    .color(ui.visuals().warn_fg_color),
             );
             self.context_actions(ui);
         });

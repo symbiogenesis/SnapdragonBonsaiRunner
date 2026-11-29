@@ -6,9 +6,10 @@
 //! keeping `wire_history`'s raw prefix intact for `PromptReuse`.
 
 use super::{
-    CONTEXT_LIMIT_MESSAGE, Command, Completion, Event, EventSender, Failure, Message, PromptReuse,
-    RATE_LIMIT_MESSAGE, ResponseOptions, Result, check_commands, combined_turn_text,
-    generate_with_stream_hooks, notify, serialize_request_with_options,
+    CONTEXT_LIMIT_MESSAGE, Command, Completion, Event, EventSender, Failure,
+    MAX_WIRE_HISTORY_MESSAGES, Message, PromptReuse, RATE_LIMIT_MESSAGE, ResponseOptions, Result,
+    check_commands, combined_turn_text, generate_with_stream_hooks, notify,
+    serialize_request_with_options,
 };
 use bonsai_windows_process::OwnedProcess;
 use std::{
@@ -21,7 +22,6 @@ use std::{
 const MAX_TOTAL_SEGMENTS: u32 = 32;
 const MIN_CONTINUATION_TOKENS: u32 = 64;
 const MAX_STITCHED_BYTES: usize = 768 * 1024;
-const MAX_WIRE_HISTORY_MESSAGES: usize = 127;
 const MAX_CONTEXT_STEPDOWNS: usize = 6;
 const MAX_RATE_LIMIT_RETRIES: usize = 3;
 const ESTIMATOR_HEADROOM_TOKENS: usize = 128;
@@ -903,7 +903,7 @@ where
     }
 
     continue_after_token_limit(
-        pending,
+        &pending[options.history_start..],
         first_raw,
         &options,
         context_tokens,
@@ -1141,7 +1141,22 @@ where
         ));
     }
 
-    let mut base_wire_history = pending.to_vec();
+    // Leave room for the stitched assistant prefix and next continuation user
+    // message when the first pass used the maximum wire message count.
+    let excess = pending
+        .len()
+        .saturating_add(2)
+        .saturating_sub(MAX_WIRE_HISTORY_MESSAGES)
+        .next_multiple_of(2);
+    let start = pending
+        .get(..excess)
+        .filter(|prefix| {
+            prefix
+                .chunks_exact(2)
+                .all(|pair| pair[0].role == "user" && pair[1].role == "assistant")
+        })
+        .map_or(0, <[Message]>::len);
+    let mut base_wire_history = pending[start..].to_vec();
     fold_turn_appendix_for_wire(&mut base_wire_history, options.turn_appendix.as_deref());
 
     let wire_history = if prompt_reuse.enabled() {
@@ -1182,6 +1197,9 @@ where
             break;
         };
 
+        if segment == 2 && start != 0 && options.history_start == 0 {
+            notify(events, Event::HistoryLimited)?;
+        }
         notify(events, Event::Continuing(segment))?;
 
         let Some((raw_msg, completion, emitted_chunk)) = state.run_segment(
@@ -1238,6 +1256,43 @@ where
 mod tests {
     use super::*;
     use crate::client::{CognitiveOptions, ReasoningEffort, event_channel};
+
+    #[test]
+    fn long_history_at_the_wire_limit_leaves_room_for_continuation() -> Result<()> {
+        let mut pending = Vec::new();
+        for index in 0..MAX_WIRE_HISTORY_MESSAGES / 2 {
+            pending.push(user_msg(&format!("Prior question {index}")));
+            pending.push(assistant_msg(&format!("Prior reply {index}"), None));
+        }
+        pending.push(user_msg("Keep this latest question"));
+        for reuse in [PromptReuse::Latest, PromptReuse::Disabled] {
+            let (_sender, commands) = std::sync::mpsc::channel();
+            let (events, incoming) = event_channel();
+            let (answer, completion) = continue_after_token_limit(
+                &pending,
+                assistant_msg("First part.", None),
+                &default_options(4096),
+                131_072,
+                reuse,
+                &commands,
+                &events,
+                |request, text, _| {
+                    let request = String::from_utf8_lossy(&request);
+                    assert!(!request.contains("Prior question 0"));
+                    assert!(request.contains("Prior question 1"));
+                    assert!(request.contains("Keep this latest question"));
+                    assert!(request.contains("First part."));
+                    text(Cow::Borrowed(" Second part."))?;
+                    Ok((assistant_msg(" Second part.", None), Completion::Finished))
+                },
+                no_wait,
+            )?;
+            assert_eq!(completion, Completion::Finished);
+            assert_eq!(answer.content.as_ref(), "First part. Second part.");
+            assert!(matches!(incoming.try_recv(), Ok(Event::HistoryLimited)));
+        }
+        Ok(())
+    }
     use std::{collections::VecDeque, sync::mpsc};
 
     fn user_msg(content: &str) -> Message {

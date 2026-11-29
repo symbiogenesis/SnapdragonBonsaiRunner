@@ -1,9 +1,10 @@
 //! One optional, local lookup before the first visible answer or effort stage.
 
 use super::{
-    CONTEXT_LIMIT_MESSAGE, Command, Completion, Event, EventSender, Failure, IO_POLL, Message,
-    REQUEST_LIMIT_MESSAGE, ResponseOptions, Result, check_commands, multimodal_request_byte_limit,
-    notify, request_byte_limit, serialize_request_with_options,
+    Command, Completion, Event, EventSender, Failure, IO_POLL, Message, ResponseOptions, Result,
+    check_commands,
+    history_window::{fit, is_capacity_rejection},
+    notify, serialize_request_with_options,
 };
 use crate::conversation_retrieval::{
     MAX_CORPUS_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, MAX_QUERY_BYTES, MAX_TITLE_BYTES,
@@ -244,14 +245,6 @@ impl Probe {
     }
 }
 
-fn admission_rejection(error: Failure) -> bool {
-    matches!(
-        error,
-        Failure::Rejected(CONTEXT_LIMIT_MESSAGE | REQUEST_LIMIT_MESSAGE)
-    ) || error == request_byte_limit()
-        || error == multimodal_request_byte_limit()
-}
-
 /// Give the model the choice during a request it already needs. A complete
 /// command can replace that request with one carrying a temporary appendix.
 pub(super) fn first_pass<T, G>(
@@ -259,7 +252,7 @@ pub(super) fn first_pass<T, G>(
     options: &mut ResponseOptions,
     commands: &Receiver<Command>,
     events: &EventSender,
-    generate: G,
+    mut generate: G,
 ) -> Result<(Message, Completion, T)>
 where
     G: FnMut(
@@ -268,9 +261,18 @@ where
         &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
     ) -> Result<(Message, Completion, T)>,
 {
-    first_pass_with(pending, options, commands, events, generate, |query| {
-        lookup(query, commands, events)
-    })
+    let mut limited = options.history_start != 0;
+    let (start, reply) = fit(pending, options.history_start, commands, |window| {
+        if !limited && window.len() < pending.len() {
+            notify(events, Event::HistoryLimited)?;
+            limited = true;
+        }
+        first_pass_with(window, options, commands, events, &mut generate, |query| {
+            lookup(query, commands, events)
+        })
+    })?;
+    options.history_start = start;
+    Ok(reply)
 }
 
 fn first_pass_with<T, G>(
@@ -311,7 +313,7 @@ where
     });
     let mut probe = probe.into_inner();
     let (message, completion, info) = match outcome {
-        Err(error) if probe.possible && admission_rejection(error) => {
+        Err(error) if probe.possible && is_capacity_rejection(error) => {
             return stream(options, &mut generate);
         }
         verdict => verdict?,
@@ -338,7 +340,7 @@ where
         &format!("[Local conversation search results]\n{result}"),
     ));
     match stream(&replay, &mut generate) {
-        Err(error) if admission_rejection(error) => stream(options, &mut generate),
+        Err(error) if is_capacity_rejection(error) => stream(options, &mut generate),
         verdict => {
             *options = replay;
             verdict
@@ -356,6 +358,7 @@ fn append(previous: Option<&str>, addition: &str) -> Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::CONTEXT_LIMIT_MESSAGE;
 
     const CALL: &str = r#"SEARCH_CONVERSATIONS {"query":"Orchid Montréal"}"#;
 
@@ -374,6 +377,49 @@ mod tests {
             search_conversations: true,
             ..ResponseOptions::default()
         }
+    }
+
+    #[test]
+    fn long_history_reports_the_selected_window_before_visible_output() -> Result<()> {
+        let (_sender, commands) = mpsc::channel();
+        let (events, incoming) = super::super::event_channel();
+        let mut options = ResponseOptions {
+            max_completion_tokens: 1024,
+            ..ResponseOptions::default()
+        };
+        let pending = [
+            message("user", "Earlier prompt"),
+            message("assistant", "Earlier answer"),
+            message("user", "Recent prompt"),
+            message("assistant", "Recent answer"),
+            message("user", "Current prompt"),
+        ];
+        let mut calls = 0;
+        let (_, completion, ()) = first_pass(
+            &pending,
+            &mut options,
+            &commands,
+            &events,
+            |request, text, _| {
+                calls += 1;
+                let request = String::from_utf8_lossy(&request);
+                assert!(request.contains("Current prompt"));
+                assert!(request.contains("Recent prompt"));
+                if calls == 1 {
+                    assert!(request.contains("Earlier prompt"));
+                    return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
+                }
+                assert!(!request.contains("Earlier prompt"));
+                text(Cow::Borrowed("Answer"))?;
+                Ok((message("assistant", "Answer"), Completion::Finished, ()))
+            },
+        )?;
+        assert_eq!(completion, Completion::Finished);
+        assert_eq!(calls, 2);
+        assert_eq!(options.history_start, 2);
+        assert!(matches!(incoming.try_recv(), Ok(Event::HistoryLimited)));
+        assert!(matches!(incoming.try_recv(), Ok(Event::Text(text)) if text == "Answer"));
+        Ok(())
     }
 
     #[test]
