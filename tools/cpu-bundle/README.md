@@ -49,6 +49,10 @@ The schema-1 `prism-cpu-source-comparison-preparation` contains:
 - `runner_revision`, the exact executing maintenance `evaluator_sha256`,
   `messages` (`path`, `sha256`), `model_sha256`, `adapter_sha256`, `output_tokens`
   fixed at 32, `schedule` fixed at baseline/candidate/candidate/baseline and `arms`.
+- `device_model` selects `Snapdragon X Elite` or `Snapdragon X2 Elite Extreme`.
+  Omission keeps the original schema-1 requirement for `Snapdragon X2 Elite Extreme`.
+  Every native before/after processor observation must match the selected family,
+  and the evaluator reports the family with the result.
 - One shared `profile`: `kv_cache` (`f16` or `k4-v4`), `context_tokens` 8192,
   `cpu_prefill_tokens` 1/8/16/32 and `cpu_prefill_scratch_bytes`. Ordinary ingestion
   uses 1/0; explicit tiles require a nonzero reserve at most 256 MiB. Precision,
@@ -105,15 +109,18 @@ neither missing power/CPU conditions nor failed/partial collector records.
 
 The result retains losing/no-go timing outcomes as admitted comparisons. Both
 reversed load-inclusive process-wall ratios must be at most 0.90, and owned-arm
-ratios at most 1.10, to report an observed short-request benefit. Equal power
-endpoints do not prove uninterrupted stability. State/logits/adapters, uncertainty,
-quality, comfort, sustained behavior, producer authentication and promotion remain
-independent gates; no runtime pin or default changes follow from this evaluator.
+ratios at most 1.10, to report an observed short-request benefit. A matched
+length-capped output retains its bounded timing ratios and sets
+`complete_answer_observed` to `false`. Equal power endpoints do not prove
+uninterrupted stability. State/logits/adapters, uncertainty, quality, comfort,
+sustained behavior, producer authentication and promotion remain independent gates;
+no runtime pin or default changes follow from this evaluator.
 
 Focused hosted command: `cargo test --locked --offline --release -p bonsai-tools
 --lib source_comparison_`. It exercises file-bound replay, losing outcomes,
-legacy/profile rejection, helper/positive-control binding, power/resource/deadline/
-cleanup failures, path escape, duplicate JSON and changed raw proof bytes.
+legacy/profile rejection, reviewed family binding, helper/positive-control binding,
+power/resource/deadline/cleanup failures, path escape, duplicate JSON and changed
+raw proof bytes.
 
 ## Hosted preparation and offline replay
 

@@ -20,12 +20,12 @@ fn save(root: &Path, name: &str, value: &Value) -> Result<Value> {
     Ok(json!({"path":name,"sha256":crate::identity::sha256(&bytes)}))
 }
 
-fn snapshot() -> Value {
+fn snapshot(processor_name: &str, logical_processors: u64) -> Value {
     json!({"schema_version":1,"kind":"runner-native-cpu-observations","status":"observed",
         "architecture":"aarch64","scope":"current-process","source":"GetSystemCpuSetInformation",
-        "topology":{"logical_processors":18,"cpu_sets":[{"id":1}]},
+        "topology":{"logical_processors":logical_processors,"cpu_sets":[{"id":1}]},
         "host_identity":{"status":"observed","source":crate::host_cpu::HOST_IDENTITY_SOURCE,
-            "processor_name":"Snapdragon X2 Elite Extreme - X2E94100",
+            "processor_name":processor_name,
             "processor_identifier":"ARMv8 Family 8","vendor_identifier":"Qualcomm",
             "windows_version":[10,0,26300],"processor_features":[19,43,66]},
         "power_snapshot":{"status":"observed","source":"GetSystemPowerStatus",
@@ -35,17 +35,7 @@ fn snapshot() -> Value {
 }
 
 fn build(revision: &str) -> Value {
-    let phases = [
-        "source_analysis",
-        "neon_helper_analysis",
-        "hash_helper_analysis",
-        "portable_library",
-        "state_fixture",
-        "collector_analysis",
-        "collector_controls",
-        "collector_link",
-    ];
-    let checks: Vec<_> = phases.into_iter().map(|phase| {
+    let checks: Vec<_> = PHASES.into_iter().map(|phase| {
         let command = canonical_command(phase, "nightly-2026-11-09-aarch64-pc-windows-msvc");
         let passed: Vec<_> = match phase {
             "collector_controls" => CONTROLS.to_vec(),
@@ -100,6 +90,10 @@ fn arm_receipt(packet: &Value, role: &str, unix: u64, text: &str) -> Result<Valu
 }
 
 fn fixture() -> Result<Fixture> {
+    fixture_on("Snapdragon X2 Elite Extreme - X2E94100", 18)
+}
+
+fn fixture_on(processor_name: &str, logical_processors: u64) -> Result<Fixture> {
     let root = std::env::temp_dir().join(format!(
         "bonsai-cpu-source-{}",
         crate::startup_process::unique()
@@ -117,7 +111,7 @@ fn fixture() -> Result<Fixture> {
         "profile":{"kv_cache":"k4-v4","context_tokens":8192,"cpu_prefill_tokens":1,"cpu_prefill_scratch_bytes":0},
         "messages":messages,"output_tokens":32,"model_sha256":MODEL,"adapter_sha256":ADAPTER,
         "schedule":SCHEDULE,"arms":{"baseline":build(&"1".repeat(40)),"candidate":build(&"2".repeat(40))}});
-    let observation = snapshot();
+    let observation = snapshot(processor_name, logical_processors);
     let mut arms = Vec::new();
     for (index, role) in SCHEDULE.into_iter().enumerate() {
         let order = u64::try_from(index).map_err(|error| error.to_string())?;
@@ -183,6 +177,7 @@ fn source_comparison_replays_checked_pairs_and_retains_losing_outcomes() -> Resu
     let mut fixture = fixture()?;
     let result = super::super::run(fixture.request()?)?;
     assert_eq!(result["status"], "admitted");
+    assert_eq!(result["device_model"], "Snapdragon X2 Elite Extreme");
     assert_eq!(result["short_request_benefit_observed"], true);
     assert_eq!(result["promotion_qualified"], false);
     assert_eq!(result["continuous_power_stability_proven"], false);
@@ -295,24 +290,32 @@ fn source_comparison_rejects_duplicate_json_fields_and_changed_proof_bytes() -> 
 }
 
 #[test]
-fn source_comparison_rejects_non_extreme_x2_observations() -> Result<()> {
+fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()> {
+    let mut x1 = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12)?;
+    let omitted = super::super::run(x1.request()?);
+    assert!(matches!(omitted, Err(error) if error.contains("preparation device model")));
+
+    x1.packet["device_model"] = "Snapdragon X Elite".into();
+    let admitted = super::super::run(x1.request()?)?;
+    assert_eq!(admitted["status"], "admitted");
+    assert_eq!(admitted["device_model"], "Snapdragon X Elite");
+    assert_eq!(admitted["benefit_gate_qualified"], false);
+
     let mut fixture = fixture()?;
-    for index in 0..SCHEDULE.len() {
-        let reference = fixture.owner["arms"][index]["supervision"].clone();
-        let name = reference["path"]
-            .as_str()
-            .ok_or("Missing supervisor path.")?;
-        let mut supervisor = json_bytes(
-            &std::fs::read(fixture.root.join(name)).map_err(|error| error.to_string())?,
-        )?;
-        for boundary in ["Before", "After"] {
-            supervisor["CpuConditions"][boundary]["host_identity"]["processor_name"] =
-                "Snapdragon X2 Elite - X2E-88-100".into();
-        }
-        fixture.owner["arms"][index]["supervision"] = save(&fixture.root, name, &supervisor)?;
+    fixture.packet["device_model"] = "Snapdragon X Elite".into();
+    let relabeled = super::super::run(fixture.request()?);
+    assert!(matches!(relabeled, Err(error) if error.contains("preparation device model")));
+    fixture.packet["device_model"] = "Snapdragon X2 Elite Extreme".into();
+    assert_eq!(super::super::run(fixture.request()?)?["status"], "admitted");
+
+    for invalid in ["Snapdragon X2 Elite".into(), Value::Null] {
+        fixture.packet["device_model"] = invalid;
+        assert!(super::super::run(fixture.request()?).is_err());
     }
-    let result = super::super::run(fixture.request()?);
-    assert!(matches!(result, Err(error) if error.contains("X2 Elite Extreme identity")));
+
+    let mut other = fixture_on("Snapdragon X2 Elite - X2E-88-100", 18)?;
+    let unsupported = super::super::run(other.request()?);
+    assert!(matches!(unsupported, Err(error) if error.contains("preparation device model")));
     Ok(())
 }
 

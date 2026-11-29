@@ -8,7 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use serde::Deserialize;
+use bonsai_cpu_policy::hardware::SnapdragonFamily;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -30,6 +31,16 @@ const INPUTS: [&str; 8] = [
     "tools/native-hash/Cargo.toml",
     "tools/neon-dot/Cargo.toml",
     "rust-toolchain.toml",
+];
+const PHASES: [&str; 8] = [
+    "source_analysis",
+    "neon_helper_analysis",
+    "hash_helper_analysis",
+    "portable_library",
+    "state_fixture",
+    "collector_analysis",
+    "collector_controls",
+    "collector_link",
 ];
 const CONTROLS: [&str; 3] = [
     "tests::source_candidate_failure_keeps_partial_output_and_distinct_create_new_receipts",
@@ -101,6 +112,8 @@ struct Preparation {
     kind: String,
     runner_revision: String,
     evaluator_sha256: String,
+    #[serde(default = "legacy_device_model", deserialize_with = "device_model")]
+    device_model: SnapdragonFamily,
     profile: Profile,
     messages: Reference,
     output_tokens: u64,
@@ -108,6 +121,20 @@ struct Preparation {
     adapter_sha256: String,
     schedule: Vec<String>,
     arms: BTreeMap<String, Build>,
+}
+
+const fn legacy_device_model() -> SnapdragonFamily {
+    SnapdragonFamily::X2EliteExtreme
+}
+
+fn device_model<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<SnapdragonFamily, D::Error> {
+    let label = String::deserialize(deserializer)?;
+    [SnapdragonFamily::XElite, SnapdragonFamily::X2EliteExtreme]
+        .into_iter()
+        .find(|family| family.device_model() == label)
+        .ok_or_else(|| serde::de::Error::custom("Unsupported source comparison device model."))
 }
 
 #[derive(Deserialize)]
@@ -270,22 +297,12 @@ fn canonical_command(phase: &str, toolchain: &str) -> Vec<String> {
 }
 
 fn checks(build: &Build) -> Result<()> {
-    let phases = [
-        "source_analysis",
-        "neon_helper_analysis",
-        "hash_helper_analysis",
-        "portable_library",
-        "state_fixture",
-        "collector_analysis",
-        "collector_controls",
-        "collector_link",
-    ];
     require(
         build
             .checks
             .iter()
             .map(|check| check.phase.as_str())
-            .eq(phases),
+            .eq(PHASES),
         "Missing exact checked-build phase inventory.",
     )?;
     for check in &build.checks {
@@ -583,6 +600,7 @@ fn supervision_conditions(
     supervisor: &Value,
     maximum_job_memory_bytes: u64,
     expected_power: (bool, bool),
+    device_model: SnapdragonFamily,
     reference_conditions: &mut Option<Value>,
 ) -> Result<()> {
     require(
@@ -617,11 +635,9 @@ fn supervision_conditions(
         require(
             observation["host_identity"]["processor_name"]
                 .as_str()
-                .is_some_and(|name| {
-                    bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name(name)
-                        == Some(bonsai_cpu_policy::hardware::SnapdragonFamily::X2EliteExtreme)
-                }),
-            "Current-source comparison requires observed X2 Elite Extreme identity.",
+                .and_then(SnapdragonFamily::from_processor_name)
+                == Some(device_model),
+            "Native processor identity differs from the preparation device model.",
         )?;
     }
     Ok(())
@@ -681,6 +697,7 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
             &supervisor,
             arm.maximum_job_memory_bytes,
             expected_power,
+            packet.device_model,
             &mut reference_conditions,
         )?;
         let arm_milliseconds = milliseconds(
@@ -718,10 +735,17 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
                 + positive(&receipt["request_milliseconds"])?,
         );
     }
-    comparison_result(&outputs, &process_times, &owned_times, &request_times)
+    comparison_result(
+        packet.device_model,
+        &outputs,
+        &process_times,
+        &owned_times,
+        &request_times,
+    )
 }
 
 fn comparison_result(
+    device_model: SnapdragonFamily,
     outputs: &[Value],
     process_times: &[f64],
     owned_times: &[f64],
@@ -732,6 +756,7 @@ fn comparison_result(
     let request = ratios(request_times)?;
     Ok(
         json!({"schema_version":1,"kind":"prism-cpu-source-comparison","status":"admitted",
+        "device_model":device_model.device_model(),
         "short_request_benefit_observed":process.iter().all(|ratio| *ratio <= 0.90) && arm_ratios.iter().all(|ratio| *ratio <= 1.10),
         "candidate_over_baseline_process_wall_ratios":process,"candidate_over_baseline_owned_arm_ratios":arm_ratios,
         "candidate_over_baseline_request_ratios":request,"pairs":2,
