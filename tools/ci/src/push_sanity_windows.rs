@@ -1271,7 +1271,8 @@ impl Work {
             fs::read(source.join(".github/ci/impact.json")).map_err(|error| error.to_string())?;
         let impact_config: serde_json::Value =
             serde_json::from_slice(&impact_bytes).map_err(|error| error.to_string())?;
-        let impact_plan = crate::impact::select(source, paths, false, &impact_config, "pre-push")?;
+        let (impact_plan, workspace) =
+            crate::impact::select_with_workspace(source, paths, false, &impact_config, "pre-push")?;
         let affected: BTreeSet<String> = impact_plan.packages.into_iter().collect();
         if affected.is_empty() && !plan.workspace_registry && !plan.hexagon_locks {
             return Ok(());
@@ -1302,9 +1303,6 @@ impl Work {
             ("CARGO_INCREMENTAL".to_string(), "1".to_string()),
         ]);
 
-        let workspace = crate::impact::workspace::read(
-            &source.canonicalize().map_err(|error| error.to_string())?,
-        )?;
         let debug_dir = target_dir.join("aarch64-pc-windows-msvc").join("debug");
         let saved_helpers: Vec<(PathBuf, Vec<u8>)> = [
             ("push-checker.json", "bonsai-ci.exe"),

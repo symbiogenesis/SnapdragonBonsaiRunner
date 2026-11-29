@@ -218,10 +218,20 @@ fn select_groups(
 pub fn select(
     root: &Path,
     paths: &[String],
-    mut full: bool,
+    full: bool,
     config: &serde_json::Value,
     reason: &str,
 ) -> crate::Result<Plan> {
+    select_with_workspace(root, paths, full, config, reason).map(|(plan, _)| plan)
+}
+
+pub(crate) fn select_with_workspace(
+    root: &Path,
+    paths: &[String],
+    mut full: bool,
+    config: &serde_json::Value,
+    reason: &str,
+) -> crate::Result<(Plan, workspace::Workspace)> {
     let config: Config =
         serde_json::from_value(config.clone()).map_err(|error| error.to_string())?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
@@ -302,18 +312,21 @@ pub fn select(
     }
     select_groups(&config, &affected, &mut selected);
     if full {
-        affected = workspace.packages.into_keys().collect();
+        affected = workspace.packages.keys().cloned().collect();
         for value in selected.values_mut() {
             *value = true;
         }
     }
-    Ok(Plan {
-        packages: affected.into_iter().collect(),
-        groups: selected,
-        full,
-        paths,
-        reason,
-    })
+    Ok((
+        Plan {
+            packages: affected.into_iter().collect(),
+            groups: selected,
+            full,
+            paths,
+            reason,
+        },
+        workspace,
+    ))
 }
 
 #[cfg(test)]
