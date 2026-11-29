@@ -60,6 +60,7 @@ bonsai-cpu-policy.workspace = true
 flate2.workspace = true
 hex.workspace = true
 httparse.workspace = true
+png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 bonsai-native-hash.workspace = true

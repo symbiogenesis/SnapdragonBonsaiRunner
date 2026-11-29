@@ -1,7 +1,6 @@
 //! Regenerates the native application icon from its bounded two-leaf SVG source.
 #![forbid(unsafe_code)]
 
-use flate2::{Compression, write::ZlibEncoder};
 use std::{fs, io::Write as _, path::Path, process::ExitCode};
 
 type Result<T> = std::result::Result<T, String>;
@@ -232,10 +231,9 @@ fn on_stroke(shape: &Shape, p: Point) -> bool {
     })
 }
 fn rasterize(shapes: &[Shape], size: u32) -> Result<Vec<u8>> {
-    let mut raw = Vec::new();
+    let mut pixels = Vec::new();
     let samples = SCALE * SCALE;
     for y in 0..size {
-        raw.push(0); // PNG scanline filter: None.
         for x in 0..size {
             let mut coverage = 0_u32;
             for sy in 0..SCALE {
@@ -252,7 +250,7 @@ fn rasterize(shapes: &[Shape], size: u32) -> Result<Vec<u8>> {
                     }
                 }
             }
-            raw.extend_from_slice(&[
+            pixels.extend_from_slice(&[
                 0x2e,
                 0x85,
                 0x55,
@@ -261,47 +259,23 @@ fn rasterize(shapes: &[Shape], size: u32) -> Result<Vec<u8>> {
             ]);
         }
     }
-    Ok(raw)
+    Ok(pixels)
 }
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0_u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
-}
-fn chunk(png: &mut Vec<u8>, kind: [u8; 4], bytes: &[u8]) -> Result<()> {
-    png.extend_from_slice(
-        &u32::try_from(bytes.len())
-            .map_err(|e| e.to_string())?
-            .to_be_bytes(),
-    );
-    let start = png.len();
-    png.extend_from_slice(&kind);
-    png.extend_from_slice(bytes);
-    png.extend_from_slice(&crc32(&png[start..]).to_be_bytes());
-    Ok(())
-}
-fn png(shapes: &[Shape], size: u32) -> Result<Vec<u8>> {
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::from(size.to_be_bytes());
-    header.extend_from_slice(&size.to_be_bytes());
-    header.extend_from_slice(&[8, 6, 0, 0, 0]);
-    chunk(&mut png, *b"IHDR", &header)?;
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::best());
-    compressed
-        .write_all(&rasterize(shapes, size)?)
+
+fn encode_png(shapes: &[Shape], size: u32) -> Result<Vec<u8>> {
+    let pixels = rasterize(shapes, size)?;
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_filter(png::Filter::NoFilter);
+    encoder.set_deflate_compression(png::DeflateCompression::Level(9));
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&pixels)
         .map_err(|e| e.to_string())?;
-    chunk(
-        &mut png,
-        *b"IDAT",
-        &compressed.finish().map_err(|e| e.to_string())?,
-    )?;
-    chunk(&mut png, *b"IEND", &[])?;
-    Ok(png)
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 fn ico(frames: &[Vec<u8>]) -> Result<Vec<u8>> {
     if frames.len() != SIZES.len() {
@@ -330,7 +304,7 @@ fn generate(directory: &Path) -> Result<()> {
     let shapes = parse(&source)?;
     let frames = SIZES
         .into_iter()
-        .map(|size| png(&shapes, size))
+        .map(|size| encode_png(&shapes, size))
         .collect::<Result<Vec<_>>>()?;
     fs::write(directory.join("bonsai.ico"), ico(&frames)?).map_err(|e| e.to_string())?;
     fs::write(directory.join("bonsai.png"), &frames[frames.len() - 1])
@@ -361,7 +335,7 @@ pub fn run_cli() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
+    use std::io::Cursor;
     const SOURCE: &str = include_str!("../../../src/chat-ui/assets/bonsai.svg");
     #[test]
     fn icon_rejects_unsupported_geometry_and_changed_branding() {
@@ -379,44 +353,18 @@ mod tests {
     }
     #[test]
     fn icon_png_has_valid_chunks_transparency_and_native_color() -> Result<()> {
-        let frame = png(&parse(SOURCE)?, 16)?;
-        let (signature, mut rest) = frame
-            .split_first_chunk::<8>()
-            .ok_or("Truncated PNG signature.")?;
-        assert_eq!(signature, b"\x89PNG\r\n\x1a\n");
-        assert_eq!(&frame[16..24], &[0, 0, 0, 16, 0, 0, 0, 16]);
-        let mut payload = Vec::new();
-        while !rest.is_empty() {
-            let (len_bytes, after_len) = rest
-                .split_first_chunk::<4>()
-                .ok_or("Truncated PNG chunk length.")?;
-            let length =
-                usize::try_from(u32::from_be_bytes(*len_bytes)).map_err(|e| e.to_string())?;
-            let (kind_and_data, after_body) = after_len
-                .split_at_checked(4 + length)
-                .ok_or("Truncated PNG chunk payload.")?;
-            let (crc_bytes, next) = after_body
-                .split_first_chunk::<4>()
-                .ok_or("Truncated PNG chunk CRC.")?;
-            assert_eq!(crc32(kind_and_data), u32::from_be_bytes(*crc_bytes));
-            let (kind, data) = kind_and_data
-                .split_first_chunk::<4>()
-                .ok_or("Missing PNG chunk kind.")?;
-            if kind == b"IDAT" {
-                flate2::read::ZlibDecoder::new(data)
-                    .read_to_end(&mut payload)
-                    .map_err(|e| e.to_string())?;
-            }
-            rest = next;
-        }
-        assert_eq!(payload.len(), 16 * 65);
-        let pixels: Vec<_> = payload
-            .as_chunks::<65>()
-            .0
-            .iter()
-            .filter_map(|row| row.split_first())
-            .flat_map(|(_, row)| row.as_chunks::<4>().0.iter())
-            .collect();
+        let frame = encode_png(&parse(SOURCE)?, 16)?;
+        let mut reader = png::Decoder::new(Cursor::new(&frame))
+            .read_info()
+            .map_err(|e| e.to_string())?;
+        let mut rgba = [0; 16 * 16 * 4];
+        let info = reader.next_frame(&mut rgba).map_err(|e| e.to_string())?;
+        reader.finish().map_err(|e| e.to_string())?;
+        assert_eq!((info.width, info.height), (16, 16));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        assert_eq!(info.buffer_size(), rgba.len());
+        let pixels = rgba.as_chunks::<4>().0;
         assert!(pixels.iter().all(|p| p[..3] == [0x2e, 0x85, 0x55]));
         for alpha in [0, 255] {
             assert!(pixels.iter().any(|p| p[3] == alpha));
