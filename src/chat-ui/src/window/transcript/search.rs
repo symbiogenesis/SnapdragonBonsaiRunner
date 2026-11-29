@@ -449,8 +449,7 @@ impl Search {
                                 .accessible_name("Close find")
                                 .on_hover_text("Close find · Escape")
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let close_color =
-                                ui.style().interact(&close_response).fg_stroke.color;
+                            let close_color = ui.style().interact(&close_response).fg_stroke.color;
                             crate::window::controls::paint_close_icon(
                                 ui,
                                 close_response.rect,

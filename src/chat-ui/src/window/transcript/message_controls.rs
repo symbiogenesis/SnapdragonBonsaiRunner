@@ -289,11 +289,7 @@ fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str, warn: bool) {
     let high_contrast = appearance::is_high_contrast(ui.visuals());
     let (fill, stroke, text_color) = if warn && !high_contrast {
         let color = ui.visuals().warn_fg_color;
-        (
-            color.gamma_multiply(0.14),
-            egui::Stroke::NONE,
-            color,
-        )
+        (color.gamma_multiply(0.14), egui::Stroke::NONE, color)
     } else if high_contrast {
         (
             ui.visuals().widgets.inactive.weak_bg_fill,

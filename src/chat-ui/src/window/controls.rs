@@ -253,7 +253,8 @@ impl<'a> CopyButton<'a> {
                 });
             const ICON_SIDE: f32 = 14.0;
             const ICON_GAP: f32 = 5.0;
-            let width = ui.spacing().button_padding.x.mul_add(2.0, text_width) + ICON_SIDE + ICON_GAP;
+            let width =
+                ui.spacing().button_padding.x.mul_add(2.0, text_width) + ICON_SIDE + ICON_GAP;
             let icon_color = if self.primary {
                 ui.visuals().selection.stroke.color
             } else if copied {
