@@ -994,18 +994,19 @@ impl Updates {
                     } else {
                         "Finish the response and wait for setup or shutdown before restarting."
                     };
-                    if ui
-                        .add_enabled(
-                            readiness.can_install(),
-                            update_button(ui, "Restart to update", true, readiness.is_waiting()),
-                        )
-                        .on_disabled_hover_text(hover_text)
-                        .clicked()
+                    if add_update_button(
+                        ui,
+                        readiness.can_install(),
+                        "Restart to update",
+                        true,
+                        readiness.is_waiting(),
+                    )
+                    .on_disabled_hover_text(hover_text)
+                    .clicked()
                     {
                         self.confirming = true;
                     }
-                    if ui
-                        .add(update_button(ui, "Later", false, false))
+                    if add_update_button(ui, true, "Later", false, false)
                         .on_hover_text(
                             "Install this update when you close Swift, without reopening it.",
                         )
@@ -1057,10 +1058,8 @@ impl Updates {
                 let label = if self.installation.portable { "Restart and update" } else { "Close and install" };
                 let can_confirm = readiness.can_install() && idle && self.verified_download();
                 let waiting = readiness.is_waiting() && idle && self.verified_download();
-                install = ui
-                    .add_enabled(can_confirm, update_button(ui, label, true, waiting))
-                    .clicked();
-                cancel = ui.add(update_button(ui, "Cancel", false, false)).clicked();
+                install = add_update_button(ui, can_confirm, label, true, waiting).clicked();
+                cancel = add_update_button(ui, true, "Cancel", false, false).clicked();
             });
         });
         if install {
@@ -1228,8 +1227,7 @@ impl Updates {
         } else {
             "Finish the response and wait for setup or shutdown before updating."
         };
-        if ui
-            .add_enabled(enabled, update_button(ui, label, ready, waiting))
+        if add_update_button(ui, enabled, label, ready, waiting)
             .on_disabled_hover_text(hover_text)
             .clicked()
         {
@@ -1308,21 +1306,22 @@ fn update_header(ui: &mut egui::Ui) {
     ui.add_space(4.0);
 }
 
-fn update_button<'a>(
-    ui: &egui::Ui,
-    label: &'a str,
+fn add_update_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    label: &str,
     primary: bool,
     loading: bool,
-) -> egui::Button<'a> {
+) -> egui::Response {
     if primary {
         let button = if loading {
             super::controls::primary_loading_button(ui, label)
         } else {
             super::controls::primary_button(ui, label)
         };
-        button.min_size(egui::vec2(0.0, 36.0))
+        ui.add_enabled(enabled, button.min_size(egui::vec2(0.0, 36.0)))
     } else {
-        super::controls::action_button(label)
+        ui.add_enabled(enabled, super::controls::action_button(label))
     }
 }
 

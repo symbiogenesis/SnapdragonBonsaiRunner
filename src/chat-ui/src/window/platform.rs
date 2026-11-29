@@ -95,6 +95,7 @@ fn contrast_visuals(colors: SystemColors) -> Visuals {
         disabled_alpha: 1.0,
         button_frame: true,
         collapsing_header_frame: true,
+        interact_cursor: Some(eframe::egui::CursorIcon::PointingHand),
         ..Visuals::dark()
     };
     // egui also uses active.fg_stroke for strong labels outside controls. Keep
