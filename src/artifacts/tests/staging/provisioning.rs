@@ -1,8 +1,8 @@
 //! Focused offline runtime installation regressions with synthetic ZIPs.
 
 use bonsai_artifacts::{
-    ArtifactError, ChunkedFileSpec, FileVerificationSpec, RuntimeSpec, VerifiedFile,
-    VerifiedRuntime, stage_runtime, stage_runtime_cleaned, verify_files_bounded_parallel,
+    ArtifactError, ChunkedFileSpec, RuntimeSpec, VerifiedFile, VerifiedRuntime, stage_runtime,
+    stage_runtime_cleaned,
 };
 use sha2::{Digest as _, Sha256};
 use std::fs::{self, OpenOptions};
@@ -413,8 +413,6 @@ fn chunk_manifest_verification_accepts_valid_mapped_and_buffered_files_and_retai
     let cancel = AtomicBool::new(false);
     let guard = VerifiedFile::verify_chunked_with(&mapped_spec, 4, &cancel)?;
     assert_locked_until_drop(&mapped_path, guard)?;
-    let default_guard = VerifiedFile::verify_chunked(&mapped_spec)?;
-    assert_locked_until_drop(&mapped_path, default_guard)?;
 
     // Sequential buffered fallback (< 4 MiB with multi-chunk manifest).
     let small_payload = synthetic_bytes(100_000, 42);
@@ -431,14 +429,14 @@ fn chunk_manifest_verification_accepts_valid_mapped_and_buffered_files_and_retai
     fs::write(&exact_path, &exact_payload)?;
     let exact_spec = make_chunked_spec(exact_path.clone(), &exact_payload, 32_768)?;
     assert_eq!(exact_spec.chunk_sha256s.len(), 2);
-    let exact_guard = VerifiedFile::verify_chunked(&exact_spec)?;
+    let exact_guard = VerifiedFile::verify_chunked_with(&exact_spec, 4, &cancel)?;
     assert_locked_until_drop(&exact_path, exact_guard)?;
 
     let empty_path = dir.path().join("empty.bin");
     fs::write(&empty_path, [])?;
     let empty_spec = make_chunked_spec(empty_path.clone(), &[], 32_768)?;
     assert!(empty_spec.chunk_sha256s.is_empty());
-    let empty_guard = VerifiedFile::verify_chunked(&empty_spec)?;
+    let empty_guard = VerifiedFile::verify_chunked_with(&empty_spec, 4, &cancel)?;
     assert_locked_until_drop(&empty_path, empty_guard)?;
 
     dir.remove()
@@ -481,21 +479,21 @@ fn chunk_manifest_verification_rejects_corruption_wrong_count_and_cancellation()
     let mut short_chunks = mapped_spec.clone();
     short_chunks.chunk_sha256s.pop();
     assert_eq!(
-        VerifiedFile::verify_chunked(&short_chunks).err(),
+        VerifiedFile::verify_chunked_with(&short_chunks, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
     let mut extra_chunks = mapped_spec.clone();
     extra_chunks.chunk_sha256s.push("0".repeat(64));
     assert_eq!(
-        VerifiedFile::verify_chunked(&extra_chunks).err(),
+        VerifiedFile::verify_chunked_with(&extra_chunks, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
     let mut no_chunks = mapped_spec.clone();
     no_chunks.chunk_sha256s.clear();
     assert_eq!(
-        VerifiedFile::verify_chunked(&no_chunks).err(),
+        VerifiedFile::verify_chunked_with(&no_chunks, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
@@ -503,14 +501,14 @@ fn chunk_manifest_verification_rejects_corruption_wrong_count_and_cancellation()
     let mut bad_chunk_hex = mapped_spec.clone();
     bad_chunk_hex.chunk_sha256s[1] = "f".repeat(64);
     assert_eq!(
-        VerifiedFile::verify_chunked(&bad_chunk_hex).err(),
+        VerifiedFile::verify_chunked_with(&bad_chunk_hex, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
     let mut uppercase_hex = mapped_spec.clone();
     uppercase_hex.chunk_sha256s[0] = uppercase_hex.chunk_sha256s[0].to_ascii_uppercase();
     assert_eq!(
-        VerifiedFile::verify_chunked(&uppercase_hex).err(),
+        VerifiedFile::verify_chunked_with(&uppercase_hex, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
@@ -518,14 +516,14 @@ fn chunk_manifest_verification_rejects_corruption_wrong_count_and_cancellation()
     let mut wrong_len = mapped_spec.clone();
     wrong_len.bytes -= 1;
     assert_eq!(
-        VerifiedFile::verify_chunked(&wrong_len).err(),
+        VerifiedFile::verify_chunked_with(&wrong_len, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
     let mut zero_chunk = mapped_spec.clone();
     zero_chunk.chunk_bytes = 0;
     assert_eq!(
-        VerifiedFile::verify_chunked(&zero_chunk).err(),
+        VerifiedFile::verify_chunked_with(&zero_chunk, 4, &cancel).err(),
         Some(ArtifactError::Configuration)
     );
 
@@ -544,7 +542,7 @@ fn chunk_manifest_verification_rejects_corruption_wrong_count_and_cancellation()
 
     for offset in [0, 40_000, small_payload.len() - 1] {
         toggle_bit(&small_path, offset, 0x80)?;
-        let result = VerifiedFile::verify_chunked(&small_spec).err();
+        let result = VerifiedFile::verify_chunked_with(&small_spec, 4, &cancel).err();
         toggle_bit(&small_path, offset, 0x80)?;
         assert_eq!(result, Some(ArtifactError::Identity));
     }
@@ -552,147 +550,16 @@ fn chunk_manifest_verification_rejects_corruption_wrong_count_and_cancellation()
     let mut bad_whole_sha = small_spec.clone();
     bad_whole_sha.sha256 = "0".repeat(64);
     assert_eq!(
-        VerifiedFile::verify_chunked(&bad_whole_sha).err(),
+        VerifiedFile::verify_chunked_with(&bad_whole_sha, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
 
     let mut bad_small_count = small_spec;
     bad_small_count.chunk_sha256s.pop();
     assert_eq!(
-        VerifiedFile::verify_chunked(&bad_small_count).err(),
+        VerifiedFile::verify_chunked_with(&bad_small_count, 4, &cancel).err(),
         Some(ArtifactError::Identity)
     );
-
-    dir.remove()
-}
-
-#[test]
-fn bounded_parallel_verification_preserves_input_order_and_retains_all_locks() -> TestResult {
-    let dir = TempArtifactDir::new("bounded-parallel-ok")?;
-
-    let swift_bytes = synthetic_bytes(4 * 1024 * 1024 + 8_192, 1);
-    let orca_bytes = synthetic_bytes(262_144, 2);
-    let mmproj_bytes = synthetic_bytes(4 * 1024 * 1024 + 2_048, 3);
-    let speech_bytes = synthetic_bytes(131_072, 4);
-
-    let swift_path = dir.path().join("swift.gguf");
-    let orca_path = dir.path().join("orca-lora.bin");
-    let mmproj_path = dir.path().join("mmproj.bin");
-    let speech_path = dir.path().join("speech.gguf");
-
-    fs::write(&swift_path, &swift_bytes)?;
-    fs::write(&orca_path, &orca_bytes)?;
-    fs::write(&mmproj_path, &mmproj_bytes)?;
-    fs::write(&speech_path, &speech_bytes)?;
-
-    let specs = vec![
-        FileVerificationSpec::chunked(make_chunked_spec(
-            swift_path.clone(),
-            &swift_bytes,
-            4 * 1024 * 1024,
-        )?),
-        FileVerificationSpec::whole(
-            orca_path.clone(),
-            u64::try_from(orca_bytes.len())?,
-            digest(&orca_bytes),
-        ),
-        FileVerificationSpec::whole(
-            mmproj_path.clone(),
-            u64::try_from(mmproj_bytes.len())?,
-            digest(&mmproj_bytes),
-        ),
-        FileVerificationSpec::chunked(make_chunked_spec(
-            speech_path.clone(),
-            &speech_bytes,
-            65_536,
-        )?),
-    ];
-
-    let cancel = AtomicBool::new(false);
-    assert!(verify_files_bounded_parallel(&[], 4, &cancel)?.is_empty());
-
-    for max_workers in [0, 1, 4, 16] {
-        let guards = verify_files_bounded_parallel(&specs, max_workers, &cancel)?;
-        assert_eq!(guards.len(), specs.len());
-        for (guard, spec) in guards.iter().zip(specs.iter()) {
-            assert_eq!(guard.path(), spec.path());
-            assert!(OpenOptions::new().write(true).open(spec.path()).is_err());
-            assert!(fs::remove_file(spec.path()).is_err());
-        }
-        drop(guards);
-        for spec in &specs {
-            assert!(OpenOptions::new().write(true).open(spec.path()).is_ok());
-        }
-    }
-
-    let cancelled = AtomicBool::new(true);
-    assert_eq!(
-        verify_files_bounded_parallel(&specs, 4, &cancelled).err(),
-        Some(ArtifactError::Cancelled)
-    );
-
-    dir.remove()
-}
-
-#[test]
-fn bounded_parallel_verification_cancels_peers_early_on_corrupt_artifact() -> TestResult {
-    let dir = TempArtifactDir::new("bounded-parallel-corrupt")?;
-
-    let valid_large = synthetic_bytes(4 * 1024 * 1024 + 4_096, 5);
-    let corrupt_small = synthetic_bytes(4_096, 6);
-    let trailing_large = synthetic_bytes(4 * 1024 * 1024 + 1_024, 7);
-
-    let large_path = dir.path().join("swift-large.gguf");
-    let corrupt_path = dir.path().join("corrupt-lora.bin");
-    let trailing_path = dir.path().join("speech-trailing.gguf");
-
-    fs::write(&large_path, &valid_large)?;
-    fs::write(&corrupt_path, &corrupt_small)?;
-    fs::write(&trailing_path, &trailing_large)?;
-
-    let specs = vec![
-        FileVerificationSpec::chunked(make_chunked_spec(
-            large_path.clone(),
-            &valid_large,
-            4 * 1024 * 1024,
-        )?),
-        FileVerificationSpec::whole(
-            corrupt_path.clone(),
-            u64::try_from(corrupt_small.len())?,
-            "0".repeat(64),
-        ),
-        FileVerificationSpec::whole(
-            trailing_path.clone(),
-            u64::try_from(trailing_large.len())?,
-            digest(&trailing_large),
-        ),
-    ];
-
-    let cancel = AtomicBool::new(false);
-    // Corrupt peer must report Identity (never masked by peer-induced Cancelled)
-    // and release all opened guards before returning.
-    assert_eq!(
-        verify_files_bounded_parallel(&specs, 4, &cancel).err(),
-        Some(ArtifactError::Identity)
-    );
-    for path in [&large_path, &corrupt_path, &trailing_path] {
-        assert!(OpenOptions::new().write(true).open(path).is_ok());
-    }
-
-    // Missing peer reports Path cleanly without retaining earlier valid guards.
-    let missing_specs = vec![
-        FileVerificationSpec::whole(
-            corrupt_path.clone(),
-            u64::try_from(corrupt_small.len())?,
-            digest(&corrupt_small),
-        ),
-        FileVerificationSpec::whole(dir.path().join("missing.gguf"), 16, "0".repeat(64)),
-    ];
-    assert_eq!(
-        verify_files_bounded_parallel(&missing_specs, 4, &cancel).err(),
-        Some(ArtifactError::Path)
-    );
-    assert!(OpenOptions::new().write(true).open(&corrupt_path).is_ok());
 
     dir.remove()
 }
