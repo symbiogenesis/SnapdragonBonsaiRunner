@@ -20,7 +20,7 @@ fn require(ok: bool, message: &str) -> Result<()> {
     }
 }
 
-fn half(bits: u16) -> f32 {
+fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
     let exponent = (bits >> 10) & 31;
     let mantissa = u32::from(bits & 1023);
@@ -52,7 +52,7 @@ fn rounded_shift(value: u32, shift: u32) -> u32 {
     clippy::cast_possible_wrap,
     reason = "Masked IEEE fields and checked exponent branches bound these integer casts."
 )]
-fn to_half(value: f32) -> u16 {
+fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exponent = ((bits >> 23) & 255) as i32 - 127;
@@ -86,7 +86,7 @@ fn read_range(path: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-const fn float(bytes: &[u8]) -> f32 {
+const fn read_f32_le(bytes: &[u8]) -> f32 {
     f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
@@ -136,14 +136,14 @@ fn compare(args: &[String]) -> Result<String> {
     for index in 0..count {
         let position = index * stride;
         let reference = if width == 4 {
-            float(&expected[position..])
+            read_f32_le(&expected[position..])
         } else {
-            half(u16::from_le_bytes([
+            f16_bits_to_f32(u16::from_le_bytes([
                 expected[position],
                 expected[position + 1],
             ]))
         };
-        let observed = float(&actual[index * 4..]);
+        let observed = read_f32_le(&actual[index * 4..]);
         require(
             reference.is_finite() && observed.is_finite(),
             "nonfinite compared value",
@@ -241,9 +241,9 @@ fn reconstruct(args: &[String]) -> Result<String> {
         .chunks_exact(sign_width)
         .map(|b| {
             if sign_width == 4 {
-                float(b)
+                read_f32_le(b)
             } else {
-                half(u16::from_le_bytes([b[0], b[1]]))
+                f16_bits_to_f32(u16::from_le_bytes([b[0], b[1]]))
             }
         })
         .collect();
@@ -283,7 +283,7 @@ fn reconstruct(args: &[String]) -> Result<String> {
             let group = element / 128;
             let scale_bits = u16::from_le_bytes([scales[group * 2], scales[group * 2 + 1]]);
             let bias_bits = u16::from_le_bytes([biases[group * 2], biases[group * 2 + 1]]);
-            let scale = half(scale_bits);
+            let scale = f16_bits_to_f32(scale_bits);
             require(
                 q <= 2
                     && scale.is_finite()
@@ -292,15 +292,15 @@ fn reconstruct(args: &[String]) -> Result<String> {
                 "affine code/bias/scale differs",
             )?;
             // Ternary affine products and addition are exact in this domain.
-            *value = half(to_half(
-                half(to_half(f32::from(q) * scale)) + half(bias_bits),
+            *value = f16_bits_to_f32(f32_to_f16_bits(
+                f16_bits_to_f32(f32_to_f16_bits(f32::from(q) * scale)) + f16_bits_to_f32(bias_bits),
             ));
         }
         walsh_hadamard(&mut row);
         for column in 0..width {
             let transformed = (row[column] * (1.0 / 32.0)) * signs[column];
-            let bits = to_half(transformed);
-            let value = half(bits);
+            let bits = f32_to_f16_bits(transformed);
+            let value = f16_bits_to_f32(bits);
             require(value.is_finite(), "candidate F16 storage overflow")?;
             stored.write_all(&bits.to_le_bytes())?;
             let product = *factor * value;
@@ -343,7 +343,7 @@ fn run() -> Result<String> {
             let mut indices = [0; 2];
             for (side, bytes) in [&left, &right].into_iter().enumerate() {
                 for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                    let value = float(chunk);
+                    let value = read_f32_le(chunk);
                     require(value.is_finite(), "nonfinite row")?;
                     if value > maxima[side] {
                         maxima[side] = value;
@@ -361,14 +361,14 @@ fn run() -> Result<String> {
         Some("self-check") if args.len() == 1 => {
             let mut affine_cases = 0_u32;
             for bits in 0..=u16::MAX {
-                let value = half(bits);
+                let value = f16_bits_to_f32(bits);
                 if value.is_finite() {
-                    require(to_half(value) == bits, "binary16 roundtrip differs")?;
+                    require(f32_to_f16_bits(value) == bits, "binary16 roundtrip differs")?;
                     if value.abs() <= 32752.0 {
                         for code in 0_u8..=2 {
-                            let product = half(to_half(f32::from(code) * value));
-                            let actual = to_half(product + half(bits ^ 0x8000));
-                            let expected = to_half(f32::from(code).mul_add(value, -value));
+                            let product = f16_bits_to_f32(f32_to_f16_bits(f32::from(code) * value));
+                            let actual = f32_to_f16_bits(product + f16_bits_to_f32(bits ^ 0x8000));
+                            let expected = f32_to_f16_bits(f32::from(code).mul_add(value, -value));
                             require(actual == expected, "binary16 affine/FMA oracle differs")?;
                             affine_cases += 1;
                         }
@@ -376,7 +376,7 @@ fn run() -> Result<String> {
                 }
             }
             require(
-                to_half(1.000_488_3) == 0x3c00 && to_half(1.001_464_8) == 0x3c02,
+                f32_to_f16_bits(1.000_488_3) == 0x3c00 && f32_to_f16_bits(1.001_464_8) == 0x3c02,
                 "binary16 ties-to-even differs",
             )?;
             Ok(format!(

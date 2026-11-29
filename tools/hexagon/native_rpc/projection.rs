@@ -250,7 +250,7 @@ pub(crate) fn image(
     bytes.fill(0);
     let fixed = compute::q2_fixture_image(base, fd);
     bytes[..1024].copy_from_slice(&fixed[..1024]);
-    put64(
+    write_u64_le(
         bytes,
         8,
         u64::try_from(bytes.len()).map_err(|_| Error::Contract)?,
@@ -266,36 +266,36 @@ pub(crate) fn image(
         (184, rows * 8),
         (188, rows * 8),
     ] {
-        put32(
+        write_u32_le(
             bytes,
             offset,
             u32::try_from(value).map_err(|_| Error::Contract)?,
         );
     }
-    put64(
+    write_u64_le(
         bytes,
         80,
         u64::try_from(active.activation).map_err(|_| Error::Contract)?,
     );
-    put64(
+    write_u64_le(
         bytes,
         136,
         u64::try_from(active.output).map_err(|_| Error::Contract)?,
     );
     bytes[1024..1024 + weights.len()].copy_from_slice(weights);
     for (index, value) in activation.iter().flatten().enumerate() {
-        put32(bytes, active.activation + index * 4, value.to_bits());
+        write_u32_le(bytes, active.activation + index * 4, value.to_bits());
     }
     for index in 0..rows * 2 {
-        put32(bytes, active.output + index * 4, 0x7fc0_ae51);
+        write_u32_le(bytes, active.output + index * 4, 0x7fc0_ae51);
     }
     Ok(active)
 }
 
-fn put32(bytes: &mut [u8], offset: usize, value: u32) {
+fn write_u32_le(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
-fn put64(bytes: &mut [u8], offset: usize, value: u64) {
+fn write_u64_le(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
@@ -340,7 +340,7 @@ mod tests {
         let mut bytes = [0; compute::COMPUTE_RESPONSE_BYTES];
         bytes[..8].copy_from_slice(&42_u64.to_le_bytes());
         for (offset, value) in [(24, 1_u32), (28, 1), (32, 3), (36, 1)] {
-            put32(&mut bytes, offset, value);
+            write_u32_le(&mut bytes, offset, value);
         }
         assert!(response_valid(&bytes, 42));
         assert!(!response_valid(&bytes, 41));

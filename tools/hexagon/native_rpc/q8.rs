@@ -216,8 +216,8 @@ impl Q8Matmul {
         image.fill(0);
         let fixed = compute::fixture_image(base, fd);
         image[..1024].copy_from_slice(&fixed[..1024]);
-        put64(image, 8, self.allocation);
-        tensor(
+        write_u64_le(image, 8, self.allocation);
+        write_tensor_descriptor(
             image,
             24,
             WEIGHTS,
@@ -228,7 +228,7 @@ impl Q8Matmul {
             [self.columns, self.rows, 1, 1],
             [34, self.columns / 32 * 34, self.weights, self.weights],
         );
-        tensor(
+        write_tensor_descriptor(
             image,
             80,
             self.activation,
@@ -244,7 +244,7 @@ impl Q8Matmul {
                 self.columns * self.batch * 4,
             ],
         );
-        tensor(
+        write_tensor_descriptor(
             image,
             136,
             self.output,
@@ -264,10 +264,10 @@ impl Q8Matmul {
         image[KP] = 6; // HTP_MM_KERNEL_HVX_QUANT_ROW, N >= one HVX thread.
         image[KP + 4] = 1;
         image[KP + 6] = self.prefetch;
-        put32(image, KP + 16, TILE_BYTES);
-        put32(image, KP + 20, VTCM_TILE_BYTES);
-        put32(image, KP + 24, self.columns / 32 * VTCM_TILE_BYTES);
-        put32(image, KP + 28, self.vtcm);
+        write_u32_le(image, KP + 16, TILE_BYTES);
+        write_u32_le(image, KP + 20, VTCM_TILE_BYTES);
+        write_u32_le(image, KP + 24, self.columns / 32 * VTCM_TILE_BYTES);
+        write_u32_le(image, KP + 28, self.vtcm);
         for (index, shift) in [
             self.batch.trailing_zeros(),
             self.batch.trailing_zeros(),
@@ -278,7 +278,7 @@ impl Q8Matmul {
         .into_iter()
         .enumerate()
         {
-            put32(image, KP + 36 + index * 8, 1);
+            write_u32_le(image, KP + 36 + index * 8, 1);
             image[KP + 40 + index * 8..][..4].copy_from_slice(&shift.to_le_bytes());
         }
         self.pack_validated(source, &mut image[WEIGHTS..WEIGHTS + self.weights]);
@@ -295,12 +295,12 @@ impl Q8Matmul {
     }
 }
 
-fn put32(bytes: &mut [u8], offset: usize, value: usize) {
+fn write_u32_le(bytes: &mut [u8], offset: usize, value: usize) {
     // All callers use geometry bounded by Q8Matmul::new to well below u32::MAX.
     bytes[offset..offset + 4]
         .copy_from_slice(&u32::try_from(value).unwrap_or_default().to_le_bytes());
 }
-fn put64(bytes: &mut [u8], offset: usize, value: usize) {
+fn write_u64_le(bytes: &mut [u8], offset: usize, value: usize) {
     bytes[offset..offset + 8]
         .copy_from_slice(&u64::try_from(value).unwrap_or_default().to_le_bytes());
 }
@@ -308,7 +308,7 @@ fn put64(bytes: &mut [u8], offset: usize, value: usize) {
     clippy::too_many_arguments,
     reason = "Keep independently reviewed HTP tensor wire fields explicit at all three encoding sites"
 )]
-fn tensor(
+fn write_tensor_descriptor(
     bytes: &mut [u8],
     offset: usize,
     data: usize,
@@ -319,16 +319,16 @@ fn tensor(
     shape: [usize; 4],
     strides: [usize; 4],
 ) {
-    put64(bytes, offset, data);
-    put32(bytes, offset + 8, size);
-    put32(bytes, offset + 12, flags);
-    put32(bytes, offset + 16, kind);
+    write_u64_le(bytes, offset, data);
+    write_u32_le(bytes, offset + 8, size);
+    write_u32_le(bytes, offset + 12, flags);
+    write_u32_le(bytes, offset + 16, kind);
     bytes[offset + 22..offset + 24].copy_from_slice(&index.to_le_bytes());
     for (index, value) in shape.into_iter().enumerate() {
-        put32(bytes, offset + 24 + index * 4, value);
+        write_u32_le(bytes, offset + 24 + index * 4, value);
     }
     for (index, value) in strides.into_iter().enumerate() {
-        put32(bytes, offset + 40 + index * 4, value);
+        write_u32_le(bytes, offset + 40 + index * 4, value);
     }
 }
 
