@@ -10,7 +10,7 @@
 use crate::engine::{LayerKvCache, TOTAL_CODE_GROUPS};
 
 /// Separately identified arithmetic of ordinary Rust speech serving.
-pub const ARITHMETIC_IDENTITY: &str = "rust-tts-sdot-i8mm-v4-f16-kv-fft-speaker";
+pub const ARITHMETIC_IDENTITY: &str = "rust-tts-sdot-i8mm-v5-f16-kv-predictor-elu";
 
 /// The selected model role; cold bootstrap and Base synthesis are separate graphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

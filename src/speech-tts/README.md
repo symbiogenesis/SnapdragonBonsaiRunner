@@ -24,9 +24,11 @@ admission, cancellation, deadlines and shutdown. See the
 The first request designs a fixed reference phrase with seed 42, independently
 of the message. Design weights are released before Base loads; Rust retains
 reference samples, speaker embedding, RVQ codes and transcript across the handoff.
-These condition subsequent utterances for that profile. A changed description
-replaces the reference; restart regenerates it from the same phrase/seed.
-Conversation IDs and line breaks do not choose voices.
+These condition subsequent utterances for that profile. The synthesizer caches
+up to 32 derived references for its model and codec configuration. Previously
+used descriptions can reuse their references and the loaded Base talker.
+Restart regenerates references from the same phrase and seed. Conversation IDs
+and line breaks do not choose voices.
 
 This follows Qwen's [Voice Design then Clone workflow](https://github.com/QwenLM/Qwen3-TTS#voice-design-then-clone).
 Only one talker is resident. Reference/loading/extraction failure releases owned
@@ -197,12 +199,11 @@ validated output chunks and a final sample-count/rate event. Prompt rows include
 all trailing overlays; caches use `[position, kv_head, head_dim]` ordering. Exact
 prefix reuse still exposes the complete restored state rather than just a suffix.
 
-The `observation::ARITHMETIC_IDENTITY` identifies Rust packed-weight projections
-with F32 activations and F32 KV. Version 2 also identifies the speaker frontend's
-double-precision Hann/DFT angles narrowed to F32, including narrowing before Hann
-subtraction, and the original multiply/divide/add order for mel interpolation
-from pinned `audio-mel.h`. Replay rejects the older candidate arithmetic identity;
-old observations retain their original identity and supply no new verdict.
+The `observation::ARITHMETIC_IDENTITY` identifies the serving arithmetic, including
+packed-weight projections and F16 KV. Version 5 includes two-token CodePredictor
+prefill with both FFN rows propagated through intermediate layers and the SEANet
+voice-reference encoder's reduced-range SIMD ELU. Replay requires the current
+candidate identity. Earlier observations retain the identity they recorded.
 Before collecting, callers bind exact reviewed
 source, compiler/target/executable, worker count, all model locks and input bytes.
 Retain independent provider identities, original expected float bits/codes/PCM,
