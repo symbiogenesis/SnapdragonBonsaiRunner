@@ -207,8 +207,11 @@ pub(super) fn paint_speaker(ui: &egui::Ui, rect: Rect, color: Color32) {
 
 pub(super) fn paint_stop_square(ui: &egui::Ui, rect: Rect, color: Color32) {
     let g = Grid::fit(rect, 15.0);
-    ui.painter_at(rect)
-        .rect_filled(g.rect(4.0, 4.0, 12.0, 12.0), g.len(2.0), color);
+    ui.painter_at(rect).rect_filled(
+        g.rect(4.0, 4.0, 12.0, 12.0),
+        egui::CornerRadius::ZERO,
+        color,
+    );
 }
 
 pub(super) fn paint_microphone(ui: &egui::Ui, rect: Rect, color: Color32) {
