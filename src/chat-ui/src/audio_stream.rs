@@ -252,6 +252,7 @@ impl LiveMetrics {
         f32::from(level) / 1000.0
     }
 
+    #[cfg(test)]
     pub(crate) fn queued_chunks(&self) -> usize {
         self.shared.queued_chunks.load(Ordering::Acquire)
     }
@@ -345,6 +346,7 @@ impl LiveSender {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn finish(&self) {
         let total = self.shared.captured_samples.load(Ordering::Acquire);
         self.finish_with_total(total);

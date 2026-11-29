@@ -355,8 +355,10 @@ fn run_capture(
     started: &mpsc::SyncSender<Result<(), &'static str>>,
     sender: &LiveSender,
 ) {
-    // SAFETY: `GetCurrentThread()` returns a pseudo-handle valid on this capture thread.
-    let _priority = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+    // SAFETY: `GetCurrentThread()` returns a pseudo-handle valid for this thread.
+    let current_thread = unsafe { GetCurrentThread() };
+    // SAFETY: `current_thread` is the live capture thread handle; priority adjustment is valid.
+    let _priority = unsafe { SetThreadPriority(current_thread, THREAD_PRIORITY_ABOVE_NORMAL) };
     // Declare COM apartment first so `CoUninitialize` runs after `WasapiCapture` drops.
     let Ok(_apartment) = crate::com_dialog::Apartment::mta() else {
         let message = "Windows could not initialize audio capture on the worker thread.";
