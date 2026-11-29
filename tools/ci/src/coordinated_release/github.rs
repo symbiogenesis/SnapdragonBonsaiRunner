@@ -1,19 +1,20 @@
 //! Dispatch and verify the source-bound Prism and Runner release workflows.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use bonsai_native_hash::hash_bytes;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::super::release_prerequisites::{
     REPOSITORY, Run, Runs, WORKFLOWS, check_workflow, latest_main_push, main_push_route,
 };
-use super::{capture, run};
+use super::{capture, read_optional, write_state};
 use crate::Result;
 
 const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
@@ -27,9 +28,37 @@ const CHECKSUMS: &str = "SHA256SUMS.txt";
 struct Workflow<'a> {
     root: &'a Path,
     revision: &'a str,
+    state: &'a Path,
     repository: &'static str,
     file: &'static str,
     title: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DispatchRecord {
+    revision: String,
+    run_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct DispatchResponse {
+    workflow_run_id: u64,
+    run_url: String,
+    html_url: String,
+}
+
+impl DispatchResponse {
+    fn run_id(&self, repository: &str) -> Result<u64> {
+        let id = self.workflow_run_id;
+        if id == 0
+            || self.run_url
+                != format!("https://api.github.com/repos/{repository}/actions/runs/{id}")
+            || self.html_url != format!("https://github.com/{repository}/actions/runs/{id}")
+        {
+            return Err("GitHub returned an inconsistent dispatch identity.".into());
+        }
+        Ok(id)
+    }
 }
 
 impl Workflow<'_> {
@@ -89,34 +118,101 @@ impl Workflow<'_> {
         Ok(matching)
     }
 
-    fn dispatch(&self, inputs: &[&str]) -> Result<Run> {
-        let mut args = vec![
-            "workflow",
-            "run",
-            self.file,
-            "--repo",
-            self.repository,
-            "--ref",
-            "main",
-        ];
-        for input in inputs {
-            args.extend(["-f", input]);
+    fn record_path(&self) -> PathBuf {
+        self.state.join(format!("{}.dispatch.json", self.file))
+    }
+
+    fn record_dispatch(&self, run_id: Option<u64>) -> Result<()> {
+        let bytes = serde_json::to_vec(&DispatchRecord {
+            revision: self.revision.into(),
+            run_id,
+        })
+        .map_err(|error| error.to_string())?;
+        write_state(&self.record_path(), &bytes)
+    }
+
+    fn prior_run(&self) -> Result<Option<Run>> {
+        let Some(raw) = read_optional(&self.record_path())? else {
+            // A workflow newly added to main can take a moment to register.
+            return retry_read(false, || self.existing_run());
+        };
+        let record: DispatchRecord =
+            serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        if record.revision != self.revision || record.run_id == Some(0) {
+            return Err("Recorded workflow dispatch differs from the reviewed source.".into());
         }
-        let dispatch = run(self.root, "gh", &args);
-        // Reconcile ambiguous CLI failures before allowing a subsequent invocation.
-        for attempt in 1..=READBACK_ATTEMPTS {
-            if let Some(run) = self.existing_run()? {
-                return Ok(run);
-            }
-            if attempt < READBACK_ATTEMPTS {
-                thread::sleep(VISIBILITY_INTERVAL);
-            }
+        self.reconcile(record.run_id).map(Some)
+    }
+
+    fn run_by_id(&self, id: u64) -> Result<Run> {
+        let run: Run = self.api(&format!("actions/runs/{id}"))?;
+        run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
+        if run.id != id || run.display_title.as_deref() != Some(&self.title) {
+            return Err("GitHub returned a different dispatch run identity.".into());
         }
-        dispatch?;
-        Err(format!(
-            "GitHub has not made the dispatched {} run visible. Check Actions before resuming.",
+        Ok(run)
+    }
+
+    fn reconcile(&self, run_id: Option<u64>) -> Result<Run> {
+        let run = retry_read(true, || {
+            if let Some(id) = run_id {
+                self.run_by_id(id).map(Some)
+            } else {
+                self.existing_run()
+            }
+        })?.ok_or_else(|| format!(
+            "GitHub has not made the pending {} dispatch visible. Check Actions and resume with the same operation name. The dispatch record prevents a duplicate submission.",
             self.file
-        ))
+        ))?;
+        if run_id.is_none() {
+            self.record_dispatch(Some(run.id))?;
+        }
+        Ok(run)
+    }
+
+    fn dispatch(&self, inputs: &[&str]) -> Result<Run> {
+        let route = format!(
+            "repos/{}/actions/workflows/{}/dispatches",
+            self.repository, self.file
+        );
+        let mut args = vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "POST",
+            "--header",
+            "X-GitHub-Api-Version: 2026-03-10",
+            &route,
+            "--raw-field",
+            "ref=main",
+        ];
+        args.extend_from_slice(inputs);
+        self.record_dispatch(None)?;
+        match capture(self.root, "gh", &args) {
+            Ok(raw) if raw.trim().is_empty() => self.reconcile(None),
+            Ok(raw) => {
+                let result: DispatchResponse = serde_json::from_str(&raw).map_err(|error| {
+                    format!("Could not decode GitHub dispatch response: {error}")
+                })?;
+                let id = result.run_id(self.repository)?;
+                self.record_dispatch(Some(id))?;
+                self.reconcile(Some(id))
+            }
+            Err(error)
+                if matches!(http_status(&error), Some(400 | 401 | 403 | 404 | 422 | 429)) =>
+            {
+                // A rejected request never created a run. Preserve the intent on
+                // transport/5xx errors because GitHub may already have accepted it.
+                fs::remove_file(self.record_path()).map_err(|cleanup| {
+                    format!("{error}\nCould not clear rejected dispatch: {cleanup}")
+                })?;
+                Err(error)
+            }
+            Err(error) => self
+                .reconcile(None)
+                .map_err(|readback| format!("{error}\n{readback}")),
+        }
     }
 
     fn wait(&self, mut run: Run) -> Result<()> {
@@ -136,13 +232,34 @@ impl Workflow<'_> {
                     ));
                 }
             }
-            run = self.api(&format!("actions/runs/{id}"))?;
-            run.verify_identity(repo, self.file, self.revision, EVENT)?;
-            if run.id != id || run.display_title.as_deref() != Some(&self.title) {
-                return Err("GitHub workflow run identity changed while waiting.".into());
-            }
+            run = retry_read(false, || self.run_by_id(id).map(Some))?
+                .ok_or("GitHub workflow run temporarily disappeared while waiting.")?;
         }
     }
+}
+
+fn http_status(error: &str) -> Option<u16> {
+    let (_, status) = error
+        .lines()
+        .next()?
+        .strip_suffix(')')?
+        .rsplit_once("(HTTP ")?;
+    (status.len() == 3).then_some(status)?.parse().ok()
+}
+
+fn retry_read<T>(
+    retry_missing: bool,
+    mut read: impl FnMut() -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    for _ in 1..READBACK_ATTEMPTS {
+        match read() {
+            Ok(None) if retry_missing => (),
+            Err(error) if matches!(http_status(&error), Some(404 | 500 | 502 | 503 | 504)) => (),
+            result => return result,
+        }
+        thread::sleep(VISIBILITY_INTERVAL);
+    }
+    read()
 }
 
 struct Release<'a> {
@@ -416,9 +533,11 @@ impl Release<'_> {
     fn watch_release(&self, run: Run) -> Result<()> {
         let id = run.id;
         self.workflow.wait(run)?;
-        let release = self
-            .release_object()?
-            .ok_or("Successful Runner run has no visible release.")?;
+        let release = retry_read(true, || {
+            self.release_object()
+                .map(|release| release.filter(|object| object["draft"] == false))
+        })?
+        .ok_or("Successful Runner run has no visible release.")?;
         self.require_tag()?;
         self.verify_published(&release, Some(id))
     }
@@ -447,13 +566,19 @@ fn verify_source_identity(revision: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn release_runner(root: &Path, revision: &str, version: &str) -> Result<()> {
+pub(super) fn release_runner(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
     verify_source_identity(revision, version)?;
     let tag = format!("v{version}");
     let release = Release {
         workflow: Workflow {
             root,
             revision,
+            state,
             repository: REPOSITORY,
             file: "release.yml",
             title: format!("Windows ARM64 release {tag}"),
@@ -468,7 +593,7 @@ pub(super) fn release_runner(root: &Path, revision: &str, version: &str) -> Resu
     {
         return release.verify_published(existing, None);
     }
-    if let Some(run) = release.workflow.existing_run()? {
+    if let Some(run) = release.workflow.prior_run()? {
         return release.watch_release(run);
     }
     if existing.is_some() {
@@ -481,50 +606,53 @@ pub(super) fn release_runner(root: &Path, revision: &str, version: &str) -> Resu
     release.wait_for_prerequisites()?;
     release.workflow.require_main()?;
     release.require_tag()?;
-    if let Some(run) = release.workflow.existing_run()? {
+    if let Some(run) = release.workflow.prior_run()? {
         return release.watch_release(run);
     }
-    if release.release_object()?.is_some() {
+    if let Some(published) = release.release_object()? {
+        if published["draft"] == false {
+            return release.verify_published(&published, None);
+        }
         return Err(
-            "A Runner release appeared while waiting for prerequisites. Resume to verify it."
+            "A Runner release draft appeared while waiting for prerequisites. Recover it from its original run."
                 .into(),
         );
     }
-    let run = release
-        .workflow
-        .dispatch(&[&format!("tag={}", release.tag), "prerelease=true"])?;
+    let run = release.workflow.dispatch(&[
+        "--raw-field",
+        &format!("inputs[tag]={}", release.tag),
+        "--raw-field",
+        &format!("inputs[expected_revision]={revision}"),
+        "--field",
+        "inputs[prerelease]=true",
+    ])?;
     release.watch_release(run)
 }
 
-pub(super) fn publish_prism(root: &Path, revision: &str, version: &str) -> Result<()> {
+pub(super) fn publish_prism(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
     verify_source_identity(revision, version)?;
     let workflow = Workflow {
         root,
         revision,
+        state,
         repository: PRISM_REPOSITORY,
         file: "publish-crates.yml",
         title: format!("Publish Prism crates {version}"),
     };
-    let existing = {
-        // GitHub can take a short time to register this workflow on its first push.
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            match workflow.existing_run() {
-                Err(error) if error.contains("HTTP 404") && attempts < READBACK_ATTEMPTS => {
-                    thread::sleep(VISIBILITY_INTERVAL);
-                }
-                result => break result?,
-            }
-        }
-    };
-    let run = if let Some(run) = existing {
+    let run = if let Some(run) = workflow.prior_run()? {
         run
     } else {
         workflow.require_main()?;
         workflow.dispatch(&[
-            &format!("expected_revision={revision}"),
-            &format!("version={version}"),
+            "--raw-field",
+            &format!("inputs[expected_revision]={revision}"),
+            "--raw-field",
+            &format!("inputs[version]={version}"),
         ])?
     };
     workflow.wait(run)?;
@@ -537,6 +665,41 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn dispatch_receipt_requires_matching_api_and_browser_run_ids() -> Result<()> {
+        let mut response: DispatchResponse = serde_json::from_value(json!({
+            "workflow_run_id": 504,
+            "run_url": format!("https://api.github.com/repos/{REPOSITORY}/actions/runs/504"),
+            "html_url": format!("https://github.com/{REPOSITORY}/actions/runs/504"),
+        }))
+        .map_err(|error| error.to_string())?;
+        assert_eq!(response.run_id(REPOSITORY)?, 504);
+        assert!(response.run_id(PRISM_REPOSITORY).is_err());
+        response.workflow_run_id = 505;
+        assert!(response.run_id(REPOSITORY).is_err());
+        assert_eq!(
+            http_status("gh api failed: gh: Bad Gateway (HTTP 502)"),
+            Some(502)
+        );
+        assert_eq!(
+            http_status("gh api failed: dial tcp: connection reset"),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_retry_accepts_absence_before_any_dispatch() -> Result<()> {
+        let mut reads = 0;
+        let found: Option<Run> = retry_read(false, || {
+            reads += 1;
+            Ok(None)
+        })?;
+        assert!(found.is_none());
+        assert_eq!(reads, 1);
+        Ok(())
+    }
+
+    #[test]
     fn release_manifest_binds_source_run_and_executable() -> Result<()> {
         let revision = "a".repeat(40);
         let version = "0.3.14";
@@ -544,6 +707,7 @@ mod tests {
             workflow: Workflow {
                 root: Path::new("."),
                 revision: &revision,
+                state: Path::new("."),
                 repository: REPOSITORY,
                 file: "release.yml",
                 title: "Windows ARM64 release v0.3.14".into(),

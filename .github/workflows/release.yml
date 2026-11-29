@@ -13,6 +13,11 @@ on:
         required: true
         type: boolean
         default: true
+      expected_revision:
+        description: Optional exact main commit selected by the release coordinator
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -33,6 +38,13 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
     steps:
+      - name: Bind the dispatch to the reviewed main commit
+        env:
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+        run: |
+          if ($env:EXPECTED_REVISION -and ($env:EXPECTED_REVISION -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cne $env:EXPECTED_REVISION)) {
+            throw 'Dispatched source differs from the reviewed release commit.'
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
