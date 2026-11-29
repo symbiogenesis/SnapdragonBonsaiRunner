@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+#[cfg(windows)]
+mod owner_capture;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +50,9 @@ const CONTROLS: [&str; 3] = [
     "tests::source_candidate_selection_requires_explicit_bounded_profile",
 ];
 const STATE_CONTROL: &str = "graph_parallel_rows_preserve_logits_checkpoints_and_recovery";
+const MINIMUM_ADMISSION_BYTES: u64 = 16_642_998_272;
+const MAXIMUM_JOB_MEMORY_BYTES: u64 = 12_348_030_976;
+const PHYSICAL_RESERVE_BYTES: u64 = 4_294_967_296;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,7 +64,7 @@ struct Request {
     owner_sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Reference {
     path: String,
@@ -137,7 +142,7 @@ fn device_model<'de, D: Deserializer<'de>>(
         .ok_or_else(|| serde::de::Error::custom("Unsupported source comparison device model."))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Arm {
     id: String,
@@ -157,7 +162,7 @@ struct Arm {
     supervision: Reference,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Owner {
     schema_version: u64,
@@ -615,7 +620,7 @@ fn supervision_conditions(
     require(
         supervisor["MinimumAvailablePhysicalBytes"]
             .as_u64()
-            .is_some_and(|bytes| bytes >= 4_294_967_296)
+            .is_some_and(|bytes| bytes >= PHYSICAL_RESERVE_BYTES)
             && supervisor["PeakJobMemoryBytes"]
                 .as_u64()
                 .is_some_and(|bytes| (1..=maximum_job_memory_bytes).contains(&bytes)),
@@ -685,8 +690,8 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
         )?;
         let scratch = packet.profile.cpu_prefill_scratch_bytes;
         require(
-            arm.minimum_admission_bytes == 16_642_998_272 + scratch
-                && arm.maximum_job_memory_bytes == 12_348_030_976 + scratch,
+            arm.minimum_admission_bytes == MINIMUM_ADMISSION_BYTES + scratch
+                && arm.maximum_job_memory_bytes == MAXIMUM_JOB_MEMORY_BYTES + scratch,
             "Full prefill scratch was not charged to admission and Job limits.",
         )?;
         let receipt = referenced(owner_root, &arm.receipt, &mut seen)?;
@@ -700,40 +705,17 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
             packet.device_model,
             &mut reference_conditions,
         )?;
-        let arm_milliseconds = milliseconds(
-            arm.cleanup_completed_tick - arm.started_tick,
-            owner.clock_frequency,
-        )?;
-        let process = positive(&supervisor["WallMilliseconds"])?;
-        require(
-            positive(&receipt["elapsed_milliseconds"])? <= process + 1.0
-                && process <= arm_milliseconds + 1.0
-                && process
-                    <= milliseconds(
-                        arm.execution_deadline_tick - arm.started_tick,
-                        owner.clock_frequency,
-                    )? + 1.0,
-            "Collector, process and owned-arm clocks disagree.",
-        )?;
-        let output = json!([
-            receipt["output_text"],
-            receipt["output_sha256"],
-            receipt["output_bytes"],
-            receipt["prompt_tokens"],
-            receipt["generated_tokens"],
-            receipt["finish"]
-        ]);
+        let (process, owned, request) =
+            arm_timings(&receipt, &supervisor, arm, owner.clock_frequency)?;
+        let output = output_identity(&receipt);
         require(
             outputs.first().is_none_or(|first| first == &output),
             "Output, rendered prompt counts or finish differ across source arms.",
         )?;
         outputs.push(output);
         process_times.push(process);
-        owned_times.push(arm_milliseconds);
-        request_times.push(
-            positive(&receipt["preparation_milliseconds"])?
-                + positive(&receipt["request_milliseconds"])?,
-        );
+        owned_times.push(owned);
+        request_times.push(request);
     }
     comparison_result(
         packet.device_model,
@@ -742,6 +724,37 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
         &owned_times,
         &request_times,
     )
+}
+
+fn arm_timings(
+    receipt: &Value,
+    supervisor: &Value,
+    arm: &Arm,
+    frequency: u64,
+) -> Result<(f64, f64, f64)> {
+    let arm_milliseconds = milliseconds(arm.cleanup_completed_tick - arm.started_tick, frequency)?;
+    let process = positive(&supervisor["WallMilliseconds"])?;
+    require(
+        positive(&receipt["elapsed_milliseconds"])? <= process + 1.0
+            && process <= arm_milliseconds + 1.0
+            && process
+                <= milliseconds(arm.execution_deadline_tick - arm.started_tick, frequency)? + 1.0,
+        "Collector, process and owned-arm clocks disagree.",
+    )?;
+    let request = positive(&receipt["preparation_milliseconds"])?
+        + positive(&receipt["request_milliseconds"])?;
+    Ok((process, arm_milliseconds, request))
+}
+
+fn output_identity(receipt: &Value) -> Value {
+    json!([
+        receipt["output_text"],
+        receipt["output_sha256"],
+        receipt["output_bytes"],
+        receipt["prompt_tokens"],
+        receipt["generated_tokens"],
+        receipt["finish"]
+    ])
 }
 
 fn comparison_result(
@@ -781,37 +794,33 @@ fn ratios(values: &[f64]) -> Result<[f64; 2]> {
     Ok(ratios)
 }
 
-pub(super) fn run(value: Value) -> Result<Value> {
-    let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
-    require(
-        request.operation == "evaluate-source-comparison",
-        "Unsupported source comparison operation.",
-    )?;
-    let packet_bytes = read(
-        &request.preparation_path,
-        &request.preparation_sha256,
-        4 * 1024 * 1024,
-    )?;
+fn load_preparation(path: &Path, sha256: &str) -> Result<(Preparation, PathBuf, u64)> {
+    let packet_bytes = read(path, sha256, 4 * 1024 * 1024)?;
     let packet: Preparation =
         serde_json::from_value(json_bytes(&packet_bytes)?).map_err(|error| error.to_string())?;
     preparation(&packet)?;
     let evaluator = std::env::current_exe().map_err(|error| error.to_string())?;
     let _ = read(&evaluator, &packet.evaluator_sha256, 268_435_456)?;
-    let root = request
-        .preparation_path
-        .parent()
-        .ok_or("Missing preparation directory.")?;
-    let messages = read(
-        &member(root, &packet.messages.path)?,
-        &packet.messages.sha256,
-        65_536,
-    )?;
+    let root = path.parent().ok_or("Missing preparation directory.")?;
+    let messages_path = member(root, &packet.messages.path)?;
+    let messages = read(&messages_path, &packet.messages.sha256, 65_536)?;
     let expected =
         json!([{"role":"user","content":"Count from 1 to 10. Answer with only the numbers."}]);
     require(
         json_bytes(&messages)? == expected,
         "Public comparison workload changed.",
     )?;
+    let messages_bytes = u64::try_from(messages.len()).map_err(|error| error.to_string())?;
+    Ok((packet, messages_path, messages_bytes))
+}
+
+pub(super) fn run(value: Value) -> Result<Value> {
+    let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    require(
+        request.operation == "evaluate-source-comparison",
+        "Unsupported source comparison operation.",
+    )?;
+    let (packet, _, _) = load_preparation(&request.preparation_path, &request.preparation_sha256)?;
     let owner: Owner = serde_json::from_value(json_bytes(&read(
         &request.owner_path,
         &request.owner_sha256,
@@ -830,6 +839,18 @@ pub(super) fn run(value: Value) -> Result<Value> {
             .parent()
             .ok_or("Missing owner directory.")?,
     )
+}
+
+pub(super) fn capture_source_comparison(value: Value) -> Result<Value> {
+    #[cfg(windows)]
+    {
+        owner_capture::run(value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = value;
+        Err("Source comparison capture requires native Windows ARM64.".into())
+    }
 }
 
 struct Unique(Value);
