@@ -188,6 +188,41 @@ fn verify_in_tree_reads_runner_manifest_and_rejects_tamper() -> TestResult {
 }
 
 #[test]
+fn native_boundary_refresh_updates_only_cargo_identities() -> TestResult {
+    let scratch = Scratch::new()?;
+    let mut manifest = scratch.fixture()?;
+    for path in ["Cargo.lock", "Cargo.toml"] {
+        let mut edge = Entry {
+            path: path.into(),
+            bytes: 0,
+            sha256: "0".repeat(64),
+            family: "reference".into(),
+        };
+        let file = scratch.0.join(path);
+        fs::write(&file, b"old\r\n")?;
+        (edge.bytes, edge.sha256) = digest(&file, super::MAX_FILE)?;
+        manifest.edges.push(edge);
+        fs::write(file, b"new identity\r\n")?;
+    }
+    fs::create_dir_all(scratch.0.join("tools/ci"))?;
+    let path = scratch.0.join(super::RUNNER_MANIFEST);
+    fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
+    let parent = "b".repeat(40);
+    assert_eq!(
+        super::refresh_runner_cargo_edges(&scratch.0, &parent, |file| {
+            digest(&scratch.0.join(file), super::MAX_FILE)
+        })?,
+        super::RUNNER_MANIFEST
+    );
+    let refreshed: Manifest = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(refreshed.source_revision, parent);
+    assert_eq!(refreshed.edges[0].sha256, manifest.edges[0].sha256);
+    assert_eq!(refreshed.files[0].sha256, manifest.files[0].sha256);
+    verify(&scratch.0, &refreshed)?;
+    Ok(())
+}
+
+#[test]
 fn native_boundary_accepts_empty_file_set_and_rejects_untracked_cpp() -> TestResult {
     let scratch = Scratch::new()?;
     let mut manifest = scratch.fixture()?;

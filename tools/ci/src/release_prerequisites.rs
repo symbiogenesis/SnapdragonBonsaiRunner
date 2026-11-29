@@ -7,7 +7,8 @@ use std::ffi::OsString;
 
 use crate::Result;
 
-const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
+pub(super) const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
+pub(super) const WORKFLOWS: [&str; 2] = ["foundation.yml", "source-checks.yml"];
 const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA";
 
 #[derive(Deserialize)]
@@ -16,8 +17,8 @@ struct Repository {
 }
 
 #[derive(Deserialize)]
-struct Run {
-    id: u64,
+pub(super) struct Run {
+    pub(super) id: u64,
     run_attempt: u64,
     path: String,
     head_sha: String,
@@ -25,14 +26,53 @@ struct Run {
     event: String,
     status: String,
     conclusion: Option<String>,
+    pub(super) display_title: Option<String>,
     repository: Repository,
     head_repository: Repository,
 }
 
 #[derive(Deserialize)]
-struct Runs {
-    total_count: usize,
-    workflow_runs: Vec<Run>,
+pub(super) struct Runs {
+    pub(super) total_count: usize,
+    pub(super) workflow_runs: Vec<Run>,
+}
+
+impl Run {
+    pub(super) fn verify_identity(
+        &self,
+        repository: &str,
+        workflow: &str,
+        revision: &str,
+        event: &str,
+    ) -> Result<()> {
+        if self.id == 0
+            || self.run_attempt == 0
+            || self.path != format!(".github/workflows/{workflow}")
+            || self.head_sha != revision
+            || self.head_branch != "main"
+            || self.event != event
+            || self.repository.full_name != repository
+            || self.head_repository.full_name != repository
+        {
+            return Err(format!(
+                "{workflow}: workflow run identity differs from the release source."
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn succeeded(&self) -> Result<bool> {
+        match (self.status.as_str(), self.conclusion.as_deref()) {
+            ("completed", Some("success")) => Ok(true),
+            ("queued" | "in_progress" | "requested" | "waiting" | "pending", None) => Ok(false),
+            (status, conclusion) => Err(format!(
+                "GitHub run {} attempt {} ended or needs attention ({status}, {}).",
+                self.id,
+                self.run_attempt,
+                conclusion.unwrap_or("unknown conclusion")
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -73,27 +113,28 @@ fn fetch(agent: &ureq::Agent, token: &str, route: &str) -> Result<Value> {
     )
 }
 
-fn latest_run(value: Value, workflow: &str, revision: &str) -> Result<Run> {
+pub(super) fn latest_main_push(
+    value: Value,
+    workflow: &str,
+    revision: &str,
+) -> Result<Option<Run>> {
     let response: Runs = serde_json::from_value(value).map_err(|error| error.to_string())?;
     // The API filters exact head_sha/main/push and orders newest first. Inspect
     // the latest attempt rather than searching backwards for any older success.
-    let run = response
-        .workflow_runs
-        .into_iter()
-        .next()
-        .filter(|_| response.total_count > 0)
+    let run = response.workflow_runs.into_iter().next();
+    if run.is_some() != (response.total_count > 0) {
+        return Err(format!("{workflow}: inconsistent main-push run inventory."));
+    }
+    if let Some(run) = &run {
+        run.verify_identity(REPOSITORY, workflow, revision, "push")?;
+    }
+    Ok(run)
+}
+
+fn latest_run(value: Value, workflow: &str, revision: &str) -> Result<Run> {
+    let run = latest_main_push(value, workflow, revision)?
         .ok_or_else(|| format!("{workflow}: no main-push run for exact source {revision}."))?;
-    if run.id == 0
-        || run.run_attempt == 0
-        || run.path != format!(".github/workflows/{workflow}")
-        || run.head_sha != revision
-        || run.head_branch != "main"
-        || run.event != "push"
-        || run.repository.full_name != REPOSITORY
-        || run.head_repository.full_name != REPOSITORY
-        || run.status != "completed"
-        || run.conclusion.as_deref() != Some("success")
-    {
+    if run.status != "completed" || run.conclusion.as_deref() != Some("success") {
         return Err(format!(
             "{workflow}: the latest exact-source main-push attempt must complete successfully before Release; failed, pending, cancelled and missing checks never qualify."
         ));
@@ -126,15 +167,19 @@ fn require_job(jobs: &[Job], name: &str, required_step: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_workflow(
+pub(super) fn main_push_route(workflow: &str, revision: &str) -> String {
+    format!(
+        "actions/workflows/{workflow}/runs?branch=main&event=push&head_sha={revision}&per_page=1"
+    )
+}
+
+pub(super) fn check_workflow(
     workflow: &str,
     revision: &str,
     fetch: &mut impl FnMut(&str) -> Result<Value>,
 ) -> Result<String> {
-    let route = format!(
-        "actions/workflows/{workflow}/runs?branch=main&event=push&head_sha={revision}&per_page=1"
-    );
-    let run = latest_run(fetch(&route)?, workflow, revision)?;
+    let runs_route = main_push_route(workflow, revision);
+    let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
     let mut jobs = Vec::new();
     let mut identities = BTreeSet::new();
     for page in 1..=10 {
@@ -182,13 +227,7 @@ fn check_workflow(
             }
             // A rerun can start while its previous attempt's jobs are read.
             // Recheck the newest attempt before accepting the collected jobs.
-            let current = latest_run(
-                fetch(&format!(
-                    "actions/workflows/{workflow}/runs?branch=main&event=push&head_sha={revision}&per_page=1"
-                ))?,
-                workflow,
-                revision,
-            )?;
+            let current = latest_run(fetch(&runs_route)?, workflow, revision)?;
             if current.id != run.id || current.run_attempt != run.run_attempt {
                 return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
             }
@@ -228,7 +267,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
 fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     let agent = super::github_agent();
     let mut fetch = |route: &str| fetch(&agent, token, route);
-    ["foundation.yml", "source-checks.yml"]
+    WORKFLOWS
         .into_iter()
         .map(|workflow| check_workflow(workflow, revision, &mut fetch))
         .collect::<Result<Vec<_>>>()
@@ -241,7 +280,7 @@ fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     let mut fetch = |_: &str| -> Result<Value> {
         Err("GitHub API support is disabled in this check-only configuration.".into())
     };
-    ["foundation.yml", "source-checks.yml"]
+    WORKFLOWS
         .into_iter()
         .map(|workflow| check_workflow(workflow, revision, &mut fetch))
         .collect::<Result<Vec<_>>>()

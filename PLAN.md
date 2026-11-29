@@ -143,6 +143,10 @@ adoption decisions without displacing native daily-use acceptance.
   Qualify same-run publication recovery from partial drafts and ambiguous API
   responses, plus exact completed-release verification without writes; reject
   changed source, tag, metadata or asset identities.
+- [ ] Qualify coordinated publication in the next scheduled release. Verify the
+  exact Prism crates run, Runner registry pins and exact-source Windows release.
+  Exercise resumption after a partial crates.io upload and an existing release
+  run without creating replacement publications.
 - [ ] Qualify Prism's Foundation scheduling and source-package/Hexagon caches
   on matching hosted images, preserving complete correctness, mutation, packaging
   and independent ABI/SDK obligations.

@@ -92,6 +92,44 @@ data directory until explicitly deleted. Developer
 ## Publish a release
 
 Follow push authorization and CI ownership under [AGENTS.md](../AGENTS.md).
+
+### Release Prism crates and Runner together
+
+From Runner's `main`, with the sibling `prism-inference` checkout also clean and
+on `main`, run PowerShell 7.6 or later:
+
+```powershell
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11 -Publish
+```
+
+The first command previews the patch bumps and exact source commits. Review all
+local `main` commits ahead of `origin` in both repositories before using `-Publish`.
+The command uses the logged-in `gh` account and Git credentials with permission
+to push both repositories and dispatch their release workflows. Configure the
+`crates-io` Actions environment in Prism with a crates.io `CARGO_REGISTRY_TOKEN`
+authorized to publish the workspace's public crates. Supply `-PrismRoot` when
+Prism is checked out somewhere other than the default sibling directory.
+
+The coordinator commits Prism's publishable package versions, matching internal
+pins and lockfile, then pushes `main` and its tag through the tracked Git hook.
+Prism's hosted `publish-crates.yml` builds, publishes and verifies the crates.
+After it succeeds, the coordinator updates Runner's Prism registry pins and
+lockfile, bumps Runner's version and pushes its `main` and tag. It waits for the
+exact Runner Foundation and Source checks, then dispatches Windows Release as a
+prerelease and verifies the resulting publication. The separate Prism runtime
+binary and its qualification lock have their own release process.
+
+Rerun `-Publish` with the same operation name after a network interruption or a
+failed stage. The operation is recorded under Runner's Git directory and reuses
+its prepared commits and existing exact-source workflow runs. A workflow failure
+reports its run ID. Resolve the failure and rerun the failed job from that same
+run before continuing. Prism accepts already uploaded versions when their Cargo
+provenance identifies the exact clean release commit. Use a new operation name
+for a new release.
+
+### Release Runner independently
+
 When the user requests a release, review source, publish `main`, create and push
 the matching tag at that commit, then dispatch `release.yml` with
 `prerelease=true`. An omitted `tag` uses `workspace.package.version` from

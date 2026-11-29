@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, ffi::OsString, fs, path::Path};
 
 use bonsai_native_hash::hash_bytes;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::native_source_inventory::{
     digest, lower_hex, plain_ancestors, plain_metadata, read_bounded,
@@ -13,12 +13,13 @@ use crate::impact::workspace::validate_repo_relative_path as ordinary_path;
 
 const USAGE: &str =
     "Usage: bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256";
+const RUNNER_MANIFEST: &str = "tools/ci/native-boundary.runner.json";
 const MAX_DOCUMENT: u64 = 2 * 1024 * 1024;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Family {
     id: String,
@@ -26,7 +27,7 @@ struct Family {
     retirement_qualified: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     path: String,
@@ -35,14 +36,14 @@ struct Entry {
     family: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Exclusion {
     path: String,
     reason: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
     schema_version: u32,
@@ -245,9 +246,48 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     serde_json::to_string_pretty(&verify(root, &manifest)?).map_err(|error| error.to_string())
 }
 
+pub(super) fn refresh_runner_cargo_edges(
+    root: &Path,
+    source_revision: &str,
+    staged_digest: impl Fn(&str) -> Result<(u64, String)>,
+) -> Result<&'static str> {
+    const CARGO_EDGES: [&str; 2] = ["Cargo.lock", "Cargo.toml"];
+
+    let path = root.join(RUNNER_MANIFEST);
+    plain_ancestors(&path)?;
+    let bytes = read_bounded(&path, MAX_DOCUMENT)?;
+    let mut manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    validate_manifest(&manifest)?;
+    if manifest.repository != "runner" || !lower_hex(source_revision, 40) {
+        return Err("Release inventory refresh requires Runner and a full source revision.".into());
+    }
+    manifest.source_revision = source_revision.to_owned();
+    for cargo_path in CARGO_EDGES {
+        let mut matching = manifest
+            .edges
+            .iter_mut()
+            .filter(|entry| entry.path == cargo_path);
+        let (Some(edge), None) = (matching.next(), matching.next()) else {
+            return Err(format!(
+                "Runner native inventory must contain exactly one {cargo_path} edge."
+            ));
+        };
+        (edge.bytes, edge.sha256) = staged_digest(cargo_path)?;
+    }
+
+    let update = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
+    let mut update = format!("{update}\n");
+    if bytes.ends_with(b"\r\n") {
+        update = update.replace('\n', "\r\n");
+    }
+    fs::write(path, update).map_err(|error| error.to_string())?;
+    Ok(RUNNER_MANIFEST)
+}
+
 #[cfg(any(windows, test))]
 pub(crate) fn verify_in_tree(root: &Path) -> Result<()> {
-    let path = root.join("tools/ci/native-boundary.runner.json");
+    let path = root.join(RUNNER_MANIFEST);
     plain_ancestors(&path)?;
     let bytes = read_bounded(&path, MAX_DOCUMENT)?;
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;

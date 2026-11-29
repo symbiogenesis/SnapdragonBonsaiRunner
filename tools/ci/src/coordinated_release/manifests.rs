@@ -1,0 +1,544 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use toml_edit::{Document, Item, TableLike};
+
+use super::{CrateRelease, ReleasePlan, capture};
+
+const ROOT_MANIFEST: &str = "Cargo.toml";
+const PRISM_RUNTIME: &str = "prism-inference";
+const PRISM_SERVER: &str = "prism-inference-server";
+const DEPENDENCY_GROUPS: [&str; 5] = [
+    "dependencies",
+    "build-dependencies",
+    "dev-dependencies",
+    "build_dependencies",
+    "dev_dependencies",
+];
+
+#[derive(Deserialize)]
+struct Metadata {
+    workspace_root: PathBuf,
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    version: String,
+    manifest_path: PathBuf,
+    publish: Option<Vec<String>>,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+    path: Option<PathBuf>,
+    kind: Option<String>,
+    req: String,
+    source: Option<String>,
+    registry: Option<String>,
+}
+
+impl Metadata {
+    fn read(root: &Path) -> Result<Self, String> {
+        let output = capture(
+            root,
+            "cargo",
+            &[
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--offline",
+                "--no-deps",
+            ],
+        )?;
+        let metadata: Self = serde_json::from_str(&output)
+            .map_err(|error| format!("Cargo metadata for {}: {error}", root.display()))?;
+        if canonical(&metadata.workspace_root)? != canonical(root)? {
+            return Err(format!("{} must be a Cargo workspace root", root.display()));
+        }
+        Ok(metadata)
+    }
+
+    fn relative_manifest(&self, package: &Package) -> Result<String, String> {
+        let root = canonical(&self.workspace_root)?;
+        let path = canonical(&package.manifest_path)?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| format!("Manifest is outside the workspace: {}", path.display()))?;
+        relative
+            .to_str()
+            .map(|value| value.replace('\\', "/"))
+            .ok_or_else(|| format!("Manifest path is not UTF-8: {}", path.display()))
+    }
+
+    fn manifests(&self) -> Result<BTreeSet<String>, String> {
+        let mut manifests = BTreeSet::from([ROOT_MANIFEST.into()]);
+        for package in &self.packages {
+            manifests.insert(self.relative_manifest(package)?);
+        }
+        Ok(manifests)
+    }
+
+    fn publishable(&self) -> impl Iterator<Item = &Package> {
+        self.packages.iter().filter(|package| {
+            package
+                .publish
+                .as_ref()
+                .is_none_or(|registries| registries.iter().any(|name| name == "crates-io"))
+        })
+    }
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn next_patch(version: &str) -> Result<String, String> {
+    let parse = |number: &str| {
+        number
+            .parse::<u64>()
+            .ok()
+            .filter(|value| value.to_string() == number)
+    };
+    let parts: Vec<_> = version.split('.').collect();
+    if let [major, minor, patch] = parts.as_slice()
+        && let (Some(major), Some(minor), Some(patch)) = (parse(major), parse(minor), parse(patch))
+        && let Some(patch) = patch.checked_add(1)
+    {
+        return Ok(format!("{major}.{minor}.{patch}"));
+    }
+    Err(format!(
+        "A stable major.minor.patch version is required: {version}"
+    ))
+}
+
+fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateRelease>, String> {
+    let packages: BTreeMap<_, _> = metadata
+        .publishable()
+        .map(|package| (package.name.as_str(), package))
+        .collect();
+    let mut pending = BTreeMap::new();
+    for package in packages.values() {
+        let mut dependencies = BTreeSet::new();
+        for dependency in &package.dependencies {
+            let Some(member) = packages.get(dependency.name.as_str()) else {
+                continue;
+            };
+            if let Some(path) = &dependency.path {
+                let expected = member
+                    .manifest_path
+                    .parent()
+                    .ok_or("Workspace member has no manifest directory")?;
+                if canonical(path)? != canonical(expected)? {
+                    return Err(format!(
+                        "{} uses a different path for workspace crate {}",
+                        package.name, dependency.name
+                    ));
+                }
+                if dependency.req == "*" {
+                    if dependency.kind.as_deref() == Some("dev") {
+                        // Cargo removes unversioned path dev-dependencies from packages.
+                        continue;
+                    }
+                    return Err(format!(
+                        "{} requires a registry version for path dependency {}",
+                        package.name, dependency.name
+                    ));
+                }
+            } else if dependency
+                .registry
+                .as_deref()
+                .into_iter()
+                .chain(dependency.source.as_deref())
+                .any(|source| {
+                    !matches!(
+                        source,
+                        "registry+https://github.com/rust-lang/crates.io-index"
+                            | "https://github.com/rust-lang/crates.io-index"
+                            | "sparse+https://index.crates.io/"
+                    )
+                })
+            {
+                continue;
+            }
+            dependencies.insert(dependency.name.clone());
+        }
+        let release = CrateRelease {
+            name: package.name.clone(),
+            manifest: metadata.relative_manifest(package)?,
+            old: package.version.clone(),
+            new: next_patch(&package.version)?,
+            dependencies: dependencies.into_iter().collect(),
+        };
+        pending.insert(release.name.clone(), release);
+    }
+
+    let mut ordered = Vec::new();
+    while !pending.is_empty() {
+        let ready = pending
+            .values()
+            .find(|package| {
+                package
+                    .dependencies
+                    .iter()
+                    .all(|name| !pending.contains_key(name))
+            })
+            .map(|package| package.name.clone())
+            .ok_or("Crates.io release dependencies contain a cycle")?;
+        ordered.push(
+            pending
+                .remove(&ready)
+                .ok_or("Release package disappeared")?,
+        );
+    }
+    Ok(ordered)
+}
+
+pub(super) fn plan(
+    prism: &Path,
+    runner: &Path,
+    prism_base: String,
+    runner_base: String,
+) -> Result<ReleasePlan, String> {
+    let prism_metadata = Metadata::read(prism)?;
+    let runner_metadata = Metadata::read(runner)?;
+    let crates = ordered_crates(&prism_metadata)?;
+    let prism_version = crates
+        .iter()
+        .find(|package| package.name == PRISM_RUNTIME && package.manifest == ROOT_MANIFEST)
+        .ok_or("Prism is missing its publishable root package")?
+        .new
+        .clone();
+    let runner_manifest = read_manifest(&runner.join(ROOT_MANIFEST))?;
+    let runner_version = next_patch(required_version(&runner_manifest, true)?.1)?;
+    let plan = ReleasePlan {
+        prism_base,
+        runner_base,
+        prism_version,
+        runner_version,
+        crates,
+    };
+    // Validate both sets of edits before the operation can change either repository.
+    prism_updates(prism, &prism_metadata, &plan)?;
+    runner_updates(runner, &runner_metadata, &plan)?;
+    Ok(plan)
+}
+
+fn read_manifest(path: &Path) -> Result<Document<String>, String> {
+    let source =
+        fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Document::parse(source).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn table<'a>(parent: &'a dyn TableLike, name: &str) -> Option<&'a dyn TableLike> {
+    parent.get(name)?.as_table_like()
+}
+
+fn package_version(document: &Document<String>, workspace: bool) -> Option<&Item> {
+    let mut root: &dyn TableLike = document.as_table();
+    if workspace {
+        root = table(root, "workspace")?;
+    }
+    table(root, "package")?.get("version")
+}
+
+fn required_version(document: &Document<String>, workspace: bool) -> Result<(&Item, &str), String> {
+    package_version(document, workspace)
+        .and_then(|item| item.as_str().map(|value| (item, value)))
+        .ok_or_else(|| {
+            format!(
+                "Missing {}package.version string",
+                if workspace { "workspace." } else { "" }
+            )
+        })
+}
+
+struct Edit {
+    span: Range<usize>,
+    value: String,
+}
+
+fn edit_value(
+    item: &Item,
+    current: &str,
+    version: &str,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    if current != version {
+        edits.push(Edit {
+            span: item.span().ok_or("TOML value has no source span")?,
+            value: version.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn edit_package(
+    document: &Document<String>,
+    workspace: bool,
+    old: &str,
+    new: &str,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    let (item, current) = required_version(document, workspace)?;
+    if current != old && current != new {
+        return Err(format!("Expected version {old} or {new}, found {current}"));
+    }
+    edit_value(item, current, new, edits)
+}
+
+fn rewrite(document: Document<String>, mut edits: Vec<Edit>) -> Result<String, String> {
+    let mut source = document.raw().to_owned();
+    edits.sort_unstable_by_key(|edit| std::cmp::Reverse(edit.span.start));
+    for Edit { span, value } in edits {
+        let raw = source.get(span.clone()).ok_or("Invalid TOML value span")?;
+        let delimiter = ["\"\"\"", "'''", "\"", "'"]
+            .into_iter()
+            .find(|delimiter| raw.starts_with(delimiter) && raw.ends_with(delimiter))
+            .ok_or("TOML version is missing its string delimiters")?;
+        source.replace_range(span, &format!("{delimiter}{value}{delimiter}"));
+    }
+    // Validate the resulting manifest even when it used less common TOML string forms.
+    Document::parse(&source).map_err(|error| error.to_string())?;
+    Ok(source)
+}
+
+fn edit_dependency_group(
+    group: &dyn TableLike,
+    versions: &BTreeMap<&str, &str>,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    for (name, item) in group.iter() {
+        let settings = item.as_table_like();
+        let actual_name = settings
+            .and_then(|settings| settings.get("package").and_then(Item::as_str))
+            .unwrap_or(name);
+        let Some(new) = versions.get(actual_name) else {
+            continue;
+        };
+        let version = if let Some(settings) = settings {
+            if settings.get("git").is_some()
+                || settings
+                    .get("registry")
+                    .and_then(Item::as_str)
+                    .is_some_and(|registry| registry != "crates-io")
+            {
+                continue;
+            }
+            settings.get("version")
+        } else {
+            Some(item)
+        };
+        if let Some((item, current)) =
+            version.and_then(|item| item.as_str().map(|value| (item, value)))
+        {
+            edit_value(item, current, &format!("={new}"), edits)?;
+        }
+    }
+    Ok(())
+}
+
+fn edit_dependencies(
+    document: &Document<String>,
+    versions: &BTreeMap<&str, &str>,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    let root: &dyn TableLike = document.as_table();
+    let targets = table(root, "target")
+        .into_iter()
+        .flat_map(TableLike::iter)
+        .filter_map(|(_, target)| target.as_table_like());
+    for scope in std::iter::once(root).chain(targets) {
+        for group in DEPENDENCY_GROUPS {
+            if let Some(group) = table(scope, group) {
+                edit_dependency_group(group, versions, edits)?;
+            }
+        }
+    }
+    for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
+        if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
+            edit_dependency_group(group, versions, edits)?;
+        }
+    }
+    Ok(())
+}
+
+fn versions(plan: &ReleasePlan) -> BTreeMap<&str, &str> {
+    plan.crates
+        .iter()
+        .map(|package| (package.name.as_str(), package.new.as_str()))
+        .collect()
+}
+
+type ManifestUpdates = BTreeMap<String, String>;
+
+fn prism_updates(
+    root: &Path,
+    metadata: &Metadata,
+    plan: &ReleasePlan,
+) -> Result<ManifestUpdates, String> {
+    let mut packages = BTreeMap::new();
+    let mut workspace_release = None;
+    for package in metadata.publishable() {
+        let actual = metadata.relative_manifest(package)?;
+        let release = plan
+            .crates
+            .iter()
+            .find(|release| release.name == package.name && release.manifest == actual)
+            .ok_or_else(|| format!("Unplanned Prism workspace crate {}", package.name))?;
+        if package.version != release.old && package.version != release.new {
+            return Err(format!(
+                "{} has unexpected version {}",
+                package.name, package.version
+            ));
+        }
+        let document = read_manifest(&root.join(&actual))?;
+        if package_version(&document, false)
+            .and_then(Item::as_table_like)
+            .and_then(|version| version.get("workspace"))
+            .and_then(Item::as_bool)
+            == Some(true)
+        {
+            let bump = (release.old.as_str(), release.new.as_str());
+            if workspace_release
+                .replace(bump)
+                .is_some_and(|previous| previous != bump)
+            {
+                return Err("Inconsistent inherited Prism release versions".into());
+            }
+        } else {
+            packages.insert(actual, (release.old.as_str(), release.new.as_str()));
+        }
+    }
+    if metadata.publishable().count() != plan.crates.len() {
+        return Err("Prism publishable package inventory changed".into());
+    }
+    let runtime = plan
+        .crates
+        .iter()
+        .find(|package| package.name == PRISM_RUNTIME && package.new == plan.prism_version)
+        .ok_or("Missing planned Prism runtime version")?;
+    let server = metadata
+        .packages
+        .iter()
+        .find(|package| package.name == PRISM_SERVER)
+        .ok_or("Missing Prism server package")?;
+    packages.insert(
+        metadata.relative_manifest(server)?,
+        (&runtime.old, &runtime.new),
+    );
+
+    let versions = versions(plan);
+    let mut updates = BTreeMap::new();
+    for manifest in metadata.manifests()? {
+        let document = read_manifest(&root.join(&manifest))?;
+        let mut edits = Vec::new();
+        if let Some((old, new)) = packages.get(&manifest) {
+            edit_package(&document, false, old, new, &mut edits)?;
+        }
+        if manifest == ROOT_MANIFEST
+            && let Some((old, new)) = workspace_release
+        {
+            edit_package(&document, true, old, new, &mut edits)?;
+        }
+        edit_dependencies(&document, &versions, &mut edits)?;
+        if !edits.is_empty() {
+            updates.insert(manifest, rewrite(document, edits)?);
+        }
+    }
+    Ok(updates)
+}
+
+fn runner_updates(
+    root: &Path,
+    metadata: &Metadata,
+    plan: &ReleasePlan,
+) -> Result<ManifestUpdates, String> {
+    let versions = versions(plan);
+    let mut updates = BTreeMap::new();
+    for manifest in metadata.manifests()? {
+        let document = read_manifest(&root.join(&manifest))?;
+        let mut edits = Vec::new();
+        if manifest == ROOT_MANIFEST {
+            let (item, current) = required_version(&document, true)?;
+            if current != plan.runner_version && next_patch(current)? != plan.runner_version {
+                return Err(format!("Unexpected Runner workspace version {current}"));
+            }
+            edit_value(item, current, &plan.runner_version, &mut edits)?;
+        }
+        edit_dependencies(&document, &versions, &mut edits)?;
+        if !edits.is_empty() {
+            updates.insert(manifest, rewrite(document, edits)?);
+        }
+    }
+    Ok(updates)
+}
+
+fn write_updates(root: &Path, updates: ManifestUpdates) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for (manifest, content) in updates {
+        let path = root.join(&manifest);
+        fs::write(&path, content).map_err(|error| format!("{}: {error}", path.display()))?;
+        changed.push(manifest);
+    }
+    Ok(changed)
+}
+
+pub(super) fn edit_prism(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>, String> {
+    write_updates(root, prism_updates(root, &Metadata::read(root)?, plan)?)
+}
+
+pub(super) fn edit_runner(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>, String> {
+    write_updates(root, runner_updates(root, &Metadata::read(root)?, plan)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_only_the_selected_toml_values() -> Result<(), String> {
+        let original = concat!(
+            "[package]\r\nversion = '0.1.9' # release version\r\n",
+            "[workspace.dependencies]\r\n",
+            "bonsai-ternary = { version = \"=0.1.9\", path = 'tools/ternary' }\r\n",
+            "bonsai-windows-process = '=0.1.9'\r\n",
+            "[target.'cfg(windows)'.build-dependencies.alias]\r\n",
+            "package = 'bonsai-ternary'\r\nversion = '0.1.9' # pin\r\n",
+            "[dev-dependencies]\r\nbonsai-ternary.workspace = true\r\n",
+            "[patch.crates-io]\r\nbonsai-ternary = { path = 'tools/ternary' }\r\n",
+        );
+        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let mut edits = Vec::new();
+        edit_package(&document, false, "0.1.9", "0.1.10", &mut edits)?;
+        edit_dependencies(
+            &document,
+            &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
+            &mut edits,
+        )?;
+        assert_eq!(edits.len(), 3);
+        assert_eq!(
+            rewrite(document, edits)?,
+            original
+                .replace("'0.1.9' # release", "'0.1.10' # release")
+                .replace("\"=0.1.9\"", "\"=0.1.10\"")
+                .replace("'0.1.9' # pin", "'=0.1.10' # pin")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn increments_only_stable_patch_versions() {
+        assert_eq!(next_patch("0.1.9"), Ok("0.1.10".into()));
+        for invalid in ["0.1", "0.01.1", "0.1.2-rc1", "0.1.18446744073709551615"] {
+            assert!(next_patch(invalid).is_err(), "{invalid}");
+        }
+    }
+}

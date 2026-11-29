@@ -1,0 +1,588 @@
+//! Dispatch and verify the source-bound Prism and Runner release workflows.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+use bonsai_native_hash::hash_bytes;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::super::release_prerequisites::{
+    REPOSITORY, Run, Runs, WORKFLOWS, check_workflow, latest_main_push, main_push_route,
+};
+use super::{capture, run};
+use crate::Result;
+
+const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
+const EVENT: &str = "workflow_dispatch";
+const READBACK_ATTEMPTS: usize = 12;
+const VISIBILITY_INTERVAL: Duration = Duration::from_secs(5);
+const RUN_INTERVAL: Duration = Duration::from_secs(20);
+const MANIFEST: &str = "release-manifest.json";
+const CHECKSUMS: &str = "SHA256SUMS.txt";
+
+struct Workflow<'a> {
+    root: &'a Path,
+    revision: &'a str,
+    repository: &'static str,
+    file: &'static str,
+    title: String,
+}
+
+impl Workflow<'_> {
+    fn api<T: DeserializeOwned>(&self, route: &str) -> Result<T> {
+        let endpoint = format!("repos/{}/{route}", self.repository);
+        let output = capture(
+            self.root,
+            "gh",
+            &["api", "--hostname", "github.com", &endpoint],
+        )?;
+        serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))
+    }
+
+    fn require_main(&self) -> Result<()> {
+        let main: Value = self.api("git/ref/heads/main")?;
+        if main["ref"] != "refs/heads/main"
+            || main["object"]["type"] != "commit"
+            || main["object"]["sha"] != self.revision
+        {
+            return Err(format!(
+                "{} remote main has moved from {}.",
+                self.repository, self.revision
+            ));
+        }
+        Ok(())
+    }
+
+    fn existing_run(&self) -> Result<Option<Run>> {
+        let route = format!(
+            "actions/workflows/{}/runs?branch=main&event={EVENT}&head_sha={}&per_page=100",
+            self.file, self.revision
+        );
+        let Runs {
+            total_count,
+            workflow_runs,
+        } = self.api(&route)?;
+        if total_count != workflow_runs.len() {
+            return Err(format!(
+                "{} workflow run inventory is incomplete.",
+                self.file
+            ));
+        }
+        let mut matching = None;
+        for run in workflow_runs {
+            run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
+            let title = run
+                .display_title
+                .as_deref()
+                .ok_or("Dispatched workflow run has no title.")?;
+            if title == self.title && matching.replace(run).is_some() {
+                return Err(format!(
+                    "Multiple {} runs match {} at {}.",
+                    self.file, self.title, self.revision
+                ));
+            }
+        }
+        Ok(matching)
+    }
+
+    fn dispatch(&self, inputs: &[&str]) -> Result<Run> {
+        let mut args = vec![
+            "workflow",
+            "run",
+            self.file,
+            "--repo",
+            self.repository,
+            "--ref",
+            "main",
+        ];
+        for input in inputs {
+            args.extend(["-f", input]);
+        }
+        let dispatch = run(self.root, "gh", &args);
+        // Reconcile ambiguous CLI failures before allowing a subsequent invocation.
+        for attempt in 1..=READBACK_ATTEMPTS {
+            if let Some(run) = self.existing_run()? {
+                return Ok(run);
+            }
+            if attempt < READBACK_ATTEMPTS {
+                thread::sleep(VISIBILITY_INTERVAL);
+            }
+        }
+        dispatch?;
+        Err(format!(
+            "GitHub has not made the dispatched {} run visible. Check Actions before resuming.",
+            self.file
+        ))
+    }
+
+    fn wait(&self, mut run: Run) -> Result<()> {
+        let id = run.id;
+        let repo = self.repository;
+        note(&format!(
+            "{} run https://github.com/{repo}/actions/runs/{id}",
+            self.title
+        ))?;
+        loop {
+            match run.succeeded() {
+                Ok(true) => return Ok(()),
+                Ok(false) => thread::sleep(RUN_INTERVAL),
+                Err(error) => {
+                    return Err(format!(
+                        "{error} Inspect and recover that run with gh run rerun {id} --failed --repo {repo}."
+                    ));
+                }
+            }
+            run = self.api(&format!("actions/runs/{id}"))?;
+            run.verify_identity(repo, self.file, self.revision, EVENT)?;
+            if run.id != id || run.display_title.as_deref() != Some(&self.title) {
+                return Err("GitHub workflow run identity changed while waiting.".into());
+            }
+        }
+    }
+}
+
+struct Release<'a> {
+    workflow: Workflow<'a>,
+    version: &'a str,
+    tag: String,
+}
+
+struct Asset<'a> {
+    bytes: u64,
+    sha256: &'a str,
+}
+
+impl Release<'_> {
+    fn require_tag(&self) -> Result<()> {
+        let reference: Value = self.workflow.api(&format!("git/ref/tags/{}", self.tag))?;
+        if reference["ref"] != format!("refs/tags/{}", self.tag) {
+            return Err("GitHub returned a different Runner tag.".into());
+        }
+        let mut object = reference["object"].clone();
+        for _ in 0..8 {
+            match (object["type"].as_str(), object["sha"].as_str()) {
+                (Some("commit"), Some(sha)) if sha == self.workflow.revision => return Ok(()),
+                (Some("tag"), Some(sha)) if is_lower_hex(sha, 40) => {
+                    let annotated: Value = self.workflow.api(&format!("git/tags/{sha}"))?;
+                    if annotated["sha"] != sha {
+                        break;
+                    }
+                    object = annotated["object"].clone();
+                }
+                _ => break,
+            }
+        }
+        Err(format!(
+            "Runner tag {} does not identify {}.",
+            self.tag, self.workflow.revision
+        ))
+    }
+
+    fn wait_for_prerequisites(&self) -> Result<()> {
+        let revision = self.workflow.revision;
+        let mut missing = [0; WORKFLOWS.len()];
+        loop {
+            let mut ready = true;
+            for (workflow, missing) in WORKFLOWS.into_iter().zip(&mut missing) {
+                let response = self.workflow.api(&main_push_route(workflow, revision))?;
+                if let Some(run) = latest_main_push(response, workflow, revision)? {
+                    *missing = 0;
+                    ready &= run.succeeded()?;
+                } else {
+                    *missing += 1;
+                    if *missing == READBACK_ATTEMPTS {
+                        return Err(format!(
+                            "No {workflow} main-push run for {revision}. Resume after GitHub records it."
+                        ));
+                    }
+                    ready = false;
+                }
+            }
+            if ready {
+                for workflow in WORKFLOWS {
+                    let verdict =
+                        check_workflow(workflow, revision, &mut |route| self.workflow.api(route))?;
+                    note(&verdict)?;
+                }
+                return Ok(());
+            }
+            let interval = if missing.iter().any(|count| *count > 0) {
+                VISIBILITY_INTERVAL
+            } else {
+                RUN_INTERVAL
+            };
+            thread::sleep(interval);
+        }
+    }
+
+    fn release_object(&self) -> Result<Option<Value>> {
+        let endpoint = format!("repos/{REPOSITORY}/releases?per_page=100");
+        let selector = format!(r#".[] | select(.tag_name == "{}") | .id"#, self.tag);
+        let output = capture(
+            self.workflow.root,
+            "gh",
+            &[
+                "api",
+                "--hostname",
+                "github.com",
+                &endpoint,
+                "--paginate",
+                "--jq",
+                &selector,
+            ],
+        )?;
+        let mut ids = output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        let Some(id) = ids.next() else {
+            return Ok(None);
+        };
+        let id: u64 = id.parse().map_err(|_| "Invalid Runner release ID.")?;
+        if id == 0 || ids.next().is_some() {
+            return Err("Invalid or duplicate Runner release ID.".into());
+        }
+        let release: Value = self.workflow.api(&format!("releases/{id}"))?;
+        if release["id"] != id || release["tag_name"] != self.tag || !release["draft"].is_boolean()
+        {
+            return Err("Runner release catalog and release object disagree.".into());
+        }
+        Ok(Some(release))
+    }
+
+    fn read_metadata(&self, name: &str, asset: &Asset<'_>) -> Result<String> {
+        if asset.bytes > 128 * 1024 {
+            return Err(format!(
+                "Runner release metadata asset {name} is oversized."
+            ));
+        }
+        let output = capture(
+            self.workflow.root,
+            "gh",
+            &[
+                "release",
+                "download",
+                &self.tag,
+                "--repo",
+                REPOSITORY,
+                "--pattern",
+                name,
+                "--output",
+                "-",
+            ],
+        )?;
+        let bytes = u64::try_from(output.len()).map_err(|error| error.to_string())?;
+        let sha256 = hash_bytes(output.as_bytes()).map_err(|error| error.to_string())?;
+        if bytes != asset.bytes || hex::encode(sha256) != asset.sha256 {
+            return Err(format!(
+                "Runner release metadata asset {name} differs from its GitHub digest."
+            ));
+        }
+        Ok(output)
+    }
+
+    fn verify_published(&self, release: &Value, run_id: Option<u64>) -> Result<()> {
+        let revision = self.workflow.revision;
+        let url = format!("https://github.com/{REPOSITORY}/releases/tag/{}", self.tag);
+        let notes = format!(
+            "See the [application guide](https://github.com/{REPOSITORY}/blob/{revision}/README.md) for features, setup and qualification status."
+        );
+        if release["tag_name"] != self.tag
+            || release["target_commitish"] != revision
+            || release["name"] != format!("Snapdragon Bonsai Runner {}", self.tag)
+            || release["html_url"] != url
+            || release["body"] != notes
+            || release["draft"] != false
+            || release["prerelease"] != true
+            || release["published_at"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(
+                "Published Runner release differs from its expected tag, source or metadata."
+                    .into(),
+            );
+        }
+        let executable = format!("SnapdragonBonsaiRunner-{}-windows-arm64.exe", self.version);
+        let expected = [executable.as_str(), CHECKSUMS, MANIFEST];
+        let mut contents = BTreeMap::new();
+        let mut ids = BTreeSet::new();
+        let assets = release["assets"]
+            .as_array()
+            .ok_or("Missing Runner release assets.")?;
+        for asset in assets {
+            let name = asset["name"]
+                .as_str()
+                .ok_or("Missing Runner release asset name.")?;
+            let id = asset["id"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or("Missing Runner release asset ID.")?;
+            let bytes = asset["size"]
+                .as_u64()
+                .filter(|size| *size > 0)
+                .ok_or("Missing Runner release asset size.")?;
+            let digest = asset["digest"]
+                .as_str()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .filter(|digest| is_lower_hex(digest, 64))
+                .ok_or("Missing Runner release asset digest.")?;
+            if !expected.contains(&name)
+                || !ids.insert(id)
+                || asset["state"] != "uploaded"
+                || asset["browser_download_url"]
+                    != format!(
+                        "https://github.com/{REPOSITORY}/releases/download/{}/{name}",
+                        self.tag
+                    )
+                || contents
+                    .insert(
+                        name,
+                        Asset {
+                            bytes,
+                            sha256: digest,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(format!("Invalid Runner release asset {name}."));
+            }
+        }
+        let executable_asset = contents
+            .get(executable.as_str())
+            .ok_or("Missing Runner executable asset.")?;
+        let manifest_asset = contents
+            .get(MANIFEST)
+            .ok_or("Missing Runner release manifest asset.")?;
+        let checksums_asset = contents
+            .get(CHECKSUMS)
+            .ok_or("Missing Runner release checksums asset.")?;
+        let manifest: Value = serde_json::from_str(&self.read_metadata(MANIFEST, manifest_asset)?)
+            .map_err(|error| format!("Runner release manifest: {error}"))?;
+        let checksums = self.read_metadata(CHECKSUMS, checksums_asset)?;
+        self.verify_manifest(&manifest, &executable, executable_asset, run_id)?;
+        if checksums
+            != format!(
+                "{}  {executable}\n{}  {MANIFEST}\n",
+                executable_asset.sha256, manifest_asset.sha256
+            )
+        {
+            return Err(
+                "Runner release checksums do not match the manifest and executable digests.".into(),
+            );
+        }
+        note(&format!("Published Runner {} at {url}", self.tag))
+    }
+
+    fn verify_manifest(
+        &self,
+        manifest: &Value,
+        executable: &str,
+        asset: &Asset<'_>,
+        run_id: Option<u64>,
+    ) -> Result<()> {
+        let prefix = format!("https://github.com/{REPOSITORY}/actions/runs/");
+        let manifest_run = manifest["runUrl"]
+            .as_str()
+            .and_then(|url| url.strip_prefix(&prefix))
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id > 0);
+        let inventory = manifest["assets"]
+            .as_array()
+            .filter(|assets| assets.len() == 1)
+            .ok_or("Runner manifest executable inventory is incomplete.")?;
+        let executable_entry = &inventory[0];
+        if manifest["schemaVersion"] != 1
+            || manifest["distribution"] != "portable-executable"
+            || manifest["version"] != self.version
+            || manifest["tag"] != self.tag
+            || manifest["sourceRevision"] != self.workflow.revision
+            || manifest["target"] != "aarch64-pc-windows-msvc"
+            || manifest_run.is_none()
+            || run_id.is_some_and(|run_id| Some(run_id) != manifest_run)
+            || executable_entry["name"] != executable
+            || executable_entry["bytes"] != asset.bytes
+            || executable_entry["sha256"] != asset.sha256
+        {
+            return Err(
+                "Runner release manifest differs from the expected source or executable.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn watch_release(&self, run: Run) -> Result<()> {
+        let id = run.id;
+        self.workflow.wait(run)?;
+        let release = self
+            .release_object()?
+            .ok_or("Successful Runner run has no visible release.")?;
+        self.require_tag()?;
+        self.verify_published(&release, Some(id))
+    }
+}
+
+fn is_lower_hex(text: &str, length: usize) -> bool {
+    crate::impact::workspace::is_lower_hex(text, length)
+}
+
+fn note(message: &str) -> Result<()> {
+    writeln!(std::io::stdout().lock(), "{message}").map_err(|error| error.to_string())
+}
+
+fn verify_source_identity(revision: &str, version: &str) -> Result<()> {
+    let parts: Vec<_> = version.split('.').collect();
+    if !is_lower_hex(revision, 40)
+        || parts.len() != 3
+        || parts.iter().any(|part| {
+            part.parse::<u64>().is_err()
+                || (part.len() > 1 && part.starts_with('0'))
+                || !part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return Err("Release requires a canonical version and full source SHA.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn release_runner(root: &Path, revision: &str, version: &str) -> Result<()> {
+    verify_source_identity(revision, version)?;
+    let tag = format!("v{version}");
+    let release = Release {
+        workflow: Workflow {
+            root,
+            revision,
+            repository: REPOSITORY,
+            file: "release.yml",
+            title: format!("Windows ARM64 release {tag}"),
+        },
+        version,
+        tag,
+    };
+    release.require_tag()?;
+    let existing = release.release_object()?;
+    if let Some(existing) = &existing
+        && existing["draft"] == false
+    {
+        return release.verify_published(existing, None);
+    }
+    if let Some(run) = release.workflow.existing_run()? {
+        return release.watch_release(run);
+    }
+    if existing.is_some() {
+        return Err("Runner release already has a draft. Recover publication from its original workflow run.".into());
+    }
+    release.workflow.require_main()?;
+    note(&format!(
+        "Waiting for Runner main-push release prerequisites at {revision}"
+    ))?;
+    release.wait_for_prerequisites()?;
+    release.workflow.require_main()?;
+    release.require_tag()?;
+    if let Some(run) = release.workflow.existing_run()? {
+        return release.watch_release(run);
+    }
+    if release.release_object()?.is_some() {
+        return Err(
+            "A Runner release appeared while waiting for prerequisites. Resume to verify it."
+                .into(),
+        );
+    }
+    let run = release
+        .workflow
+        .dispatch(&[&format!("tag={}", release.tag), "prerelease=true"])?;
+    release.watch_release(run)
+}
+
+pub(super) fn publish_prism(root: &Path, revision: &str, version: &str) -> Result<()> {
+    verify_source_identity(revision, version)?;
+    let workflow = Workflow {
+        root,
+        revision,
+        repository: PRISM_REPOSITORY,
+        file: "publish-crates.yml",
+        title: format!("Publish Prism crates {version}"),
+    };
+    let existing = {
+        // GitHub can take a short time to register this workflow on its first push.
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match workflow.existing_run() {
+                Err(error) if error.contains("HTTP 404") && attempts < READBACK_ATTEMPTS => {
+                    thread::sleep(VISIBILITY_INTERVAL);
+                }
+                result => break result?,
+            }
+        }
+    };
+    let run = if let Some(run) = existing {
+        run
+    } else {
+        workflow.require_main()?;
+        workflow.dispatch(&[
+            &format!("expected_revision={revision}"),
+            &format!("version={version}"),
+        ])?
+    };
+    workflow.wait(run)?;
+    note(&format!("Published Prism {version} crates from {revision}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn release_manifest_binds_source_run_and_executable() -> Result<()> {
+        let revision = "a".repeat(40);
+        let version = "0.3.14";
+        let release = Release {
+            workflow: Workflow {
+                root: Path::new("."),
+                revision: &revision,
+                repository: REPOSITORY,
+                file: "release.yml",
+                title: "Windows ARM64 release v0.3.14".into(),
+            },
+            version,
+            tag: "v0.3.14".into(),
+        };
+        let executable = "SnapdragonBonsaiRunner-0.3.14-windows-arm64.exe";
+        let digest = "b".repeat(64);
+        let asset = Asset {
+            bytes: 100,
+            sha256: &digest,
+        };
+        let manifest = json!({
+            "schemaVersion": 1, "distribution": "portable-executable", "version": version,
+            "tag": "v0.3.14", "sourceRevision": revision, "target": "aarch64-pc-windows-msvc",
+            "runUrl": format!("https://github.com/{REPOSITORY}/actions/runs/89"),
+            "assets": [{"name": executable, "bytes": 100, "sha256": digest}]
+        });
+        release.verify_manifest(&manifest, executable, &asset, Some(89))?;
+        assert!(
+            release
+                .verify_manifest(&manifest, executable, &asset, Some(90))
+                .is_err()
+        );
+        let mut wrong_source = manifest.clone();
+        wrong_source["sourceRevision"] = json!("c".repeat(40));
+        assert!(
+            release
+                .verify_manifest(&wrong_source, executable, &asset, None)
+                .is_err()
+        );
+        let mut wrong_asset = manifest;
+        wrong_asset["assets"][0]["sha256"] = json!("c".repeat(64));
+        assert!(
+            release
+                .verify_manifest(&wrong_asset, executable, &asset, None)
+                .is_err()
+        );
+        Ok(())
+    }
+}
