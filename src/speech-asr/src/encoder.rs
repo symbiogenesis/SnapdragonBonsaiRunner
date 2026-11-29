@@ -258,6 +258,15 @@ pub struct Block {
 }
 
 impl Block {
+    pub(super) fn repack_q8_0_if_aligned(&mut self) {
+        self.query.weights.repack_q8_0_if_aligned();
+        self.key.weights.repack_q8_0_if_aligned();
+        self.value.weights.repack_q8_0_if_aligned();
+        self.attention_out.weights.repack_q8_0_if_aligned();
+        self.ffn_in.weights.repack_q8_0_if_aligned();
+        self.ffn_out.weights.repack_q8_0_if_aligned();
+    }
+
     pub(super) fn repack_q4_k_if_aligned(&mut self) {
         self.query.weights.repack_q4_k_if_aligned();
         self.key.weights.repack_q4_k_if_aligned();
@@ -441,11 +450,15 @@ impl Encoder {
         weights.output_in.validate(c.hidden, c.hidden)?;
         weights.output_out.validate(c.hidden, c.output)?;
         weights.convolution_out.repack_q4_k_if_aligned();
+        weights.convolution_out.repack_q8_0_if_aligned();
         for block in &mut weights.blocks {
             block.repack_q4_k_if_aligned();
+            block.repack_q8_0_if_aligned();
         }
         weights.output_in.weights.repack_q4_k_if_aligned();
+        weights.output_in.weights.repack_q8_0_if_aligned();
         weights.output_out.weights.repack_q4_k_if_aligned();
+        weights.output_out.weights.repack_q8_0_if_aligned();
         let sinusoids = build_sinusoids(layout.rows_per_chunk, c.hidden)?;
         Ok(Self {
             config,
@@ -1871,6 +1884,92 @@ mod wave5_tests {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
         );
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[test]
+    fn encoder_new_repacks_aligned_q8_projections() -> io::Result<()> {
+        let cfg = Config {
+            mel_bins: 32,
+            channels: 8,
+            hidden: 32,
+            heads: 4,
+            intermediate: 64,
+            output: 32,
+            window: 8,
+            max_positions: 256,
+        };
+        let make_q8 = |in_w: usize, out_w: usize, seed: usize| -> io::Result<Projection> {
+            let blocks = in_w / 32;
+            let mut raw = vec![0_u8; out_w * blocks * 34];
+            for (blk_idx, block) in raw.chunks_exact_mut(34).enumerate() {
+                block[0..2].copy_from_slice(&0x3555_u16.to_le_bytes());
+                for (i, byte) in block[2..].iter_mut().enumerate() {
+                    let v = i8::try_from(((blk_idx * 5 + i * 3 + seed) % 39).cast_signed() - 19)
+                        .unwrap_or(0);
+                    *byte = v.cast_unsigned();
+                }
+            }
+            Projection::q8(in_w, out_w, raw)
+        };
+        let make_linear_f32 = |in_w: usize, out_w: usize| -> io::Result<Linear> {
+            Ok(Linear {
+                weights: Projection::f32(in_w, out_w, vec![0.03125; in_w * out_w])?,
+                bias: vec![0.0; out_w],
+            })
+        };
+        let make_linear_q8 = |in_w: usize, out_w: usize, seed: usize| -> io::Result<Linear> {
+            Ok(Linear {
+                weights: make_q8(in_w, out_w, seed)?,
+                bias: vec![0.0; out_w],
+            })
+        };
+        let make_norm = |w: usize| Norm {
+            weight: vec![1.0; w],
+            bias: vec![0.0; w],
+        };
+        let weights = Weights {
+            convolutions: [
+                make_linear_f32(9, 8)?,
+                make_linear_f32(9 * 8, 8)?,
+                make_linear_f32(9 * 8, 8)?,
+            ],
+            convolution_out: make_q8(32, 32, 1)?,
+            blocks: vec![Block {
+                attention_norm: make_norm(32),
+                ffn_norm: make_norm(32),
+                query: make_q8(32, 32, 2).map(|weights| Linear {
+                    weights,
+                    bias: vec![0.0; 32],
+                })?,
+                key: make_linear_q8(32, 32, 3)?,
+                value: make_linear_q8(32, 32, 4)?,
+                attention_out: make_linear_q8(32, 32, 5)?,
+                ffn_in: make_linear_q8(32, 64, 6)?,
+                ffn_out: make_linear_q8(64, 32, 7)?,
+            }],
+            output_norm: make_norm(32),
+            output_in: make_linear_q8(32, 32, 8)?,
+            output_out: make_linear_q8(32, 32, 9)?,
+        };
+        let enc = Encoder::new(cfg, weights)?;
+        let has_dotprod = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
+        let b0 = &enc.weights.blocks[0];
+        for proj in [
+            &enc.weights.convolution_out,
+            &b0.query.weights,
+            &b0.key.weights,
+            &b0.value.weights,
+            &b0.attention_out.weights,
+            &b0.ffn_in.weights,
+            &b0.ffn_out.weights,
+            &enc.weights.output_in.weights,
+            &enc.weights.output_out.weights,
+        ] {
+            assert_eq!(proj.is_repacked_q8_0_8(), has_dotprod);
+            assert_eq!(proj.is_raw_q8_0(), !has_dotprod);
+        }
         Ok(())
     }
 }

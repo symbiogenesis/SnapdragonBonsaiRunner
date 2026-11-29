@@ -25,11 +25,13 @@ pub(super) fn simd_level() -> Level {
     *SIMD_LEVEL.get_or_init(Level::new)
 }
 
-/// Borrowed weight slice for row-major `F32`, `Q8_0`, `Q4_K`, repacked `Q4_K`, or `Q6_K` matrices.
+/// Borrowed weight slice for row-major `F32`, `Q8_0`, repacked `Q8_0`, `Q4_K`, repacked `Q4_K`, or `Q6_K` matrices.
 #[derive(Clone, Copy)]
 pub(super) enum WeightSlice<'a> {
     Float(&'a [f32]),
     Q8(&'a [u8]),
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    RepackedQ8_0_8(&'a [u8]),
     Q4K(&'a [u8]),
     #[cfg(all(windows, feature = "rust-qualification"))]
     RepackedQ4K8(&'a [u8]),
@@ -950,7 +952,7 @@ fn single_rows_simd<S: Simd>(
             }
         }
         #[cfg(all(windows, feature = "rust-qualification"))]
-        WeightSlice::RepackedQ4K8(_) => {}
+        WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
         WeightSlice::Q6K(data) => {
             let row_bytes = width / 256 * 210;
             for dst in out.as_chunks_mut::<4>().0 {
@@ -992,15 +994,22 @@ fn run_single_rows_quant<A>(
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
-fn run_single_rows_repacked_q4_k(
-    caps: Arm64QuantCaps,
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Executes repacked 8-row quantized decode strips with optional 8-row tail alignment."
+)]
+fn run_single_rows_repacked8<A>(
     data: &[u8],
     width: usize,
+    block_elems: usize,
+    strip_block_bytes: usize,
     start_row: usize,
-    act: &[Q8_KActBlock],
+    act: &[A],
     out: &mut [f32],
+    dot_strips: impl Fn(&[u8], usize, usize, &[A], &mut [f32]),
+    dot_strip: impl Fn(&[u8], &[A]) -> [f32; 8],
 ) {
-    let strip_bytes = (width / quant_kernels::QK_K) * quant_kernels::Q4_K_REPACK8_BLOCK_BYTES;
+    let strip_bytes = (width / block_elems) * strip_block_bytes;
     let mut idx = 0_usize;
     while idx < out.len() {
         let abs_row = start_row + idx;
@@ -1009,24 +1018,47 @@ fn run_single_rows_repacked_q4_k(
         if lane == 0 && out.len() - idx >= 8 {
             let strip_count = (out.len() - idx) / 8;
             let take = strip_count * 8;
-            // RepackedQ4K8 scales are validated finite at load time in decoder.rs and repack_q4_k_8rows.
-            quant_kernels::dot_q4_k_repacked8_finite_scales_strips(
-                caps,
-                data,
-                strip_idx,
-                strip_count,
-                act,
-                &mut out[idx..idx + take],
-            );
+            dot_strips(data, strip_idx, strip_count, act, &mut out[idx..idx + take]);
             idx += take;
             continue;
         }
         let strip = &data[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
-        let vals = quant_kernels::dot_q4_k_repacked8(caps, strip, act);
+        let vals = dot_strip(strip, act);
         let take = (8 - lane).min(out.len() - idx);
         out[idx..idx + take].copy_from_slice(&vals[lane..lane + take]);
         idx += take;
     }
+}
+
+#[cfg(all(test, windows, feature = "rust-qualification"))]
+fn run_single_rows_repacked_q4_k(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    width: usize,
+    start_row: usize,
+    act: &[Q8_KActBlock],
+    out: &mut [f32],
+) {
+    run_single_rows_repacked8(
+        data,
+        width,
+        quant_kernels::QK_K,
+        quant_kernels::Q4_K_REPACK8_BLOCK_BYTES,
+        start_row,
+        act,
+        out,
+        |d, strip_idx, strip_count, a, o| {
+            quant_kernels::dot_q4_k_repacked8_finite_scales_strips(
+                caps,
+                d,
+                strip_idx,
+                strip_count,
+                a,
+                o,
+            );
+        },
+        |strip, a| quant_kernels::dot_q4_k_repacked8(caps, strip, a),
+    );
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
@@ -1092,7 +1124,10 @@ fn with_decode_act_buffers<'a>(
 #[inline(always)]
 const fn quant_row_align(data: WeightSlice<'_>) -> usize {
     match data {
-        WeightSlice::Q8(_) | WeightSlice::RepackedQ4K8(_) | WeightSlice::Q6K(_) => 8,
+        WeightSlice::Q8(_)
+        | WeightSlice::RepackedQ8_0_8(_)
+        | WeightSlice::RepackedQ4K8(_)
+        | WeightSlice::Q6K(_) => 8,
         WeightSlice::Q4K(_) | WeightSlice::Float(_) => 4,
     }
 }
@@ -1151,10 +1186,31 @@ fn single_rows_quant_arm64(
             act_q8_0,
             out,
             |d, sr, sc, a, o| {
-                quant_kernels::dot_q8_0_8rows_finite_scales_strips(caps, d, sr, sc, a, o)
+                quant_kernels::dot_q8_0_16rows_finite_scales_strips(caps, d, sr, sc, a, o)
             },
             |rows, a| quant_kernels::dot_q8_0_4rows(caps, rows, a),
             |row, a| quant_kernels::dot_q8_0_row(caps, row, a),
+        ),
+        WeightSlice::RepackedQ8_0_8(data) => run_single_rows_repacked8(
+            data,
+            width,
+            quant_kernels::Q8_0_BLOCK_ELEMENTS,
+            quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES,
+            start_row,
+            act_q8_0,
+            out,
+            |d, strip_idx, strip_count, a, o| {
+                // RepackedQ8_0_8 scales are validated finite at load time in decoder.rs and repack_q8_0_8rows.
+                quant_kernels::dot_repacked_q8_0_16_finite_scales_strips(
+                    caps,
+                    d,
+                    strip_idx,
+                    strip_count,
+                    a,
+                    o,
+                );
+            },
+            |strip, a| quant_kernels::dot_repacked_q8_0_8_finite_scales(caps, strip, a),
         ),
         WeightSlice::Q4K(data) => run_single_rows_quant(
             data,
@@ -1165,9 +1221,27 @@ fn single_rows_quant_arm64(
             |rows, a| quant_kernels::dot_q4_k_4rows(caps, rows, a),
             |row, a| quant_kernels::dot_q4_k_row(caps, row, a),
         ),
-        WeightSlice::RepackedQ4K8(data) => {
-            run_single_rows_repacked_q4_k(caps, data, width, start_row, act_q8_k, out);
-        }
+        WeightSlice::RepackedQ4K8(data) => run_single_rows_repacked8(
+            data,
+            width,
+            quant_kernels::QK_K,
+            quant_kernels::Q4_K_REPACK8_BLOCK_BYTES,
+            start_row,
+            act_q8_k,
+            out,
+            |d, strip_idx, strip_count, a, o| {
+                // RepackedQ4K8 scales are validated finite at load time in decoder.rs and repack_q4_k_8rows.
+                quant_kernels::dot_q4_k_repacked8_finite_scales_strips(
+                    caps,
+                    d,
+                    strip_idx,
+                    strip_count,
+                    a,
+                    o,
+                );
+            },
+            |strip, a| quant_kernels::dot_q4_k_repacked8(caps, strip, a),
+        ),
         WeightSlice::Q6K(data) => run_single_rows_quant8_strips(
             data,
             start_row,
@@ -2190,7 +2264,7 @@ fn batch_rows_simd<S: Simd>(
             }
         }
         #[cfg(all(windows, feature = "rust-qualification"))]
-        WeightSlice::RepackedQ4K8(_) => {}
+        WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
         WeightSlice::Q6K(data) => {
             let row_bytes = width / 256 * 210;
             for chunk in transposed_slice.chunks_exact_mut(4 * row_stride) {
@@ -2318,7 +2392,7 @@ fn activation_needs<'a>(weights: impl IntoIterator<Item = WeightMatrix<'a>>) -> 
     let mut needs_q8_k = false;
     for w in weights {
         match w.data {
-            WeightSlice::Q8(_) => needs_q8_0 = true,
+            WeightSlice::Q8(_) | WeightSlice::RepackedQ8_0_8(_) => needs_q8_0 = true,
             WeightSlice::Q4K(_) | WeightSlice::RepackedQ4K8(_) | WeightSlice::Q6K(_) => {
                 needs_q8_k = true;
             }
@@ -2672,7 +2746,89 @@ fn run_batch_rows_quant8<A>(
 #[cfg(all(windows, feature = "rust-qualification"))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "Executes repacked 8-row Q4_K batched GEMM with optional pre-packed Q8_KActPanel8s and tail tiles."
+    reason = "Executes repacked 8-row quantized batched GEMM with optional pre-packed SMMLA panels and tail tiles."
+)]
+fn run_batch_rows_repacked8<A>(
+    data: &[u8],
+    width: usize,
+    block_elems: usize,
+    strip_block_bytes: usize,
+    start_row: usize,
+    batch: usize,
+    act: &[A],
+    panel_count: usize,
+    transposed_slice: &mut [f32],
+    gemm_panels: impl Fn(&[u8], &mut [f32], usize),
+    gemm_8x8: impl Fn(&[u8], [&[A]; 8]) -> [[f32; 8]; 8],
+    gemm_8x4: impl Fn(&[u8], [&[A]; 4]) -> [[f32; 4]; 8],
+    gemm_8x2: impl Fn(&[u8], [&[A]; 2]) -> [[f32; 2]; 8],
+    dot_strip: impl Fn(&[u8], &[A]) -> [f32; 8],
+) {
+    let blocks = width / block_elems;
+    let strip_bytes = blocks * strip_block_bytes;
+    let rows_here = transposed_slice.len() / batch;
+    let mut row_idx = 0_usize;
+    while row_idx < rows_here {
+        let abs_row = start_row + row_idx;
+        let strip_idx = abs_row / 8;
+        let lane = abs_row % 8;
+        let strip = &data[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
+        let take = (8 - lane).min(rows_here - row_idx);
+        let mut t = 0_usize;
+        if panel_count > 0 && lane == 0 && take == 8 {
+            gemm_panels(strip, &mut transposed_slice[row_idx * batch..], batch);
+            t = panel_count * 8;
+        } else {
+            while t + 8 <= batch {
+                let acts: [&[A]; 8] =
+                    std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+                let tile = gemm_8x8(strip, acts);
+                for local_r in 0..take {
+                    let dst = &mut transposed_slice[(row_idx + local_r) * batch + t..];
+                    dst[..8].copy_from_slice(&tile[lane + local_r]);
+                }
+                t += 8;
+            }
+        }
+        if t + 4 <= batch {
+            let acts: [&[A]; 4] =
+                std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+            let tile = gemm_8x4(strip, acts);
+            for local_r in 0..take {
+                let dst = &mut transposed_slice[(row_idx + local_r) * batch + t..];
+                dst[..4].copy_from_slice(&tile[lane + local_r]);
+            }
+            t += 4;
+        }
+        if t + 2 <= batch {
+            let tile = gemm_8x2(
+                strip,
+                [
+                    &act[t * blocks..(t + 1) * blocks],
+                    &act[(t + 1) * blocks..(t + 2) * blocks],
+                ],
+            );
+            for local_r in 0..take {
+                let base = (row_idx + local_r) * batch + t;
+                transposed_slice[base] = tile[lane + local_r][0];
+                transposed_slice[base + 1] = tile[lane + local_r][1];
+            }
+            t += 2;
+        }
+        if t < batch {
+            let col = dot_strip(strip, &act[t * blocks..(t + 1) * blocks]);
+            for local_r in 0..take {
+                transposed_slice[(row_idx + local_r) * batch + t] = col[lane + local_r];
+            }
+        }
+        row_idx += take;
+    }
+}
+
+#[cfg(all(test, windows, feature = "rust-qualification"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Test wrapper exercising arbitrary row offsets on repacked Q4_K strips."
 )]
 fn run_batch_rows_repacked_q4_k(
     caps: Arm64QuantCaps,
@@ -2686,73 +2842,37 @@ fn run_batch_rows_repacked_q4_k(
     transposed_slice: &mut [f32],
 ) {
     let blocks = width / quant_kernels::QK_K;
-    let strip_bytes = blocks * quant_kernels::Q4_K_REPACK8_BLOCK_BYTES;
-    let rows_here = transposed_slice.len() / batch;
-    let mut row_idx = 0_usize;
-    while row_idx < rows_here {
-        let abs_row = start_row + row_idx;
-        let strip_idx = abs_row / 8;
-        let lane = abs_row % 8;
-        let strip = &data[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
-        let take = (8 - lane).min(rows_here - row_idx);
-        let mut t = 0_usize;
-        if q8_k_panel_count > 0 && lane == 0 && take == 8 {
-            let panels = &act_q8_k_panels8[..q8_k_panel_count * blocks];
+    let panels = if q8_k_panel_count > 0 {
+        &act_q8_k_panels8[..q8_k_panel_count * blocks]
+    } else {
+        &[]
+    };
+    run_batch_rows_repacked8(
+        data,
+        width,
+        quant_kernels::QK_K,
+        quant_kernels::Q4_K_REPACK8_BLOCK_BYTES,
+        start_row,
+        batch,
+        act,
+        q8_k_panel_count,
+        transposed_slice,
+        |strip, out_rows, stride| {
             quant_kernels::gemm_q4_k_repacked8_8x_panels(
                 caps,
                 strip,
                 panels,
                 q8_k_panel_count,
                 blocks,
-                &mut transposed_slice[row_idx * batch..],
-                batch,
+                out_rows,
+                stride,
             );
-            t = q8_k_panel_count * 8;
-        } else {
-            while t + 8 <= batch {
-                let acts: [&[Q8_KActBlock]; 8] =
-                    std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
-                let tile = quant_kernels::gemm_q4_k_repacked8_8x8(caps, strip, acts);
-                for local_r in 0..take {
-                    let dst = &mut transposed_slice[(row_idx + local_r) * batch + t..];
-                    dst[..8].copy_from_slice(&tile[lane + local_r]);
-                }
-                t += 8;
-            }
-        }
-        if t + 4 <= batch {
-            let acts: [&[Q8_KActBlock]; 4] =
-                std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
-            let tile = quant_kernels::gemm_q4_k_repacked8_8x4(caps, strip, acts);
-            for local_r in 0..take {
-                let dst = &mut transposed_slice[(row_idx + local_r) * batch + t..];
-                dst[..4].copy_from_slice(&tile[lane + local_r]);
-            }
-            t += 4;
-        }
-        if t + 2 <= batch {
-            let tile = quant_kernels::gemm_q4_k_repacked8_8x2(
-                caps,
-                strip,
-                &act[t * blocks..(t + 1) * blocks],
-                &act[(t + 1) * blocks..(t + 2) * blocks],
-            );
-            for local_r in 0..take {
-                let base = (row_idx + local_r) * batch + t;
-                transposed_slice[base] = tile[lane + local_r][0];
-                transposed_slice[base + 1] = tile[lane + local_r][1];
-            }
-            t += 2;
-        }
-        if t < batch {
-            let col =
-                quant_kernels::dot_q4_k_repacked8(caps, strip, &act[t * blocks..(t + 1) * blocks]);
-            for local_r in 0..take {
-                transposed_slice[(row_idx + local_r) * batch + t] = col[lane + local_r];
-            }
-        }
-        row_idx += take;
-    }
+        },
+        |strip, a| quant_kernels::gemm_q4_k_repacked8_8x8(caps, strip, a),
+        |strip, a| quant_kernels::gemm_q4_k_repacked8_8x4(caps, strip, a),
+        |strip, [a0, a1]| quant_kernels::gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
+        |strip, a| quant_kernels::dot_q4_k_repacked8(caps, strip, a),
+    );
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
@@ -2802,10 +2922,10 @@ fn batch_rows_quant_arm64(
                     );
                 },
                 transposed_slice,
-                |r, a| quant_kernels::gemm_q8_0_8x8(caps, r, a),
-                |r, a| quant_kernels::gemm_q8_0_8x4(caps, r, a),
-                |r, a| quant_kernels::gemm_q8_0_8x2(caps, r, a),
-                |r, a| quant_kernels::dot_q8_0_8rows(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x8_finite_scales(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x4_finite_scales(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x2_finite_scales(caps, r, a),
+                |r, a| quant_kernels::dot_q8_0_8rows_finite_scales(caps, r, a),
                 |r, a, b| quant_kernels::gemm_q8_0_4x2(caps, r, a, b),
                 |r, a| quant_kernels::dot_q8_0_4rows(caps, r, a),
                 |r, a| quant_kernels::dot_q8_0_row(caps, r, a),
@@ -2826,17 +2946,72 @@ fn batch_rows_quant_arm64(
                 |r, a| quant_kernels::dot_q4_k_row(caps, r, a),
             );
         }
-        WeightSlice::RepackedQ4K8(data) => {
-            run_batch_rows_repacked_q4_k(
-                caps,
+        WeightSlice::RepackedQ8_0_8(data) => {
+            let blocks = width / quant_kernels::Q8_0_BLOCK_ELEMENTS;
+            let panels = if q8_0_panel_count > 0 {
+                &act_q8_0_panels8[..q8_0_panel_count * blocks]
+            } else {
+                &[]
+            };
+            run_batch_rows_repacked8(
                 data,
                 width,
+                quant_kernels::Q8_0_BLOCK_ELEMENTS,
+                quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES,
+                start_row,
+                batch,
+                act_q8_0,
+                q8_0_panel_count,
+                transposed_slice,
+                |strip, out_rows, stride| {
+                    quant_kernels::gemm_repacked_q8_0_8_8x_panels_finite_scales(
+                        caps,
+                        strip,
+                        panels,
+                        q8_0_panel_count,
+                        blocks,
+                        out_rows,
+                        stride,
+                    );
+                },
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x8(caps, strip, a),
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x4(caps, strip, a),
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x2(caps, strip, a),
+                |strip, a| quant_kernels::dot_repacked_q8_0_8_finite_scales(caps, strip, a),
+            );
+        }
+        WeightSlice::RepackedQ4K8(data) => {
+            let blocks = width / quant_kernels::QK_K;
+            let panels = if q8_k_panel_count > 0 {
+                &act_q8_k_panels8[..q8_k_panel_count * blocks]
+            } else {
+                &[]
+            };
+            run_batch_rows_repacked8(
+                data,
+                width,
+                quant_kernels::QK_K,
+                quant_kernels::Q4_K_REPACK8_BLOCK_BYTES,
                 start_row,
                 batch,
                 act_q8_k,
-                act_q8_k_panels8,
                 q8_k_panel_count,
                 transposed_slice,
+                |strip, out_rows, stride| {
+                    quant_kernels::gemm_q4_k_repacked8_8x_panels(
+                        caps,
+                        strip,
+                        panels,
+                        q8_k_panel_count,
+                        blocks,
+                        out_rows,
+                        stride,
+                    );
+                },
+                |strip, a| quant_kernels::gemm_q4_k_repacked8_8x8(caps, strip, a),
+                |strip, a| quant_kernels::gemm_q4_k_repacked8_8x4(caps, strip, a),
+                |strip, [a0, a1]| quant_kernels::gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
+                |strip, a| quant_kernels::dot_q4_k_repacked8(caps, strip, a),
             );
         }
         WeightSlice::Q6K(data) => {
@@ -3311,6 +3486,109 @@ fn run_band_8row_quant<A>(
 #[cfg(all(windows, feature = "rust-qualification"))]
 #[expect(
     clippy::too_many_arguments,
+    reason = "Executes repacked 8-row quantized band GEMM directly into a disjoint RowMajorBand."
+)]
+fn run_band_repacked8_quant<A>(
+    data: &[u8],
+    width: usize,
+    block_elems: usize,
+    strip_block_bytes: usize,
+    batch: usize,
+    bias: Option<&[f32]>,
+    act: &[A],
+    panel_count: usize,
+    band: &mut RowMajorBand<'_>,
+    gemm_panels_into_band: impl Fn(&[u8], &mut RowMajorBand<'_>, usize, Option<[f32; 8]>) -> bool,
+    gemm_8x8: impl Fn(&[u8], [&[A]; 8]) -> [[f32; 8]; 8],
+    gemm_8x4: impl Fn(&[u8], [&[A]; 4]) -> [[f32; 4]; 8],
+    gemm_8x2: impl Fn(&[u8], [&[A]; 2]) -> [[f32; 2]; 8],
+    dot_strip: impl Fn(&[u8], &[A]) -> [f32; 8],
+) -> bool {
+    let blocks = width / block_elems;
+    let strip_bytes = blocks * strip_block_bytes;
+    let start_row = band.col_start();
+    let rows_here = band.col_len();
+    let mut local_col = 0_usize;
+    let mut all_finite = true;
+    while local_col < rows_here {
+        let abs_row = start_row + local_col;
+        let strip_idx = abs_row / 8;
+        let lane = abs_row % 8;
+        let strip = &data[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
+        let take = (8 - lane).min(rows_here - local_col);
+        let b_slice = bias.map(|b| &b[abs_row..abs_row + take]);
+        let mut t = 0_usize;
+        if panel_count > 0 && lane == 0 && take == 8 {
+            let b8: Option<[f32; 8]> = b_slice.map(|bs| std::array::from_fn(|r| bs[r]));
+            if !gemm_panels_into_band(strip, band, local_col, b8) {
+                all_finite = false;
+            }
+            t = panel_count * 8;
+        } else {
+            while t + 8 <= batch {
+                let acts: [&[A]; 8] =
+                    std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+                let tile = gemm_8x8(strip, acts);
+                for k in 0..8 {
+                    let mut col = [0.0_f32; 8];
+                    for r in 0..take {
+                        col[r] = tile[lane + r][k];
+                    }
+                    if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                        all_finite = false;
+                    }
+                }
+                t += 8;
+            }
+        }
+        if t + 4 <= batch {
+            let acts: [&[A]; 4] =
+                std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+            let tile = gemm_8x4(strip, acts);
+            for k in 0..4 {
+                let mut col = [0.0_f32; 8];
+                for r in 0..take {
+                    col[r] = tile[lane + r][k];
+                }
+                if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 4;
+        }
+        if t + 2 <= batch {
+            let tile = gemm_8x2(
+                strip,
+                [
+                    &act[t * blocks..(t + 1) * blocks],
+                    &act[(t + 1) * blocks..(t + 2) * blocks],
+                ],
+            );
+            for k in 0..2 {
+                let mut col = [0.0_f32; 8];
+                for r in 0..take {
+                    col[r] = tile[lane + r][k];
+                }
+                if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 2;
+        }
+        if t < batch {
+            let col = dot_strip(strip, &act[t * blocks..(t + 1) * blocks]);
+            if !band.write_token_slice_biased(t, local_col, &col[lane..lane + take], b_slice) {
+                all_finite = false;
+            }
+        }
+        local_col += take;
+    }
+    all_finite
+}
+
+#[cfg(all(windows, feature = "rust-qualification"))]
+#[expect(
+    clippy::too_many_arguments,
     reason = "Executes quantized GEMM directly into a disjoint RowMajorBand with fused bias and finiteness check."
 )]
 fn run_band_quant_arm64(
@@ -3356,10 +3634,10 @@ fn run_band_quant_arm64(
                         b8,
                     )
                 },
-                |r, a| quant_kernels::gemm_q8_0_8x8(caps, r, a),
-                |r, a| quant_kernels::gemm_q8_0_8x4(caps, r, a),
-                |r, a| quant_kernels::gemm_q8_0_8x2(caps, r, a),
-                |r, a| quant_kernels::dot_q8_0_8rows(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x8_finite_scales(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x4_finite_scales(caps, r, a),
+                |r, a| quant_kernels::gemm_q8_0_8x2_finite_scales(caps, r, a),
+                |r, a| quant_kernels::dot_q8_0_8rows_finite_scales(caps, r, a),
                 |r, a, b| quant_kernels::gemm_q8_0_4x2(caps, r, a, b),
                 |r, a| quant_kernels::dot_q8_0_4rows(caps, r, a),
                 |r, a| quant_kernels::dot_q8_0_row(caps, r, a),
@@ -3426,115 +3704,75 @@ fn run_band_quant_arm64(
             }
             all_finite
         }
+        WeightSlice::RepackedQ8_0_8(data) => {
+            let blocks = width / quant_kernels::Q8_0_BLOCK_ELEMENTS;
+            let panels = if q8_0_panel_count > 0 {
+                &act_q8_0_panels8[..q8_0_panel_count * blocks]
+            } else {
+                &[]
+            };
+            run_band_repacked8_quant(
+                data,
+                width,
+                quant_kernels::Q8_0_BLOCK_ELEMENTS,
+                quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES,
+                batch,
+                bias,
+                act_q8_0,
+                q8_0_panel_count,
+                band,
+                |strip, b, local_col, b8| {
+                    quant_kernels::gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
+                        caps,
+                        strip,
+                        panels,
+                        q8_0_panel_count,
+                        blocks,
+                        b,
+                        local_col,
+                        b8,
+                    )
+                },
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x8(caps, strip, a),
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x4(caps, strip, a),
+                |strip, a| quant_kernels::gemm_repacked_q8_0_8_8x2(caps, strip, a),
+                |strip, a| quant_kernels::dot_repacked_q8_0_8_finite_scales(caps, strip, a),
+            )
+        }
         WeightSlice::RepackedQ4K8(data) => {
             let blocks = width / quant_kernels::QK_K;
-            let strip_bytes = blocks * quant_kernels::Q4_K_REPACK8_BLOCK_BYTES;
-            let start_row = band.col_start();
-            let rows_here = band.col_len();
             let panels = if q8_k_panel_count > 0 {
                 &act_q8_k_panels8[..q8_k_panel_count * blocks]
             } else {
                 &[]
             };
-            let mut local_col = 0_usize;
-            let mut all_finite = true;
-            while local_col < rows_here {
-                let abs_row = start_row + local_col;
-                let strip_idx = abs_row / 8;
-                let lane = abs_row % 8;
-                let strip = &data[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
-                let take = (8 - lane).min(rows_here - local_col);
-                let b_slice = bias.map(|b| &b[abs_row..abs_row + take]);
-                let mut t = 0_usize;
-                if q8_k_panel_count > 0 && lane == 0 && take == 8 {
-                    let b8: Option<[f32; 8]> = b_slice.map(|bs| std::array::from_fn(|r| bs[r]));
-                    if !quant_kernels::gemm_q4_k_repacked8_8x_panels_into_band::<true>(
+            run_band_repacked8_quant(
+                data,
+                width,
+                quant_kernels::QK_K,
+                quant_kernels::Q4_K_REPACK8_BLOCK_BYTES,
+                batch,
+                bias,
+                act_q8_k,
+                q8_k_panel_count,
+                band,
+                |strip, b, local_col, b8| {
+                    quant_kernels::gemm_q4_k_repacked8_8x_panels_into_band::<true>(
                         caps,
                         strip,
                         panels,
                         q8_k_panel_count,
                         blocks,
-                        band,
+                        b,
                         local_col,
                         b8,
-                    ) {
-                        all_finite = false;
-                    }
-                    t = q8_k_panel_count * 8;
-                } else {
-                    while t + 8 <= batch {
-                        let acts: [&[Q8_KActBlock]; 8] = std::array::from_fn(|k| {
-                            &act_q8_k[(t + k) * blocks..(t + k + 1) * blocks]
-                        });
-                        let tile = quant_kernels::gemm_q4_k_repacked8_8x8(caps, strip, acts);
-                        for k in 0..8 {
-                            let mut col = [0.0_f32; 8];
-                            for r in 0..take {
-                                col[r] = tile[lane + r][k];
-                            }
-                            if !band.write_token_slice_biased(
-                                t + k,
-                                local_col,
-                                &col[..take],
-                                b_slice,
-                            ) {
-                                all_finite = false;
-                            }
-                        }
-                        t += 8;
-                    }
-                }
-                if t + 4 <= batch {
-                    let acts: [&[Q8_KActBlock]; 4] =
-                        std::array::from_fn(|k| &act_q8_k[(t + k) * blocks..(t + k + 1) * blocks]);
-                    let tile = quant_kernels::gemm_q4_k_repacked8_8x4(caps, strip, acts);
-                    for k in 0..4 {
-                        let mut col = [0.0_f32; 8];
-                        for r in 0..take {
-                            col[r] = tile[lane + r][k];
-                        }
-                        if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
-                            all_finite = false;
-                        }
-                    }
-                    t += 4;
-                }
-                if t + 2 <= batch {
-                    let tile = quant_kernels::gemm_q4_k_repacked8_8x2(
-                        caps,
-                        strip,
-                        &act_q8_k[t * blocks..(t + 1) * blocks],
-                        &act_q8_k[(t + 1) * blocks..(t + 2) * blocks],
-                    );
-                    for k in 0..2 {
-                        let mut col = [0.0_f32; 8];
-                        for r in 0..take {
-                            col[r] = tile[lane + r][k];
-                        }
-                        if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
-                            all_finite = false;
-                        }
-                    }
-                    t += 2;
-                }
-                if t < batch {
-                    let col = quant_kernels::dot_q4_k_repacked8(
-                        caps,
-                        strip,
-                        &act_q8_k[t * blocks..(t + 1) * blocks],
-                    );
-                    if !band.write_token_slice_biased(
-                        t,
-                        local_col,
-                        &col[lane..lane + take],
-                        b_slice,
-                    ) {
-                        all_finite = false;
-                    }
-                }
-                local_col += take;
-            }
-            all_finite
+                    )
+                },
+                |strip, a| quant_kernels::gemm_q4_k_repacked8_8x8(caps, strip, a),
+                |strip, a| quant_kernels::gemm_q4_k_repacked8_8x4(caps, strip, a),
+                |strip, [a0, a1]| quant_kernels::gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
+                |strip, a| quant_kernels::dot_q4_k_repacked8(caps, strip, a),
+            )
         }
         WeightSlice::Q6K(data) => {
             let blocks = width / 256;
@@ -5832,7 +6070,7 @@ fn eval_argmax_range(
     end_row: usize,
     eval_chunk: &impl Fn(usize, &mut [f32]),
 ) -> ArgmaxSlot {
-    const CHUNK_ROWS: usize = 64;
+    const CHUNK_ROWS: usize = 512;
     let mut slot = ArgmaxSlot::EMPTY;
     let mut buf = [0.0_f32; CHUNK_ROWS];
     let mut row = start_row;
@@ -5899,7 +6137,7 @@ fn reduce_argmax_parallel(
 }
 
 /// Fused matrix-vector multiplication, finiteness check, and lowest-index argmax
-/// in `64`-row stack tiles across `row_workers`, avoiding a full `[output]` logits allocation.
+/// in `512`-row stack tiles across `row_workers`, avoiding a full `[output]` logits allocation.
 pub(super) fn multiply_single_argmax(
     weights: WeightMatrix<'_>,
     input: &[f32],
@@ -5978,7 +6216,7 @@ mod tests {
                     );
                 }
                 #[cfg(all(windows, feature = "rust-qualification"))]
-                WeightSlice::RepackedQ4K8(_) => {}
+                WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
                 WeightSlice::Q6K(data) => {
                     let row_bytes = weights.input / 256 * 210;
                     *target = super::dot_q6_k_row_scalar(
@@ -7482,7 +7720,7 @@ mod tests {
     #[test]
     fn multiply_single_argmax_matches_full_logits_and_lowest_index_ties() {
         let input = 64_usize;
-        for output in [11_usize, 255, 256, 521] {
+        for output in [11_usize, 255, 256, 521, 1032] {
             let mut weights_f32 = vec![0.0_f32; output * input];
             let winner = (output / 3).min(output - 1);
             let tie = (output * 2 / 3).min(output - 1);
@@ -7547,5 +7785,162 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[test]
+    fn repacked_q8_0_8_matches_raw_q8_0_decode_prefill_and_argmax_bit_exact() -> io::Result<()> {
+        let input = 256_usize;
+        let blocks_per_row = input / 32;
+        let edge_scales: [u16; 8] = [
+            0x0001, 0x8001, 0x0000, 0x8000, 0x3555, 0xb666, 0x3c00, 0xbc00,
+        ];
+        for out_rows in [8_usize, 16, 24, 520, 1032] {
+            let mut q8_raw = vec![0_u8; out_rows * blocks_per_row * 34];
+            for (blk_idx, block) in q8_raw.chunks_exact_mut(34).enumerate() {
+                let scale_bits = edge_scales[blk_idx % edge_scales.len()];
+                block[0..2].copy_from_slice(&scale_bits.to_le_bytes());
+                for (i, byte) in block[2..].iter_mut().enumerate() {
+                    let v =
+                        i8::try_from(((blk_idx * 7 + i * 5) % 99).cast_signed() - 49).unwrap_or(0);
+                    *byte = v.cast_unsigned();
+                }
+            }
+            let repacked = super::quant_kernels::repack_q8_0_8rows(&q8_raw, input, out_rows)
+                .ok_or_else(|| io::Error::other("expected aligned Q8_0 repack to succeed"))?;
+            assert_eq!(
+                repacked.len(),
+                (out_rows / 8) * blocks_per_row * super::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES
+            );
+
+            let wm_raw = WeightMatrix {
+                input,
+                output: out_rows,
+                data: WeightSlice::Q8(&q8_raw),
+            };
+            let wm_repack = WeightMatrix {
+                input,
+                output: out_rows,
+                data: WeightSlice::RepackedQ8_0_8(&repacked),
+            };
+
+            let act_single: Vec<f32> = (0..input)
+                .map(|i| (f32::from(u16::try_from((i * 13) % 61).unwrap_or(0)) - 30.0) * 0.03125)
+                .collect();
+            let mut exp_single = vec![0.0_f32; out_rows];
+            multiply_single_into(wm_raw, &act_single, 1, &mut exp_single);
+            let exp_single_bits: Vec<u32> = exp_single.iter().map(|v| v.to_bits()).collect();
+            let exp_argmax = super::argmax_finite_f32(&exp_single);
+
+            for workers in [8_usize, 3, 1] {
+                let mut got_raw = vec![0.0_f32; out_rows];
+                let mut got_repack = vec![0.0_f32; out_rows];
+                multiply_single_into(wm_raw, &act_single, workers, &mut got_raw);
+                multiply_single_into(wm_repack, &act_single, workers, &mut got_repack);
+                assert_eq!(
+                    got_raw.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    exp_single_bits,
+                    "raw Q8_0 decode parity out={out_rows} workers={workers}"
+                );
+                assert_eq!(
+                    got_repack.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    exp_single_bits,
+                    "RepackedQ8_0_8 decode parity out={out_rows} workers={workers}"
+                );
+                assert_eq!(
+                    super::multiply_single_argmax(wm_raw, &act_single, workers),
+                    exp_argmax,
+                    "raw Q8_0 argmax parity out={out_rows} workers={workers}"
+                );
+                assert_eq!(
+                    super::multiply_single_argmax(wm_repack, &act_single, workers),
+                    exp_argmax,
+                    "RepackedQ8_0_8 argmax parity out={out_rows} workers={workers}"
+                );
+            }
+
+            if out_rows <= 24 {
+                let bias: Vec<f32> = (0..out_rows)
+                    .map(|r| (f32::from(u16::try_from(r % 11).unwrap_or(0)) - 5.0) * 0.125)
+                    .collect();
+                for batch in [1_usize, 2, 4, 8, 9, 17, 19] {
+                    let raw_in: Vec<f32> = (0..batch * input)
+                        .map(|i| {
+                            (f32::from(u16::try_from((i * 11) % 59).unwrap_or(0)) - 29.0) * 0.03125
+                        })
+                        .collect();
+                    let mut prep_raw = PreparedBatch::new(&raw_in, batch, input);
+                    let mut prep_rep = PreparedBatch::new(&raw_in, batch, input);
+
+                    let mut scratch = Vec::new();
+                    let mut exp_batch = vec![0.0_f32; batch * out_rows];
+                    assert!(super::multiply_batch_prepared_biased_into(
+                        wm_raw,
+                        &mut prep_raw,
+                        &raw_in,
+                        Some(&bias),
+                        1,
+                        &mut scratch,
+                        &mut exp_batch,
+                    ));
+                    let exp_bits: Vec<u32> = exp_batch.iter().map(|v| v.to_bits()).collect();
+
+                    for workers in [8_usize, 3, 1] {
+                        let mut got_batch = vec![0.0_f32; batch * out_rows];
+                        assert!(super::multiply_batch_prepared_biased_into(
+                            wm_repack,
+                            &mut prep_rep,
+                            &raw_in,
+                            Some(&bias),
+                            workers,
+                            &mut scratch,
+                            &mut got_batch,
+                        ));
+                        assert_eq!(
+                            got_batch.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            exp_bits,
+                            "RepackedQ8_0_8 prefill parity out={out_rows} batch={batch} workers={workers}"
+                        );
+
+                        // Also check grouped prefill path (RowMajorBand) without bias and with bias.
+                        let mut grp_a = vec![0.0_f32; batch * out_rows];
+                        let mut grp_b = vec![0.0_f32; batch * out_rows];
+                        multiply_batch_group_into(
+                            &mut [(wm_repack, &mut grp_a), (wm_raw, &mut grp_b)],
+                            &mut prep_rep,
+                            &raw_in,
+                            workers,
+                            &mut scratch,
+                        );
+                        assert_eq!(
+                            grp_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            grp_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            "RepackedQ8_0_8 vs raw Q8_0 group parity out={out_rows} batch={batch} workers={workers}"
+                        );
+                        assert!(super::multiply_batch_group_biased_into(
+                            &mut [
+                                (wm_repack, Some(bias.as_slice()), &mut grp_a),
+                                (wm_raw, Some(bias.as_slice()), &mut grp_b),
+                            ],
+                            &mut prep_rep,
+                            &raw_in,
+                            workers,
+                            &mut scratch,
+                        ));
+                        assert_eq!(
+                            grp_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            exp_bits,
+                            "RepackedQ8_0_8 biased group A parity out={out_rows} batch={batch} workers={workers}"
+                        );
+                        assert_eq!(
+                            grp_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            exp_bits,
+                            "raw Q8_0 biased group B parity out={out_rows} batch={batch} workers={workers}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

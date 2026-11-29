@@ -90,6 +90,8 @@ pub struct Projection {
 enum Storage {
     Float(Vec<f32>),
     Q8(WeightBytes),
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    RepackedQ8_0_8(Vec<u8>),
     Q4K(WeightBytes),
     #[cfg(all(windows, feature = "rust-qualification"))]
     RepackedQ4K8(Vec<u8>),
@@ -331,7 +333,7 @@ impl Projection {
                 packed::decode_q4_k_row(&bytes[row * row_bytes..(row + 1) * row_bytes], output);
             }
             #[cfg(all(windows, feature = "rust-qualification"))]
-            Storage::RepackedQ4K8(_) => return Err(invalid()),
+            Storage::RepackedQ4K8(_) | Storage::RepackedQ8_0_8(_) => return Err(invalid()),
             Storage::Q6K(raw) => {
                 let bytes = raw.as_slice();
                 let row_bytes = self.input / 256 * 210;
@@ -339,6 +341,37 @@ impl Projection {
             }
         }
         finite(output)
+    }
+
+    /// Repack eligible `Q8_0` linear projection matrices (`input % 32 == 0`,
+    /// `output % 8 == 0`) into 8-row strips tuned for ARM64 `SDOT` / `I8MM` kernels.
+    ///
+    /// Never call on tied/embedding matrices queried via `row_into`.
+    pub(super) fn repack_q8_0_if_aligned(&mut self) {
+        #[cfg(all(windows, feature = "rust-qualification"))]
+        {
+            if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
+                return;
+            }
+            self.repack_q8_0_if_aligned_unchecked();
+        }
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    pub(super) fn repack_q8_0_if_aligned_unchecked(&mut self) {
+        if !self.output.is_multiple_of(8) || !self.input.is_multiple_of(32) {
+            return;
+        }
+        let Storage::Q8(raw) = &self.data else {
+            return;
+        };
+        if let Some(repacked) = bonsai_windows_process::quant_kernels::repack_q8_0_8rows(
+            raw.as_slice(),
+            self.input,
+            self.output,
+        ) {
+            self.data = Storage::RepackedQ8_0_8(repacked);
+        }
     }
 
     /// Repack eligible `Q4_K` linear projection matrices (`input % 256 == 0`,
@@ -373,6 +406,16 @@ impl Projection {
     }
 
     #[cfg(all(test, windows, feature = "rust-qualification"))]
+    pub(super) const fn is_raw_q8_0(&self) -> bool {
+        matches!(self.data, Storage::Q8(_))
+    }
+
+    #[cfg(all(test, windows, feature = "rust-qualification"))]
+    pub(super) const fn is_repacked_q8_0_8(&self) -> bool {
+        matches!(self.data, Storage::RepackedQ8_0_8(_))
+    }
+
+    #[cfg(all(test, windows, feature = "rust-qualification"))]
     pub(super) const fn is_raw_q4_k(&self) -> bool {
         matches!(self.data, Storage::Q4K(_))
     }
@@ -386,6 +429,8 @@ impl Projection {
         let data = match &self.data {
             Storage::Float(values) => WeightSlice::Float(values),
             Storage::Q8(bytes) => WeightSlice::Q8(bytes.as_slice()),
+            #[cfg(all(windows, feature = "rust-qualification"))]
+            Storage::RepackedQ8_0_8(bytes) => WeightSlice::RepackedQ8_0_8(bytes.as_slice()),
             Storage::Q4K(bytes) => WeightSlice::Q4K(bytes.as_slice()),
             #[cfg(all(windows, feature = "rust-qualification"))]
             Storage::RepackedQ4K8(bytes) => WeightSlice::RepackedQ4K8(bytes.as_slice()),
@@ -847,6 +892,16 @@ pub struct Block {
 }
 
 impl Block {
+    pub(super) fn repack_q8_0_if_aligned(&mut self) {
+        self.query.repack_q8_0_if_aligned();
+        self.key.repack_q8_0_if_aligned();
+        self.value.repack_q8_0_if_aligned();
+        self.attention_out.repack_q8_0_if_aligned();
+        self.gate.repack_q8_0_if_aligned();
+        self.up.repack_q8_0_if_aligned();
+        self.down.repack_q8_0_if_aligned();
+    }
+
     pub(super) fn repack_q4_k_if_aligned(&mut self) {
         self.query.repack_q4_k_if_aligned();
         self.key.repack_q4_k_if_aligned();
@@ -957,6 +1012,7 @@ impl Model {
         }
         for block in &mut blocks {
             block.repack_q4_k_if_aligned();
+            block.repack_q8_0_if_aligned();
         }
         let half_dim = c.head_dim / 2;
         let mut inv_freq = zeros(half_dim)?;
@@ -3457,6 +3513,78 @@ mod gqa_attention_tests {
             Some(io::ErrorKind::Interrupted)
         );
         assert_eq!(post_polls, c.heads + 1);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows, feature = "rust-qualification"))]
+mod repacked_q8_tests {
+    use super::*;
+
+    fn make_q8_proj(input: usize, output: usize, scale_bits: u16) -> io::Result<Projection> {
+        let blocks = input / 32;
+        let mut raw = vec![0_u8; output * blocks * 34];
+        for (blk_idx, block) in raw.chunks_exact_mut(34).enumerate() {
+            block[0..2].copy_from_slice(&scale_bits.to_le_bytes());
+            for (i, byte) in block[2..].iter_mut().enumerate() {
+                let v = i8::try_from(((blk_idx * 5 + i * 3) % 41).cast_signed() - 20).unwrap_or(0);
+                *byte = v.cast_unsigned();
+            }
+        }
+        Projection::q8(input, output, raw)
+    }
+
+    #[test]
+    fn model_new_repacks_non_tied_q8_projections_without_touching_embedding() -> io::Result<()> {
+        // Non-finite Q8_0 scales (NaN / Inf) must be rejected at load time before repacking.
+        assert!(make_q8_proj(32, 8, 0x7c00).is_err());
+        assert!(make_q8_proj(32, 8, 0x7e00).is_err());
+        assert!(make_q8_proj(32, 8, 0xfc00).is_err());
+
+        let c = Config {
+            hidden: 32,
+            heads: 4,
+            kv_heads: 2,
+            head_dim: 8,
+            intermediate: 64,
+            context: 64,
+            epsilon: 1e-6,
+            rope_theta: 10_000.0,
+            cache_precision: CachePrecision::F16,
+        };
+        let embedding = make_q8_proj(c.hidden, 16, 0x3555)?;
+        let block = Block {
+            attention_norm: vec![1.0; c.hidden],
+            ffn_norm: vec![1.0; c.hidden],
+            query: make_q8_proj(c.hidden, c.heads * c.head_dim, 0x3555)?,
+            key: make_q8_proj(c.hidden, c.kv_heads * c.head_dim, 0x3555)?,
+            value: make_q8_proj(c.hidden, c.kv_heads * c.head_dim, 0x3555)?,
+            attention_out: make_q8_proj(c.heads * c.head_dim, c.hidden, 0x3555)?,
+            query_norm: vec![1.0; c.head_dim],
+            key_norm: vec![1.0; c.head_dim],
+            gate: make_q8_proj(c.hidden, c.intermediate, 0x3555)?,
+            up: make_q8_proj(c.hidden, c.intermediate, 0x3555)?,
+            down: make_q8_proj(c.intermediate, c.hidden, 0x3555)?,
+        };
+        let model = Model::new(c, embedding, vec![block], vec![1.0; c.hidden])?;
+        assert!(model.embedding.is_raw_q8_0());
+        let mut row = vec![0.0_f32; c.hidden];
+        model.embedding.row_into(3, &mut row)?;
+
+        let has_dotprod = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
+        let b0 = &model.blocks[0];
+        for proj in [
+            &b0.query,
+            &b0.key,
+            &b0.value,
+            &b0.attention_out,
+            &b0.gate,
+            &b0.up,
+            &b0.down,
+        ] {
+            assert_eq!(proj.is_repacked_q8_0_8(), has_dotprod);
+            assert_eq!(proj.is_raw_q8_0(), !has_dotprod);
+        }
         Ok(())
     }
 }
