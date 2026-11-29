@@ -3,6 +3,136 @@ use super::*;
 use std::{net::TcpListener, sync::mpsc};
 
 #[test]
+fn chat_framing_timeouts_are_absolute_and_stop_takes_precedence() {
+    let (commands, incoming) = mpsc::channel();
+    let control = ExchangeControl::new(&incoming);
+    let expired = Instant::now();
+    control
+        .deadline
+        .set(Some((expired, REQUEST_UPLOAD_TIMEOUT_MESSAGE)));
+    assert_eq!(
+        control.check(),
+        Err(Failure::Message(REQUEST_UPLOAD_TIMEOUT_MESSAGE))
+    );
+
+    control.clear_upload_deadline();
+    assert_eq!(control.check(), Ok(()));
+    control.begin_response_finish();
+    assert!(matches!(
+        control.deadline.get(),
+        Some((_, RESPONSE_FINISH_TIMEOUT_MESSAGE))
+    ));
+    control
+        .deadline
+        .set(Some((expired, RESPONSE_FINISH_TIMEOUT_MESSAGE)));
+    control.begin_response_finish();
+    assert_eq!(
+        control.check(),
+        Err(Failure::Message(RESPONSE_FINISH_TIMEOUT_MESSAGE))
+    );
+    assert!(commands.send(Command::Stop).is_ok());
+    assert_eq!(control.check(), Err(Failure::Stopped));
+}
+
+struct PhasedReply<'a> {
+    control: &'a ExchangeControl<'a>,
+    reads: std::slice::Iter<'a, (&'a [u8], Option<&'static str>)>,
+}
+
+impl Read for PhasedReply<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Some(&(bytes, phase)) = self.reads.next() else {
+            return Err(io::Error::other("Unexpected additional response read"));
+        };
+        assert_eq!(
+            self.control.deadline.get().map(|(_, message)| message),
+            phase
+        );
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+}
+
+impl Write for PhasedReply<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        assert!(matches!(
+            self.control.deadline.get(),
+            Some((_, REQUEST_UPLOAD_TIMEOUT_MESSAGE))
+        ));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn chat_exchange_applies_framing_deadline_after_terminal_reason_or_rejection() -> Result<()> {
+    let (_commands, incoming) = mpsc::channel();
+    let control = ExchangeControl::new(&incoming);
+    let content = b"data: {\"choices\":[{\"delta\":{\"content\":\"Already received\"}}]}\n\n";
+    let finish = b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n";
+    let done = b"data: [DONE]\n\n";
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+        content.len() + finish.len() + done.len()
+    );
+    let reads = [
+        (header.as_bytes(), None),
+        (content.as_slice(), None),
+        (finish.as_slice(), None),
+        (done.as_slice(), Some(RESPONSE_FINISH_TIMEOUT_MESSAGE)),
+    ];
+    let mut reply = PhasedReply {
+        control: &control,
+        reads: reads.iter(),
+    };
+    let (answer, completion, _) = exchange_with_hooks(
+        &mut reply,
+        1,
+        "inert-test-key",
+        b"{}",
+        false,
+        &control,
+        &mut |_| Ok(()),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(answer.content.as_ref(), "Already received");
+    assert_eq!(completion, Completion::Finished);
+
+    let control = ExchangeControl::new(&incoming);
+    let body = br#"{"error":{"code":"context_length_exceeded"}}"#;
+    let header = format!(
+        "HTTP/1.1 413 Content Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let reads = [
+        (header.as_bytes(), None),
+        (body.as_slice(), Some(RESPONSE_FINISH_TIMEOUT_MESSAGE)),
+    ];
+    let mut reply = PhasedReply {
+        control: &control,
+        reads: reads.iter(),
+    };
+    assert_eq!(
+        exchange_with_hooks(
+            &mut reply,
+            1,
+            "inert-test-key",
+            b"{}",
+            false,
+            &control,
+            &mut |_| Ok(()),
+            &mut |_| Ok(()),
+        )
+        .err(),
+        Some(Failure::Rejected(CONTEXT_LIMIT_MESSAGE))
+    );
+    Ok(())
+}
+
+#[test]
 fn stop_cancels_stalled_headers_and_body_and_closes_the_connection() -> io::Result<()> {
     for response in [
         &b""[..],

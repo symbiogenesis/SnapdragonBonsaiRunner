@@ -293,6 +293,10 @@ impl Sse {
         self.reply.confidence.summary()
     }
 
+    pub(super) const fn has_terminal_reason(&self) -> bool {
+        self.reply.completion.is_some()
+    }
+
     pub(super) fn finish(&self) -> Result<Completion> {
         if !self.reply.done {
             return Err(Failure::Message(
