@@ -144,19 +144,24 @@ impl Workflow<'_> {
         self.reconcile(record.run_id).map(Some)
     }
 
-    fn run_by_id(&self, id: u64) -> Result<Run> {
+    fn run_by_id(&self, id: u64) -> Result<Option<Run>> {
         let run: Run = self.api(&format!("actions/runs/{id}"))?;
+        self.admit_run_by_id(id, run)
+    }
+
+    fn admit_run_by_id(&self, id: u64, run: Run) -> Result<Option<Run>> {
         run.verify_identity(self.repository, self.file, self.revision, EVENT)?;
-        if run.id != id || run.display_title.as_deref() != Some(&self.title) {
+        if run.id != id {
             return Err("GitHub returned a different dispatch run identity.".into());
         }
-        Ok(run)
+        // GitHub may expose run details before its evaluated run-name becomes visible.
+        Ok((run.display_title.as_deref() == Some(&self.title)).then_some(run))
     }
 
     fn reconcile(&self, run_id: Option<u64>) -> Result<Run> {
         let run = retry_read(true, || {
             if let Some(id) = run_id {
-                self.run_by_id(id).map(Some)
+                self.run_by_id(id)
             } else {
                 self.existing_run()
             }
@@ -232,8 +237,8 @@ impl Workflow<'_> {
                     ));
                 }
             }
-            run = retry_read(false, || self.run_by_id(id).map(Some))?
-                .ok_or("GitHub workflow run temporarily disappeared while waiting.")?;
+            run = retry_read(true, || self.run_by_id(id))?
+                .ok_or("GitHub workflow run could not be verified while waiting.")?;
         }
     }
 }
@@ -692,6 +697,38 @@ pub(super) fn publish_prism(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exact_run_id_waits_for_the_workflow_title_but_rejects_wrong_source() -> Result<()> {
+        let revision = "a".repeat(40);
+        let workflow = Workflow {
+            root: Path::new("."),
+            revision: &revision,
+            state: Path::new("."),
+            repository: PRISM_REPOSITORY,
+            file: "publish-crates.yml",
+            title: "Publish Prism crates 0.1.42".into(),
+        };
+        let mut response = json!({
+            "id": 504, "run_attempt": 1, "head_sha": revision, "head_branch": "main",
+            "path": ".github/workflows/publish-crates.yml", "event": EVENT, "status": "queued",
+            "display_title": "prepare version release",
+            "repository": {"full_name": PRISM_REPOSITORY}, "head_repository": {"full_name": PRISM_REPOSITORY},
+        });
+        let admit = |id, response| {
+            workflow.admit_run_by_id(
+                id,
+                serde_json::from_value(response).map_err(|error| error.to_string())?,
+            )
+        };
+        assert!(admit(504, response.clone())?.is_none());
+        assert!(admit(505, response.clone()).is_err());
+        response["display_title"] = json!(workflow.title);
+        assert!(admit(504, response.clone())?.is_some());
+        response["head_sha"] = json!("b".repeat(40));
+        assert!(admit(504, response).is_err());
+        Ok(())
+    }
 
     #[test]
     fn dispatch_receipt_requires_matching_api_and_browser_run_ids() -> Result<()> {
