@@ -8178,6 +8178,11 @@ mod tests {
                 })
                 .collect();
 
+            // Strip windows overlap but use the same activation and raw rows.
+            let scalar_bits: Vec<_> = raw
+                .chunks_exact(row_bytes)
+                .map(|row| dot_q8_0_row(port, row, &act).to_bits())
+                .collect();
             for &(start_strip, strip_count) in &[
                 (0_usize, 1_usize),
                 (0, 2),
@@ -8229,13 +8234,7 @@ mod tests {
                 );
 
                 for r in 0..total_rows {
-                    let abs_row = start_row + r;
-                    let want = dot_q8_0_row(
-                        port,
-                        &raw[abs_row * row_bytes..(abs_row + 1) * row_bytes],
-                        &act,
-                    )
-                    .to_bits();
+                    let want = scalar_bits[start_row + r];
                     assert_eq!(
                         out_raw16[r].to_bits(),
                         want,
@@ -8413,6 +8412,10 @@ mod tests {
                 .collect();
 
             // 1. 8-row and 16-row SDOT strip decode (+ odd trailing strip and portable fallback)
+            let scalar_bits: Vec<_> = raw
+                .chunks_exact(row_bytes)
+                .map(|row| dot_q6_k_row(port, row, &act).to_bits())
+                .collect();
             for &(start_strip, strip_count) in &[
                 (0_usize, 1_usize),
                 (0, 2),
@@ -8463,13 +8466,7 @@ mod tests {
                 );
 
                 for r in 0..total_rows {
-                    let abs_row = start_strip * 8 + r;
-                    let want = dot_q6_k_row(
-                        port,
-                        &raw[abs_row * row_bytes..(abs_row + 1) * row_bytes],
-                        &act,
-                    )
-                    .to_bits();
+                    let want = scalar_bits[start_strip * 8 + r];
                     assert_eq!(out8_hw[r].to_bits(), want);
                     assert_eq!(out16_hw[r].to_bits(), want);
                     assert_eq!(out8_port[r].to_bits(), want);
@@ -8516,6 +8513,8 @@ mod tests {
             let refs8: [&[Q8_KActBlock]; 8] = std::array::from_fn(|t| acts24[t].as_slice());
             let refs4: [&[Q8_KActBlock]; 4] = std::array::from_fn(|t| acts24[t].as_slice());
             let refs2: [&[Q8_KActBlock]; 2] = std::array::from_fn(|t| acts24[t].as_slice());
+            let scalar_gemm: [[f32; 24]; 8] =
+                rows8.map(|row| std::array::from_fn(|t| dot_q6_k_row(port, row, &acts24[t])));
 
             for check_caps in [caps, no_i8mm, port] {
                 let dot1 = dot_repacked_q6_k_8_finite_scales(check_caps, strip, refs8[0]);
@@ -8523,12 +8522,9 @@ mod tests {
                 let got4 = gemm_repacked_q6_k_8_8x4_finite_scales(check_caps, strip, refs4);
                 let got2 = gemm_repacked_q6_k_8_8x2_finite_scales(check_caps, strip, refs2);
                 for r in 0..8 {
-                    assert_eq!(
-                        dot1[r].to_bits(),
-                        dot_q6_k_row(port, rows8[r], refs8[0]).to_bits()
-                    );
+                    assert_eq!(dot1[r].to_bits(), scalar_gemm[r][0].to_bits());
                     for t in 0..8 {
-                        let want = dot_q6_k_row(port, rows8[r], refs8[t]).to_bits();
+                        let want = scalar_gemm[r][t].to_bits();
                         assert_eq!(got8[r][t].to_bits(), want);
                         if t < 4 {
                             assert_eq!(got4[r][t].to_bits(), want);
@@ -8594,7 +8590,7 @@ mod tests {
 
                     for t in 0..tokens {
                         for r in 0..8 {
-                            let want = dot_q6_k_row(port, rows8[r], &acts24[t]);
+                            let want = scalar_gemm[r][t];
                             assert_eq!(out_rows[r * tokens + t].to_bits(), want.to_bits());
                             let want_biased = (want + bias[r]).to_bits();
                             assert_eq!(out_scatter[t * 12 + r].to_bits(), want_biased);
@@ -8682,6 +8678,10 @@ mod tests {
                 })
                 .collect();
 
+            let scalar_bits: Vec<_> = raw
+                .chunks_exact(row_bytes)
+                .map(|row| dot_q4_k_row(port, row, &act).to_bits())
+                .collect();
             for &(start_strip, strip_count) in &[
                 (0_usize, 1_usize),
                 (0, 2),
@@ -8723,13 +8723,7 @@ mod tests {
                 );
 
                 for r in 0..total_rows {
-                    let abs_row = start_strip * 8 + r;
-                    let want = dot_q4_k_row(
-                        port,
-                        &raw[abs_row * row_bytes..(abs_row + 1) * row_bytes],
-                        &act,
-                    )
-                    .to_bits();
+                    let want = scalar_bits[start_strip * 8 + r];
                     assert_eq!(out16_hw[r].to_bits(), want);
                     assert_eq!(out8_hw[r].to_bits(), want);
                     assert_eq!(out16_port[r].to_bits(), want);
@@ -8758,6 +8752,8 @@ mod tests {
             let refs8: [&[Q8_KActBlock]; 8] = std::array::from_fn(|t| acts8[t].as_slice());
             let refs4: [&[Q8_KActBlock]; 4] = std::array::from_fn(|t| acts8[t].as_slice());
             let refs2: [&[Q8_KActBlock]; 2] = std::array::from_fn(|t| acts8[t].as_slice());
+            let scalar_gemm =
+                rows8.map(|row| refs8.map(|act| dot_q4_k_row(port, row, act).to_bits()));
 
             for check_caps in [caps, no_i8mm, port] {
                 let dot1 = dot_q4_k_repacked8_finite_scales(check_caps, strip, refs8[0]);
@@ -8765,12 +8761,9 @@ mod tests {
                 let got4 = gemm_q4_k_repacked8_8x4_finite_scales(check_caps, strip, refs4);
                 let got2 = gemm_q4_k_repacked8_8x2_finite_scales(check_caps, strip, refs2);
                 for r in 0..8 {
-                    assert_eq!(
-                        dot1[r].to_bits(),
-                        dot_q4_k_row(port, rows8[r], refs8[0]).to_bits()
-                    );
+                    assert_eq!(dot1[r].to_bits(), scalar_gemm[r][0]);
                     for t in 0..8 {
-                        let want = dot_q4_k_row(port, rows8[r], refs8[t]).to_bits();
+                        let want = scalar_gemm[r][t];
                         assert_eq!(got8[r][t].to_bits(), want);
                         if t < 4 {
                             assert_eq!(got4[r][t].to_bits(), want);
