@@ -1677,7 +1677,8 @@ mod tests {
     }
 
     #[test]
-    fn time_first_band_scatter_non_multiple_of_16_matches_portable_bit_exact() {
+    fn time_first_band_scatter_non_multiple_of_16_matches_portable_bit_exact()
+    -> Result<(), &'static str> {
         // Non-multiple-of-16 out_c (e.g., 37, 53) and multi-phase strided bands.
         for (out_c, frames) in [(37_usize, 13_usize), (53, 29)] {
             let mut out_nat = vec![0.0_f32; frames * out_c];
@@ -1693,9 +1694,9 @@ mod tests {
 
             {
                 let mut bands_nat = split_time_first_bands(&mut out_nat, frames, out_c, 16)
-                    .expect("valid time-first bands");
+                    .ok_or("valid time-first bands")?;
                 let mut bands_prt = split_time_first_bands(&mut out_prt, frames, out_c, 16)
-                    .expect("valid time-first bands");
+                    .ok_or("valid time-first bands")?;
                 assert_eq!(bands_nat.len(), out_c.div_ceil(16));
                 for (nat, prt) in bands_nat.iter_mut().zip(bands_prt.iter_mut()) {
                     let oc_base = nat.col_start();
@@ -1721,8 +1722,8 @@ mod tests {
                         );
                     } else {
                         for (f, acc_row) in acc_rows.iter().enumerate() {
-                            let dst_nat = nat.row_mut(f).expect("valid row");
-                            let dst_prt = prt.row_mut(f).expect("valid row");
+                            let dst_nat = nat.row_mut(f).ok_or("valid row")?;
+                            let dst_prt = prt.row_mut(f).ok_or("valid row")?;
                             for lane in 0..lane_w {
                                 let v = (acc_row[lane] + bias[oc_base + lane])
                                     + residual[f * out_c + oc_base + lane];
@@ -1763,12 +1764,12 @@ mod tests {
                 frames,
                 16,
             )
-            .expect("valid phase bands");
+            .ok_or("valid phase bands")?;
             for (phase, band) in &mut phase_bands {
                 let oc_base = band.col_start();
                 let lane_w = band.col_len();
                 for q in 0..band.rows() {
-                    let row = band.row_mut(q).expect("valid q row");
+                    let row = band.row_mut(q).ok_or("valid q row")?;
                     for (lane, slot) in row.iter_mut().enumerate() {
                         let y = q * stride + *phase;
                         let oc = oc_base + lane;
@@ -1792,5 +1793,6 @@ mod tests {
                 .map(f32::to_bits)
                 .collect::<Vec<_>>(),
         );
+        Ok(())
     }
 }
