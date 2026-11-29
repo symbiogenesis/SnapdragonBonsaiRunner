@@ -3,7 +3,7 @@ use super::super::OUTPUT_TOKENS;
 use super::{RichText, State, controls, egui, settings_card};
 
 impl State {
-    pub(in crate::window) fn thinking_button(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::window) fn thinking_button(&mut self, ui: &mut egui::Ui, compact: bool) {
         let help = match (self.enable_thinking, self.extra_effort) {
             (true, true) => {
                 "Thinking and extra effort are on. Change how Swift thinks before replying."
@@ -14,9 +14,14 @@ impl State {
                 "Choose whether Swift thinks before replying or takes extra time to review."
             }
         };
-        let response =
-            controls::toolbar_button(ui, "Thinking", self.enable_thinking || self.extra_effort)
-                .on_hover_text(help);
+        let active = self.enable_thinking || self.extra_effort;
+        let response = if compact {
+            controls::toolbar_icon_button(ui, super::super::icons::paint_brain, active)
+                .accessible_name("Thinking")
+        } else {
+            controls::toolbar_button(ui, "Thinking", active)
+        }
+        .on_hover_text(help);
         let opening = response.clicked()
             && !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
         if opening {

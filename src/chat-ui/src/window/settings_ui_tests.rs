@@ -637,3 +637,37 @@ fn memory_settings_and_advanced_cognitive_controls_round_trip() {
             .is_some()
     );
 }
+
+#[test]
+fn thinking_button_collapses_to_brain_icon_when_narrow() {
+    let mut compact = harness([480.0, 480.0], false);
+    compact.run();
+    let compact_btn = compact.get_by_role_and_label(egui::Role::Button, "Thinking");
+    let compact_rect = compact_btn.rect();
+    assert!(compact_rect.width() <= 40.0);
+    assert!(compact_rect.height() >= 32.0);
+    assert!(compact_btn.accesskit_node().toggled().is_none());
+    compact_btn.click();
+    compact.run();
+    assert!(compact.query_by_label("Thinking options").is_some());
+
+    for size in [[620.0, 640.0], [1180.0, 860.0]] {
+        let mut wide = harness(size, false);
+        wide.run();
+        let wide_rect = wide
+            .get_by_role_and_label(egui::Role::Button, "Thinking")
+            .rect();
+        assert!(wide_rect.width() > 60.0);
+    }
+
+    let mut busy_narrow = harness([620.0, 640.0], false);
+    let owner = busy_narrow.state().app.active_conversation;
+    busy_narrow.state_mut().app.model = ModelLifecycle::Generating;
+    busy_narrow.state_mut().app.request_conversation = Some(owner);
+    busy_narrow.state_mut().app.speaking = true;
+    busy_narrow.run();
+    let busy_rect = busy_narrow
+        .get_by_role_and_label(egui::Role::Button, "Thinking")
+        .rect();
+    assert!(busy_rect.width() <= 40.0);
+}

@@ -386,18 +386,33 @@ impl State {
     }
 
     fn composer_actions(&mut self, ui: &mut egui::Ui) {
+        let available = ui.available_width();
+        let right_width: f32 = if self.model == super::ModelLifecycle::Stopped {
+            156.0
+        } else if self.active_conversation_busy() {
+            174.0
+        } else if self.model.busy() {
+            132.0
+        } else {
+            76.0
+        };
+        let left_other_width: f32 = if self.attachment_import.is_some() {
+            108.0
+        } else {
+            34.0
+        } + 32.0
+            + 96.0
+            + if self.speaking { 100.0 + 16.0 } else { 12.0 };
+        let compact_thinking =
+            available < (left_other_width + 96.0 + right_width + 24.0).max(440.0);
+        let thinking_width = if compact_thinking { 32.0 } else { 96.0 };
         // Keep the send group out of a narrow remainder beside
         // the audio controls, including with the collapsed rail.
-        let separate_send_row = ui.available_width()
-            < if self.active_conversation_busy() || self.speaking {
-                420.0
-            } else {
-                360.0
-            };
+        let separate_send_row = available < left_other_width + thinking_width + right_width + 20.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             self.attachment_menu_button(ui);
-            self.thinking_button(ui);
+            self.thinking_button(ui, compact_thinking);
             self.context_ring_button(ui);
             self.read_aloud_controls(ui);
             if !separate_send_row {

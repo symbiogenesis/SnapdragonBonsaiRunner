@@ -591,6 +591,40 @@ pub(super) fn toolbar_button(ui: &mut egui::Ui, text: &str, active: bool) -> egu
     )
 }
 
+/// Compact icon-only popup opener with the same active highlight and non-toggle semantics.
+pub(super) fn toolbar_icon_button(
+    ui: &mut egui::Ui,
+    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+    active: bool,
+) -> egui::Response {
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size = egui::Vec2::splat(32.0);
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+            let mut button = egui::Button::new(())
+                .corner_radius(16)
+                .min_size(egui::Vec2::splat(32.0))
+                .with_class_if(egui::Button::CLASS_SELECTED, active);
+            if !active {
+                button = button.frame_when_inactive(false);
+            }
+            ui.add(button)
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let icon_color = if active {
+        ui.visuals().selection.stroke.color
+    } else if appearance::is_high_contrast(ui.visuals()) {
+        ui.style().interact(&response).fg_stroke.color
+    } else if response.hovered() || response.has_focus() {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    paint_icon(ui, response.rect, icon_color);
+    response
+}
+
 /// Draw arbitrary toolbar contents with the same scoped geometry and feedback.
 pub(super) fn toolbar_action<'a>(
     ui: &mut egui::Ui,
