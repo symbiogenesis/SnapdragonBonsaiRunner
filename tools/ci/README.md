@@ -809,16 +809,25 @@ no source, and an unavailable remote base selects the complete tree.
 Ref aliases share object lookups and diffs. A complete-tree selection supplies
 the same blob inventory used for cached source synchronization, and diffs
 against known bases still contribute paths deleted from the outgoing tree.
-A separate temporary Git index materializes each tip without changing the
-owner's index or working files. Unstaged fixes cannot conceal a broken commit.
+A separate temporary Git index materializes each tip with its committed
+`.gitattributes` via `git --attr-source`. Large checkouts use up to four Git
+workers. The owner's index and working files are left alone, so unstaged fixes
+cannot conceal a broken commit.
 
 Pushes with a valid checker resolve its ordered input identities in one Git command
 and extract only the committed checking-policy scripts and their support.
-Preparation and automatic recovery extract the committed source and synchronize it
+Full automatic preparation also extracts its two launch scripts and passes the
+captured commit to the supervised preparation process. The complete source
+archive is extracted once in that process. Bootstrap ZIPs use storage mode.
+Preparation and checker-only recovery synchronize the committed source
 under `<target>-source` (coordinated via an exclusive `.bonsai-source.lock` file lock)
 so Cargo paths and unchanged-file timestamps and fingerprints remain warm across runs;
 outgoing tip snapshots passed to `push-sanity` synchronize into `<target>-source`
-for the same content-fingerprint and incremental Cargo cache reuse.
+for the same content-fingerprint and incremental Cargo cache reuse. An empty
+source cache can be checked out directly. A change to any committed
+`.gitattributes` invalidates cached checkout identities, even for unchanged
+blobs. The workspace registry and impact config share a parsed workspace graph
+for their early validation.
 Under `.bonsai-source.lock`, `push-sanity` bounds the shared `<target>` cache by
 pruning `incremental/` directories above 6 GiB and resetting accumulated dependency
 generations above 10 GiB while preserving verified helper binaries, receipts and

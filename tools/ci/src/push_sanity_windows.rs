@@ -25,6 +25,12 @@ struct CachedBlob {
     modified_ns: u128,
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CachedSource {
+    attributes: BTreeMap<String, String>,
+    files: BTreeMap<String, CachedBlob>,
+}
+
 struct OutgoingTip {
     paths: Vec<String>,
     blobs: Option<BTreeMap<String, String>>,
@@ -334,9 +340,15 @@ impl PushCheckSession {
         Ok(())
     }
 
-    fn snapshot(&mut self, root: &Path, commit: &str, number: usize) -> Result<PathBuf> {
-        let source = self.directory.join(format!("source-{number}"));
-        fs::create_dir(&source).map_err(|error| error.to_string())?;
+    fn checkout(
+        &mut self,
+        root: &Path,
+        commit: &str,
+        number: usize,
+        source: &Path,
+        files: &[String],
+    ) -> Result<()> {
+        fs::create_dir(source).map_err(|error| error.to_string())?;
         let index = self.directory.join(format!("index-{number}"));
         let environment = BTreeMap::from([(
             "GIT_INDEX_FILE".into(),
@@ -348,16 +360,26 @@ impl PushCheckSession {
             &["read-tree".into(), commit.into()],
             environment.clone(),
         )?;
-        self.command(
-            root,
-            "git.exe",
-            &[
-                "checkout-index".into(),
-                "--all".into(),
-                format!("--prefix={}/", source.display()).into(),
-            ],
-            environment,
-        )?;
+        let mut arguments = vec![
+            format!("--attr-source={commit}").into(),
+            "-c".into(),
+            "checkout.workers=4".into(),
+            "checkout-index".into(),
+            format!("--prefix={}/", source.display()).into(),
+        ];
+        if files.is_empty() {
+            arguments.push("--all".into());
+        } else {
+            arguments.push("--".into());
+            arguments.extend(files.iter().map(OsString::from));
+        }
+        self.command(root, "git.exe", &arguments, environment)?;
+        Ok(())
+    }
+
+    fn snapshot(&mut self, root: &Path, commit: &str, number: usize) -> Result<PathBuf> {
+        let source = self.directory.join(format!("source-{number}"));
+        self.checkout(root, commit, number, &source, &[])?;
         Ok(source)
     }
 
@@ -769,10 +791,19 @@ impl PushCheckSession {
         commit_blobs: &BTreeMap<String, String>,
     ) -> Result<()> {
         let state_path = target_dir.join(".bonsai-source-blobs.json");
-        let cached: BTreeMap<String, CachedBlob> = fs::read(&state_path)
+        // An attribute change can alter the checkout of any descendant even
+        // when the file's blob and cached metadata are identical.
+        let attributes: BTreeMap<_, _> = commit_blobs
+            .iter()
+            .filter(|(path, _)| path.rsplit('/').next() == Some(".gitattributes"))
+            .map(|(path, blob)| (path.clone(), blob.clone()))
+            .collect();
+        let cached_source: CachedSource = fs::read(&state_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|state: &CachedSource| state.attributes == attributes)
             .unwrap_or_default();
+        let cached = cached_source.files;
         let mut expected_dirs = BTreeMap::<&str, BTreeMap<&str, bool>>::new();
         for path in commit_blobs.keys() {
             let mut relative = path.as_str();
@@ -855,34 +886,17 @@ impl PushCheckSession {
             .cloned()
             .collect();
 
-        if dirty.len() > 64 || (stable_exists && cached.is_empty()) {
+        if !stable_exists {
+            self.checkout(root, commit, number, stable_source, &[])?;
+            verified = Self::record_stable_blobs(stable_source, commit_blobs);
+        } else if dirty.len() > 64 || cached.is_empty() {
             let staged = self.snapshot(root, commit, number)?;
             Self::sync_tree(&staged, stable_source)?;
             Self::remove_entry(&staged)?;
             verified = Self::record_stable_blobs(stable_source, commit_blobs);
         } else if !dirty.is_empty() {
-            fs::create_dir_all(stable_source).map_err(|error| error.to_string())?;
             let staged = self.directory.join(format!("source-{number}"));
-            fs::create_dir(&staged).map_err(|error| error.to_string())?;
-            let index = self.directory.join(format!("index-{number}"));
-            let environment = BTreeMap::from([(
-                "GIT_INDEX_FILE".into(),
-                index.to_string_lossy().into_owned(),
-            )]);
-            self.command(
-                root,
-                "git.exe",
-                &["read-tree".into(), commit.into()],
-                environment.clone(),
-            )?;
-            let mut checkout_args: Vec<OsString> = vec![
-                "checkout-index".into(),
-                "--force".into(),
-                format!("--prefix={}/", staged.display()).into(),
-                "--".into(),
-            ];
-            checkout_args.extend(dirty.iter().map(OsString::from));
-            self.command(root, "git.exe", &checkout_args, environment)?;
+            self.checkout(root, commit, number, &staged, &dirty)?;
             for rel_path in &dirty {
                 let src_path = staged.join(rel_path);
                 let dst_path = stable_source.join(rel_path);
@@ -936,7 +950,10 @@ impl PushCheckSession {
 
         // A verified hit already has the same blob IDs and file metadata on disk.
         if (!dirty.is_empty() || cached.is_empty() || cached.len() != verified.len())
-            && let Ok(encoded) = serde_json::to_vec(&verified)
+            && let Ok(encoded) = serde_json::to_vec(&CachedSource {
+                attributes,
+                files: verified,
+            })
         {
             let _ = fs::write(&state_path, encoded);
         }
@@ -2771,8 +2788,10 @@ mod tests {
         let _ = git(&["init"])?;
         let _ = git(&["config", "user.email", "test@example.com"])?;
         let _ = git(&["config", "user.name", "Test"])?;
+        fs::write(repo.join(".gitattributes"), "*.txt text eol=crlf\n")
+            .map_err(|error| error.to_string())?;
         fs::write(repo.join("a.txt"), b"alpha-v1").map_err(|e| e.to_string())?;
-        fs::write(repo.join("b.txt"), b"beta-v1").map_err(|e| e.to_string())?;
+        fs::write(repo.join("b.txt"), b"beta-v1\n").map_err(|e| e.to_string())?;
         fs::create_dir_all(repo.join("nested/deeper")).map_err(|e| e.to_string())?;
         fs::write(repo.join("nested/deeper/c.txt"), b"gamma").map_err(|e| e.to_string())?;
         fs::write(repo.join("nested/deeper/d.txt"), b"delta").map_err(|e| e.to_string())?;
@@ -2798,7 +2817,7 @@ mod tests {
         );
         assert_eq!(
             fs::read(stable_source.join("b.txt")).map_err(|e| e.to_string())?,
-            b"beta-v1"
+            b"beta-v1\r\n"
         );
         assert!(target_dir.join(".bonsai-source-blobs.json").is_file());
 
@@ -2824,6 +2843,33 @@ mod tests {
         let before = work.sequence;
         work.sync_commit(&repo, &commit2, 3, &target_dir, &stable_source, &blobs)?;
         assert_eq!(work.sequence, before, "warm sync needs no checkout");
+
+        fs::write(repo.join(".gitattributes"), "*.txt text eol=lf\n")
+            .map_err(|error| error.to_string())?;
+        let _ = git(&["add", ".gitattributes"])?;
+        let _ = git(&["commit", "-m", "pin LF"])?;
+        let commit3 = git(&["rev-parse", "HEAD"])?;
+        fs::write(repo.join(".gitattributes"), "*.txt text eol=crlf\n")
+            .map_err(|error| error.to_string())?;
+        let changed_attributes = work.commit_tree_blobs(&repo, &commit3)?;
+        assert_eq!(blobs.get("b.txt"), changed_attributes.get("b.txt"));
+        work.sync_commit(
+            &repo,
+            &commit3,
+            4,
+            &target_dir,
+            &stable_source,
+            &changed_attributes,
+        )?;
+        assert_eq!(
+            fs::read(stable_source.join("b.txt")).map_err(|error| error.to_string())?,
+            b"beta-v1\n"
+        );
+        work.sync_commit(&repo, &commit2, 5, &target_dir, &stable_source, &blobs)?;
+        assert_eq!(
+            fs::read(stable_source.join("b.txt")).map_err(|error| error.to_string())?,
+            b"beta-v1\r\n"
+        );
 
         drop(work);
         PushCheckSession::remove_entry(&root)
