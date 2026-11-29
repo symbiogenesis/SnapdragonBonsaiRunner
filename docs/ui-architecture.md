@@ -15,12 +15,15 @@ in a replacement toolkit. Interoperability belongs at the HTTP API boundary.
 `eframe`, a native window and `wgpu`. State, widgets and HTTP clients are Rust.
 The production manifest selects DX12, Vulkan and OpenGL/GLES through eframe's
 `wgpu_no_default_features`, retaining upstream adapter selection and
-`WGPU_BACKEND`. Source launches can explicitly override that variable for the chat
-child with `--graphics-backend dx12|vulkan|gl`; omission preserves inheritance and
-upstream selection. Browser/Metal backends are not requested; upstream test features
-and installed drivers can affect backend availability. Toolkit portability does
-not make Runner cross-platform: process ownership, credentials and speech remain
-Windows-specific.
+`WGPU_BACKEND`. When the chosen adapter supports `DUAL_SOURCE_BLENDING`,
+`bonsai-chat` requests it for hardware ClearType LCD subpixel text compositing
+and automatically falls back to grayscale anti-aliasing on unsupported adapters
+or Windows high contrast. Source launches can explicitly override that variable
+for the chat child with `--graphics-backend dx12|vulkan|gl`; omission preserves
+inheritance and upstream selection. Browser/Metal backends are not requested;
+upstream test features and installed drivers can affect backend availability.
+Toolkit portability does not make Runner cross-platform: process ownership,
+credentials and speech remain Windows-specific.
 
 The native UI offers System, Light and Dark appearance and runs separately from
 the broker/inference worker. Network, disk,
@@ -257,16 +260,23 @@ viewport, dismissed by `Escape`, `Close`, or scrim click), and `Save` writes
 `.png` or `.svg` files atomically via the native `IFileSaveDialog`.
 
 Markdown uses the current appearance theme and reading size: six heading sizes,
-native bold faces for headings/emphasis/table headers, comfortable line leading
-and compact paragraph gaps. Matched Windows Segoe UI regular/bold faces load once
-before the window starts, with bundled fonts and system-script fallback. Nested
-lists indent and quotes repeat their marker on authored lines. Inline code has
-a compact background; code blocks use rounded full-width native surfaces behind
-selectable text and Find highlights. Surface bounds share the galley's cache and
-reflow with width, DPI and reading size. A fixed code-block style bit and closed
-heading-size allowlist remain subject to trusted-parent validation; the worker
-supplies no arbitrary fonts, coordinates or theme colors. Windows high contrast
-continues to take precedence. These styles add no separately persisted theme.
+native semibold/bold and true italic faces for headings, emphasis and table
+headers, comfortable line leading and compact paragraph gaps. Windows 11 Segoe UI
+Variable (`SegUIVar.ttf` with `wght` and `opsz` axes), true Segoe UI italics,
+Cascadia Code/Mono monospace (or Consolas/Segoe UI fallbacks) and Segoe UI
+Symbols load once before the window starts, alongside bundled fonts and
+system-script fallback. A native DirectWrite and GPU `egui::Plugin` shapes runs
+with `IDWriteFontFallback1`, tracks live per-monitor ClearType calibration, and
+renders a 4-bin subpixel glyph atlas while Direct2D COLRv1 rasterizes native
+`Segoe UI Emoji` color clusters and preserves `egui` selection, Find highlights,
+underlines, strikethroughs and AccessKit semantics. Nested lists indent and quotes
+repeat their marker on authored lines. Inline code has a compact background; code
+blocks use rounded full-width native surfaces behind selectable text and Find
+highlights. Surface bounds share the galley's cache and reflow with width, DPI
+and reading size. A fixed code-block style bit and closed heading-size allowlist
+remain subject to trusted-parent validation; the worker supplies no arbitrary
+fonts, coordinates or theme colors. Windows high contrast continues to take
+precedence. These styles add no separately persisted theme.
 
 The model states are unavailable, preparing, ready, generating, awaiting teardown,
 stopping, stopping model, stopped, retryable and restarting. Send requires
