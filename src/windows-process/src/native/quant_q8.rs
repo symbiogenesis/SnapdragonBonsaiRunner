@@ -21,14 +21,14 @@ use core::arch::aarch64::{
     vdupq_n_s8, vdupq_n_s32, vdupq_n_u8, vdupq_n_u16, vdupq_n_u32, vfmaq_f32, vfmaq_laneq_f32,
     vget_high_s8, vget_high_s16, vget_high_u16, vget_low_f16, vget_low_f32, vget_low_s8,
     vget_low_s16, vget_low_s32, vget_low_u16, vld1_s8, vld1_u8, vld1_u16, vld1q_f32, vld1q_f64,
-    vld1q_lane_u16, vld1q_s8, vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16,
-    vminvq_u32, vmlal_high_s16, vmlal_laneq_s16, vmlal_s16, vmlaq_laneq_s32, vmlaq_s32,
-    vmovl_high_s16, vmovl_high_s32, vmovl_s8, vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_f32,
-    vmulq_f64, vmulq_laneq_f32, vorrq_u8, vpaddq_f32, vpaddq_s32, vreinterpret_f16_u16,
-    vreinterpretq_f16_u16, vreinterpretq_f32_u64, vreinterpretq_s8_u8, vreinterpretq_s16_u16,
-    vreinterpretq_s32_u32, vreinterpretq_u64_f32, vshlq_n_u8, vshrq_n_u8, vst1q_f32, vst1q_f64,
-    vst1q_s8, vst1q_s32, vsubq_f64, vsubq_s8, vuzp1q_f32, vuzp2q_f32, vzip1q_f32, vzip1q_s32,
-    vzip1q_u64, vzip2q_f32, vzip2q_s32, vzip2q_u64,
+    vld1q_s8, vld1q_s16, vld1q_s32, vld1q_u8, vld1q_u16, vmaxv_u16, vmaxvq_u16, vminvq_u32,
+    vmlal_high_s16, vmlal_laneq_s16, vmlal_s16, vmlaq_laneq_s32, vmlaq_s32, vmovl_high_s16,
+    vmovl_high_s32, vmovl_s8, vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_f32, vmulq_f64,
+    vmulq_laneq_f32, vorrq_u8, vpaddq_f32, vpaddq_s32, vreinterpret_f16_u16, vreinterpretq_f16_u16,
+    vreinterpretq_f32_u64, vreinterpretq_s8_u8, vreinterpretq_s16_u16, vreinterpretq_s32_u32,
+    vreinterpretq_u64_f32, vshlq_n_u8, vshrq_n_u8, vst1q_f32, vst1q_f64, vst1q_s8, vst1q_s32,
+    vsubq_f64, vsubq_s8, vuzp1q_f32, vuzp2q_f32, vzip1q_f32, vzip1q_s32, vzip1q_u64, vzip2q_f32,
+    vzip2q_s32, vzip2q_u64,
 };
 
 /// Byte size of one 8-row repacked `Q8_0` block (`[d_f16: [u8; 16], qs: [[u8; 32]; 8]]`).
@@ -95,6 +95,42 @@ fn load_f32x4(values: &[f32; 4]) -> float32x4_t {
 fn store_f32x4(vec: float32x4_t, out: &mut [f32; 4]) {
     // SAFETY: `out` is a valid mutable 4-element `f32` array reference and `vst1q_f32` requires no alignment.
     unsafe { vst1q_f32(out.as_mut_ptr(), vec) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn store_f32x4_uninit(vec: float32x4_t, out: &mut [core::mem::MaybeUninit<f32>; 4]) {
+    // SAFETY: `out` is a valid mutable 4-element `MaybeUninit<f32>` array and `vst1q_f32` writes all 4 elements.
+    unsafe { vst1q_f32(out.as_mut_ptr().cast::<f32>(), vec) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn store_s8x16_uninit(vec: int8x16_t, out: &mut [core::mem::MaybeUninit<i8>; 16]) {
+    // SAFETY: `out` is a valid mutable 16-element `MaybeUninit<i8>` array and `vst1q_s8` writes all 16 bytes.
+    unsafe { vst1q_s8(out.as_mut_ptr().cast::<i8>(), vec) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn assume_init_slice<T>(slice: &[core::mem::MaybeUninit<T>]) -> &[T] {
+    // SAFETY: Callers pass slices whose elements were all initialized prior to calling this helper.
+    unsafe { core::slice::from_raw_parts(slice.as_ptr().cast::<T>(), slice.len()) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn assume_init_slice_mut<T>(slice: &mut [core::mem::MaybeUninit<T>]) -> &mut [T] {
+    // SAFETY: Callers pass slices whose elements were all initialized prior to calling this helper.
+    unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<T>(), slice.len()) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn write_u8x8_uninit(dst: &mut [core::mem::MaybeUninit<u8>; 8], src: &[u8]) {
+    for (slot, &byte) in dst.iter_mut().zip(src.iter()) {
+        slot.write(byte);
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -350,25 +386,16 @@ pub(crate) fn dot_q8_0_8rows(
 #[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "neon")]
-fn load_u16_lane<const LANE: i32>(bytes: &[u8; 34], vec: uint16x8_t) -> uint16x8_t {
-    // SAFETY: `bytes` is a valid 34-byte slice (`>= 2` bytes) and `vld1q_lane_u16`
-    // performs an unaligned 16-bit element load directly into `LANE` (`ld1 {v.h}[lane], [xn]`).
-    unsafe { vld1q_lane_u16::<LANE>(bytes.as_ptr().cast::<u16>(), vec) }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-#[target_feature(enable = "neon")]
 fn pack_8_f16_bytes_to_vec(b: [&[u8; 34]; 8]) -> uint16x8_t {
-    let mut v = vdupq_n_u16(0);
-    v = load_u16_lane::<0>(b[0], v);
-    v = load_u16_lane::<1>(b[1], v);
-    v = load_u16_lane::<2>(b[2], v);
-    v = load_u16_lane::<3>(b[3], v);
-    v = load_u16_lane::<4>(b[4], v);
-    v = load_u16_lane::<5>(b[5], v);
-    v = load_u16_lane::<6>(b[6], v);
-    load_u16_lane::<7>(b[7], v)
+    let lo_u64 = u64::from(u16::from_le_bytes([b[0][0], b[0][1]]))
+        | (u64::from(u16::from_le_bytes([b[1][0], b[1][1]])) << 16)
+        | (u64::from(u16::from_le_bytes([b[2][0], b[2][1]])) << 32)
+        | (u64::from(u16::from_le_bytes([b[3][0], b[3][1]])) << 48);
+    let hi_u64 = u64::from(u16::from_le_bytes([b[4][0], b[4][1]]))
+        | (u64::from(u16::from_le_bytes([b[5][0], b[5][1]])) << 16)
+        | (u64::from(u16::from_le_bytes([b[6][0], b[6][1]])) << 32)
+        | (u64::from(u16::from_le_bytes([b[7][0], b[7][1]])) << 48);
+    vcombine_u16(vcreate_u16(lo_u64), vcreate_u16(hi_u64))
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -515,7 +542,7 @@ fn dot_q8_0_8rows_finite_scales_strips_dotprod(
 }
 
 /// Computes eight load-validated finite-scale `Q8_0` row dot products using 2-block unrolling
-/// and direct `vld1q_lane_u16` + `vcvt_f32_f16` (`0-ULP` vs `dot_q8_0_row`).
+/// and direct `vcvt_f32_f16` widening (`0-ULP` vs `dot_q8_0_row`).
 ///
 /// Callers must only invoke this on `Q8_0` rows whose `f16` scales were proven finite at load time;
 /// arbitrary unvalidated `f16` inputs should use [`dot_q8_0_8rows`].
@@ -588,6 +615,54 @@ pub(crate) fn dot_q8_0_8rows_finite_scales_strips(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn q8_block_ref<'a>(ptr: *const u8, byte_off: usize) -> &'a [u8; 34] {
+    // SAFETY: Caller guarantees `ptr.add(byte_off)` stays within the validated row slice.
+    let blk_ptr = unsafe { ptr.add(byte_off) }.cast::<[u8; 34]>();
+    // SAFETY: Caller guarantees 34 readable initialized bytes at `blk_ptr`.
+    unsafe { &*blk_ptr }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,dotprod")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Passes hoisted row pointers and four SIMD accumulator registers by reference to share block step."
+)]
+unsafe fn q8_0_16rows_step_block(
+    row_ptrs: &[*const u8; 16],
+    byte_off: usize,
+    ab: &Q8_0ActBlock,
+    zero_i32: int32x4_t,
+    acc0: &mut float32x4_t,
+    acc1: &mut float32x4_t,
+    acc2: &mut float32x4_t,
+    acc3: &mut float32x4_t,
+) {
+    let a_halves = ab.qs.as_chunks::<16>().0;
+    let a0 = load_s8x16(&a_halves[0]);
+    let a1 = load_s8x16(&a_halves[1]);
+    let act_scale = vdupq_n_f32(ab.d);
+
+    let b_lo: [&[u8; 34]; 8] = std::array::from_fn(|r| {
+        // SAFETY: Caller guarantees `byte_off + 34 <= row_bytes` for every row in `row_ptrs`.
+        unsafe { q8_block_ref(row_ptrs[r], byte_off) }
+    });
+    let (p0, p1) = q8_0_8rows_finite_scales_block_prod_loaded(b_lo, a0, a1, act_scale, zero_i32);
+    *acc0 = vaddq_f32(*acc0, p0);
+    *acc1 = vaddq_f32(*acc1, p1);
+
+    let b_hi: [&[u8; 34]; 8] = std::array::from_fn(|r| {
+        // SAFETY: Caller guarantees `byte_off + 34 <= row_bytes` for every row in `row_ptrs`.
+        unsafe { q8_block_ref(row_ptrs[r + 8], byte_off) }
+    });
+    let (p2, p3) = q8_0_8rows_finite_scales_block_prod_loaded(b_hi, a0, a1, act_scale, zero_i32);
+    *acc2 = vaddq_f32(*acc2, p2);
+    *acc3 = vaddq_f32(*acc3, p3);
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,dotprod")]
 fn dot_q8_0_16rows_finite_scales_strips_dotprod(
     data: &[u8],
@@ -604,9 +679,12 @@ fn dot_q8_0_16rows_finite_scales_strips_dotprod(
 
     for pair_idx in 0..pairs {
         let base_row = start_row + pair_idx * 16;
-        let r_chunks: [&[[u8; 34]]; 16] = std::array::from_fn(|r| {
-            let off = (base_row + r) * row_bytes;
-            data[off..off + row_bytes].as_chunks::<34>().0
+        let pair_off = base_row * row_bytes;
+        let pair_data = &data[pair_off..pair_off + 16 * row_bytes];
+        let base_ptr = pair_data.as_ptr();
+        let row_ptrs: [*const u8; 16] = std::array::from_fn(|r| {
+            // SAFETY: `pair_data` spans `16 * row_bytes` bytes, so `r * row_bytes` is in bounds for `r < 16`.
+            unsafe { base_ptr.add(r * row_bytes) }
         });
         let next_rows = if pair_idx + 1 < pairs {
             16
@@ -615,9 +693,9 @@ fn dot_q8_0_16rows_finite_scales_strips_dotprod(
         } else {
             0
         };
-        let next_slice = (next_rows > 0).then(|| {
+        let next_base = (next_rows > 0).then(|| {
             let off = (base_row + 16) * row_bytes;
-            &data[off..off + next_rows * row_bytes]
+            data[off..off + next_rows * row_bytes].as_ptr()
         });
 
         let mut acc0 = vdupq_n_f32(0.0_f32);
@@ -625,37 +703,68 @@ fn dot_q8_0_16rows_finite_scales_strips_dotprod(
         let mut acc2 = vdupq_n_f32(0.0_f32);
         let mut acc3 = vdupq_n_f32(0.0_f32);
 
-        for (idx, ab) in act.iter().enumerate() {
+        let mut idx = 0_usize;
+        while idx + 1 < blocks {
             if idx + 8 < blocks {
-                for r in &r_chunks {
-                    prefetch_l1(r[idx + 8].as_ptr());
+                let pf_off = (idx + 8) * Q8_0_BLOCK_BYTES;
+                for &ptr in &row_ptrs {
+                    // SAFETY: `idx + 8 < blocks`, so `pf_off < row_bytes` for every row pointer.
+                    let pf_ptr = unsafe { ptr.add(pf_off) };
+                    prefetch_l1(pf_ptr);
                 }
-            } else if let Some(next_data) = next_slice {
+            } else if let Some(next_ptr) = next_base {
                 let next_idx = if blocks < 8 { 0 } else { idx + 8 - blocks };
                 if (blocks >= 8 || idx == 0) && next_idx < blocks {
                     let next_off = next_idx * Q8_0_BLOCK_BYTES;
                     for r in 0..next_rows {
-                        prefetch_l1(next_data[r * row_bytes + next_off..].as_ptr());
+                        // SAFETY: `next_ptr` spans `next_rows * row_bytes` and `next_off < row_bytes`.
+                        let pf_ptr = unsafe { next_ptr.add(r * row_bytes + next_off) };
+                        prefetch_l1(pf_ptr);
                     }
                 }
             }
 
-            let a_halves = ab.qs.as_chunks::<16>().0;
-            let a0 = load_s8x16(&a_halves[0]);
-            let a1 = load_s8x16(&a_halves[1]);
-            let act_scale = vdupq_n_f32(ab.d);
-
-            let b_lo: [&[u8; 34]; 8] = std::array::from_fn(|r| &r_chunks[r][idx]);
-            let (p0, p1) =
-                q8_0_8rows_finite_scales_block_prod_loaded(b_lo, a0, a1, act_scale, zero_i32);
-            acc0 = vaddq_f32(acc0, p0);
-            acc1 = vaddq_f32(acc1, p1);
-
-            let b_hi: [&[u8; 34]; 8] = std::array::from_fn(|r| &r_chunks[r + 8][idx]);
-            let (p2, p3) =
-                q8_0_8rows_finite_scales_block_prod_loaded(b_hi, a0, a1, act_scale, zero_i32);
-            acc2 = vaddq_f32(acc2, p2);
-            acc3 = vaddq_f32(acc3, p3);
+            let off0 = idx * Q8_0_BLOCK_BYTES;
+            // SAFETY: `idx + 1 < blocks` implies `off0 + 34 <= row_bytes` for all 16 rows.
+            unsafe {
+                q8_0_16rows_step_block(
+                    &row_ptrs, off0, &act[idx], zero_i32, &mut acc0, &mut acc1, &mut acc2,
+                    &mut acc3,
+                );
+            }
+            let off1 = off0 + Q8_0_BLOCK_BYTES;
+            // SAFETY: `idx + 1 < blocks` implies `off1 + 34 <= row_bytes` for all 16 rows.
+            unsafe {
+                q8_0_16rows_step_block(
+                    &row_ptrs,
+                    off1,
+                    &act[idx + 1],
+                    zero_i32,
+                    &mut acc0,
+                    &mut acc1,
+                    &mut acc2,
+                    &mut acc3,
+                );
+            }
+            idx += 2;
+        }
+        if idx < blocks {
+            if let Some(next_ptr) = next_base
+                && blocks <= 8
+            {
+                for r in 0..next_rows {
+                    // SAFETY: `next_ptr` spans `next_rows * row_bytes` bytes and `blocks >= 1`.
+                    let pf_ptr = unsafe { next_ptr.add(r * row_bytes) };
+                    prefetch_l1(pf_ptr);
+                }
+            }
+            let off = idx * Q8_0_BLOCK_BYTES;
+            // SAFETY: `idx < blocks` implies `off + 34 <= row_bytes` for all 16 rows.
+            unsafe {
+                q8_0_16rows_step_block(
+                    &row_ptrs, off, &act[idx], zero_i32, &mut acc0, &mut acc1, &mut acc2, &mut acc3,
+                );
+            }
         }
 
         let dst = out[pair_idx * 16..(pair_idx + 1) * 16]
@@ -1035,6 +1144,67 @@ impl ScatterTarget<'_, '_> {
             }
         }
     }
+}
+
+#[inline]
+fn strip_bias_at(bias: Option<&[f32]>, strip_idx: usize) -> Option<[f32; 8]> {
+    bias.map(|b| {
+        let off = strip_idx * 8;
+        [
+            b[off],
+            b[off + 1],
+            b[off + 2],
+            b[off + 3],
+            b[off + 4],
+            b[off + 5],
+            b[off + 6],
+            b[off + 7],
+        ]
+    })
+}
+
+fn validate_strips_band(
+    strip_count: usize,
+    panel_count: usize,
+    blocks: usize,
+    panels_len: usize,
+    band: &RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> Option<(usize, usize)> {
+    let tokens = panel_count.checked_mul(8)?;
+    let expected_panels = panel_count.checked_mul(blocks)?;
+    let total_rows = strip_count.checked_mul(8)?;
+    let end_col = local_col.checked_add(total_rows)?;
+    if end_col > band.col_len()
+        || tokens > band.batch()
+        || panels_len != expected_panels
+        || bias.is_some_and(|b| b.len() < total_rows)
+    {
+        return None;
+    }
+    Some((tokens, total_rows))
+}
+
+fn fill_zero_strips_into_band(
+    strip_count: usize,
+    tokens: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    let mut all_finite = true;
+    for strip_idx in 0..strip_count {
+        let mut target = ScatterTarget::Band {
+            band,
+            local_col: local_col + strip_idx * 8,
+            bias: strip_bias_at(bias, strip_idx),
+        };
+        if !target.fill_zero(tokens) {
+            all_finite = false;
+        }
+    }
+    all_finite
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1852,12 +2022,17 @@ struct UnpackedQ8WeightBlock {
 }
 
 #[cfg(target_arch = "aarch64")]
-impl UnpackedQ8WeightBlock {
-    const ZERO: Self = Self {
-        d_w_pairs: [[0.0; 4]; 4],
-        qs: [[[[0; 16]; 2]; 2]; 4],
-    };
+#[repr(C, align(16))]
+struct UnpackedQ8WeightBlockSlots {
+    d_w_pairs: [[core::mem::MaybeUninit<f32>; 4]; 4],
+    qs: [[[[core::mem::MaybeUninit<i8>; 16]; 2]; 2]; 4],
 }
+
+#[cfg(target_arch = "aarch64")]
+const _: () = {
+    assert!(size_of::<UnpackedQ8WeightBlock>() == size_of::<UnpackedQ8WeightBlockSlots>());
+    assert!(align_of::<UnpackedQ8WeightBlock>() == align_of::<UnpackedQ8WeightBlockSlots>());
+};
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -1866,9 +2041,13 @@ fn unpack_q8_0_tile<const FINITE_SCALES: bool>(
     r_chunks: [&[[u8; 34]]; 8],
     k_base: usize,
     blocks: usize,
-    w_tile: &mut [UnpackedQ8WeightBlock],
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>],
 ) {
-    for (k_local, wb) in w_tile.iter_mut().enumerate() {
+    for (k_local, wb_slot) in w_tile.iter_mut().enumerate() {
+        let slots_ptr = wb_slot.as_mut_ptr().cast::<UnpackedQ8WeightBlockSlots>();
+        // SAFETY: `UnpackedQ8WeightBlockSlots` has identical size, alignment, and field layout to
+        // `UnpackedQ8WeightBlock`, and every field is `MaybeUninit`, so uninitialized backing bytes are valid.
+        let wb = unsafe { &mut *slots_ptr };
         let idx = k_base + k_local;
         if idx + 4 < blocks {
             for r in &r_chunks {
@@ -1886,10 +2065,10 @@ fn unpack_q8_0_tile<const FINITE_SCALES: bool>(
             let d_bits: [u16; 8] = blks.map(|b| u16::from_le_bytes([b[0], b[1]]));
             widen_f16x8_neon(&d_bits)
         };
-        store_f32x4(vzip1q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[0]);
-        store_f32x4(vzip2q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[1]);
-        store_f32x4(vzip1q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[2]);
-        store_f32x4(vzip2q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[3]);
+        store_f32x4_uninit(vzip1q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[0]);
+        store_f32x4_uninit(vzip2q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[1]);
+        store_f32x4_uninit(vzip1q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[2]);
+        store_f32x4_uninit(vzip2q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[3]);
 
         for rp in 0..4 {
             let halves0 = blks[rp * 2][2..34].as_chunks::<16>().0;
@@ -1897,11 +2076,11 @@ fn unpack_q8_0_tile<const FINITE_SCALES: bool>(
             for half in 0..2 {
                 let w_even = vreinterpretq_s8_u8(load_u8x16(&halves0[half]));
                 let w_odd = vreinterpretq_s8_u8(load_u8x16(&halves1[half]));
-                store_s8x16(
+                store_s8x16_uninit(
                     vcombine_s8(vget_low_s8(w_even), vget_low_s8(w_odd)),
                     &mut wb.qs[rp][half][0],
                 );
-                store_s8x16(
+                store_s8x16_uninit(
                     vcombine_s8(vget_high_s8(w_even), vget_high_s8(w_odd)),
                     &mut wb.qs[rp][half][1],
                 );
@@ -1917,9 +2096,13 @@ fn unpack_repacked_q8_0_8_tile(
     strip_blocks: &[[u8; 272]],
     k_base: usize,
     blocks: usize,
-    w_tile: &mut [UnpackedQ8WeightBlock],
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>],
 ) {
-    for (k_local, wb) in w_tile.iter_mut().enumerate() {
+    for (k_local, wb_slot) in w_tile.iter_mut().enumerate() {
+        let slots_ptr = wb_slot.as_mut_ptr().cast::<UnpackedQ8WeightBlockSlots>();
+        // SAFETY: `UnpackedQ8WeightBlockSlots` has identical size, alignment, and field layout to
+        // `UnpackedQ8WeightBlock`, and every field is `MaybeUninit`, so uninitialized backing bytes are valid.
+        let wb = unsafe { &mut *slots_ptr };
         let idx = k_base + k_local;
         if idx + 2 < blocks {
             prefetch_repacked_q8_0_8_block(&strip_blocks[idx + 2]);
@@ -1928,10 +2111,10 @@ fn unpack_repacked_q8_0_8_tile(
         let d_half = vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
         let ws_lo = vcvt_f32_f16(vget_low_f16(d_half));
         let ws_hi = vcvt_high_f32_f16(d_half);
-        store_f32x4(vzip1q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[0]);
-        store_f32x4(vzip2q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[1]);
-        store_f32x4(vzip1q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[2]);
-        store_f32x4(vzip2q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[3]);
+        store_f32x4_uninit(vzip1q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[0]);
+        store_f32x4_uninit(vzip2q_f32(ws_lo, ws_lo), &mut wb.d_w_pairs[1]);
+        store_f32x4_uninit(vzip1q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[2]);
+        store_f32x4_uninit(vzip2q_f32(ws_hi, ws_hi), &mut wb.d_w_pairs[3]);
 
         let qs_halves = block[16..272].as_chunks::<16>().0;
         for rp in 0..4 {
@@ -1939,11 +2122,11 @@ fn unpack_repacked_q8_0_8_tile(
             for half in 0..2 {
                 let w_even = vreinterpretq_s8_u8(load_u8x16(&qs_halves[base_half + half]));
                 let w_odd = vreinterpretq_s8_u8(load_u8x16(&qs_halves[base_half + 2 + half]));
-                store_s8x16(
+                store_s8x16_uninit(
                     vcombine_s8(vget_low_s8(w_even), vget_low_s8(w_odd)),
                     &mut wb.qs[rp][half][0],
                 );
-                store_s8x16(
+                store_s8x16_uninit(
                     vcombine_s8(vget_high_s8(w_even), vget_high_s8(w_odd)),
                     &mut wb.qs[rp][half][1],
                 );
@@ -1953,214 +2136,329 @@ fn unpack_repacked_q8_0_8_tile(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shares the tiled Q8_0 I8MM pass between single-strip and multi-strip callers."
+)]
+fn gemm_q8_0_8x_panels_i8mm_pass(
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>],
+    acc_buf: &mut [core::mem::MaybeUninit<[[[f32; 4]; 4]; 4]>],
+    panels: &[Q8_0ActPanel8],
+    p_base: usize,
+    total_tokens: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+    unpack_tile: &mut impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]),
+) -> bool {
+    for slot in acc_buf.iter_mut() {
+        slot.write([[[0.0_f32; 4]; 4]; 4]);
+    }
+    let acc_init = assume_init_slice_mut(acc_buf);
+    let k_tile = w_tile.len();
+    for k_base in (0..blocks).step_by(k_tile) {
+        let k_len = (blocks - k_base).min(k_tile);
+        unpack_tile(k_base, &mut w_tile[..k_len]);
+        let w_init = assume_init_slice(&w_tile[..k_len]);
+
+        for (p_local, p_acc) in acc_init.iter_mut().enumerate() {
+            let p_idx = p_base + p_local;
+            let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
+            for cp_half in 0..2 {
+                let cp0 = cp_half * 2;
+                let cp1 = cp0 + 1;
+                let mut acc00 = load_f32x4(&p_acc[0][cp0]);
+                let mut acc01 = load_f32x4(&p_acc[0][cp1]);
+                let mut acc10 = load_f32x4(&p_acc[1][cp0]);
+                let mut acc11 = load_f32x4(&p_acc[1][cp1]);
+                let mut acc20 = load_f32x4(&p_acc[2][cp0]);
+                let mut acc21 = load_f32x4(&p_acc[2][cp1]);
+                let mut acc30 = load_f32x4(&p_acc[3][cp0]);
+                let mut acc31 = load_f32x4(&p_acc[3][cp1]);
+
+                for (wb, ap) in w_init.iter().zip(p_panels.iter()) {
+                    let a0_lo = load_s8x16(&ap.qs[0][cp0][0]);
+                    let a0_hi = load_s8x16(&ap.qs[0][cp0][1]);
+                    let a1_lo = load_s8x16(&ap.qs[0][cp1][0]);
+                    let a1_hi = load_s8x16(&ap.qs[0][cp1][1]);
+
+                    let w00_lo = load_s8x16(&wb.qs[0][0][0]);
+                    let w00_hi = load_s8x16(&wb.qs[0][0][1]);
+                    let mut c00 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w00_lo, a0_lo), w00_hi, a0_hi);
+                    let mut c01 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w00_lo, a1_lo), w00_hi, a1_hi);
+
+                    let w10_lo = load_s8x16(&wb.qs[1][0][0]);
+                    let w10_hi = load_s8x16(&wb.qs[1][0][1]);
+                    let mut c10 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w10_lo, a0_lo), w10_hi, a0_hi);
+                    let mut c11 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w10_lo, a1_lo), w10_hi, a1_hi);
+
+                    let w20_lo = load_s8x16(&wb.qs[2][0][0]);
+                    let w20_hi = load_s8x16(&wb.qs[2][0][1]);
+                    let mut c20 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w20_lo, a0_lo), w20_hi, a0_hi);
+                    let mut c21 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w20_lo, a1_lo), w20_hi, a1_hi);
+
+                    let w30_lo = load_s8x16(&wb.qs[3][0][0]);
+                    let w30_hi = load_s8x16(&wb.qs[3][0][1]);
+                    let mut c30 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w30_lo, a0_lo), w30_hi, a0_hi);
+                    let mut c31 =
+                        smmla_s32(smmla_s32(vdupq_n_s32(0), w30_lo, a1_lo), w30_hi, a1_hi);
+
+                    let b0_lo = load_s8x16(&ap.qs[1][cp0][0]);
+                    let b0_hi = load_s8x16(&ap.qs[1][cp0][1]);
+                    let b1_lo = load_s8x16(&ap.qs[1][cp1][0]);
+                    let b1_hi = load_s8x16(&ap.qs[1][cp1][1]);
+
+                    let w01_lo = load_s8x16(&wb.qs[0][1][0]);
+                    let w01_hi = load_s8x16(&wb.qs[0][1][1]);
+                    c00 = smmla_s32(smmla_s32(c00, w01_lo, b0_lo), w01_hi, b0_hi);
+                    c01 = smmla_s32(smmla_s32(c01, w01_lo, b1_lo), w01_hi, b1_hi);
+
+                    let w11_lo = load_s8x16(&wb.qs[1][1][0]);
+                    let w11_hi = load_s8x16(&wb.qs[1][1][1]);
+                    c10 = smmla_s32(smmla_s32(c10, w11_lo, b0_lo), w11_hi, b0_hi);
+                    c11 = smmla_s32(smmla_s32(c11, w11_lo, b1_lo), w11_hi, b1_hi);
+
+                    let w21_lo = load_s8x16(&wb.qs[2][1][0]);
+                    let w21_hi = load_s8x16(&wb.qs[2][1][1]);
+                    c20 = smmla_s32(smmla_s32(c20, w21_lo, b0_lo), w21_hi, b0_hi);
+                    c21 = smmla_s32(smmla_s32(c21, w21_lo, b1_lo), w21_hi, b1_hi);
+
+                    let w31_lo = load_s8x16(&wb.qs[3][1][0]);
+                    let w31_hi = load_s8x16(&wb.qs[3][1][1]);
+                    c30 = smmla_s32(smmla_s32(c30, w31_lo, b0_lo), w31_hi, b0_hi);
+                    c31 = smmla_s32(smmla_s32(c31, w31_lo, b1_lo), w31_hi, b1_hi);
+
+                    let d_act0 = load_f32x4(&ap.d_pairs[cp0]);
+                    let d_act1 = load_f32x4(&ap.d_pairs[cp1]);
+
+                    let dw0 = load_f32x4(&wb.d_w_pairs[0]);
+                    acc00 = vaddq_f32(acc00, vmulq_f32(dw0, vmulq_f32(d_act0, vcvtq_f32_s32(c00))));
+                    acc01 = vaddq_f32(acc01, vmulq_f32(dw0, vmulq_f32(d_act1, vcvtq_f32_s32(c01))));
+
+                    let dw1 = load_f32x4(&wb.d_w_pairs[1]);
+                    acc10 = vaddq_f32(acc10, vmulq_f32(dw1, vmulq_f32(d_act0, vcvtq_f32_s32(c10))));
+                    acc11 = vaddq_f32(acc11, vmulq_f32(dw1, vmulq_f32(d_act1, vcvtq_f32_s32(c11))));
+
+                    let dw2 = load_f32x4(&wb.d_w_pairs[2]);
+                    acc20 = vaddq_f32(acc20, vmulq_f32(dw2, vmulq_f32(d_act0, vcvtq_f32_s32(c20))));
+                    acc21 = vaddq_f32(acc21, vmulq_f32(dw2, vmulq_f32(d_act1, vcvtq_f32_s32(c21))));
+
+                    let dw3 = load_f32x4(&wb.d_w_pairs[3]);
+                    acc30 = vaddq_f32(acc30, vmulq_f32(dw3, vmulq_f32(d_act0, vcvtq_f32_s32(c30))));
+                    acc31 = vaddq_f32(acc31, vmulq_f32(dw3, vmulq_f32(d_act1, vcvtq_f32_s32(c31))));
+                }
+
+                store_f32x4(acc00, &mut p_acc[0][cp0]);
+                store_f32x4(acc01, &mut p_acc[0][cp1]);
+                store_f32x4(acc10, &mut p_acc[1][cp0]);
+                store_f32x4(acc11, &mut p_acc[1][cp1]);
+                store_f32x4(acc20, &mut p_acc[2][cp0]);
+                store_f32x4(acc21, &mut p_acc[2][cp1]);
+                store_f32x4(acc30, &mut p_acc[3][cp0]);
+                store_f32x4(acc31, &mut p_acc[3][cp1]);
+            }
+        }
+    }
+
+    if let Some((dst_ptr, dst_stride, bias)) = target.scatter_ptr_and_bias(total_tokens) {
+        let bias_pair = bias.map(|b| {
+            let quads = b.as_chunks::<4>().0;
+            (load_f32x4(&quads[0]), load_f32x4(&quads[1]))
+        });
+        let inf_v = vdupq_n_f32(f32::INFINITY);
+        let mut finite_mask = vdupq_n_u32(u32::MAX);
+        for (p_local, p_acc) in acc_init.iter().enumerate() {
+            let t_off = (p_base + p_local) * 8;
+            for cp in 0..4 {
+                let a = load_f32x4(&p_acc[0][cp]);
+                let b = load_f32x4(&p_acc[1][cp]);
+                let c = load_f32x4(&p_acc[2][cp]);
+                let d = load_f32x4(&p_acc[3][cp]);
+                let t0_lo = vuzp1q_f32(a, b);
+                let t0_hi = vuzp1q_f32(c, d);
+                let t1_lo = vuzp2q_f32(a, b);
+                let t1_hi = vuzp2q_f32(c, d);
+                // SAFETY: `total_tokens` and `dst_stride` were validated by `scatter_ptr_and_bias`.
+                unsafe {
+                    store_scatter_token8(
+                        dst_ptr,
+                        dst_stride,
+                        t_off + cp * 2,
+                        t0_lo,
+                        t0_hi,
+                        bias_pair,
+                        inf_v,
+                        &mut finite_mask,
+                    );
+                }
+                // SAFETY: `total_tokens` and `dst_stride` were validated by `scatter_ptr_and_bias`.
+                unsafe {
+                    store_scatter_token8(
+                        dst_ptr,
+                        dst_stride,
+                        t_off + cp * 2 + 1,
+                        t1_lo,
+                        t1_hi,
+                        bias_pair,
+                        inf_v,
+                        &mut finite_mask,
+                    );
+                }
+            }
+        }
+        return vminvq_u32(finite_mask) == u32::MAX;
+    }
+    if let ScatterTarget::Rows {
+        out_rows,
+        row_stride,
+    } = target
+    {
+        for (p_local, p_acc) in acc_init.iter().enumerate() {
+            let t_off = (p_base + p_local) * 8;
+            for (rp, pair_acc) in p_acc.iter().enumerate() {
+                let r0 = rp * 2;
+                let r1 = rp * 2 + 1;
+                for (cp, tile) in pair_acc.iter().enumerate() {
+                    let c0 = cp * 2;
+                    let c1 = cp * 2 + 1;
+                    out_rows[r0 * *row_stride + t_off + c0] = tile[0];
+                    out_rows[r0 * *row_stride + t_off + c1] = tile[1];
+                    out_rows[r1 * *row_stride + t_off + c0] = tile[2];
+                    out_rows[r1 * *row_stride + t_off + c1] = tile[3];
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "aarch64")]
+const Q8_0_K_TILE_SMALL: usize = 4;
+#[cfg(target_arch = "aarch64")]
+const Q8_0_T_PANEL_SMALL: usize = 8;
+#[cfg(target_arch = "aarch64")]
+const Q8_0_K_TILE: usize = 12;
+#[cfg(target_arch = "aarch64")]
+const Q8_0_T_PANEL: usize = 12;
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q8_0_8x_panels_i8mm_inner_tiled<const K_TILE: usize, const T_PANEL: usize>(
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+    mut unpack_tile: impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]),
+) -> bool {
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ8WeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f32; 4]; 4]; 4]>::uninit() }; T_PANEL];
+    let mut all_finite = true;
+    let total_tokens = panel_count * 8;
+
+    for p_base in (0..panel_count).step_by(T_PANEL) {
+        let p_len = (panel_count - p_base).min(T_PANEL);
+        if !gemm_q8_0_8x_panels_i8mm_pass(
+            &mut w_tile,
+            &mut acc_buf[..p_len],
+            panels,
+            p_base,
+            total_tokens,
+            blocks,
+            target,
+            &mut unpack_tile,
+        ) {
+            all_finite = false;
+        }
+    }
+    all_finite
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,i8mm")]
 fn gemm_q8_0_8x_panels_i8mm_inner(
     panels: &[Q8_0ActPanel8],
     panel_count: usize,
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
-    mut unpack_tile: impl FnMut(usize, &mut [UnpackedQ8WeightBlock]),
+    unpack_tile: impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]),
 ) -> bool {
-    const K_TILE: usize = 64;
-    const T_PANEL: usize = 48;
+    if panel_count <= Q8_0_T_PANEL_SMALL {
+        gemm_q8_0_8x_panels_i8mm_inner_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
+            panels,
+            panel_count,
+            blocks,
+            target,
+            unpack_tile,
+        )
+    } else {
+        gemm_q8_0_8x_panels_i8mm_inner_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(
+            panels,
+            panel_count,
+            blocks,
+            target,
+            unpack_tile,
+        )
+    }
+}
 
-    // 64 * 320 B = 20 KiB L1D-resident weight tile + 48 * 256 B = 12 KiB accumulator buffer.
-    let mut w_tile = [UnpackedQ8WeightBlock::ZERO; K_TILE];
-    let mut acc_buf = [[[[0.0_f32; 4]; 4]; 4]; T_PANEL];
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip Q8_0 I8MM tiled kernel binds band target, dimensions, and strip unpack closure."
+)]
+fn gemm_q8_0_8x_panels_strips_i8mm_tiled<const K_TILE: usize, const T_PANEL: usize>(
+    strip_count: usize,
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+    mut unpack_strip_tile: impl FnMut(
+        usize,
+        usize,
+        &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>],
+    ),
+) -> bool {
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ8WeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f32; 4]; 4]; 4]>::uninit() }; T_PANEL];
     let mut all_finite = true;
     let total_tokens = panel_count * 8;
 
     for p_base in (0..panel_count).step_by(T_PANEL) {
         let p_len = (panel_count - p_base).min(T_PANEL);
-        for slot in &mut acc_buf[..p_len] {
-            *slot = [[[0.0_f32; 4]; 4]; 4];
-        }
-        for k_base in (0..blocks).step_by(K_TILE) {
-            let k_len = (blocks - k_base).min(K_TILE);
-            unpack_tile(k_base, &mut w_tile[..k_len]);
-
-            for (p_local, p_acc) in acc_buf[..p_len].iter_mut().enumerate() {
-                let p_idx = p_base + p_local;
-                let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
-                for cp_half in 0..2 {
-                    let cp0 = cp_half * 2;
-                    let cp1 = cp0 + 1;
-                    let mut acc00 = load_f32x4(&p_acc[0][cp0]);
-                    let mut acc01 = load_f32x4(&p_acc[0][cp1]);
-                    let mut acc10 = load_f32x4(&p_acc[1][cp0]);
-                    let mut acc11 = load_f32x4(&p_acc[1][cp1]);
-                    let mut acc20 = load_f32x4(&p_acc[2][cp0]);
-                    let mut acc21 = load_f32x4(&p_acc[2][cp1]);
-                    let mut acc30 = load_f32x4(&p_acc[3][cp0]);
-                    let mut acc31 = load_f32x4(&p_acc[3][cp1]);
-
-                    for (wb, ap) in w_tile[..k_len].iter().zip(p_panels.iter()) {
-                        let a0_lo = load_s8x16(&ap.qs[0][cp0][0]);
-                        let a0_hi = load_s8x16(&ap.qs[0][cp0][1]);
-                        let a1_lo = load_s8x16(&ap.qs[0][cp1][0]);
-                        let a1_hi = load_s8x16(&ap.qs[0][cp1][1]);
-
-                        let w00_lo = load_s8x16(&wb.qs[0][0][0]);
-                        let w00_hi = load_s8x16(&wb.qs[0][0][1]);
-                        let mut c00 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w00_lo, a0_lo), w00_hi, a0_hi);
-                        let mut c01 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w00_lo, a1_lo), w00_hi, a1_hi);
-
-                        let w10_lo = load_s8x16(&wb.qs[1][0][0]);
-                        let w10_hi = load_s8x16(&wb.qs[1][0][1]);
-                        let mut c10 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w10_lo, a0_lo), w10_hi, a0_hi);
-                        let mut c11 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w10_lo, a1_lo), w10_hi, a1_hi);
-
-                        let w20_lo = load_s8x16(&wb.qs[2][0][0]);
-                        let w20_hi = load_s8x16(&wb.qs[2][0][1]);
-                        let mut c20 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w20_lo, a0_lo), w20_hi, a0_hi);
-                        let mut c21 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w20_lo, a1_lo), w20_hi, a1_hi);
-
-                        let w30_lo = load_s8x16(&wb.qs[3][0][0]);
-                        let w30_hi = load_s8x16(&wb.qs[3][0][1]);
-                        let mut c30 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w30_lo, a0_lo), w30_hi, a0_hi);
-                        let mut c31 =
-                            smmla_s32(smmla_s32(vdupq_n_s32(0), w30_lo, a1_lo), w30_hi, a1_hi);
-
-                        let b0_lo = load_s8x16(&ap.qs[1][cp0][0]);
-                        let b0_hi = load_s8x16(&ap.qs[1][cp0][1]);
-                        let b1_lo = load_s8x16(&ap.qs[1][cp1][0]);
-                        let b1_hi = load_s8x16(&ap.qs[1][cp1][1]);
-
-                        let w01_lo = load_s8x16(&wb.qs[0][1][0]);
-                        let w01_hi = load_s8x16(&wb.qs[0][1][1]);
-                        c00 = smmla_s32(smmla_s32(c00, w01_lo, b0_lo), w01_hi, b0_hi);
-                        c01 = smmla_s32(smmla_s32(c01, w01_lo, b1_lo), w01_hi, b1_hi);
-
-                        let w11_lo = load_s8x16(&wb.qs[1][1][0]);
-                        let w11_hi = load_s8x16(&wb.qs[1][1][1]);
-                        c10 = smmla_s32(smmla_s32(c10, w11_lo, b0_lo), w11_hi, b0_hi);
-                        c11 = smmla_s32(smmla_s32(c11, w11_lo, b1_lo), w11_hi, b1_hi);
-
-                        let w21_lo = load_s8x16(&wb.qs[2][1][0]);
-                        let w21_hi = load_s8x16(&wb.qs[2][1][1]);
-                        c20 = smmla_s32(smmla_s32(c20, w21_lo, b0_lo), w21_hi, b0_hi);
-                        c21 = smmla_s32(smmla_s32(c21, w21_lo, b1_lo), w21_hi, b1_hi);
-
-                        let w31_lo = load_s8x16(&wb.qs[3][1][0]);
-                        let w31_hi = load_s8x16(&wb.qs[3][1][1]);
-                        c30 = smmla_s32(smmla_s32(c30, w31_lo, b0_lo), w31_hi, b0_hi);
-                        c31 = smmla_s32(smmla_s32(c31, w31_lo, b1_lo), w31_hi, b1_hi);
-
-                        let d_act0 = load_f32x4(&ap.d_pairs[cp0]);
-                        let d_act1 = load_f32x4(&ap.d_pairs[cp1]);
-
-                        let dw0 = load_f32x4(&wb.d_w_pairs[0]);
-                        acc00 =
-                            vaddq_f32(acc00, vmulq_f32(dw0, vmulq_f32(d_act0, vcvtq_f32_s32(c00))));
-                        acc01 =
-                            vaddq_f32(acc01, vmulq_f32(dw0, vmulq_f32(d_act1, vcvtq_f32_s32(c01))));
-
-                        let dw1 = load_f32x4(&wb.d_w_pairs[1]);
-                        acc10 =
-                            vaddq_f32(acc10, vmulq_f32(dw1, vmulq_f32(d_act0, vcvtq_f32_s32(c10))));
-                        acc11 =
-                            vaddq_f32(acc11, vmulq_f32(dw1, vmulq_f32(d_act1, vcvtq_f32_s32(c11))));
-
-                        let dw2 = load_f32x4(&wb.d_w_pairs[2]);
-                        acc20 =
-                            vaddq_f32(acc20, vmulq_f32(dw2, vmulq_f32(d_act0, vcvtq_f32_s32(c20))));
-                        acc21 =
-                            vaddq_f32(acc21, vmulq_f32(dw2, vmulq_f32(d_act1, vcvtq_f32_s32(c21))));
-
-                        let dw3 = load_f32x4(&wb.d_w_pairs[3]);
-                        acc30 =
-                            vaddq_f32(acc30, vmulq_f32(dw3, vmulq_f32(d_act0, vcvtq_f32_s32(c30))));
-                        acc31 =
-                            vaddq_f32(acc31, vmulq_f32(dw3, vmulq_f32(d_act1, vcvtq_f32_s32(c31))));
-                    }
-
-                    store_f32x4(acc00, &mut p_acc[0][cp0]);
-                    store_f32x4(acc01, &mut p_acc[0][cp1]);
-                    store_f32x4(acc10, &mut p_acc[1][cp0]);
-                    store_f32x4(acc11, &mut p_acc[1][cp1]);
-                    store_f32x4(acc20, &mut p_acc[2][cp0]);
-                    store_f32x4(acc21, &mut p_acc[2][cp1]);
-                    store_f32x4(acc30, &mut p_acc[3][cp0]);
-                    store_f32x4(acc31, &mut p_acc[3][cp1]);
-                }
-            }
-        }
-
-        if let Some((dst_ptr, dst_stride, bias)) = target.scatter_ptr_and_bias(total_tokens) {
-            let bias_pair = bias.map(|b| {
-                let quads = b.as_chunks::<4>().0;
-                (load_f32x4(&quads[0]), load_f32x4(&quads[1]))
-            });
-            let inf_v = vdupq_n_f32(f32::INFINITY);
-            let mut finite_mask = vdupq_n_u32(u32::MAX);
-            for (p_local, p_acc) in acc_buf[..p_len].iter().enumerate() {
-                let t_off = (p_base + p_local) * 8;
-                for cp in 0..4 {
-                    let a = load_f32x4(&p_acc[0][cp]);
-                    let b = load_f32x4(&p_acc[1][cp]);
-                    let c = load_f32x4(&p_acc[2][cp]);
-                    let d = load_f32x4(&p_acc[3][cp]);
-                    let t0_lo = vuzp1q_f32(a, b);
-                    let t0_hi = vuzp1q_f32(c, d);
-                    let t1_lo = vuzp2q_f32(a, b);
-                    let t1_hi = vuzp2q_f32(c, d);
-                    // SAFETY: `total_tokens` and `dst_stride` were validated by `scatter_ptr_and_bias`.
-                    unsafe {
-                        store_scatter_token8(
-                            dst_ptr,
-                            dst_stride,
-                            t_off + cp * 2,
-                            t0_lo,
-                            t0_hi,
-                            bias_pair,
-                            inf_v,
-                            &mut finite_mask,
-                        );
-                    }
-                    // SAFETY: `total_tokens` and `dst_stride` were validated by `scatter_ptr_and_bias`.
-                    unsafe {
-                        store_scatter_token8(
-                            dst_ptr,
-                            dst_stride,
-                            t_off + cp * 2 + 1,
-                            t1_lo,
-                            t1_hi,
-                            bias_pair,
-                            inf_v,
-                            &mut finite_mask,
-                        );
-                    }
-                }
-            }
-            if vminvq_u32(finite_mask) != u32::MAX {
+        for strip_idx in 0..strip_count {
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            let mut unpack_tile =
+                |k_base: usize, dst: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]| {
+                    unpack_strip_tile(strip_idx, k_base, dst);
+                };
+            if !gemm_q8_0_8x_panels_i8mm_pass(
+                &mut w_tile,
+                &mut acc_buf[..p_len],
+                panels,
+                p_base,
+                total_tokens,
+                blocks,
+                &mut target,
+                &mut unpack_tile,
+            ) {
                 all_finite = false;
-            }
-        } else if let ScatterTarget::Rows {
-            out_rows,
-            row_stride,
-        } = target
-        {
-            for (p_local, p_acc) in acc_buf[..p_len].iter().enumerate() {
-                let t_off = (p_base + p_local) * 8;
-                for (rp, pair_acc) in p_acc.iter().enumerate() {
-                    let r0 = rp * 2;
-                    let r1 = rp * 2 + 1;
-                    for (cp, tile) in pair_acc.iter().enumerate() {
-                        let c0 = cp * 2;
-                        let c1 = cp * 2 + 1;
-                        out_rows[r0 * *row_stride + t_off + c0] = tile[0];
-                        out_rows[r0 * *row_stride + t_off + c1] = tile[1];
-                        out_rows[r1 * *row_stride + t_off + c0] = tile[2];
-                        out_rows[r1 * *row_stride + t_off + c1] = tile[3];
-                    }
-                }
             }
         }
     }
@@ -2364,6 +2662,133 @@ pub(crate) fn gemm_q8_0_8x_panels_into_band<const FINITE_SCALES: bool>(
     )
 }
 
+/// Computes `strip_count` contiguous 8-row `Q8_0` strips (`strip_count * 8` rows starting at
+/// `start_row`) by `(panel_count * 8)`-token GEMMs directly into a [`RowMajorBand`], tiling
+/// `T_PANEL` across strips so activation panels stay L1D/L2-hot while preserving `0-ULP` order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip band GEMM binds raw weights, row range, pre-packed panels, band target, and bias."
+)]
+pub(crate) fn gemm_q8_0_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    if strip_count == 0 || panel_count == 0 {
+        return true;
+    }
+    let Some((tokens, total_rows)) = validate_strips_band(
+        strip_count,
+        panel_count,
+        blocks,
+        panels.len(),
+        band,
+        local_col,
+        bias,
+    ) else {
+        return false;
+    };
+    let Some(end_row) = start_row.checked_add(total_rows) else {
+        return false;
+    };
+    let Some(row_bytes) = blocks.checked_mul(Q8_0_BLOCK_BYTES) else {
+        return false;
+    };
+    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
+        return false;
+    };
+    if data.len() < required_bytes {
+        return false;
+    }
+    if blocks == 0 {
+        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if caps.i8mm && bonsai_neon_dot::has_i8mm() {
+        let unpack_strip =
+            |strip_idx: usize,
+             k_base: usize,
+             dst: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]| {
+                let base_row = start_row + strip_idx * 8;
+                let r_chunks: [&[[u8; 34]]; 8] = std::array::from_fn(|r| {
+                    let off = (base_row + r) * row_bytes;
+                    data[off..off + row_bytes].as_chunks::<34>().0
+                });
+                // SAFETY: `caps.i8mm` verified CPU support for `neon`.
+                unsafe { unpack_q8_0_tile::<FINITE_SCALES>(r_chunks, k_base, blocks, dst) };
+            };
+        return if panel_count <= Q8_0_T_PANEL_SMALL {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        } else {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        };
+    }
+
+    let mut unpacked = vec![Q8_0ActBlock::default(); 8 * blocks];
+    let mut all_finite = true;
+    for p in 0..panel_count {
+        unpack_q8_0_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
+        for strip_idx in 0..strip_count {
+            let base_row = start_row + strip_idx * 8;
+            let rows: [&[u8]; 8] = std::array::from_fn(|r| {
+                let off = (base_row + r) * row_bytes;
+                &data[off..off + row_bytes]
+            });
+            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
+                let act = &unpacked[t * blocks..(t + 1) * blocks];
+                if FINITE_SCALES {
+                    dot_q8_0_8rows_finite_scales(caps, rows, act)
+                } else {
+                    dot_q8_0_8rows(caps, rows, act)
+                }
+            });
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !target.write_fallback_panel(p * 8, &cols) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
+}
+
 fn gemm_repacked_q8_0_8_8x_panels_dispatch(
     caps: Arm64QuantCaps,
     strip: &[u8],
@@ -2479,6 +2904,126 @@ pub(crate) fn gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
     gemm_repacked_q8_0_8_8x_panels_dispatch(caps, strip, panels, panel_count, blocks, &mut target)
 }
 
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q8_0` strips (`start_strip..`)
+/// by `(panel_count * 8)`-token GEMMs directly into a [`RowMajorBand`], tiling `T_PANEL` across
+/// strips so activation panels stay L1D/L2-hot while preserving `0-ULP` order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip band GEMM binds repacked strips, range, pre-packed panels, band target, and bias."
+)]
+pub(crate) fn gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    if strip_count == 0 || panel_count == 0 {
+        return true;
+    }
+    let Some((tokens, _total_rows)) = validate_strips_band(
+        strip_count,
+        panel_count,
+        blocks,
+        panels.len(),
+        band,
+        local_col,
+        bias,
+    ) else {
+        return false;
+    };
+    let Some(end_strip) = start_strip.checked_add(strip_count) else {
+        return false;
+    };
+    let Some(strip_bytes) = blocks.checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES) else {
+        return false;
+    };
+    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
+        return false;
+    };
+    if data.len() < required_bytes {
+        return false;
+    }
+    if blocks == 0 {
+        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if caps.i8mm && bonsai_neon_dot::has_i8mm() {
+        let unpack_strip =
+            |strip_idx: usize,
+             k_base: usize,
+             dst: &mut [core::mem::MaybeUninit<UnpackedQ8WeightBlock>]| {
+                let off = (start_strip + strip_idx) * strip_bytes;
+                let strip_blocks = data[off..off + strip_bytes].as_chunks::<272>().0;
+                // SAFETY: `caps.i8mm` verified CPU support for `neon`.
+                unsafe { unpack_repacked_q8_0_8_tile(strip_blocks, k_base, blocks, dst) };
+            };
+        return if panel_count <= Q8_0_T_PANEL_SMALL {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE_SMALL, Q8_0_T_PANEL_SMALL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        } else {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q8_0_8x_panels_strips_i8mm_tiled::<Q8_0_K_TILE, Q8_0_T_PANEL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        };
+    }
+
+    let mut unpacked = vec![Q8_0ActBlock::default(); 8 * blocks];
+    let mut all_finite = true;
+    for p in 0..panel_count {
+        unpack_q8_0_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
+        for strip_idx in 0..strip_count {
+            let off = (start_strip + strip_idx) * strip_bytes;
+            let strip = &data[off..off + strip_bytes];
+            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
+                dot_repacked_q8_0_8_finite_scales(
+                    caps,
+                    strip,
+                    &unpacked[t * blocks..(t + 1) * blocks],
+                )
+            });
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !target.write_fallback_panel(p * 8, &cols) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
+}
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 fn load_s16x8(values: &[i16; 8]) -> int16x8_t {
@@ -2502,6 +3047,13 @@ fn store_s32x4(vec: int32x4_t, out: &mut [i32; 4]) {
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
+fn store_s32x4_uninit(vec: int32x4_t, out: &mut [core::mem::MaybeUninit<i32>; 4]) {
+    // SAFETY: `out` is a valid mutable 4-element `MaybeUninit<i32>` array and `vst1q_s32` writes all 4 elements.
+    unsafe { vst1q_s32(out.as_mut_ptr().cast::<i32>(), vec) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
 fn load_f64x2(values: &[f64; 2]) -> float64x2_t {
     // SAFETY: `values` is a valid 2-element `f64` array reference and `vld1q_f64` requires no alignment.
     unsafe { vld1q_f64(values.as_ptr()) }
@@ -2512,6 +3064,13 @@ fn load_f64x2(values: &[f64; 2]) -> float64x2_t {
 fn store_f64x2(vec: float64x2_t, out: &mut [f64; 2]) {
     // SAFETY: `out` is a valid mutable 2-element `f64` array reference and `vst1q_f64` requires no alignment.
     unsafe { vst1q_f64(out.as_mut_ptr(), vec) };
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn store_f64x2_uninit(vec: float64x2_t, out: &mut [core::mem::MaybeUninit<f64>; 2]) {
+    // SAFETY: `out` is a valid mutable 2-element `MaybeUninit<f64>` array and `vst1q_f64` writes both elements.
+    unsafe { vst1q_f64(out.as_mut_ptr().cast::<f64>(), vec) };
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -3726,15 +4285,20 @@ struct UnpackedQ4KWeightBlock {
 }
 
 #[cfg(target_arch = "aarch64")]
-impl UnpackedQ4KWeightBlock {
-    const ZERO: Self = Self {
-        d_w: [0.0; 8],
-        dmin_w: [0.0; 8],
-        m_bytes: [[0; 8]; 8],
-        sc_pairs: [[[[0; 4]; 2]; 4]; 4],
-        qs: [[[[[[0; 16]; 2]; 2]; 2]; 4]; 4],
-    };
+#[repr(C, align(16))]
+struct UnpackedQ4KWeightBlockSlots {
+    d_w: [core::mem::MaybeUninit<f64>; 8],
+    dmin_w: [core::mem::MaybeUninit<f64>; 8],
+    m_bytes: [[core::mem::MaybeUninit<u8>; 8]; 8],
+    sc_pairs: [[[[core::mem::MaybeUninit<i32>; 4]; 2]; 4]; 4],
+    qs: [[[[[[core::mem::MaybeUninit<i8>; 16]; 2]; 2]; 2]; 4]; 4],
 }
+
+#[cfg(target_arch = "aarch64")]
+const _: () = {
+    assert!(size_of::<UnpackedQ4KWeightBlock>() == size_of::<UnpackedQ4KWeightBlockSlots>());
+    assert!(align_of::<UnpackedQ4KWeightBlock>() == align_of::<UnpackedQ4KWeightBlockSlots>());
+};
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
@@ -4043,6 +4607,201 @@ fn q4_k_panel_tile<const CP_HALF: usize, const RP_HALF: usize>(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn unpack_q4_k_repacked8_tile<const FINITE_SCALES: bool>(
+    strip_blocks: &[[u8; 1184]],
+    k_base: usize,
+    blocks: usize,
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ4KWeightBlock>],
+) {
+    let mask_0f = vdupq_n_u8(0x0f);
+    for (k_local, wb_slot) in w_tile.iter_mut().enumerate() {
+        let slots_ptr = wb_slot.as_mut_ptr().cast::<UnpackedQ4KWeightBlockSlots>();
+        // SAFETY: `UnpackedQ4KWeightBlockSlots` has identical size, alignment, and field layout to
+        // `UnpackedQ4KWeightBlock`, and every field is `MaybeUninit`, so uninitialized backing bytes are valid.
+        let wb = unsafe { &mut *slots_ptr };
+        let idx = k_base + k_local;
+        if idx + 1 < blocks {
+            prefetch_q4_k_repacked8_block(&strip_blocks[idx + 1]);
+        }
+        let block = &strip_blocks[idx];
+        let (d_lo, d_hi, dmin_lo, dmin_hi) = if FINITE_SCALES {
+            let d_half = vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
+            let dmin_half =
+                vreinterpretq_f16_u16(load_u16x8(&block[16..32].as_chunks::<16>().0[0]));
+            (
+                vcvt_f32_f16(vget_low_f16(d_half)),
+                vcvt_high_f32_f16(d_half),
+                vcvt_f32_f16(vget_low_f16(dmin_half)),
+                vcvt_high_f32_f16(dmin_half),
+            )
+        } else {
+            let d_f16: [u16; 8] =
+                std::array::from_fn(|r| u16::from_le_bytes([block[r * 2], block[r * 2 + 1]]));
+            let dmin_f16: [u16; 8] = std::array::from_fn(|r| {
+                u16::from_le_bytes([block[16 + r * 2], block[16 + r * 2 + 1]])
+            });
+            let (dl, dh) = widen_f16x8_neon(&d_f16);
+            let (ml, mh) = widen_f16x8_neon(&dmin_f16);
+            (dl, dh, ml, mh)
+        };
+        let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(d_lo)), &mut d_pairs[0]);
+        store_f64x2_uninit(vcvt_high_f64_f32(d_lo), &mut d_pairs[1]);
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(d_hi)), &mut d_pairs[2]);
+        store_f64x2_uninit(vcvt_high_f64_f32(d_hi), &mut d_pairs[3]);
+
+        let dmin_pairs = wb.dmin_w.as_chunks_mut::<2>().0;
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(dmin_lo)), &mut dmin_pairs[0]);
+        store_f64x2_uninit(vcvt_high_f64_f32(dmin_lo), &mut dmin_pairs[1]);
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(dmin_hi)), &mut dmin_pairs[2]);
+        store_f64x2_uninit(vcvt_high_f64_f32(dmin_hi), &mut dmin_pairs[3]);
+
+        let sc_bytes = &block[32..96];
+        let m_bytes = &block[96..160];
+        for g in 0..8 {
+            write_u8x8_uninit(&mut wb.m_bytes[g], &m_bytes[g * 8..(g + 1) * 8]);
+        }
+        for pair in 0..4 {
+            for chunk in 0..4 {
+                let qs_base = 160 + chunk * 256;
+                for sub in 0..2 {
+                    let o0 = qs_base + (pair * 2) * 32 + sub * 16;
+                    let o1 = qs_base + (pair * 2 + 1) * 32 + sub * 16;
+                    let raw0 = load_u8x16(&block[o0..o0 + 16].as_chunks::<16>().0[0]);
+                    let raw1 = load_u8x16(&block[o1..o1 + 16].as_chunks::<16>().0[0]);
+
+                    let l0 = vreinterpretq_s8_u8(vandq_u8(raw0, mask_0f));
+                    let l1 = vreinterpretq_s8_u8(vandq_u8(raw1, mask_0f));
+                    store_s8x16_uninit(
+                        vcombine_s8(vget_low_s8(l0), vget_low_s8(l1)),
+                        &mut wb.qs[pair][chunk][sub][0][0],
+                    );
+                    store_s8x16_uninit(
+                        vcombine_s8(vget_high_s8(l0), vget_high_s8(l1)),
+                        &mut wb.qs[pair][chunk][sub][0][1],
+                    );
+
+                    let h0 = vreinterpretq_s8_u8(vshrq_n_u8(raw0, 4));
+                    let h1 = vreinterpretq_s8_u8(vshrq_n_u8(raw1, 4));
+                    store_s8x16_uninit(
+                        vcombine_s8(vget_low_s8(h0), vget_low_s8(h1)),
+                        &mut wb.qs[pair][chunk][sub][1][0],
+                    );
+                    store_s8x16_uninit(
+                        vcombine_s8(vget_high_s8(h0), vget_high_s8(h1)),
+                        &mut wb.qs[pair][chunk][sub][1][1],
+                    );
+                }
+                let sc_lo = &sc_bytes[(chunk * 2) * 8..(chunk * 2 + 1) * 8];
+                let sc_hi = &sc_bytes[(chunk * 2 + 1) * 8..(chunk * 2 + 2) * 8];
+                let s_lo0 = i32::from(sc_lo[pair * 2]);
+                let s_lo1 = i32::from(sc_lo[pair * 2 + 1]);
+                let s_hi0 = i32::from(sc_hi[pair * 2]);
+                let s_hi1 = i32::from(sc_hi[pair * 2 + 1]);
+                wb.sc_pairs[pair][chunk][0] =
+                    [s_lo0, s_lo0, s_lo1, s_lo1].map(core::mem::MaybeUninit::new);
+                wb.sc_pairs[pair][chunk][1] =
+                    [s_hi0, s_hi0, s_hi1, s_hi1].map(core::mem::MaybeUninit::new);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shares the tiled Q4_K I8MM pass between single-strip and multi-strip callers."
+)]
+fn gemm_q4_k_repacked8_8x_panels_i8mm_pass<const FINITE_SCALES: bool>(
+    strip_blocks: &[[u8; 1184]],
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ4KWeightBlock>],
+    acc_buf: &mut [core::mem::MaybeUninit<[[[f64; 2]; 4]; 8]>],
+    panels: &[Q8_KActPanel8],
+    p_base: usize,
+    total_tokens: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+) -> bool {
+    for slot in acc_buf.iter_mut() {
+        slot.write([[[0.0_f64; 2]; 4]; 8]);
+    }
+    let acc_init = assume_init_slice_mut(acc_buf);
+    let k_tile = w_tile.len();
+    for k_base in (0..blocks).step_by(k_tile) {
+        let k_len = (blocks - k_base).min(k_tile);
+        unpack_q4_k_repacked8_tile::<FINITE_SCALES>(
+            strip_blocks,
+            k_base,
+            blocks,
+            &mut w_tile[..k_len],
+        );
+        let w_init = assume_init_slice(&w_tile[..k_len]);
+
+        for (p_local, p_acc) in acc_init.iter_mut().enumerate() {
+            let p_idx = p_base + p_local;
+            let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
+            q4_k_panel_tile::<0, 0>(w_init, p_panels, p_acc);
+            q4_k_panel_tile::<0, 1>(w_init, p_panels, p_acc);
+            q4_k_panel_tile::<1, 0>(w_init, p_panels, p_acc);
+            q4_k_panel_tile::<1, 1>(w_init, p_panels, p_acc);
+        }
+    }
+
+    epilogue_f64x2_panels(acc_init, p_base, total_tokens, target)
+}
+
+#[cfg(target_arch = "aarch64")]
+const Q4_K_K_TILE_SMALL: usize = 1;
+#[cfg(target_arch = "aarch64")]
+const Q4_K_T_PANEL_SMALL: usize = 8;
+#[cfg(target_arch = "aarch64")]
+const Q4_K_K_TILE: usize = 2;
+#[cfg(target_arch = "aarch64")]
+const Q4_K_T_PANEL: usize = 8;
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q4_k_repacked8_8x_panels_i8mm_tiled<
+    const FINITE_SCALES: bool,
+    const K_TILE: usize,
+    const T_PANEL: usize,
+>(
+    strip: &[u8],
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+) -> bool {
+    let strip_blocks = strip.as_chunks::<1184>().0;
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ4KWeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f64; 2]; 4]; 8]>::uninit() }; T_PANEL];
+    let mut all_finite = true;
+    let total_tokens = panel_count * 8;
+
+    for p_base in (0..panel_count).step_by(T_PANEL) {
+        let p_len = (panel_count - p_base).min(T_PANEL);
+        if !gemm_q4_k_repacked8_8x_panels_i8mm_pass::<FINITE_SCALES>(
+            strip_blocks,
+            &mut w_tile,
+            &mut acc_buf[..p_len],
+            panels,
+            p_base,
+            total_tokens,
+            blocks,
+            target,
+        ) {
+            all_finite = false;
+        }
+    }
+    all_finite
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,i8mm")]
 fn gemm_q4_k_repacked8_8x_panels_i8mm<const FINITE_SCALES: bool>(
     strip: &[u8],
@@ -4051,123 +4810,73 @@ fn gemm_q4_k_repacked8_8x_panels_i8mm<const FINITE_SCALES: bool>(
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
 ) -> bool {
-    const K_TILE: usize = 4;
-    const T_PANEL: usize = 48;
+    if panel_count <= Q4_K_T_PANEL_SMALL {
+        gemm_q4_k_repacked8_8x_panels_i8mm_tiled::<
+            FINITE_SCALES,
+            Q4_K_K_TILE_SMALL,
+            Q4_K_T_PANEL_SMALL,
+        >(strip, panels, panel_count, blocks, target)
+    } else {
+        gemm_q4_k_repacked8_8x_panels_i8mm_tiled::<FINITE_SCALES, Q4_K_K_TILE, Q4_K_T_PANEL>(
+            strip,
+            panels,
+            panel_count,
+            blocks,
+            target,
+        )
+    }
+}
 
-    let strip_blocks = strip.as_chunks::<1184>().0;
-    let mask_0f = vdupq_n_u8(0x0f);
-    let mut w_tile = [UnpackedQ4KWeightBlock::ZERO; K_TILE];
-    let mut acc_buf = [[[[0.0_f64; 2]; 4]; 8]; T_PANEL];
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip repacked Q4_K I8MM kernel binds strip data, range, panels, band target, and bias."
+)]
+fn gemm_q4_k_repacked8_8x_panels_strips_i8mm_tiled<
+    const FINITE_SCALES: bool,
+    const K_TILE: usize,
+    const T_PANEL: usize,
+>(
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    strip_bytes: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ4KWeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f64; 2]; 4]; 8]>::uninit() }; T_PANEL];
     let mut all_finite = true;
     let total_tokens = panel_count * 8;
 
     for p_base in (0..panel_count).step_by(T_PANEL) {
         let p_len = (panel_count - p_base).min(T_PANEL);
-        for slot in &mut acc_buf[..p_len] {
-            *slot = [[[0.0_f64; 2]; 4]; 8];
-        }
-        for k_base in (0..blocks).step_by(K_TILE) {
-            let k_len = (blocks - k_base).min(K_TILE);
-            for (k_local, wb) in w_tile[..k_len].iter_mut().enumerate() {
-                let idx = k_base + k_local;
-                if idx + 1 < blocks {
-                    prefetch_q4_k_repacked8_block(&strip_blocks[idx + 1]);
-                }
-                let block = &strip_blocks[idx];
-                let (d_lo, d_hi, dmin_lo, dmin_hi) = if FINITE_SCALES {
-                    let d_half =
-                        vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
-                    let dmin_half =
-                        vreinterpretq_f16_u16(load_u16x8(&block[16..32].as_chunks::<16>().0[0]));
-                    (
-                        vcvt_f32_f16(vget_low_f16(d_half)),
-                        vcvt_high_f32_f16(d_half),
-                        vcvt_f32_f16(vget_low_f16(dmin_half)),
-                        vcvt_high_f32_f16(dmin_half),
-                    )
-                } else {
-                    let d_f16: [u16; 8] = std::array::from_fn(|r| {
-                        u16::from_le_bytes([block[r * 2], block[r * 2 + 1]])
-                    });
-                    let dmin_f16: [u16; 8] = std::array::from_fn(|r| {
-                        u16::from_le_bytes([block[16 + r * 2], block[16 + r * 2 + 1]])
-                    });
-                    let (dl, dh) = widen_f16x8_neon(&d_f16);
-                    let (ml, mh) = widen_f16x8_neon(&dmin_f16);
-                    (dl, dh, ml, mh)
-                };
-                let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
-                store_f64x2(vcvt_f64_f32(vget_low_f32(d_lo)), &mut d_pairs[0]);
-                store_f64x2(vcvt_high_f64_f32(d_lo), &mut d_pairs[1]);
-                store_f64x2(vcvt_f64_f32(vget_low_f32(d_hi)), &mut d_pairs[2]);
-                store_f64x2(vcvt_high_f64_f32(d_hi), &mut d_pairs[3]);
-
-                let dmin_pairs = wb.dmin_w.as_chunks_mut::<2>().0;
-                store_f64x2(vcvt_f64_f32(vget_low_f32(dmin_lo)), &mut dmin_pairs[0]);
-                store_f64x2(vcvt_high_f64_f32(dmin_lo), &mut dmin_pairs[1]);
-                store_f64x2(vcvt_f64_f32(vget_low_f32(dmin_hi)), &mut dmin_pairs[2]);
-                store_f64x2(vcvt_high_f64_f32(dmin_hi), &mut dmin_pairs[3]);
-
-                let sc_bytes = &block[32..96];
-                let m_bytes = &block[96..160];
-                for g in 0..8 {
-                    wb.m_bytes[g].copy_from_slice(&m_bytes[g * 8..(g + 1) * 8]);
-                }
-                for pair in 0..4 {
-                    for chunk in 0..4 {
-                        let qs_base = 160 + chunk * 256;
-                        for sub in 0..2 {
-                            let o0 = qs_base + (pair * 2) * 32 + sub * 16;
-                            let o1 = qs_base + (pair * 2 + 1) * 32 + sub * 16;
-                            let raw0 = load_u8x16(&block[o0..o0 + 16].as_chunks::<16>().0[0]);
-                            let raw1 = load_u8x16(&block[o1..o1 + 16].as_chunks::<16>().0[0]);
-
-                            let l0 = vreinterpretq_s8_u8(vandq_u8(raw0, mask_0f));
-                            let l1 = vreinterpretq_s8_u8(vandq_u8(raw1, mask_0f));
-                            store_s8x16(
-                                vcombine_s8(vget_low_s8(l0), vget_low_s8(l1)),
-                                &mut wb.qs[pair][chunk][sub][0][0],
-                            );
-                            store_s8x16(
-                                vcombine_s8(vget_high_s8(l0), vget_high_s8(l1)),
-                                &mut wb.qs[pair][chunk][sub][0][1],
-                            );
-
-                            let h0 = vreinterpretq_s8_u8(vshrq_n_u8(raw0, 4));
-                            let h1 = vreinterpretq_s8_u8(vshrq_n_u8(raw1, 4));
-                            store_s8x16(
-                                vcombine_s8(vget_low_s8(h0), vget_low_s8(h1)),
-                                &mut wb.qs[pair][chunk][sub][1][0],
-                            );
-                            store_s8x16(
-                                vcombine_s8(vget_high_s8(h0), vget_high_s8(h1)),
-                                &mut wb.qs[pair][chunk][sub][1][1],
-                            );
-                        }
-                        let sc_lo = &sc_bytes[(chunk * 2) * 8..(chunk * 2 + 1) * 8];
-                        let sc_hi = &sc_bytes[(chunk * 2 + 1) * 8..(chunk * 2 + 2) * 8];
-                        let s_lo0 = i32::from(sc_lo[pair * 2]);
-                        let s_lo1 = i32::from(sc_lo[pair * 2 + 1]);
-                        let s_hi0 = i32::from(sc_hi[pair * 2]);
-                        let s_hi1 = i32::from(sc_hi[pair * 2 + 1]);
-                        wb.sc_pairs[pair][chunk][0] = [s_lo0, s_lo0, s_lo1, s_lo1];
-                        wb.sc_pairs[pair][chunk][1] = [s_hi0, s_hi0, s_hi1, s_hi1];
-                    }
-                }
+        for strip_idx in 0..strip_count {
+            let off = (start_strip + strip_idx) * strip_bytes;
+            let strip_blocks = data[off..off + strip_bytes].as_chunks::<1184>().0;
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !gemm_q4_k_repacked8_8x_panels_i8mm_pass::<FINITE_SCALES>(
+                strip_blocks,
+                &mut w_tile,
+                &mut acc_buf[..p_len],
+                panels,
+                p_base,
+                total_tokens,
+                blocks,
+                &mut target,
+            ) {
+                all_finite = false;
             }
-
-            for (p_local, p_acc) in acc_buf[..p_len].iter_mut().enumerate() {
-                let p_idx = p_base + p_local;
-                let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
-                q4_k_panel_tile::<0, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q4_k_panel_tile::<0, 1>(&w_tile[..k_len], p_panels, p_acc);
-                q4_k_panel_tile::<1, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q4_k_panel_tile::<1, 1>(&w_tile[..k_len], p_panels, p_acc);
-            }
-        }
-
-        if !epilogue_f64x2_panels(&acc_buf[..p_len], p_base, total_tokens, target) {
-            all_finite = false;
         }
     }
     all_finite
@@ -4330,6 +5039,125 @@ pub(crate) fn gemm_q4_k_repacked8_8x_panels_into_band<const FINITE_SCALES: bool>
         blocks,
         &mut target,
     )
+}
+
+/// Computes `strip_count` contiguous 8-row repacked `Q4_K` strips (`start_strip..`) by
+/// `(panel_count * 8)`-token GEMMs directly into a [`RowMajorBand`], tiling `T_PANEL` across
+/// strips so activation panels stay L1D/L2-hot while preserving `0-ULP` order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip band GEMM binds repacked strips, range, pre-packed panels, band target, and bias."
+)]
+pub(crate) fn gemm_q4_k_repacked8_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    if strip_count == 0 || panel_count == 0 {
+        return true;
+    }
+    let Some((tokens, _total_rows)) = validate_strips_band(
+        strip_count,
+        panel_count,
+        blocks,
+        panels.len(),
+        band,
+        local_col,
+        bias,
+    ) else {
+        return false;
+    };
+    let Some(end_strip) = start_strip.checked_add(strip_count) else {
+        return false;
+    };
+    let Some(strip_bytes) = blocks.checked_mul(Q4_K_REPACK8_BLOCK_BYTES) else {
+        return false;
+    };
+    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
+        return false;
+    };
+    if data.len() < required_bytes {
+        return false;
+    }
+    if blocks == 0 {
+        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if caps.i8mm && bonsai_neon_dot::has_i8mm() {
+        return if panel_count <= Q4_K_T_PANEL_SMALL {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q4_k_repacked8_8x_panels_strips_i8mm_tiled::<
+                    FINITE_SCALES,
+                    Q4_K_K_TILE_SMALL,
+                    Q4_K_T_PANEL_SMALL,
+                >(
+                    data,
+                    start_strip,
+                    strip_count,
+                    strip_bytes,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                )
+            }
+        } else {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q4_k_repacked8_8x_panels_strips_i8mm_tiled::<
+                    FINITE_SCALES,
+                    Q4_K_K_TILE,
+                    Q4_K_T_PANEL,
+                >(
+                    data,
+                    start_strip,
+                    strip_count,
+                    strip_bytes,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                )
+            }
+        };
+    }
+
+    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
+    let mut all_finite = true;
+    for p in 0..panel_count {
+        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
+        for strip_idx in 0..strip_count {
+            let off = (start_strip + strip_idx) * strip_bytes;
+            let strip = &data[off..off + strip_bytes];
+            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
+                dot_q4_k_repacked8(caps, strip, &unpacked[t * blocks..(t + 1) * blocks])
+            });
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !target.write_fallback_panel(p * 8, &cols) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -4780,13 +5608,18 @@ struct UnpackedQ6KWeightBlock {
 }
 
 #[cfg(target_arch = "aarch64")]
-impl UnpackedQ6KWeightBlock {
-    const ZERO: Self = Self {
-        d_w: [0.0; 8],
-        scales: [[[[0; 4]; 4]; 4]; 4],
-        qs: [[[[[0; 16]; 2]; 4]; 4]; 4],
-    };
+#[repr(C, align(16))]
+struct UnpackedQ6KWeightBlockSlots {
+    d_w: [core::mem::MaybeUninit<f64>; 8],
+    scales: [[[[core::mem::MaybeUninit<i32>; 4]; 4]; 4]; 4],
+    qs: [[[[[core::mem::MaybeUninit<i8>; 16]; 2]; 4]; 4]; 4],
 }
+
+#[cfg(target_arch = "aarch64")]
+const _: () = {
+    assert!(size_of::<UnpackedQ6KWeightBlock>() == size_of::<UnpackedQ6KWeightBlockSlots>());
+    assert!(align_of::<UnpackedQ6KWeightBlock>() == align_of::<UnpackedQ6KWeightBlockSlots>());
+};
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
@@ -4881,6 +5714,321 @@ fn q6_k_panel_tile<const CP_HALF: usize, const RP_HALF: usize>(
 }
 
 #[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn unpack_q6_k_tile<const FINITE_SCALES: bool>(
+    r_chunks: [&[[u8; 210]]; 8],
+    k_base: usize,
+    blocks: usize,
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>],
+) {
+    for (k_local, wb_slot) in w_tile.iter_mut().enumerate() {
+        let slots_ptr = wb_slot.as_mut_ptr().cast::<UnpackedQ6KWeightBlockSlots>();
+        // SAFETY: `UnpackedQ6KWeightBlockSlots` has identical size, alignment, and field layout to
+        // `UnpackedQ6KWeightBlock`, and every field is `MaybeUninit`, so uninitialized backing bytes are valid.
+        let wb = unsafe { &mut *slots_ptr };
+        let idx = k_base + k_local;
+        if idx + 2 < blocks {
+            for r in &r_chunks {
+                prefetch_q6_k_block(r[idx + 2].as_ptr());
+            }
+        }
+        let blks: [&[u8; 210]; 8] = std::array::from_fn(|r| &r_chunks[r][idx]);
+        let (ws_lo, ws_hi) = if FINITE_SCALES {
+            let lo_u64 = u64::from(u16::from_le_bytes([blks[0][208], blks[0][209]]))
+                | (u64::from(u16::from_le_bytes([blks[1][208], blks[1][209]])) << 16)
+                | (u64::from(u16::from_le_bytes([blks[2][208], blks[2][209]])) << 32)
+                | (u64::from(u16::from_le_bytes([blks[3][208], blks[3][209]])) << 48);
+            let hi_u64 = u64::from(u16::from_le_bytes([blks[4][208], blks[4][209]]))
+                | (u64::from(u16::from_le_bytes([blks[5][208], blks[5][209]])) << 16)
+                | (u64::from(u16::from_le_bytes([blks[6][208], blks[6][209]])) << 32)
+                | (u64::from(u16::from_le_bytes([blks[7][208], blks[7][209]])) << 48);
+            let d_half =
+                vreinterpretq_f16_u16(vcombine_u16(vcreate_u16(lo_u64), vcreate_u16(hi_u64)));
+            (
+                vcvt_f32_f16(vget_low_f16(d_half)),
+                vcvt_high_f32_f16(d_half),
+            )
+        } else {
+            let d_bits: [u16; 8] = blks.map(|b| u16::from_le_bytes([b[208], b[209]]));
+            widen_f16x8_neon(&d_bits)
+        };
+        let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(ws_lo)), &mut d_pairs[0]);
+        store_f64x2_uninit(vcvt_high_f64_f32(ws_lo), &mut d_pairs[1]);
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(ws_hi)), &mut d_pairs[2]);
+        store_f64x2_uninit(vcvt_high_f64_f32(ws_hi), &mut d_pairs[3]);
+        for pair in 0..4 {
+            for half_idx in 0..2 {
+                for sub in 0..2 {
+                    let hs = half_idx * 2 + sub;
+                    let (w_even, s_even) = unpack_q6_k_4quarters_16(blks[pair * 2], half_idx, sub);
+                    let (w_odd, s_odd) =
+                        unpack_q6_k_4quarters_16(blks[pair * 2 + 1], half_idx, sub);
+                    for q in 0..4 {
+                        store_s8x16_uninit(
+                            vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q])),
+                            &mut wb.qs[pair][hs][q][0],
+                        );
+                        store_s8x16_uninit(
+                            vcombine_s8(vget_high_s8(w_even[q]), vget_high_s8(w_odd[q])),
+                            &mut wb.qs[pair][hs][q][1],
+                        );
+                        wb.scales[pair][hs][q] = [s_even[q], s_even[q], s_odd[q], s_odd[q]]
+                            .map(core::mem::MaybeUninit::new);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn unpack_repacked_q6_k_8_tile(
+    strip_blocks: &[[u8; 1680]],
+    k_base: usize,
+    blocks: usize,
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>],
+) {
+    let mask_0f = vdupq_n_u8(0x0f);
+    let mask_30 = vdupq_n_u8(0x30);
+    let bias_32 = vdupq_n_s8(32);
+    for (k_local, wb_slot) in w_tile.iter_mut().enumerate() {
+        let slots_ptr = wb_slot.as_mut_ptr().cast::<UnpackedQ6KWeightBlockSlots>();
+        // SAFETY: `UnpackedQ6KWeightBlockSlots` has identical size, alignment, and field layout to
+        // `UnpackedQ6KWeightBlock`, and every field is `MaybeUninit`, so uninitialized backing bytes are valid.
+        let wb = unsafe { &mut *slots_ptr };
+        let idx = k_base + k_local;
+        if idx + 1 < blocks {
+            prefetch_repacked_q6_k_8_block(&strip_blocks[idx + 1]);
+        }
+        let block = &strip_blocks[idx];
+        let d_half = vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
+        let ws_lo = vcvt_f32_f16(vget_low_f16(d_half));
+        let ws_hi = vcvt_high_f32_f16(d_half);
+        let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(ws_lo)), &mut d_pairs[0]);
+        store_f64x2_uninit(vcvt_high_f64_f32(ws_lo), &mut d_pairs[1]);
+        store_f64x2_uninit(vcvt_f64_f32(vget_low_f32(ws_hi)), &mut d_pairs[2]);
+        store_f64x2_uninit(vcvt_high_f64_f32(ws_hi), &mut d_pairs[3]);
+
+        for half_idx in 0..2 {
+            for sub in 0..2 {
+                let hs = half_idx * 2 + sub;
+                let sc_base = 16 + hs * 32;
+                let tuple_base = 144 + hs * 8 * 48;
+                let mut s_vecs = [[vdupq_n_s32(0); 4]; 4];
+                for q in 0..4 {
+                    let sc_s16 = vmovl_s8(load_s8x8(
+                        &block[sc_base + q * 8..sc_base + (q + 1) * 8]
+                            .as_chunks::<8>()
+                            .0[0],
+                    ));
+                    let sc_lo = vmovl_s16(vget_low_s16(sc_s16));
+                    let sc_hi = vmovl_high_s16(sc_s16);
+                    s_vecs[q] = [
+                        vzip1q_s32(sc_lo, sc_lo),
+                        vzip2q_s32(sc_lo, sc_lo),
+                        vzip1q_s32(sc_hi, sc_hi),
+                        vzip2q_s32(sc_hi, sc_hi),
+                    ];
+                }
+                for pair in 0..4 {
+                    let t_even = &block
+                        [tuple_base + (pair * 2) * 48..tuple_base + (pair * 2 + 1) * 48]
+                        .as_chunks::<48>()
+                        .0[0];
+                    let t_odd = &block
+                        [tuple_base + (pair * 2 + 1) * 48..tuple_base + (pair * 2 + 2) * 48]
+                        .as_chunks::<48>()
+                        .0[0];
+                    let w_even = unpack_repacked_q6_k_tuple(t_even, mask_0f, mask_30, bias_32);
+                    let w_odd = unpack_repacked_q6_k_tuple(t_odd, mask_0f, mask_30, bias_32);
+                    for q in 0..4 {
+                        store_s8x16_uninit(
+                            vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q])),
+                            &mut wb.qs[pair][hs][q][0],
+                        );
+                        store_s8x16_uninit(
+                            vcombine_s8(vget_high_s8(w_even[q]), vget_high_s8(w_odd[q])),
+                            &mut wb.qs[pair][hs][q][1],
+                        );
+                        store_s32x4_uninit(s_vecs[q][pair], &mut wb.scales[pair][hs][q]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Shares the tiled Q6_K I8MM pass across raw/repacked and single-strip/multi-strip callers."
+)]
+fn gemm_q6_k_8x_panels_i8mm_pass(
+    w_tile: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>],
+    acc_buf: &mut [core::mem::MaybeUninit<[[[f64; 2]; 4]; 8]>],
+    panels: &[Q8_KActPanel8],
+    p_base: usize,
+    total_tokens: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+    unpack_tile: &mut impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]),
+) -> bool {
+    for slot in acc_buf.iter_mut() {
+        slot.write([[[0.0_f64; 2]; 4]; 8]);
+    }
+    let acc_init = assume_init_slice_mut(acc_buf);
+    let k_tile = w_tile.len();
+    for k_base in (0..blocks).step_by(k_tile) {
+        let k_len = (blocks - k_base).min(k_tile);
+        unpack_tile(k_base, &mut w_tile[..k_len]);
+        let w_init = assume_init_slice(&w_tile[..k_len]);
+
+        for (p_local, p_acc) in acc_init.iter_mut().enumerate() {
+            let p_idx = p_base + p_local;
+            let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
+            q6_k_panel_tile::<0, 0>(w_init, p_panels, p_acc);
+            q6_k_panel_tile::<0, 1>(w_init, p_panels, p_acc);
+            q6_k_panel_tile::<1, 0>(w_init, p_panels, p_acc);
+            q6_k_panel_tile::<1, 1>(w_init, p_panels, p_acc);
+        }
+    }
+
+    epilogue_f64x2_panels(acc_init, p_base, total_tokens, target)
+}
+
+#[cfg(target_arch = "aarch64")]
+const Q6_K_K_TILE_SMALL: usize = 1;
+#[cfg(target_arch = "aarch64")]
+const Q6_K_T_PANEL_SMALL: usize = 8;
+#[cfg(target_arch = "aarch64")]
+const Q6_K_K_TILE: usize = 2;
+#[cfg(target_arch = "aarch64")]
+const Q6_K_T_PANEL: usize = 8;
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q6_k_8x_panels_i8mm_inner_tiled<const K_TILE: usize, const T_PANEL: usize>(
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+    mut unpack_tile: impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]),
+) -> bool {
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ6KWeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f64; 2]; 4]; 8]>::uninit() }; T_PANEL];
+    let mut all_finite = true;
+    let total_tokens = panel_count * 8;
+
+    for p_base in (0..panel_count).step_by(T_PANEL) {
+        let p_len = (panel_count - p_base).min(T_PANEL);
+        if !gemm_q6_k_8x_panels_i8mm_pass(
+            &mut w_tile,
+            &mut acc_buf[..p_len],
+            panels,
+            p_base,
+            total_tokens,
+            blocks,
+            target,
+            &mut unpack_tile,
+        ) {
+            all_finite = false;
+        }
+    }
+    all_finite
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,i8mm")]
+fn gemm_q6_k_8x_panels_i8mm_inner(
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    target: &mut ScatterTarget<'_, '_>,
+    unpack_tile: impl FnMut(usize, &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]),
+) -> bool {
+    if panel_count <= Q6_K_T_PANEL_SMALL {
+        gemm_q6_k_8x_panels_i8mm_inner_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
+            panels,
+            panel_count,
+            blocks,
+            target,
+            unpack_tile,
+        )
+    } else {
+        gemm_q6_k_8x_panels_i8mm_inner_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(
+            panels,
+            panel_count,
+            blocks,
+            target,
+            unpack_tile,
+        )
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon,i8mm")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip Q6_K I8MM kernel binds strip count, panels, band target, bias, and unpacker."
+)]
+fn gemm_q6_k_8x_panels_strips_i8mm_tiled<const K_TILE: usize, const T_PANEL: usize>(
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+    mut unpack_strip_tile: impl FnMut(
+        usize,
+        usize,
+        &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>],
+    ),
+) -> bool {
+    let mut w_tile = [const { core::mem::MaybeUninit::<UnpackedQ6KWeightBlock>::uninit() }; K_TILE];
+    let mut acc_buf = [const { core::mem::MaybeUninit::<[[[f64; 2]; 4]; 8]>::uninit() }; T_PANEL];
+    let mut all_finite = true;
+    let total_tokens = panel_count * 8;
+
+    for p_base in (0..panel_count).step_by(T_PANEL) {
+        let p_len = (panel_count - p_base).min(T_PANEL);
+        for strip_idx in 0..strip_count {
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            let mut unpack_tile =
+                |k_base: usize, dst: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]| {
+                    unpack_strip_tile(strip_idx, k_base, dst);
+                };
+            if !gemm_q6_k_8x_panels_i8mm_pass(
+                &mut w_tile,
+                &mut acc_buf[..p_len],
+                panels,
+                p_base,
+                total_tokens,
+                blocks,
+                &mut target,
+                &mut unpack_tile,
+            ) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,i8mm")]
 fn gemm_q6_k_8x_panels_i8mm<const FINITE_SCALES: bool>(
     rows: [&[u8]; 8],
@@ -4889,95 +6037,10 @@ fn gemm_q6_k_8x_panels_i8mm<const FINITE_SCALES: bool>(
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
 ) -> bool {
-    const K_TILE: usize = 4;
-    const T_PANEL: usize = 48;
-
     let r_chunks: [&[[u8; 210]]; 8] = rows.map(|r| r.as_chunks::<210>().0);
-    let mut w_tile = [UnpackedQ6KWeightBlock::ZERO; K_TILE];
-    let mut acc_buf = [[[[0.0_f64; 2]; 4]; 8]; T_PANEL];
-    let mut all_finite = true;
-    let total_tokens = panel_count * 8;
-
-    for p_base in (0..panel_count).step_by(T_PANEL) {
-        let p_len = (panel_count - p_base).min(T_PANEL);
-        for slot in &mut acc_buf[..p_len] {
-            *slot = [[[0.0_f64; 2]; 4]; 8];
-        }
-        for k_base in (0..blocks).step_by(K_TILE) {
-            let k_len = (blocks - k_base).min(K_TILE);
-            for (k_local, wb) in w_tile[..k_len].iter_mut().enumerate() {
-                let idx = k_base + k_local;
-                if idx + 2 < blocks {
-                    for r in &r_chunks {
-                        prefetch_q6_k_block(r[idx + 2].as_ptr());
-                    }
-                }
-                let blks: [&[u8; 210]; 8] = std::array::from_fn(|r| &r_chunks[r][idx]);
-                let (ws_lo, ws_hi) = if FINITE_SCALES {
-                    let lo_u64 = u64::from(u16::from_le_bytes([blks[0][208], blks[0][209]]))
-                        | (u64::from(u16::from_le_bytes([blks[1][208], blks[1][209]])) << 16)
-                        | (u64::from(u16::from_le_bytes([blks[2][208], blks[2][209]])) << 32)
-                        | (u64::from(u16::from_le_bytes([blks[3][208], blks[3][209]])) << 48);
-                    let hi_u64 = u64::from(u16::from_le_bytes([blks[4][208], blks[4][209]]))
-                        | (u64::from(u16::from_le_bytes([blks[5][208], blks[5][209]])) << 16)
-                        | (u64::from(u16::from_le_bytes([blks[6][208], blks[6][209]])) << 32)
-                        | (u64::from(u16::from_le_bytes([blks[7][208], blks[7][209]])) << 48);
-                    let d_half = vreinterpretq_f16_u16(vcombine_u16(
-                        vcreate_u16(lo_u64),
-                        vcreate_u16(hi_u64),
-                    ));
-                    (
-                        vcvt_f32_f16(vget_low_f16(d_half)),
-                        vcvt_high_f32_f16(d_half),
-                    )
-                } else {
-                    let d_bits: [u16; 8] = blks.map(|b| u16::from_le_bytes([b[208], b[209]]));
-                    widen_f16x8_neon(&d_bits)
-                };
-                let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
-                store_f64x2(vcvt_f64_f32(vget_low_f32(ws_lo)), &mut d_pairs[0]);
-                store_f64x2(vcvt_high_f64_f32(ws_lo), &mut d_pairs[1]);
-                store_f64x2(vcvt_f64_f32(vget_low_f32(ws_hi)), &mut d_pairs[2]);
-                store_f64x2(vcvt_high_f64_f32(ws_hi), &mut d_pairs[3]);
-                for pair in 0..4 {
-                    for half_idx in 0..2 {
-                        for sub in 0..2 {
-                            let hs = half_idx * 2 + sub;
-                            let (w_even, s_even) =
-                                unpack_q6_k_4quarters_16(blks[pair * 2], half_idx, sub);
-                            let (w_odd, s_odd) =
-                                unpack_q6_k_4quarters_16(blks[pair * 2 + 1], half_idx, sub);
-                            for q in 0..4 {
-                                store_s8x16(
-                                    vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q])),
-                                    &mut wb.qs[pair][hs][q][0],
-                                );
-                                store_s8x16(
-                                    vcombine_s8(vget_high_s8(w_even[q]), vget_high_s8(w_odd[q])),
-                                    &mut wb.qs[pair][hs][q][1],
-                                );
-                                wb.scales[pair][hs][q] = [s_even[q], s_even[q], s_odd[q], s_odd[q]];
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (p_local, p_acc) in acc_buf[..p_len].iter_mut().enumerate() {
-                let p_idx = p_base + p_local;
-                let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
-                q6_k_panel_tile::<0, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<0, 1>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<1, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<1, 1>(&w_tile[..k_len], p_panels, p_acc);
-            }
-        }
-
-        if !epilogue_f64x2_panels(&acc_buf[..p_len], p_base, total_tokens, target) {
-            all_finite = false;
-        }
-    }
-    all_finite
+    gemm_q6_k_8x_panels_i8mm_inner(panels, panel_count, blocks, target, |k_base, w_tile| {
+        unpack_q6_k_tile::<FINITE_SCALES>(r_chunks, k_base, blocks, w_tile);
+    })
 }
 
 fn gemm_q6_k_8x_panels_dispatch<const FINITE_SCALES: bool>(
@@ -5118,6 +6181,128 @@ pub(crate) fn gemm_q6_k_8x_panels_into_band<const FINITE_SCALES: bool>(
         blocks,
         &mut target,
     )
+}
+
+/// Computes `strip_count` contiguous 8-row `Q6_K` strips (`strip_count * 8` rows starting at
+/// `start_row`) by `(panel_count * 8)`-token GEMMs directly into a [`RowMajorBand`], tiling
+/// `T_PANEL` across strips so activation panels stay L1D/L2-hot while preserving `0-ULP` order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip band GEMM binds raw weights, row range, pre-packed panels, band target, and bias."
+)]
+pub(crate) fn gemm_q6_k_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    if strip_count == 0 || panel_count == 0 {
+        return true;
+    }
+    let Some((tokens, total_rows)) = validate_strips_band(
+        strip_count,
+        panel_count,
+        blocks,
+        panels.len(),
+        band,
+        local_col,
+        bias,
+    ) else {
+        return false;
+    };
+    let Some(end_row) = start_row.checked_add(total_rows) else {
+        return false;
+    };
+    let Some(row_bytes) = blocks.checked_mul(Q6_K_BLOCK_BYTES) else {
+        return false;
+    };
+    let Some(required_bytes) = end_row.checked_mul(row_bytes) else {
+        return false;
+    };
+    if data.len() < required_bytes {
+        return false;
+    }
+    if blocks == 0 {
+        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if caps.i8mm && bonsai_neon_dot::has_i8mm() {
+        let unpack_strip =
+            |strip_idx: usize,
+             k_base: usize,
+             dst: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]| {
+                let base_row = start_row + strip_idx * 8;
+                let r_chunks: [&[[u8; 210]]; 8] = std::array::from_fn(|r| {
+                    let off = (base_row + r) * row_bytes;
+                    data[off..off + row_bytes].as_chunks::<210>().0
+                });
+                // SAFETY: `caps.i8mm` verified CPU support for `neon`.
+                unsafe { unpack_q6_k_tile::<FINITE_SCALES>(r_chunks, k_base, blocks, dst) };
+            };
+        return if panel_count <= Q6_K_T_PANEL_SMALL {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        } else {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        };
+    }
+
+    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
+    let mut all_finite = true;
+    for p in 0..panel_count {
+        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
+        for strip_idx in 0..strip_count {
+            let base_row = start_row + strip_idx * 8;
+            let rows: [&[u8]; 8] = std::array::from_fn(|r| {
+                let off = (base_row + r) * row_bytes;
+                &data[off..off + row_bytes]
+            });
+            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
+                dot_q6_k_8rows(caps, rows, &unpacked[t * blocks..(t + 1) * blocks])
+            });
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !target.write_fallback_panel(p * 8, &cols) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
 }
 
 /// Repacks `out_dim` (`% 8 == 0`) rows of `Q6_K` weights (`in_dim % 256 == 0`) into contiguous
@@ -5948,106 +7133,10 @@ fn gemm_repacked_q6_k_8_8x_panels_i8mm(
     blocks: usize,
     target: &mut ScatterTarget<'_, '_>,
 ) -> bool {
-    const K_TILE: usize = 4;
-    const T_PANEL: usize = 48;
-
     let strip_blocks = strip.as_chunks::<1680>().0;
-    let mask_0f = vdupq_n_u8(0x0f);
-    let mask_30 = vdupq_n_u8(0x30);
-    let bias_32 = vdupq_n_s8(32);
-    let mut w_tile = [UnpackedQ6KWeightBlock::ZERO; K_TILE];
-    let mut acc_buf = [[[[0.0_f64; 2]; 4]; 8]; T_PANEL];
-    let mut all_finite = true;
-    let total_tokens = panel_count * 8;
-
-    for p_base in (0..panel_count).step_by(T_PANEL) {
-        let p_len = (panel_count - p_base).min(T_PANEL);
-        for slot in &mut acc_buf[..p_len] {
-            *slot = [[[0.0_f64; 2]; 4]; 8];
-        }
-        for k_base in (0..blocks).step_by(K_TILE) {
-            let k_len = (blocks - k_base).min(K_TILE);
-            for (k_local, wb) in w_tile[..k_len].iter_mut().enumerate() {
-                let idx = k_base + k_local;
-                if idx + 1 < blocks {
-                    prefetch_repacked_q6_k_8_block(&strip_blocks[idx + 1]);
-                }
-                let block = &strip_blocks[idx];
-                let d_half =
-                    vreinterpretq_f16_u16(load_u16x8(&block[0..16].as_chunks::<16>().0[0]));
-                let ws_lo = vcvt_f32_f16(vget_low_f16(d_half));
-                let ws_hi = vcvt_high_f32_f16(d_half);
-                let d_pairs = wb.d_w.as_chunks_mut::<2>().0;
-                store_f64x2(vcvt_f64_f32(vget_low_f32(ws_lo)), &mut d_pairs[0]);
-                store_f64x2(vcvt_high_f64_f32(ws_lo), &mut d_pairs[1]);
-                store_f64x2(vcvt_f64_f32(vget_low_f32(ws_hi)), &mut d_pairs[2]);
-                store_f64x2(vcvt_high_f64_f32(ws_hi), &mut d_pairs[3]);
-
-                for half_idx in 0..2 {
-                    for sub in 0..2 {
-                        let hs = half_idx * 2 + sub;
-                        let sc_base = 16 + hs * 32;
-                        let tuple_base = 144 + hs * 8 * 48;
-                        let mut s_vecs = [[vdupq_n_s32(0); 4]; 4];
-                        for q in 0..4 {
-                            let sc_s16 = vmovl_s8(load_s8x8(
-                                &block[sc_base + q * 8..sc_base + (q + 1) * 8]
-                                    .as_chunks::<8>()
-                                    .0[0],
-                            ));
-                            let sc_lo = vmovl_s16(vget_low_s16(sc_s16));
-                            let sc_hi = vmovl_high_s16(sc_s16);
-                            s_vecs[q] = [
-                                vzip1q_s32(sc_lo, sc_lo),
-                                vzip2q_s32(sc_lo, sc_lo),
-                                vzip1q_s32(sc_hi, sc_hi),
-                                vzip2q_s32(sc_hi, sc_hi),
-                            ];
-                        }
-                        for pair in 0..4 {
-                            let t_even = &block
-                                [tuple_base + (pair * 2) * 48..tuple_base + (pair * 2 + 1) * 48]
-                                .as_chunks::<48>()
-                                .0[0];
-                            let t_odd = &block[tuple_base + (pair * 2 + 1) * 48
-                                ..tuple_base + (pair * 2 + 2) * 48]
-                                .as_chunks::<48>()
-                                .0[0];
-                            let w_even =
-                                unpack_repacked_q6_k_tuple(t_even, mask_0f, mask_30, bias_32);
-                            let w_odd =
-                                unpack_repacked_q6_k_tuple(t_odd, mask_0f, mask_30, bias_32);
-                            for q in 0..4 {
-                                store_s8x16(
-                                    vcombine_s8(vget_low_s8(w_even[q]), vget_low_s8(w_odd[q])),
-                                    &mut wb.qs[pair][hs][q][0],
-                                );
-                                store_s8x16(
-                                    vcombine_s8(vget_high_s8(w_even[q]), vget_high_s8(w_odd[q])),
-                                    &mut wb.qs[pair][hs][q][1],
-                                );
-                                store_s32x4(s_vecs[q][pair], &mut wb.scales[pair][hs][q]);
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (p_local, p_acc) in acc_buf[..p_len].iter_mut().enumerate() {
-                let p_idx = p_base + p_local;
-                let p_panels = &panels[p_idx * blocks + k_base..p_idx * blocks + k_base + k_len];
-                q6_k_panel_tile::<0, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<0, 1>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<1, 0>(&w_tile[..k_len], p_panels, p_acc);
-                q6_k_panel_tile::<1, 1>(&w_tile[..k_len], p_panels, p_acc);
-            }
-        }
-
-        if !epilogue_f64x2_panels(&acc_buf[..p_len], p_base, total_tokens, target) {
-            all_finite = false;
-        }
-    }
-    all_finite
+    gemm_q6_k_8x_panels_i8mm_inner(panels, panel_count, blocks, target, |k_base, w_tile| {
+        unpack_repacked_q6_k_8_tile(strip_blocks, k_base, blocks, w_tile);
+    })
 }
 
 fn gemm_repacked_q6_k_8_8x_panels_dispatch(
@@ -6163,6 +7252,126 @@ pub(crate) fn gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
         bias,
     };
     gemm_repacked_q6_k_8_8x_panels_dispatch(caps, strip, panels, panel_count, blocks, &mut target)
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q6_K` strips (`start_strip..`)
+/// by `(panel_count * 8)`-token GEMMs directly into a [`RowMajorBand`], tiling `T_PANEL` across
+/// strips so activation panels stay L1D/L2-hot while preserving `0-ULP` order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-strip band GEMM binds repacked strips, range, pre-packed panels, band target, and bias."
+)]
+pub(crate) fn gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    if strip_count == 0 || panel_count == 0 {
+        return true;
+    }
+    let Some((tokens, _total_rows)) = validate_strips_band(
+        strip_count,
+        panel_count,
+        blocks,
+        panels.len(),
+        band,
+        local_col,
+        bias,
+    ) else {
+        return false;
+    };
+    let Some(end_strip) = start_strip.checked_add(strip_count) else {
+        return false;
+    };
+    let Some(strip_bytes) = blocks.checked_mul(REPACKED_Q6_K_8_BLOCK_BYTES) else {
+        return false;
+    };
+    let Some(required_bytes) = end_strip.checked_mul(strip_bytes) else {
+        return false;
+    };
+    if data.len() < required_bytes {
+        return false;
+    }
+    if blocks == 0 {
+        return fill_zero_strips_into_band(strip_count, tokens, band, local_col, bias);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    if caps.i8mm && bonsai_neon_dot::has_i8mm() {
+        let unpack_strip =
+            |strip_idx: usize,
+             k_base: usize,
+             dst: &mut [core::mem::MaybeUninit<UnpackedQ6KWeightBlock>]| {
+                let off = (start_strip + strip_idx) * strip_bytes;
+                let strip_blocks = data[off..off + strip_bytes].as_chunks::<1680>().0;
+                // SAFETY: `caps.i8mm` verified CPU support for `neon`.
+                unsafe { unpack_repacked_q6_k_8_tile(strip_blocks, k_base, blocks, dst) };
+            };
+        return if panel_count <= Q6_K_T_PANEL_SMALL {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE_SMALL, Q6_K_T_PANEL_SMALL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        } else {
+            // SAFETY: `caps.i8mm` and `bonsai_neon_dot::has_i8mm()` verified CPU support for `neon,i8mm`,
+            // and all slice lengths, strides, and target bounds were validated above.
+            unsafe {
+                gemm_q6_k_8x_panels_strips_i8mm_tiled::<Q6_K_K_TILE, Q6_K_T_PANEL>(
+                    strip_count,
+                    panels,
+                    panel_count,
+                    blocks,
+                    band,
+                    local_col,
+                    bias,
+                    unpack_strip,
+                )
+            }
+        };
+    }
+
+    let mut unpacked = vec![Q8_KActBlock::default(); 8 * blocks];
+    let mut all_finite = true;
+    for p in 0..panel_count {
+        unpack_q8_k_panel8(&panels[p * blocks..(p + 1) * blocks], blocks, &mut unpacked);
+        for strip_idx in 0..strip_count {
+            let off = (start_strip + strip_idx) * strip_bytes;
+            let strip = &data[off..off + strip_bytes];
+            let cols: [[f32; 8]; 8] = std::array::from_fn(|t| {
+                dot_repacked_q6_k_8_finite_scales(
+                    caps,
+                    strip,
+                    &unpacked[t * blocks..(t + 1) * blocks],
+                )
+            });
+            let mut target = ScatterTarget::Band {
+                band,
+                local_col: local_col + strip_idx * 8,
+                bias: strip_bias_at(bias, strip_idx),
+            };
+            if !target.write_fallback_panel(p * 8, &cols) {
+                all_finite = false;
+            }
+        }
+    }
+    all_finite
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -6928,7 +8137,7 @@ mod tests {
             0xc400,
         ];
 
-        for &blocks in &[1_usize, 2, 3, 4, 5, 8, 9, 13] {
+        for &blocks in &[1_usize, 2, 3, 4, 5, 8, 9, 13, 17, 64, 65, 130] {
             let max_rows = 48_usize; // 6 x 8-row strips
             let in_dim = blocks * 32;
             let row_bytes = blocks * Q8_0_BLOCK_BYTES;
@@ -7085,6 +8294,27 @@ mod tests {
                 }
             }
         }
+
+        // Boundary lengths for dot_q8_0_16rows_finite_scales_strips:
+        let mut untouched = [7.0_f32; 16];
+        let valid_q8 = vec![0_u8; 16 * 2 * Q8_0_BLOCK_BYTES];
+        let act2 = vec![Q8_0ActBlock::default(); 2];
+        dot_q8_0_16rows_finite_scales_strips(caps, &valid_q8, 0, 0, &act2, &mut untouched);
+        assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 16]);
+        dot_q8_0_16rows_finite_scales_strips(
+            caps,
+            &valid_q8[..valid_q8.len() - 1],
+            0,
+            2,
+            &act2,
+            &mut untouched,
+        );
+        assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 16]);
+        dot_q8_0_16rows_finite_scales_strips(caps, &valid_q8, 0, 2, &act2, &mut untouched[..15]);
+        assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 16]);
+        let mut zero_out = [9.0_f32; 16];
+        dot_q8_0_16rows_finite_scales_strips(caps, &[], 0, 2, &[], &mut zero_out);
+        assert_eq!(zero_out.map(f32::to_bits), [0.0_f32.to_bits(); 16]);
     }
 
     #[test]

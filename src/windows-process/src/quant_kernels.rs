@@ -608,6 +608,37 @@ pub fn gemm_q8_0_8x_panels_into_band<const FINITE_SCALES: bool>(
     )
 }
 
+/// Computes `strip_count` contiguous 8-row `Q8_0` strips (`strip_count * 8` rows starting at
+/// `start_row`) by `(panel_count * 8)`-token GEMMs into a disjoint `RowMajorBand` slice at
+/// `local_col`, tiling `T_PANEL` across strips so activation panels stay L1D/L2-hot.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_q8_0_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    crate::native::quant_q8::gemm_q8_0_8x_panels_strips_into_band::<FINITE_SCALES>(
+        caps,
+        data,
+        start_row,
+        strip_count,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
 /// Computes an 8-row by `(panel_count * 8)`-token repacked finite-scale `Q8_0` GEMM
 /// over pre-packed `Q8_0ActPanel8`s (`0-ULP` vs `dot_q8_0_row`).
 pub fn gemm_repacked_q8_0_8_8x_panels_finite_scales(
@@ -673,6 +704,37 @@ pub fn gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
     crate::native::quant_q8::gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
         caps,
         strip,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q8_0` strips starting at
+/// `start_strip` by `(panel_count * 8)`-token GEMMs into a disjoint `RowMajorBand` slice at
+/// `local_col`, tiling `T_PANEL` across strips so activation panels stay L1D/L2-hot.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_0ActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    crate::native::quant_q8::gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+        caps,
+        data,
+        start_strip,
+        strip_count,
         panels,
         panel_count,
         blocks,
@@ -756,6 +818,37 @@ pub fn gemm_q4_k_repacked8_8x_panels_into_band<const FINITE_SCALES: bool>(
     )
 }
 
+/// Computes `strip_count` contiguous 8-row repacked `Q4_K` strips starting at `start_strip` by
+/// `(panel_count * 8)`-token GEMMs into a disjoint `RowMajorBand` slice at `local_col`, tiling
+/// `T_PANEL` across strips so activation panels stay L1D/L2-hot.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_q4_k_repacked8_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    crate::native::quant_q8::gemm_q4_k_repacked8_8x_panels_strips_into_band::<FINITE_SCALES>(
+        caps,
+        data,
+        start_strip,
+        strip_count,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
 /// Computes an 8-row by `(panel_count * 8)`-token finite-scale `Q6_K` GEMM over pre-packed
 /// `Q8_KActPanel8`s (`0-ULP` vs `dot_q6_k_row`).
 pub fn gemm_q6_k_8x_panels_finite_scales(
@@ -821,6 +914,37 @@ pub fn gemm_q6_k_8x_panels_into_band<const FINITE_SCALES: bool>(
     crate::native::quant_q8::gemm_q6_k_8x_panels_into_band::<FINITE_SCALES>(
         caps,
         rows,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
+/// Computes `strip_count` contiguous 8-row `Q6_K` strips (`strip_count * 8` rows starting at
+/// `start_row`) by `(panel_count * 8)`-token GEMMs into a disjoint `RowMajorBand` slice at
+/// `local_col`, tiling `T_PANEL` across strips so activation panels stay L1D/L2-hot.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_q6_k_8x_panels_strips_into_band<const FINITE_SCALES: bool>(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_row: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    crate::native::quant_q8::gemm_q6_k_8x_panels_strips_into_band::<FINITE_SCALES>(
+        caps,
+        data,
+        start_row,
+        strip_count,
         panels,
         panel_count,
         blocks,
@@ -986,6 +1110,37 @@ pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
     crate::native::quant_q8::gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
         caps,
         strip,
+        panels,
+        panel_count,
+        blocks,
+        band,
+        local_col,
+        bias,
+    )
+}
+
+/// Computes `strip_count` contiguous 8-row repacked finite-scale `Q6_K` strips starting at
+/// `start_strip` by `(panel_count * 8)`-token GEMMs into a disjoint `RowMajorBand` slice at
+/// `local_col`, tiling `T_PANEL` across strips so activation panels stay L1D/L2-hot.
+///
+/// Returns `true` when every written output element is finite.
+pub fn gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+    caps: Arm64QuantCaps,
+    data: &[u8],
+    start_strip: usize,
+    strip_count: usize,
+    panels: &[Q8_KActPanel8],
+    panel_count: usize,
+    blocks: usize,
+    band: &mut RowMajorBand<'_>,
+    local_col: usize,
+    bias: Option<&[f32]>,
+) -> bool {
+    crate::native::quant_q8::gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+        caps,
+        data,
+        start_strip,
+        strip_count,
         panels,
         panel_count,
         blocks,
@@ -3026,5 +3181,567 @@ mod tests {
             &mut untouched,
         );
         assert_eq!(untouched.map(f32::to_bits), [7.0_f32.to_bits(); 8]);
+    }
+
+    #[test]
+    fn panel_and_multi_strip_gemms_match_scalar_edge_cases_bit_exact() {
+        let det = Arm64QuantCaps::detect();
+        let port = Arm64QuantCaps::portable();
+        let no_i8mm = Arm64QuantCaps {
+            dotprod: det.dotprod,
+            i8mm: false,
+        };
+        let modes = [("portable", port), ("no_i8mm", no_i8mm), ("hw", det)];
+
+        // 1. Q8_0 (raw & repacked) across panel_count in {1, 2, 7, 8, 9, 16, 48, 50}
+        //    and blocks in {1, 3, 17, 64, 65, 130} with odd/even strip counts.
+        let panel_counts = [1_usize, 2, 7, 8, 9, 16, 48, 50];
+        let q8_blocks_set = [1_usize, 3, 17, 64, 65, 130];
+        let max_q8_panels = 50_usize;
+        let max_q8_tokens = max_q8_panels * 8;
+        let q8_strips = 4_usize; // 32 rows; tests start_strip=1, strip_count in {1, 2, 3}
+        for &blocks in &q8_blocks_set {
+            let q8_raw = make_q8_0_rows(q8_strips * 8, blocks, 31 + blocks);
+            let row_bytes = blocks * Q8_0_BLOCK_BYTES;
+            let Some(q8_repacked) =
+                repack_q8_0_8rows(&q8_raw, blocks * Q8_0_BLOCK_ELEMENTS, q8_strips * 8)
+            else {
+                assert!(false, "repack_q8_0_8rows must succeed");
+                return;
+            };
+            let mut flat_acts = Vec::with_capacity(max_q8_tokens * blocks);
+            for t in 0..max_q8_tokens {
+                flat_acts.extend_from_slice(&make_q8_0_act(blocks, 100 + t));
+            }
+            let mut all_panels = vec![Q8_0ActPanel8::default(); max_q8_panels * blocks];
+            pack_q8_0_act_panels8(&flat_acts, blocks, max_q8_panels, &mut all_panels);
+
+            let bias: Vec<f32> = (0..q8_strips * 8)
+                .map(|r| {
+                    let s = f32::from(u8::try_from((r % 7) + 1).unwrap_or(1));
+                    if r % 2 == 0 { 0.125 * s } else { -0.25 * s }
+                })
+                .collect();
+
+            let check_panels: &[usize] = if matches!(blocks, 1 | 17 | 65) {
+                &panel_counts
+            } else {
+                &[1, 2, 8, 9, 50]
+            };
+            for &panel_count in check_panels {
+                let tokens = panel_count * 8;
+                let panels = &all_panels[..panel_count * blocks];
+                for &(start_strip, strip_count) in &[(0_usize, 1_usize), (1, 2), (1, 3)] {
+                    let start_row = start_strip * 8;
+                    let rows_used = strip_count * 8;
+                    let bias_slice = &bias[start_row..start_row + rows_used];
+                    let band_stride = rows_used + 6;
+
+                    let mut want = vec![0_u32; rows_used * tokens];
+                    for r in 0..rows_used {
+                        let w_row =
+                            &q8_raw[(start_row + r) * row_bytes..(start_row + r + 1) * row_bytes];
+                        for t in 0..tokens {
+                            let dot =
+                                dot_q8_0_row(port, w_row, &flat_acts[t * blocks..(t + 1) * blocks]);
+                            want[r * tokens + t] = (dot + bias_slice[r]).to_bits();
+                        }
+                    }
+
+                    for (mode_name, caps) in modes {
+                        let mut raw_buf = vec![f32::NAN; tokens * band_stride];
+                        let mut rep_buf = vec![f32::NAN; tokens * band_stride];
+                        let Some(mut raw_bands) = split_row_major_bands(
+                            &mut raw_buf,
+                            tokens,
+                            band_stride,
+                            &[4, rows_used + 2],
+                        ) else {
+                            assert!(false, "split_row_major_bands must succeed");
+                            return;
+                        };
+                        let Some(mut rep_bands) = split_row_major_bands(
+                            &mut rep_buf,
+                            tokens,
+                            band_stride,
+                            &[4, rows_used + 2],
+                        ) else {
+                            assert!(false, "split_row_major_bands must succeed");
+                            return;
+                        };
+                        assert!(gemm_q8_0_8x_panels_strips_into_band::<true>(
+                            caps,
+                            &q8_raw,
+                            start_row,
+                            strip_count,
+                            panels,
+                            panel_count,
+                            blocks,
+                            &mut raw_bands[1],
+                            1,
+                            Some(bias_slice),
+                        ));
+                        assert!(
+                            gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+                                caps,
+                                &q8_repacked,
+                                start_strip,
+                                strip_count,
+                                panels,
+                                panel_count,
+                                blocks,
+                                &mut rep_bands[1],
+                                1,
+                                Some(bias_slice),
+                            )
+                        );
+                        for t in 0..tokens {
+                            for r in 0..rows_used {
+                                let idx = t * band_stride + 5 + r;
+                                let expected = want[r * tokens + t];
+                                assert_eq!(
+                                    raw_buf[idx].to_bits(),
+                                    expected,
+                                    "q8_0 strips mismatch {mode_name} b={blocks} p={panel_count} s={strip_count} r={r} t={t}"
+                                );
+                                assert_eq!(
+                                    rep_buf[idx].to_bits(),
+                                    expected,
+                                    "rep_q8_0 strips mismatch {mode_name} b={blocks} p={panel_count} s={strip_count} r={r} t={t}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. K-quant (Repacked Q4_K, raw Q6_K, Repacked Q6_K_8) across all panel_counts,
+        //    odd/even blocks, and odd/even strip_count.
+        let qk_strips = 4_usize;
+        let max_qk_panels = 50_usize;
+        let max_qk_tokens = max_qk_panels * 8;
+        for &blocks in &[1_usize, 2, 3, 5] {
+            let q4_rows: Vec<Vec<u8>> = (0..qk_strips * 8)
+                .map(|r| make_edge_q4_k_row(blocks, 70 + r))
+                .collect();
+            let flat_q4: Vec<u8> = q4_rows.iter().flat_map(|r| r.iter().copied()).collect();
+            let Some(q4_repacked) = repack_q4_k_8rows(&flat_q4, blocks * QK_K, qk_strips * 8)
+            else {
+                assert!(false, "repack_q4_k_8rows must succeed");
+                return;
+            };
+
+            let q6_rows: Vec<Vec<u8>> = (0..qk_strips * 8)
+                .map(|r| make_edge_q6_k_row(blocks, 130 + r))
+                .collect();
+            let flat_q6: Vec<u8> = q6_rows.iter().flat_map(|r| r.iter().copied()).collect();
+            let Some(q6_repacked) = repack_q6_k_8rows(&flat_q6, blocks * QK_K, qk_strips * 8)
+            else {
+                assert!(false, "repack_q6_k_8rows must succeed");
+                return;
+            };
+
+            let mut flat_acts = Vec::with_capacity(max_qk_tokens * blocks);
+            for t in 0..max_qk_tokens {
+                flat_acts.extend(make_edge_q8_k_act(blocks, 300 + t));
+            }
+            let mut all_panels = vec![Q8_KActPanel8::default(); max_qk_panels * blocks];
+            pack_q8_k_act_panels8(&flat_acts, blocks, max_qk_panels, &mut all_panels);
+
+            let bias: Vec<f32> = (0..qk_strips * 8)
+                .map(|r| {
+                    let s = f32::from(u8::try_from((r % 5) + 1).unwrap_or(1));
+                    if r % 2 == 0 { 0.25 * s } else { -0.125 * s }
+                })
+                .collect();
+
+            let check_panels: &[usize] = if matches!(blocks, 1 | 3) {
+                &panel_counts
+            } else {
+                &[1, 8, 9, 50]
+            };
+            for &panel_count in check_panels {
+                let tokens = panel_count * 8;
+                let panels = &all_panels[..panel_count * blocks];
+                for &(start_strip, strip_count) in &[(0_usize, 1_usize), (1, 2), (1, 3)] {
+                    let start_row = start_strip * 8;
+                    let rows_used = strip_count * 8;
+                    let bias_slice = &bias[start_row..start_row + rows_used];
+                    let band_stride = rows_used + 4;
+
+                    let mut want_q4 = vec![0_u32; rows_used * tokens];
+                    let mut want_q6 = vec![0_u32; rows_used * tokens];
+                    for r in 0..rows_used {
+                        let q4_r = &q4_rows[start_row + r];
+                        let q6_r = &q6_rows[start_row + r];
+                        for t in 0..tokens {
+                            let ak = &flat_acts[t * blocks..(t + 1) * blocks];
+                            want_q4[r * tokens + t] =
+                                (dot_q4_k_row(port, q4_r, ak) + bias_slice[r]).to_bits();
+                            want_q6[r * tokens + t] =
+                                (dot_q6_k_row(port, q6_r, ak) + bias_slice[r]).to_bits();
+                        }
+                    }
+
+                    for (mode_name, caps) in modes {
+                        let mut b4 = vec![f32::NAN; tokens * band_stride];
+                        let mut b6 = vec![f32::NAN; tokens * band_stride];
+                        let mut br6 = vec![f32::NAN; tokens * band_stride];
+                        let (Some(mut bands4), Some(mut bands6), Some(mut bands_r6)) = (
+                            split_row_major_bands(
+                                &mut b4,
+                                tokens,
+                                band_stride,
+                                &[2, rows_used + 2],
+                            ),
+                            split_row_major_bands(
+                                &mut b6,
+                                tokens,
+                                band_stride,
+                                &[2, rows_used + 2],
+                            ),
+                            split_row_major_bands(
+                                &mut br6,
+                                tokens,
+                                band_stride,
+                                &[2, rows_used + 2],
+                            ),
+                        ) else {
+                            assert!(false, "split_row_major_bands must succeed");
+                            return;
+                        };
+                        assert!(gemm_q4_k_repacked8_8x_panels_strips_into_band::<true>(
+                            caps,
+                            &q4_repacked,
+                            start_strip,
+                            strip_count,
+                            panels,
+                            panel_count,
+                            blocks,
+                            &mut bands4[1],
+                            1,
+                            Some(bias_slice),
+                        ));
+                        assert!(gemm_q6_k_8x_panels_strips_into_band::<true>(
+                            caps,
+                            &flat_q6,
+                            start_row,
+                            strip_count,
+                            panels,
+                            panel_count,
+                            blocks,
+                            &mut bands6[1],
+                            1,
+                            Some(bias_slice),
+                        ));
+                        assert!(
+                            gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+                                caps,
+                                &q6_repacked,
+                                start_strip,
+                                strip_count,
+                                panels,
+                                panel_count,
+                                blocks,
+                                &mut bands_r6[1],
+                                1,
+                                Some(bias_slice),
+                            )
+                        );
+
+                        for t in 0..tokens {
+                            for r in 0..rows_used {
+                                let idx = t * band_stride + 3 + r;
+                                assert_eq!(
+                                    b4[idx].to_bits(),
+                                    want_q4[r * tokens + t],
+                                    "q4_k strips mismatch {mode_name} b={blocks} p={panel_count} s={strip_count}"
+                                );
+                                assert_eq!(
+                                    b6[idx].to_bits(),
+                                    want_q6[r * tokens + t],
+                                    "q6_k strips mismatch {mode_name} b={blocks} p={panel_count} s={strip_count}"
+                                );
+                                assert_eq!(
+                                    br6[idx].to_bits(),
+                                    want_q6[r * tokens + t],
+                                    "rep_q6_k strips mismatch {mode_name} b={blocks} p={panel_count} s={strip_count}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Non-finite binary16 scale propagation on FINITE_SCALES = false paths.
+        let blocks_nf = 2_usize;
+        let panels_nf = 9_usize; // crosses small-batch boundary (> 8)
+        let tokens_nf = panels_nf * 8;
+        let mut q8_nf = make_q8_0_rows(16, blocks_nf, 11);
+        // Inject +Inf, -Inf, and NaN into row 3 (strip 0) and row 10 (strip 1).
+        q8_nf[3 * blocks_nf * Q8_0_BLOCK_BYTES..3 * blocks_nf * Q8_0_BLOCK_BYTES + 2]
+            .copy_from_slice(&0x7c00_u16.to_le_bytes());
+        q8_nf[10 * blocks_nf * Q8_0_BLOCK_BYTES..10 * blocks_nf * Q8_0_BLOCK_BYTES + 2]
+            .copy_from_slice(&0x7e00_u16.to_le_bytes());
+        let acts_q8_nf: Vec<Q8_0ActBlock> = (0..tokens_nf)
+            .flat_map(|t| make_q8_0_act(blocks_nf, 50 + t))
+            .collect();
+        let mut panels_q8_nf = vec![Q8_0ActPanel8::default(); panels_nf * blocks_nf];
+        pack_q8_0_act_panels8(&acts_q8_nf, blocks_nf, panels_nf, &mut panels_q8_nf);
+
+        let mut q6_nf = make_edge_q6_k_row(blocks_nf, 1).repeat(16);
+        // Inject NaN d scale in row 5, block 1 (offset 208..210).
+        let q6_off = (5 * blocks_nf + 1) * Q6_K_BLOCK_BYTES + 208;
+        q6_nf[q6_off..q6_off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        let acts_qk_nf: Vec<Q8_KActBlock> = (0..tokens_nf)
+            .flat_map(|t| make_edge_q8_k_act(blocks_nf, 80 + t))
+            .collect();
+        let mut panels_qk_nf = vec![Q8_KActPanel8::default(); panels_nf * blocks_nf];
+        pack_q8_k_act_panels8(&acts_qk_nf, blocks_nf, panels_nf, &mut panels_qk_nf);
+
+        for (mode_name, caps) in modes {
+            let mut out_q8 = vec![0.0_f32; tokens_nf * 16];
+            let mut out_q6 = vec![0.0_f32; tokens_nf * 16];
+            let (Some(mut b_q8), Some(mut b_q6)) = (
+                split_row_major_bands(&mut out_q8, tokens_nf, 16, &[16]),
+                split_row_major_bands(&mut out_q6, tokens_nf, 16, &[16]),
+            ) else {
+                assert!(false, "split_row_major_bands must succeed");
+                return;
+            };
+            assert!(
+                !gemm_q8_0_8x_panels_strips_into_band::<false>(
+                    caps,
+                    &q8_nf,
+                    0,
+                    2,
+                    &panels_q8_nf,
+                    panels_nf,
+                    blocks_nf,
+                    &mut b_q8[0],
+                    0,
+                    None,
+                ),
+                "non-finite Q8_0 scale must return false ({mode_name})"
+            );
+            assert!(
+                !gemm_q6_k_8x_panels_strips_into_band::<false>(
+                    caps,
+                    &q6_nf,
+                    0,
+                    2,
+                    &panels_qk_nf,
+                    panels_nf,
+                    blocks_nf,
+                    &mut b_q6[0],
+                    0,
+                    None,
+                ),
+                "non-finite Q6_K scale must return false ({mode_name})"
+            );
+            for t in 0..tokens_nf {
+                for r in 0..16 {
+                    let got_q8 = out_q8[t * 16 + r];
+                    let want_q8 = dot_q8_0_row(
+                        port,
+                        &q8_nf[r * blocks_nf * Q8_0_BLOCK_BYTES
+                            ..(r + 1) * blocks_nf * Q8_0_BLOCK_BYTES],
+                        &acts_q8_nf[t * blocks_nf..(t + 1) * blocks_nf],
+                    );
+                    if want_q8.is_nan() {
+                        assert!(got_q8.is_nan(), "q8 NaN expected {mode_name} r={r} t={t}");
+                    } else {
+                        assert_eq!(got_q8.to_bits(), want_q8.to_bits());
+                    }
+
+                    let got_q6 = out_q6[t * 16 + r];
+                    let want_q6 = dot_q6_k_row(
+                        port,
+                        &q6_nf[r * blocks_nf * Q6_K_BLOCK_BYTES
+                            ..(r + 1) * blocks_nf * Q6_K_BLOCK_BYTES],
+                        &acts_qk_nf[t * blocks_nf..(t + 1) * blocks_nf],
+                    );
+                    if want_q6.is_nan() {
+                        assert!(got_q6.is_nan(), "q6 NaN expected {mode_name} r={r} t={t}");
+                    } else {
+                        assert_eq!(got_q6.to_bits(), want_q6.to_bits());
+                    }
+                }
+            }
+        }
+
+        // 4. Boundary lengths & zero-block/empty-strip validation across all 5 multi-strip wrappers.
+        let mut bound_buf = vec![5.0_f32; 8 * 16];
+        let Some(mut bound_bands) = split_row_major_bands(&mut bound_buf, 8, 16, &[16]) else {
+            assert!(false, "split_row_major_bands must succeed");
+            return;
+        };
+        let q8_p1 = [Q8_0ActPanel8::default(); 1];
+        let qk_p1 = [Q8_KActPanel8::default(); 1];
+        let bias_ok = [1.25_f32; 16];
+        let mut bias_nan = [1.25_f32; 16];
+        bias_nan[9] = f32::NAN;
+
+        // strip_count == 0 and panel_count == 0 are vacuous no-ops returning true.
+        assert!(gemm_q8_0_8x_panels_strips_into_band::<true>(
+            det,
+            &[],
+            0,
+            0,
+            &[],
+            1,
+            1,
+            &mut bound_bands[0],
+            0,
+            None
+        ));
+        assert!(
+            gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+                det,
+                &[],
+                0,
+                1,
+                &[],
+                0,
+                1,
+                &mut bound_bands[0],
+                0,
+                None
+            )
+        );
+        assert!(gemm_q4_k_repacked8_8x_panels_strips_into_band::<true>(
+            det,
+            &[],
+            0,
+            0,
+            &[],
+            1,
+            1,
+            &mut bound_bands[0],
+            0,
+            None
+        ));
+        assert!(gemm_q6_k_8x_panels_strips_into_band::<true>(
+            det,
+            &[],
+            0,
+            1,
+            &[],
+            0,
+            1,
+            &mut bound_bands[0],
+            0,
+            None
+        ));
+        assert!(
+            gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+                det,
+                &[],
+                0,
+                0,
+                &[],
+                1,
+                1,
+                &mut bound_bands[0],
+                0,
+                None
+            )
+        );
+
+        // Short data / short panels / short bias / out-of-bounds local_col return false.
+        assert!(!gemm_q8_0_8x_panels_strips_into_band::<true>(
+            det,
+            &[0_u8; 8 * Q8_0_BLOCK_BYTES - 1],
+            0,
+            1,
+            &q8_p1,
+            1,
+            1,
+            &mut bound_bands[0],
+            0,
+            None
+        ));
+        assert!(
+            !gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
+                det,
+                &[0_u8; REPACKED_Q8_0_8_BLOCK_BYTES],
+                0,
+                1,
+                &[],
+                1,
+                1,
+                &mut bound_bands[0],
+                0,
+                None
+            )
+        );
+        assert!(!gemm_q4_k_repacked8_8x_panels_strips_into_band::<true>(
+            det,
+            &[0_u8; 2 * Q4_K_REPACK8_BLOCK_BYTES],
+            0,
+            2,
+            &qk_p1,
+            1,
+            1,
+            &mut bound_bands[0],
+            0,
+            Some(&bias_ok[..15])
+        ));
+        assert!(!gemm_q6_k_8x_panels_strips_into_band::<true>(
+            det,
+            &[0_u8; 16 * Q6_K_BLOCK_BYTES],
+            0,
+            2,
+            &qk_p1,
+            1,
+            1,
+            &mut bound_bands[0],
+            1,
+            None
+        ));
+        assert!(
+            !gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+                det,
+                &[0_u8; 2 * REPACKED_Q6_K_8_BLOCK_BYTES],
+                0,
+                2,
+                &qk_p1,
+                2,
+                1,
+                &mut bound_bands[0],
+                0,
+                None
+            )
+        );
+
+        // blocks == 0 writes bias (and reports non-finite bias).
+        assert!(gemm_q8_0_8x_panels_strips_into_band::<true>(
+            det,
+            &[],
+            0,
+            2,
+            &[],
+            1,
+            0,
+            &mut bound_bands[0],
+            0,
+            Some(&bias_ok)
+        ));
+        assert!(
+            !gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
+                det,
+                &[],
+                0,
+                2,
+                &[],
+                1,
+                0,
+                &mut bound_bands[0],
+                0,
+                Some(&bias_nan)
+            )
+        );
     }
 }
