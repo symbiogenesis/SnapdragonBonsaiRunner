@@ -627,6 +627,8 @@ fn step_16oc_lane<const F: usize, const LANE: i32>(
 #[cfg(target_arch = "aarch64")]
 const STRIDED_PANEL_STRIDE: usize = STRIDED_IC_TILE + 16;
 #[cfg(target_arch = "aarch64")]
+const MAX_PANEL_ELEMS: usize = 8192;
+#[cfg(target_arch = "aarch64")]
 const MULTI_TAP_L1_K_IN_C: usize = 7 * 192;
 #[cfg(target_arch = "aarch64")]
 const UNINIT_F32: core::mem::MaybeUninit<f32> = core::mem::MaybeUninit::uninit();
@@ -1787,6 +1789,70 @@ fn conv1d_f32_fma_multi_16oc_strided_with_panel(
     let w_k_stride = in_c * 16;
     for f_start in (0..frames).step_by(max_f) {
         let f_len = (frames - f_start).min(max_f);
+        if stride == 1 && kernel > 1 {
+            let span_rows = f_len + (kernel - 1) * dilation;
+            let n_tiles = in_c.div_ceil(STRIDED_IC_TILE);
+            if n_tiles <= 8
+                && let Some(total_span_elems) = ic_panel_total_len(span_rows, in_c)
+                && total_span_elems <= panel.len()
+            {
+                let ext_span_base = f_start * in_c;
+                let mut tile_offs = [0_usize; 8];
+                let mut off = 0_usize;
+                for (t_idx, ic_base) in (0..in_c).step_by(STRIDED_IC_TILE).enumerate() {
+                    let ic_len = (in_c - ic_base).min(STRIDED_IC_TILE);
+                    let panel_stride = ic_panel_stride(ic_len);
+                    tile_offs[t_idx] = off;
+                    if ic_len == in_c && panel_stride == ic_len {
+                        let elems = span_rows * ic_len;
+                        let src = &ext[ext_span_base..ext_span_base + elems];
+                        // SAFETY: `src` (`elems` f32s) and `panel[off..off + elems]` are valid non-overlapping slices.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                src.as_ptr(),
+                                panel[off..].as_mut_ptr().cast::<f32>(),
+                                elems,
+                            );
+                        }
+                    } else {
+                        for df in 0..span_rows {
+                            let src_off = ext_span_base + df * in_c + ic_base;
+                            let dst_off = off + df * panel_stride;
+                            pack_ic_row_into_panel(
+                                &mut panel[dst_off..dst_off + panel_stride],
+                                &ext[src_off..src_off + ic_len],
+                                ic_len,
+                                panel_stride,
+                            );
+                        }
+                    }
+                    off += span_rows * panel_stride;
+                }
+                let panel_init = assume_init_f32_slice(&panel[..off]);
+                for k in 0..kernel {
+                    let w_k_off = k * w_k_stride;
+                    let k_row_off = k * dilation;
+                    for (t_idx, ic_base) in (0..in_c).step_by(STRIDED_IC_TILE).enumerate() {
+                        let ic_len = (in_c - ic_base).min(STRIDED_IC_TILE);
+                        let panel_stride = ic_panel_stride(ic_len);
+                        let panel_k = &panel_init[tile_offs[t_idx] + k_row_off * panel_stride..];
+                        for b in 0..oc_blocks {
+                            let w_sub = &w_blocks[b * w_blk_stride + w_k_off + ic_base * 16..]
+                                [..ic_len * 16];
+                            let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_start..][..f_len];
+                            gemm_f32_fma_16oc_strided_pass(
+                                w_sub,
+                                panel_k,
+                                panel_stride,
+                                ic_len,
+                                acc_sub,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+        }
         for k in 0..kernel {
             let ext_k = &ext[(f_start * stride + k * dilation) * in_c..];
             let w_k_off = k * w_k_stride;
@@ -1888,7 +1954,7 @@ fn conv1d_f32_fma_multi_16oc_strided_packed_large(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let mut panel = [UNINIT_F32; STRIDED_F_PANEL * STRIDED_PANEL_STRIDE];
+    let mut panel = [UNINIT_F32; MAX_PANEL_ELEMS];
     conv1d_f32_fma_multi_16oc_strided_with_panel(
         w_blocks,
         oc_blocks,
@@ -1986,8 +2052,15 @@ pub(crate) fn conv1d_f32_fma_multi_16oc_strided(
 
     let frame_step = stride * in_c;
     let first_ic_len = in_c.min(STRIDED_IC_TILE);
-    if should_pack_strided(frames, frame_step, first_ic_len) {
-        if frames <= 5 {
+    let need_pack_strided = should_pack_strided(frames, frame_step, first_ic_len);
+    let can_hoist_span = stride == 1 && kernel > 1 && frames >= 2 && {
+        let max_f = STRIDED_F_PANEL.min(frames);
+        let span_rows = max_f + (kernel - 1) * dilation;
+        ic_panel_total_len(span_rows, in_c).is_some_and(|elems| elems <= MAX_PANEL_ELEMS)
+    };
+    let hoist_small_ic = can_hoist_span && in_c <= STRIDED_IC_TILE && oc_blocks >= 4;
+    if need_pack_strided || hoist_small_ic {
+        if frames <= 5 && !can_hoist_span {
             conv1d_f32_fma_multi_16oc_strided_packed_small(
                 w_blocks,
                 oc_blocks,
@@ -3062,5 +3135,79 @@ mod tests {
             [[6.25_f32.to_bits(); 16]; 3]
         );
         Ok(())
+    }
+
+    #[test]
+    fn hoisted_shared_panel_conv1d_matches_portable_bit_exact() {
+        const IN_CS: [usize; 4] = [96, 192, 384, 768];
+        const KERNELS: [usize; 3] = [1, 3, 7];
+        const DILATIONS: [usize; 3] = [1, 3, 9];
+        const FRAMES_LIST: [usize; 6] = [1, 2, 5, 13, 20, 25];
+
+        for (c_idx, &in_c) in IN_CS.iter().enumerate() {
+            for &kernel in &KERNELS {
+                for &dilation in &DILATIONS {
+                    if kernel == 1 && dilation != 1 {
+                        continue;
+                    }
+                    let oc_blocks = if in_c <= 192 { 6 } else { 4 };
+                    for &frames in &FRAMES_LIST {
+                        let seed = c_idx * 313 + kernel * 43 + dilation * 19 + frames * 7;
+                        let k_in_c = kernel * in_c;
+                        let w_stride = k_in_c * 16 + if frames % 2 == 1 { 16 } else { 0 };
+                        let w_blocks =
+                            make_edge_f32((oc_blocks - 1) * w_stride + k_in_c * 16, seed + 1);
+                        let ext_frames = (frames - 1) + (kernel - 1) * dilation + 1;
+                        let ext = make_edge_f32(ext_frames * in_c, seed + 17);
+                        let acc_stride = frames + (frames % 3);
+                        let acc_total = (oc_blocks - 1) * acc_stride + frames;
+                        let init: Vec<[f32; 16]> = (0..acc_total)
+                            .map(|i| {
+                                let v = make_edge_f32(16, seed + 200 + i);
+                                std::array::from_fn(|oc| v[oc])
+                            })
+                            .collect();
+                        let mut acc_nat = init.clone();
+                        let mut acc_prt = init;
+                        conv1d_f32_fma_multi_16oc_strided(
+                            &w_blocks,
+                            oc_blocks,
+                            w_stride,
+                            &ext,
+                            in_c,
+                            kernel,
+                            1,
+                            dilation,
+                            frames,
+                            &mut acc_nat,
+                            acc_stride,
+                        );
+                        conv1d_f32_fma_multi_16oc_strided_portable(
+                            &w_blocks,
+                            oc_blocks,
+                            w_stride,
+                            &ext,
+                            in_c,
+                            kernel,
+                            1,
+                            dilation,
+                            frames,
+                            &mut acc_prt,
+                            acc_stride,
+                        );
+                        for b in 0..oc_blocks {
+                            for f in 0..frames {
+                                let idx = b * acc_stride + f;
+                                assert_eq!(
+                                    acc_nat[idx].map(f32::to_bits),
+                                    acc_prt[idx].map(f32::to_bits),
+                                    "hoisted panel 0-ULP mismatch in_c={in_c} oc_blocks={oc_blocks} k={kernel} d={dilation} frames={frames} b={b} f={f}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

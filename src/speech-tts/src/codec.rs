@@ -394,6 +394,7 @@ fn store_16oc_time_first<S: Simd>(
     acc: &[[f32; 16]],
     bias_vec: Option<[f32x4<S>; 4]>,
     residual: Option<&[f32]>,
+    snake: Option<(&SnakeBetaConsts<S>, [f32x4<S>; 4], [f32x4<S>; 4])>,
     f: usize,
     num_rows: usize,
     oc_base: usize,
@@ -418,11 +419,88 @@ fn store_16oc_time_first<S: Simd>(
             v2 += f32x4::from_slice(simd, &res[dst_off + 8..dst_off + 12]);
             v3 += f32x4::from_slice(simd, &res[dst_off + 12..dst_off + 16]);
         }
+        if let Some((sc, as_, ibs)) = snake {
+            let ys = sc.eval_4quads(simd, [v0, v1, v2, v3], as_, ibs);
+            v0 = ys[0];
+            v1 = ys[1];
+            v2 = ys[2];
+            v3 = ys[3];
+        }
         let dst = &mut out[dst_off..dst_off + 16];
         v0.store_slice(&mut dst[0..4]);
         v1.store_slice(&mut dst[4..8]);
         v2.store_slice(&mut dst[8..12]);
         v3.store_slice(&mut dst[12..16]);
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit fused scatter-epilogue arguments avoid wrapper allocations on the hot path."
+)]
+#[inline(always)]
+fn scatter_16oc_snake_time_first_simd<S: Simd>(
+    simd: S,
+    sc: &SnakeBetaConsts<S>,
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    (a_blk, ib_blk): (&[f32], &[f32]),
+    (residual_stride, residual_col, start_row): (usize, usize, usize),
+    band: &mut conv_kernels::TimeFirstBand<'_>,
+) {
+    let bv = bias.map(|b| {
+        [
+            f32x4::from_slice(simd, &b[0..4]),
+            f32x4::from_slice(simd, &b[4..8]),
+            f32x4::from_slice(simd, &b[8..12]),
+            f32x4::from_slice(simd, &b[12..16]),
+        ]
+    });
+    let as_ = [
+        f32x4::from_slice(simd, &a_blk[0..4]),
+        f32x4::from_slice(simd, &a_blk[4..8]),
+        f32x4::from_slice(simd, &a_blk[8..12]),
+        f32x4::from_slice(simd, &a_blk[12..16]),
+    ];
+    let ibs = [
+        f32x4::from_slice(simd, &ib_blk[0..4]),
+        f32x4::from_slice(simd, &ib_blk[4..8]),
+        f32x4::from_slice(simd, &ib_blk[8..12]),
+        f32x4::from_slice(simd, &ib_blk[12..16]),
+    ];
+    for (df, acc_row) in acc_tile.iter().enumerate() {
+        let row = start_row + df;
+        let (aq, _) = acc_row.as_chunks::<4>();
+        let mut v0 = f32x4::from_slice(simd, &aq[0]);
+        let mut v1 = f32x4::from_slice(simd, &aq[1]);
+        let mut v2 = f32x4::from_slice(simd, &aq[2]);
+        let mut v3 = f32x4::from_slice(simd, &aq[3]);
+        if let Some(b) = bv {
+            v0 += b[0];
+            v1 += b[1];
+            v2 += b[2];
+            v3 += b[3];
+        }
+        if let Some(res) = residual {
+            let res_row = &res[row * residual_stride + residual_col..][..16];
+            v0 += f32x4::from_slice(simd, &res_row[0..4]);
+            v1 += f32x4::from_slice(simd, &res_row[4..8]);
+            v2 += f32x4::from_slice(simd, &res_row[8..12]);
+            v3 += f32x4::from_slice(simd, &res_row[12..16]);
+        }
+        let ys = sc.eval_4quads(simd, [v0, v1, v2, v3], as_, ibs);
+        let Some(dst) = band.row_mut(row) else {
+            return;
+        };
+        ys[0].store_slice(&mut dst[0..4]);
+        ys[1].store_slice(&mut dst[4..8]);
+        ys[2].store_slice(&mut dst[8..12]);
+        ys[3].store_slice(&mut dst[12..16]);
     }
 }
 
@@ -547,11 +625,68 @@ fn bias_vec_16<S: Simd>(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
+fn snake_beta_tail_row_simd<S: Simd>(
+    simd: S,
+    sc: &SnakeBetaConsts<S>,
+    row: &mut [f32],
+    a: &[f32],
+    inv_b: &[f32],
+) {
+    let (row_q, row_rem) = row.as_chunks_mut::<4>();
+    let (a_q, a_rem) = a.as_chunks::<4>();
+    let (ib_q, ib_rem) = inv_b.as_chunks::<4>();
+    for ((rq, aq), ibq) in row_q.iter_mut().zip(a_q).zip(ib_q) {
+        sc.eval_quad_checked(
+            simd,
+            f32x4::from_slice(simd, rq),
+            f32x4::from_slice(simd, aq),
+            f32x4::from_slice(simd, ibq),
+        )
+        .store_slice(rq);
+    }
+    for ((slot, &a_v), &ib_v) in row_rem.iter_mut().zip(a_rem).zip(ib_rem) {
+        *slot = snake_beta_scalar(*slot, a_v, ib_v);
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn snake_16_vecs<'a, S: Simd>(
+    simd: S,
+    sc: &'a SnakeBetaConsts<S>,
+    a: &[f32],
+    inv_b: &[f32],
+    oc_base: usize,
+) -> (&'a SnakeBetaConsts<S>, [f32x4<S>; 4], [f32x4<S>; 4]) {
+    let as_ = [
+        f32x4::from_slice(simd, &a[oc_base..oc_base + 4]),
+        f32x4::from_slice(simd, &a[oc_base + 4..oc_base + 8]),
+        f32x4::from_slice(simd, &a[oc_base + 8..oc_base + 12]),
+        f32x4::from_slice(simd, &a[oc_base + 12..oc_base + 16]),
+    ];
+    let ibs = [
+        f32x4::from_slice(simd, &inv_b[oc_base..oc_base + 4]),
+        f32x4::from_slice(simd, &inv_b[oc_base + 4..oc_base + 8]),
+        f32x4::from_slice(simd, &inv_b[oc_base + 8..oc_base + 12]),
+        f32x4::from_slice(simd, &inv_b[oc_base + 12..oc_base + 16]),
+    ];
+    (sc, as_, ibs)
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
 fn conv1d_16oc_f_tile_time_first_simd<S: Simd>(
     simd: S,
     w_blk: &[f32],
     bias_vec: Option<[f32x4<S>; 4]>,
     residual: Option<&[f32]>,
+    snake: Option<(&SnakeBetaConsts<S>, [f32x4<S>; 4], [f32x4<S>; 4])>,
     ext: &[f32],
     (first_frame, f_start, f_len, stride, in_c, kernel, dilation, num_rows, oc_base): (
         usize,
@@ -578,6 +713,7 @@ fn conv1d_16oc_f_tile_time_first_simd<S: Simd>(
         &acc_tile[..f_len],
         bias_vec,
         residual,
+        snake,
         f_start,
         num_rows,
         oc_base,
@@ -595,6 +731,7 @@ fn conv1d_tail_oc_f_range_time_first_simd<S: Simd>(
     w_blk: &[f32],
     bias_rows: Option<&[f32]>,
     residual: Option<&[f32]>,
+    snake: Option<(&SnakeBetaConsts<S>, &[f32], &[f32])>,
     ext: &[f32],
     (first_frame, f_start, f_end, stride, in_c, kernel, dilation, num_rows, oc_base, lane_w): (
         usize,
@@ -624,6 +761,15 @@ fn conv1d_tail_oc_f_range_time_first_simd<S: Simd>(
                 let with_bias = acc_row[lane] + bias_rows.map_or(0.0_f32, |b| b[oc_base + lane]);
                 out[dst_off + lane] = residual.map_or(with_bias, |r| with_bias + r[dst_off + lane]);
             }
+            if let Some((sc, a, ib)) = snake {
+                snake_beta_tail_row_simd(
+                    simd,
+                    sc,
+                    &mut out[dst_off..dst_off + lane_w],
+                    &a[oc_base..oc_base + lane_w],
+                    &ib[oc_base..oc_base + lane_w],
+                );
+            }
         }
         f += 4;
     }
@@ -638,6 +784,15 @@ fn conv1d_tail_oc_f_range_time_first_simd<S: Simd>(
         for lane in 0..lane_w {
             let with_bias = acc_row[lane] + bias_rows.map_or(0.0_f32, |b| b[oc_base + lane]);
             out[dst_off + lane] = residual.map_or(with_bias, |r| with_bias + r[dst_off + lane]);
+        }
+        if let Some((sc, a, ib)) = snake {
+            snake_beta_tail_row_simd(
+                simd,
+                sc,
+                &mut out[dst_off..dst_off + lane_w],
+                &a[oc_base..oc_base + lane_w],
+                &ib[oc_base..oc_base + lane_w],
+            );
         }
         f += 1;
     }
@@ -657,6 +812,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
     w_packed: &[f32],
     bias_rows: Option<&[f32]>,
     residual: Option<&[f32]>,
+    post_snake: Option<(&[f32], &[f32])>,
     ext: &[f32],
     (first_frame, num_frames, stride, packed_16): (usize, usize, usize, bool),
     geom: (usize, usize, usize),
@@ -700,9 +856,16 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                 }
             }
         }
+        if let Some((a, ib)) = post_snake {
+            snake_beta_slice_simd(simd, out, num_rows, a, ib);
+        }
         return;
     }
 
+    let snake_sc = post_snake.map(|_| SnakeBetaConsts::new(simd));
+    let snake_ctx = post_snake
+        .zip(snake_sc.as_ref())
+        .map(|((a, ib), sc)| (sc, a, ib));
     let oc_blocks = num_rows.div_ceil(16);
     let oc_blocks16 = num_rows / 16;
     let pack_or_large_input = num_frames.saturating_mul(in_c).saturating_mul(4) > 48 * 1024
@@ -733,11 +896,14 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     for local_blk in 0..oc_chunk {
                         let oc_base = (oc_chunk_start + local_blk) * 16;
                         let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
+                        let snake_16 =
+                            snake_ctx.map(|(sc, a, ib)| snake_16_vecs(simd, sc, a, ib, oc_base));
                         store_16oc_time_first(
                             simd,
                             &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
                             bias_vec,
                             residual,
+                            snake_16,
                             f_start,
                             num_rows,
                             oc_base,
@@ -755,6 +921,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     w_blk,
                     bias_rows,
                     residual,
+                    snake_ctx,
                     ext,
                     (
                         first_frame,
@@ -784,11 +951,14 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                 let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
                 if lane_w == 16 {
                     let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
+                    let snake_16 =
+                        snake_ctx.map(|(sc, a, ib)| snake_16_vecs(simd, sc, a, ib, oc_base));
                     conv1d_16oc_f_tile_time_first_simd(
                         simd,
                         w_blk,
                         bias_vec,
                         residual,
+                        snake_16,
                         ext,
                         (
                             first_frame,
@@ -809,6 +979,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                         w_blk,
                         bias_rows,
                         residual,
+                        snake_ctx,
                         ext,
                         (
                             first_frame,
@@ -836,6 +1007,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
         let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
         if lane_w == 16 {
             let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
+            let snake_16 = snake_ctx.map(|(sc, a, ib)| snake_16_vecs(simd, sc, a, ib, oc_base));
             for f_start in (0..num_frames).step_by(CONV_F_TILE) {
                 let f_len = (num_frames - f_start).min(CONV_F_TILE);
                 conv1d_16oc_f_tile_time_first_simd(
@@ -843,6 +1015,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     w_blk,
                     bias_vec,
                     residual,
+                    snake_16,
                     ext,
                     (
                         first_frame,
@@ -866,6 +1039,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     w_blk,
                     bias_rows,
                     residual,
+                    snake_ctx,
                     ext,
                     (
                         first_frame,
@@ -886,10 +1060,21 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
     }
 }
 
-fn conv1d_oc_bands_multi(
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit fused band scatter arguments avoid wrapper allocations on the hot path."
+)]
+#[inline(always)]
+fn conv1d_oc_bands_multi_simd<S: Simd>(
+    simd: S,
     w_packed: &[f32],
     bias_rows: Option<&[f32]>,
     residual: Option<&[f32]>,
+    post_snake: Option<&SnakeBeta>,
     ext: &[f32],
     (num_frames, stride, total_out_c): (usize, usize, usize),
     (in_c, kernel, dilation): (usize, usize, usize),
@@ -897,6 +1082,7 @@ fn conv1d_oc_bands_multi(
 ) {
     let k_in_c = kernel * in_c;
     let w_blk_stride = k_in_c * 16;
+    let snake_sc = post_snake.map(|_| SnakeBetaConsts::new(simd));
     for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
         let f_len = (num_frames - f_start).min(CONV_F_PANEL);
         let ext_base = f_start * stride * in_c;
@@ -921,15 +1107,32 @@ fn conv1d_oc_bands_multi(
                 for (local_blk, band) in band_chunk.iter_mut().enumerate() {
                     let oc_base = band.col_start();
                     let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
-                    conv_kernels::scatter_16oc_time_first(
-                        &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
-                        bias_blk,
-                        residual,
-                        total_out_c,
-                        oc_base,
-                        f_start,
-                        band,
-                    );
+                    let acc_tile = &acc_buf[local_blk * f_len..(local_blk + 1) * f_len];
+                    if let (Some(snake), Some(sc)) = (post_snake, snake_sc.as_ref()) {
+                        scatter_16oc_snake_time_first_simd(
+                            simd,
+                            sc,
+                            acc_tile,
+                            bias_blk,
+                            residual,
+                            (
+                                &snake.a[oc_base..oc_base + 16],
+                                &snake.inv_b[oc_base..oc_base + 16],
+                            ),
+                            (total_out_c, oc_base, f_start),
+                            band,
+                        );
+                    } else {
+                        conv_kernels::scatter_16oc_time_first(
+                            acc_tile,
+                            bias_blk,
+                            residual,
+                            total_out_c,
+                            oc_base,
+                            f_start,
+                            band,
+                        );
+                    }
                 }
             });
         }
@@ -950,6 +1153,7 @@ fn conv1d_oc_band_simd<S: Simd>(
     w_packed: &[f32],
     bias_rows: Option<&[f32]>,
     residual: Option<&[f32]>,
+    post_snake: Option<&SnakeBeta>,
     ext: &[f32],
     (num_frames, stride, packed_16, total_out_c): (usize, usize, bool, usize),
     geom: (usize, usize, usize),
@@ -998,9 +1202,20 @@ fn conv1d_oc_band_simd<S: Simd>(
                 f += 1;
             }
         }
+        if let Some(snake) = post_snake {
+            let sc = SnakeBetaConsts::new(simd);
+            let a_sub = &snake.a[oc_base..oc_base + lane_w];
+            let ib_sub = &snake.inv_b[oc_base..oc_base + lane_w];
+            for row in 0..num_frames {
+                if let Some(dst) = band.row_mut(row) {
+                    snake_beta_tail_row_simd(simd, &sc, dst, a_sub, ib_sub);
+                }
+            }
+        }
         return;
     }
 
+    let snake_sc = post_snake.map(|_| SnakeBetaConsts::new(simd));
     if lane_w == 16 {
         let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
         for f_start in (0..num_frames).step_by(CONV_F_TILE) {
@@ -1012,18 +1227,36 @@ fn conv1d_oc_band_simd<S: Simd>(
                 (0, f_start, f_len, stride, in_c, kernel, dilation),
                 &mut acc_tile[..f_len],
             );
-            conv_kernels::scatter_16oc_time_first(
-                &acc_tile[..f_len],
-                bias_blk,
-                residual,
-                total_out_c,
-                oc_base,
-                f_start,
-                band,
-            );
+            if let (Some(snake), Some(sc)) = (post_snake, snake_sc.as_ref()) {
+                scatter_16oc_snake_time_first_simd(
+                    simd,
+                    sc,
+                    &acc_tile[..f_len],
+                    bias_blk,
+                    residual,
+                    (
+                        &snake.a[oc_base..oc_base + 16],
+                        &snake.inv_b[oc_base..oc_base + 16],
+                    ),
+                    (total_out_c, oc_base, f_start),
+                    band,
+                );
+            } else {
+                conv_kernels::scatter_16oc_time_first(
+                    &acc_tile[..f_len],
+                    bias_blk,
+                    residual,
+                    total_out_c,
+                    oc_base,
+                    f_start,
+                    band,
+                );
+            }
         }
     } else {
         let mut f = 0_usize;
+        let a_tail = post_snake.map(|s| &s.a[oc_base..oc_base + lane_w]);
+        let ib_tail = post_snake.map(|s| &s.inv_b[oc_base..oc_base + lane_w]);
         while f + 4 <= num_frames {
             let acc = conv1d_tail_oc_frames_acc::<S, 4>(
                 simd,
@@ -1043,6 +1276,9 @@ fn conv1d_oc_band_simd<S: Simd>(
                         with_bias + r[row * total_out_c + oc_base + lane]
                     });
                 }
+                if let (Some(sc), Some(a), Some(ib)) = (snake_sc.as_ref(), a_tail, ib_tail) {
+                    snake_beta_tail_row_simd(simd, sc, dst, a, ib);
+                }
             }
             f += 4;
         }
@@ -1060,6 +1296,9 @@ fn conv1d_oc_band_simd<S: Simd>(
                     dst[lane] = residual.map_or(with_bias, |r| {
                         with_bias + r[f * total_out_c + oc_base + lane]
                     });
+                }
+                if let (Some(sc), Some(a), Some(ib)) = (snake_sc.as_ref(), a_tail, ib_tail) {
+                    snake_beta_tail_row_simd(simd, sc, dst, a, ib);
                 }
             }
             f += 1;
@@ -1605,21 +1844,7 @@ fn snake_beta_row_simd<S: Simd>(
         ys[2].store_slice(&mut r16[8..12]);
         ys[3].store_slice(&mut r16[12..16]);
     }
-    let (row_q, row_rem) = row_rem16.as_chunks_mut::<4>();
-    let (a_q, a_rem) = a_rem16.as_chunks::<4>();
-    let (ib_q, ib_rem) = ib_rem16.as_chunks::<4>();
-    for ((rq, aq), ibq) in row_q.iter_mut().zip(a_q).zip(ib_q) {
-        c.eval_quad_checked(
-            simd,
-            f32x4::from_slice(simd, rq),
-            f32x4::from_slice(simd, aq),
-            f32x4::from_slice(simd, ibq),
-        )
-        .store_slice(rq);
-    }
-    for ((slot, &a_v), &ib_v) in row_rem.iter_mut().zip(a_rem).zip(ib_rem) {
-        *slot = snake_beta_scalar(*slot, a_v, ib_v);
-    }
+    snake_beta_tail_row_simd(simd, c, row_rem16, a_rem16, ib_rem16);
 }
 
 #[expect(
@@ -1723,13 +1948,7 @@ fn snake_beta_copy_slice_simd<S: Simd>(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn tanh_f32x4<S: Simd>(simd: S, z: f32x4<S>) -> f32x4<S> {
-    let zero = f32x4::splat(simd, 0.0_f32);
-    let half = f32x4::splat(simd, 0.5_f32);
-    let one = f32x4::splat(simd, 1.0_f32);
-    let pade_limit = f32x4::splat(simd, 1.25_f32);
-    let nine_half = f32x4::splat(simd, 9.5_f32);
-
+fn tanh_pade_f32x4<S: Simd>(simd: S, z: f32x4<S>) -> (f32x4<S>, f32x4<S>) {
     // [7/6] Padé approximant for |z| < 1.25 (error < 2e-8; preserves -0.0).
     let z2 = z * z;
     let p_num = z * z2.mul_add(
@@ -1749,9 +1968,20 @@ fn tanh_f32x4<S: Simd>(simd: S, z: f32x4<S>) -> f32x4<S> {
         ),
         f32x4::splat(simd, 135_135.0_f32),
     );
+    (p_num, p_den)
+}
 
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn tanh_exp_f32x4<S: Simd>(simd: S, z: f32x4<S>, az: f32x4<S>) -> (f32x4<S>, f32x4<S>) {
     // For |z| >= 1.25: exp(-2 * |z|) via [4/4] Padé on w/32 and 5 squarings.
-    let az = z.abs();
+    let zero = f32x4::splat(simd, 0.0_f32);
+    let half = f32x4::splat(simd, 0.5_f32);
+    let one = f32x4::splat(simd, 1.0_f32);
+    let nine_half = f32x4::splat(simd, 9.5_f32);
     let az_clamped = az.simd_ge(nine_half).select(nine_half, az);
     let u = az_clamped * f32x4::splat(simd, -0.062_5_f32);
     let u2 = u * u;
@@ -1769,8 +1999,28 @@ fn tanh_f32x4<S: Simd>(simd: S, z: f32x4<S>) -> f32x4<S> {
     }
     let signed_diff = z.simd_lt(zero).select(r - one, one - r);
     let sum_r = one + r;
+    (signed_diff, sum_r)
+}
 
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn tanh_f32x4<S: Simd>(simd: S, z: f32x4<S>) -> f32x4<S> {
+    let pade_limit = f32x4::splat(simd, 1.25_f32);
+    let az = z.abs();
     let is_small = az.simd_lt(pade_limit);
+    if is_small.all_true() {
+        let (p_num, p_den) = tanh_pade_f32x4(simd, z);
+        return p_num / p_den;
+    }
+    if (!is_small).all_true() {
+        let (signed_diff, sum_r) = tanh_exp_f32x4(simd, z, az);
+        return signed_diff / sum_r;
+    }
+    let (p_num, p_den) = tanh_pade_f32x4(simd, z);
+    let (signed_diff, sum_r) = tanh_exp_f32x4(simd, z, az);
     let num = is_small.select(p_num, signed_diff);
     let den = is_small.select(p_den, sum_r);
     num / den
@@ -3133,12 +3383,13 @@ impl CausalConv1d {
         ext_scratch: &mut Vec<f32>,
         out: &mut Vec<f32>,
     ) -> io::Result<()> {
-        self.forward_stream_into_with_residual(
+        self.forward_stream_into_with_epilogue(
             input,
             frames,
             state,
             threads,
             ext_scratch,
+            None,
             None,
             out,
         )
@@ -3158,6 +3409,33 @@ impl CausalConv1d {
         residual: Option<&[f32]>,
         out: &mut Vec<f32>,
     ) -> io::Result<()> {
+        self.forward_stream_into_with_epilogue(
+            input,
+            frames,
+            state,
+            threads,
+            ext_scratch,
+            residual,
+            None,
+            out,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Reuses caller-owned context scratch, optional residual, and optional SnakeBeta epilogue without extra allocations."
+    )]
+    pub(crate) fn forward_stream_into_with_epilogue(
+        &self,
+        input: &[f32],
+        frames: usize,
+        state: &mut [f32],
+        threads: usize,
+        ext_scratch: &mut Vec<f32>,
+        residual: Option<&[f32]>,
+        post_snake: Option<&SnakeBeta>,
+        out: &mut Vec<f32>,
+    ) -> io::Result<()> {
         let ctx_frames = self.stream_context_frames();
         let expected = self
             .out_c
@@ -3174,14 +3452,78 @@ impl CausalConv1d {
             || !self.weights_valid(expected)
             || self.bias.as_ref().is_some_and(|b| b.len() != self.out_c)
             || residual.is_some_and(|r| r.len() != frames * self.out_c)
+            || post_snake.is_some_and(|s| s.a.len() != self.out_c || s.inv_b.len() != self.out_c)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid streaming CausalConv1d state or input.",
             ));
         }
-        let ext = update_stream_context(state, input, ext_scratch);
-        self.compute_frames_into(ext, frames, 1, threads, residual, out);
+
+        let out_len = frames * self.out_c;
+        if out.len() < out_len {
+            out.resize(out_len, 0.0_f32);
+        } else {
+            out.truncate(out_len);
+        }
+
+        if ctx_frames == 0 {
+            self.compute_frames_slice(
+                input,
+                frames,
+                1,
+                threads,
+                residual,
+                post_snake,
+                &mut out[..out_len],
+            );
+        } else if frames > ctx_frames {
+            let ctx_elems = ctx_frames * self.in_c;
+            ext_scratch.clear();
+            ext_scratch.reserve(2 * ctx_elems);
+            ext_scratch.extend_from_slice(state);
+            ext_scratch.extend_from_slice(&input[..ctx_elems]);
+            state.copy_from_slice(&input[(frames - ctx_frames) * self.in_c..]);
+
+            let prefix_out_len = ctx_frames * self.out_c;
+            let (out_prefix, out_interior) = out[..out_len].split_at_mut(prefix_out_len);
+            let (res_prefix, res_interior) = match residual {
+                Some(r) => {
+                    let (head, tail) = r.split_at(prefix_out_len);
+                    (Some(head), Some(tail))
+                }
+                None => (None, None),
+            };
+            self.compute_frames_slice(
+                ext_scratch,
+                ctx_frames,
+                1,
+                threads,
+                res_prefix,
+                post_snake,
+                out_prefix,
+            );
+            self.compute_frames_slice(
+                input,
+                frames - ctx_frames,
+                1,
+                threads,
+                res_interior,
+                post_snake,
+                out_interior,
+            );
+        } else {
+            let ext = update_stream_context(state, input, ext_scratch);
+            self.compute_frames_slice(
+                ext,
+                frames,
+                1,
+                threads,
+                residual,
+                post_snake,
+                &mut out[..out_len],
+            );
+        }
         Ok(())
     }
 
@@ -3194,18 +3536,42 @@ impl CausalConv1d {
         residual: Option<&[f32]>,
         out: &mut Vec<f32>,
     ) {
-        const OC_PARALLEL_THRESHOLD_BYTES: usize = 1_048_576;
-        const OC_PARALLEL_LARGE_BYTES: usize = 4_194_304;
-        const OC_PARALLEL_MAX_FRAMES: usize = 320;
-        const OC_PARALLEL_LARGE_MAX_FRAMES: usize = 2048;
-        const OC_PARALLEL_SCRATCH_MAX_ELEMS: usize = 4_194_304;
-
         let out_len = out_frames * self.out_c;
         if out.len() < out_len {
             out.resize(out_len, 0.0_f32);
         } else {
             out.truncate(out_len);
         }
+        self.compute_frames_slice(
+            ext,
+            out_frames,
+            stride,
+            threads,
+            residual,
+            None,
+            &mut out[..out_len],
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Dispatches pre-sized output slices for offline, zero-copy interior, and fused epilogue paths."
+    )]
+    fn compute_frames_slice(
+        &self,
+        ext: &[f32],
+        out_frames: usize,
+        stride: usize,
+        threads: usize,
+        residual: Option<&[f32]>,
+        post_snake: Option<&SnakeBeta>,
+        out: &mut [f32],
+    ) {
+        const OC_PARALLEL_THRESHOLD_BYTES: usize = 1_048_576;
+        const OC_PARALLEL_LARGE_BYTES: usize = 4_194_304;
+        const OC_PARALLEL_MAX_FRAMES: usize = 320;
+        const OC_PARALLEL_LARGE_MAX_FRAMES: usize = 2048;
+        const OC_PARALLEL_SCRATCH_MAX_ELEMS: usize = 4_194_304;
 
         let packed_16 = self.out_c >= 16;
         let packed_fallback;
@@ -3251,6 +3617,8 @@ impl CausalConv1d {
                     let w_slice = &weight_packed[oc_off * k_in_c..(oc_off + rows) * k_in_c];
                     let b_slice = bias.map(|b| &b[oc_off..oc_off + rows]);
                     let r_slice = residual.map(|r| &r[oc_off..oc_off + rows]);
+                    let snake_slice = post_snake
+                        .map(|s| (&s.a[oc_off..oc_off + rows], &s.inv_b[oc_off..oc_off + rows]));
                     dispatch!(
                         level,
                         simd => conv1d_oc_outer_time_first_simd(
@@ -3258,6 +3626,7 @@ impl CausalConv1d {
                             w_slice,
                             b_slice,
                             r_slice,
+                            snake_slice,
                             ext,
                             (0, 1, stride, packed_16),
                             geom,
@@ -3284,14 +3653,19 @@ impl CausalConv1d {
                             0
                         };
                         let multi_count = if out_frames >= 2 && full_16_count >= 2 {
-                            conv1d_oc_bands_multi(
-                                weight_packed,
-                                bias,
-                                residual,
-                                ext,
-                                (out_frames, stride, self.out_c),
-                                geom,
-                                &mut worker_bands[..full_16_count],
+                            dispatch!(
+                                level,
+                                simd => conv1d_oc_bands_multi_simd(
+                                    simd,
+                                    weight_packed,
+                                    bias,
+                                    residual,
+                                    post_snake,
+                                    ext,
+                                    (out_frames, stride, self.out_c),
+                                    geom,
+                                    &mut worker_bands[..full_16_count],
+                                )
                             );
                             full_16_count
                         } else {
@@ -3305,6 +3679,7 @@ impl CausalConv1d {
                                     weight_packed,
                                     bias,
                                     residual,
+                                    post_snake,
                                     ext,
                                     (out_frames, stride, packed_16, self.out_c),
                                     geom,
@@ -3319,6 +3694,7 @@ impl CausalConv1d {
         }
 
         let workers = frame_workers(threads, out_frames, work);
+        let snake_full = post_snake.map(|s| (s.a.as_slice(), s.inv_b.as_slice()));
         row_workers::run_aligned(out, workers, self.out_c, &|offset, output| {
             let first_frame = offset / self.out_c;
             let worker_frames = output.len() / self.out_c;
@@ -3330,6 +3706,7 @@ impl CausalConv1d {
                     weight_packed,
                     bias,
                     res_slice,
+                    snake_full,
                     ext,
                     (first_frame, worker_frames, stride, packed_16),
                     geom,
@@ -3962,16 +4339,16 @@ impl DacResUnit {
     ) -> io::Result<()> {
         self.act1
             .apply_from_into(input_and_out, res_buf, frames, threads)?;
-        self.conv1.forward_stream_into(
+        self.conv1.forward_stream_into_with_epilogue(
             res_buf,
             frames,
             conv1_state,
             threads,
             conv_ext,
+            None,
+            Some(&self.act2),
             block_buf,
         )?;
-        self.act2
-            .apply_in_place_parallel(block_buf, frames, threads)?;
         let mut dummy_state = [];
         self.conv2.forward_stream_into_with_residual(
             block_buf,
@@ -7070,5 +7447,377 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    #[test]
+    fn zero_copy_interior_streaming_matches_step_by_step_bits() -> std::io::Result<()> {
+        // 1. kernel == 1 (ctx_frames == 0): bypasses ext_scratch completely and matches step-by-step.
+        for (in_c, out_c, frames, with_res) in [
+            (13_usize, 13_usize, 17_usize, true),
+            (96, 96, 37, false),
+            (96, 96, 37, true),
+        ] {
+            let conv = CausalConv1d::from_oc_ic_k(
+                out_c,
+                in_c,
+                1,
+                1,
+                1,
+                PadMode::Constant,
+                values(out_c * in_c),
+                Some(values(out_c)),
+            )?;
+            let input = values(frames * in_c);
+            let residual = with_res.then(|| values(frames * out_c));
+            let mut st_bulk = Vec::new();
+            let mut st_step = Vec::new();
+            let mut ext_bulk = vec![123.0_f32; 8];
+            let mut ext_step = Vec::new();
+            let mut out_bulk = Vec::new();
+            let mut out_step = Vec::new();
+            let mut step_all = Vec::with_capacity(frames * out_c);
+
+            conv.forward_stream_into_with_residual(
+                &input,
+                frames,
+                &mut st_bulk,
+                4,
+                &mut ext_bulk,
+                residual.as_deref(),
+                &mut out_bulk,
+            )?;
+            assert_eq!(
+                ext_bulk,
+                vec![123.0_f32; 8],
+                "ctx_frames==0 must not touch ext_scratch"
+            );
+
+            for f in 0..frames {
+                let res_f = residual.as_deref().map(|r| &r[f * out_c..(f + 1) * out_c]);
+                conv.forward_stream_into_with_residual(
+                    &input[f * in_c..(f + 1) * in_c],
+                    1,
+                    &mut st_step,
+                    1,
+                    &mut ext_step,
+                    res_f,
+                    &mut out_step,
+                )?;
+                step_all.extend_from_slice(&out_step);
+            }
+            assert_f32_bits_eq(
+                &out_bulk,
+                &step_all,
+                &format!("ctx_frames=0 in_c={in_c} out_c={out_c} frames={frames}"),
+            );
+        }
+
+        // 2. ctx_frames > 0 with frames > ctx_frames, multi-chunk streaming, and residual slicing.
+        for (in_c, out_c, kernel, dilation, with_res) in [
+            (13_usize, 13_usize, 7_usize, 1_usize, true),
+            (96, 96, 7, 3, true),
+            (96, 96, 7, 9, false),
+            (192, 133, 3, 3, true),
+            (384, 133, 7, 1, true),
+        ] {
+            let conv = CausalConv1d::from_oc_ic_k(
+                out_c,
+                in_c,
+                kernel,
+                dilation,
+                1,
+                PadMode::Constant,
+                values(out_c * in_c * kernel),
+                Some(values(out_c)),
+            )?;
+            let ctx = conv.stream_context_frames();
+            let chunks = [ctx + 7, 3, ctx + 15];
+            let total_frames: usize = chunks.iter().sum();
+            let input = values(total_frames * in_c);
+            let residual = with_res.then(|| values(total_frames * out_c));
+            let init_state = values(ctx * in_c);
+
+            // Reference: single-frame streaming (every call has frames = 1 <= ctx, hitting update_stream_context).
+            let mut st_ref = init_state.clone();
+            let mut ext_ref = Vec::new();
+            let mut out_ref_f = Vec::new();
+            let mut out_ref = Vec::with_capacity(total_frames * out_c);
+            for f in 0..total_frames {
+                let res_f = residual.as_deref().map(|r| &r[f * out_c..(f + 1) * out_c]);
+                conv.forward_stream_into_with_residual(
+                    &input[f * in_c..(f + 1) * in_c],
+                    1,
+                    &mut st_ref,
+                    1,
+                    &mut ext_ref,
+                    res_f,
+                    &mut out_ref_f,
+                )?;
+                out_ref.extend_from_slice(&out_ref_f);
+            }
+
+            // Multi-chunk streaming across both threads=1 and threads=16.
+            for threads in [1_usize, 16] {
+                let mut st_chunked = init_state.clone();
+                let mut ext_chunked = Vec::new();
+                let mut out_chunk = Vec::new();
+                let mut out_chunked = Vec::with_capacity(total_frames * out_c);
+                let mut f_off = 0_usize;
+                for &chunk_frames in &chunks {
+                    let res_slice = residual
+                        .as_deref()
+                        .map(|r| &r[f_off * out_c..(f_off + chunk_frames) * out_c]);
+                    conv.forward_stream_into_with_residual(
+                        &input[f_off * in_c..(f_off + chunk_frames) * in_c],
+                        chunk_frames,
+                        &mut st_chunked,
+                        threads,
+                        &mut ext_chunked,
+                        res_slice,
+                        &mut out_chunk,
+                    )?;
+                    if chunk_frames > ctx {
+                        assert_eq!(
+                            ext_chunked.len(),
+                            2 * ctx * in_c,
+                            "boundary scratch must only materialize 2 * ctx_frames"
+                        );
+                    }
+                    out_chunked.extend_from_slice(&out_chunk);
+                    f_off += chunk_frames;
+                }
+                assert_f32_bits_eq(
+                    &out_chunked,
+                    &out_ref,
+                    &format!(
+                        "multi-chunk stream in_c={in_c} out_c={out_c} k={kernel} d={dilation} t={threads}"
+                    ),
+                );
+                assert_f32_bits_eq(
+                    &st_chunked,
+                    &st_ref,
+                    &format!(
+                        "multi-chunk state in_c={in_c} out_c={out_c} k={kernel} d={dilation} t={threads}"
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fused_conv1_snake_epilogue_and_dac_res_unit_match_unfused_bits() -> std::io::Result<()> {
+        for (in_c, out_c, kernel, dilation) in [
+            (13_usize, 13_usize, 7_usize, 1_usize),
+            (96, 96, 7, 3),
+            (192, 133, 7, 1),
+            (192, 192, 7, 1),
+        ] {
+            let conv = CausalConv1d::from_oc_ic_k(
+                out_c,
+                in_c,
+                kernel,
+                dilation,
+                1,
+                PadMode::Constant,
+                values(out_c * in_c * kernel),
+                Some(values(out_c)),
+            )?;
+            let alpha: Vec<f32> = (0..out_c)
+                .map(|c| {
+                    if c % 11 == 3 {
+                        10.5
+                    } else {
+                        -0.2 + f32::from(u8::try_from(c % 5).unwrap_or(0)) * 0.1
+                    }
+                })
+                .collect();
+            let beta: Vec<f32> = (0..out_c)
+                .map(|c| 0.05 + f32::from(u8::try_from(c % 7).unwrap_or(0)) * 0.08)
+                .collect();
+            let snake = SnakeBeta::from_log_params(&alpha, &beta)?;
+            let ctx = conv.stream_context_frames();
+
+            for frames in [1_usize, 5, ctx + 11] {
+                let input = values(frames * in_c);
+                let init_st = values(ctx * in_c);
+                let residual = (in_c == out_c).then(|| values(frames * out_c));
+                for threads in [1_usize, 16] {
+                    let mut st_unfused = init_st.clone();
+                    let mut st_fused = init_st.clone();
+                    let mut ext_unfused = Vec::new();
+                    let mut ext_fused = Vec::new();
+                    let mut out_unfused = Vec::new();
+                    let mut out_fused = Vec::new();
+
+                    conv.forward_stream_into_with_residual(
+                        &input,
+                        frames,
+                        &mut st_unfused,
+                        threads,
+                        &mut ext_unfused,
+                        residual.as_deref(),
+                        &mut out_unfused,
+                    )?;
+                    snake.apply_in_place_parallel(&mut out_unfused, frames, threads)?;
+
+                    conv.forward_stream_into_with_epilogue(
+                        &input,
+                        frames,
+                        &mut st_fused,
+                        threads,
+                        &mut ext_fused,
+                        residual.as_deref(),
+                        Some(&snake),
+                        &mut out_fused,
+                    )?;
+
+                    assert_f32_bits_eq(
+                        &out_fused,
+                        &out_unfused,
+                        &format!(
+                            "fused conv+snake in_c={in_c} out_c={out_c} frames={frames} t={threads}"
+                        ),
+                    );
+                    assert_f32_bits_eq(
+                        &st_fused,
+                        &st_unfused,
+                        &format!(
+                            "fused conv+snake state in_c={in_c} out_c={out_c} frames={frames} t={threads}"
+                        ),
+                    );
+                }
+            }
+        }
+
+        // Full multi-chunk DacResUnit parity against manual unfused act1 -> conv1 -> act2 -> conv2 + skip.
+        for (ch, dilation) in [(96_usize, 3_usize), (192, 1)] {
+            let ru = DacResUnit {
+                act1: SnakeBeta::from_log_params(&vec![0.15; ch], &vec![0.05; ch])?,
+                conv1: CausalConv1d::from_oc_ic_k(
+                    ch,
+                    ch,
+                    7,
+                    dilation,
+                    1,
+                    PadMode::Constant,
+                    values(ch * ch * 7),
+                    Some(values(ch)),
+                )?,
+                act2: SnakeBeta::from_log_params(&vec![-0.12; ch], &vec![0.08; ch])?,
+                conv2: CausalConv1d::from_oc_ic_k(
+                    ch,
+                    ch,
+                    1,
+                    1,
+                    1,
+                    PadMode::Constant,
+                    values(ch * ch),
+                    Some(values(ch)),
+                )?,
+            };
+            let ctx = ru.conv1.stream_context_frames();
+            let chunks = [ctx + 9, 4, ctx + 13];
+            let total_frames: usize = chunks.iter().sum();
+            let input = values(total_frames * ch);
+            let init_st = values(ctx * ch);
+
+            let mut st_ref = init_st.clone();
+            let mut ext_ref = Vec::new();
+            let mut ref_out = Vec::with_capacity(total_frames * ch);
+            let mut off = 0_usize;
+            for &cf in &chunks {
+                let x_chunk = &input[off * ch..(off + cf) * ch];
+                let mut h1 = Vec::new();
+                ru.act1.apply_from_into(x_chunk, &mut h1, cf, 1)?;
+                let mut h2 = Vec::new();
+                ru.conv1
+                    .forward_stream_into(&h1, cf, &mut st_ref, 1, &mut ext_ref, &mut h2)?;
+                ru.act2.apply_in_place_parallel(&mut h2, cf, 1)?;
+                let mut dummy_st = [];
+                let mut h3 = Vec::new();
+                ru.conv2.forward_stream_into_with_residual(
+                    &h2,
+                    cf,
+                    &mut dummy_st,
+                    1,
+                    &mut ext_ref,
+                    Some(x_chunk),
+                    &mut h3,
+                )?;
+                ref_out.extend_from_slice(&h3);
+                off += cf;
+            }
+
+            for threads in [1_usize, 16] {
+                let mut st_ru = init_st.clone();
+                let mut out_ru = Vec::with_capacity(total_frames * ch);
+                let mut off_ru = 0_usize;
+                for &cf in &chunks {
+                    let y = ru.forward_stream_parallel(
+                        &input[off_ru * ch..(off_ru + cf) * ch],
+                        cf,
+                        &mut st_ru,
+                        threads,
+                    )?;
+                    out_ru.extend_from_slice(&y);
+                    off_ru += cf;
+                }
+                assert_f32_bits_eq(
+                    &out_ru,
+                    &ref_out,
+                    &format!(
+                        "DacResUnit multi-chunk fused parity ch={ch} d={dilation} t={threads}"
+                    ),
+                );
+                assert_f32_bits_eq(
+                    &st_ru,
+                    &st_ref,
+                    &format!("DacResUnit multi-chunk state ch={ch} d={dilation} t={threads}"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tanh_f32x4_fast_path_matches_scalar_bits_across_edge_lanes() {
+        use fearless_simd::{Level, dispatch, f32x4, prelude::*};
+        let level = Level::new();
+        let quads: [[f32; 4]; 11] = [
+            [-0.0_f32, 0.0, 0.5, -1.249_999_9],             // all Padé
+            [-1.25_f32, 1.25, 9.5, -100.0],                 // all exp
+            [f32::INFINITY, f32::NEG_INFINITY, 10.0, -9.5], // all exp + inf
+            [0.25, -1.249_9, 1.25, -2.0],                   // straddling 2/2
+            [-0.0_f32, 1.25, 3.0, -9.6],                    // straddling 1/3
+            [1.249_999_9, -1.249_999_9, 0.0, 1.25],         // straddling 3/1
+            [1.0e-38, -1.0e-38, 1.0e-20, -1.0e-20],         // subnormals / tiny Padé
+            [f32::NAN, f32::NAN, f32::NAN, f32::NAN],       // all NaN
+            [0.5, f32::NAN, -0.5, 0.0],                     // Padé + NaN
+            [2.0, f32::NAN, -3.0, 9.5],                     // exp + NaN
+            [0.5, 2.0, f32::NAN, -0.5],                     // mixed Padé + exp + NaN
+        ];
+        for quad in quads {
+            let got_simd: [f32; 4] = dispatch!(level, simd => {
+                super::tanh_f32x4(simd, f32x4::from_slice(simd, &quad)).into()
+            });
+            for (lane, &z) in quad.iter().enumerate() {
+                let got_sc = super::tanh_scalar(z);
+                if z.is_nan() {
+                    assert!(
+                        got_simd[lane].is_nan() && got_sc.is_nan(),
+                        "NaN mismatch at quad={quad:?} lane={lane}: simd={} sc={}",
+                        got_simd[lane],
+                        got_sc
+                    );
+                } else {
+                    assert_eq!(
+                        got_simd[lane].to_bits(),
+                        got_sc.to_bits(),
+                        "tanh fast-path 0-ULP mismatch at quad={quad:?} lane={lane} z={z}"
+                    );
+                }
+            }
+        }
     }
 }
