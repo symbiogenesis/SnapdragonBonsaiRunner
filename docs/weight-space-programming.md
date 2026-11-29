@@ -497,7 +497,7 @@ For reproducible calibration accounting and redacted diagnostics (screening item
 pending compiled CI checks), `tools/bonsai/src/` enforces:
 
 - [`calibration_metrics.rs`](../tools/bonsai/src/calibration_metrics.rs) computes
-  finite-checked scaled `f64` L2 norms/distances (`scaled_l2_norm`, `scaled_l2_distance`),
+  finite-checked scaled `f64` L2 norms (`scaled_l2_norm`),
   clamped `Option<f64>` cosine similarity (`cosine_similarity`), normalized energy entropy
   (`normalized_energy_entropy`), coordinate support coverage (`coordinate_coverage`),
   relative L2 error (`relative_l2_error`, `worst_row_relative_l2_error`), bounded
