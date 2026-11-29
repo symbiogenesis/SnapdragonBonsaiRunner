@@ -11,7 +11,7 @@ use crate::window::{
     fnv1a64,
 };
 use std::{
-    cell::RefCell, collections::HashMap, mem::ManuallyDrop, path::Path, ptr, rc::Rc, sync::Mutex,
+    cell::RefCell, collections::HashMap, mem::ManuallyDrop, path::Path, ptr, rc::Rc, sync::Arc,
 };
 use windows::{
     Win32::{
@@ -37,7 +37,7 @@ use windows::{
     core::{HRESULT, HSTRING, Interface as _, PCWSTR, w},
 };
 
-const MAX_SHAPED_RUN_CACHE: usize = 2_048;
+const MAX_SHAPED_RUN_CACHE: usize = 8_192;
 const INSUFFICIENT_BUFFER_HR: HRESULT = HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,12 +174,13 @@ pub(super) struct RasterizedAlphaBitmap {
     pub(super) rgba8: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum ClusterShape {
     Glyphs {
         face_id: u32,
         em_size_px: f32,
-        glyphs: Vec<ShapedGlyphItem>,
+        glyph_start: u32,
+        glyph_end: u32,
     },
     FallbackToEpaint,
 }
@@ -192,7 +193,7 @@ pub(super) struct ShapedGlyphItem {
     pub(super) advance_px: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct ShapedCluster {
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
@@ -202,6 +203,24 @@ pub(super) struct ShapedCluster {
     )]
     pub(super) is_cjk: bool,
     pub(super) shape: ClusterShape,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ShapedRun {
+    pub(super) clusters: Box<[ShapedCluster]>,
+    pub(super) glyphs: Box<[ShapedGlyphItem]>,
+}
+
+impl ShapedRun {
+    pub(super) fn cluster_glyphs(&self, start: u32, end: u32) -> &[ShapedGlyphItem] {
+        let Ok(start_idx) = usize::try_from(start) else {
+            return &[];
+        };
+        let Ok(end_idx) = usize::try_from(end) else {
+            return &[];
+        };
+        self.glyphs.get(start_idx..end_idx).unwrap_or(&[])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -443,11 +462,11 @@ pub(super) struct DirectWriteEngine {
     faces_by_key: HashMap<FaceKey, u32>,
     faces_by_ptr: HashMap<usize, u32>,
     faces: Vec<IDWriteFontFace5>,
-    shaped_cache: Mutex<ShapedRunCache>,
+    shaped_cache: ShapedRunCache,
 }
 
 struct ShapedRunCache {
-    entries: HashMap<ShapedRunCacheKey, (u64, Vec<ShapedCluster>)>,
+    entries: HashMap<ShapedRunCacheKey, (u64, Arc<ShapedRun>)>,
     tick: u64,
 }
 
@@ -455,7 +474,7 @@ struct ShapedRunCache {
 // and `IDWriteFontFace5` are created from `DWRITE_FACTORY_TYPE_SHARED`, which Microsoft
 // documents as thread-safe; mutable caches are only accessed under external `&mut` or `Mutex`.
 unsafe impl Send for DirectWriteEngine {}
-// SAFETY: Shared access only reads immutable COM factories or locks `shaped_cache`.
+// SAFETY: Shared access only reads immutable COM factories or is synchronized via external `Mutex`.
 unsafe impl Sync for DirectWriteEngine {}
 
 impl DirectWriteEngine {
@@ -489,10 +508,10 @@ impl DirectWriteEngine {
             faces_by_key: HashMap::new(),
             faces_by_ptr: HashMap::new(),
             faces: Vec::new(),
-            shaped_cache: Mutex::new(ShapedRunCache {
+            shaped_cache: ShapedRunCache {
                 entries: HashMap::new(),
                 tick: 0,
-            }),
+            },
         })
     }
 
@@ -622,9 +641,12 @@ impl DirectWriteEngine {
         weight: f32,
         opsz: f32,
         synthetic_oblique: bool,
-    ) -> Vec<ShapedCluster> {
+    ) -> Arc<ShapedRun> {
         if text.is_empty() {
-            return Vec::new();
+            return Arc::new(ShapedRun {
+                clusters: Box::new([]),
+                glyphs: Box::new([]),
+            });
         }
         let spec = slot.face_spec();
         let effective_weight = if weight > 0.0 {
@@ -649,18 +671,16 @@ impl DirectWriteEngine {
             text_hash: fnv1a64(text.as_bytes()),
             text_len: text.len(),
         };
-        if let Ok(mut cache) = self.shaped_cache.lock() {
-            cache.tick = cache.tick.wrapping_add(1);
-            let tick = cache.tick;
-            if let Some((last_tick, clusters)) = cache.entries.get_mut(&cache_key) {
-                *last_tick = tick;
-                return clusters.clone();
-            }
+        self.shaped_cache.tick = self.shaped_cache.tick.wrapping_add(1);
+        let tick = self.shaped_cache.tick;
+        if let Some((last_tick, run)) = self.shaped_cache.entries.get_mut(&cache_key) {
+            *last_tick = tick;
+            return Arc::clone(run);
         }
 
         let primary_id =
             self.resolve_primary_face_id(slot, effective_weight, opsz, synthetic_oblique);
-        let clusters = self.shape_run_uncached(
+        let run = Arc::new(self.shape_run_uncached(
             slot,
             primary_id,
             text,
@@ -671,25 +691,26 @@ impl DirectWriteEngine {
             } else {
                 16.0
             },
-        );
+        ));
 
-        if let Ok(mut cache) = self.shaped_cache.lock() {
-            if cache.entries.len() >= MAX_SHAPED_RUN_CACHE {
-                let cutoff = cache
-                    .tick
-                    .saturating_sub(u64::try_from(MAX_SHAPED_RUN_CACHE / 2).unwrap_or(1024));
-                cache
-                    .entries
-                    .retain(|_, (used_tick, _)| *used_tick >= cutoff);
-                if cache.entries.len() >= MAX_SHAPED_RUN_CACHE {
-                    cache.entries.clear();
-                }
+        if self.shaped_cache.entries.len() >= MAX_SHAPED_RUN_CACHE {
+            let cutoff = self
+                .shaped_cache
+                .tick
+                .saturating_sub(u64::try_from(MAX_SHAPED_RUN_CACHE / 2).unwrap_or(4096));
+            self.shaped_cache
+                .entries
+                .retain(|_, (used_tick, _)| *used_tick >= cutoff);
+            if self.shaped_cache.entries.len() >= MAX_SHAPED_RUN_CACHE {
+                self.shaped_cache.entries.clear();
             }
-            cache.tick = cache.tick.wrapping_add(1);
-            let tick = cache.tick;
-            cache.entries.insert(cache_key, (tick, clusters.clone()));
         }
-        clusters
+        self.shaped_cache.tick = self.shaped_cache.tick.wrapping_add(1);
+        let tick = self.shaped_cache.tick;
+        self.shaped_cache
+            .entries
+            .insert(cache_key, (tick, Arc::clone(&run)));
+        run
     }
 
     fn shape_run_uncached(
@@ -700,7 +721,7 @@ impl DirectWriteEngine {
         em_size_px: f32,
         weight: f32,
         opsz: f32,
-    ) -> Vec<ShapedCluster> {
+    ) -> ShapedRun {
         let mut char_entries: Vec<(usize, usize, char, usize, usize)> = Vec::new();
         let mut utf16: Vec<u16> = Vec::with_capacity(text.len());
         let mut buf_16 = [0_u16; 2];
@@ -752,6 +773,7 @@ impl DirectWriteEngine {
         };
 
         let mut clusters: Vec<ShapedCluster> = Vec::with_capacity(char_entries.len());
+        let mut glyphs: Vec<ShapedGlyphItem> = Vec::with_capacity(char_entries.len());
         let mut char_cursor = 0_usize;
         let fallback = self.fallback.clone();
         let base_family = slot.fallback_family_name();
@@ -860,6 +882,7 @@ impl DirectWriteEngine {
                         seg_chars,
                         &s_run.analysis,
                         &mut clusters,
+                        &mut glyphs,
                     );
                 } else {
                     for &(b_start, b_end, ch, _, _) in seg_chars {
@@ -876,12 +899,15 @@ impl DirectWriteEngine {
             }
         }
 
-        clusters
+        ShapedRun {
+            clusters: clusters.into_boxed_slice(),
+            glyphs: glyphs.into_boxed_slice(),
+        }
     }
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "Segment shaping passes explicit UTF-16 slice, offsets, script analysis, and output buffer."
+        reason = "Segment shaping passes explicit UTF-16 slice, offsets, script analysis, and output buffers."
     )]
     fn shape_segment_into_clusters(
         &self,
@@ -892,6 +918,7 @@ impl DirectWriteEngine {
         seg_chars: &[(usize, usize, char, usize, usize)],
         script: &DWRITE_SCRIPT_ANALYSIS,
         out: &mut Vec<ShapedCluster>,
+        out_glyphs: &mut Vec<ShapedGlyphItem>,
     ) {
         let Some(face5) = self
             .faces
@@ -1047,20 +1074,24 @@ impl DirectWriteEngine {
             let has_notdef = slice.is_empty() || slice.contains(&0);
             let shape = if has_notdef {
                 ClusterShape::FallbackToEpaint
-            } else {
-                let items = (g_start..g_end)
-                    .map(|g| ShapedGlyphItem {
-                        glyph_id: glyph_indices[g],
-                        x_offset_px: offsets[g].advanceOffset,
-                        y_offset_px: offsets[g].ascenderOffset,
-                        advance_px: advances[g],
-                    })
-                    .collect();
+            } else if let (Ok(glyph_start), Ok(glyph_end)) = (
+                u32::try_from(out_glyphs.len()),
+                u32::try_from(out_glyphs.len().saturating_add(g_end - g_start)),
+            ) {
+                out_glyphs.extend((g_start..g_end).map(|g| ShapedGlyphItem {
+                    glyph_id: glyph_indices[g],
+                    x_offset_px: offsets[g].advanceOffset,
+                    y_offset_px: offsets[g].ascenderOffset,
+                    advance_px: advances[g],
+                }));
                 ClusterShape::Glyphs {
                     face_id,
                     em_size_px,
-                    glyphs: items,
+                    glyph_start,
+                    glyph_end,
                 }
+            } else {
+                ClusterShape::FallbackToEpaint
             };
             out.push(ShapedCluster {
                 byte_start,
@@ -1274,43 +1305,42 @@ pub(super) fn quantize_q8(value: f32) -> u16 {
 }
 
 fn f32_to_u16_exact(value: f32) -> u16 {
-    let clamped = value.clamp(0.0, f32::from(u16::MAX)).trunc();
-    let mut lo = 0_u16;
-    let mut hi = u16::MAX;
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        if f32::from(mid) <= clamped {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+    if !value.is_finite() || value < 1.0 {
+        return 0;
     }
-    lo
+    let bits = value.to_bits();
+    let exp = (bits >> 23) & 0xFF;
+    if exp >= 143 {
+        return u16::MAX;
+    }
+    let shift = exp - 127;
+    let sig = 0x0080_0000_u32 | (bits & 0x007F_FFFF);
+    u16::try_from(sig >> (23 - shift)).unwrap_or(u16::MAX)
 }
 
 pub(super) fn f32_to_i32_saturating(value: f32) -> i32 {
-    if !value.is_finite() {
+    let bits = value.to_bits();
+    let sign = (bits >> 31) != 0;
+    let exp = (bits >> 23) & 0xFF;
+    let frac = bits & 0x007F_FFFF;
+    if exp == 0xFF && frac != 0 {
         return 0;
     }
-    let truncated = value.trunc();
-    if truncated >= 0.0 {
-        let clamped = truncated.min(f32::from(i16::MAX) * 1024.0);
-        let mut lo = 0_i32;
-        let mut hi = 33_554_432_i32;
-        while lo < hi {
-            let mid = lo + (hi - lo + 1) / 2;
-            let mid_f = f32::from(i16::try_from(mid >> 10).unwrap_or(i16::MAX)) * 1024.0
-                + f32::from(u16::try_from(mid & 1023).unwrap_or(0));
-            if mid_f <= clamped {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        lo
-    } else {
-        -f32_to_i32_saturating(-truncated)
+    if exp < 127 {
+        return 0;
     }
+    if exp >= 152 {
+        return if sign { -33_554_432 } else { 33_554_432 };
+    }
+    let shift = exp - 127;
+    let sig = 0x0080_0000_u32 | frac;
+    let mag = if shift >= 23 {
+        sig << (shift - 23)
+    } else {
+        sig >> (23 - shift)
+    };
+    let mag_i32 = i32::try_from(mag).unwrap_or(33_554_432);
+    if sign { -mag_i32 } else { mag_i32 }
 }
 
 fn is_cjk(c: char) -> bool {
@@ -1354,12 +1384,22 @@ mod tests {
             20.0,
             false,
         );
-        assert!(!latin.is_empty());
+        assert!(!latin.clusters.is_empty());
         assert!(
             latin
+                .clusters
                 .iter()
                 .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
         );
+        let latin_hit = engine.shape_run(
+            FontSlot::Proportional,
+            "Hello, typography!",
+            20.0,
+            400.0,
+            20.0,
+            false,
+        );
+        assert!(Arc::ptr_eq(&latin, &latin_hit));
 
         let code = engine.shape_run(
             FontSlot::CodeBlock,
@@ -1369,9 +1409,10 @@ mod tests {
             18.0,
             false,
         );
-        assert!(!code.is_empty());
+        assert!(!code.clusters.is_empty());
         assert!(
-            code.iter()
+            code.clusters
+                .iter()
                 .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
         );
 
@@ -1383,10 +1424,11 @@ mod tests {
             20.0,
             false,
         );
-        assert_eq!(cjk.len(), 6);
-        assert!(cjk.iter().all(|c| c.is_cjk));
+        assert_eq!(cjk.clusters.len(), 6);
+        assert!(cjk.clusters.iter().all(|c| c.is_cjk));
         assert!(
-            cjk.iter()
+            cjk.clusters
+                .iter()
                 .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
         );
     }
@@ -1398,19 +1440,21 @@ mod tests {
             None => return,
         };
         let shaped = engine.shape_run(FontSlot::Proportional, "H", 24.0, 600.0, 24.0, false);
-        let Some(first) = shaped.first() else {
+        let Some(first) = shaped.clusters.first() else {
             return;
         };
         let ClusterShape::Glyphs {
             face_id,
             em_size_px,
-            glyphs,
-        } = &first.shape
+            glyph_start,
+            glyph_end,
+        } = first.shape
         else {
             return;
         };
+        let glyphs = shaped.cluster_glyphs(glyph_start, glyph_end);
         let glyph_id = glyphs[0].glyph_id;
-        let em_size_q8 = quantize_q8(*em_size_px);
+        let em_size_q8 = quantize_q8(em_size_px);
 
         for bin in [
             SubpixelBin::Zero,
@@ -1419,7 +1463,7 @@ mod tests {
             SubpixelBin::Three,
         ] {
             let ct = engine.rasterize_glyph(GlyphCacheKey {
-                face_id: *face_id,
+                face_id,
                 glyph_id,
                 em_size_q8,
                 bin,
@@ -1436,7 +1480,7 @@ mod tests {
         }
 
         let gs = engine.rasterize_glyph(GlyphCacheKey {
-            face_id: *face_id,
+            face_id,
             glyph_id,
             em_size_q8,
             bin: SubpixelBin::Zero,
@@ -1450,6 +1494,52 @@ mod tests {
                     .chunks_exact(4)
                     .all(|px| px[0] == px[1] && px[1] == px[2] && px[2] == px[3])
             );
+        }
+    }
+
+    #[test]
+    fn fast_float_to_int_conversions_match_exact_boundaries() {
+        let i32_cases = [
+            (0.0_f32, 0_i32),
+            (-0.0_f32, 0),
+            (0.5, 0),
+            (-0.5, 0),
+            (0.999, 0),
+            (-0.999, 0),
+            (1.0, 1),
+            (-1.0, -1),
+            (1.9, 1),
+            (-1.9, -1),
+            (1024.75, 1024),
+            (-1024.75, -1024),
+            (16_777_216.0, 16_777_216),
+            (-16_777_216.0, -16_777_216),
+            (33_554_432.0, 33_554_432),
+            (-33_554_432.0, -33_554_432),
+            (1e20, 33_554_432),
+            (-1e20, -33_554_432),
+            (f32::NAN, 0),
+            (f32::INFINITY, 33_554_432),
+            (f32::NEG_INFINITY, -33_554_432),
+        ];
+        for (input, expected) in i32_cases {
+            assert_eq!(f32_to_i32_saturating(input), expected, "input={input}");
+        }
+
+        let u16_cases = [
+            (-1.0_f32, 0_u16),
+            (0.0, 0),
+            (0.5, 0),
+            (0.999, 0),
+            (1.0, 1),
+            (1.9, 1),
+            (65_535.0, u16::MAX),
+            (65_536.0, u16::MAX),
+            (f32::NAN, 0),
+            (f32::INFINITY, 0),
+        ];
+        for (input, expected) in u16_cases {
+            assert_eq!(f32_to_u16_exact(input), expected, "input={input}");
         }
     }
 }

@@ -6,7 +6,8 @@ mod gpu;
 
 use super::{appearance, egui};
 use dwrite::{
-    ClusterShape, DirectWriteEngine, FontSlot, SubpixelBin, f32_to_i32_saturating, quantize_q8,
+    ClusterShape, DirectWriteEngine, FontSlot, ShapedRun, SubpixelBin, f32_to_i32_saturating,
+    quantize_q8,
 };
 use eframe::{
     egui::{Color32, Pos2, Rect, Shape, epaint},
@@ -15,8 +16,9 @@ use eframe::{
 use gpu::{DirectWriteGpuResources, DirectWritePaintCallback, GlyphDrawRequest};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use std::{
+    collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 pub(super) fn emoji_rasterizer() -> epaint::text::GlyphRasterizer {
@@ -76,10 +78,81 @@ pub(super) fn install(cc: &eframe::CreationContext<'_>) {
         .add_plugin(DirectWriteTextPlugin::new(plugin_engine));
 }
 
+const MAX_GALLEY_INDEX_ENTRIES: usize = 128;
+
+#[derive(Default)]
+struct GalleyRowIndexCache {
+    entries: HashMap<usize, (u64, Weak<epaint::Galley>, Box<[usize]>)>,
+    tick: u64,
+}
+
+impl GalleyRowIndexCache {
+    fn row_byte_starts(&mut self, galley: &Arc<epaint::Galley>) -> &[usize] {
+        let key = Arc::as_ptr(galley).addr();
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let hit = self.entries.get_mut(&key).is_some_and(|(used, weak, _)| {
+            let alive = weak
+                .upgrade()
+                .is_some_and(|strong| Arc::ptr_eq(&strong, galley));
+            if alive {
+                *used = tick;
+            }
+            alive
+        });
+        if !hit {
+            if self.entries.len() >= MAX_GALLEY_INDEX_ENTRIES {
+                self.entries
+                    .retain(|_, (_, weak, _)| weak.strong_count() > 0);
+                if self.entries.len() >= MAX_GALLEY_INDEX_ENTRIES {
+                    let cutoff = self
+                        .tick
+                        .saturating_sub(u64::try_from(MAX_GALLEY_INDEX_ENTRIES / 2).unwrap_or(64));
+                    self.entries.retain(|_, (used, _, _)| *used >= cutoff);
+                    if self.entries.len() >= MAX_GALLEY_INDEX_ENTRIES {
+                        self.entries.clear();
+                    }
+                }
+            }
+            let mut starts = Vec::with_capacity(galley.rows.len());
+            let mut byte_offset = 0_usize;
+            for placed_row in &galley.rows {
+                starts.push(byte_offset);
+                for glyph in &placed_row.glyphs {
+                    byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
+                }
+                if placed_row.ends_with_newline {
+                    byte_offset = byte_offset.saturating_add(1);
+                }
+            }
+            self.entries.insert(
+                key,
+                (tick, Arc::downgrade(galley), starts.into_boxed_slice()),
+            );
+        }
+        self.entries
+            .get(&key)
+            .map_or(&[], |(_, _, starts)| starts.as_ref())
+    }
+}
+
+#[derive(Default)]
+struct RewriteScratch {
+    row_section_indices: Vec<usize>,
+    retained_glyph_vertices: Vec<bool>,
+    glyph_colors: Vec<Color32>,
+    run_text: String,
+    byte_to_glyph: Vec<(usize, usize)>,
+    bg_remap: Vec<Option<u32>>,
+    fg_remap: Vec<Option<u32>>,
+    galley_row_index: GalleyRowIndexCache,
+}
+
 struct DirectWriteTextPlugin {
     engine: Arc<Mutex<DirectWriteEngine>>,
     frame_id: u64,
     next_batch_id: u32,
+    scratch: RewriteScratch,
 }
 
 impl DirectWriteTextPlugin {
@@ -88,6 +161,7 @@ impl DirectWriteTextPlugin {
             engine,
             frame_id: 0,
             next_batch_id: 0,
+            scratch: RewriteScratch::default(),
         }
     }
 }
@@ -122,6 +196,7 @@ impl egui::Plugin for DirectWriteTextPlugin {
         };
         let frame_id = self.frame_id;
         let next_batch_id = &mut self.next_batch_id;
+        let scratch = &mut self.scratch;
 
         for layer_id in layer_ids {
             let to_global = ctx.layer_transform_to_global(layer_id).unwrap_or_default();
@@ -145,6 +220,7 @@ impl egui::Plugin for DirectWriteTextPlugin {
                             is_high_contrast,
                             frame_id,
                             next_batch_id,
+                            scratch,
                             &mut engine,
                         );
                     });
@@ -167,6 +243,7 @@ fn rewrite_shape_recursive(
     is_high_contrast: bool,
     frame_id: u64,
     next_batch_id: &mut u32,
+    scratch: &mut RewriteScratch,
     engine: &mut DirectWriteEngine,
 ) {
     match shape {
@@ -180,6 +257,7 @@ fn rewrite_shape_recursive(
                 is_high_contrast,
                 frame_id,
                 next_batch_id,
+                scratch,
                 |slot, text, em_size_px, weight, opsz, synthetic_oblique| {
                     engine.shape_run(slot, text, em_size_px, weight, opsz, synthetic_oblique)
                 },
@@ -198,6 +276,7 @@ fn rewrite_shape_recursive(
                     is_high_contrast,
                     frame_id,
                     next_batch_id,
+                    scratch,
                     engine,
                 );
             }
@@ -227,7 +306,8 @@ fn rewrite_text_shape(
     is_high_contrast: bool,
     frame_id: u64,
     next_batch_id: &mut u32,
-    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Vec<dwrite::ShapedCluster>,
+    scratch: &mut RewriteScratch,
+    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
 ) -> Option<Shape> {
     let batch_id = *next_batch_id;
     let rewritten = build_rewritten_text(
@@ -239,6 +319,7 @@ fn rewrite_text_shape(
         is_high_contrast,
         frame_id,
         batch_id,
+        scratch,
         shape_fn,
     )?;
     *next_batch_id = batch_id.wrapping_add(1);
@@ -271,7 +352,8 @@ fn build_rewritten_text(
     is_high_contrast: bool,
     frame_id: u64,
     batch_id: u32,
-    mut shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Vec<dwrite::ShapedCluster>,
+    scratch: &mut RewriteScratch,
+    mut shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
 ) -> Option<RewrittenTextOutput> {
     let galley = &text_shape.galley;
     if text_shape.angle != 0.0
@@ -303,52 +385,90 @@ fn build_rewritten_text(
     let mut fg_mesh = epaint::Mesh::default();
     let mut underlines: Vec<Shape> = Vec::new();
 
-    let mut byte_offset = 0_usize;
-    let mut section_cursor = 0_usize;
     let sections = &galley.job.sections;
+    let single_section = sections.len() == 1;
+    let min_row_y = clip_rect.min.y - galley_pos.y - 32.0;
+    let (start_row, mut byte_offset, mut section_cursor) = if single_section {
+        let start = galley
+            .rows
+            .partition_point(|row| row.pos.y + row.row.size.y < min_row_y);
+        (start, 0_usize, 0_usize)
+    } else if galley.rows.len() >= 32 {
+        let starts = scratch.galley_row_index.row_byte_starts(galley);
+        let start = galley
+            .rows
+            .partition_point(|row| row.pos.y + row.row.size.y < min_row_y);
+        let byte_start = starts.get(start).copied().unwrap_or(0);
+        let sec_start = sections
+            .partition_point(|section| usize::from(section.byte_range.end) <= byte_start)
+            .min(sections.len() - 1);
+        (start, byte_start, sec_start)
+    } else {
+        (0_usize, 0_usize, 0_usize)
+    };
 
-    for placed_row in &galley.rows {
-        let mut row_section_indices: Vec<usize> = Vec::with_capacity(placed_row.glyphs.len());
-        for glyph in &placed_row.glyphs {
-            while section_cursor + 1 < sections.len()
-                && byte_offset >= usize::from(sections[section_cursor].byte_range.end)
-            {
-                section_cursor += 1;
-            }
-            row_section_indices.push(section_cursor);
-            byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
-        }
-        if placed_row.ends_with_newline {
-            byte_offset = byte_offset.saturating_add(1);
-        }
-
-        if placed_row.visuals.mesh.is_empty() {
-            continue;
-        }
-
+    for placed_row in &galley.rows[start_row..] {
         let final_row_pos = galley_pos + placed_row.pos.to_vec2();
+        if final_row_pos.y > clip_rect.max.y + 64.0 {
+            break;
+        }
         let row_rect = placed_row
             .visuals
             .mesh_bounds
             .translate(final_row_pos.to_vec2());
-        if !clip_rect.intersects(row_rect) {
+        if placed_row.visuals.mesh.is_empty() || !clip_rect.intersects(row_rect) {
+            if !single_section {
+                for glyph in &placed_row.glyphs {
+                    byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
+                }
+                if placed_row.ends_with_newline {
+                    byte_offset = byte_offset.saturating_add(1);
+                }
+            }
             continue;
+        }
+
+        scratch.row_section_indices.clear();
+        if single_section {
+            scratch
+                .row_section_indices
+                .resize(placed_row.glyphs.len(), 0);
+        } else {
+            scratch.row_section_indices.reserve(placed_row.glyphs.len());
+            for glyph in &placed_row.glyphs {
+                while section_cursor + 1 < sections.len()
+                    && byte_offset >= usize::from(sections[section_cursor].byte_range.end)
+                {
+                    section_cursor += 1;
+                }
+                scratch.row_section_indices.push(section_cursor);
+                byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
+            }
+            if placed_row.ends_with_newline {
+                byte_offset = byte_offset.saturating_add(1);
+            }
         }
 
         let mesh = &placed_row.visuals.mesh;
         let glyph_range = placed_row.visuals.glyph_vertex_range.clone();
-        let mut retained_glyph_vertices = vec![false; glyph_range.len()];
+        scratch.retained_glyph_vertices.clear();
+        scratch
+            .retained_glyph_vertices
+            .resize(glyph_range.len(), false);
+        let mut any_retained = false;
 
         // Resolve effective per-glyph colors (matching epaint's selection, placeholder,
         // override_text_color, and opacity_factor rules).
-        let glyph_colors: Vec<Color32> = placed_row
-            .glyphs
-            .iter()
-            .zip(row_section_indices.iter().copied())
-            .map(|(glyph, sec_idx)| {
-                resolve_glyph_color(glyph, sections[sec_idx].format.color, mesh, text_shape)
-            })
-            .collect();
+        scratch.glyph_colors.clear();
+        scratch.glyph_colors.extend(
+            placed_row
+                .glyphs
+                .iter()
+                .zip(scratch.row_section_indices.iter().copied())
+                .map(|(glyph, sec_idx)| {
+                    resolve_glyph_color(glyph, sections[sec_idx].format.color, mesh, text_shape)
+                }),
+        );
 
         // Walk homogeneous runs within the row (same section, non-color, same baseline Y).
         let glyphs = &placed_row.glyphs;
@@ -356,53 +476,59 @@ fn build_rewritten_text(
         while idx < glyphs.len() {
             let g0 = &glyphs[idx];
             if g0.is_color {
-                mark_glyph_vertices_retained(
+                any_retained |= mark_glyph_vertices_retained(
                     g0,
                     glyphs.get(idx + 1),
                     &glyph_range,
-                    &mut retained_glyph_vertices,
+                    &mut scratch.retained_glyph_vertices,
                 );
                 idx += 1;
                 continue;
             }
 
-            let sec_idx = row_section_indices[idx];
+            let sec_idx = scratch.row_section_indices[idx];
             let baseline_y = g0.pos.y;
             let mut end = idx + 1;
             while end < glyphs.len()
                 && !glyphs[end].is_color
-                && row_section_indices[end] == sec_idx
+                && scratch.row_section_indices[end] == sec_idx
                 && (glyphs[end].pos.y - baseline_y).abs() <= 1e-3
             {
                 end += 1;
             }
 
-            process_homogeneous_run(
+            any_retained |= process_homogeneous_run(
                 &sections[sec_idx].format,
                 font_set,
                 ppp,
                 layer_translation,
                 final_row_pos,
                 glyphs,
-                &glyph_colors,
+                &scratch.glyph_colors,
                 idx..end,
                 &glyph_range,
-                &mut retained_glyph_vertices,
+                &mut scratch.retained_glyph_vertices,
+                &mut scratch.run_text,
+                &mut scratch.byte_to_glyph,
                 &mut requests,
                 &mut shape_fn,
             );
             idx = end;
         }
 
-        split_row_mesh_into_bg_fg(
-            placed_row,
-            final_row_pos,
-            uv_normalizer,
-            text_shape,
-            &retained_glyph_vertices,
-            &mut bg_mesh,
-            &mut fg_mesh,
-        );
+        if any_retained || mesh.vertices.len() != glyph_range.len() {
+            split_row_mesh_into_bg_fg(
+                placed_row,
+                final_row_pos,
+                uv_normalizer,
+                text_shape,
+                &scratch.retained_glyph_vertices,
+                &mut scratch.bg_remap,
+                &mut scratch.fg_remap,
+                &mut bg_mesh,
+                &mut fg_mesh,
+            );
+        }
 
         if text_shape.underline != epaint::Stroke::NONE {
             underlines.push(Shape::line_segment(
@@ -445,17 +571,20 @@ fn process_homogeneous_run(
     run_range: Range<usize>,
     glyph_vertex_range: &Range<usize>,
     retained_glyph_vertices: &mut [bool],
+    run_text: &mut String,
+    byte_to_glyph: &mut Vec<(usize, usize)>,
     requests: &mut Vec<GlyphDrawRequest>,
-    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Vec<dwrite::ShapedCluster>,
-) {
+    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+) -> bool {
     let run_count = run_range.len();
-    let mut run_text = String::with_capacity(run_count * 2);
-    let mut byte_to_glyph: Vec<(usize, usize)> = Vec::with_capacity(run_count);
+    run_text.clear();
+    run_text.reserve(run_count * 2);
+    byte_to_glyph.clear();
+    byte_to_glyph.reserve(run_count);
 
-    for gi in run_range.clone() {
-        let ch = row_glyphs[gi].chr;
+    for g in &row_glyphs[run_range.clone()] {
         let b0 = run_text.len();
-        run_text.push(ch);
+        run_text.push(g.chr);
         let b1 = run_text.len();
         byte_to_glyph.push((b0, b1));
     }
@@ -466,18 +595,19 @@ fn process_homogeneous_run(
     let opsz = format.font_id.size.clamp(8.0, 36.0);
     let synthetic_oblique = format.italics && !face_is_italic;
 
-    let clusters = shape_fn(
+    let shaped = shape_fn(
         slot,
-        &run_text,
+        run_text,
         em_size_px,
         default_weight,
         opsz,
         synthetic_oblique,
     );
 
-    for cluster in clusters {
+    let mut any_retained = false;
+    for cluster in shaped.clusters.iter() {
         let Some((rel_start, rel_end)) =
-            map_bytes_to_run_glyphs(&byte_to_glyph, cluster.byte_start, cluster.byte_end)
+            map_bytes_to_run_glyphs(byte_to_glyph, cluster.byte_start, cluster.byte_end)
         else {
             continue;
         };
@@ -486,12 +616,13 @@ fn process_homogeneous_run(
 
         let uniform_color =
             cluster_uniform_color(&row_glyphs[g_start..g_end], &glyph_colors[g_start..g_end]);
-        match (&cluster.shape, uniform_color) {
+        match (cluster.shape, uniform_color) {
             (
                 ClusterShape::Glyphs {
                     face_id,
                     em_size_px: shaped_em,
-                    glyphs,
+                    glyph_start,
+                    glyph_end,
                 },
                 Some(color),
             ) => {
@@ -504,14 +635,14 @@ fn process_homogeneous_run(
                 let anchor = &row_glyphs[g_start];
                 let mut cursor_x_px = (layer_translation.x + final_row_pos.x + anchor.pos.x) * ppp;
                 let baseline_y_px = (layer_translation.y + final_row_pos.y + anchor.pos.y) * ppp;
-                let em_size_q8 = quantize_q8(*shaped_em);
+                let em_size_q8 = quantize_q8(shaped_em);
 
-                for item in glyphs {
+                for item in shaped.cluster_glyphs(glyph_start, glyph_end) {
                     let (x_int_px, bin) = SubpixelBin::from_pos(cursor_x_px + item.x_offset_px);
                     let y_int_px =
                         f32_to_i32_saturating((baseline_y_px - item.y_offset_px).round());
                     requests.push(GlyphDrawRequest {
-                        face_id: *face_id,
+                        face_id,
                         glyph_id: item.glyph_id,
                         em_size_q8,
                         bin,
@@ -524,7 +655,7 @@ fn process_homogeneous_run(
             }
             _ => {
                 for gi in g_start..g_end {
-                    mark_glyph_vertices_retained(
+                    any_retained |= mark_glyph_vertices_retained(
                         &row_glyphs[gi],
                         row_glyphs.get(gi + 1),
                         glyph_vertex_range,
@@ -534,6 +665,7 @@ fn process_homogeneous_run(
             }
         }
     }
+    any_retained
 }
 
 fn resolve_font_slot(
@@ -631,12 +763,9 @@ fn map_bytes_to_run_glyphs(
     byte_start: usize,
     byte_end: usize,
 ) -> Option<(usize, usize)> {
-    let start_idx = byte_to_glyph.iter().position(|&(_, b1)| b1 > byte_start)?;
-    let end_idx = byte_to_glyph
-        .iter()
-        .rposition(|&(b0, _)| b0 < byte_end)
-        .map(|i| i + 1)?;
-    (start_idx < end_idx).then_some((start_idx, end_idx))
+    let start_idx = byte_to_glyph.partition_point(|&(_, b1)| b1 <= byte_start);
+    let end_idx = byte_to_glyph.partition_point(|&(b0, _)| b0 < byte_end);
+    (start_idx < end_idx && start_idx < byte_to_glyph.len()).then_some((start_idx, end_idx))
 }
 
 fn mark_glyph_vertices_retained(
@@ -644,24 +773,33 @@ fn mark_glyph_vertices_retained(
     next_glyph: Option<&epaint::text::Glyph>,
     glyph_range: &Range<usize>,
     retained: &mut [bool],
-) {
+) -> bool {
     let v_start = usize::try_from(glyph.first_vertex).unwrap_or(glyph_range.end);
     let v_end = next_glyph.map_or(glyph_range.end, |next| {
         usize::try_from(next.first_vertex).unwrap_or(glyph_range.end)
     });
+    let mut marked = false;
     for vi in v_start.max(glyph_range.start)..v_end.min(glyph_range.end) {
         if let Some(flag) = retained.get_mut(vi - glyph_range.start) {
             *flag = true;
+            marked = true;
         }
     }
+    marked
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Mesh splitter reuses scratch remap buffers across rows to avoid per-row allocations."
+)]
 fn split_row_mesh_into_bg_fg(
     placed_row: &epaint::text::PlacedRow,
     final_row_pos: Pos2,
     uv_normalizer: egui::Vec2,
     text_shape: &epaint::TextShape,
     retained_glyph_vertices: &[bool],
+    bg_remap: &mut Vec<Option<u32>>,
+    fg_remap: &mut Vec<Option<u32>>,
     bg_mesh: &mut epaint::Mesh,
     fg_mesh: &mut epaint::Mesh,
 ) {
@@ -669,8 +807,10 @@ fn split_row_mesh_into_bg_fg(
     let glyph_range = &placed_row.visuals.glyph_vertex_range;
     let row_has_color = placed_row.glyphs.iter().any(|g| g.is_color);
 
-    let mut bg_remap = vec![None; src.vertices.len()];
-    let mut fg_remap = vec![None; src.vertices.len()];
+    bg_remap.clear();
+    bg_remap.resize(src.vertices.len(), None);
+    fg_remap.clear();
+    fg_remap.resize(src.vertices.len(), None);
     let mut seen_glyph_tri = false;
 
     for tri in src.indices.chunks_exact(3) {
@@ -682,7 +822,7 @@ fn split_row_mesh_into_bg_fg(
             if retained_glyph_vertices.get(rel).copied().unwrap_or(false) {
                 push_remapped_triangle(
                     fg_mesh,
-                    &mut fg_remap,
+                    fg_remap,
                     src,
                     placed_row,
                     row_has_color,
@@ -695,7 +835,7 @@ fn split_row_mesh_into_bg_fg(
         } else if !seen_glyph_tri {
             push_remapped_triangle(
                 bg_mesh,
-                &mut bg_remap,
+                bg_remap,
                 src,
                 placed_row,
                 row_has_color,
@@ -707,7 +847,7 @@ fn split_row_mesh_into_bg_fg(
         } else {
             push_remapped_triangle(
                 fg_mesh,
-                &mut fg_remap,
+                fg_remap,
                 src,
                 placed_row,
                 row_has_color,
@@ -834,28 +974,38 @@ mod tests {
         _weight: f32,
         _opsz: f32,
         _synthetic_oblique: bool,
-    ) -> Vec<ShapedCluster> {
-        text.char_indices()
-            .map(|(byte_start, ch)| ShapedCluster {
+    ) -> Arc<ShapedRun> {
+        let mut clusters = Vec::new();
+        let mut glyphs = Vec::new();
+        for (byte_start, ch) in text.char_indices() {
+            let shape = if ch == '\u{FFFD}' {
+                ClusterShape::FallbackToEpaint
+            } else {
+                let start = u32::try_from(glyphs.len()).unwrap_or(0);
+                glyphs.push(ShapedGlyphItem {
+                    glyph_id: u16::try_from(u32::from(ch)).unwrap_or(1),
+                    x_offset_px: 0.0,
+                    y_offset_px: 0.0,
+                    advance_px: em_size_px * 0.5,
+                });
+                ClusterShape::Glyphs {
+                    face_id: 0,
+                    em_size_px,
+                    glyph_start: start,
+                    glyph_end: start + 1,
+                }
+            };
+            clusters.push(ShapedCluster {
                 byte_start,
                 byte_end: byte_start + ch.len_utf8(),
                 is_cjk: false,
-                shape: if ch == '\u{FFFD}' {
-                    ClusterShape::FallbackToEpaint
-                } else {
-                    ClusterShape::Glyphs {
-                        face_id: 0,
-                        em_size_px,
-                        glyphs: vec![ShapedGlyphItem {
-                            glyph_id: u16::try_from(u32::from(ch)).unwrap_or(1),
-                            x_offset_px: 0.0,
-                            y_offset_px: 0.0,
-                            advance_px: em_size_px * 0.5,
-                        }],
-                    }
-                },
-            })
-            .collect()
+                shape,
+            });
+        }
+        Arc::new(ShapedRun {
+            clusters: clusters.into_boxed_slice(),
+            glyphs: glyphs.into_boxed_slice(),
+        })
     }
 
     fn layout_test_galley(
@@ -893,6 +1043,7 @@ mod tests {
         text_shape.underline = epaint::Stroke::new(1.0, Color32::BLUE);
 
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+        let mut scratch = RewriteScratch::default();
         let out = build_rewritten_text(
             &text_shape,
             clip,
@@ -902,6 +1053,7 @@ mod tests {
             false,
             7,
             3,
+            &mut scratch,
             fake_shape_clusters,
         );
         let Some(out) = out else {
@@ -972,6 +1124,7 @@ mod tests {
         let fallback = Color32::from_rgb(20, 30, 25);
         let text_shape = epaint::TextShape::new(Pos2::new(10.0, 10.0), galley, fallback);
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
+        let mut scratch = RewriteScratch::default();
         let out = build_rewritten_text(
             &text_shape,
             clip,
@@ -981,6 +1134,7 @@ mod tests {
             false,
             1,
             0,
+            &mut scratch,
             fake_shape_clusters,
         );
         let Some(out) = out else {
@@ -1012,6 +1166,7 @@ mod tests {
         text_shape.opacity_factor = 0.5;
 
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
+        let mut scratch = RewriteScratch::default();
         let out = build_rewritten_text(
             &text_shape,
             clip,
@@ -1021,6 +1176,7 @@ mod tests {
             false,
             1,
             0,
+            &mut scratch,
             fake_shape_clusters,
         );
         let Some(out) = out else {
@@ -1042,6 +1198,7 @@ mod tests {
                 false,
                 1,
                 &mut batch_id,
+                &mut scratch,
                 fake_shape_clusters,
             )
             .is_none()
@@ -1065,6 +1222,7 @@ mod tests {
 
         let text_shape = epaint::TextShape::new(Pos2::new(5.0, 5.0), galley, Color32::BLACK);
         let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0));
+        let mut scratch = RewriteScratch::default();
         let out = build_rewritten_text(
             &text_shape,
             clip,
@@ -1074,6 +1232,7 @@ mod tests {
             false,
             1,
             0,
+            &mut scratch,
             fake_shape_clusters,
         );
         let Some(out) = out else {
@@ -1085,6 +1244,67 @@ mod tests {
         assert!(
             !out.fg_mesh.is_empty(),
             "Expected fallback and color glyphs retained in fg_mesh"
+        );
+    }
+
+    #[test]
+    fn culls_offscreen_rows_and_skips_mesh_split_for_plain_prose() {
+        let ctx = egui::Context::default();
+        run_test_pass(&ctx);
+        let mut job = LayoutJob::default();
+        let plain_fmt =
+            epaint::text::TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let accent_fmt =
+            epaint::text::TextFormat::simple(FontId::proportional(16.0), Color32::LIGHT_BLUE);
+        for row in 0..80 {
+            let line = format!("Row{row:02}abcd\n");
+            let fmt = if row % 2 == 0 {
+                plain_fmt.clone()
+            } else {
+                accent_fmt.clone()
+            };
+            job.append(&line, 0.0, fmt);
+        }
+        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        assert!(galley.rows.len() >= 80);
+
+        let mid_row = &galley.rows[40];
+        let mid_top = mid_row.pos.y;
+        let mid_bottom = mid_top + mid_row.row.size.y;
+        let clip = Rect::from_min_max(Pos2::new(0.0, mid_top), Pos2::new(500.0, mid_bottom));
+        let text_shape = epaint::TextShape::new(Pos2::ZERO, Arc::clone(&galley), Color32::WHITE);
+        let mut scratch = RewriteScratch::default();
+        let mut shaped_texts = Vec::new();
+        let out = build_rewritten_text(
+            &text_shape,
+            clip,
+            1.0,
+            egui::Vec2::ZERO,
+            [1024, 512],
+            false,
+            1,
+            0,
+            &mut scratch,
+            |slot, text, em_size_px, weight, opsz, synthetic_oblique| {
+                shaped_texts.push(text.to_owned());
+                fake_shape_clusters(slot, text, em_size_px, weight, opsz, synthetic_oblique)
+            },
+        );
+        let Some(out) = out else {
+            assert!(out.is_some());
+            return;
+        };
+        assert!(shaped_texts.iter().any(|text| text == "Row40abcd"));
+        assert!(!shaped_texts.iter().any(|text| text == "Row00abcd"));
+        assert!(!shaped_texts.iter().any(|text| text == "Row79abcd"));
+        assert!(out.bg_mesh.is_empty());
+        assert!(out.fg_mesh.is_empty());
+        assert_eq!(out.callback.glyphs.len(), 9);
+        assert!(
+            out.callback
+                .glyphs
+                .iter()
+                .all(|g| g.color == Color32::WHITE)
         );
     }
 }

@@ -246,11 +246,13 @@ pub(super) struct DirectWriteGpuResources {
     screen_size_px: [u32; 2],
     active_frame_id: Option<u64>,
     uploaded_frame_id: Option<u64>,
+    active_uses_cleartype: bool,
     is_high_contrast: bool,
     staging_vertices: Vec<GlyphVertex>,
     staging_indices: Vec<u32>,
     vertex_upload_bytes: Vec<u8>,
     index_upload_bytes: Vec<u8>,
+    atlas_patch_bytes: Vec<u8>,
     batch_ranges: HashMap<u32, Range<u32>>,
 }
 
@@ -439,11 +441,13 @@ impl DirectWriteGpuResources {
             screen_size_px: [1, 1],
             active_frame_id: None,
             uploaded_frame_id: None,
+            active_uses_cleartype: false,
             is_high_contrast: false,
             staging_vertices: Vec::with_capacity(INITIAL_VERTEX_CAPACITY),
             staging_indices: Vec::with_capacity(INITIAL_INDEX_CAPACITY),
             vertex_upload_bytes: Vec::with_capacity(INITIAL_VERTEX_CAPACITY * 20),
             index_upload_bytes: Vec::with_capacity(INITIAL_INDEX_CAPACITY * 4),
+            atlas_patch_bytes: Vec::new(),
             batch_ranges: HashMap::new(),
         }
     }
@@ -613,9 +617,10 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             } else if res.atlas.fill_ratio() > 0.85 {
                 res.atlas.clear();
             }
+            res.active_uses_cleartype = res.uses_cleartype(engine.calibration().pixel_geometry);
         }
 
-        let clear_type = res.uses_cleartype(engine.calibration().pixel_geometry);
+        let clear_type = res.active_uses_cleartype;
         let inv_w = 1.0 / u32_to_f32(res.atlas.width.max(1));
         let inv_h = 1.0 / u32_to_f32(res.atlas.height.max(1));
 
@@ -729,10 +734,13 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                 let y0_u = usize::try_from(y0).unwrap_or(0);
                 let w_u = usize::try_from(w).unwrap_or(0);
                 let h_u = usize::try_from(h).unwrap_or(0);
-                let mut patch = Vec::with_capacity(w_u.saturating_mul(h_u).saturating_mul(4));
+                res.atlas_patch_bytes.clear();
+                res.atlas_patch_bytes
+                    .reserve(w_u.saturating_mul(h_u).saturating_mul(4));
                 for row in y0_u..y0_u + h_u {
                     let start = (row * atlas_w + x0_u) * 4;
-                    patch.extend_from_slice(&res.atlas.pixels[start..start + w_u * 4]);
+                    res.atlas_patch_bytes
+                        .extend_from_slice(&res.atlas.pixels[start..start + w_u * 4]);
                 }
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -741,7 +749,7 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                         origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &patch,
+                    &res.atlas_patch_bytes,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(w * 4),
@@ -848,14 +856,11 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
         if range.is_empty() {
             return;
         }
-        let Ok(cal) = res.engine.lock().map(|e| e.calibration()) else {
-            return;
-        };
 
         let screen_w = u32_to_f32(info.screen_size_px[0].max(1));
         let screen_h = u32_to_f32(info.screen_size_px[1].max(1));
         render_pass.set_viewport(0.0, 0.0, screen_w, screen_h, 0.0, 1.0);
-        let pipeline = if res.uses_cleartype(cal.pixel_geometry) {
+        let pipeline = if res.active_uses_cleartype {
             res.dual_src_pipeline
                 .as_ref()
                 .unwrap_or(&res.grayscale_pipeline)
@@ -956,18 +961,19 @@ mod tests {
         );
         let mut requests = Vec::new();
         let mut cursor_x = 16.0_f32;
-        for cluster in &shaped {
+        for cluster in shaped.clusters.iter() {
             if let ClusterShape::Glyphs {
                 face_id,
                 em_size_px,
-                glyphs,
-            } = &cluster.shape
+                glyph_start,
+                glyph_end,
+            } = cluster.shape
             {
-                let em_q8 = quantize_q8(*em_size_px);
-                for g in glyphs {
+                let em_q8 = quantize_q8(em_size_px);
+                for g in shaped.cluster_glyphs(glyph_start, glyph_end) {
                     let (x_int, bin) = SubpixelBin::from_pos(cursor_x + g.x_offset_px);
                     requests.push(GlyphDrawRequest {
-                        face_id: *face_id,
+                        face_id,
                         glyph_id: g.glyph_id,
                         em_size_q8: em_q8,
                         bin,
