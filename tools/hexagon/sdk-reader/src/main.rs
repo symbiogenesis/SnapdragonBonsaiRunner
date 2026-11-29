@@ -9,7 +9,6 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     time::{Duration, Instant},
 };
-use unicode_casefold::UnicodeCaseFold as _;
 
 mod functional;
 mod inventory;
@@ -231,7 +230,7 @@ where
             Some(name.to_lowercase())
         };
         if let Some(lower) = &lower
-            && !names.insert(lower.case_fold().collect::<String>())
+            && !names.insert(caseless::default_case_fold_str(lower))
         {
             return Err("SDK archive contains duplicate file identities".into());
         }
