@@ -9,12 +9,8 @@ use std::time::Instant;
 pub enum StartupPhase {
     /// Path, sandbox-support, policy and physical-memory admission checks.
     PolicyAndAdmission,
-    /// Verification and retained read ownership of the selected native runtime.
-    NativeRuntimeVerification,
-    /// Selected model verification, plus runtime verification for publisher profiles.
-    ModelVerification,
-    /// Verification and retained read ownership of the optional pinned adapter.
-    AdapterVerification,
+    /// Verification and retained ownership of the selected model, runtime and optional artifacts.
+    LaunchArtifactVerification,
     /// Private credentials and process specification using retained runtime ownership.
     CredentialsAndRuntime,
     /// Owned process creation and required native containment.
@@ -105,18 +101,15 @@ mod tests {
         {
             let mut timer = StartupTimer::new(|observation| observations.push(observation));
             timer.phase(StartupPhase::PolicyAndAdmission);
-            timer.phase(StartupPhase::ModelVerification);
-            timer.phase(StartupPhase::AdapterVerification);
+            timer.phase(StartupPhase::LaunchArtifactVerification);
             // Dropping a failed/cancelled startup never reports its last phase
             // completed and never substitutes a native teardown duration.
         }
-        assert_eq!(observations.len(), 5);
+        assert_eq!(observations.len(), 3);
         let serialized = serde_json::to_value(&observations)?;
         assert_eq!(serialized[0]["phase"], "policy-and-admission");
         assert_eq!(serialized[1]["phase"], "policy-and-admission");
-        assert_eq!(serialized[2]["phase"], "model-verification");
-        assert_eq!(serialized[3]["phase"], "model-verification");
-        assert_eq!(serialized[4]["phase"], "adapter-verification");
+        assert_eq!(serialized[2]["phase"], "launch-artifact-verification");
         for (index, observation) in observations.iter().enumerate() {
             assert_eq!(observation.completed, index % 2 == 1);
             assert_eq!(
@@ -132,15 +125,17 @@ mod tests {
         let mut finished = Vec::new();
         {
             let mut timer = StartupTimer::new(|observation| finished.push(observation));
+            timer.phase(StartupPhase::LaunchArtifactVerification);
+            timer.finish();
             timer.phase(StartupPhase::FrontendBinding);
             timer.finish();
         }
-        assert_eq!(finished.len(), 2);
+        assert_eq!(finished.len(), 4);
         assert!(finished[1].completed);
-        assert_eq!(
-            serde_json::to_value(finished)?[1]["phase"],
-            "frontend-binding"
-        );
+        assert!(finished[3].completed);
+        let serialized = serde_json::to_value(&finished)?;
+        assert_eq!(serialized[1]["phase"], "launch-artifact-verification");
+        assert_eq!(serialized[3]["phase"], "frontend-binding");
         Ok(())
     }
 }

@@ -152,12 +152,16 @@ usage remains pending even with visible text. Bytes and SSE events are not token
 Configured workers remain distinct from the effective graph budget independently
 verified at readiness, which observes neither executing threads nor parallel work.
 
-`startupProgress` brackets policy/admission, model/adapter verification,
+`startupProgress` brackets policy/admission, launch artifact verification,
 credentials/runtime preparation, process creation, authenticated readiness,
-native identity and frontend binding. Missing completion leaves a phase unfinished;
-panic or outer termination can prevent the final receipt copy. Readiness combines
-several internal stages and cannot locate a kernel hotspot. Observer overhead is
-included; synchronous verification is not preemptible.
+native identity and frontend binding. `launch-artifact-verification` measures
+the broker's elapsed verification of the selected model, runtime and optional
+artifacts, including any overlap. Compare the aggregate phase on matching
+cold or warm launches and use independent attribution for per-artifact costs.
+Missing completion leaves a phase unfinished. Panic or outer termination can
+prevent the final receipt copy. Readiness combines several internal stages and
+cannot locate a kernel hotspot. Durations include observer overhead, and
+synchronous verification is not preemptible.
 
 For the speed pair, `requestTokensPerSecond` is reported completion usage divided
 by monotonic connection-to-framed-response-and-close time, including prefill,

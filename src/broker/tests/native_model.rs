@@ -2757,7 +2757,7 @@ fn native_adapter_startup_budget_retains_pending_receipt_and_cleanup_reserve() {
                     let _in_flight = in_flight;
                     started.set(true);
                     progress.lock().unwrap().push(StartupProgress {
-                        phase: StartupPhase::ModelVerification,
+                        phase: StartupPhase::LaunchArtifactVerification,
                         completed: false,
                         elapsed_milliseconds: 0.0,
                         phase_milliseconds: None,
@@ -2790,7 +2790,10 @@ fn native_adapter_startup_budget_retains_pending_receipt_and_cleanup_reserve() {
                 usize::from(started.get())
             );
             if started.get() {
-                assert_eq!(saved["startupProgress"][0]["phase"], "model-verification");
+                assert_eq!(
+                    saved["startupProgress"][0]["phase"],
+                    "launch-artifact-verification"
+                );
                 assert_eq!(saved["startupProgress"][0]["completed"], false);
                 assert!(saved["startupProgress"][0]["phaseMilliseconds"].is_null());
             }

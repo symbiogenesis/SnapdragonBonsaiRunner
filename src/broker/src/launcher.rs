@@ -1812,10 +1812,7 @@ impl LaunchConfig {
             .build_launch_plan(self.backend_port, &pending_key)
             .map_err(|_| LaunchError::Policy)?;
         self.initial_memory_admission(&preliminary)?;
-        if self.native_engine {
-            startup_timing.phase(StartupPhase::NativeRuntimeVerification);
-        }
-        startup_timing.phase(StartupPhase::ModelVerification);
+        startup_timing.phase(StartupPhase::LaunchArtifactVerification);
         let VerifiedLaunchGuards {
             native_executable,
             artifacts,
@@ -1823,11 +1820,11 @@ impl LaunchConfig {
             residual_projection,
             mmproj,
         } = self.verify_launch_artifacts(&preliminary)?;
+        startup_timing.finish();
         let daisyrose_reserve_bytes = daisyrose
             .as_ref()
             .map_or(0, VerifiedDaisyRose::reserve_bytes);
         let daisyrose_sheddable = daisyrose.as_ref().is_some_and(|d| d.sheddable);
-        startup_timing.phase(StartupPhase::AdapterVerification);
         if poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_ready())).await {
             return Err(LaunchError::Cancelled);
         }
