@@ -17,6 +17,7 @@ pub(super) struct Text {
     since: Option<Instant>,
     pub(super) finished: bool,
     first_emitted: bool,
+    opening_idle_checked: bool,
     scanned_ws: usize,
     scanned_bytes: usize,
     scanned_chars: usize,
@@ -60,6 +61,7 @@ impl Text {
         // releases it; otherwise each brief fragment restarts model synthesis.
         if !text.is_empty() && (self.since.is_some() || !text.trim().is_empty()) {
             self.since = Some(now);
+            self.opening_idle_checked = false;
         }
         Ok(())
     }
@@ -72,14 +74,18 @@ impl Text {
     }
 
     pub(super) fn drain_ready(&mut self, now: Instant, result: &mut VecDeque<String>) {
-        let latency = if self.first_emitted {
-            LATENCY
-        } else {
-            FIRST_CLAUSE_LATENCY
-        };
-        let expired = self
-            .since
-            .is_some_and(|since| now.duration_since(since) >= latency);
+        let idle = self.since.map(|since| now.duration_since(since));
+        let word_expired = idle.is_some_and(|idle| idle >= LATENCY);
+        if !self.finished && !self.first_emitted && self.opening_idle_checked && !word_expired {
+            return;
+        }
+        let opening_expired = !self.first_emitted
+            && !self.opening_idle_checked
+            && idle.is_some_and(|idle| idle >= FIRST_CLAUSE_LATENCY);
+        let expired = word_expired || opening_expired;
+        // Try a trailing punctuation boundary once per opening pause. A brief
+        // stall inside a phrase still has the full idle window to finish it.
+        self.opening_idle_checked |= opening_expired;
         if !self.finished && !expired && self.since.is_some() {
             let ws_start = if self.scanned_bytes > 0 {
                 self.scanned_ws
@@ -134,13 +140,16 @@ impl Text {
             let sentence = if self.finished {
                 Some(segmentation::clip_boundary(pending))
             } else {
-                segmentation::sentence_boundary(pending, limit, expired).or_else(|| {
+                let punctuation_expired = (word_expired
+                    || (!self.first_emitted && opening_expired))
+                    && !segmentation::needs_token_lookahead(pending);
+                segmentation::sentence_boundary(pending, limit, punctuation_expired).or_else(|| {
                     (!self.first_emitted)
                         .then(|| {
                             segmentation::first_clause_boundary(
                                 pending,
                                 limit,
-                                expired,
+                                punctuation_expired,
                                 FIRST_CLAUSE_MIN_CHARS,
                             )
                         })
@@ -152,7 +161,7 @@ impl Text {
                     Some(segmentation::phrase_boundary(pending, limit))
                 } else if self.finished {
                     Some(pending.len())
-                } else if expired {
+                } else if word_expired {
                     pending
                         .char_indices()
                         .rev()
@@ -370,33 +379,80 @@ mod tests {
     fn streaming_latency_waits_for_idle_while_words_keep_arriving() -> Result<(), &'static str> {
         let now = Instant::now();
         let mut text = Text::default();
-        // First segment uses the shorter 250 ms idle clause timeout, resetting while tokens arrive.
         text.append("A clause", now)?;
-        let almost_first = FIRST_CLAUSE_LATENCY
-            .checked_sub(std::time::Duration::from_millis(1))
-            .ok_or("first-clause latency must exceed one millisecond")?;
-        let later = now + almost_first;
-        text.append(" continuing", later)?;
-        assert!(text.ready(now + FIRST_CLAUSE_LATENCY).is_empty());
-        assert!(text.ready(later + almost_first).is_empty());
-        assert_eq!(text.ready(later + FIRST_CLAUSE_LATENCY), ["A clause"]);
-
-        // Subsequent segments keep the full 700 ms latency window.
-        let next_start = later + FIRST_CLAUSE_LATENCY;
-        text.append(" softly", next_start)?;
         let almost_latency = LATENCY
             .checked_sub(std::time::Duration::from_millis(1))
             .ok_or("latency must exceed one millisecond")?;
-        let second_later = next_start + almost_latency;
-        text.append(" onward", second_later)?;
-        assert!(text.ready(next_start + LATENCY).is_empty());
-        assert!(text.ready(second_later + almost_latency).is_empty());
-        assert_eq!(text.ready(second_later + LATENCY), ["continuing softly"]);
+        let later = now + almost_latency;
+        text.append(" continuing", later)?;
+        assert!(text.ready(now + LATENCY).is_empty());
+        assert!(text.ready(later + almost_latency).is_empty());
+        assert_eq!(text.ready(later + LATENCY), ["A clause"]);
 
-        text.append(".", second_later + LATENCY)?;
+        text.append(".", later + LATENCY)?;
         text.finished = true;
-        assert_eq!(text.ready(second_later + LATENCY), ["onward."]);
-        assert!(text.ready(second_later + LATENCY).is_empty());
+        assert_eq!(text.ready(later + LATENCY), ["continuing."]);
+        assert!(text.ready(later + LATENCY).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn opening_idle_keeps_unfinished_words_but_releases_punctuation() -> Result<(), &'static str> {
+        let now = Instant::now();
+        let opening_idle = now + FIRST_CLAUSE_LATENCY;
+        let mut text = Text::default();
+        text.append("The opening phrase continues mid", now)?;
+        assert!(text.ready(opening_idle).is_empty());
+        let scans = text.scanned_checks;
+        assert!(text.ready(opening_idle).is_empty());
+        assert_eq!(text.scanned_checks, scans);
+        text.append("word.", opening_idle)?;
+        assert!(text.ready(opening_idle).is_empty());
+        assert_eq!(
+            text.ready(opening_idle + FIRST_CLAUSE_LATENCY),
+            ["The opening phrase continues midword."]
+        );
+
+        let mut text = Text::default();
+        text.append("After the brief opening pause,", now)?;
+        assert!(text.ready(now).is_empty());
+        assert_eq!(text.ready(opening_idle), ["After the brief opening pause,"]);
+        text.append("the sentence continues", opening_idle)?;
+        assert!(text.ready(opening_idle + FIRST_CLAUSE_LATENCY).is_empty());
+        assert_eq!(text.ready(opening_idle + LATENCY), ["the sentence"]);
+        Ok(())
+    }
+
+    #[test]
+    fn opening_idle_keeps_decimal_thousands_and_time_separators() -> Result<(), &'static str> {
+        let now = Instant::now();
+        let opening_idle = now + FIRST_CLAUSE_LATENCY;
+        for (prefix, suffix) in [("3.", "14"), ("12,", "345"), ("08:", "30")] {
+            let mut text = Text::default();
+            let start = format!("The value you requested is {prefix}");
+            text.append(&start, now)?;
+            assert!(text.ready(opening_idle).is_empty());
+            text.append(&format!("{suffix} exactly. "), opening_idle)?;
+            assert_eq!(
+                text.ready(opening_idle),
+                [format!("{start}{suffix} exactly.")]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_idle_keeps_a_title_with_its_name() -> Result<(), &'static str> {
+        let now = Instant::now();
+        let opening_idle = now + FIRST_CLAUSE_LATENCY;
+        let mut text = Text::default();
+        text.append("An introduction by Dr. ", now)?;
+        assert!(text.ready(opening_idle).is_empty());
+        text.append("Rivera was first. ", opening_idle)?;
+        assert_eq!(
+            text.ready(opening_idle),
+            ["An introduction by Dr. Rivera was first."]
+        );
         Ok(())
     }
 

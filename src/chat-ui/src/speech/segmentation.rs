@@ -204,6 +204,17 @@ pub(super) const fn horizontal_whitespace(character: char) -> bool {
     character.is_whitespace() && !line_break(character)
 }
 
+pub(super) fn needs_token_lookahead(text: &str) -> bool {
+    let mut tail = text.chars().rev();
+    let numeric = matches!(tail.next(), Some('.' | ',' | ':' | '．' | '，' | '：'))
+        && tail.next().is_some_and(char::is_numeric);
+    numeric
+        || text
+            .trim_end_matches(horizontal_whitespace)
+            .strip_suffix('.')
+            .is_some_and(abbreviation)
+}
+
 fn abbreviation(prefix: &str) -> bool {
     let word = prefix
         .rsplit(|character: char| !character.is_alphanumeric() && character != '.')
