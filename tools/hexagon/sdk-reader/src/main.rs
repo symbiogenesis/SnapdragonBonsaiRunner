@@ -22,8 +22,7 @@ fn limit(pin: &Value, name: &str) -> Result<u64, Box<dyn std::error::Error>> {
         .filter(|n| *n > 0)
         .ok_or_else(|| format!("invalid archive limit: {name}").into())
 }
-fn category(name: &str, pin: &Value) -> Option<&'static str> {
-    let lower = name.to_lowercase();
+fn category(name: &str, lower: &str, pin: &Value) -> Option<&'static str> {
     let leaf = lower.rsplit('/').next()?;
     if Some(name) == pin["intendedQaicPath"].as_str() {
         Some("qaic-generator")
@@ -58,18 +57,24 @@ fn category(name: &str, pin: &Value) -> Option<&'static str> {
     }
 }
 fn checked_name(name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    const ESCAPES_NAMESPACE: &str = "archive entry escapes its relative namespace";
     if name.len() > 1024
         || name.chars().any(|c| c < ' ' || c == '\\' || c == ':')
         || name.starts_with('/')
-        || name.split('/').any(|c| c == "..")
     {
-        return Err("archive entry escapes its relative namespace".into());
+        return Err(ESCAPES_NAMESPACE.into());
     }
-    Ok(name
-        .split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect::<Vec<_>>()
-        .join("/"))
+    let mut normalized = String::with_capacity(name.len());
+    for component in name.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if component == ".." {
+            return Err(ESCAPES_NAMESPACE.into());
+        }
+        if !normalized.is_empty() {
+            normalized.push('/');
+        }
+        normalized.push_str(component);
+    }
+    Ok(normalized)
 }
 struct Bounded<R> {
     inner: R,
@@ -249,7 +254,14 @@ where
         }
         let name = checked_name(std::str::from_utf8(&entry.path_bytes())?)?;
         let kind = entry.header().entry_type();
-        if !kind.is_dir() && !names.insert(name.to_lowercase().case_fold().collect::<String>()) {
+        let lower = if kind.is_dir() {
+            None
+        } else {
+            Some(name.to_lowercase())
+        };
+        if let Some(lower) = &lower
+            && !names.insert(lower.case_fold().collect::<String>())
+        {
             return Err("SDK archive contains duplicate file identities".into());
         }
         let size = entry.size();
@@ -257,7 +269,8 @@ where
         if declared > declared_limit {
             return Err("SDK declared uncompressed bytes exceed their bound".into());
         }
-        let selected = category(&name, &pin);
+        let Some(lower) = lower else { continue };
+        let selected = category(&name, &lower, pin);
         if kind.is_symlink() || kind.is_hard_link() {
             links += 1;
             if selected.is_some() {
@@ -266,9 +279,6 @@ where
             continue;
         }
         let Some(category) = selected else { continue };
-        if kind.is_dir() {
-            continue;
-        }
         if !kind.is_file() {
             return Err("selected SDK input is not an ordinary file".into());
         }
@@ -480,6 +490,8 @@ mod tests {
         ] {
             assert!(checked_name(name).is_err());
         }
+        assert_eq!(checked_name("./sdk//./remote.h/")?, "sdk/remote.h");
+        assert!(checked_name("sdk/../remote.h").is_err());
         Ok(())
     }
 }
