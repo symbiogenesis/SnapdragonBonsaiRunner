@@ -470,10 +470,11 @@ and
 [trait solver announcement](https://blog.rust-lang.org/2026/08/21/enabling-next-solver-on-nightly/)
 .
 
-[Compiler regressions](../tools/ci/tests/compiler.rs) require branch-sensitive
-mutable lending and recursive return-position `impl Trait` inference to compile
-under the ordinary Cargo invocation, then check their behavior. Foundation
-compiles and runs these during hosted Linux CI bootstrap before impact selection;
+[Compiler regressions](../tools/ci/tests/compiler.rs) exercise branch-sensitive
+and loop-carried mutable lending, recursive return-position `impl Trait`
+inference, and higher-ranked associated-type normalization under the ordinary
+Cargo invocation. Foundation compiles and runs these during hosted Linux CI
+bootstrap before impact selection;
 the native maintenance lane also checks and runs this registered package. These
 gates detect a compiler or flag change that removes the required semantics.
 Polonius already supports branch-sensitive broker lending; caller-owned reusable
