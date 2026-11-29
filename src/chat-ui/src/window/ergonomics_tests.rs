@@ -244,7 +244,7 @@ fn ergonomics_sidebar_keeps_manual_shrink_after_release_and_layout_changes() -> 
     chat.run();
     chat.run_steps(8);
     assert!((chat.state().app.appearance.sidebar_width - 216.0).abs() < 1.0);
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Keep my next thought 🌱");
     assert!(chat.state().commands.try_recv().is_err());
 
@@ -271,7 +271,7 @@ fn ergonomics_drawer_escape_preserves_generation_and_returns_to_the_draft() {
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(!chat.state().app.sidebar_open);
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Keep my next thought 🌱");
     assert!(chat.state().commands.try_recv().is_err());
     let composer = chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message");
@@ -858,7 +858,10 @@ fn ergonomics_capture_when_requested() -> io::Result<()> {
             chat.state_mut().app.sidebar_open = true;
         } else if name == "hidden-find.png" {
             chat.state_mut().app.appearance.sidebar_visible = false;
-            chat.state_mut().app.transcript.find_query("little");
+            chat.state_mut()
+                .app
+                .transcript
+                .open_find_with_query("little");
         } else if name == "appearance-minimum.png" {
             chat.state_mut()
                 .app

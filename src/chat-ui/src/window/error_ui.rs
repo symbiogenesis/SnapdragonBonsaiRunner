@@ -156,7 +156,7 @@ impl State {
         if self.setup.error.is_none() || preparing {
             self.alerts.dismissed_setup = None;
         }
-        if (!self.warning && !self.model.retryable()) || self.setup.error.is_some() {
+        if (!self.warning && !self.model.can_retry()) || self.setup.error.is_some() {
             self.alerts.dismissed_model = false;
         }
         if !self.recovery_notice.starts_with("Could not") {
@@ -179,7 +179,7 @@ impl State {
             ),
             (
                 AlertKind::Model,
-                (self.warning || self.model.retryable())
+                (self.warning || self.model.can_retry())
                     && self.setup.error.is_none()
                     && !self.alerts.dismissed_model,
             ),
@@ -241,7 +241,7 @@ impl State {
                 self.alerts.dismissed_setup = self.setup.error.clone();
             }
             AlertKind::Model => {
-                if self.model.ready() {
+                if self.model.is_ready() {
                     self.warning = false;
                     self.alerts.dismissed_model = false;
                 } else {
@@ -493,7 +493,7 @@ impl State {
         match kind {
             AlertKind::Setup => self.setup_error_actions(ui),
             AlertKind::Model => {
-                if self.model.retryable() && ui.button("Retry model").clicked() {
+                if self.model.can_retry() && ui.button("Retry model").clicked() {
                     self.retry();
                 }
             }

@@ -22,17 +22,17 @@ impl State {
     fn model_status_presentation(&self) -> ModelStatusPresentation {
         let (label, description, tone, filled) = if self.preview {
             ("Preview", "Interface preview", StatusTone::Muted, false)
-        } else if self.model.busy() {
+        } else if self.model.is_generating() {
             ("Replying", "Model responding", StatusTone::Active, true)
-        } else if self.model.ready() {
+        } else if self.model.is_ready() {
             ("Ready", "Model ready", StatusTone::Active, true)
-        } else if self.model.reloadable() {
+        } else if self.model.can_reload() {
             ("Paused", "Model paused", StatusTone::Caution, true)
-        } else if self.model == super::ModelLifecycle::Stopping {
+        } else if self.model == super::ModelLifecycle::StoppingGeneration {
             ("Stopping", "Stopping response", StatusTone::Pending, false)
-        } else if self.model.stopping() {
+        } else if self.model.is_stopping() {
             ("Stopping", "Releasing model", StatusTone::Pending, false)
-        } else if self.model.waiting_model() {
+        } else if self.model.is_transitioning() {
             ("Loading", "Preparing model", StatusTone::Pending, false)
         } else {
             ("Offline", "Model unavailable", StatusTone::Muted, true)

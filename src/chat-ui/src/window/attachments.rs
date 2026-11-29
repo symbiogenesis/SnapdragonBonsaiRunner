@@ -250,7 +250,7 @@ impl State {
             .show(|ui| {
                 ui.set_min_width(popup_width - 20.0);
                 let can_audio = asr_ready
-                    && !self.model.busy()
+                    && !self.model.is_generating()
                     && !self.speaking
                     && !self.dictation_requested
                     && self.audio_import.is_none();

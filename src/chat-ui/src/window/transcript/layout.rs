@@ -615,7 +615,7 @@ mod tests {
         chat.state_mut()
             .transcript
             .replace_response("A Unicode 界 needle 🌱 target", None);
-        chat.state_mut().transcript.find_query("needle");
+        chat.state_mut().transcript.open_find_with_query("needle");
         let target = chat.state().transcript.search.target.clone();
         settle(&mut chat, 1);
         let transcript = &chat.state().transcript;
@@ -702,7 +702,7 @@ mod tests {
         message.body.push_str(" Unicode 界 needle 🌱");
         message.body_revision += 1;
         chat.state_mut().transcript.search.invalidate();
-        chat.state_mut().transcript.find_query("needle");
+        chat.state_mut().transcript.open_find_with_query("needle");
         settle(&mut chat, 3);
         let target = chat
             .state()
@@ -813,7 +813,7 @@ mod tests {
         );
         message.body_revision += 1;
         chat.state_mut().transcript.search.invalidate();
-        chat.state_mut().transcript.find_query("needle");
+        chat.state_mut().transcript.open_find_with_query("needle");
         settle(&mut chat, 3);
         let prefix = top(chat.state(), 10) + chat.state().offset;
         chat.state_mut().requested_offset = Some(prefix + 20.0);

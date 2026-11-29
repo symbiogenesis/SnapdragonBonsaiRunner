@@ -204,12 +204,12 @@ fn streaming_read_aloud_control_is_available_during_generation_and_stops_audio()
             .app
             .model_event(Event::Text("Live answer.".to_owned()));
         chat.run_steps(2);
-        assert!(chat.state().app.model.busy() && chat.state().app.streaming_active);
+        assert!(chat.state().app.model.is_generating() && chat.state().app.streaming_active);
         chat.get_by_role_and_label(egui::Role::Button, "Stop speech")
             .click();
         chat.run_steps(2);
         assert!(!chat.state().app.speaking);
-        assert!(chat.state().app.model.busy() && chat.state().app.streaming_read_aloud);
+        assert!(chat.state().app.model.is_generating() && chat.state().app.streaming_read_aloud);
         chat.get_all_by_role_and_label(egui::Role::Button, "Read this response aloud")
             .next()
             .ok_or_else(|| io::Error::other("Missing older response speaker"))?
@@ -819,7 +819,7 @@ fn accessible_chat_controls_handle_enter_and_shift_enter() {
         matches!(chat.state().commands.try_recv(), Ok(Command::Send { text, .. })
         if text == "First line\nSecond line")
     );
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.transcript.messages.len(), 2);
     assert_eq!(chat.state().app.input, "");
     assert!(
@@ -904,7 +904,7 @@ fn background_generation_keeps_composer_and_conversation_navigation_available() 
         );
         chat.key_press(egui::Key::Escape);
         chat.run();
-        assert!(chat.state().app.model.busy());
+        assert!(chat.state().app.model.is_generating());
         assert!(chat.state().commands.try_recv().is_err());
         open_sidebar(&mut chat, size);
         chat.get_by_role_and_label(egui::Role::Button, "Original question")
@@ -1133,7 +1133,7 @@ fn long_drafts_keep_transcript_and_actions_visible_and_editable() {
             assert!(
                 matches!(chat.state().commands.try_recv(), Ok(Command::Send { text, .. }) if text == draft.trim())
             );
-            assert!(chat.state().app.model.busy());
+            assert!(chat.state().app.model.is_generating());
             let stop = chat
                 .get_by_role_and_label(egui::Role::Button, "Stop")
                 .rect();
@@ -1198,7 +1198,7 @@ fn transcript_export_preserves_roles_spacing_and_visible_unicode_only() {
     transcript.push(Role::Assistant, String::new());
     transcript.append("Private thinking", true);
     assert_eq!(transcript.plain_text(), "You\nFirst line\n\n界");
-    transcript.stage();
+    transcript.begin_response_stage();
     transcript.append("Answer 🌱\n", false);
     transcript.append("More private thinking", true);
     transcript.push(Role::User, String::new());
@@ -2169,7 +2169,7 @@ fn attachment_popup_disables_audio_with_spinner_until_asr_loads() {
 }
 
 #[test]
-fn draft_attachments_stage_while_swift_prepares_without_auto_sending_and_support_removal()
+fn draft_attachments_stage_while_model_prepares_without_auto_sending_and_support_removal()
 -> io::Result<()> {
     let mut chat = harness([1180.0, 900.0], false);
     chat.state_mut().app.preview = false;

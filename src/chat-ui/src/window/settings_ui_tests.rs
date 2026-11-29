@@ -194,12 +194,12 @@ fn thinking_popup_keyboard_dismissal_keeps_the_draft_and_active_response() {
     chat.key_press(egui::Key::Enter);
     chat.run();
     assert!(chat.query_by_label("Thinking options").is_some());
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert!(chat.state().commands.try_recv().is_err());
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(chat.query_by_label("Thinking options").is_none());
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Keep my next draft 🌱");
     assert!(chat.state().commands.try_recv().is_err());
     chat.key_press(egui::Key::Escape);
@@ -226,7 +226,7 @@ fn thinking_popup_owns_new_chat_shortcut() {
         assert_eq!(chat.state().app.active_conversation, original);
         assert_eq!(chat.state().app.conversations.len(), 1);
         assert_eq!(chat.state().app.input, "Keep my next draft \u{1f331}");
-        assert_eq!(chat.state().app.model.busy(), generating);
+        assert_eq!(chat.state().app.model.is_generating(), generating);
         assert!(chat.state().commands.try_recv().is_err());
 
         chat.key_press(egui::Key::Escape);
@@ -403,7 +403,7 @@ fn settings_modal_escape_preserves_generation_speech_find_and_the_unsent_draft()
         chat.key_press(egui::Key::Escape);
         chat.run();
         assert!(!chat.state().app.show_settings);
-        assert!(chat.state().app.model.busy());
+        assert!(chat.state().app.model.is_generating());
         assert!(chat.state().app.speaking);
         assert!(chat.query_by_label("Find in conversation").is_some());
         assert_eq!(chat.state().app.input, "Keep my next draft 🌱");

@@ -33,7 +33,7 @@ impl State {
             self.streaming_read_aloud = true;
             self.streaming_suppressed = false;
             "New responses will be read aloud as they arrive.".clone_into(&mut self.speech_status);
-            if self.model.busy()
+            if self.model.is_generating()
                 && self
                     .request_conversation
                     .is_none_or(|id| id == self.active_conversation)
@@ -49,7 +49,7 @@ impl State {
     }
 
     pub(super) fn stream_answer(&mut self, text: String) {
-        if !self.model.busy()
+        if !self.model.is_generating()
             || self
                 .request_conversation
                 .is_some_and(|id| id != self.active_conversation)
@@ -178,7 +178,7 @@ mod tests {
         let delta = "Hello ".to_owned();
         let delta_pointer = delta.as_ptr();
         state.model_event(client::Event::Text(delta));
-        assert!(state.model.busy() && state.streaming_active);
+        assert!(state.model.is_generating() && state.streaming_active);
         assert!(matches!(next(&commands)?, speech::Command::StopListening));
         assert!(
             matches!(next(&commands)?, speech::Command::BeginStream { voice_description } if voice_description == state.voice_profile)
@@ -192,7 +192,7 @@ mod tests {
         );
         state.model_event(client::Event::Complete(client::Completion::TokenLimit));
         assert!(matches!(next(&commands)?, speech::Command::FinishStream));
-        assert!(!state.model.busy());
+        assert!(!state.model.is_generating());
         assert_eq!(state.last_answer, "Hello world.");
         Ok(())
     }
@@ -371,7 +371,7 @@ mod tests {
         );
 
         state.model_event(client::Event::Continuing(2));
-        assert!(state.model.busy() && state.streaming_active);
+        assert!(state.model.is_generating() && state.streaming_active);
         // Part 1 is not cut off with StopSpeaking or closed early with FinishStream.
         assert!(speech_commands.try_recv().is_err());
 

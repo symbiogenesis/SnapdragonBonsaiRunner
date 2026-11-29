@@ -207,7 +207,7 @@ impl State {
                 && matches!(
                     self.model,
                     ModelLifecycle::Generating
-                        | ModelLifecycle::Stopping
+                        | ModelLifecycle::StoppingGeneration
                         | ModelLifecycle::StoppingModel
                         | ModelLifecycle::AwaitingTeardown
                 ))

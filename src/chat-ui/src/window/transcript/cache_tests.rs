@@ -112,7 +112,7 @@ fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Re
                 .save(directory.join(name))
                 .map_err(std::io::Error::other)?;
         }
-        chat.state_mut().find_query("greeting");
+        chat.state_mut().open_find_with_query("greeting");
         chat.run();
         let message = &chat.state().messages[0];
         assert_eq!(message.body, source);
@@ -499,7 +499,7 @@ fn markdown_find_maps_unicode_source_and_reuses_display_layout_on_navigation()
     let source = "# Heading 界\n\nA **needle 🌱** and `needle 界`.";
     let mut transcript = Transcript::default();
     transcript.push(Role::Assistant, source.to_owned());
-    transcript.find_query("needle");
+    transcript.open_find_with_query("needle");
     let mut chat = harness(transcript);
     chat.run();
     assert_eq!(chat.state().search.matches.len(), 2);
@@ -628,7 +628,7 @@ fn find_sync_live_query_refreshes_highlights_without_resetting_unchanged_matches
 fn find_sync_transferred_query_uses_native_highlights_and_first_match_scroll() {
     let mut transcript = Transcript::default();
     transcript.push(Role::User, "hit cat hit".to_owned());
-    transcript.find_query("hit");
+    transcript.open_find_with_query("hit");
     assert_eq!(transcript.search.active, 0);
     assert!(
         transcript
@@ -651,7 +651,7 @@ fn find_sync_transferred_query_uses_native_highlights_and_first_match_scroll() {
     );
     assert_active_underline_matches_glyphs(&chat.state().messages[0]);
     chat.state_mut().search.latest = true;
-    chat.state_mut().find_query("cat");
+    chat.state_mut().open_find_with_query("cat");
     assert!(!chat.state().search.latest);
     chat.run();
     assert!(
@@ -918,7 +918,7 @@ fn transcript_accounting_preserves_replacement_stage_clear_and_last_two() {
     assert_eq!(transcript.text_bytes, "界".len());
     transcript.replace_response("🌱 answer", Some("考"));
     assert_byte_accounting(&transcript);
-    transcript.stage();
+    transcript.begin_response_stage();
     assert_eq!(transcript.messages.len(), 3);
     assert_byte_accounting(&transcript);
     transcript.replace_response("短", None);
@@ -1023,7 +1023,7 @@ fn incremental_streaming_layout_reuses_completed_chunks_and_preserves_find_offse
     assert_eq!(message.shaped_galleys, shaped_before + 3);
 
     // Find maps into the active tail chunk cleanly.
-    chat.state_mut().find_query("needle");
+    chat.state_mut().open_find_with_query("needle");
     chat.run();
     let message = &chat.state().messages[1];
     let cache = message.cache.as_ref().ok_or("Expected Find cache")?;

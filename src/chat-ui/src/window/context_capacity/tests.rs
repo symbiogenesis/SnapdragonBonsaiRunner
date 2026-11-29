@@ -436,7 +436,7 @@ fn context_capacity_escape_closes_details_before_stopping_generation() {
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(chat.query_by_label("Context window").is_none());
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert!(chat.state().commands.try_recv().is_err());
     chat.key_press(egui::Key::Escape);
     chat.run();

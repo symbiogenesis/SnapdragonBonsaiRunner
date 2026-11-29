@@ -10,18 +10,18 @@ pub(super) enum ModelLifecycle {
     Ready,
     Generating,
     AwaitingTeardown,
-    Stopping,
+    StoppingGeneration,
     StoppingModel,
     Stopped,
     Retryable,
 }
 
 impl ModelLifecycle {
-    pub(super) const fn ready(self) -> bool {
+    pub(super) const fn is_ready(self) -> bool {
         matches!(self, Self::Ready | Self::Generating)
     }
 
-    pub(super) const fn busy(self) -> bool {
+    pub(super) const fn is_generating(self) -> bool {
         matches!(self, Self::Generating)
     }
 
@@ -39,25 +39,25 @@ impl ModelLifecycle {
         )
     }
 
-    pub(super) const fn stopping(self) -> bool {
-        matches!(self, Self::Stopping | Self::StoppingModel)
+    pub(super) const fn is_stopping(self) -> bool {
+        matches!(self, Self::StoppingGeneration | Self::StoppingModel)
     }
 
-    pub(super) const fn retryable(self) -> bool {
+    pub(super) const fn can_retry(self) -> bool {
         matches!(self, Self::Retryable)
     }
 
-    pub(super) const fn reloadable(self) -> bool {
+    pub(super) const fn can_reload(self) -> bool {
         matches!(self, Self::Retryable | Self::Stopped)
     }
 
-    pub(super) const fn waiting_model(self) -> bool {
+    pub(super) const fn is_transitioning(self) -> bool {
         matches!(
             self,
             Self::Preparing
                 | Self::Restarting
                 | Self::AwaitingTeardown
-                | Self::Stopping
+                | Self::StoppingGeneration
                 | Self::StoppingModel
         )
     }
@@ -68,7 +68,7 @@ impl ModelLifecycle {
     pub(super) const fn accepts(self, event: &Event) -> bool {
         match event {
             Event::Starting => matches!(self, Self::Preparing | Self::Restarting),
-            Event::Restarting => matches!(self, Self::Stopping),
+            Event::Restarting => matches!(self, Self::StoppingGeneration),
             Event::ContextCapacity(_)
             | Event::VisionAvailable(_)
             | Event::DaisyRoseAvailable(_)
@@ -88,10 +88,10 @@ impl ModelLifecycle {
             Event::Committed(_) | Event::Stopping(_) => {
                 matches!(
                     self,
-                    Self::Generating | Self::Stopping | Self::StoppingModel
+                    Self::Generating | Self::StoppingGeneration | Self::StoppingModel
                 )
             }
-            Event::Stopped => matches!(self, Self::Stopping),
+            Event::Stopped => matches!(self, Self::StoppingGeneration),
             Event::ModelStopped => matches!(
                 self,
                 Self::StoppingModel | Self::AwaitingTeardown | Self::Stopped | Self::Retryable
@@ -99,7 +99,7 @@ impl ModelLifecycle {
             Event::Rejected { retry_required, .. } => {
                 matches!(
                     self,
-                    Self::Generating | Self::Stopping | Self::StoppingModel
+                    Self::Generating | Self::StoppingGeneration | Self::StoppingModel
                 ) || (*retry_required
                     && matches!(
                         self,
@@ -125,7 +125,7 @@ mod tests {
             ModelLifecycle::Ready,
             ModelLifecycle::AwaitingTeardown,
             ModelLifecycle::Generating,
-            ModelLifecycle::Stopping,
+            ModelLifecycle::StoppingGeneration,
             ModelLifecycle::StoppingModel,
             ModelLifecycle::Stopped,
             ModelLifecycle::Retryable,

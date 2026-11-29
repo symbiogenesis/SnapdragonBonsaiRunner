@@ -117,7 +117,7 @@ fn composer_unicode_ime_commit_preserves_surrounding_text_and_requires_later_sen
         Some(egui::text::CCursorRange::one(egui::text::CCursor::new(7)))
     );
     assert!(!chat.state().app.composing);
-    assert!(chat.state().app.model.ready());
+    assert!(chat.state().app.model.is_ready());
     assert!(chat.state().commands.try_recv().is_err());
 
     chat.key_press(egui::Key::Enter);

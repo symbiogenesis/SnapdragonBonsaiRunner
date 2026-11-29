@@ -212,13 +212,13 @@ impl State {
             residual_projection_scale: self.residual_projection.scale,
             residual_projection_norm_preserving: self.residual_projection.norm_preserving,
             cognitive: self.cognitive,
-            status: if self.model.ready() {
+            status: if self.model.is_ready() {
                 self.status.clone()
             } else {
                 "Ready when you are.".to_owned()
             },
-            warning: self.model.ready() && self.warning,
-            status_detail: if self.model.ready() {
+            warning: self.model.is_ready() && self.warning,
+            status_detail: if self.model.is_ready() {
                 self.status_detail.clone()
             } else {
                 String::new()
@@ -298,7 +298,7 @@ impl State {
         self.residual_projection.customized = true;
         self.cognitive = snapshot.cognitive;
         // Loading/failure status belongs to the model, not a saved transcript.
-        if self.model.ready() {
+        if self.model.is_ready() {
             self.status = snapshot.status;
             self.status_detail = snapshot.status_detail;
             self.warning = snapshot.warning;
@@ -374,7 +374,7 @@ impl State {
             || previous.1 != self.status
             || previous.2 != self.warning
             || previous.3 != self.status_detail;
-        let global_status = (!self.model.ready() && changed).then(|| {
+        let global_status = (!self.model.is_ready() && changed).then(|| {
             (
                 self.status.clone(),
                 self.warning,
@@ -474,7 +474,7 @@ impl State {
     pub(super) fn background_generation_title(&self) -> Option<&str> {
         let owner = self
             .request_conversation
-            .filter(|_| self.model.busy())
+            .filter(|_| self.model.is_generating())
             .filter(|&owner| owner != self.active_conversation)?;
         self.conversations
             .iter()
@@ -483,7 +483,7 @@ impl State {
     }
 
     pub(super) fn active_conversation_busy(&self) -> bool {
-        self.model.busy() && self.background_generation_title().is_none()
+        self.model.is_generating() && self.background_generation_title().is_none()
     }
 
     pub(super) fn generation_status(&self) -> String {
@@ -498,7 +498,7 @@ impl State {
 
     fn can_remove_conversation(&self, id: u64) -> bool {
         self.model.workspace_available()
-            && !(self.model.busy() && self.request_conversation == Some(id))
+            && !(self.model.is_generating() && self.request_conversation == Some(id))
     }
 
     pub(super) fn switch_conversation(&mut self, id: u64) {
@@ -563,7 +563,7 @@ impl State {
                 self.conversations
                     .insert(0, Conversation::new(self.active_conversation));
                 created_empty_placeholder = true;
-                if self.model.ready() {
+                if self.model.is_ready() {
                     self.set_status("Ready for a new conversation.", false);
                 }
             }

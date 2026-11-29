@@ -105,7 +105,7 @@ fn updater_install_admission_requires_idle_or_confirmed_stopped_model() {
         ModelLifecycle::Restarting,
         ModelLifecycle::Generating,
         ModelLifecycle::AwaitingTeardown,
-        ModelLifecycle::Stopping,
+        ModelLifecycle::StoppingGeneration,
         ModelLifecycle::StoppingModel,
     ] {
         state.model = phase;
@@ -169,8 +169,8 @@ fn application_messages_never_enter_the_conversation() {
     assert!(!state.diagnostics.is_empty());
     assert!(!state.status.contains("C:\\private"));
     assert_eq!(state.input, "Keep this message");
-    assert!(state.model.ready());
-    assert!(!state.model.waiting_model());
+    assert!(state.model.is_ready());
+    assert!(!state.model.is_transitioning());
 }
 
 #[test]
@@ -183,17 +183,17 @@ fn stopped_empty_response_leaves_only_conversation_content() {
     assert!(matches!(commands.try_recv(), Ok(Command::Send { .. })));
     state.stop_generation();
     assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
-    assert!(state.model.waiting_model());
+    assert!(state.model.is_transitioning());
     assert_eq!(state.transcript.messages.len(), 1);
     assert_eq!(state.transcript.plain_text(), "You\nKeep my question");
     state.model_event(Event::Stopping("Keep my question".to_owned()));
     assert_eq!(state.input, "Keep my question");
     assert!(!state.warning);
-    assert!(!state.model.retryable());
+    assert!(!state.model.can_retry());
     state.model_event(Event::Stopped);
-    assert!(!state.model.waiting_model());
+    assert!(!state.model.is_transitioning());
     assert_eq!(state.model, ModelLifecycle::Ready);
-    assert!(!state.model.retryable());
+    assert!(!state.model.can_retry());
     assert_eq!(state.context_tokens, Some(131_072));
     assert!(!state.warning);
     assert!(state.active_alerts().is_empty());
@@ -228,8 +228,8 @@ fn stop_freezes_queued_output_and_preserves_a_new_composer_draft() {
     state.drain_events();
     assert_eq!(state.transcript.plain_text(), transcript);
     assert_eq!(state.status, status);
-    assert!(state.model.stopping() && state.model.waiting_model());
-    assert!(!state.model.ready() && !state.model.retryable() && !state.warning);
+    assert!(state.model.is_stopping() && state.model.is_transitioning());
+    assert!(!state.model.is_ready() && !state.model.can_retry() && !state.warning);
     state.input = "My next question".to_owned();
     state.model_event(Event::Stopping("Original question".to_owned()));
     assert_eq!(state.input, "My next question");
@@ -285,19 +285,19 @@ fn queued_rejections_after_stop_preserve_teardown_and_composer_drafts() {
             );
 
             state.drain_events();
-            assert!(state.model.waiting_model());
+            assert!(state.model.is_transitioning());
             assert_eq!(
                 state.model,
                 if retry_required {
                     ModelLifecycle::AwaitingTeardown
                 } else {
-                    ModelLifecycle::Stopping
+                    ModelLifecycle::StoppingGeneration
                 }
             );
             assert!(
-                !state.model.ready()
-                    && !state.model.busy()
-                    && !state.model.retryable()
+                !state.model.is_ready()
+                    && !state.model.is_generating()
+                    && !state.model.can_retry()
                     && !state.warning
             );
             assert_eq!(state.status, status);
@@ -318,9 +318,9 @@ fn queued_rejections_after_stop_preserve_teardown_and_composer_drafts() {
                 assert_eq!(state.model, ModelLifecycle::AwaitingTeardown);
                 state.model_event(Event::Retryable("Cleanup complete".to_owned()));
                 assert!(
-                    state.model.retryable()
-                        && !state.model.ready()
-                        && !state.model.waiting_model()
+                    state.model.can_retry()
+                        && !state.model.is_ready()
+                        && !state.model.is_transitioning()
                         && state.warning
                 );
                 state.retry();
@@ -328,9 +328,9 @@ fn queued_rejections_after_stop_preserve_teardown_and_composer_drafts() {
                 assert!(commands.try_recv().is_err());
             } else {
                 assert!(
-                    state.model.ready()
-                        && !state.model.retryable()
-                        && !state.model.waiting_model()
+                    state.model.is_ready()
+                        && !state.model.can_retry()
+                        && !state.model.is_transitioning()
                         && !state.warning
                 );
                 assert!(state.active_alerts().is_empty());
@@ -392,9 +392,9 @@ fn queued_rejection_after_stop_retains_completed_extra_effort_draft() {
         );
         assert_eq!(state.committed.len(), if retry_required { 2 } else { 0 });
         if retry_required {
-            assert!(state.model.retryable() && !state.model.ready() && state.warning);
+            assert!(state.model.can_retry() && !state.model.is_ready() && state.warning);
         } else {
-            assert!(state.model.ready() && !state.model.retryable() && !state.warning);
+            assert!(state.model.is_ready() && !state.model.can_retry() && !state.warning);
             assert_eq!(state.status, client::STOPPED_MESSAGE);
         }
     }
@@ -429,7 +429,7 @@ fn completed_turn_winning_stop_race_keeps_visible_and_committed_answers_consiste
     assert_eq!(state.committed[1].content.as_ref(), state.last_answer);
     assert!(state.answer_complete);
     assert_eq!(state.status, status);
-    assert!(!state.model.ready() && !state.model.retryable() && !state.warning);
+    assert!(!state.model.is_ready() && !state.model.can_retry() && !state.warning);
     state.model_event(Event::Stopped);
     assert_eq!(state.model, ModelLifecycle::Ready);
     assert!(!state.warning);
@@ -453,7 +453,7 @@ fn response_controls_preserve_limits_recover_composer_and_retain_complete_draft(
             ..
         })
     ));
-    assert!(state.model.busy());
+    assert!(state.model.is_generating());
     assert_eq!(state.input, "");
     assert_eq!(state.transcript.messages.len(), 2);
     state.model_event(Event::Stage("Draft"));
@@ -467,8 +467,8 @@ fn response_controls_preserve_limits_recover_composer_and_retain_complete_draft(
         text: "A story about a garden".to_owned(),
         retry_required: true,
     });
-    assert!(!state.model.ready());
-    assert!(!state.model.busy());
+    assert!(!state.model.is_ready());
+    assert!(!state.model.is_generating());
     assert!(!state.answer_complete);
     assert_eq!(state.last_answer, "Partial revision");
     assert_eq!(state.transcript.messages.len(), count);
@@ -476,7 +476,7 @@ fn response_controls_preserve_limits_recover_composer_and_retain_complete_draft(
     state.model_event(Event::Retryable("Retry the local model.".to_owned()));
     state.retry();
     assert!(matches!(commands.try_recv(), Ok(Command::Retry)));
-    assert!(!state.model.retryable());
+    assert!(!state.model.can_retry());
     assert_eq!(state.transcript.messages.len(), count);
 }
 
@@ -606,7 +606,7 @@ fn failed_owned_speech_capabilities_offer_setup_retry_and_preserve_the_draft() -
             .is_some_and(|message| message.contains("Retry speech setup"))
     );
     assert_eq!(state.input, "Keep this draft");
-    assert!(state.model.ready());
+    assert!(state.model.is_ready());
     state.open_voice_setup();
     let mut harness = Harness::builder()
         .with_size([1000.0, 800.0])
@@ -739,10 +739,10 @@ fn speech_memory_failure_keeps_text_chat_and_completed_answer_available() -> io:
         generation: 0,
         message: "Read aloud stopped to preserve text chat memory.",
     });
-    assert!(state.model.ready());
+    assert!(state.model.is_ready());
     assert!(state.answer_complete);
     assert!(!state.speaking);
-    assert!(!state.model.retryable());
+    assert!(!state.model.can_retry());
     assert_eq!(state.last_answer, "The completed answer.");
     assert_eq!(state.transcript.plain_text(), transcript);
     assert!(state.speech_status.contains("preserve text chat"));
@@ -967,7 +967,7 @@ fn conversation_workspace_remains_local_when_the_model_worker_is_unavailable() {
         state.remove_conversation(original);
         assert_eq!(state.conversations.len(), 1);
         assert_ne!(state.active_conversation, original);
-        assert!(!state.model.ready());
+        assert!(!state.model.is_ready());
         assert!(state.restore_history);
     }
 }
@@ -1102,7 +1102,7 @@ fn conversation_history_grows_without_a_count_cap_and_preserves_teardown_guards(
     assert!(matches!(commands.try_recv(), Ok(Command::NewChat)));
     let second = state.active_conversation;
     for phase in [
-        ModelLifecycle::Stopping,
+        ModelLifecycle::StoppingGeneration,
         ModelLifecycle::AwaitingTeardown,
         ModelLifecycle::Restarting,
     ] {
@@ -1210,7 +1210,7 @@ fn model_lifecycle_stop_and_terminal_failure_never_reopen_send_from_late_events(
         Event::Complete(Completion::Finished),
     ] {
         state.model_event(event);
-        assert_eq!(state.model, ModelLifecycle::Stopping);
+        assert_eq!(state.model, ModelLifecycle::StoppingGeneration);
     }
     state.input = "A newer draft".into();
     state.model_event(Event::Failed("Owned teardown could not be verified".into()));
@@ -1314,7 +1314,7 @@ fn finished_voice_message_submits_once_through_the_normal_prompt_flow() {
         state.speech_status,
         "Voice message transcribed. Review the draft, then select Send."
     );
-    assert!(state.model.ready());
+    assert!(state.model.is_ready());
     assert!(!state.dictation_requested && !state.dictation_finishing);
     assert!(state.microphone_generation.is_none());
     state.accept_transcript(7, "Duplicate recognition");
@@ -1327,7 +1327,7 @@ fn finished_voice_message_submits_once_through_the_normal_prompt_flow() {
         Ok(Command::Send { text, .. }) if text == "Explain bonsai pruning"
     ));
     assert_eq!(state.input, "");
-    assert!(state.model.busy());
+    assert!(state.model.is_generating());
     assert_eq!(state.transcript.messages[0].body, "Explain bonsai pruning");
 }
 
@@ -1453,7 +1453,7 @@ fn busy_model_keeps_voice_message_as_a_draft_without_a_second_request() {
     state.microphone_generation = Some(7);
     state.accept_transcript(7, "Next question");
     assert_eq!(state.input, "Next question");
-    assert!(state.model.busy());
+    assert!(state.model.is_generating());
     assert!(commands.try_recv().is_err());
 }
 
@@ -1806,7 +1806,7 @@ fn prefill_repaint_cadence_throttles_until_first_token_arrives() {
 
     state.input = "Wait for prefill".into();
     state.submit();
-    assert!(state.model.busy());
+    assert!(state.model.is_generating());
     assert!(state.awaiting_first_token);
     assert_eq!(state.next_repaint_delay(), Duration::from_millis(125));
 

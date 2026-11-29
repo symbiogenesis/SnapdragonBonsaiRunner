@@ -545,7 +545,7 @@ fn conversation_history_escape_clears_before_drawer_dismissal_during_generation(
     chat.run();
     assert_eq!(chat.state().app.conversation_search.text, "");
     assert!(chat.state().app.sidebar_open);
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert!(
         chat.get_by_role_and_label(egui::Role::TextInput, "Search conversations")
             .is_focused()
@@ -555,7 +555,7 @@ fn conversation_history_escape_clears_before_drawer_dismissal_during_generation(
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(!chat.state().app.sidebar_open);
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, DRAFT);
     assert!(chat.state().commands.try_recv().is_err());
 }
@@ -575,7 +575,7 @@ fn conversation_history_escape_from_another_control_preserves_the_query() {
     chat.run();
     assert!(!chat.state().app.sidebar_open);
     assert_eq!(chat.state().app.conversation_search.text, "garden");
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, DRAFT);
     assert!(chat.state().commands.try_recv().is_err());
 }

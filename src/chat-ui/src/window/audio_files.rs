@@ -77,7 +77,7 @@ impl State {
 
     pub(super) fn start_audio_import(&mut self, source: Source) {
         // A repeated paste must never replace live progress or a retained result.
-        if self.model.busy()
+        if self.model.is_generating()
             || self.speaking
             || self.dictation_requested
             || self.audio_import.is_some()

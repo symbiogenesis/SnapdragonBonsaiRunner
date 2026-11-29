@@ -86,7 +86,7 @@ fn find_escape_preserves_generation_and_draft_before_explicit_stop() {
     open_find(&mut chat);
     chat.key_press(egui::Key::Enter);
     chat.run();
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert!(matches!(
         chat.state().commands.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -95,7 +95,7 @@ fn find_escape_preserves_generation_and_draft_before_explicit_stop() {
     chat.key_press(egui::Key::Escape);
     chat.run();
     assert!(chat.query_by_label("Find in conversation").is_none());
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Preserve this draft");
     assert!(matches!(
         chat.state().commands.try_recv(),
@@ -104,7 +104,7 @@ fn find_escape_preserves_generation_and_draft_before_explicit_stop() {
 
     chat.key_press(egui::Key::Escape);
     chat.run();
-    assert!(!chat.state().app.model.busy());
+    assert!(!chat.state().app.model.is_generating());
     assert!(matches!(
         chat.state().commands.try_recv(),
         Ok(Command::Stop)

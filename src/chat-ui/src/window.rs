@@ -1327,7 +1327,7 @@ impl State {
     }
 
     fn retry(&mut self) {
-        if !self.model.reloadable()
+        if !self.model.can_reload()
             || self
                 .updates
                 .as_ref()
@@ -1346,7 +1346,7 @@ impl State {
     }
 
     fn stop_generation(&mut self) {
-        if !self.model.busy() {
+        if !self.model.is_generating() {
             return;
         }
         if self.commands.send(Command::Stop).is_err() {
@@ -1358,7 +1358,7 @@ impl State {
         }
         self.stop_speech();
         self.with_request_conversation(|state| {
-            state.model = ModelLifecycle::Stopping;
+            state.model = ModelLifecycle::StoppingGeneration;
             state.transcript.remove_empty_response();
             state.set_status("Stopping the response…", false);
             state.touch_conversation(state.active_or_routed_conversation());
@@ -1525,7 +1525,7 @@ impl State {
         if matches!(
             self.model,
             ModelLifecycle::Generating
-                | ModelLifecycle::Stopping
+                | ModelLifecycle::StoppingGeneration
                 | ModelLifecycle::StoppingModel
                 | ModelLifecycle::AwaitingTeardown
         ) {
@@ -1542,7 +1542,7 @@ impl State {
         let mutating_turn = matches!(
             self.model,
             ModelLifecycle::Generating
-                | ModelLifecycle::Stopping
+                | ModelLifecycle::StoppingGeneration
                 | ModelLifecycle::StoppingModel
                 | ModelLifecycle::AwaitingTeardown
         );
@@ -1601,11 +1601,11 @@ impl State {
             self.transcript.interrupt_turn(self.committed.len());
         }
         self.touch_conversation(self.active_or_routed_conversation());
-        if self.model.stopping() || self.model == ModelLifecycle::Restarting {
+        if self.model.is_stopping() || self.model == ModelLifecycle::Restarting {
             // A rejection can queue just before Stop or behind the first
             // teardown notice. Preserve explicit Stop/retry ownership until
             // teardown ends or the worker acknowledges the new attempt.
-            if self.model.stopping() && retry_required {
+            if self.model.is_stopping() && retry_required {
                 self.model = ModelLifecycle::AwaitingTeardown;
             }
             if !adopted {
@@ -1617,7 +1617,7 @@ impl State {
             self.stop_speech();
         }
         self.model = if retry_required {
-            if self.model.retryable() {
+            if self.model.can_retry() {
                 ModelLifecycle::Retryable
             } else {
                 ModelLifecycle::AwaitingTeardown
@@ -1659,7 +1659,9 @@ impl State {
         match outcome {
             Ok((true, _)) | Err(mpsc::TryRecvError::Disconnected) => {
                 if !self.preview
-                    && (self.model.ready() || self.model.busy() || self.model.waiting_model())
+                    && (self.model.is_ready()
+                        || self.model.is_generating()
+                        || self.model.is_transitioning())
                 {
                     self.fail("The model worker stopped. Close and restart the app.");
                 }
@@ -1706,7 +1708,7 @@ impl State {
         if matches!(
             self.model,
             ModelLifecycle::Generating
-                | ModelLifecycle::Stopping
+                | ModelLifecycle::StoppingGeneration
                 | ModelLifecycle::StoppingModel
                 | ModelLifecycle::AwaitingTeardown
         ) || matches!(event, Event::Rejected { .. })
@@ -1875,7 +1877,7 @@ impl State {
                 clear_and_shrink_buffer(&mut self.last_answer);
                 self.answer_complete = false;
                 self.awaiting_first_token = true;
-                self.transcript.stage();
+                self.transcript.begin_response_stage();
                 self.set_status(label, false);
                 self.touch_conversation(self.active_or_routed_conversation());
             }
@@ -1912,7 +1914,7 @@ impl State {
             Event::Committed(history) => {
                 self.commit_history(history);
                 self.touch_conversation(self.active_or_routed_conversation());
-                if !self.model.busy() {
+                if !self.model.is_generating() {
                     self.recovery_flush_now = true;
                 }
             }
@@ -1959,7 +1961,7 @@ impl State {
     }
 
     fn commit_history(&mut self, history: Vec<client::Message>) {
-        if self.model.stopping()
+        if self.model.is_stopping()
             && let Some(answer) = history.last().filter(|answer| answer.role == "assistant")
         {
             // A fully completed turn can win just before the stop click. Keep
@@ -1984,7 +1986,7 @@ impl State {
         self.model = if stopping_model {
             ModelLifecycle::StoppingModel
         } else {
-            ModelLifecycle::Stopping
+            ModelLifecycle::StoppingGeneration
         };
         let adopted = self.adopt_interrupted();
         if !adopted {
@@ -2175,7 +2177,7 @@ impl State {
         } else if !self.speech_input {
             "Enable the microphone after speech preparation completes."
                 .clone_into(&mut self.speech_status);
-        } else if !self.model.busy() && !self.speaking {
+        } else if !self.model.is_generating() && !self.speaking {
             let Some(microphone) = &mut self.microphone else {
                 return;
             };
@@ -2505,11 +2507,11 @@ impl State {
             "Voice message exceeds the prompt limit. Your draft was kept; no message was sent."
                 .clone_into(&mut self.speech_status);
         } else {
-            if from_file && self.model.ready() {
+            if from_file && self.model.is_ready() {
                 "Audio file transcribed. Review the draft, then select Send."
             } else if from_file {
                 "Audio file transcribed. Select Send when the model is ready."
-            } else if self.model.ready() {
+            } else if self.model.is_ready() {
                 "Voice message transcribed. Review the draft, then select Send."
             } else {
                 "Voice message transcribed. Select Send when the model is ready."
@@ -2923,7 +2925,7 @@ impl State {
         self.stop_speech();
         if matches!(
             self.model,
-            ModelLifecycle::Generating | ModelLifecycle::Stopping
+            ModelLifecycle::Generating | ModelLifecycle::StoppingGeneration
         ) {
             if self.commands.send(Command::StopModel).is_err() {
                 self.fail("The model worker stopped. Close and restart the app before updating.");
@@ -2979,7 +2981,7 @@ impl State {
                 self.model,
                 ModelLifecycle::Ready
                     | ModelLifecycle::Generating
-                    | ModelLifecycle::Stopping
+                    | ModelLifecycle::StoppingGeneration
                     | ModelLifecycle::StoppingModel
                     | ModelLifecycle::AwaitingTeardown
                     | ModelLifecycle::Stopped
@@ -3003,7 +3005,7 @@ impl State {
             return;
         };
         updates.set_repaint_ctx(ctx);
-        if self.model.reloadable() || setup_stopped {
+        if self.model.can_reload() || setup_stopped {
             updates.finish_stop(true);
         } else if self.model == ModelLifecycle::Unavailable {
             updates.finish_stop(false);
@@ -3319,7 +3321,7 @@ impl State {
         let controls = transcript::MessageControls {
             history: &self.committed,
             can_send: available && !self.preview && self.model == ModelLifecycle::Ready,
-            can_reload: available && !self.preview && self.model.reloadable(),
+            can_reload: available && !self.preview && self.model.can_reload(),
             can_branch: available && self.model.workspace_available(),
             speech_loading: self.speaking_message.filter(|_| self.speech_loading),
             speech_preparing: self.tts_configured && !self.speech_checked,
@@ -3725,8 +3727,8 @@ impl eframe::App for State {
             icons.sync_dpi(frame);
         }
         self.poll_placement(frame, close_requested);
-        let was_ready = self.model.ready();
-        let was_busy = self.model.busy();
+        let was_ready = self.model.is_ready();
+        let was_generating = self.model.is_generating();
         self.poll_startup(ctx);
         self.drain_events();
         if close_requested {
@@ -3740,8 +3742,8 @@ impl eframe::App for State {
             self.close_with_pending_update(ctx);
         }
         self.poll_updates(ctx);
-        if ((!was_ready && self.model.ready())
-            || (was_busy && !self.model.busy() && self.model.ready()))
+        if ((!was_ready && self.model.is_ready())
+            || (was_generating && !self.model.is_generating() && self.model.is_ready()))
             && !self.has_overlay()
             && ctx.memory(|memory| {
                 memory
@@ -3784,7 +3786,7 @@ impl eframe::App for State {
 
 impl State {
     fn next_repaint_delay(&self) -> Duration {
-        let active_generation = !self.preview && self.model.busy();
+        let active_generation = !self.preview && self.model.is_generating();
         let waiting = self.image_cache.has_pending()
             || self.image_export.is_some()
             || self.attachment_import.is_some()
@@ -3794,7 +3796,7 @@ impl State {
                 .as_ref()
                 .is_some_and(iteration::BranchComparison::is_running)
             || (!self.preview
-                && (self.model.waiting_model()
+                && (self.model.is_transitioning()
                     || self.speaking
                     || self.dictation_requested
                     || self.audio_import.is_some()
@@ -4144,12 +4146,12 @@ mod startup_tests {
         state.enable_thinking = true;
         state.output_budget = 1;
         state.voice_profile = "My chosen voice".into();
-        assert!(!state.preview && !state.model.ready() && state.model.waiting_model());
+        assert!(!state.preview && !state.model.is_ready() && state.model.is_transitioning());
         assert!(state.worker.is_none() && state.speech.is_none() && state.microphone.is_none());
         state.submit();
         state.drain_events();
         assert!(incoming.try_recv().is_err());
-        assert!(state.model.waiting_model() && !state.warning);
+        assert!(state.model.is_transitioning() && !state.warning);
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         state.startup_failure = Some(std::sync::Arc::clone(&failure));
         assert!(
@@ -4166,7 +4168,7 @@ mod startup_tests {
                 .as_deref(),
             Some("Synthetic setup failure")
         );
-        assert!(!state.model.waiting_model() && state.warning && !state.model.retryable());
+        assert!(!state.model.is_transitioning() && state.warning && !state.model.can_retry());
         assert_eq!(state.input, "A message drafted while applications prepare");
         assert!(state.transcript.messages.is_empty());
         state.startup_request.take();
@@ -4205,7 +4207,7 @@ mod startup_tests {
         assert_eq!(state.input, "A message drafted while applications prepare");
         assert!(state.enable_thinking && state.output_budget == 1);
         assert_eq!(state.voice_profile, "My chosen voice");
-        assert!(!state.preview && !state.model.ready());
+        assert!(!state.preview && !state.model.is_ready());
         drop(state);
         fs::remove_dir_all(&directory)?;
         Ok(())
@@ -4395,7 +4397,7 @@ mod startup_tests {
         });
         assert!(state.speech_checked && state.speech_output);
         assert!(speech_commands.try_recv().is_err());
-        assert!(!state.model.ready());
+        assert!(!state.model.is_ready());
         state.toggle_streaming_read_aloud();
         assert!(state.streaming_read_aloud);
         state.toggle_read_aloud(message_id);

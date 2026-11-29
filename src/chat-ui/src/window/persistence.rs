@@ -770,7 +770,7 @@ impl State {
             return;
         }
         let flush_now = std::mem::take(&mut self.recovery_flush_now);
-        let interval = if !self.preview && self.model.busy() {
+        let interval = if !self.preview && self.model.is_generating() {
             Duration::from_secs(15)
         } else {
             Duration::from_secs(2)
@@ -1316,7 +1316,7 @@ mod tests {
         restored.restore_workspace(&bytes)?;
         assert_eq!(restored.input, original.input);
         assert_eq!(restored.input.chars().count(), super::super::INPUT_LIMIT);
-        assert!(!restored.model.busy());
+        assert!(!restored.model.is_generating());
         Ok(())
     }
 
@@ -1608,7 +1608,7 @@ mod tests {
                     .contains(&format!("Answer {id}"))
             );
         }
-        assert!(!restored.model.busy() && !restored.speaking);
+        assert!(!restored.model.is_generating() && !restored.speaking);
         Ok(())
     }
 
@@ -1791,7 +1791,7 @@ mod tests {
         restored.restore_workspace(&bytes)?;
         assert_eq!(restored.last_answer, original.last_answer);
         assert!(restored.committed.is_empty());
-        assert!(!restored.model.busy() && !restored.speaking);
+        assert!(!restored.model.is_generating() && !restored.speaking);
         Ok(())
     }
 
@@ -2009,7 +2009,7 @@ mod tests {
         );
         assert!(restored.committed.is_empty());
         assert!(restored.restore_history);
-        assert!(!restored.model.busy());
+        assert!(!restored.model.is_generating());
         assert!(!restored.speech_input);
         assert!(!restored.speaking);
         let mut invalid: serde_json::Value =
@@ -2800,7 +2800,7 @@ mod tests {
         // and Stopped also triggers immediate flush.
         s.input = "Second".to_owned();
         s.submit();
-        s.model = ModelLifecycle::Stopping;
+        s.model = ModelLifecycle::StoppingGeneration;
         s.recovery_flush_now = false;
         s.model_event(client::Event::Committed(committed_history));
         assert!(s.recovery_flush_now);

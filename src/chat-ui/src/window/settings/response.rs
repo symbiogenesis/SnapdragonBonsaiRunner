@@ -58,7 +58,7 @@ impl State {
                 ui.separator();
                 ui.add_space(10.0);
                 self.thinking_preferences(ui, opening);
-                if self.model.busy() {
+                if self.model.is_generating() {
                     ui.add_space(12.0);
                     ui.label(
                         RichText::new("Available when this response finishes.")
@@ -74,7 +74,7 @@ impl State {
             thinking: &mut self.enable_thinking,
             extra_effort: &mut self.extra_effort,
         }
-        .show(ui, !self.model.busy(), focus);
+        .show(ui, !self.model.is_generating(), focus);
     }
 
     pub(super) fn response_preferences(&mut self, ui: &mut egui::Ui) {
@@ -83,7 +83,7 @@ impl State {
                 .small()
                 .weak(),
         );
-        if self.model.busy() {
+        if self.model.is_generating() {
             ui.add_space(8.0);
             ui.label("Response controls unlock when the current response finishes.");
         }
@@ -101,7 +101,7 @@ impl State {
                         ui,
                         &mut self.output_budget,
                         &mut self.auto_continue,
-                        !self.model.busy(),
+                        !self.model.is_generating(),
                     );
                     let daisyrose_changed = daisyrose_preferences(
                         ui,
@@ -111,14 +111,14 @@ impl State {
                         self.daisyrose_sha256_prefix.as_deref(),
                         &mut self.daisyrose_enabled,
                         &mut self.daisyrose_scale,
-                        !self.model.busy(),
+                        !self.model.is_generating(),
                     );
                     self.daisyrose_customized |= daisyrose_changed;
                     self.recovery_dirty |= daisyrose_changed;
                     let residual_changed = residual_projection_preferences(
                         ui,
                         &mut self.residual_projection,
-                        !self.model.busy(),
+                        !self.model.is_generating(),
                     );
                     self.residual_projection.customized |= residual_changed;
                     self.recovery_dirty |= residual_changed;
@@ -129,7 +129,7 @@ impl State {
                         &mut self.cognitive,
                         self.cognitive_controls_available,
                         self.enable_thinking,
-                        !self.model.busy(),
+                        !self.model.is_generating(),
                     );
                 });
         });

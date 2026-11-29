@@ -20,7 +20,7 @@ impl State {
         let enabled = mic_active
             || (!preparing
                 && !self.file_transcription_active()
-                && !self.model.busy()
+                && !self.model.is_generating()
                 && !self.speaking);
         if microphone::button(ui, phase, enabled).clicked() {
             self.toggle_dictation();
@@ -42,7 +42,7 @@ impl State {
                 {
                     self.retry();
                 }
-            } else if self.model.busy() {
+            } else if self.model.is_generating() {
                 let has_content =
                     !self.input.trim().is_empty() || !self.draft_attachments.is_empty();
                 let vision_ok = !self.has_unsent_or_history_media() || self.vision_available;
@@ -143,7 +143,7 @@ impl State {
             && self.model == super::ModelLifecycle::Ready
             && !self.updates_installing();
         let can_edit = self.input.is_empty() && self.draft_attachments.is_empty();
-        let generating = self.model.busy();
+        let generating = self.model.is_generating();
         let action = queue::panel(
             ui,
             active,
@@ -284,19 +284,19 @@ impl State {
     }
 
     const fn composer_hint(&self) -> &'static str {
-        if self.model.busy() {
+        if self.model.is_generating() {
             "Queue your next message…"
-        } else if self.model.ready() {
+        } else if self.model.is_ready() {
             "Ask anything…"
         } else if matches!(self.model, super::ModelLifecycle::Stopped) {
             "Reload the model to continue…"
-        } else if self.model.retryable() {
+        } else if self.model.can_retry() {
             "Retry the model to continue…"
-        } else if matches!(self.model, super::ModelLifecycle::Stopping) {
+        } else if matches!(self.model, super::ModelLifecycle::StoppingGeneration) {
             "Write while the response stops…"
-        } else if self.model.stopping() {
+        } else if self.model.is_stopping() {
             "Write while the model stops…"
-        } else if self.model.waiting_model() {
+        } else if self.model.is_transitioning() {
             "Write while your local model prepares…"
         } else {
             "Model unavailable"
@@ -391,7 +391,7 @@ impl State {
             156.0
         } else if self.active_conversation_busy() {
             174.0
-        } else if self.model.busy() {
+        } else if self.model.is_generating() {
             132.0
         } else {
             76.0
@@ -431,16 +431,18 @@ impl State {
             && (self.audio_file_notice.is_none() || !self.transcription_active())
             && !self.speech_notice
             && self.help.is_none();
-        let show_busy = self.model.busy();
-        let show_status =
-            !show_busy && !self.model.ready() && !self.warning && self.setup.error.is_none();
-        if show_dictation || show_busy || show_status {
+        let show_generating = self.model.is_generating();
+        let show_status = !show_generating
+            && !self.model.is_ready()
+            && !self.warning
+            && self.setup.error.is_none();
+        if show_dictation || show_generating || show_status {
             ui.add_space(4.0);
         }
         if show_dictation {
             error_ui::summary(ui, &self.speech_status);
         }
-        if show_busy {
+        if show_generating {
             let status = self.generation_status();
             let preview = truncate_chars(&status, 320);
             ui.add(egui::Label::new(RichText::new(preview).small().weak()).truncate());

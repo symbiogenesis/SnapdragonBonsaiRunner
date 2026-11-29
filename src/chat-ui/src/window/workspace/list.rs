@@ -65,12 +65,13 @@ impl State {
         let view = Row {
             conversation,
             active: conversation.id == self.active_conversation,
-            responding: self.model.busy() && self.request_conversation == Some(conversation.id),
+            responding: self.model.is_generating()
+                && self.request_conversation == Some(conversation.id),
             queued_count: self.queued_count_for(conversation.id),
             copy_available: transcript.is_some_and(|transcript| !transcript.messages.is_empty()),
             availability: Availability {
                 select: self.model.workspace_available(),
-                rename: !self.model.busy(),
+                rename: !self.model.is_generating(),
                 delete: self.can_remove_conversation(conversation.id),
             },
         };
@@ -110,7 +111,7 @@ impl State {
                 // Local Find edits never rewrite that filter.
                 let query = self.conversation_search.text.trim();
                 if self.active_conversation == id && !query.is_empty() {
-                    self.transcript.find_query(query);
+                    self.transcript.open_find_with_query(query);
                     self.focus_composer = false;
                 }
             }

@@ -707,7 +707,7 @@ impl Transcript {
         self.trim();
     }
 
-    pub(super) fn stage(&mut self) {
+    pub(super) fn begin_response_stage(&mut self) {
         let turn_prefix = self.messages.last().and_then(|message| message.turn_prefix);
         if let Some(message) = self.messages.last_mut() {
             message.pending = false;
@@ -798,7 +798,7 @@ impl Transcript {
         self.search.focus();
     }
 
-    pub(super) fn find_query(&mut self, query: &str) {
+    pub(super) fn open_find_with_query(&mut self, query: &str) {
         query.clone_into(&mut self.search.query);
         self.search.focus();
         self.search.query_changed(&self.messages);
@@ -2323,7 +2323,7 @@ mod persistence_tests {
         if let Some(message) = chat.state_mut().messages.last_mut() {
             message.pending = false;
         }
-        chat.state_mut().find_query("needle");
+        chat.state_mut().open_find_with_query("needle");
         chat.run();
 
         let message = chat.state().messages.last().ok_or("missing assistant")?;

@@ -96,7 +96,7 @@ fn background_completion_preserves_browsing_drafts_and_restores_selected_history
     state.model_event(Event::Text("Finished answer".into()));
     state.model_event(Event::Draft("Finished answer".into()));
     state.model_event(Event::Committed(completed_history()));
-    assert!(state.model.busy());
+    assert!(state.model.is_generating());
     assert!(state.transcript.messages.is_empty() && state.committed.is_empty());
     assert_eq!(state.active_conversation, selected);
     assert_eq!(state.input, "Browsing draft 🌱");

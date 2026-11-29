@@ -287,7 +287,7 @@ impl State {
         let Some(prefix) = message.retry_prefix(&self.committed) else {
             return;
         };
-        if self.model.reloadable() {
+        if self.model.can_reload() {
             self.retry();
             return;
         }
@@ -1167,7 +1167,7 @@ mod tests {
         assert!(original.is_some_and(
             |saved| saved.committed.len() == 4 && saved.input == "Unsent source draft 🌱"
         ));
-        assert!(state.model.busy());
+        assert!(state.model.is_generating());
     }
 
     #[test]

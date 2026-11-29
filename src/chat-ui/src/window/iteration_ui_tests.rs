@@ -183,7 +183,7 @@ fn iteration_menu_branches_without_sending_and_continue_keeps_a_draft() {
     chat.get_by_role_and_label(egui::Role::Button, "Continue response")
         .click();
     chat.run();
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Branch draft");
     assert!(matches!(
         chat.state().commands.try_recv(),
@@ -454,7 +454,7 @@ fn worker_continuation_streams_seamlessly_without_alerting_and_token_limit_stays
 
     assert!(chat.query_by_label("Model needs attention").is_none());
     assert!(chat.query_by_label("1 alert").is_none());
-    assert!(chat.state().app.model.busy());
+    assert!(chat.state().app.model.is_generating());
     assert_eq!(chat.state().app.input, "Draft for after completion 🌱");
     assert!(chat.state().commands.try_recv().is_err());
 
