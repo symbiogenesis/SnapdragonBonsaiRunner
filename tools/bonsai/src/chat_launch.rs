@@ -458,13 +458,19 @@ impl Request {
             profile,
             SwiftCalibratedOptions {
                 weight_packing: SwiftWeightPacking::Bonsai25Pq2,
-                request_vision: !self.no_mmproj,
+                request_vision: self.requests_vision(),
                 prefill_tokens: self.cpu_prefill_tokens.map(usize::from),
                 chunkwise_gdn_wy_f32: self.cpu_prefill_gdn == Some(CpuPrefillGdn::WyF32),
                 speculation_tokens,
                 prompt_reuse,
             },
         )
+    }
+
+    fn requests_vision(&self) -> bool {
+        !self.no_mmproj
+            && self.nariq_variant.is_none()
+            && self.spec_type != Some(SpeculationType::Suffix)
     }
 
     const fn native_row_workers(&self) -> u8 {

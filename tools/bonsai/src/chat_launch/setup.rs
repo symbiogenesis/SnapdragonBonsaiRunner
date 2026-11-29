@@ -268,7 +268,8 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
     if !request.native_engine {
         publisher(request, working, kind)?;
     }
-    let mmproj = (!request.no_mmproj && request.nariq_variant.is_none())
+    let mmproj = request
+        .requests_vision()
         .then(|| bonsai_cpu_policy::swift_mmproj_artifact(&request.data_directory))
         .transpose()?;
     let daisyrose =
@@ -341,7 +342,8 @@ fn prepare_weights(
     } else {
         "first-run"
     };
-    let mmproj = (!request.no_mmproj && request.nariq_variant.is_none())
+    let mmproj = request
+        .requests_vision()
         .then(|| bonsai_cpu_policy::swift_mmproj_artifact(&request.data_directory))
         .transpose()?;
     let daisyrose =
@@ -582,6 +584,7 @@ fn artifact_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat_launch::SpeculationType;
 
     #[test]
     fn setup_model_identity_matches_swift_policy_and_never_downloads_ptq1() -> crate::Result<()> {
@@ -634,19 +637,32 @@ mod tests {
         fs::create_dir(&working).map_err(|error| error.to_string())?;
         let data = working.join("data");
         fs::create_dir(&data).map_err(|error| error.to_string())?;
-        let mut request: Request = serde_json::from_value(json!({
-            "DataDirectory":data,"RepositoryRoot":working.join("source"),"NativeEngine":true,
-        }))
-        .map_err(|error| error.to_string())?;
+        let request = || {
+            serde_json::from_value::<Request>(json!({
+                "DataDirectory":data,"RepositoryRoot":working.join("source"),"NativeEngine":true,
+            }))
+            .map_err(|error| error.to_string())
+        };
         // A tiny placeholder keeps this pure callback control independent of
         // the owner's free storage; no model bytes or network are consumed.
-        let selected = model(&request)?;
+        let selected = model(&request()?)?;
         fs::create_dir_all(selected.path.parent().ok_or("Missing parent.")?)
             .map_err(|error| error.to_string())?;
         fs::write(&selected.path, b"intentionally invalid model-free fixture")
             .map_err(|error| error.to_string())?;
-        for no_mmproj in [false, true] {
+        for (spec_type, no_mmproj, expect_mmproj) in [
+            (None, false, true),
+            (None, true, false),
+            (Some(SpeculationType::None), false, true),
+            (Some(SpeculationType::None), true, false),
+            (Some(SpeculationType::Suffix), false, false),
+            (Some(SpeculationType::Suffix), true, false),
+        ] {
+            let mut request = request()?;
+            request.spec_type = spec_type;
+            request.cpu_prefill_tokens = (spec_type == Some(SpeculationType::Suffix)).then_some(16);
             request.no_mmproj = no_mmproj;
+            request.validate_native_runtime(None)?;
             let mut received = Vec::new();
             prepare_weights(
                 &request,
@@ -658,12 +674,12 @@ mod tests {
                 |_, _, _| Err("Native setup must use verified download preparation.".into()),
             )?;
             let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
-            let expected_count = 2 + usize::from(!no_mmproj);
+            let expected_count = 2 + usize::from(expect_mmproj);
             assert_eq!(received.len(), expected_count);
             assert_eq!(received[0].1, selected.path);
             assert_eq!(received[0].2, selected.bytes);
             assert_eq!(received[0].3, selected.sha256);
-            if !no_mmproj {
+            if expect_mmproj {
                 let expected = bonsai_cpu_policy::swift_mmproj_artifact(&data)?;
                 assert_eq!(received[1].1, expected.path);
                 assert_eq!(received[1].2, expected.bytes);
@@ -678,10 +694,9 @@ mod tests {
                 assert_eq!(received[1].3, expected_dir.sha256);
             }
         }
-        request.no_mmproj = false;
         let mut count = 0;
         let error = prepare_weights(
-            &request,
+            &request()?,
             &working,
             |_, _, _, _, _| {
                 count += 1;
