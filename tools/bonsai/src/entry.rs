@@ -97,9 +97,9 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
     }
     if arguments.len() == 1 && arguments[0] == "--help" {
         return Ok(serde_json::json!({
-            "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine|--publisher-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SnapdragonBonsaiRunner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
+            "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SnapdragonBonsaiRunner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
             "Commands": bonsai_tools::COMMANDS,
-            "Chat": "Development default: Rust engine, Bonsai 2.5 PQ2, and four (or eight on X1/X2) row workers. Full release qualification is pending; --publisher-engine selects manual rollback. All options are documented in tools/bonsai/README.md."
+            "Chat": "Native Rust chat selects Bonsai 2.5 PQ2 or PTQ1 using cached artifacts and available memory. Use --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora for explicit CPU recovery. Full release qualification is pending. See tools/bonsai/README.md."
         }));
     }
     let command = arguments
@@ -190,11 +190,9 @@ fn dispatch(command: &str, request: serde_json::Value) -> bonsai_tools::Result<s
         "native-qualification" => bonsai_tools::native_qualification::run(request),
         "ptq1-packing" => bonsai_tools::ptq1_packing::run(request),
         "chunk-manifest" => bonsai_tools::chunk_manifest::run(request),
-        "packing-qualification" => bonsai_tools::packing_qualification::run(request),
         "host-capabilities" => bonsai_tools::host_capabilities::run(&request),
         "native-acceptance-budget" => bonsai_tools::native_acceptance_budget::run(request),
         "hexagon-policy" => bonsai_tools::hexagon_policy::run(request),
-        "publisher-startup" => bonsai_tools::publisher_startup::run(request),
         "pe-closure" => bonsai_tools::pe_closure::run(request),
         "native-link-verify" => bonsai_tools::native_link::run(request),
         "release-tool" => bonsai_tools::release_tool::run(&request),
@@ -218,7 +216,6 @@ fn needs_caller(command: &str, request: &serde_json::Value) -> bool {
             | "cpu-check"
             | "server-plan"
             | "native-qualification"
-            | "publisher-startup"
     ) || (command == "cpu-evaluation"
         && matches!(
             request["operation"].as_str(),

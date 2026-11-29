@@ -626,7 +626,7 @@ mod tests {
             no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
-            native_engine: true,
+            nariq_variant: None,
             native_row_workers: 4,
             prompt_reuse: crate::client::PromptReuse::Disabled,
             prompt_reuse_checkpoints: None,

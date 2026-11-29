@@ -133,7 +133,8 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--tts-port" => ("TtsPort", false, true),
             "--canary-key-file" => ("CanaryKeyFile", false, false),
             "--tts-key-file" => ("TtsKeyFile", false, false),
-            "--native-engine" | "--publisher-engine" => ("NativeEngine", true, false),
+            "--native-engine" => ("NativeEngine", true, false),
+            "--publisher-engine" => return Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into()),
             "--require-broker-pipe" => ("RequireBrokerPipe", true, false),
             "--nariq" => ("NariqVariant", false, false),
             "--bonsai-2-5" => ("Bonsai25Variant", false, false),
@@ -149,7 +150,7 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             _ => return Err(format!("Unknown chat option: {option}")),
         };
         let value = if boolean {
-            Value::Bool(option != "--publisher-engine")
+            Value::Bool(true)
         } else {
             let text = values
                 .next()
@@ -286,12 +287,12 @@ mod tests {
             "--no-speech-models".into(),
             "--no-mmproj".into(),
             "--no-daisyrose-lora".into(),
-            "--publisher-engine".into(),
+            "--native-engine".into(),
         ]);
         let request = installed_chat(&arguments)?;
         assert_eq!(request["operation"], "start");
         assert_eq!(request["installationDirectory"], serde_json::json!(root));
-        assert_eq!(request["options"]["NativeEngine"], false);
+        assert_eq!(request["options"]["NativeEngine"], true);
         assert_eq!(request["options"]["NoMmproj"], true);
         assert_eq!(request["options"]["NoDaisyRoseLora"], true);
         assert_eq!(request["options"]["NoSpeechModels"], true);
@@ -497,12 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn engine_options_preserve_explicit_false_and_reject_conflicting_selections()
+    fn engine_options_reject_retired_publisher_and_preserve_explicit_native_selection()
     -> crate::Result<()> {
         assert!(chat_options(&[])?.get("NativeEngine").is_none());
         assert_eq!(
-            chat_options(&["--publisher-engine".into()])?["NativeEngine"],
-            false
+            chat_options(&["--publisher-engine".into()]),
+            Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into())
         );
         assert_eq!(
             chat_options(&["--native-engine".into()])?["NativeEngine"],

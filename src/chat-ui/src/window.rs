@@ -169,27 +169,18 @@ fn initial_theme_check() -> Instant {
 }
 
 fn runtime_description(config: &Config) -> String {
-    let engine = if config.native_engine {
-        "Rust"
-    } else {
-        "Publisher"
-    };
-    let weights = if let Some(variant) = config.bonsai25_variant {
-        match variant {
-            client::Bonsai25Variant::Pq2 => "Bonsai 2.5 PQ2",
-            client::Bonsai25Variant::Ptq1 => "Bonsai 2.5 PTQ1",
-        }
-    } else {
-        "PQ2"
-    };
-    if config.native_engine {
-        format!(
-            "{engine} CPU · {weights} · {} row workers",
-            config.native_row_workers
-        )
-    } else {
-        format!("{engine} CPU · {weights}")
+    let workers = config.native_row_workers;
+    if let Some(variant) = config.nariq_variant {
+        return format!(
+            "Rust CPU · NariQ {} · {workers} row workers",
+            variant.name()
+        );
     }
+    let weights = match config.bonsai25_variant {
+        Some(client::Bonsai25Variant::Ptq1) => "Bonsai 2.5 PTQ1",
+        _ => "Bonsai 2.5 PQ2",
+    };
+    format!("Rust CPU · {weights} · {workers} row workers")
 }
 
 /// Per-conversation and readiness state for Orca runtime residual-stream projection.
@@ -4193,7 +4184,7 @@ mod startup_tests {
             no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
-            native_engine: false,
+            nariq_variant: None,
             native_row_workers: 1,
             prompt_reuse: client::PromptReuse::Disabled,
             prompt_reuse_checkpoints: None,
@@ -4322,7 +4313,7 @@ mod startup_tests {
                 no_residual_direction: false,
                 no_mmproj: false,
                 bonsai25_variant: None,
-                native_engine: true,
+                nariq_variant: None,
                 native_row_workers: 4,
                 prompt_reuse: client::PromptReuse::Disabled,
                 prompt_reuse_checkpoints: None,

@@ -10,14 +10,13 @@ and application policy.
 .EXAMPLE
 ./scripts/Start-Chat.ps1
 .EXAMPLE
-./scripts/Start-Chat.ps1 -PublisherEngine
-.EXAMPLE
 ./scripts/Start-Chat.ps1 -GraphicsBackend dx12
 #>
 [CmdletBinding()]
 [OutputType([string])]
 param(
     [switch]$NativeEngine,
+    [Parameter(DontShow)]
     [switch]$PublisherEngine,
     [switch]$RequireBrokerPipe,
     [ValidateSet(1, 4, 8, 12)]
@@ -57,6 +56,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+
+if ($PublisherEngine) {
+    throw 'Swift Bonsai 2 publisher-engine launch has been retired. Use the native Bonsai 2.5 launch or a verified previous release.'
+}
 
 $exitCode = 0
 $savedPath = [Environment]::GetEnvironmentVariable('PATH')
@@ -181,7 +184,6 @@ try {
     if ($DataDirectory) { $launchArguments += @('--data-directory', $DataDirectory) }
     if ($ForceBuild) { $launchArguments += '--force-build' }
     if ($NativeEngine) { $launchArguments += '--native-engine' }
-    if ($PublisherEngine) { $launchArguments += '--publisher-engine' }
     if ($RequireBrokerPipe) { $launchArguments += '--require-broker-pipe' }
     if ($PSBoundParameters.ContainsKey('NativeRowWorkers')) {
         $launchArguments += @('--native-row-workers', [string]$NativeRowWorkers)
@@ -192,11 +194,10 @@ try {
     if ($ResidualDirection) { $launchArguments += @('--residual-direction', $ResidualDirection) }
     if ($NoResidualDirection) { $launchArguments += '--no-residual-direction' }
     if ($GraphicsBackend) { $launchArguments += @('--graphics-backend', $GraphicsBackend.ToLowerInvariant()) }
-    $nativeActive = -not $PublisherEngine
     $suffixSpec = $SpecType -and ($SpecType.ToLowerInvariant() -eq 'suffix')
     $effectivePromptReuse = if ($PSBoundParameters.ContainsKey('PromptReuse')) {
         $PromptReuse.ToLowerInvariant()
-    } elseif ($nativeActive -and -not $suffixSpec) {
+    } elseif (-not $suffixSpec) {
         'prompt-end-and-latest'
     } else {
         $null
@@ -211,12 +212,12 @@ try {
     if ($KvCache) { $launchArguments += @('--kv-cache', $KvCache.ToLowerInvariant()) }
     if ($PSBoundParameters.ContainsKey('CpuPrefillTokens')) {
         $launchArguments += @('--cpu-prefill-tokens', [string]$CpuPrefillTokens)
-    } elseif ($nativeActive -and -not $suffixSpec) {
+    } elseif (-not $suffixSpec) {
         $launchArguments += @('--cpu-prefill-tokens', '16')
     }
     if ($CpuPrefillGdn) {
         $launchArguments += @('--cpu-prefill-gdn', $CpuPrefillGdn.ToLowerInvariant())
-    } elseif ($nativeActive -and -not $suffixSpec) {
+    } elseif (-not $suffixSpec) {
         $launchArguments += @('--cpu-prefill-gdn', 'wy-f32')
     }
     if ($SpecType) { $launchArguments += @('--spec-type', $SpecType.ToLowerInvariant()) }

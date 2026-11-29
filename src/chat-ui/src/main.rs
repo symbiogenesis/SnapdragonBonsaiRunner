@@ -219,7 +219,8 @@ fn configuration_for_family(
     let mut no_residual_direction = false;
     let mut no_mmproj = false;
     let mut bonsai25_variant = None;
-    let mut native_engine = None;
+    let mut nariq_variant = None;
+    let mut explicit_native = false;
     let mut native_row_workers = None;
     let mut prompt_reuse = None;
     let mut prompt_reuse_checkpoints = None;
@@ -258,8 +259,19 @@ fn configuration_for_family(
                     "Bonsai 2.5 variant must be pq2 or ptq1.",
                 )?);
             }
-            Some("--native-engine") if native_engine.is_none() => native_engine = Some(true),
-            Some("--publisher-engine") if native_engine.is_none() => native_engine = Some(false),
+            Some("--nariq") if nariq_variant.is_none() => {
+                nariq_variant = Some(next_str(
+                    &mut args,
+                    client::NariqVariant::from_cli,
+                    "NariQ variant must be 2.0bpw, 2.5bpw, or 3.0bpw.",
+                )?);
+            }
+            Some("--native-engine") if !explicit_native => explicit_native = true,
+            Some("--publisher-engine") => {
+                return Err(
+                    "Swift Bonsai 2 publisher-engine launch has been retired. Use the native Bonsai 2.5 launch or a verified previous release.",
+                );
+            }
             Some("--native-row-workers") if native_row_workers.is_none() => {
                 native_row_workers = Some(next_str(
                     &mut args,
@@ -439,47 +451,26 @@ fn configuration_for_family(
             }
             _ => {
                 return Err(
-                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1] [--native-engine|--publisher-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
+                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
                 );
             }
         }
     }
-    let native_engine = native_engine.unwrap_or(true);
-    let native_row_workers = native_row_workers.unwrap_or(if native_engine {
-        if let Some(family) = cpu_family {
-            family.default_native_row_workers()
-        } else {
-            host_family.default_native_row_workers()
-        }
-    } else {
-        1
+    let native_row_workers = native_row_workers.unwrap_or(match cpu_family {
+        Some(family) => family.default_native_row_workers(),
+        None => host_family.default_native_row_workers(),
     });
     let prompt_reuse = prompt_reuse.unwrap_or_default();
-    if require_broker_pipe && !native_engine {
-        return Err("Broker-pipe transport requires --native-engine.");
-    }
-    if prompt_reuse.enabled() && !native_engine {
-        return Err("Prompt reuse requires --native-engine.");
-    }
     if (prompt_reuse_checkpoints.is_some() || prompt_reuse_checkpoint_bytes.is_some())
-        && (!native_engine || !prompt_reuse.enabled())
+        && !prompt_reuse.enabled()
     {
-        return Err("Prompt reuse checkpoints require --native-engine and enabled prompt reuse.");
+        return Err("Prompt reuse checkpoints require enabled prompt reuse.");
     }
-    if kv_cache.is_some() && !native_engine {
-        return Err("KV cache selection requires --native-engine.");
-    }
-    if cpu_prefill_tokens.is_some() && !native_engine {
-        return Err("CPU prefill tile selection requires --native-engine.");
-    }
-    if cpu_prefill_gdn.is_some() && (!native_engine || cpu_prefill_tokens.is_none()) {
-        return Err("CPU prefill GDN selection requires --native-engine and --cpu-prefill-tokens.");
+    if cpu_prefill_gdn.is_some() && cpu_prefill_tokens.is_none() {
+        return Err("CPU prefill GDN selection requires --cpu-prefill-tokens.");
     }
     // `wy-f32` supports default `rsq4` (`kv_cache == None`) as well as explicit
     // `f16`, `rsq4`, `rsq4kvf`, and `rsq4k3v`; broker admission validates the pinned release.
-    if (spec_type.is_some() || draft_max.is_some()) && !native_engine {
-        return Err("CPU speculative decoding requires --native-engine.");
-    }
     if draft_max.is_some() && spec_type != Some(client::SpeculationType::Suffix) {
         return Err("Draft max requires --spec-type suffix.");
     }
@@ -491,29 +482,25 @@ fn configuration_for_family(
     {
         return Err("CPU prefill GDN wy-f32 cannot be combined with suffix speculation.");
     }
-    if cpu_family.is_some() && !native_engine {
-        return Err("CPU family selection requires --native-engine.");
-    }
-    if placement.is_some() && !native_engine {
-        return Err("Placement selection requires --native-engine.");
-    }
     if no_daisyrose_lora && daisyrose_lora.is_some() {
         return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
-    }
-    if daisyrose_lora.is_some() && !native_engine {
-        return Err("DaisyRose multi-rank LoRA requires --native-engine.");
     }
     if no_residual_direction && residual_direction.is_some() {
         return Err("--no-residual-direction cannot be combined with --residual-direction.");
     }
-    if residual_direction.is_some() && !native_engine {
-        return Err("Orca residual projection requires --native-engine.");
-    }
-    if bonsai25_variant.is_some() && !native_engine {
-        return Err("--bonsai-2-5 requires --native-engine.");
-    }
-    if native_row_workers != 1 && !native_engine {
-        return Err("Parallel native row workers require --native-engine.");
+    if nariq_variant.is_some() {
+        if bonsai25_variant.is_some() {
+            return Err("--nariq cannot be combined with --bonsai-2-5.");
+        }
+        if matches!(
+            placement,
+            Some(client::Placement::Vulkan | client::Placement::Composite)
+        ) {
+            return Err("--nariq requires auto or cpu placement.");
+        }
+        no_mmproj = true;
+    } else {
+        bonsai25_variant.get_or_insert(client::Bonsai25Variant::Pq2);
     }
     let canary_launch = match (canary_executable, canary_model) {
         (None, None) => None,
@@ -554,13 +541,6 @@ fn configuration_for_family(
     if (tts_quantization.is_some() || tts_threads.is_some()) && tts_launch.is_none() {
         return Err("TTS quantization and thread settings require an owned native TTS service.");
     }
-    let bonsai25_variant = if bonsai25_variant.is_some() {
-        bonsai25_variant
-    } else if native_engine {
-        Some(client::Bonsai25Variant::Pq2)
-    } else {
-        None
-    };
     let config = client::Config {
         broker: broker.ok_or("A broker executable is required.")?,
         data: data.ok_or("A provisioned data directory is required.")?,
@@ -574,7 +554,7 @@ fn configuration_for_family(
         no_residual_direction,
         no_mmproj,
         bonsai25_variant,
-        native_engine,
+        nariq_variant,
         native_row_workers,
         prompt_reuse,
         prompt_reuse_checkpoints,
@@ -906,8 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn original_pq2_selection_rejects_conflicts_and_preserves_engine_and_adapter() -> io::Result<()>
-    {
+    fn native_model_selection_rejects_conflicts_and_preserves_representations() -> io::Result<()> {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -952,23 +931,41 @@ mod tests {
             vec!["--bonsai-2-5", "invalid"],
             vec!["--bonsai-2-5", "pq2", "--bonsai-2-5", "ptq1"],
             vec!["--publisher-engine", "--bonsai-2-5", "pq2"],
+            vec!["--nariq"],
+            vec!["--nariq", "invalid"],
+            vec!["--nariq", "2.0bpw", "--nariq", "3.0bpw"],
+            vec!["--nariq", "2.5bpw", "--bonsai-2-5", "pq2"],
+            vec!["--nariq", "2.5bpw", "--placement", "vulkan"],
+            vec!["--nariq", "2.5bpw", "--placement", "composite"],
         ] {
             let mut rejected = base.clone();
             rejected.extend(bad.into_iter().map(OsString::from));
             assert!(configuration(rejected).is_err());
+        }
+        for (flag, expected) in [
+            ("2.0bpw", crate::client::NariqVariant::Bpw2_0),
+            ("2.5bpw", crate::client::NariqVariant::Bpw2_5),
+            ("3.0bpw", crate::client::NariqVariant::Bpw3_0),
+        ] {
+            let mut valid = base.clone();
+            valid.extend(["--nariq", flag, "--placement", "cpu"].map(OsString::from));
+            let config = configuration(valid).map_err(io::Error::other)?;
+            assert_eq!(config.nariq_variant, Some(expected));
+            assert!(config.bonsai25_variant.is_none());
+            assert!(config.no_mmproj);
         }
         fs::remove_file(broker)?;
         fs::remove_dir(directory)?;
         Ok(())
     }
 
-    fn assert_runtime_defaults_and_rollback(args: &[OsString]) -> io::Result<()> {
+    fn assert_runtime_defaults(args: &[OsString]) -> io::Result<()> {
         let default = configuration(args.to_vec()).map_err(io::Error::other)?;
         assert_eq!(
             default.bonsai25_variant,
             Some(crate::client::Bonsai25Variant::Pq2)
         );
-        assert!(default.native_engine);
+        assert!(default.nariq_variant.is_none());
         assert!(!default.require_broker_pipe);
         assert_eq!(default.native_row_workers, 4);
         assert_eq!(default.prompt_reuse, crate::client::PromptReuse::Disabled);
@@ -1201,13 +1198,7 @@ mod tests {
         }
         let mut publisher = args.to_vec();
         publisher.push("--publisher-engine".into());
-        let rollback = configuration(publisher).map_err(io::Error::other)?;
-        assert!(!rollback.native_engine);
-        assert_eq!(rollback.native_row_workers, 1);
-        assert!(rollback.bonsai25_variant.is_none());
-        publisher = args.to_vec();
-        publisher.extend(["--publisher-engine", "--prompt-reuse", "latest"].map(OsString::from));
-        assert!(configuration(publisher).is_err());
+        assert!(configuration(publisher).is_err_and(|error| error.contains("has been retired")));
         for first in ["--native-engine", "--publisher-engine"] {
             for second in ["--native-engine", "--publisher-engine"] {
                 let mut rejected = args.to_vec();
@@ -1237,7 +1228,7 @@ mod tests {
             OsString::from("--evidence-directory"),
             directory.clone().into_os_string(),
         ];
-        assert_runtime_defaults_and_rollback(&args)?;
+        assert_runtime_defaults(&args)?;
         let mut native = args.clone();
         native.push("--native-engine".into());
         assert!(configuration(native.clone()).is_ok_and(|config| {
@@ -1303,8 +1294,6 @@ mod tests {
         let mut missing_rows = native.clone();
         missing_rows.push("--native-row-workers".into());
         assert!(configuration(missing_rows).is_err());
-        let rust = configuration(native.clone()).map_err(io::Error::other)?;
-        assert!(rust.native_engine);
         let mut duplicate_native = native.clone();
         duplicate_native.push("--native-engine".into());
         assert!(configuration(duplicate_native).is_err());

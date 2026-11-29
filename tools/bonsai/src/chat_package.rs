@@ -463,6 +463,8 @@ fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
                 | "NoSpeechModels"
                 | "NoTts"
                 | "NoDaisyRoseLora"
+                | "NoMmproj"
+                | "NariqVariant"
                 | "Bonsai25Variant"
                 | "NativeEngine"
                 | "RequireBrokerPipe"
@@ -486,6 +488,9 @@ fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
         ) {
             return Err(format!("Unsupported installed launch option: {name}"));
         }
+    }
+    if options.get("NativeEngine").and_then(Value::as_bool) == Some(false) {
+        return Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into());
     }
     let directory = PathBuf::from(
         package["Directory"]
@@ -728,6 +733,8 @@ mod tests {
             json!({
                 "NoSpeechModels": true,
                 "NativeEngine": true,
+                "NariqVariant": "2.0bpw",
+                "NoMmproj": true,
                 "RequireBrokerPipe": true,
                 "NativeRowWorkers": 4,
                 "NoDaisyRoseLora": true,
@@ -741,6 +748,8 @@ mod tests {
             }),
         )?;
         assert_eq!(native["NativeEngine"], true);
+        assert_eq!(native["NariqVariant"], "2.0bpw");
+        assert_eq!(native["NoMmproj"], true);
         assert_eq!(native["RequireBrokerPipe"], true);
         assert_eq!(native["NativeRowWorkers"], 4);
         assert_eq!(native["NoDaisyRoseLora"], true);
@@ -751,6 +760,10 @@ mod tests {
         assert_eq!(native["DraftMax"], 6);
         assert_eq!(native["CpuFamily"], "x2");
         assert_eq!(native["Placement"], "cpu");
+        assert_eq!(
+            launch_options(&package, json!({"NativeEngine": false})),
+            Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into())
+        );
         for legacy in ["UseRepackedPtq1", "UseAbliterateLora", "NoAbliterateLora"] {
             assert!(launch_options(&package, json!({ legacy: true })).is_err());
         }

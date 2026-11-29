@@ -344,7 +344,7 @@ fn fixture(name: &str) -> crate::Result<Fixture> {
     let request = json!({
         "DataDirectory": root.join("data"), "RepositoryRoot": root.join("repository"),
         "WorkingDirectory": working, "ChatPath": root.join("chat.exe"),
-        "BrokerPath": root.join("broker.exe"), "NativeEngine": false,
+        "BrokerPath": root.join("broker.exe"),
     });
     Ok(Fixture {
         root,
@@ -505,8 +505,8 @@ fn value_after(arguments: &[OsString], option: &str) -> crate::Result<OsString> 
 }
 
 #[test]
-fn development_default_and_explicit_rollback_survive_deferred_preparation() -> crate::Result<()> {
-    for native in [None, Some(true), Some(false)] {
+fn native_defaults_survive_deferred_preparation_and_retired_options_reject() -> crate::Result<()> {
+    for native in [None, Some(true)] {
         for workers in [None, Some(1)] {
             let mut fixture = fixture("development-default")?;
             let object = fixture.request.as_object_mut().ok_or("Expected request.")?;
@@ -518,8 +518,7 @@ fn development_default_and_explicit_rollback_survive_deferred_preparation() -> c
                 object.insert("NativeRowWorkers".into(), json!(workers));
             }
             object.insert("NoSpeechModels".into(), json!(true));
-            let selected_native = native.unwrap_or(true);
-            let selected_workers = workers.unwrap_or(if selected_native { 4 } else { 1 });
+            let selected_workers = workers.unwrap_or(4);
             let worker_argument = selected_workers.to_string();
             let mut recorder = Recorder::new(fixture.root.clone());
             launch_pending(
@@ -533,7 +532,7 @@ fn development_default_and_explicit_rollback_survive_deferred_preparation() -> c
             let serialized: Value =
                 serde_json::from_slice(&fs::read(request_path).map_err(|error| error.to_string())?)
                     .map_err(|error| error.to_string())?;
-            assert_eq!(serialized["NativeEngine"], selected_native);
+            assert_eq!(serialized["NativeEngine"], true);
             assert_eq!(serialized["NativeRowWorkers"], selected_workers);
             assert!(serialized.get("UseRepackedPtq1").is_none());
             assert!(serialized.get("UseAbliterateLora").is_none());
@@ -547,61 +546,58 @@ fn development_default_and_explicit_rollback_survive_deferred_preparation() -> c
                     .iter()
                     .filter(|arg| arg.as_str() == Some("--native-engine"))
                     .count(),
-                usize::from(selected_native)
+                1
             );
             assert_eq!(
                 arguments
                     .iter()
                     .filter(|arg| arg.as_str() == Some("--publisher-engine"))
                     .count(),
-                usize::from(!selected_native)
+                0
             );
             assert!(
                 arguments
                     .array_windows::<2>()
                     .any(|args| args[0] == "--native-row-workers" && args[1] == worker_argument)
             );
-            if selected_native {
-                assert!(
-                    arguments
-                        .array_windows::<2>()
-                        .any(|args| args[0] == "--bonsai-2-5" && args[1] == "pq2")
-                );
-                assert!(
-                    arguments
-                        .array_windows::<2>()
-                        .any(|args| args[0] == "--cpu-prefill-tokens" && args[1] == "16")
-                );
-                assert!(
-                    arguments
-                        .array_windows::<2>()
-                        .any(|args| args[0] == "--cpu-prefill-gdn" && args[1] == "wy-f32")
-                );
-                assert!(
-                    arguments
-                        .array_windows::<2>()
-                        .any(|args| args[0] == "--prompt-reuse"
-                            && args[1] == "prompt-end-and-latest")
-                );
-                assert!(!arguments.iter().any(|arg| arg == "--use-original-pq2"));
-                assert!(!arguments.iter().any(|arg| arg == "--use-abliterate-lora"));
-            } else {
-                assert!(!arguments.iter().any(|arg| arg == "--use-original-pq2"));
-                assert!(!arguments.iter().any(|arg| arg == "--bonsai-2-5"));
-                assert!(!arguments.iter().any(|arg| arg == "--cpu-prefill-tokens"));
-                assert!(!arguments.iter().any(|arg| arg == "--cpu-prefill-gdn"));
-                assert!(!arguments.iter().any(|arg| arg == "--prompt-reuse"));
-            }
+            assert!(
+                arguments
+                    .array_windows::<2>()
+                    .any(|args| args[0] == "--bonsai-2-5" && args[1] == "pq2")
+            );
+            assert!(
+                arguments
+                    .array_windows::<2>()
+                    .any(|args| args[0] == "--cpu-prefill-tokens" && args[1] == "16")
+            );
+            assert!(
+                arguments
+                    .array_windows::<2>()
+                    .any(|args| args[0] == "--cpu-prefill-gdn" && args[1] == "wy-f32")
+            );
+            assert!(
+                arguments
+                    .array_windows::<2>()
+                    .any(|args| args[0] == "--prompt-reuse" && args[1] == "prompt-end-and-latest")
+            );
+            assert!(!arguments.iter().any(|arg| arg == "--use-original-pq2"));
+            assert!(!arguments.iter().any(|arg| arg == "--use-abliterate-lora"));
             assert_eq!(
                 recorder
                     .events
                     .iter()
                     .filter(|event| matches!(event, Event::Inference(_)))
                     .count(),
-                usize::from(selected_native)
+                1
             );
         }
     }
+    let mut fixture = fixture("retired-publisher")?;
+    fixture.request["NativeEngine"] = json!(false);
+    assert_eq!(
+        plan(fixture.request).err().as_deref(),
+        Some(PUBLISHER_ENGINE_RETIRED)
+    );
     Ok(())
 }
 
@@ -1029,8 +1025,9 @@ fn ordinary_startup_only_prepares_owned_services_and_creates_independent_keys() 
     let fixture = fixture("owned")?;
     let mut recorder = Recorder::new(fixture.root.clone());
     execute(plan(fixture.request)?, &mut recorder, &fixture.working)?;
+    assert!(matches!(recorder.events.first(), Some(Event::Inference(_))));
     assert_eq!(
-        &recorder.events[..4],
+        &recorder.events[1..5],
         &[
             Event::Models("All".into(), false),
             Event::Native("All".into(), false),
@@ -1046,9 +1043,9 @@ fn ordinary_startup_only_prepares_owned_services_and_creates_independent_keys() 
         value_after(arguments, "--tts-key-file")?
     );
     assert!(!arguments.iter().any(|value| value == "--use-repacked-ptq1"));
-    assert!(!arguments.iter().any(|value| value == "--native-engine"));
-    assert!(arguments.iter().any(|value| value == "--publisher-engine"));
-    assert_eq!(value_after(arguments, "--native-row-workers")?, "1");
+    assert!(arguments.iter().any(|value| value == "--native-engine"));
+    assert!(!arguments.iter().any(|value| value == "--publisher-engine"));
+    assert_eq!(value_after(arguments, "--native-row-workers")?, "4");
     assert_eq!(value_after(arguments, "--tts-quantization")?, "Q8_0");
     assert_eq!(
         value_after(arguments, "--tts-voice-model")?,
@@ -1069,7 +1066,8 @@ fn explicit_speech_files_and_text_only_never_build_or_download_speech() -> crate
         }
         let mut recorder = Recorder::new(fixture.root.clone());
         execute(plan(fixture.request)?, &mut recorder, &fixture.working)?;
-        assert_eq!(recorder.events.len(), 1);
+        assert_eq!(recorder.events.len(), 2);
+        assert!(matches!(recorder.events.first(), Some(Event::Inference(_))));
         let (_, arguments, _) = recorder.launch()?;
         assert!(
             !arguments
@@ -1105,8 +1103,9 @@ fn one_owned_service_does_not_prepare_the_other_engine() -> crate::Result<()> {
         };
         let mut recorder = Recorder::new(fixture.root.clone());
         execute(plan(fixture.request)?, &mut recorder, &fixture.working)?;
-        assert_eq!(recorder.events[0], Event::Models(expected.into(), false));
-        assert_eq!(recorder.events[1], Event::Native(expected.into(), false));
+        assert!(matches!(recorder.events.first(), Some(Event::Inference(_))));
+        assert_eq!(recorder.events[1], Event::Models(expected.into(), false));
+        assert_eq!(recorder.events[2], Event::Native(expected.into(), false));
         assert_eq!(
             recorder
                 .events
@@ -1181,10 +1180,10 @@ fn missing_app_selection_and_force_build_reach_build_owners() -> crate::Result<(
     let mut recorder = Recorder::new(fixture.root.clone());
     execute(plan(fixture.request)?, &mut recorder, &fixture.working)?;
     assert_eq!(
-        recorder.events[1],
+        recorder.events[2],
         Event::Apps(vec!["bonsai-chat".into()], true)
     );
-    assert_eq!(recorder.events[2], Event::Native("All".into(), true));
+    assert_eq!(recorder.events[3], Event::Native("All".into(), true));
     let (chat, arguments, _) = recorder.launch()?;
     assert_eq!(chat, fixture.root.join("built-chat.exe"));
     assert_eq!(
@@ -1402,8 +1401,8 @@ fn automatic_setup_accepts_fresh_data_and_preserves_every_explicit_model_choice(
     fixture.request["NoSpeechModels"] = json!(true);
     fixture.request["PreparationStage"] = json!("model");
     assert!(!data.exists());
-    for native in [false, true] {
-        fixture.request["NativeEngine"] = json!(native);
+    for variant in ["pq2", "ptq1"] {
+        fixture.request["Bonsai25Variant"] = json!(variant);
         let mut recorder = Recorder::new(fixture.root.clone());
         execute(
             plan(fixture.request.clone())?,
@@ -1414,26 +1413,23 @@ fn automatic_setup_accepts_fresh_data_and_preserves_every_explicit_model_choice(
         assert_eq!(recorder.artifact_requests.len(), 1);
         let setup = &recorder.artifact_requests[0];
         assert_eq!(setup["DataDirectory"], json!(data));
-        assert_eq!(setup["NativeEngine"], native);
+        assert_eq!(setup["Bonsai25Variant"], variant);
         assert!(setup.get("LockPath").is_none());
         let (_, arguments, _) = recorder.launch()?;
-        assert_eq!(
+        assert!(
             arguments
                 .iter()
-                .any(|argument| argument == "--native-engine"),
-            native
+                .any(|argument| argument == "--native-engine")
         );
-        assert_eq!(
-            arguments
+        assert!(
+            !arguments
                 .iter()
-                .any(|argument| argument == "--publisher-engine"),
-            !native
+                .any(|argument| argument == "--publisher-engine")
         );
-        assert_eq!(
+        assert!(
             arguments
                 .array_windows::<2>()
-                .any(|args| args[0] == "--bonsai-2-5" && args[1] == "pq2"),
-            native
+                .any(|args| args[0] == "--bonsai-2-5" && args[1] == variant)
         );
     }
     fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
@@ -1442,8 +1438,8 @@ fn automatic_setup_accepts_fresh_data_and_preserves_every_explicit_model_choice(
 #[test]
 fn automatic_setup_failure_never_hands_off_to_broker_or_speech() -> crate::Result<()> {
     let mut fixture = fixture("automatic-setup-failure")?;
-    for native in [false, true] {
-        fixture.request["NativeEngine"] = json!(native);
+    for variant in ["pq2", "ptq1"] {
+        fixture.request["Bonsai25Variant"] = json!(variant);
         let mut recorder = Recorder::new(fixture.root.clone());
         recorder.artifact_error = Some("Model download interrupted; partial retained.");
         let result = execute(
@@ -1531,35 +1527,31 @@ fn build_failure_and_nonzero_app_exit_remain_errors() -> crate::Result<()> {
 fn graphics_backend_selection_is_explicit_and_scoped_to_the_chat_child() -> crate::Result<()> {
     let fixture = fixture("graphics-backend")?;
     for backend in [None, Some("dx12"), Some("vulkan"), Some("gl")] {
-        for native in [true, false] {
-            let mut request = fixture.request.clone();
-            request["NativeEngine"] = json!(native);
-            if let Some(backend) = backend {
-                request["GraphicsBackend"] = json!(backend);
-            }
-            let plan = plan(request)?;
-            let mut recorder = Recorder::new(fixture.root.clone());
-            launch_pending(
-                plan.request,
-                &mut recorder,
-                &fixture.working,
-                &fixture.root.join("tools.exe"),
-            )?;
-            let (_, arguments, _) = recorder.launch()?;
-            let startup = PathBuf::from(value_after(arguments, "--startup-request")?);
-            let serialized: Value =
-                serde_json::from_slice(&fs::read(startup).map_err(|error| error.to_string())?)
-                    .map_err(|error| error.to_string())?;
-            assert_eq!(serialized["GraphicsBackend"], json!(backend));
-            assert_eq!(serialized["NativeEngine"], native);
-            let expected: BTreeMap<String, String> = backend
-                .map(|value| (String::from("WGPU_BACKEND"), String::from(value)))
-                .into_iter()
-                .collect();
-            assert!(recorder.events.iter().any(|event| {
-                matches!(event, Event::Launch(_, _, _, environment) if environment == &expected)
-            }));
+        let mut request = fixture.request.clone();
+        if let Some(backend) = backend {
+            request["GraphicsBackend"] = json!(backend);
         }
+        let plan = plan(request)?;
+        let mut recorder = Recorder::new(fixture.root.clone());
+        launch_pending(
+            plan.request,
+            &mut recorder,
+            &fixture.working,
+            &fixture.root.join("tools.exe"),
+        )?;
+        let (_, arguments, _) = recorder.launch()?;
+        let startup = PathBuf::from(value_after(arguments, "--startup-request")?);
+        let serialized: Value =
+            serde_json::from_slice(&fs::read(startup).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        assert_eq!(serialized["GraphicsBackend"], json!(backend));
+        let expected: BTreeMap<String, String> = backend
+            .map(|value| (String::from("WGPU_BACKEND"), String::from(value)))
+            .into_iter()
+            .collect();
+        assert!(recorder.events.iter().any(|event| {
+            matches!(event, Event::Launch(_, _, _, environment) if environment == &expected)
+        }));
     }
     Ok(())
 }
@@ -1845,25 +1837,21 @@ fn sandbox_preflight_stops_before_downloads_and_formats_reboot_and_update_guidan
         std::io::ErrorKind::Unsupported,
         "native PSEC containment: API set is not implemented",
     );
-    let reboot = sandbox_preflight_error(&unsupported, true, true);
+    let reboot = sandbox_preflight_error(&unsupported, true);
     assert!(reboot.contains("Windows sandbox"));
     assert!(reboot.contains("restart is pending"));
     assert!(reboot.contains("No model files were downloaded"));
 
-    let offline = sandbox_preflight_error(&unsupported, true, false);
+    let offline = sandbox_preflight_error(&unsupported, false);
     assert!(offline.contains("PSEC 1.1"));
     assert!(offline.contains("Windows Update"));
     assert!(!offline.contains("loopback"));
-
-    let loopback = sandbox_preflight_error(&unsupported, false, false);
-    assert!(loopback.contains("container-hosted loopback"));
-    assert!(loopback.contains("Windows Update"));
 
     let env_error = std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
         "sandbox launch rejects inherited credential environment variables",
     );
-    let env_message = sandbox_preflight_error(&env_error, false, false);
+    let env_message = sandbox_preflight_error(&env_error, false);
     assert!(env_message.contains("inherited service credentials"));
 
     struct FailingSandbox(Recorder);
@@ -1985,12 +1973,7 @@ fn nariq_chat_request_validates_conflicts_and_wires_arguments_with_daisyrose() -
     }
 
     let mut req: Request = serde_json::from_value(fixture.request).map_err(|e| e.to_string())?;
-    req.native_engine = true;
     req.nariq_variant = Some(bonsai_cpu_policy::NariqVariant::Bpw2_5);
-    req.native_engine = false;
-    assert!(req.validate_native_runtime(None).is_err());
-
-    req.native_engine = true;
     let daisy = fixture.root.join("daisyrose.gguf");
     req.daisyrose_lora = Some(daisy);
     req.validate_native_runtime(None)?;

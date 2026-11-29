@@ -1,40 +1,21 @@
-//! First-run Swift artifacts bound to the same immutable policy as the broker.
+//! First-run model artifacts bound to the same immutable policy as the broker.
 
 use super::{Request, external};
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::{Value, json};
 use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
-
-const SWIFT: &str = include_str!("../../../../config/swift-assessment.lock.json");
-
-static SWIFT_LOCK: OnceLock<crate::Result<Value>> = OnceLock::new();
-
-fn cached_json(
-    cache: &'static OnceLock<crate::Result<Value>>,
-    raw: &str,
-) -> crate::Result<&'static Value> {
-    cache
-        .get_or_init(|| serde_json::from_str(raw).map_err(|error| error.to_string()))
-        .as_ref()
-        .map_err(Clone::clone)
-}
 
 pub(super) struct Model {
     pub(super) path: PathBuf,
     pub(super) bytes: u64,
     pub(super) sha256: String,
-    pub(super) url: Option<String>,
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> crate::Result<&'a str> {
-    value[key]
-        .as_str()
-        .ok_or_else(|| format!("Missing compiled Swift setup identity: {key}."))
+    pub(super) url: String,
 }
 
 pub(super) fn model(request: &Request) -> crate::Result<Model> {
@@ -44,43 +25,18 @@ pub(super) fn model(request: &Request) -> crate::Result<Model> {
             path: selected.path,
             bytes: selected.bytes,
             sha256: selected.sha256,
-            url: Some(selected.url),
+            url: selected.url,
         });
     }
-    if let Some(variant) = request.effective_bonsai25_variant() {
-        let selected =
-            bonsai_cpu_policy::bonsai25_model_artifact(&request.data_directory, variant)?;
-        return Ok(Model {
-            path: selected.path,
-            bytes: selected.bytes,
-            sha256: selected.sha256,
-            url: Some(selected.url),
-        });
-    }
-    let lock = cached_json(&SWIFT_LOCK, SWIFT)?;
-    let pin = bonsai_cpu_policy::select_artifact(
-        lock,
-        bonsai_cpu_policy::Profile::SwiftPq2Assessment,
-        false,
-        None,
-    )?;
-    let source = &lock["model"];
-    let filename = text(&pin, "Filename")?;
+    let variant = request
+        .effective_bonsai25_variant()
+        .ok_or("Missing native model selection.")?;
+    let selected = bonsai_cpu_policy::bonsai25_model_artifact(&request.data_directory, variant)?;
     Ok(Model {
-        path: request
-            .data_directory
-            .join("models")
-            .join(text(source, "revision")?)
-            .join(filename),
-        bytes: pin["Bytes"]
-            .as_u64()
-            .ok_or("Missing compiled Swift model length.")?,
-        sha256: text(&pin, "Sha256")?.into(),
-        url: Some(format!(
-            "https://huggingface.co/{}/resolve/{}/{filename}",
-            source["repository"].as_str().unwrap_or_default(),
-            source["revision"].as_str().unwrap_or_default(),
-        )),
+        path: selected.path,
+        bytes: selected.bytes,
+        sha256: selected.sha256,
+        url: selected.url,
     })
 }
 
@@ -155,7 +111,7 @@ pub(super) fn status(
 }
 
 fn preflight(data: &Path, model: &Model, model_exists: bool) -> crate::Result<()> {
-    if model_exists || model.url.is_none() {
+    if model_exists {
         return Ok(());
     }
     #[cfg(windows)]
@@ -203,41 +159,6 @@ pub(super) fn kind(request: &Request) -> crate::Result<&'static str> {
     })
 }
 
-fn publisher(request: &Request, working: &Path, kind: &str) -> crate::Result<()> {
-    runtime_status(
-        working,
-        kind,
-        crate::startup_download::RepairActivity::Publishing,
-        None,
-    )?;
-    // Portable packages do not carry a checkout. Materialize only the compiled
-    // lock for the existing strict provisioner, then remove this private scratch.
-    let path = working.join(format!(
-        "chat-swift-lock-{}.json",
-        crate::startup_process::unique()
-    ));
-    external(&path)?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| error.to_string())?;
-    file.write_all(SWIFT.as_bytes())
-        .map_err(|error| error.to_string())?;
-    drop(file);
-    let result = crate::provision::prepare_chat_runtime_observed(
-        json!({
-            "operation":"engine", "dataDirectory":request.data_directory,
-            "workingDirectory":working, "lockPath":path,
-        }),
-        &mut |phase, artifact| runtime_status(working, kind, phase, artifact),
-    );
-    let cleanup = fs::remove_file(&path);
-    result.map_err(|error| format!("The publisher runtime could not be prepared in {}: {error}. Select Retry setup after fixing the reported problem.", request.data_directory.display()))?;
-    cleanup.map_err(|error| error.to_string())?;
-    Ok(())
-}
-
 fn prepare_cached_or_receive(
     url: &str,
     path: &Path,
@@ -265,26 +186,21 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
     } else {
         "first-run"
     };
-    if !request.native_engine {
-        publisher(request, working, kind)?;
-    }
     let mmproj = request
         .requests_vision()
-        .then(|| bonsai_cpu_policy::swift_mmproj_artifact(&request.data_directory))
+        .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
         .transpose()?;
-    let daisyrose =
-        (request.native_engine && !request.no_daisyrose_lora && request.daisyrose_lora.is_none())
-            .then(|| {
-                bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-                    &request.data_directory,
-                    &selected.sha256,
-                )
-            })
-            .transpose()?
-            .flatten()
-            .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
-    let residual_direction = (request.native_engine
-        && !request.no_residual_direction
+    let daisyrose = (!request.no_daisyrose_lora && request.daisyrose_lora.is_none())
+        .then(|| {
+            bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
+                &request.data_directory,
+                &selected.sha256,
+            )
+        })
+        .transpose()?
+        .flatten()
+        .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
+    let residual_direction = (!request.no_residual_direction
         && request.residual_direction.is_none())
     .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
     .transpose()?;
@@ -324,7 +240,6 @@ pub(super) fn prepare(request: &Request, working: &Path) -> crate::Result<()> {
                 })
             })
         },
-        |path, bytes, _hash| crate::startup_download::verify_length(path, bytes),
     )
 }
 
@@ -333,7 +248,6 @@ fn prepare_weights(
     request: &Request,
     working: &Path,
     receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
-    verify: impl FnMut(&Path, u64, &str) -> crate::Result<()>,
 ) -> crate::Result<()> {
     let selected = model(request)?;
     let model_exists = selected.path.exists();
@@ -344,21 +258,19 @@ fn prepare_weights(
     };
     let mmproj = request
         .requests_vision()
-        .then(|| bonsai_cpu_policy::swift_mmproj_artifact(&request.data_directory))
+        .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
         .transpose()?;
-    let daisyrose =
-        (request.native_engine && !request.no_daisyrose_lora && request.daisyrose_lora.is_none())
-            .then(|| {
-                bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-                    &request.data_directory,
-                    &selected.sha256,
-                )
-            })
-            .transpose()?
-            .flatten()
-            .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
-    let residual_direction = (request.native_engine
-        && !request.no_residual_direction
+    let daisyrose = (!request.no_daisyrose_lora && request.daisyrose_lora.is_none())
+        .then(|| {
+            bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
+                &request.data_directory,
+                &selected.sha256,
+            )
+        })
+        .transpose()?
+        .flatten()
+        .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
+    let residual_direction = (!request.no_residual_direction
         && request.residual_direction.is_none())
     .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
     .transpose()?;
@@ -372,7 +284,6 @@ fn prepare_weights(
         daisyrose.as_ref(),
         residual_direction.as_ref(),
         receive,
-        verify,
     )
 }
 
@@ -411,36 +322,18 @@ fn prepare_weights_with(
     daisyrose: Option<&bonsai_cpu_policy::DaisyRoseLoraArtifact>,
     residual_direction: Option<&bonsai_cpu_policy::ResidualProjectionArtifact>,
     mut receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
-    mut verify: impl FnMut(&Path, u64, &str) -> crate::Result<()>,
 ) -> crate::Result<()> {
     preflight(&request.data_directory, selected, model_exists)?;
-    if let Some(url) = selected.url.as_deref() {
-        emit_checking_status_unless_cached(
-            working,
-            "model",
-            "Checking Swift model files…",
-            kind,
-            &selected.path,
-            selected.bytes,
-        )?;
-        receive(url, &selected.path, selected.bytes, &selected.sha256, working)
-            .map_err(|error| format!("Swift model setup failed at {}: {error}. Check the internet connection, free storage and folder permissions, then select Retry setup. Partial downloads are kept for resume.", selected.path.display()))?;
-    } else {
-        status(
-            working,
-            "model",
-            "Checking Swift model files…",
-            kind,
-            "checking",
-            Some((&selected.path, selected.bytes)),
-        )?;
-        verify(&selected.path, selected.bytes, &selected.sha256).map_err(|error| {
-            format!(
-                "The selected model export at {} could not be verified: {error}.",
-                selected.path.display()
-            )
-        })?;
-    }
+    emit_checking_status_unless_cached(
+        working,
+        "model",
+        "Checking model files…",
+        kind,
+        &selected.path,
+        selected.bytes,
+    )?;
+    receive(&selected.url, &selected.path, selected.bytes, &selected.sha256, working)
+        .map_err(|error| format!("Model setup failed at {}: {error}. Check the internet connection, free storage and folder permissions, then select Retry setup. Partial downloads are kept for resume.", selected.path.display()))?;
     if let Some(mmproj) = mmproj {
         emit_checking_status_unless_cached(
             working,
@@ -457,7 +350,6 @@ fn prepare_weights_with(
         artifact.default_enabled
             && artifact.has_remote_source()
             && artifact.base_model_sha256 == selected.sha256
-            && request.native_engine
             && !request.no_daisyrose_lora
             && request.daisyrose_lora.is_none()
     }) {
@@ -483,11 +375,9 @@ fn prepare_weights_with(
             )
         })?;
     }
-    if let Some(direction) = residual_direction.filter(|_| {
-        request.native_engine
-            && !request.no_residual_direction
-            && request.residual_direction.is_none()
-    }) {
+    if let Some(direction) = residual_direction
+        .filter(|_| !request.no_residual_direction && request.residual_direction.is_none())
+    {
         emit_checking_status_unless_cached(
             working,
             "residual-direction",
@@ -551,7 +441,7 @@ fn artifact_status(
 ) -> crate::Result<()> {
     use crate::startup_download::RepairActivity;
     let name = match stage {
-        "model" => "Swift model",
+        "model" => "model",
         "mmproj" => "vision projector",
         "daisyrose-lora" => "DaisyRose adapter",
         "residual-direction" => "Orca direction file",
@@ -587,43 +477,19 @@ mod tests {
     use crate::chat_launch::SpeculationType;
 
     #[test]
-    fn setup_model_identity_matches_swift_policy_and_never_downloads_ptq1() -> crate::Result<()> {
+    fn setup_model_identity_defaults_to_bonsai25_pq2() -> crate::Result<()> {
         let data = std::env::temp_dir().join("Bonsai-setup-model-pin-only");
-        let mut request: Request = serde_json::from_value(json!({
+        let request: Request = serde_json::from_value(json!({
             "DataDirectory":data,"RepositoryRoot":data.join("source"),
         }))
         .map_err(|error| error.to_string())?;
-        let default_b25 = model(&request)?;
-        assert_eq!(
-            default_b25.bytes,
-            bonsai_cpu_policy::Bonsai25Variant::Pq2.weight_bytes()
-        );
-        assert_eq!(
-            default_b25.sha256,
-            bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256()
-        );
-        assert!(
-            default_b25
-                .path
-                .ends_with("Ternary-Bonsai-2.5-27B-PQ2_0.gguf")
-        );
-
-        request.native_engine = false;
-        let pq2 = model(&request)?;
-        assert_eq!(pq2.bytes, 7_206_168_928);
-        assert_eq!(
-            pq2.sha256,
-            "5912bb739217cf25b4283a098c7b893d9baff36bdf2e72d3dbf4cb999d5633d5"
-        );
-        assert!(pq2.path.ends_with(
-            "models/a3bdac086bbb6b04d87d0108d18943b5f63868f7/Swift-Bonsai-2-PQ2_0.gguf"
-        ));
-        assert_eq!(
-            pq2.url.as_deref(),
-            Some(
-                "https://huggingface.co/ukisai/Swift-Bonsai-2-GGUF/resolve/a3bdac086bbb6b04d87d0108d18943b5f63868f7/Swift-Bonsai-2-PQ2_0.gguf"
-            )
-        );
+        let variant = bonsai_cpu_policy::Bonsai25Variant::Pq2;
+        let selected = model(&request)?;
+        let pinned = bonsai_cpu_policy::bonsai25_model_artifact(&data, variant)?;
+        assert_eq!(selected.path, pinned.path);
+        assert_eq!(selected.bytes, pinned.bytes);
+        assert_eq!(selected.sha256, pinned.sha256);
+        assert_eq!(selected.url, pinned.url);
         Ok(())
     }
 
@@ -664,15 +530,10 @@ mod tests {
             request.no_mmproj = no_mmproj;
             request.validate_native_runtime(None)?;
             let mut received = Vec::new();
-            prepare_weights(
-                &request,
-                &working,
-                |url, path, bytes, hash, _| {
-                    received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
-                    Ok(())
-                },
-                |_, _, _| Err("Native setup must use verified download preparation.".into()),
-            )?;
+            prepare_weights(&request, &working, |url, path, bytes, hash, _| {
+                received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
+                Ok(())
+            })?;
             let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
             let expected_count = 2 + usize::from(expect_mmproj);
             assert_eq!(received.len(), expected_count);
@@ -680,7 +541,7 @@ mod tests {
             assert_eq!(received[0].2, selected.bytes);
             assert_eq!(received[0].3, selected.sha256);
             if expect_mmproj {
-                let expected = bonsai_cpu_policy::swift_mmproj_artifact(&data)?;
+                let expected = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
                 assert_eq!(received[1].1, expected.path);
                 assert_eq!(received[1].2, expected.bytes);
                 assert_eq!(received[1].3, expected.sha256);
@@ -695,15 +556,10 @@ mod tests {
             }
         }
         let mut count = 0;
-        let error = prepare_weights(
-            &request()?,
-            &working,
-            |_, _, _, _, _| {
-                count += 1;
-                Err("Synthetic interrupted download".into())
-            },
-            |_, _, _| Ok(()),
-        )
+        let error = prepare_weights(&request()?, &working, |_, _, _, _, _| {
+            count += 1;
+            Err("Synthetic interrupted download".into())
+        })
         .err()
         .ok_or("Download failure was ignored.")?;
         assert!(error.contains("Synthetic interrupted download"));
@@ -735,15 +591,10 @@ mod tests {
         // Unpinned default downloads zero DaisyRose files and provisions the pinned Orca direction unless opted out.
         let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
         let mut default_received = Vec::new();
-        prepare_weights(
-            &request,
-            &working,
-            |_url, path, _bytes, _hash, _| {
-                default_received.push(path.to_owned());
-                Ok(())
-            },
-            |_, _, _| Ok(()),
-        )?;
+        prepare_weights(&request, &working, |_url, path, _bytes, _hash, _| {
+            default_received.push(path.to_owned());
+            Ok(())
+        })?;
         assert_eq!(
             default_received,
             vec![selected.path.clone(), expected_dir.path.clone()]
@@ -751,15 +602,10 @@ mod tests {
 
         request.no_residual_direction = true;
         default_received.clear();
-        prepare_weights(
-            &request,
-            &working,
-            |_url, path, _bytes, _hash, _| {
-                default_received.push(path.to_owned());
-                Ok(())
-            },
-            |_, _, _| Ok(()),
-        )?;
+        prepare_weights(&request, &working, |_url, path, _bytes, _hash, _| {
+            default_received.push(path.to_owned());
+            Ok(())
+        })?;
         assert_eq!(default_received, vec![selected.path.clone()]);
         request.no_residual_direction = false;
 
@@ -805,7 +651,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 2);
         assert_eq!(received[1].0, promoted.url);
@@ -830,7 +675,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 1);
 
@@ -851,7 +695,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 1);
 
@@ -871,7 +714,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 1);
 
@@ -892,7 +734,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 1);
 
@@ -914,7 +755,6 @@ mod tests {
                     Ok(())
                 }
             },
-            |_, _, _| Ok(()),
         )
         .err()
         .ok_or("Expected DaisyRose setup failure.")?;
@@ -948,7 +788,7 @@ mod tests {
         assert_eq!(selected.path, pinned_nariq.path);
         assert_eq!(selected.bytes, pinned_nariq.bytes);
         assert_eq!(selected.sha256, pinned_nariq.sha256);
-        assert_eq!(selected.url.as_deref(), Some(pinned_nariq.url.as_str()));
+        assert_eq!(selected.url, pinned_nariq.url);
 
         let daisy_lock = json!({
             "schemaVersion": 1,
@@ -990,7 +830,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received.len(), 2);
         assert_eq!(received[0].0, pinned_nariq.url);
@@ -1027,7 +866,7 @@ mod tests {
         assert_eq!(selected.path, pinned_b25.path);
         assert_eq!(selected.bytes, pinned_b25.bytes);
         assert_eq!(selected.sha256, pinned_b25.sha256);
-        assert_eq!(selected.url.as_deref(), Some(pinned_b25.url.as_str()));
+        assert_eq!(selected.url, pinned_b25.url);
 
         let daisy_lock = json!({
             "schemaVersion": 1,
@@ -1052,7 +891,7 @@ mod tests {
         });
         let promoted =
             bonsai_cpu_policy::daisyrose_lora_artifact_from_lock(&data, &daisy_lock.to_string())?;
-        let mmproj = bonsai_cpu_policy::swift_mmproj_artifact(&data)?;
+        let mmproj = bonsai_cpu_policy::bonsai25_mmproj_artifact(&data)?;
         let mut received = Vec::new();
         prepare_weights_with(
             &request,
@@ -1067,7 +906,6 @@ mod tests {
                 received.push((url.to_owned(), path.to_owned(), bytes, hash.to_owned()));
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         // Bonsai 2.5 downloads model + mmproj (foreign DaisyRose skipped).
         assert_eq!(received.len(), 2);
@@ -1182,7 +1020,6 @@ mod tests {
                 received += 1;
                 Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         assert_eq!(received, 1);
         let progress: Value = serde_json::from_slice(
@@ -1199,7 +1036,7 @@ mod tests {
         status(
             &working,
             "model",
-            "Checking Swift model files…",
+            "Checking model files…",
             "first-run",
             "checking",
             Some((&cached_file, 6)),

@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 keywords = ["chat", "windows", "native", "llm", "rust"]
 categories = ["gui"]
-description = "Native Rust desktop chat for the local Swift Bonsai 2 broker"
+description = "Native Rust desktop chat for the local Bonsai broker"
 
 [dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }

@@ -64,7 +64,6 @@ const MAX_ERROR_BODY: usize = 256;
 const READ_SIZE: usize = 8192;
 const EVIDENCE_PREFIX: &str = "Protected credentials and technical evidence: ";
 const RUNNING_MEMORY_MESSAGE: &str = "Swift stopped because its running memory requirements were no longer met. Close other apps, then select Retry model. Completed conversation turns remain in memory.";
-const PUBLISHER_INIT_FAILURE_MESSAGE: &str = "The publisher CPU runtime failed Windows initialization (0xC0000142). Retry model repeats that runtime choice. Copy any conversation or drafts you want to keep before closing. Close this app and relaunch bonsai-tools chat with --native-engine to try the experimental Rust runtime, preserving your DataDirectory and the same model and adapter options.";
 const LOCAL_CONNECTION_CLOSED: &str = "The connection to the model on this computer closed before a complete reply was received. The cause was not reported.";
 const CONTEXT_LIMIT_MESSAGE: &str = "This conversation and the selected output cap do not fit within the model's selected context limit. Choose a smaller output cap or start a new conversation, then send again.";
 const REQUEST_LIMIT_MESSAGE: &str = "This conversation is too large for the local model's request limit. Shorten the message or start a new conversation, then send again.";
@@ -454,6 +453,32 @@ impl Bonsai25Variant {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NariqVariant {
+    Bpw2_0,
+    Bpw2_5,
+    Bpw3_0,
+}
+
+impl NariqVariant {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Bpw2_0 => "2.0bpw",
+            Self::Bpw2_5 => "2.5bpw",
+            Self::Bpw3_0 => "3.0bpw",
+        }
+    }
+
+    pub(crate) fn from_cli(value: &str) -> Option<Self> {
+        match value {
+            "2.0bpw" => Some(Self::Bpw2_0),
+            "2.5bpw" => Some(Self::Bpw2_5),
+            "3.0bpw" => Some(Self::Bpw3_0),
+            _ => None,
+        }
+    }
+}
+
 /// Fixed development launch inputs; paths and keys have no debug representation.
 #[derive(Clone)]
 #[expect(
@@ -473,7 +498,7 @@ pub(crate) struct Config {
     pub(crate) no_residual_direction: bool,
     pub(crate) no_mmproj: bool,
     pub(crate) bonsai25_variant: Option<Bonsai25Variant>,
-    pub(crate) native_engine: bool,
+    pub(crate) nariq_variant: Option<NariqVariant>,
     pub(crate) native_row_workers: u8,
     pub(crate) prompt_reuse: PromptReuse,
     pub(crate) prompt_reuse_checkpoints: Option<u8>,
@@ -989,10 +1014,8 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
                 }
             }
             Err(Failure::Stopped) => {
-                // On the publisher rollback engine (without in-place `/reset`),
-                // the owned Job has confirmed teardown after a response stop;
-                // restart a fresh warm attempt automatically without surfacing
-                // a model failure or waiting for manual Retry.
+                // A stop outside an active turn reaches the worker teardown.
+                // Resume with a fresh Job after the previous Job confirms exit.
                 if notify(&events, Event::Restarting).is_err() {
                     return;
                 }
@@ -1039,7 +1062,6 @@ pub(crate) fn run(config: Config, commands: Receiver<Command>, events: EventSend
 
 fn retry_guidance(message: &str) -> String {
     if message == RUNNING_MEMORY_MESSAGE
-        || message == PUBLISHER_INIT_FAILURE_MESSAGE
         || NON_RETRYABLE_STARTUP_MESSAGES.contains(&message)
         || NATIVE_IDENTITY_GUIDANCE
             .iter()
@@ -1133,20 +1155,12 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     if config.no_mmproj {
         arguments.push("--no-mmproj".into());
     }
-    if let Some(variant) = config.bonsai25_variant {
+    if let Some(variant) = config.nariq_variant {
+        arguments.extend(["--nariq".into(), variant.name().into()]);
+    } else if let Some(variant) = config.bonsai25_variant {
         arguments.extend(["--bonsai-2-5".into(), variant.name().into()]);
     }
-    arguments.push(
-        if config.native_engine {
-            "--native-engine"
-        } else {
-            "--publisher-engine"
-        }
-        .into(),
-    );
-    if config.native_engine {
-        arguments.push("--reset-on-cancel".into());
-    }
+    arguments.extend(["--native-engine".into(), "--reset-on-cancel".into()]);
     arguments.extend([
         "--native-row-workers".into(),
         match config.native_row_workers {
@@ -1234,7 +1248,7 @@ fn broker_spec(config: &Config, shutdown_directory: &Path) -> ToolProcessSpec {
     }
     arguments.extend([
         "--profile".into(),
-        "swift-pq2-assessment".into(),
+        "native-chat".into(),
         "--data-directory".into(),
         config.data.as_os_str().to_owned(),
         "--evidence-parent".into(),
@@ -1244,7 +1258,7 @@ fn broker_spec(config: &Config, shutdown_directory: &Path) -> ToolProcessSpec {
         "--backend-port".into(),
         config.backend_port.to_string().into(),
         "--max-waiting".into(),
-        if config.native_engine { "1" } else { "0" }.into(),
+        "1".into(),
         "--owner-shutdown-directory".into(),
         shutdown_directory.as_os_str().to_owned(),
     ]);
@@ -1355,7 +1369,7 @@ fn serve_broker(
                     residual_projection,
                     cognitive,
                     cognitive_controls,
-                    reset_on_cancel: config.native_engine,
+                    reset_on_cancel: true,
                     system_appendix,
                     turn_appendix,
                     search_conversations,
@@ -1421,7 +1435,6 @@ fn serve_broker(
                     outcome,
                     events,
                     commands,
-                    config.native_engine,
                 )?;
             }
             Ok(Command::Retry) | Err(RecvTimeoutError::Timeout) => {}
@@ -1483,7 +1496,7 @@ fn wait_ready(
             .is_some()
         {
             let diagnostic = read_bounded_file(stderr_path, MAX_HEAD).unwrap_or_default();
-            return Err(startup_failure(&diagnostic, config.native_engine));
+            return Err(startup_failure(&diagnostic));
         }
         if Instant::now() >= until {
             return Err(Failure::Message(
@@ -1544,34 +1557,40 @@ fn model_verification_message(diagnostic: &str) -> Option<&'static str> {
     {
         return None;
     }
-    diagnostic.lines().find_map(|line| match line {
-        "Selected model verification failed: reason=missing, representation=original." => Some(
-            "The selected Swift model file is missing from this app's data directory. Close and reopen Swift to download it automatically. If setup needs another attempt, select Retry setup.",
-        ),
-        "Selected model verification failed: reason=storage, representation=original." => Some(
-            "Swift cannot safely read the selected model file. Close any program moving or writing it, and check that the app's data directory is an accessible local folder without links or redirects. Close and reopen Swift to retry setup.",
-        ),
-        "Selected model verification failed: reason=identity, representation=original." => Some(
-            "The selected Swift model did not pass its size and integrity checks. Close and reopen Swift so setup can download a verified replacement. Your saved conversations are kept.",
-        ),
-        "Selected model verification failed: reason=missing, representation=ptq1." => Some(
-            "The explicitly selected PTQ1 model export is missing from the app's data directory. Restore the verified current-weight PTQ1 export, or close and relaunch Swift with the original model selection. Setup will not substitute a different model.",
-        ),
-        "Selected model verification failed: reason=storage, representation=ptq1." => Some(
-            "Swift cannot safely read the explicitly selected PTQ1 model export. Close any program moving or writing it, and check the data directory's permissions and local storage path. Reopen Swift to check the same selected export again.",
-        ),
-        "Selected model verification failed: reason=identity, representation=ptq1." => Some(
-            "The explicitly selected PTQ1 export did not pass its size and integrity checks. Restore the verified current-weight PTQ1 export, or close and relaunch Swift with the original model selection. Setup will not replace it with another model.",
-        ),
-        "Selected model verification failed: reason=configuration, representation=original."
-        | "Selected model verification failed: reason=configuration, representation=ptq1." => Some(
-            "This app could not apply its selected model configuration. Reopen the complete official application download and retry setup. Your model and conversation data remain separate from the executable.",
-        ),
-        "Selected model verification failed: reason=cancelled, representation=original."
-        | "Selected model verification failed: reason=cancelled, representation=ptq1." => Some(
-            "Model verification was cancelled. Close and reopen Swift when you want to continue setup.",
-        ),
-        _ => None,
+    diagnostic.lines().find_map(|line| {
+        let failure = if let Some(detail) =
+            line.strip_prefix("Selected Bonsai 2.5 model verification failed: variant=")
+        {
+            let (variant, failure) = detail.split_once(", reason=")?;
+            Bonsai25Variant::from_cli(variant)?;
+            failure
+        } else {
+            let detail = line.strip_prefix("Selected NariQ model verification failed: variant=")?;
+            let (variant, failure) = detail.split_once(", reason=")?;
+            NariqVariant::from_cli(variant)?;
+            failure
+        };
+        match failure {
+            "missing, error=Path." => Some(
+                "The selected model file is missing from this app's data directory. Close and reopen Swift to download it automatically. If setup needs another attempt, select Retry setup.",
+            ),
+            "storage, error=Path." => Some(
+                "Swift cannot safely read the selected model file. Close any program moving or writing it, and check that the app's data directory is an accessible local folder without links or redirects. Close and reopen Swift to retry setup.",
+            ),
+            "identity, error=Identity." => Some(
+                "The selected model did not pass its size and integrity checks. Close and reopen Swift so setup can download a verified replacement. Your saved conversations are kept.",
+            ),
+            "configuration, error=Configuration."
+            | "configuration, error=Archive."
+            | "configuration, error=Installation."
+            | "configuration, error=Architecture." => Some(
+                "This app could not apply its selected model configuration. Reopen the complete official application download and retry setup. Your model and conversation data remain separate from the executable.",
+            ),
+            "cancelled, error=Cancelled." => Some(
+                "Model verification was cancelled. Close and reopen Swift when you want to continue setup.",
+            ),
+            _ => None,
+        }
     })
 }
 
@@ -1589,27 +1608,20 @@ fn native_identity_message(diagnostic: &str) -> Option<&'static str> {
     })
 }
 
-fn startup_failure(diagnostic: &[u8], native_engine: bool) -> Failure {
+fn startup_failure(diagnostic: &[u8]) -> Failure {
     let text = String::from_utf8_lossy(diagnostic);
     if let Some(message) = model_verification_message(&text) {
         return Failure::Message(message);
     }
-    if native_engine && let Some(message) = native_identity_message(&text) {
+    if let Some(message) = native_identity_message(&text) {
         return Failure::Message(message);
     }
-    if native_engine
-        && text.lines().any(|line| {
+    if text.lines().any(|line| {
             line == "Development backend launch failed: NativeRuntime."
                 || line == "Development backend launch failed: NativeRuntime. Provision the pinned Rust runtime with bonsai-tools provision, operation inference, using the same dataDirectory."
         })
     {
         Failure::NativeRuntime
-    } else if !native_engine
-        && text.lines().any(|line| {
-            line == "Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000142"
-        })
-    {
-        Failure::Message(PUBLISHER_INIT_FAILURE_MESSAGE)
     } else if text.contains("SandboxEnvironment") {
         Failure::Message(
             "The model sandbox rejected inherited service credentials. Restart the app from a terminal or app session without service credentials in its parent environment.",
@@ -1617,10 +1629,10 @@ fn startup_failure(diagnostic: &[u8], native_engine: bool) -> Failure {
     } else if text.contains("SandboxUnavailable") {
         if text.contains("Windows Update restart is pending") {
             Failure::Message(SANDBOX_REBOOT_PENDING_MESSAGE)
-        } else if native_engine && !text.contains("container-hosted loopback") {
-            Failure::Message(SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE)
-        } else {
+        } else if text.contains("container-hosted loopback") {
             Failure::Message(SANDBOX_UNAVAILABLE_LOOPBACK_MESSAGE)
+        } else {
+            Failure::Message(SANDBOX_UNAVAILABLE_OFFLINE_MESSAGE)
         }
     } else if text.contains("Sandbox") {
         Failure::Message(
@@ -1636,13 +1648,9 @@ fn startup_failure(diagnostic: &[u8], native_engine: bool) -> Failure {
         Failure::Message(
             "The model's required adapter is missing or failed verification. Close and reopen Swift to check and repair its download automatically. If setup needs another attempt, select Retry setup.",
         )
-    } else if native_engine && text.contains("Artifacts") {
-        Failure::Message(
-            "The selected Swift model could not be verified. Close and reopen Swift to check its downloads and repair setup automatically. If setup fails, select Retry setup or copy its diagnostics. An explicitly selected PTQ1 export must be prepared separately.",
-        )
     } else if text.contains("Artifacts") {
         Failure::Message(
-            "The selected model or publisher CPU runtime could not be verified. Close and reopen Swift to check the selected downloads again. If setup fails, select Retry setup or copy its diagnostics.",
+            "The selected model could not be verified. Close and reopen Swift to check its downloads and repair setup automatically. If setup fails, select Retry setup or copy its diagnostics.",
         )
     } else if text
         .lines()
@@ -1925,7 +1933,6 @@ fn finish_turn(
     outcome: Result<(Message, Completion)>,
     events: &EventSender,
     commands: &Receiver<Command>,
-    in_place_cancel: bool,
 ) -> Result<()> {
     // Buffered parsing and local validation may finish without touching the
     // socket again. Stop takes precedence until this commit boundary.
@@ -1943,11 +1950,7 @@ fn finish_turn(
         }
         Err(Failure::Stopped) => {
             notify(events, Event::Stopping(text.to_owned()))?;
-            if in_place_cancel {
-                notify(events, Event::Stopped)
-            } else {
-                Err(Failure::Stopped)
-            }
+            notify(events, Event::Stopped)
         }
         Err(failure) => {
             let message = match failure {
@@ -2667,7 +2670,7 @@ mod tests {
         startup_failure, wait_for_retry,
     };
 
-    fn publisher_runtime_config() -> Config {
+    fn native_runtime_config() -> Config {
         Config {
             broker: "broker.exe".into(),
             data: "data".into(),
@@ -2681,7 +2684,7 @@ mod tests {
             no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
-            native_engine: false,
+            nariq_variant: None,
             native_row_workers: 1,
             prompt_reuse: super::PromptReuse::Disabled,
             prompt_reuse_checkpoints: None,
@@ -2699,13 +2702,21 @@ mod tests {
     }
 
     #[test]
-    fn kv_cache_and_runtime_choices_preserve_model_adapter_and_publisher_rollback() {
-        let mut config = publisher_runtime_config();
+    fn kv_cache_and_runtime_choices_preserve_model_and_adapter() {
+        let mut config = native_runtime_config();
+        config.nariq_variant = Some(super::NariqVariant::Bpw2_5);
         assert_eq!(
             runtime_arguments(&config),
-            ["--publisher-engine", "--native-row-workers", "1"]
+            [
+                "--nariq",
+                "2.5bpw",
+                "--native-engine",
+                "--reset-on-cancel",
+                "--native-row-workers",
+                "1"
+            ]
         );
-        config.native_engine = true;
+        config.nariq_variant = None;
         config.native_row_workers = 4;
         assert_eq!(
             runtime_arguments(&config),
@@ -2851,7 +2862,7 @@ mod tests {
             no_residual_direction: false,
             no_mmproj: false,
             bonsai25_variant: None,
-            native_engine: true,
+            nariq_variant: None,
             native_row_workers: 4,
             prompt_reuse: super::PromptReuse::Disabled,
             prompt_reuse_checkpoints: None,
@@ -2866,10 +2877,8 @@ mod tests {
             canary: None,
             qwen_tts: None,
         };
-        for publisher in [false, true] {
-            config.native_engine = !publisher;
-            config.require_broker_pipe = !publisher;
-            config.native_row_workers = if publisher { 1 } else { 4 };
+        for require_pipe in [false, true] {
+            config.require_broker_pipe = require_pipe;
             let control = config.evidence.join("private-owner");
             let spec = super::broker_spec(&config, &control);
             let mut expected: Vec<std::ffi::OsString> = runtime_arguments(&config)
@@ -2880,12 +2889,12 @@ mod tests {
                 "--launch-development".into(),
                 "--require-native-sandbox".into(),
             ]);
-            if !publisher {
+            if require_pipe {
                 expected.push("--require-broker-pipe".into());
             }
             expected.extend([
                 "--profile".into(),
-                "swift-pq2-assessment".into(),
+                "native-chat".into(),
                 "--data-directory".into(),
                 config.data.as_os_str().to_owned(),
                 "--evidence-parent".into(),
@@ -2895,7 +2904,7 @@ mod tests {
                 "--backend-port".into(),
                 "8082".into(),
                 "--max-waiting".into(),
-                if publisher { "0" } else { "1" }.into(),
+                "1".into(),
                 "--owner-shutdown-directory".into(),
                 control.into_os_string(),
             ]);
@@ -2958,7 +2967,6 @@ mod tests {
             )),
             &events,
             &commands,
-            true,
         )?;
         let Ok(Event::Committed(mut visible)) = incoming.try_recv() else {
             return Err(Failure::Message("Expected committed history."));
@@ -3042,14 +3050,14 @@ mod tests {
                 Err(Failure::Rejected(_))
             ));
         }
-        let mut with_daisy = publisher_runtime_config();
+        let mut with_daisy = native_runtime_config();
         with_daisy.daisyrose_lora = Some(r"C:\adapters\daisyrose.gguf".into());
         assert!(
             runtime_arguments(&with_daisy)
                 .array_windows()
                 .any(|pair| *pair == ["--daisyrose-lora", r"C:\adapters\daisyrose.gguf"])
         );
-        let mut without_daisy = publisher_runtime_config();
+        let mut without_daisy = native_runtime_config();
         without_daisy.no_daisyrose_lora = true;
         assert!(
             runtime_arguments(&without_daisy)
@@ -3057,14 +3065,14 @@ mod tests {
                 .any(|arg| arg == "--no-daisyrose-lora")
         );
 
-        let mut with_residual = publisher_runtime_config();
+        let mut with_residual = native_runtime_config();
         with_residual.residual_direction = Some(r"C:\adapters\orca-direction.gguf".into());
         assert!(
             runtime_arguments(&with_residual)
                 .array_windows()
                 .any(|pair| *pair == ["--residual-direction", r"C:\adapters\orca-direction.gguf"])
         );
-        let mut without_residual = publisher_runtime_config();
+        let mut without_residual = native_runtime_config();
         without_residual.no_residual_direction = true;
         assert!(
             runtime_arguments(&without_residual)
@@ -3730,75 +3738,25 @@ mod tests {
     #[test]
     fn startup_sandbox_failures_explain_support_and_policy_separately() {
         assert!(
-            matches!(startup_failure(b"Development backend launch failed: SandboxEnvironment.", false),
+            matches!(startup_failure(b"Development backend launch failed: SandboxEnvironment."),
                 Failure::Message(message) if message.contains("parent environment") && !message.contains("Update Windows"))
         );
         assert!(
-            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable.", false),
+            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support with container-hosted loopback is unavailable."),
                 Failure::Message(message) if message.contains("Update Windows") && message.contains("loopback") && super::retry_guidance(message) == message)
         );
         assert!(
-            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable because a Windows Update restart is pending.", true),
+            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable because a Windows Update restart is pending."),
                 Failure::Message(message) if message.contains("pending restart") && message.contains("Restart Windows") && super::retry_guidance(message) == message)
         );
         assert!(
-            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable on this Windows build.", true),
+            matches!(startup_failure(b"Development backend launch failed: SandboxUnavailable. Native Windows sandbox support (PSEC 1.1) is unavailable on this Windows build."),
                 Failure::Message(message) if message.contains("PSEC 1.1") && message.contains("Windows updates") && !message.contains("loopback") && super::retry_guidance(message) == message)
         );
         assert!(
-            matches!(startup_failure(b"Development backend launch failed: Sandbox.", false),
+            matches!(startup_failure(b"Development backend launch failed: Sandbox."),
                 Failure::Message(message) if message.contains("required policy") && message.contains("diagnostics"))
         );
-    }
-
-    #[test]
-    fn publisher_runtime_initialization_failure_offers_explicit_native_relaunch()
-    -> Result<(), Failure> {
-        let diagnostic = b"Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000142\r\nDevelopment backend launch failed: Backend.\r\nsynthetic-private-backend-detail\r\n";
-        let Failure::Message(message) = startup_failure(diagnostic, false) else {
-            return Err(Failure::Message(
-                "Missing publisher initialization guidance",
-            ));
-        };
-        assert!(message.contains("publisher CPU runtime"));
-        assert!(message.contains("Windows initialization (0xC0000142)"));
-        assert!(message.contains("Close this app"));
-        assert!(message.contains("Retry model repeats that runtime choice"));
-        assert!(message.contains("Copy any conversation or drafts"));
-        assert!(message.contains("bonsai-tools chat with --native-engine"));
-        assert!(message.contains("experimental Rust runtime"));
-        assert!(message.contains("DataDirectory"));
-        assert!(message.contains("same model and adapter options"));
-        assert!(!message.contains("synthetic-private-backend-detail"));
-        assert_eq!(super::retry_guidance(message), message);
-        assert_eq!(
-            startup_failure(diagnostic, true),
-            startup_failure(b"Development backend launch failed: Backend.", true)
-        );
-        assert!(
-            matches!(startup_failure(diagnostic, true), Failure::Message(native)
-                if !native.contains("--native-engine") && !native.contains("publisher"))
-        );
-        assert_eq!(
-            startup_failure(b"Development backend launch failed: Memory.", true),
-            Failure::Memory
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn startup_initialization_guidance_requires_the_exact_fixed_marker() {
-        let generic = startup_failure(b"Development backend launch failed: Backend.", false);
-        for diagnostic in [
-            "Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000005\n",
-            "Native backend startup failure: stage=native-identity, error=Backend, process=exited-0xC0000142\n",
-            "Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xc0000142\n",
-            "prefix Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000142\n",
-            "Native backend startup failure: stage=authenticated-readiness, error=Backend, process=exited-0xC0000142 suffix\n",
-            "Development backend launch failed: Backend. 0xC0000142\n",
-        ] {
-            assert_eq!(startup_failure(diagnostic.as_bytes(), false), generic);
-        }
     }
 
     #[test]
@@ -3808,11 +3766,11 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            startup_failure(b"Development backend launch failed: Memory.", false),
+            startup_failure(b"Development backend launch failed: Memory."),
             Failure::Memory
         );
         let Failure::Message(message) =
-            startup_failure(b"Development backend launch failed: Adapter.", false)
+            startup_failure(b"Development backend launch failed: Adapter.")
         else {
             return Err(Failure::Message("Missing adapter startup guidance"));
         };
@@ -3826,40 +3784,57 @@ mod tests {
     #[test]
     fn model_verification_guidance_distinguishes_fixed_reasons_and_selected_exports()
     -> Result<(), Failure> {
-        for (reason, selection, expected) in [
-            ("missing", "original", "model file is missing"),
-            ("storage", "original", "cannot safely read"),
-            ("identity", "original", "size and integrity checks"),
-            ("missing", "ptq1", "PTQ1 model export is missing"),
-            ("storage", "ptq1", "cannot safely read"),
-            ("identity", "ptq1", "PTQ1 export did not pass"),
-            ("configuration", "original", "model configuration"),
-            ("cancelled", "original", "verification was cancelled"),
+        for (model, selection, failure, expected) in [
+            (
+                "Bonsai 2.5",
+                "pq2",
+                "missing, error=Path.",
+                "model file is missing",
+            ),
+            (
+                "Bonsai 2.5",
+                "pq2",
+                "storage, error=Path.",
+                "cannot safely read",
+            ),
+            (
+                "Bonsai 2.5",
+                "ptq1",
+                "identity, error=Identity.",
+                "size and integrity checks",
+            ),
+            (
+                "NariQ",
+                "2.5bpw",
+                "configuration, error=Configuration.",
+                "model configuration",
+            ),
+            (
+                "NariQ",
+                "3.0bpw",
+                "cancelled, error=Cancelled.",
+                "verification was cancelled",
+            ),
         ] {
             let diagnostic = format!(
-                "Selected model verification failed: reason={reason}, representation={selection}.\r\nSelected model verifier error: Path.\r\nDevelopment backend launch failed: Artifacts.\r\nsynthetic-private-backend-detail\r\n"
+                "Selected {model} model verification failed: variant={selection}, reason={failure}\r\nDevelopment backend launch failed: Artifacts.\r\nsynthetic-private-backend-detail\r\n"
             );
-            for native_engine in [true, false] {
-                let Failure::Message(message) =
-                    startup_failure(diagnostic.as_bytes(), native_engine)
-                else {
-                    return Err(Failure::Message(
-                        "Model failure lost its actionable message",
-                    ));
-                };
-                assert!(message.contains(expected));
-                assert!(!message.contains("synthetic-private-backend-detail"));
-                assert!(!message.contains("bonsai-tools"));
-                assert!(!message.contains("config/"));
-            }
+            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
+                return Err(Failure::Message(
+                    "Model failure lost its actionable message",
+                ));
+            };
+            assert!(message.contains(expected));
+            assert!(!message.contains("synthetic-private-backend-detail"));
+            assert!(!message.contains("bonsai-tools"));
+            assert!(!message.contains("config/"));
         }
         Ok(())
     }
 
     #[test]
     fn model_verification_guidance_requires_complete_known_lines_and_artifact_failure() {
-        const MARKER: &str =
-            "Selected model verification failed: reason=missing, representation=original.";
+        const MARKER: &str = "Selected Bonsai 2.5 model verification failed: variant=pq2, reason=missing, error=Path.";
         for diagnostic in [
             MARKER.to_owned(),
             format!("{MARKER}\nDevelopment backend launch failed: Memory."),
@@ -3871,7 +3846,7 @@ mod tests {
             ),
             format!(
                 "{}\nDevelopment backend launch failed: Artifacts.",
-                MARKER.replace("original", "unknown")
+                MARKER.replace("pq2", "unknown")
             ),
         ] {
             assert_eq!(super::model_verification_message(&diagnostic), None);
@@ -3912,14 +3887,8 @@ mod tests {
             "Development backend launch failed: NativeRuntime.",
             "Development backend launch failed: NativeRuntime. Provision the pinned Rust runtime with bonsai-tools provision, operation inference, using the same dataDirectory.",
         ] {
-            assert_eq!(
-                startup_failure(line.as_bytes(), true),
-                Failure::NativeRuntime
-            );
-            assert_ne!(
-                startup_failure(line.as_bytes(), false),
-                Failure::NativeRuntime
-            );
+            assert_eq!(startup_failure(line.as_bytes()), Failure::NativeRuntime);
+            assert_ne!(startup_failure(line.as_bytes()), Failure::NativeRuntime);
         }
         for diagnostic in [
             "compiler warning: Development backend launch failed: NativeRuntime.",
@@ -3927,13 +3896,13 @@ mod tests {
             "Development backend launch failed: Artifacts.",
         ] {
             assert_ne!(
-                startup_failure(diagnostic.as_bytes(), true),
+                startup_failure(diagnostic.as_bytes()),
                 Failure::NativeRuntime
             );
         }
         assert!(matches!(
-            startup_failure(b"Development backend launch failed: Artifacts.", true),
-            Failure::Message(message) if message.starts_with("The selected Swift model")
+            startup_failure(b"Development backend launch failed: Artifacts."),
+            Failure::Message(message) if message.starts_with("The selected model")
         ));
     }
 
@@ -3969,11 +3938,11 @@ mod tests {
             images: super::Arc::default(),
         }];
         assert_eq!(
-            startup_failure(b"Development backend launch failed: Memory.", false),
+            startup_failure(b"Development backend launch failed: Memory."),
             Failure::Memory
         );
         assert!(matches!(
-            startup_failure(b"Development backend launch failed: Artifacts.", false),
+            startup_failure(b"Development backend launch failed: Artifacts."),
             Failure::Message(_)
         ));
         assert!(commands.send(Command::NewChat).is_ok());
@@ -4065,7 +4034,6 @@ mod tests {
                 Err(failure),
                 &events,
                 &commands,
-                true,
             );
             assert_eq!(
                 result.is_ok(),
@@ -4108,7 +4076,6 @@ mod tests {
             )),
             &events,
             &commands,
-            true,
         )?;
         assert_eq!(history.len(), 4);
         assert_eq!(history[2].content.as_ref(), "Reviewed task");
@@ -4212,7 +4179,6 @@ mod tests {
             Err(super::request_byte_limit()),
             &events,
             &commands,
-            true,
         )?;
         assert_eq!(serialize_request(&history, 1024, false, None)?, original);
         assert!(matches!(
@@ -4766,7 +4732,7 @@ mod tests {
             let diagnostic = format!(
                 "Native backend startup failure: stage=native-identity, error=Backend, process=running\r\nNative identity verification failed: reason={reason}.\r\nDevelopment backend launch failed: Backend.\r\nsynthetic-private-detail\r\n"
             );
-            let Failure::Message(message) = startup_failure(diagnostic.as_bytes(), true) else {
+            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
                 return Err(Failure::Message(
                     "Native identity failure lost its actionable message",
                 ));
@@ -4780,10 +4746,10 @@ mod tests {
             assert!(!guidance.contains("Select Retry model"));
             assert!(seen.insert(message));
 
-            let generic = startup_failure(diagnostic.as_bytes(), false);
+            let generic = startup_failure(diagnostic.as_bytes());
             assert_eq!(
                 generic,
-                startup_failure(b"Development backend launch failed: Backend.", false)
+                startup_failure(b"Development backend launch failed: Backend.")
             );
         }
         assert_eq!(seen.len(), reasons.len());
@@ -4805,7 +4771,7 @@ mod tests {
     #[test]
     fn startup_policy_path_credentials_and_arguments_failures_give_specific_guidance()
     -> Result<(), Failure> {
-        let generic = startup_failure(b"Development backend launch failed: Backend.", true);
+        let generic = startup_failure(b"Development backend launch failed: Backend.");
         let cases = [
             ("Policy", "launch policy rejected"),
             ("Path", "links or redirects"),
@@ -4815,23 +4781,19 @@ mod tests {
         for (variant, expected) in cases {
             let diagnostic =
                 format!("synthetic preamble\r\nDevelopment backend launch failed: {variant}.\r\n");
-            for native_engine in [true, false] {
-                let Failure::Message(message) =
-                    startup_failure(diagnostic.as_bytes(), native_engine)
-                else {
-                    return Err(Failure::Message(
-                        "Deterministic startup failure lost its actionable message",
-                    ));
-                };
-                assert!(message.contains(expected));
-                assert!(message.contains("Completed conversation turns remain in memory."));
-                let guidance = super::retry_guidance(message);
-                assert_eq!(guidance, message);
-                assert!(!guidance.contains("Select Retry model"));
-                assert_ne!(Failure::Message(message), generic);
-            }
+            let Failure::Message(message) = startup_failure(diagnostic.as_bytes()) else {
+                return Err(Failure::Message(
+                    "Deterministic startup failure lost its actionable message",
+                ));
+            };
+            assert!(message.contains(expected));
+            assert!(message.contains("Completed conversation turns remain in memory."));
+            let guidance = super::retry_guidance(message);
+            assert_eq!(guidance, message);
+            assert!(!guidance.contains("Select Retry model"));
+            assert_ne!(Failure::Message(message), generic);
             let prefixed = format!("note: Development backend launch failed: {variant}.\n");
-            assert_eq!(startup_failure(prefixed.as_bytes(), true), generic);
+            assert_eq!(startup_failure(prefixed.as_bytes()), generic);
         }
         Ok(())
     }

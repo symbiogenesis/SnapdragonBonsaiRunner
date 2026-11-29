@@ -3,6 +3,8 @@
 mod instance;
 mod setup;
 
+pub(crate) const PUBLISHER_ENGINE_RETIRED: &str = "Swift Bonsai 2 publisher-engine launch has been retired. Use the native Bonsai 2.5 launch or a verified previous release.";
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -418,7 +420,7 @@ impl Request {
     const fn effective_bonsai25_variant(&self) -> Option<bonsai_cpu_policy::Bonsai25Variant> {
         if let Some(variant) = self.bonsai25_variant {
             Some(variant)
-        } else if self.native_engine && self.nariq_variant.is_none() {
+        } else if self.nariq_variant.is_none() {
             Some(bonsai_cpu_policy::Bonsai25Variant::Pq2)
         } else {
             None
@@ -483,13 +485,12 @@ impl Request {
     ) -> u8 {
         match self.native_row_workers {
             Some(workers) => workers,
-            None if self.native_engine => match self.cpu_family {
+            None => match self.cpu_family {
                 Some(explicit) => explicit.default_native_row_workers(),
                 None => bonsai_cpu_policy::hardware::SnapdragonFamily::default_native_row_workers(
                     family,
                 ),
             },
-            None => 1,
         }
     }
 
@@ -497,46 +498,29 @@ impl Request {
         &mut self,
         family: Option<bonsai_cpu_policy::hardware::SnapdragonFamily>,
     ) -> crate::Result<()> {
-        let workers = self.native_row_workers_for_family(family);
-        if !matches!(workers, 1 | 4 | 8 | 12) || (workers != 1 && !self.native_engine) {
-            return Err(
-                "NativeRowWorkers must be 1, 4, 8 or 12; parallel workers require NativeEngine."
-                    .into(),
-            );
+        if !self.native_engine {
+            return Err(PUBLISHER_ENGINE_RETIRED.into());
         }
-        if self.require_broker_pipe && !self.native_engine {
-            return Err("RequireBrokerPipe requires NativeEngine.".into());
+        let workers = self.native_row_workers_for_family(family);
+        if !matches!(workers, 1 | 4 | 8 | 12) {
+            return Err("NativeRowWorkers must be 1, 4, 8 or 12.".into());
         }
         let prompt_reuse_enabled = self.prompt_reuse.is_some_and(PromptReuse::enabled);
-        if prompt_reuse_enabled && !self.native_engine {
-            return Err("PromptReuse requires NativeEngine.".into());
-        }
         if (self.prompt_reuse_checkpoints.is_some() || self.prompt_reuse_checkpoint_bytes.is_some())
-            && (!self.native_engine || !prompt_reuse_enabled)
+            && !prompt_reuse_enabled
         {
             return Err(
-                "PromptReuseCheckpoints and PromptReuseCheckpointBytes require NativeEngine and enabled PromptReuse."
+                "PromptReuseCheckpoints and PromptReuseCheckpointBytes require enabled PromptReuse."
                     .into(),
             );
         }
-        if self.kv_cache.is_some() && !self.native_engine {
-            return Err("KvCache requires NativeEngine.".into());
-        }
-        if let Some(tokens) = self.cpu_prefill_tokens {
-            if !self.native_engine {
-                return Err("CpuPrefillTokens requires NativeEngine.".into());
-            }
-            if !matches!(tokens, 8 | 16 | 32 | 64) {
-                return Err("CpuPrefillTokens must be 8, 16, 32 or 64.".into());
-            }
-        }
-        if self.cpu_prefill_gdn.is_some()
-            && (!self.native_engine || self.cpu_prefill_tokens.is_none())
+        if let Some(tokens) = self.cpu_prefill_tokens
+            && !matches!(tokens, 8 | 16 | 32 | 64)
         {
-            return Err("CpuPrefillGdn requires NativeEngine and CpuPrefillTokens.".into());
+            return Err("CpuPrefillTokens must be 8, 16, 32 or 64.".into());
         }
-        if (self.spec_type.is_some() || self.draft_max.is_some()) && !self.native_engine {
-            return Err("CPU speculation options require NativeEngine.".into());
+        if self.cpu_prefill_gdn.is_some() && self.cpu_prefill_tokens.is_none() {
+            return Err("CpuPrefillGdn requires CpuPrefillTokens.".into());
         }
         if self.draft_max.is_some() && self.spec_type != Some(SpeculationType::Suffix) {
             return Err("DraftMax requires SpecType suffix.".into());
@@ -549,34 +533,19 @@ impl Request {
         {
             return Err("CpuPrefillGdn wy-f32 cannot be combined with SpecType suffix.".into());
         }
-        if self.cpu_family.is_some() && !self.native_engine {
-            return Err("CpuFamily requires NativeEngine.".into());
-        }
-        if self.placement.is_some() && !self.native_engine {
-            return Err("Placement requires NativeEngine.".into());
-        }
         if self.no_daisyrose_lora && self.daisyrose_lora.is_some() {
             return Err("NoDaisyRoseLora cannot be combined with DaisyRoseLora.".into());
         }
         if let Some(path) = &self.daisyrose_lora {
-            if !self.native_engine {
-                return Err("DaisyRoseLora requires NativeEngine.".into());
-            }
             external(path)?;
         }
         if self.no_residual_direction && self.residual_direction.is_some() {
             return Err("NoResidualDirection cannot be combined with ResidualDirection.".into());
         }
         if let Some(path) = &self.residual_direction {
-            if !self.native_engine {
-                return Err("ResidualDirection requires NativeEngine.".into());
-            }
             external(path)?;
         }
         if self.nariq_variant.is_some() {
-            if !self.native_engine {
-                return Err("NariqVariant requires NativeEngine.".into());
-            }
             if self.bonsai25_variant.is_some() {
                 return Err("NariqVariant cannot be combined with Bonsai25Variant.".into());
             }
@@ -589,10 +558,7 @@ impl Request {
                 );
             }
         }
-        if self.bonsai25_variant.is_some() && !self.native_engine {
-            return Err("Bonsai25Variant requires NativeEngine.".into());
-        }
-        if self.native_engine && self.spec_type != Some(SpeculationType::Suffix) {
+        if self.spec_type != Some(SpeculationType::Suffix) {
             if self.prompt_reuse.is_none() {
                 self.prompt_reuse = Some(PromptReuse::PromptEndAndLatest);
             }
@@ -840,10 +806,7 @@ fn prepare_for_host(
         return Err("NoTts cannot be combined with TtsKeyFile.".into());
     }
     validate_paths(&request)?;
-    if request.native_engine
-        && request.nariq_variant.is_none()
-        && request.bonsai25_variant.is_none()
-    {
+    if request.nariq_variant.is_none() && request.bonsai25_variant.is_none() {
         let (profile, options) = request.calibrated_pq2_profile_and_options();
         let cached = cached_bonsai25_variants(&request.data_directory);
         request.bonsai25_variant = Some(bonsai_cpu_policy::select_default_bonsai25_variant(
@@ -922,9 +885,7 @@ trait Operations {
         packages: &[&str],
         working: &Path,
     ) -> crate::Result<Option<Value>> {
-        if request.native_engine {
-            self.inference(request, working)?;
-        }
+        self.inference(request, working)?;
         if packages.is_empty() {
             Ok(None)
         } else {
@@ -962,11 +923,7 @@ fn path_field(value: &Value, key: &str) -> crate::Result<PathBuf> {
 }
 
 #[cfg(any(windows, test))]
-fn sandbox_preflight_error(
-    error: &std::io::Error,
-    offline_only: bool,
-    reboot_pending: bool,
-) -> String {
+fn sandbox_preflight_error(error: &std::io::Error, reboot_pending: bool) -> String {
     if error.kind() == std::io::ErrorKind::InvalidInput {
         "The required native Windows sandbox rejected inherited service credentials in the parent environment. Close Swift and reopen it from a clean app or terminal session without service credentials."
             .to_owned()
@@ -974,13 +931,9 @@ fn sandbox_preflight_error(
         format!(
             "Required Windows sandbox (PSEC 1.1) is unavailable because a Windows Update restart is pending. Restart Windows to finish installing updates, then reopen Swift. No model files were downloaded. ({error})"
         )
-    } else if offline_only {
-        format!(
-            "Required Windows sandbox (PSEC 1.1) is unavailable on this Windows build. Open Settings > Windows Update, install the latest Windows updates, restart Windows, and reopen Swift. No model files were downloaded. ({error})"
-        )
     } else {
         format!(
-            "Required Windows sandbox (PSEC 1.1 with container-hosted loopback) is unavailable on this Windows build. Open Settings > Windows Update, install the latest Windows updates, restart Windows, and reopen Swift. No model files were downloaded. ({error})"
+            "Required Windows sandbox (PSEC 1.1) is unavailable on this Windows build. Open Settings > Windows Update, install the latest Windows updates, restart Windows, and reopen Swift. No model files were downloaded. ({error})"
         )
     }
 }
@@ -998,7 +951,6 @@ impl Operations for Native {
                 bonsai_windows_process::validate_sandbox_environment().map_err(|error| {
                     sandbox_preflight_error(
                         &error,
-                        false,
                         bonsai_windows_process::windows_reboot_pending(),
                     )
                 })?;
@@ -1008,16 +960,9 @@ impl Operations for Native {
             // downloading multi-gigabyte model/runtime artifacts. Cached launches
             // admit the real broker policy once without extra preflight overhead.
             if setup::kind(request)? == "first-run" {
-                let offline_only = request.native_engine;
-                let probe = if offline_only {
-                    bonsai_windows_process::native_sandbox_offline_available()
-                } else {
-                    bonsai_windows_process::native_sandbox_available()
-                };
-                probe.map_err(|error| {
+                bonsai_windows_process::native_sandbox_offline_available().map_err(|error| {
                     sandbox_preflight_error(
                         &error,
-                        offline_only,
                         bonsai_windows_process::windows_reboot_pending(),
                     )
                 })?;
@@ -1107,7 +1052,10 @@ impl Operations for Native {
         packages: &[&str],
         working: &Path,
     ) -> crate::Result<Option<Value>> {
-        if request.native_engine && !packages.is_empty() {
+        if packages.is_empty() {
+            self.inference(request, working)?;
+            Ok(None)
+        } else {
             // The broker build consumes the release lock, not the installed
             // runtime. Neither operation needs the other's output. Join both
             // before handing the broker to the UI; a failure cancels its peer.
@@ -1116,15 +1064,6 @@ impl Operations for Native {
                 || Self.apps(request, packages, working),
             )
             .map(Some)
-        } else {
-            if request.native_engine {
-                self.inference(request, working)?;
-            }
-            if packages.is_empty() {
-                Ok(None)
-            } else {
-                self.apps(request, packages, working).map(Some)
-            }
         }
     }
 
@@ -1291,16 +1230,12 @@ fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
     // The broker discovers its pinned adapter against the selected base.
     if request.no_daisyrose_lora {
         arguments.push("--no-daisyrose-lora".into());
-    } else if request.native_engine
-        && let Some(daisyrose_lora) = &request.daisyrose_lora
-    {
+    } else if let Some(daisyrose_lora) = &request.daisyrose_lora {
         argument(arguments, "--daisyrose-lora", daisyrose_lora);
     }
     if request.no_residual_direction {
         arguments.push("--no-residual-direction".into());
-    } else if request.native_engine
-        && let Some(residual_direction) = &request.residual_direction
-    {
+    } else if let Some(residual_direction) = &request.residual_direction {
         argument(arguments, "--residual-direction", residual_direction);
     }
     if request.no_mmproj || request.nariq_variant.is_some() {
@@ -1311,11 +1246,7 @@ fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
     } else if let Some(variant) = request.effective_bonsai25_variant() {
         argument(arguments, "--bonsai-2-5", variant.as_str());
     }
-    arguments.push(if request.native_engine {
-        "--native-engine".into()
-    } else {
-        "--publisher-engine".into()
-    });
+    arguments.push("--native-engine".into());
     if request.require_broker_pipe {
         arguments.push("--require-broker-pipe".into());
     }
@@ -1499,8 +1430,7 @@ fn prepare_backend(
     } else {
         None
     };
-    let run_inference = request.native_engine
-        && !request.speech_models_only
+    let run_inference = !request.speech_models_only
         && (stage == PreparationStage::All
             || (stage == PreparationStage::Model && app_packages.is_empty()));
     let run_artifacts = stage != PreparationStage::Speech && !request.speech_models_only;
