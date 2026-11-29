@@ -285,7 +285,7 @@ playback. Stop and Escape-to-stop control generation only while the generating
 owner is selected; other conversations show `Queue  ↑` (without Stop) and a
 single background-response notice below the composer, with no duplicate workspace
 banner or return button. Queued messages for the selected conversation appear in a
-compact strip above the composer with `Edit` (when the composer is empty), `×`
+queued-message tray above the composer with `Edit` (when the composer is empty), `×`
 remove, `Clear`, and (when ready) `Send next`, while inactive sidebar rows with
 queued messages show a `N queued` badge. Normal completion (`Finished`) dispatches
 the next queued message automatically; Stop, reply-cap completion (`TokenLimit`),

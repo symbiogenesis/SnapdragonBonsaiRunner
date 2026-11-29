@@ -2335,16 +2335,9 @@ fn queued_messages_strip_edit_remove_clear_sidebar_badge_and_send_next() {
 
         assert_eq!(chat.state().app.queued_messages.len(), 2);
         assert!(chat.get_by_label("2 queued messages").rect().is_positive());
-        assert!(
-            chat.get_by_label("1. Queued via Enter")
-                .rect()
-                .is_positive()
-        );
-        assert!(
-            chat.get_by_label("2. Queued via button")
-                .rect()
-                .is_positive()
-        );
+        assert!(chat.get_by_label("Up next").rect().is_positive());
+        assert!(chat.get_by_label("Queued via Enter").rect().is_positive());
+        assert!(chat.get_by_label("Queued via button").rect().is_positive());
 
         // Edit is disabled while composer has unsent text, and enabled when empty.
         let composer = chat.get_by_role_and_label(egui::Role::MultilineTextInput, "Message");
@@ -2380,11 +2373,7 @@ fn queued_messages_strip_edit_remove_clear_sidebar_badge_and_send_next() {
             .click();
         chat.run();
         assert_eq!(chat.state().app.queued_messages.len(), 1);
-        assert!(
-            chat.get_by_label("1. Queued via Enter")
-                .rect()
-                .is_positive()
-        );
+        assert!(chat.get_by_label("Queued via Enter").rect().is_positive());
 
         let owner = chat.state().app.active_conversation;
         // Stop generation in owner so it is paused with 1 queued message, then
@@ -2425,11 +2414,8 @@ fn queued_messages_strip_edit_remove_clear_sidebar_badge_and_send_next() {
             Ok(Command::RestoreChat(_))
         ));
         assert_eq!(chat.state().app.active_conversation, owner);
-        assert!(
-            chat.get_by_label("1 queued message · Paused")
-                .rect()
-                .is_positive()
-        );
+        assert!(chat.get_by_label("1 queued message").rect().is_positive());
+        assert!(chat.get_by_label("Paused").rect().is_positive());
         chat.get_by_role_and_label(egui::Role::Button, "Send next queued message")
             .click();
         chat.run();

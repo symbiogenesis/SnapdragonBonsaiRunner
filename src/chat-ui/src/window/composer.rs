@@ -111,10 +111,12 @@ impl State {
             && self.model == super::ModelLifecycle::Ready
             && !self.updates_installing();
         let can_edit = self.input.is_empty() && self.draft_attachments.is_empty();
+        let generating = self.model.busy();
         let action = queue::panel(
             ui,
             active,
             &items,
+            generating,
             self.queue_paused,
             can_send_next,
             can_edit,

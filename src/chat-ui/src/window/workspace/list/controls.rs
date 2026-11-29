@@ -75,10 +75,16 @@ impl Row<'_> {
                                 },
                             ))
                         } else if self.queued_count > 0 {
+                            let badge_color = if self.active {
+                                ui.visuals().selection.stroke.color
+                            } else {
+                                ui.visuals().text_color()
+                            };
                             button.right_text(
                                 RichText::new(format!("{} queued", self.queued_count))
-                                    .small()
-                                    .weak(),
+                                    .size(12.0)
+                                    .strong()
+                                    .color(badge_color),
                             )
                         } else {
                             button.right_text(())
