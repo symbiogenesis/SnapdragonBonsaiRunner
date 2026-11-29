@@ -382,7 +382,11 @@ fn residual_projection_preferences(
     };
     ui.label(RichText::new(help.as_ref()).small().weak());
     if available && let Some(prefix) = state.readiness.sha256_prefix.as_deref() {
-        ui.label(RichText::new(format!("Verified direction: {prefix}")).small().weak());
+        ui.label(
+            RichText::new(format!("Verified direction: {prefix}"))
+                .small()
+                .weak(),
+        );
     }
     changed
 }

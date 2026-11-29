@@ -1586,11 +1586,7 @@ impl LaunchConfig {
                 "--residual-direction",
                 residual.path.as_os_str(),
             );
-            push_num(
-                &mut arguments,
-                "--residual-direction-bytes",
-                residual.bytes,
-            );
+            push_num(&mut arguments, "--residual-direction-bytes", residual.bytes);
             push_arg(
                 &mut arguments,
                 "--residual-direction-sha256",
@@ -6808,7 +6804,10 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(no_rp.resolve_residual_projection_selection_with(None, true), None);
+        assert_eq!(
+            no_rp.resolve_residual_projection_selection_with(None, true),
+            None
+        );
 
         let mut plan = swift_plan_for(&data, &key)?;
         plan.enable_residual_projection(crate::launch_policy::ResidualProjectionPlan {

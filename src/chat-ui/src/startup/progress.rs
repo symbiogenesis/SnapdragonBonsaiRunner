@@ -73,7 +73,12 @@ fn status(report: Report, data: &Path) -> Option<Status> {
     if !matches!(report.schema_version, 1 | 2)
         || !matches!(
             report.stage.as_str(),
-            "model" | "adapter" | "mmproj" | "daisyrose-lora" | "residual-direction" | "runtime"
+            "model"
+                | "adapter"
+                | "mmproj"
+                | "daisyrose-lora"
+                | "residual-direction"
+                | "runtime"
                 | "ready"
         )
         || report.message.is_empty()

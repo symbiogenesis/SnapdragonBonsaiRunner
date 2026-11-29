@@ -1343,7 +1343,11 @@ fn native_alternate_profiles_keep_verified_launch_options() -> crate::Result<()>
     let no_dir_args = no_dir_result["Arguments"]
         .as_array()
         .ok_or("Missing launch arguments.")?;
-    assert!(no_dir_args.iter().any(|arg| arg == "--no-residual-direction"));
+    assert!(
+        no_dir_args
+            .iter()
+            .any(|arg| arg == "--no-residual-direction")
+    );
     assert!(!no_dir_args.iter().any(|arg| arg == "--residual-direction"));
     Ok(())
 }

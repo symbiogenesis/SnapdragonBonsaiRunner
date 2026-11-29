@@ -711,15 +711,17 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     assert!(chat.state().app.residual_projection.norm_preserving);
 
     chat.state_mut().app.model = ModelLifecycle::Preparing;
-    chat.state_mut().app.model_event(
-        Event::ResidualProjectionAvailable(client::ResidualProjectionReadiness {
-            available: true,
-            default_enabled: false,
-            default_scale_tenths: 10,
-            default_norm_preserving: true,
-            sha256_prefix: Some("9f3201aa4b1c".to_owned()),
-        }),
-    );
+    chat.state_mut()
+        .app
+        .model_event(Event::ResidualProjectionAvailable(
+            client::ResidualProjectionReadiness {
+                available: true,
+                default_enabled: false,
+                default_scale_tenths: 10,
+                default_norm_preserving: true,
+                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+            },
+        ));
     chat.state_mut().app.model_event(Event::Ready);
     chat.run();
 

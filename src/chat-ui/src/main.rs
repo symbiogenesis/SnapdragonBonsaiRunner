@@ -1356,7 +1356,10 @@ mod tests {
             residual_dir.as_os_str().to_owned(),
         ]);
         let parsed_residual = configuration(with_residual.clone()).map_err(io::Error::other)?;
-        assert_eq!(parsed_residual.residual_direction.as_ref(), Some(&residual_dir));
+        assert_eq!(
+            parsed_residual.residual_direction.as_ref(),
+            Some(&residual_dir)
+        );
         assert!(!parsed_residual.no_residual_direction);
         let mut conflict_residual = with_residual.clone();
         conflict_residual.push("--no-residual-direction".into());

@@ -1804,9 +1804,8 @@ fn parse_on_off(raw: &str) -> Option<bool> {
 }
 
 fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjectionReadiness>> {
-    const ERR: Failure = Failure::Message(
-        "The broker reported an unsupported Orca residual projection status.",
-    );
+    const ERR: Failure =
+        Failure::Message("The broker reported an unsupported Orca residual projection status.");
     parse_unique_complete_line(
         output,
         "Orca residual projection: ",
@@ -3094,8 +3093,14 @@ mod tests {
         )?;
         let residual_req: serde_json::Value = serde_json::from_slice(&residual_req_body)
             .map_err(|_| Failure::Message("invalid residual projection request JSON"))?;
-        assert_eq!(residual_req["residual_projection"]["scale"], serde_json::json!(1.0));
-        assert_eq!(residual_req["residual_projection"]["norm_preserving"], serde_json::json!(true));
+        assert_eq!(
+            residual_req["residual_projection"]["scale"],
+            serde_json::json!(1.0)
+        );
+        assert_eq!(
+            residual_req["residual_projection"]["norm_preserving"],
+            serde_json::json!(true)
+        );
         let omitted_req_body = super::serialize_request_with_options(
             &history,
             &super::ResponseOptions {

@@ -204,7 +204,11 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         prepare_rp(explicit_rp, true, None).err(),
         Some(Rejection::ChatSchema)
     );
-    assert!(prepare_rp(CHAT, false, None)?.get("residual_projection").is_none());
+    assert!(
+        prepare_rp(CHAT, false, None)?
+            .get("residual_projection")
+            .is_none()
+    );
 
     // Configured with default_enabled = false emits 0.0 when omitted and forwards norm_preserving/band when specified.
     let rp_off_default = Some(crate::ResidualProjectionPolicy {

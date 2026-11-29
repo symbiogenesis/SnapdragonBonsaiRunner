@@ -144,13 +144,12 @@ impl State {
     }
 
     pub(super) const fn effective_residual_projection(&self) -> client::ResidualProjectionRequest {
-        let scale = if self.residual_projection.readiness.available
-            && self.residual_projection.enabled
-        {
-            self.residual_projection.scale
-        } else {
-            0.0
-        };
+        let scale =
+            if self.residual_projection.readiness.available && self.residual_projection.enabled {
+                self.residual_projection.scale
+            } else {
+                0.0
+            };
         client::ResidualProjectionRequest {
             scale,
             norm_preserving: self.residual_projection.norm_preserving,

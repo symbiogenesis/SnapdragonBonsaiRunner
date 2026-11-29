@@ -326,7 +326,8 @@ mod tests {
             PINNED_DIRECTION_LOCK.replace(sha, &"A".repeat(64)),
             PINNED_DIRECTION_LOCK.replace("raw.githubusercontent.com", "example.com"),
             PINNED_DIRECTION_LOCK.replace("[0, 2]", "[0, 4]"),
-            PINNED_DIRECTION_LOCK.replace(r#""defaultScaleTenths": 10"#, r#""defaultScaleTenths": 21"#),
+            PINNED_DIRECTION_LOCK
+                .replace(r#""defaultScaleTenths": 10"#, r#""defaultScaleTenths": 21"#),
             PINNED_DIRECTION_LOCK
                 .replace(r#""defaultEnabled": false"#, r#""defaultEnabled": true"#)
                 .replace(r#""defaultScaleTenths": 10"#, r#""defaultScaleTenths": 0"#),
