@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::ptr;
 use windows_sys::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, WPARAM},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         System::{
             LibraryLoader::GetModuleHandleW,
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
@@ -13,9 +13,10 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             BS_DEFPUSHBUTTON, DLGTEMPLATE, DS_CENTER, DS_MODALFRAME, DS_SETFONT, ES_AUTOVSCROLL,
-            ES_MULTILINE, ES_READONLY, GWLP_USERDATA, IDCANCEL, IDOK, MB_ICONERROR, MB_OK,
-            WM_CLOSE, WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU,
-            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            ES_MULTILINE, ES_READONLY, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IDCANCEL, IDOK,
+            IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MB_ICONERROR, MB_OK, SM_CXICON, SM_CXSMICON,
+            SM_CYICON, SM_CYSMICON, WM_CLOSE, WM_COMMAND, WM_INITDIALOG, WM_SETICON, WS_BORDER,
+            WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
     core::w,
@@ -45,6 +46,9 @@ type OpenClipboardFn = unsafe extern "system" fn(HWND) -> i32;
 type EmptyClipboardFn = unsafe extern "system" fn() -> i32;
 type SetClipboardDataFn = unsafe extern "system" fn(u32, HANDLE) -> HANDLE;
 type CloseClipboardFn = unsafe extern "system" fn() -> i32;
+type GetSystemMetricsFn = unsafe extern "system" fn(i32) -> i32;
+type LoadImageWFn = unsafe extern "system" fn(HINSTANCE, *const u16, u32, i32, i32, u32) -> HANDLE;
+type SendMessageWFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 struct User32Api {
     dialog_box_indirect_param_w: DialogBoxIndirectParamWFn,
@@ -57,6 +61,9 @@ struct User32Api {
     empty_clipboard: EmptyClipboardFn,
     set_clipboard_data: SetClipboardDataFn,
     close_clipboard: CloseClipboardFn,
+    get_system_metrics: GetSystemMetricsFn,
+    load_image_w: LoadImageWFn,
+    send_message_w: SendMessageWFn,
     _library: SystemLibrary,
 }
 
@@ -79,6 +86,9 @@ impl User32Api {
             empty_clipboard: load_symbol!(library, c"EmptyClipboard", EmptyClipboardFn),
             set_clipboard_data: load_symbol!(library, c"SetClipboardData", SetClipboardDataFn),
             close_clipboard: load_symbol!(library, c"CloseClipboard", CloseClipboardFn),
+            get_system_metrics: load_symbol!(library, c"GetSystemMetrics", GetSystemMetricsFn),
+            load_image_w: load_symbol!(library, c"LoadImageW", LoadImageWFn),
+            send_message_w: load_symbol!(library, c"SendMessageW", SendMessageWFn),
             _library: library,
         })
     }
@@ -204,6 +214,7 @@ unsafe extern "system" fn dialog_proc(
         // SAFETY: This dialog owns its user-data slot and receives the live Contents
         // pointer only from the synchronous DialogBoxIndirectParamW invocation above.
         let _ = unsafe { (user32.set_window_long_ptr_w)(dialog, GWLP_USERDATA, lparam) };
+        apply_application_icon(user32, dialog);
     }
     // SAFETY: Only WM_INITDIALOG above writes this dialog's private user-data slot.
     let parameter = unsafe { (user32.get_window_long_ptr_w)(dialog, GWLP_USERDATA) };
@@ -244,6 +255,48 @@ unsafe extern "system" fn dialog_proc(
         return 1;
     }
     0
+}
+
+fn apply_application_icon(user32: &User32Api, dialog: HWND) {
+    const APP_ICON_RESOURCE_ID: usize = 1;
+    const {
+        assert!(ICON_BIG == 1 && ICON_SMALL == 0);
+    }
+    // SAFETY: A null name requests this process's module without transferring ownership.
+    let instance = unsafe { GetModuleHandleW(ptr::null()) };
+    if instance.is_null() {
+        return;
+    }
+    let resource_id = ptr::without_provenance::<u16>(APP_ICON_RESOURCE_ID);
+    for (slot, cx_index, cy_index, default_px) in [
+        (1_usize, SM_CXICON, SM_CYICON, 32),
+        (0_usize, SM_CXSMICON, SM_CYSMICON, 16),
+    ] {
+        // SAFETY: Constant system metric index; reads icon width without side effects.
+        let cx = unsafe { (user32.get_system_metrics)(cx_index) };
+        // SAFETY: Constant system metric index; reads icon height without side effects.
+        let cy = unsafe { (user32.get_system_metrics)(cy_index) };
+        let cx = if cx > 0 { cx } else { default_px };
+        let cy = if cy > 0 { cy } else { default_px };
+        // SAFETY: `instance` is this process's module, `resource_id` is ordinal `#1`,
+        // and `LR_SHARED` returns a system-owned handle that needs no destruction.
+        let icon = unsafe {
+            (user32.load_image_w)(
+                instance,
+                resource_id,
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_DEFAULTCOLOR | LR_SHARED,
+            )
+        };
+        if !icon.is_null() {
+            // SAFETY: `dialog` is a live modal HWND on this thread and `icon` is a valid shared HICON.
+            let _ = unsafe {
+                (user32.send_message_w)(dialog, WM_SETICON, slot, icon.addr().cast_signed())
+            };
+        }
+    }
 }
 
 struct Clipboard<'a>(&'a User32Api);
