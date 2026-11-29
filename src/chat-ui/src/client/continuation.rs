@@ -8,8 +8,8 @@
 use super::{
     CONTEXT_LIMIT_MESSAGE, Command, Completion, Event, EventSender, Failure,
     MAX_WIRE_HISTORY_MESSAGES, Message, PromptReuse, RATE_LIMIT_MESSAGE, ResponseOptions, Result,
-    check_commands, combined_turn_text, generate_with_stream_hooks, notify,
-    serialize_request_with_options,
+    check_commands, combined_turn_text, generate_with_stream_hooks,
+    history_window::is_capacity_rejection, notify, serialize_request_with_options,
 };
 use bonsai_windows_process::OwnedProcess;
 use std::{
@@ -922,6 +922,8 @@ struct ContinuationState<'a> {
     stitched_reasoning: String,
     prev_emitted_chunk: String,
     observed_budget_ceiling: Option<u32>,
+    history_rolls_left: u8,
+    history_limited: bool,
     options: &'a ResponseOptions,
     context_tokens: usize,
     prompt_reuse: PromptReuse,
@@ -972,7 +974,7 @@ impl<'a> ContinuationState<'a> {
         self.clamped_budget()
     }
 
-    fn compact_for_serialize_retry(&mut self, cont_prompt: &str) -> Option<u32> {
+    fn compact(&mut self, cont_prompt: &str) -> Option<u32> {
         self.wire_history = compacted_wire_history(
             &self.base_wire_history,
             &self.stitched_text,
@@ -980,6 +982,35 @@ impl<'a> ContinuationState<'a> {
             cont_prompt,
         )?;
         self.clamped_budget()
+    }
+
+    fn recover_capacity(&mut self, cont_prompt: &str, events: &EventSender) -> Result<Option<u32>> {
+        // Prefer compacting redundant continuation turns before omitting any
+        // original conversation history.
+        if self.wire_history.len() > self.base_wire_history.len().saturating_add(2)
+            && let Some(budget) = self.compact(cont_prompt)
+        {
+            return Ok(Some(budget));
+        }
+        while self.history_rolls_left > 0 && self.base_wire_history.len() > 1 {
+            let prior_pairs = (self.base_wire_history.len() - 1) / 2;
+            self.history_rolls_left -= 1;
+            let keep = if self.history_rolls_left == 0 {
+                0
+            } else {
+                prior_pairs / 2
+            };
+            drop(self.base_wire_history.drain(..(prior_pairs - keep) * 2));
+            self.observed_budget_ceiling = None;
+            if !self.history_limited {
+                notify(events, Event::HistoryLimited)?;
+                self.history_limited = true;
+            }
+            if let Some(budget) = self.compact(cont_prompt) {
+                return Ok(Some(budget));
+            }
+        }
+        Ok(None)
     }
 
     fn stream_attempt<G>(
@@ -1054,20 +1085,15 @@ impl<'a> ContinuationState<'a> {
         let mut chunk_budget = initial_budget;
         let mut stepdowns = 0_usize;
         let mut rate_retries = 0_usize;
-        let mut compacted_on_serialize = !self.prompt_reuse.enabled();
 
         loop {
+            check_commands(commands)?;
             let cont_options =
                 prepare_continuation_options(self.options, chunk_budget, self.prompt_reuse);
             let request = match serialize_request_with_options(&self.wire_history, &cont_options) {
                 Ok(bytes) => bytes,
-                Err(_)
-                    if !compacted_on_serialize
-                        && self.wire_history.len()
-                            > self.base_wire_history.len().saturating_add(2) =>
-                {
-                    compacted_on_serialize = true;
-                    let Some(recomputed) = self.compact_for_serialize_retry(cont_prompt) else {
+                Err(error) if is_capacity_rejection(error) => {
+                    let Some(recomputed) = self.recover_capacity(cont_prompt, events)? else {
                         return Ok(None);
                     };
                     chunk_budget = recomputed;
@@ -1078,16 +1104,21 @@ impl<'a> ContinuationState<'a> {
 
             match self.stream_attempt(request, open_fence, commands, events, generate) {
                 Ok(chunk) => return Ok(Some(chunk)),
-                Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE))
-                    if stepdowns < MAX_CONTEXT_STEPDOWNS
-                        && chunk_budget / 2 >= MIN_CONTINUATION_TOKENS =>
-                {
-                    stepdowns += 1;
-                    chunk_budget /= 2;
-                    self.observed_budget_ceiling = Some(
-                        self.observed_budget_ceiling
-                            .map_or(chunk_budget, |prev| prev.min(chunk_budget)),
-                    );
+                Err(error) if is_capacity_rejection(error) => {
+                    let can_step_down = error == Failure::Rejected(CONTEXT_LIMIT_MESSAGE)
+                        && stepdowns < MAX_CONTEXT_STEPDOWNS
+                        && chunk_budget / 2 >= MIN_CONTINUATION_TOKENS;
+                    if (!can_step_down || stepdowns != 0)
+                        && let Some(recomputed) = self.recover_capacity(cont_prompt, events)?
+                    {
+                        chunk_budget = recomputed;
+                    } else if can_step_down {
+                        stepdowns += 1;
+                        chunk_budget /= 2;
+                        self.observed_budget_ceiling = Some(chunk_budget);
+                    } else {
+                        return Ok(None);
+                    }
                 }
                 Err(Failure::Rejected(RATE_LIMIT_MESSAGE))
                     if rate_retries < MAX_RATE_LIMIT_RETRIES =>
@@ -1158,6 +1189,18 @@ where
         .map_or(0, <[Message]>::len);
     let mut base_wire_history = pending[start..].to_vec();
     fold_turn_appendix_for_wire(&mut base_wire_history, options.turn_appendix.as_deref());
+    let history_rolls_left = if base_wire_history
+        .last()
+        .is_some_and(|last| last.role == "user")
+        && base_wire_history.len() % 2 == 1
+        && base_wire_history[..base_wire_history.len() - 1]
+            .chunks_exact(2)
+            .all(|pair| pair[0].role == "user" && pair[1].role == "assistant")
+    {
+        2
+    } else {
+        0
+    };
 
     let wire_history = if prompt_reuse.enabled() {
         let mut history = base_wire_history.clone();
@@ -1174,6 +1217,8 @@ where
         stitched_text,
         stitched_reasoning,
         observed_budget_ceiling: None,
+        history_rolls_left,
+        history_limited: options.history_start != 0,
         options,
         context_tokens,
         prompt_reuse,
@@ -1193,12 +1238,17 @@ where
 
         let open_fence = open_fence_state(&state.stitched_text);
         let cont_prompt = build_continuation_prompt(&state.stitched_text, open_fence.as_ref());
-        let Some(chunk_budget) = state.prepare_segment_budget(&cont_prompt) else {
+        let chunk_budget = match state.prepare_segment_budget(&cont_prompt) {
+            Some(budget) => Some(budget),
+            None => state.recover_capacity(&cont_prompt, events)?,
+        };
+        let Some(chunk_budget) = chunk_budget else {
             break;
         };
 
-        if segment == 2 && start != 0 && options.history_start == 0 {
+        if segment == 2 && start != 0 && !state.history_limited {
             notify(events, Event::HistoryLimited)?;
+            state.history_limited = true;
         }
         notify(events, Event::Continuing(segment))?;
 
@@ -1291,6 +1341,106 @@ mod tests {
             assert_eq!(completion, Completion::Finished);
             assert_eq!(answer.content.as_ref(), "First part. Second part.");
             assert!(matches!(incoming.try_recv(), Ok(Event::HistoryLimited)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn long_history_continuation_recovers_from_capacity_pressure() -> Result<()> {
+        for (old_text, capacity, image, rejection) in [
+            ("word ".repeat(2_000), 2_048, true, None),
+            (
+                "\0".repeat(super::super::MAX_REQUEST / 6 + 1),
+                1_048_576,
+                false,
+                None,
+            ),
+            (
+                "Old history".into(),
+                2_048,
+                true,
+                Some(CONTEXT_LIMIT_MESSAGE),
+            ),
+            (
+                "Old history".into(),
+                2_048,
+                true,
+                Some(super::super::REQUEST_LIMIT_MESSAGE),
+            ),
+        ] {
+            for reuse in [PromptReuse::Latest, PromptReuse::Disabled] {
+                let pending = [
+                    user_msg("Omit this oldest question"),
+                    assistant_msg(&old_text, None),
+                    user_msg("Keep the recent question"),
+                    assistant_msg("Keep the recent answer", None),
+                    Message {
+                        images: if image {
+                            Arc::from([Arc::<str>::from("data:image/png;base64,AAAA")])
+                        } else {
+                            Arc::default()
+                        },
+                        ..user_msg("Keep the current task")
+                    },
+                ];
+                let options = ResponseOptions {
+                    system_appendix: Some("Persistent instruction".into()),
+                    turn_appendix: Some("Current memory".into()),
+                    ..default_options(512)
+                };
+                let (_sender, commands) = mpsc::channel();
+                let (events, incoming) = event_channel();
+                let mut attempts = 0;
+                let (answer, completion) = continue_after_token_limit(
+                    &pending,
+                    assistant_msg("First part.", Some("Preserve reasoning")),
+                    &options,
+                    capacity,
+                    reuse,
+                    &commands,
+                    &events,
+                    |request, text, _| {
+                        attempts += 1;
+                        let request = String::from_utf8_lossy(&request);
+                        for required in [
+                            "Keep the recent question",
+                            "Keep the recent answer",
+                            "Keep the current task",
+                            "Persistent instruction",
+                            "Current memory",
+                            "First part.",
+                            "Preserve reasoning",
+                        ] {
+                            assert!(request.contains(required), "missing {required}");
+                        }
+                        assert_eq!(request.contains("data:image/png;base64,AAAA"), image);
+                        if request.contains("Omit this oldest question") {
+                            return Err(Failure::Rejected(
+                                rejection.ok_or(Failure::Message("unexpected full request"))?,
+                            ));
+                        }
+                        text(Cow::Borrowed(" Second part."))?;
+                        Ok((assistant_msg(" Second part.", None), Completion::Finished))
+                    },
+                    no_wait,
+                )?;
+                let expected_attempts = match rejection {
+                    Some(CONTEXT_LIMIT_MESSAGE) => 3,
+                    Some(_) => 2,
+                    None => 1,
+                };
+                assert_eq!(attempts, expected_attempts);
+                assert_eq!(completion, Completion::Finished);
+                assert_eq!(answer.content.as_ref(), "First part. Second part.");
+                assert_eq!(
+                    incoming
+                        .try_iter()
+                        .filter(|event| matches!(event, Event::HistoryLimited))
+                        .count(),
+                    1
+                );
+                assert_eq!(pending[0].content.as_ref(), "Omit this oldest question");
+            }
         }
         Ok(())
     }
