@@ -181,27 +181,34 @@ fn is_owned(path: &str, directory: &str, patterns: Option<&Vec<String>>) -> bool
 
 fn select_groups(
     config: &Config,
-    affected: &BTreeSet<String>,
+    affected: &BTreeSet<&str>,
     selected: &mut BTreeMap<String, bool>,
 ) {
     for (name, group) in &config.groups {
-        let relevant = affected.difference(&group.exclude_packages);
-        let package_selected = relevant
-            .into_iter()
-            .any(|package| group.packages.contains("*") || group.packages.contains(package));
+        let all_packages = group.packages.contains("*");
+        let package_selected = affected.iter().copied().any(|package| {
+            !group.exclude_packages.contains(package)
+                && (all_packages || group.packages.contains(package))
+        });
         if package_selected {
             selected.insert(name.clone(), true);
         }
     }
-    for _ in &config.groups {
+    loop {
+        let mut changed = false;
         for (name, group) in &config.groups {
-            if group
-                .groups
-                .iter()
-                .any(|dependency| selected.get(dependency) == Some(&true))
+            if selected.get(name) == Some(&false)
+                && group
+                    .groups
+                    .iter()
+                    .any(|dependency| selected.get(dependency) == Some(&true))
             {
                 selected.insert(name.clone(), true);
+                changed = true;
             }
+        }
+        if !changed {
+            break;
         }
     }
 }
@@ -231,8 +238,7 @@ pub(crate) fn select_with_workspace(
     config: &serde_json::Value,
     reason: &str,
 ) -> crate::Result<(Plan, workspace::Workspace)> {
-    let config: Config =
-        serde_json::from_value(config.clone()).map_err(|error| error.to_string())?;
+    let config = Config::deserialize(config).map_err(|error| error.to_string())?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let workspace = workspace::read(&root)?;
     validate(&config, &workspace)?;
@@ -274,14 +280,14 @@ pub(crate) fn select_with_workspace(
         let mut known = false;
         for (name, package) in &owners {
             if is_owned(path, &package.directory, config.package_paths.get(*name)) {
-                affected.insert((*name).clone());
+                affected.insert(name.as_str());
                 known = true;
                 break;
             }
         }
         for (name, patterns) in &config.package_inputs {
             if any_match(path, patterns) {
-                affected.insert(name.clone());
+                affected.insert(name.as_str());
                 known = true;
             }
         }
@@ -289,8 +295,7 @@ pub(crate) fn select_with_workspace(
             if any_match(path, &group.paths) {
                 selected.insert(name.clone(), true);
                 known = true;
-            }
-            if any_match(path, &group.observes) {
+            } else if any_match(path, &group.observes) {
                 selected.insert(name.clone(), true);
             }
         }
@@ -299,26 +304,28 @@ pub(crate) fn select_with_workspace(
             reason = "unclassified input (conservative full validation)".into();
         }
     }
-    let mut pending: Vec<_> = affected.iter().cloned().collect();
-    while let Some(package) = pending.pop() {
-        if let Some(consumers) = workspace.reverse.get(&package) {
-            for consumer in consumers {
-                if affected.insert(consumer.clone()) {
-                    pending.push(consumer.clone());
-                }
-            }
-        }
-    }
-    select_groups(&config, &affected, &mut selected);
-    if full {
-        affected = workspace.packages.keys().cloned().collect();
+    let packages = if full {
         for value in selected.values_mut() {
             *value = true;
         }
-    }
+        workspace.packages.keys().cloned().collect()
+    } else {
+        let mut pending: Vec<_> = affected.iter().copied().collect();
+        while let Some(package) = pending.pop() {
+            if let Some(consumers) = workspace.reverse.get(package) {
+                for consumer in consumers {
+                    if affected.insert(consumer.as_str()) {
+                        pending.push(consumer.as_str());
+                    }
+                }
+            }
+        }
+        select_groups(&config, &affected, &mut selected);
+        affected.into_iter().map(str::to_owned).collect()
+    };
     Ok((
         Plan {
-            packages: affected.into_iter().collect(),
+            packages,
             groups: selected,
             full,
             paths,
