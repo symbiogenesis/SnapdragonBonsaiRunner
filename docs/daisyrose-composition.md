@@ -473,10 +473,9 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
        [response.rs](../src/chat-ui/src/window/settings/response.rs),
        `client.rs`, and `window.rs`: readiness parsing and Settings summary
        (`Loaded: rank ≤<rank> · <prefix>` via `loaded_daisyrose_summary`), plus
-       `npu_friendly_daisyrose_adapter_bytes`,
-       `PlannerRuntimeShape.daisyrose_adapter_bytes`, and
-       `format_footprint_diagnostic` reporting `+ <N> MiB DaisyRose` in context
-       capacity diagnostics.
+       `npu_friendly_daisyrose_adapter_bytes` feeding `estimate_runtime_footprint`
+       and `format_footprint_diagnostic` reporting `+ <N> MiB DaisyRose` in
+       context capacity diagnostics.
      - Pure-Rust `bonsai-tools lora-diff-audit` operations (`plan`, `audit`,
        `export-denoised`, `verify-adapter`, `merge-adapters`, `edit-adapter`,
        `reallocate-ranks`, `fold-patch`, `realign-factors`,
