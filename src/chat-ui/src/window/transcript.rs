@@ -816,25 +816,8 @@ impl Transcript {
             )
             .accessible_name("Latest")
             .on_hover_text("Jump to the latest message");
-        let center = response.rect.center();
-        let mut stroke = ui.style().interact(&response).fg_stroke;
-        stroke.width = 1.75;
-        let painter = ui.painter_at(response.rect);
-        painter.line_segment(
-            [center - egui::vec2(0.0, 7.0), center + egui::vec2(0.0, 7.0)],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                center + egui::vec2(-6.0, 1.0),
-                center + egui::vec2(0.0, 7.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [center + egui::vec2(0.0, 7.0), center + egui::vec2(6.0, 1.0)],
-            stroke,
-        );
+        let icon_color = ui.style().interact(&response).fg_stroke.color;
+        super::icons::paint_arrow_down(ui, response.rect, icon_color);
         if response.clicked() {
             self.search.latest = true;
             self.search.target = None;
@@ -1043,7 +1026,6 @@ impl Message {
                 label
             })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let painter = ui.painter_at(response.rect);
         let color = ui.style().interact(&response).fg_stroke.color;
         let center = response.rect.center();
         if loading {
@@ -1051,42 +1033,13 @@ impl Message {
                 .color(color)
                 .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(20.0)));
         } else if playing {
-            painter.rect_filled(
-                egui::Rect::from_center_size(center, Vec2::splat(10.0)),
-                2.0,
+            super::icons::paint_stop_square(
+                ui,
+                egui::Rect::from_center_size(center, Vec2::splat(14.0)),
                 color,
             );
         } else {
-            const SPEAKER_ARC_DIRS: [(f32, f32); 5] = [
-                (0.696_706_7, -0.717_356_1),
-                (0.921_061, -0.389_418_34),
-                (1.0, 0.0),
-                (0.921_061, 0.389_418_34),
-                (0.696_706_7, 0.717_356_1),
-            ];
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    center + egui::vec2(-8.0, -3.0),
-                    center + egui::vec2(-4.0, 3.0),
-                ),
-                0.0,
-                color,
-            );
-            let points = [(-4.0, -3.0), (1.0, -7.0), (1.0, 7.0), (-4.0, 3.0)]
-                .map(|(x, y)| center + egui::vec2(x, y));
-            painter.add(egui::Shape::convex_polygon(
-                points.to_vec(),
-                color,
-                egui::Stroke::NONE,
-            ));
-            for radius in [5.0_f32, 9.0] {
-                let points = SPEAKER_ARC_DIRS
-                    .map(|(cos, sin)| center + egui::vec2(radius.mul_add(cos, 1.0), radius * sin));
-                painter.add(egui::Shape::line(
-                    points.to_vec(),
-                    egui::Stroke::new(1.5, color),
-                ));
-            }
+            super::icons::paint_speaker(ui, response.rect, color);
         }
         response.clicked()
     }

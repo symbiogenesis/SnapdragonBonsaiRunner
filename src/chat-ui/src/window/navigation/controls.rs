@@ -11,31 +11,12 @@ pub(super) fn navigation_toggle(ui: &mut egui::Ui, label: &str) -> egui::Respons
         .accessible_name(label)
         .on_hover_text(format!("{label} · Ctrl+Shift+B"))
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let rect = egui::Rect::from_center_size(response.rect.center(), egui::vec2(18.0, 16.0));
-    let mut stroke = ui.style().interact(&response).fg_stroke;
-    stroke.width = 1.35;
-    let divider = rect.left() + 6.0;
-    let painter = ui.painter_at(response.rect);
-    if !appearance::is_high_contrast(ui.visuals()) {
-        let pane_rect = egui::Rect::from_min_max(rect.min, egui::pos2(divider, rect.bottom()));
-        painter.rect_filled(
-            pane_rect,
-            egui::CornerRadius {
-                nw: 3,
-                sw: 3,
-                ne: 0,
-                se: 0,
-            },
-            stroke.color.gamma_multiply(0.16),
-        );
-    }
-    painter.rect_stroke(rect, 3.5, stroke, egui::StrokeKind::Middle);
-    painter.line_segment(
-        [
-            egui::pos2(divider, rect.top()),
-            egui::pos2(divider, rect.bottom()),
-        ],
-        stroke,
+    let stroke = ui.style().interact(&response).fg_stroke;
+    crate::window::icons::paint_sidebar_toggle(
+        ui,
+        response.rect,
+        stroke.color,
+        appearance::is_high_contrast(ui.visuals()),
     );
     response
 }

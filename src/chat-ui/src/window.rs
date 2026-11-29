@@ -43,6 +43,7 @@ mod graphics;
 mod history_search;
 #[cfg(test)]
 mod history_search_tests;
+mod icons;
 mod image_cache;
 pub(crate) use image_cache::fnv1a64;
 #[cfg(test)]
@@ -2680,8 +2681,8 @@ impl State {
                 .updates
                 .as_ref()
                 .is_some_and(updates::Updates::available);
-            let settings_icon = egui::Atom::paint(egui::Vec2::splat(14.0), |ui, args| {
-                paint_settings_icon(ui, args.rect, args.fallback_text_color);
+            let settings_icon = egui::Atom::paint(egui::Vec2::splat(15.0), |ui, args| {
+                icons::paint_settings_gear(ui, args.rect, args.fallback_text_color);
             });
             let response = ui
                 .add(
@@ -3372,82 +3373,13 @@ impl State {
     }
 }
 
-fn paint_settings_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    const DIRECTIONS: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (
-            std::f32::consts::FRAC_1_SQRT_2,
-            std::f32::consts::FRAC_1_SQRT_2,
-        ),
-        (0.0, 1.0),
-        (
-            -std::f32::consts::FRAC_1_SQRT_2,
-            std::f32::consts::FRAC_1_SQRT_2,
-        ),
-        (-1.0, 0.0),
-        (
-            -std::f32::consts::FRAC_1_SQRT_2,
-            -std::f32::consts::FRAC_1_SQRT_2,
-        ),
-        (0.0, -1.0),
-        (
-            std::f32::consts::FRAC_1_SQRT_2,
-            -std::f32::consts::FRAC_1_SQRT_2,
-        ),
-    ];
-    let painter = ui.painter_at(rect);
-    let center = rect.center();
-    painter.circle_stroke(center, 2.2, egui::Stroke::new(1.25, color));
-    painter.circle_stroke(center, 4.6, egui::Stroke::new(1.25, color));
-    let tooth_stroke = egui::Stroke::new(1.5, color);
-    for (dx, dy) in DIRECTIONS {
-        let dir = egui::vec2(dx, dy);
-        painter.line_segment([center + dir * 4.6, center + dir * 6.3], tooth_stroke);
-    }
-}
-
 /// Apply symmetric horizontal margins without advancing the parent's vertical
 /// cursor when no child widgets allocate height.
 fn paint_starter_icon(ui: &egui::Ui, rect: egui::Rect, index: usize, color: egui::Color32) {
-    let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(1.35, color);
-    let point = |x, y| rect.min + egui::vec2(x, y);
     match index {
-        0 => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    point(2.5, 12.5),
-                    point(2.8, 9.5),
-                    point(10.2, 2.1),
-                    point(12.9, 4.8),
-                    point(5.5, 12.2),
-                ],
-                stroke,
-            ));
-            painter.line_segment([point(8.6, 3.7), point(11.3, 6.4)], stroke);
-        }
-        1 => {
-            let c = rect.center();
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    c + egui::vec2(0.0, -6.0),
-                    c + egui::vec2(1.8, -1.8),
-                    c + egui::vec2(6.0, 0.0),
-                    c + egui::vec2(1.8, 1.8),
-                    c + egui::vec2(0.0, 6.0),
-                    c + egui::vec2(-1.8, 1.8),
-                    c + egui::vec2(-6.0, 0.0),
-                    c + egui::vec2(-1.8, -1.8),
-                ],
-                stroke,
-            ));
-        }
-        _ => {
-            for y in [3.8_f32, 7.5, 11.2] {
-                painter.circle_filled(point(3.2, y), 1.1, color);
-                painter.line_segment([point(6.0, y), point(13.0, y)], stroke);
-            }
-        }
+        0 => icons::paint_pencil(ui, rect, color),
+        1 => icons::paint_sparkle(ui, rect, color),
+        _ => icons::paint_checklist(ui, rect, color),
     }
 }
 

@@ -12,51 +12,20 @@ pub(super) fn strong_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> 
 }
 
 pub(super) fn paint_close_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let center = rect.center();
-    let stroke = egui::Stroke::new(1.6, color);
-    let painter = ui.painter_at(rect);
-    painter.line_segment(
-        [
-            center + egui::vec2(-3.5, -3.5),
-            center + egui::vec2(3.5, 3.5),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(3.5, -3.5),
-            center + egui::vec2(-3.5, 3.5),
-        ],
-        stroke,
-    );
+    super::icons::paint_close(ui, rect, color);
 }
 
 pub(super) fn paint_more_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let center = rect.center();
-    let painter = ui.painter_at(rect);
-    for dx in [-4.5_f32, 0.0, 4.5] {
-        painter.circle_filled(center + egui::vec2(dx, 0.0), 1.4, color);
-    }
+    super::icons::paint_more(ui, rect, color);
 }
 
 pub(super) fn paint_chevron(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32, expanded: bool) {
-    let center = rect.center();
-    let stroke = egui::Stroke::new(1.4, color);
-    let painter = ui.painter_at(rect);
-    let points = if expanded {
-        vec![
-            center + egui::vec2(-3.2, -1.5),
-            center + egui::vec2(0.0, 1.8),
-            center + egui::vec2(3.2, -1.5),
-        ]
+    let dir = if expanded {
+        super::icons::ChevronDir::Down
     } else {
-        vec![
-            center + egui::vec2(-1.5, -3.2),
-            center + egui::vec2(1.8, 0.0),
-            center + egui::vec2(-1.5, 3.2),
-        ]
+        super::icons::ChevronDir::Right
     };
-    painter.add(egui::Shape::line(points, stroke));
+    super::icons::paint_chevron(ui, rect, color, dir);
 }
 
 /// A width-stable copy action whose caller owns content identity and production.
@@ -424,16 +393,8 @@ pub(super) fn toolbar_button(ui: &mut egui::Ui, text: &str, active: bool) -> egu
     } else {
         ui.visuals().text_color()
     };
-    let chevron = egui::Atom::paint(egui::Vec2::splat(8.0), move |ui, args| {
-        let center = args.rect.center();
-        ui.painter().add(egui::Shape::line(
-            vec![
-                center + egui::vec2(-2.5, -1.5),
-                center + egui::vec2(0.0, 1.0),
-                center + egui::vec2(2.5, -1.5),
-            ],
-            egui::Stroke::new(1.25, color),
-        ));
+    let chevron = egui::Atom::paint(egui::Vec2::splat(10.0), move |ui, args| {
+        super::icons::paint_chevron(ui, args.rect, color, super::icons::ChevronDir::Down);
     });
     toolbar_action(
         ui,

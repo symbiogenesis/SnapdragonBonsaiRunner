@@ -199,17 +199,7 @@ impl State {
             .is_some_and(super::updates::Updates::installing);
         let enabled = !updates_installing && self.audio_import.is_none();
         let plus_icon = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
-            let c = args.rect.center();
-            let half = 6.0;
-            let stroke = egui::Stroke::new(1.75, args.fallback_text_color);
-            ui.painter().line_segment(
-                [c - egui::vec2(half, 0.0), c + egui::vec2(half, 0.0)],
-                stroke,
-            );
-            ui.painter().line_segment(
-                [c - egui::vec2(0.0, half), c + egui::vec2(0.0, half)],
-                stroke,
-            );
+            super::icons::paint_plus(ui, args.rect, args.fallback_text_color);
         });
         let response = ui
             .add_enabled(
@@ -467,58 +457,10 @@ fn paint_attachment_option_icon(
     icon: AttachmentOptionIcon,
     color: Color32,
 ) {
-    let painter = ui.painter_at(rect);
-    let point = |x, y| rect.min + egui::vec2(x, y);
-    let stroke = egui::Stroke::new(1.4, color);
     match icon {
-        AttachmentOptionIcon::Audio => {
-            for (x, half_h) in [
-                (2.5_f32, 2.5_f32),
-                (5.5, 5.5),
-                (8.0, 3.5),
-                (10.5, 6.0),
-                (13.5, 3.0),
-            ] {
-                painter.line_segment([point(x, 8.0 - half_h), point(x, 8.0 + half_h)], stroke);
-            }
-        }
-        AttachmentOptionIcon::Text => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    point(3.0, 1.5),
-                    point(10.0, 1.5),
-                    point(13.0, 4.5),
-                    point(13.0, 14.5),
-                    point(3.0, 14.5),
-                ],
-                stroke,
-            ));
-            painter.add(egui::Shape::line(
-                vec![point(10.0, 1.5), point(10.0, 4.5), point(13.0, 4.5)],
-                stroke,
-            ));
-            painter.line_segment([point(5.5, 8.0), point(10.5, 8.0)], stroke);
-            painter.line_segment([point(5.5, 11.0), point(9.5, 11.0)], stroke);
-        }
-        AttachmentOptionIcon::Media => {
-            painter.rect_stroke(
-                egui::Rect::from_min_max(point(1.5, 2.5), point(14.5, 13.5)),
-                2.0,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-            painter.circle_stroke(point(5.2, 6.2), 1.3, stroke);
-            painter.add(egui::Shape::line(
-                vec![
-                    point(2.5, 12.5),
-                    point(6.5, 8.5),
-                    point(9.2, 11.0),
-                    point(11.5, 8.8),
-                    point(14.0, 11.8),
-                ],
-                stroke,
-            ));
-        }
+        AttachmentOptionIcon::Audio => super::icons::paint_waveform(ui, rect, color),
+        AttachmentOptionIcon::Text => super::icons::paint_file_doc(ui, rect, color),
+        AttachmentOptionIcon::Media => super::icons::paint_media_frame(ui, rect, color),
     }
 }
 

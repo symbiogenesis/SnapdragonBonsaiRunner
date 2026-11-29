@@ -243,28 +243,7 @@ impl Message {
 }
 
 fn paint_user_badge(ui: &egui::Ui, rect: egui::Rect) {
-    let painter = ui.painter_at(rect);
-    let visuals = ui.visuals();
-    painter.rect(
-        rect,
-        6.0,
-        visuals.widgets.inactive.weak_bg_fill,
-        visuals.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    let icon_color = visuals.weak_text_color();
-    let center = rect.center();
-    painter.circle_filled(center + egui::vec2(0.0, -3.2), 3.0, icon_color);
-    painter.rect_filled(
-        egui::Rect::from_center_size(center + egui::vec2(0.0, 4.4), egui::vec2(10.5, 5.8)),
-        egui::CornerRadius {
-            nw: 5,
-            ne: 5,
-            sw: 2,
-            se: 2,
-        },
-        icon_color,
-    );
+    crate::window::icons::paint_user_avatar(ui, rect);
 }
 
 fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str, warn: bool) {

@@ -273,14 +273,7 @@ pub(super) fn search_field(
 
 fn search_icon(ui: &mut egui::Ui) {
     let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 24.0), egui::Sense::hover());
-    let center = icon.center();
-    let stroke = egui::Stroke::new(1.5, ui.visuals().weak_text_color());
-    ui.painter()
-        .circle_stroke(center - egui::vec2(2.0, 2.0), 4.5, stroke);
-    ui.painter().line_segment(
-        [center + egui::vec2(1.5, 1.5), center + egui::vec2(6.0, 6.0)],
-        stroke,
-    );
+    crate::window::icons::paint_search(ui, icon, ui.visuals().weak_text_color());
 }
 
 pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filtered: bool) {

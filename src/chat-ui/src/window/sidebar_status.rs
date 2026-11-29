@@ -38,7 +38,7 @@ impl State {
         // Include the status dot, two icons, and their four-point label gaps. Only the gaps
         // between groups tighten on a narrow dock; text keeps its natural width.
         let content_width =
-            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 48.0;
+            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 52.0;
         let available = ui.available_width();
         let group_gap = ((available - content_width) * 0.5).clamp(0.0, 14.0);
         let inset = (2.0_f32.mul_add(-group_gap, available - content_width) * 0.5).max(0.0);
@@ -98,7 +98,7 @@ fn status_dot(
     filled: bool,
     is_active: bool,
 ) -> egui::Response {
-    let (slot, response) = ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
+    let (slot, response) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
     if !ui.is_rect_visible(slot) {
         return response;
     }
@@ -181,57 +181,30 @@ fn cached_galleys(ui: &egui::Ui, model_label: &'static str) -> SidebarStatusGall
 
 fn history_indicator(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     let (calendar, response) =
-        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
     if !ui.is_rect_visible(calendar) {
         return response;
     }
-    let point = |x, y| calendar.min + egui::vec2(x, y);
-    let stroke = egui::Stroke::new(1.2, ui.visuals().weak_text_color());
-    let painter = ui.painter_at(calendar);
-    painter.rect_stroke(
-        egui::Rect::from_min_max(point(1.5, 3.0), point(14.5, 14.5)),
-        1.5,
-        stroke,
-        egui::StrokeKind::Middle,
+    super::icons::paint_history_calendar(
+        ui,
+        calendar,
+        ui.visuals().weak_text_color(),
+        ui.visuals().text_color(),
+        enabled,
     );
-    for x in [5.0, 11.0] {
-        painter.line_segment([point(x, 1.0), point(x, 4.5)], stroke);
-    }
-    painter.line_segment([point(1.5, 6.0), point(14.5, 6.0)], stroke);
-    // State stays legible without relying on color or a tiny switch thumb.
-    let state_stroke = egui::Stroke::new(1.4, ui.visuals().text_color());
-    if enabled {
-        painter.add(egui::Shape::line(
-            vec![point(4.5, 10.2), point(6.8, 12.3), point(11.5, 8.0)],
-            state_stroke,
-        ));
-    } else {
-        painter.line_segment([point(2.0, 14.0), point(14.0, 2.0)], state_stroke);
-    }
     response
 }
 
 fn privacy_icon(ui: &mut egui::Ui) -> egui::Response {
-    let (lock, response) = ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
+    let (lock, response) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
     if !ui.is_rect_visible(lock) {
         return response;
     }
-    let stroke = egui::Stroke::new(1.2, ui.visuals().weak_text_color());
-    ui.painter().rect_stroke(
-        egui::Rect::from_min_max(
-            lock.min + egui::vec2(2.5, 1.0),
-            lock.min + egui::vec2(7.5, 8.0),
-        ),
-        2.5,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().rect(
-        egui::Rect::from_min_max(lock.min + egui::vec2(1.0, 5.0), lock.max),
-        1.5,
+    super::icons::paint_lock(
+        ui,
+        lock,
+        ui.visuals().weak_text_color(),
         ui.visuals().window_fill,
-        stroke,
-        egui::StrokeKind::Inside,
     );
     response
 }

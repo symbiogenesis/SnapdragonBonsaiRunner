@@ -1,5 +1,5 @@
 //! Stateless queued-message tray presentation; callers own queue state and dispatch.
-use crate::window::{RichText, appearance, egui};
+use crate::window::{RichText, appearance, controls, egui, icons};
 
 pub(super) struct ItemView<'a> {
     pub(super) id: u64,
@@ -155,7 +155,7 @@ fn header(
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (icon_rect, _) =
                             ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-                        paint_queue_icon(
+                        icons::paint_queue(
                             ui,
                             icon_rect,
                             ui.visuals().text_color(),
@@ -310,13 +310,13 @@ fn card_actions(
         } else {
             ui.visuals().weak_text_color()
         };
-        paint_close_icon(ui, remove_response.rect, remove_color);
+        controls::paint_close_icon(ui, remove_response.rect, remove_color);
         if remove_response.clicked() {
             *action = Some(Action::Remove(id));
         }
 
         let pencil = egui::Atom::paint(egui::Vec2::splat(13.0), |ui, args| {
-            paint_pencil_icon(ui, args.rect, args.fallback_text_color);
+            icons::paint_pencil(ui, args.rect, args.fallback_text_color);
         });
         let edit_response = ui
             .add_enabled(
@@ -409,90 +409,10 @@ fn attachment_chip(ui: &mut egui::Ui, note: &str) {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (icon_rect, _) =
                     ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
-                paint_file_icon(ui, icon_rect, ui.visuals().weak_text_color());
+                icons::paint_file_doc(ui, icon_rect, ui.visuals().weak_text_color());
                 ui.add(egui::Label::new(RichText::new(note).size(12.0)).truncate());
             });
         });
-}
-
-fn paint_queue_icon(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    primary: egui::Color32,
-    secondary: egui::Color32,
-) {
-    let painter = ui.painter_at(rect);
-    let min = rect.min;
-    painter.circle_filled(min + egui::vec2(2.5, 4.0), 1.5, primary);
-    painter.line_segment(
-        [min + egui::vec2(5.5, 4.0), min + egui::vec2(14.5, 4.0)],
-        egui::Stroke::new(1.6, primary),
-    );
-    painter.line_segment(
-        [min + egui::vec2(2.0, 8.0), min + egui::vec2(14.5, 8.0)],
-        egui::Stroke::new(1.5, secondary),
-    );
-    painter.line_segment(
-        [min + egui::vec2(2.0, 12.0), min + egui::vec2(11.5, 12.0)],
-        egui::Stroke::new(1.5, secondary),
-    );
-}
-
-fn paint_pencil_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(1.3, color);
-    let point = |x, y| rect.min + egui::vec2(x, y);
-    painter.add(egui::Shape::closed_line(
-        vec![
-            point(2.0, 11.0),
-            point(2.2, 8.4),
-            point(8.8, 1.8),
-            point(11.2, 4.2),
-            point(4.6, 10.8),
-        ],
-        stroke,
-    ));
-    painter.line_segment([point(7.3, 3.3), point(9.7, 5.7)], stroke);
-}
-
-fn paint_close_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let center = rect.center();
-    let stroke = egui::Stroke::new(1.6, color);
-    let painter = ui.painter_at(rect);
-    painter.line_segment(
-        [
-            center + egui::vec2(-3.5, -3.5),
-            center + egui::vec2(3.5, 3.5),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            center + egui::vec2(3.5, -3.5),
-            center + egui::vec2(-3.5, 3.5),
-        ],
-        stroke,
-    );
-}
-
-fn paint_file_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
-    let painter = ui.painter_at(rect);
-    let stroke = egui::Stroke::new(1.2, color);
-    let point = |x, y| rect.min + egui::vec2(x, y);
-    painter.add(egui::Shape::closed_line(
-        vec![
-            point(2.2, 1.2),
-            point(7.4, 1.2),
-            point(9.8, 3.6),
-            point(9.8, 10.8),
-            point(2.2, 10.8),
-        ],
-        stroke,
-    ));
-    painter.add(egui::Shape::line(
-        vec![point(7.4, 1.2), point(7.4, 3.6), point(9.8, 3.6)],
-        stroke,
-    ));
 }
 
 fn attachment_note(item: &ItemView<'_>) -> Option<String> {

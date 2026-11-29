@@ -43,51 +43,13 @@ pub(super) fn button(ui: &mut egui::Ui, phase: Phase, enabled: bool) -> egui::Re
                 egui::Rect::from_center_size(center, egui::Vec2::splat(20.0)),
             );
     } else if phase == Phase::Recording {
-        let painter = ui.painter_at(response.rect);
-        painter.rect_filled(
-            egui::Rect::from_center_size(center, egui::Vec2::splat(12.0)),
-            2.5,
+        super::super::icons::paint_stop_square(
+            ui,
+            egui::Rect::from_center_size(center, egui::Vec2::splat(16.0)),
             stroke.color,
         );
     } else {
-        let painter = ui.painter_at(response.rect);
-        painter.rect_stroke(
-            egui::Rect::from_center_size(center - egui::vec2(0.0, 3.0), egui::vec2(7.0, 12.0)),
-            4.0,
-            stroke,
-            egui::StrokeKind::Middle,
-        );
-        let cradle = [
-            (-7.0, -2.0),
-            (-7.0, 0.0),
-            (-6.5, 2.7),
-            (-5.0, 5.0),
-            (-2.7, 6.5),
-            (0.0, 7.0),
-            (2.7, 6.5),
-            (5.0, 5.0),
-            (6.5, 2.7),
-            (7.0, 0.0),
-            (7.0, -2.0),
-        ]
-        .map(|(x, y)| center + egui::vec2(x, y));
-        for pair in cradle.windows(2) {
-            painter.line_segment([pair[0], pair[1]], stroke);
-        }
-        painter.line_segment(
-            [
-                center + egui::vec2(0.0, 7.0),
-                center + egui::vec2(0.0, 10.0),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                center + egui::vec2(-4.0, 10.0),
-                center + egui::vec2(4.0, 10.0),
-            ],
-            stroke,
-        );
+        super::super::icons::paint_microphone(ui, response.rect, stroke.color);
     }
     response
 }
