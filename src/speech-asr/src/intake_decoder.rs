@@ -566,6 +566,7 @@ fn load_decoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
         down: loader.projection(&(prefix + "ffn.down.weight"))?,
     };
     block.repack_q4_k_if_aligned();
+    block.repack_q8_0_if_aligned();
     Ok(block)
 }
 

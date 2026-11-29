@@ -86,6 +86,7 @@ fn load_encoder_block(loader: &mut impl BlockLoader, layer: usize) -> io::Result
         ffn_out: linear(loader, &(prefix + "ffn.fc2"))?,
     };
     block.repack_q4_k_if_aligned();
+    block.repack_q8_0_if_aligned();
     Ok(block)
 }
 
