@@ -19,23 +19,8 @@ use fearless_simd::{Level, dispatch, f32x4, prelude::*};
 use crate::{SAMPLE_RATE, SAMPLE_RATE_48K, engine::row_workers, numerics::usize_to_f32};
 
 thread_local! {
-    static CHANNEL_TILE_OUT: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static CONVNEXT_SCRATCH: RefCell<(Vec<f32>, Vec<f32>)> =
         const { RefCell::new((Vec::new(), Vec::new())) };
-}
-
-fn with_channel_tile_out<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
-    CHANNEL_TILE_OUT.with(|slot| {
-        if let Ok(mut buf) = slot.try_borrow_mut() {
-            if buf.len() < len {
-                buf.resize(len, 0.0_f32);
-            }
-            f(&mut buf[..len])
-        } else {
-            let mut buf = vec![0.0_f32; len];
-            f(&mut buf)
-        }
-    })
 }
 
 fn with_convnext_scratch<R>(
@@ -313,148 +298,6 @@ fn transpose_4x4<S: Simd>(simd: S, rows: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     let c2: f32x4<S> = simd.zip_low_u64x2(t1.bitcast(), t3.bitcast()).bitcast();
     let c3: f32x4<S> = simd.zip_high_u64x2(t1.bitcast(), t3.bitcast()).bitcast();
     [c0, c1, c2, c3]
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
-)]
-#[inline(always)]
-fn scatter_frame_quads_simd<S: Simd>(
-    simd: S,
-    transposed: &[f32],
-    residual: Option<&[f32]>,
-    out_frames: usize,
-    out_c: usize,
-    start_elem: usize,
-    out_quads: &mut [f32],
-) {
-    let start_quad = start_elem / (4 * out_c);
-    let quad_count = out_quads.len() / (4 * out_c);
-    let oc_quads = out_c / 4;
-    let res_quads = residual.map(|r| &r[start_elem..start_elem + out_quads.len()]);
-    for local_q in 0..quad_count {
-        let f0 = (start_quad + local_q) * 4;
-        let dst_q = &mut out_quads[local_q * 4 * out_c..(local_q + 1) * 4 * out_c];
-        let (p0_p1, p2_p3) = dst_q.split_at_mut(2 * out_c);
-        let (p0, p1) = p0_p1.split_at_mut(out_c);
-        let (p2, p3) = p2_p3.split_at_mut(out_c);
-        let res_p = res_quads.map(|rq| {
-            let res_q = &rq[local_q * 4 * out_c..(local_q + 1) * 4 * out_c];
-            let (rp0_rp1, rp2_rp3) = res_q.split_at(2 * out_c);
-            let (rp0, rp1) = rp0_rp1.split_at(out_c);
-            let (rp2, rp3) = rp2_rp3.split_at(out_c);
-            (rp0, rp1, rp2, rp3)
-        });
-        for rq in 0..oc_quads {
-            let r = rq * 4;
-            let r0 = f32x4::from_slice(
-                simd,
-                &transposed[r * out_frames + f0..r * out_frames + f0 + 4],
-            );
-            let r1 = f32x4::from_slice(
-                simd,
-                &transposed[(r + 1) * out_frames + f0..(r + 1) * out_frames + f0 + 4],
-            );
-            let r2 = f32x4::from_slice(
-                simd,
-                &transposed[(r + 2) * out_frames + f0..(r + 2) * out_frames + f0 + 4],
-            );
-            let r3 = f32x4::from_slice(
-                simd,
-                &transposed[(r + 3) * out_frames + f0..(r + 3) * out_frames + f0 + 4],
-            );
-            let cols = transpose_4x4(simd, [r0, r1, r2, r3]);
-            if let Some((rp0, rp1, rp2, rp3)) = res_p {
-                (cols[0] + f32x4::from_slice(simd, &rp0[r..r + 4])).store_slice(&mut p0[r..r + 4]);
-                (cols[1] + f32x4::from_slice(simd, &rp1[r..r + 4])).store_slice(&mut p1[r..r + 4]);
-                (cols[2] + f32x4::from_slice(simd, &rp2[r..r + 4])).store_slice(&mut p2[r..r + 4]);
-                (cols[3] + f32x4::from_slice(simd, &rp3[r..r + 4])).store_slice(&mut p3[r..r + 4]);
-            } else {
-                cols[0].store_slice(&mut p0[r..r + 4]);
-                cols[1].store_slice(&mut p1[r..r + 4]);
-                cols[2].store_slice(&mut p2[r..r + 4]);
-                cols[3].store_slice(&mut p3[r..r + 4]);
-            }
-        }
-        for r in (oc_quads * 4)..out_c {
-            let base = r * out_frames + f0;
-            if let Some((rp0, rp1, rp2, rp3)) = res_p {
-                p0[r] = transposed[base] + rp0[r];
-                p1[r] = transposed[base + 1] + rp1[r];
-                p2[r] = transposed[base + 2] + rp2[r];
-                p3[r] = transposed[base + 3] + rp3[r];
-            } else {
-                p0[r] = transposed[base];
-                p1[r] = transposed[base + 1];
-                p2[r] = transposed[base + 2];
-                p3[r] = transposed[base + 3];
-            }
-        }
-    }
-}
-
-fn scatter_transposed_to_time_first(
-    transposed: &[f32],
-    residual: Option<&[f32]>,
-    out_frames: usize,
-    out_c: usize,
-    threads: usize,
-    out: &mut [f32],
-) {
-    const PARALLEL_SCATTER_WORK: usize = 8_192;
-    let level = Level::new();
-    let full_quads = out_frames / 4;
-    if full_quads > 0 {
-        let quad_out = &mut out[..full_quads * 4 * out_c];
-        if threads > 1 && full_quads >= 2 && quad_out.len() >= PARALLEL_SCATTER_WORK {
-            row_workers::run_aligned(quad_out, threads, 4 * out_c, &|elem_off, slice| {
-                dispatch!(
-                    level,
-                    simd => scatter_frame_quads_simd(
-                        simd,
-                        transposed,
-                        residual,
-                        out_frames,
-                        out_c,
-                        elem_off,
-                        slice,
-                    )
-                );
-            });
-        } else {
-            dispatch!(
-                level,
-                simd => scatter_frame_quads_simd(
-                    simd,
-                    transposed,
-                    residual,
-                    out_frames,
-                    out_c,
-                    0,
-                    quad_out,
-                )
-            );
-        }
-    }
-    let rem = out_frames % 4;
-    if rem > 0 {
-        let tail_f = full_quads * 4;
-        for df in 0..rem {
-            let f = tail_f + df;
-            let dst_row = &mut out[f * out_c..(f + 1) * out_c];
-            if let Some(res) = residual {
-                let res_row = &res[f * out_c..(f + 1) * out_c];
-                for (r, (dst, &res_v)) in dst_row.iter_mut().zip(res_row.iter()).enumerate() {
-                    *dst = transposed[r * out_frames + f] + res_v;
-                }
-            } else {
-                for (r, dst) in dst_row.iter_mut().enumerate() {
-                    *dst = transposed[r * out_frames + f];
-                }
-            }
-        }
-    }
 }
 
 const CONV_F_TILE: usize = 120;
@@ -941,60 +784,32 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
     clippy::inline_always,
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
-#[inline(always)]
-fn store_16oc_channel_first_4f<S: Simd>(
-    simd: S,
-    acc: &[[f32; 16]; 4],
-    bias_vec: Option<[f32x4<S>; 4]>,
-    num_frames: usize,
-    f: usize,
-    oc_base: usize,
-    transposed_rows: &mut [f32],
-) {
-    for rq in 0..4 {
-        let r_off = rq * 4;
-        let bv = bias_vec.map(|b| b[rq]);
-        let mut r0 = f32x4::from_slice(simd, &acc[0][r_off..r_off + 4]);
-        let mut r1 = f32x4::from_slice(simd, &acc[1][r_off..r_off + 4]);
-        let mut r2 = f32x4::from_slice(simd, &acc[2][r_off..r_off + 4]);
-        let mut r3 = f32x4::from_slice(simd, &acc[3][r_off..r_off + 4]);
-        if let Some(b) = bv {
-            r0 += b;
-            r1 += b;
-            r2 += b;
-            r3 += b;
-        }
-        let cols = transpose_4x4(simd, [r0, r1, r2, r3]);
-        for (lane, col) in cols.into_iter().enumerate() {
-            let row_off = (oc_base + r_off + lane) * num_frames + f;
-            col.store_slice(&mut transposed_rows[row_off..row_off + 4]);
-        }
-    }
-}
-
 #[expect(
-    clippy::inline_always,
-    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+    clippy::too_many_arguments,
+    reason = "Explicit band convolution arguments avoid an extra wrapper struct in the SIMD inner loop."
 )]
 #[inline(always)]
-fn conv1d_oc_outer_channel_first_simd<S: Simd>(
+fn conv1d_oc_band_simd<S: Simd>(
     simd: S,
     w_packed: &[f32],
     bias_rows: Option<&[f32]>,
+    residual: Option<&[f32]>,
     ext: &[f32],
-    (num_frames, stride, packed_16): (usize, usize, bool),
+    (num_frames, stride, packed_16, total_out_c): (usize, usize, bool, usize),
     geom: (usize, usize, usize),
-    transposed_rows: &mut [f32],
+    band: &mut conv_kernels::TimeFirstBand<'_>,
 ) {
     let (in_c, kernel, dilation) = geom;
     let k_in_c = kernel * in_c;
-    let num_rows = w_packed.len() / k_in_c;
+    let oc_base = band.col_start();
+    let lane_w = band.col_len();
+    let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
 
     if !packed_16 {
-        for oc in 0..num_rows {
-            let w_row = &w_packed[oc * k_in_c..(oc + 1) * k_in_c];
+        for local_oc in 0..lane_w {
+            let oc = oc_base + local_oc;
+            let w_row = &w_blk[local_oc * k_in_c..(local_oc + 1) * k_in_c];
             let bias_val = bias_rows.map_or(0.0_f32, |b| b[oc]);
-            let dst_row = &mut transposed_rows[oc * num_frames..(oc + 1) * num_frames];
             let mut f = 0_usize;
             while f + 4 <= num_frames {
                 let vals = conv1d_unpacked_row_frames_acc::<4>(
@@ -1003,7 +818,13 @@ fn conv1d_oc_outer_channel_first_simd<S: Simd>(
                     (0, f, stride, in_c, kernel, dilation),
                 );
                 for (df, val) in vals.into_iter().enumerate() {
-                    dst_row[f + df] = val + bias_val;
+                    let row = f + df;
+                    let with_bias = val + bias_val;
+                    let out_v =
+                        residual.map_or(with_bias, |r| with_bias + r[row * total_out_c + oc]);
+                    if let Some(dst) = band.row_mut(row) {
+                        dst[local_oc] = out_v;
+                    }
                 }
                 f += 4;
             }
@@ -1013,87 +834,79 @@ fn conv1d_oc_outer_channel_first_simd<S: Simd>(
                     ext,
                     (0, f, stride, in_c, kernel, dilation),
                 );
-                dst_row[f] = val + bias_val;
+                let with_bias = val + bias_val;
+                let out_v = residual.map_or(with_bias, |r| with_bias + r[f * total_out_c + oc]);
+                if let Some(dst) = band.row_mut(f) {
+                    dst[local_oc] = out_v;
+                }
                 f += 1;
             }
         }
         return;
     }
 
-    let oc_blocks = num_rows.div_ceil(16);
-    for oc_blk in 0..oc_blocks {
-        let oc_base = oc_blk * 16;
-        let lane_w = 16.min(num_rows - oc_base);
-        let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
-        if lane_w == 16 {
-            let bias_vec = bias_rows.map(|b| {
-                [
-                    f32x4::from_slice(simd, &b[oc_base..oc_base + 4]),
-                    f32x4::from_slice(simd, &b[oc_base + 4..oc_base + 8]),
-                    f32x4::from_slice(simd, &b[oc_base + 8..oc_base + 12]),
-                    f32x4::from_slice(simd, &b[oc_base + 12..oc_base + 16]),
-                ]
-            });
-            for f_start in (0..num_frames).step_by(CONV_F_TILE) {
-                let f_len = (num_frames - f_start).min(CONV_F_TILE);
-                let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
-                conv1d_16oc_tile_acc(
-                    w_blk,
-                    ext,
-                    (0, f_start, f_len, stride, in_c, kernel, dilation),
-                    &mut acc_tile[..f_len],
-                );
-                let (acc_quads, acc_tail) = acc_tile[..f_len].as_chunks::<4>();
-                for (q_idx, aq) in acc_quads.iter().enumerate() {
-                    store_16oc_channel_first_4f(
-                        simd,
-                        aq,
-                        bias_vec,
-                        num_frames,
-                        f_start + q_idx * 4,
-                        oc_base,
-                        transposed_rows,
-                    );
-                }
-                let f_tail_base = f_start + acc_quads.len() * 4;
-                for (t_idx, acc_row) in acc_tail.iter().enumerate() {
-                    let f = f_tail_base + t_idx;
-                    for (lane, &val) in acc_row.iter().enumerate() {
-                        let b = bias_rows.map_or(0.0_f32, |bs| bs[oc_base + lane]);
-                        transposed_rows[(oc_base + lane) * num_frames + f] = val + b;
-                    }
-                }
-            }
-        } else {
-            let mut f = 0_usize;
-            while f + 4 <= num_frames {
-                let acc = conv1d_tail_oc_frames_acc::<S, 4>(
-                    simd,
-                    w_blk,
-                    ext,
-                    (0, f, stride, in_c, kernel, dilation, lane_w),
-                );
-                for (df, acc_row) in acc.iter().enumerate() {
-                    for lane in 0..lane_w {
-                        let b = bias_rows.map_or(0.0_f32, |bs| bs[oc_base + lane]);
-                        transposed_rows[(oc_base + lane) * num_frames + f + df] = acc_row[lane] + b;
-                    }
-                }
-                f += 4;
-            }
-            while f < num_frames {
-                let [acc_row] = conv1d_tail_oc_frames_acc::<S, 1>(
-                    simd,
-                    w_blk,
-                    ext,
-                    (0, f, stride, in_c, kernel, dilation, lane_w),
-                );
+    if lane_w == 16 {
+        let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
+        for f_start in (0..num_frames).step_by(CONV_F_TILE) {
+            let f_len = (num_frames - f_start).min(CONV_F_TILE);
+            let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
+            conv1d_16oc_tile_acc(
+                w_blk,
+                ext,
+                (0, f_start, f_len, stride, in_c, kernel, dilation),
+                &mut acc_tile[..f_len],
+            );
+            conv_kernels::scatter_16oc_time_first(
+                &acc_tile[..f_len],
+                bias_blk,
+                residual,
+                total_out_c,
+                oc_base,
+                f_start,
+                band,
+            );
+        }
+    } else {
+        let mut f = 0_usize;
+        while f + 4 <= num_frames {
+            let acc = conv1d_tail_oc_frames_acc::<S, 4>(
+                simd,
+                w_blk,
+                ext,
+                (0, f, stride, in_c, kernel, dilation, lane_w),
+            );
+            for (df, acc_row) in acc.iter().enumerate() {
+                let row = f + df;
+                let Some(dst) = band.row_mut(row) else {
+                    continue;
+                };
                 for lane in 0..lane_w {
-                    let b = bias_rows.map_or(0.0_f32, |bs| bs[oc_base + lane]);
-                    transposed_rows[(oc_base + lane) * num_frames + f] = acc_row[lane] + b;
+                    let with_bias =
+                        acc_row[lane] + bias_rows.map_or(0.0_f32, |b| b[oc_base + lane]);
+                    dst[lane] = residual.map_or(with_bias, |r| {
+                        with_bias + r[row * total_out_c + oc_base + lane]
+                    });
                 }
-                f += 1;
             }
+            f += 4;
+        }
+        while f < num_frames {
+            let [acc_row] = conv1d_tail_oc_frames_acc::<S, 1>(
+                simd,
+                w_blk,
+                ext,
+                (0, f, stride, in_c, kernel, dilation, lane_w),
+            );
+            if let Some(dst) = band.row_mut(f) {
+                for lane in 0..lane_w {
+                    let with_bias =
+                        acc_row[lane] + bias_rows.map_or(0.0_f32, |b| b[oc_base + lane]);
+                    dst[lane] = residual.map_or(with_bias, |r| {
+                        with_bias + r[f * total_out_c + oc_base + lane]
+                    });
+                }
+            }
+            f += 1;
         }
     }
 }
@@ -1110,18 +923,13 @@ const fn trans_conv_phase_tap_offset(kernel: usize, stride: usize, phase: usize)
     phase * q + if phase < r { phase } else { r }
 }
 
-#[expect(
-    clippy::inline_always,
-    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
-)]
-#[inline(always)]
-fn trans_conv_tile_16oc_simd<S: Simd>(
-    simd: S,
+#[inline]
+fn trans_conv_tile_16oc_band(
     input: &[f32],
     w_tile: &[f32],
     bias_blk: Option<&[f32]>,
-    (q_start, q_len, n_taps, in_c): (usize, usize, usize, usize),
-    (dst, dst_base, dst_stride): (&mut [f32], usize, usize),
+    (q_start, q_len, n_taps, in_c, q_origin): (usize, usize, usize, usize, usize),
+    band: &mut conv_kernels::TimeFirstBand<'_>,
 ) {
     let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
     let tap_stride = in_c * 16;
@@ -1133,32 +941,15 @@ fn trans_conv_tile_16oc_simd<S: Simd>(
         gemm_16oc_ic_tiled(w_tap, input, t0, q_len, in_c, &mut acc_tile[..q_len]);
     }
 
-    let bias_vec = bias_blk.map(|b| {
-        [
-            f32x4::from_slice(simd, &b[0..4]),
-            f32x4::from_slice(simd, &b[4..8]),
-            f32x4::from_slice(simd, &b[8..12]),
-            f32x4::from_slice(simd, &b[12..16]),
-        ]
-    });
-    for (df, acc_row) in acc_tile[..q_len].iter().enumerate() {
-        let (aq, _) = acc_row.as_chunks::<4>();
-        let mut v0 = f32x4::from_slice(simd, &aq[0]);
-        let mut v1 = f32x4::from_slice(simd, &aq[1]);
-        let mut v2 = f32x4::from_slice(simd, &aq[2]);
-        let mut v3 = f32x4::from_slice(simd, &aq[3]);
-        if let Some(bv) = bias_vec {
-            v0 += bv[0];
-            v1 += bv[1];
-            v2 += bv[2];
-            v3 += bv[3];
-        }
-        let row = &mut dst[dst_base + df * dst_stride..dst_base + df * dst_stride + 16];
-        v0.store_slice(&mut row[0..4]);
-        v1.store_slice(&mut row[4..8]);
-        v2.store_slice(&mut row[8..12]);
-        v3.store_slice(&mut row[12..16]);
-    }
+    conv_kernels::scatter_16oc_time_first(
+        &acc_tile[..q_len],
+        bias_blk,
+        None,
+        0,
+        0,
+        q_start - q_origin,
+        band,
+    );
 }
 
 #[expect(
@@ -1166,13 +957,13 @@ fn trans_conv_tile_16oc_simd<S: Simd>(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn trans_conv_frames_tail_oc_simd<S: Simd, const F: usize>(
+fn trans_conv_frames_tail_oc_band_simd<S: Simd, const F: usize>(
     simd: S,
     input: &[f32],
     w_tile: &[f32],
     bias_blk: Option<&[f32]>,
-    (t0_base, n_taps, in_c, lane_w): (usize, usize, usize, usize),
-    (dst, dst_base, dst_stride): (&mut [f32], usize, usize),
+    (t0_base, n_taps, in_c, lane_w, band_row_base): (usize, usize, usize, usize, usize),
+    band: &mut conv_kernels::TimeFirstBand<'_>,
 ) {
     let tap_stride = in_c * lane_w;
     let quads = lane_w / 4;
@@ -1198,18 +989,16 @@ fn trans_conv_frames_tail_oc_simd<S: Simd, const F: usize>(
         }
         if let Some(b) = bias_blk {
             let bv = f32x4::from_slice(simd, &b[lane_off..lane_off + 4]);
-            for f in 0..F {
-                (acc[f] + bv).store_slice(
-                    &mut dst[dst_base + f * dst_stride + lane_off
-                        ..dst_base + f * dst_stride + lane_off + 4],
-                );
+            for (f, &acc_v) in acc.iter().enumerate() {
+                if let Some(dst) = band.row_mut(band_row_base + f) {
+                    (acc_v + bv).store_slice(&mut dst[lane_off..lane_off + 4]);
+                }
             }
         } else {
-            for f in 0..F {
-                acc[f].store_slice(
-                    &mut dst[dst_base + f * dst_stride + lane_off
-                        ..dst_base + f * dst_stride + lane_off + 4],
-                );
+            for (f, &acc_v) in acc.iter().enumerate() {
+                if let Some(dst) = band.row_mut(band_row_base + f) {
+                    acc_v.store_slice(&mut dst[lane_off..lane_off + 4]);
+                }
             }
         }
     }
@@ -1231,12 +1020,16 @@ fn trans_conv_frames_tail_oc_simd<S: Simd, const F: usize>(
         }
         if let Some(b) = bias_blk {
             let bv = b[lane];
-            for f in 0..F {
-                dst[dst_base + f * dst_stride + lane] = acc[f] + bv;
+            for (f, &acc_v) in acc.iter().enumerate() {
+                if let Some(dst) = band.row_mut(band_row_base + f) {
+                    dst[lane] = acc_v + bv;
+                }
             }
         } else {
-            for f in 0..F {
-                dst[dst_base + f * dst_stride + lane] = acc[f];
+            for (f, &acc_v) in acc.iter().enumerate() {
+                if let Some(dst) = band.row_mut(band_row_base + f) {
+                    dst[lane] = acc_v;
+                }
             }
         }
     }
@@ -1374,13 +1167,8 @@ fn trans_conv_run_q_range_simd<S: Simd>(
         usize,
     ),
     (q_begin, q_end): (usize, usize),
-    (dst, dst_origin_frame, dst_frame_stride, dst_oc_stride, dst_oc_off): (
-        &mut [f32],
-        usize,
-        usize,
-        usize,
-        usize,
-    ),
+    band: &mut conv_kernels::TimeFirstBand<'_>,
+    q_origin: usize,
 ) {
     let q_count = frames + n_taps - 1;
     let interior_start = (n_taps - 1).min(q_count);
@@ -1388,39 +1176,34 @@ fn trans_conv_run_q_range_simd<S: Simd>(
     let mid_start = edge1_end;
     let mid_end = frames.clamp(mid_start, q_end);
     let edge2_start = mid_end;
-    let row_step = dst_frame_stride * dst_oc_stride;
 
     let mut q = q_begin;
     while q < edge1_end {
         let y = q * stride + phase;
         let carry_row = &carry[y * out_c + oc_base..y * out_c + oc_base + lane_w];
         let b_opt = (q < frames).then_some(bias_blk).flatten();
-        let dst_off = if dst_frame_stride == 1 {
-            (q - dst_origin_frame) * dst_oc_stride + dst_oc_off
-        } else {
-            (y - dst_origin_frame) * dst_oc_stride + dst_oc_off
-        };
-        let dst_row = &mut dst[dst_off..dst_off + lane_w];
-        if lane_w == 16 {
-            trans_conv_edge_1frame_16oc_simd(
-                simd,
-                input,
-                w_tile,
-                Some(carry_row),
-                b_opt,
-                (q, frames, n_taps, in_c),
-                dst_row,
-            );
-        } else {
-            trans_conv_edge_1frame_tail_oc_simd(
-                simd,
-                input,
-                w_tile,
-                Some(carry_row),
-                b_opt,
-                (q, frames, n_taps, in_c, lane_w),
-                dst_row,
-            );
+        if let Some(dst_row) = band.row_mut(q - q_origin) {
+            if lane_w == 16 {
+                trans_conv_edge_1frame_16oc_simd(
+                    simd,
+                    input,
+                    w_tile,
+                    Some(carry_row),
+                    b_opt,
+                    (q, frames, n_taps, in_c),
+                    dst_row,
+                );
+            } else {
+                trans_conv_edge_1frame_tail_oc_simd(
+                    simd,
+                    input,
+                    w_tile,
+                    Some(carry_row),
+                    b_opt,
+                    (q, frames, n_taps, in_c, lane_w),
+                    dst_row,
+                );
+            }
         }
         q += 1;
     }
@@ -1428,139 +1211,81 @@ fn trans_conv_run_q_range_simd<S: Simd>(
     if lane_w == 16 {
         for q_start in (mid_start..mid_end).step_by(CONV_F_TILE) {
             let q_len = (mid_end - q_start).min(CONV_F_TILE);
-            let dst_base = if dst_frame_stride == 1 {
-                (q_start - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            } else {
-                (q_start * stride + phase - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            };
-            trans_conv_tile_16oc_simd(
-                simd,
+            trans_conv_tile_16oc_band(
                 input,
                 w_tile,
                 bias_blk,
-                (q_start, q_len, n_taps, in_c),
-                (dst, dst_base, row_step),
+                (q_start, q_len, n_taps, in_c, q_origin),
+                band,
             );
         }
     } else {
         let mut q_mid = mid_start;
         while q_mid + 4 <= mid_end {
-            let dst_base = if dst_frame_stride == 1 {
-                (q_mid - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            } else {
-                (q_mid * stride + phase - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            };
-            trans_conv_frames_tail_oc_simd::<S, 4>(
+            trans_conv_frames_tail_oc_band_simd::<S, 4>(
                 simd,
                 input,
                 w_tile,
                 bias_blk,
-                (q_mid, n_taps, in_c, lane_w),
-                (dst, dst_base, row_step),
+                (q_mid, n_taps, in_c, lane_w, q_mid - q_origin),
+                band,
             );
             q_mid += 4;
         }
         let rem = mid_end - q_mid;
         if rem > 0 {
-            let dst_base = if dst_frame_stride == 1 {
-                (q_mid - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            } else {
-                (q_mid * stride + phase - dst_origin_frame) * dst_oc_stride + dst_oc_off
-            };
+            let row_base = q_mid - q_origin;
             match rem {
-                3 => trans_conv_frames_tail_oc_simd::<S, 3>(
+                3 => trans_conv_frames_tail_oc_band_simd::<S, 3>(
                     simd,
                     input,
                     w_tile,
                     bias_blk,
-                    (q_mid, n_taps, in_c, lane_w),
-                    (dst, dst_base, row_step),
+                    (q_mid, n_taps, in_c, lane_w, row_base),
+                    band,
                 ),
-                2 => trans_conv_frames_tail_oc_simd::<S, 2>(
+                2 => trans_conv_frames_tail_oc_band_simd::<S, 2>(
                     simd,
                     input,
                     w_tile,
                     bias_blk,
-                    (q_mid, n_taps, in_c, lane_w),
-                    (dst, dst_base, row_step),
+                    (q_mid, n_taps, in_c, lane_w, row_base),
+                    band,
                 ),
-                _ => trans_conv_frames_tail_oc_simd::<S, 1>(
+                _ => trans_conv_frames_tail_oc_band_simd::<S, 1>(
                     simd,
                     input,
                     w_tile,
                     bias_blk,
-                    (q_mid, n_taps, in_c, lane_w),
-                    (dst, dst_base, row_step),
+                    (q_mid, n_taps, in_c, lane_w, row_base),
+                    band,
                 ),
             }
         }
     }
 
     for q_edge in edge2_start..q_end {
-        let y = q_edge * stride + phase;
-        let dst_off = if dst_frame_stride == 1 {
-            (q_edge - dst_origin_frame) * dst_oc_stride + dst_oc_off
-        } else {
-            (y - dst_origin_frame) * dst_oc_stride + dst_oc_off
-        };
-        let dst_row = &mut dst[dst_off..dst_off + lane_w];
-        if lane_w == 16 {
-            trans_conv_edge_1frame_16oc_simd(
-                simd,
-                input,
-                w_tile,
-                None,
-                None,
-                (q_edge, frames, n_taps, in_c),
-                dst_row,
-            );
-        } else {
-            trans_conv_edge_1frame_tail_oc_simd(
-                simd,
-                input,
-                w_tile,
-                None,
-                None,
-                (q_edge, frames, n_taps, in_c, lane_w),
-                dst_row,
-            );
-        }
-    }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
-)]
-#[inline(always)]
-fn scatter_phase_blocks_to_raw_simd<S: Simd>(
-    simd: S,
-    scratch: &[f32],
-    tile_elems: usize,
-    stride: usize,
-    out_c: usize,
-    first_frame: usize,
-    raw_slice: &mut [f32],
-) {
-    let oc_blocks = out_c.div_ceil(16);
-    for (local_y, dst_row) in raw_slice.chunks_exact_mut(out_c).enumerate() {
-        let y = first_frame + local_y;
-        let phase = y % stride;
-        let q = y / stride;
-        let phase_tile_base = phase * oc_blocks;
-        for oc_blk in 0..oc_blocks {
-            let oc_base = oc_blk * 16;
-            let lane_w = 16.min(out_c - oc_base);
-            let src_off = (phase_tile_base + oc_blk) * tile_elems + q * 16;
-            let src = &scratch[src_off..src_off + lane_w];
-            let dst = &mut dst_row[oc_base..oc_base + lane_w];
+        if let Some(dst_row) = band.row_mut(q_edge - q_origin) {
             if lane_w == 16 {
-                f32x4::from_slice(simd, &src[0..4]).store_slice(&mut dst[0..4]);
-                f32x4::from_slice(simd, &src[4..8]).store_slice(&mut dst[4..8]);
-                f32x4::from_slice(simd, &src[8..12]).store_slice(&mut dst[8..12]);
-                f32x4::from_slice(simd, &src[12..16]).store_slice(&mut dst[12..16]);
+                trans_conv_edge_1frame_16oc_simd(
+                    simd,
+                    input,
+                    w_tile,
+                    None,
+                    None,
+                    (q_edge, frames, n_taps, in_c),
+                    dst_row,
+                );
             } else {
-                dst.copy_from_slice(src);
+                trans_conv_edge_1frame_tail_oc_simd(
+                    simd,
+                    input,
+                    w_tile,
+                    None,
+                    None,
+                    (q_edge, frames, n_taps, in_c, lane_w),
+                    dst_row,
+                );
             }
         }
     }
@@ -2271,138 +1996,99 @@ fn convnext_pwconv1_gelu_time_first_simd<S: Simd>(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn convnext_pwconv1_gelu_channel_first_simd<S: Simd>(
+fn convnext_pwconv1_gelu_band_simd<S: Simd>(
     simd: S,
-    w_packed: &[f32],
-    b_rows: &[f32],
+    w_slice: &[f32],
+    b_slice: &[f32],
     norm_buf: &[f32],
     (frames, in_c): (usize, usize),
-    transposed_rows: &mut [f32],
+    band: &mut conv_kernels::TimeFirstBand<'_>,
 ) {
-    let num_rows = b_rows.len();
-    let oc_blocks16 = num_rows / 16;
-
-    for oc_blk in 0..oc_blocks16 {
-        let oc_base = oc_blk * 16;
-        let w_blk = &w_packed[oc_base * in_c..(oc_base + 16) * in_c];
+    let count = band.col_len();
+    if count == 16 {
         let bias_vec = [
-            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+            f32x4::from_slice(simd, &b_slice[0..4]),
+            f32x4::from_slice(simd, &b_slice[4..8]),
+            f32x4::from_slice(simd, &b_slice[8..12]),
+            f32x4::from_slice(simd, &b_slice[12..16]),
         ];
         for f_start in (0..frames).step_by(CONV_F_TILE) {
             let f_len = (frames - f_start).min(CONV_F_TILE);
             let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
             gemm_16oc_ic_tiled(
-                w_blk,
+                w_slice,
                 norm_buf,
                 f_start,
                 f_len,
                 in_c,
                 &mut acc_tile[..f_len],
             );
-            let (acc_quads, acc_tail) = acc_tile[..f_len].as_chunks::<4>();
-            for (q_idx, aq) in acc_quads.iter().enumerate() {
-                let f = f_start + q_idx * 4;
+            for (df, acc_row) in acc_tile[..f_len].iter().enumerate() {
+                let (aq, _) = acc_row.as_chunks::<4>();
+                let Some(dst) = band.row_mut(f_start + df) else {
+                    continue;
+                };
                 for rq in 0..4 {
                     let r_off = rq * 4;
-                    let bv = bias_vec[rq];
-                    let cols = transpose_4x4(
-                        simd,
-                        [
-                            f32x4::from_slice(simd, &aq[0][r_off..r_off + 4]) + bv,
-                            f32x4::from_slice(simd, &aq[1][r_off..r_off + 4]) + bv,
-                            f32x4::from_slice(simd, &aq[2][r_off..r_off + 4]) + bv,
-                            f32x4::from_slice(simd, &aq[3][r_off..r_off + 4]) + bv,
-                        ],
-                    );
-                    for (lane, col) in cols.into_iter().enumerate() {
-                        let row_off = (oc_base + r_off + lane) * frames + f;
-                        gelu_tanh_f32x4(simd, col)
-                            .store_slice(&mut transposed_rows[row_off..row_off + 4]);
-                    }
-                }
-            }
-            let f_tail_base = f_start + acc_quads.len() * 4;
-            for (t_idx, acc_row) in acc_tail.iter().enumerate() {
-                let f = f_tail_base + t_idx;
-                for rq in 0..4 {
-                    let r_off = rq * 4;
-                    let g: [f32; 4] = gelu_tanh_f32x4(
-                        simd,
-                        f32x4::from_slice(simd, &acc_row[r_off..r_off + 4]) + bias_vec[rq],
-                    )
-                    .into();
-                    for (lane, &val) in g.iter().enumerate() {
-                        transposed_rows[(oc_base + r_off + lane) * frames + f] = val;
-                    }
+                    gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &aq[rq]) + bias_vec[rq])
+                        .store_slice(&mut dst[r_off..r_off + 4]);
                 }
             }
         }
+        return;
     }
 
-    let w_rows = w_packed;
-
-    let tail_oc_start = oc_blocks16 * 16;
-    let tail_quads = (num_rows - tail_oc_start) / 4;
+    let tail_quads = count / 4;
     for q_idx in 0..tail_quads {
-        let oc = tail_oc_start + q_idx * 4;
-        let w_quad = &w_rows[oc * in_c..(oc + 4) * in_c];
-        let bv = f32x4::from_slice(simd, &b_rows[oc..oc + 4]);
-        let dst_quad = &mut transposed_rows[oc * frames..(oc + 4) * frames];
-        let (r0_r1, r2_r3) = dst_quad.split_at_mut(2 * frames);
-        let (r0, r1) = r0_r1.split_at_mut(frames);
-        let (r2, r3) = r2_r3.split_at_mut(frames);
+        let oc = q_idx * 4;
+        let w_quad = &w_slice[oc * in_c..(oc + 4) * in_c];
+        let bv = f32x4::from_slice(simd, &b_slice[oc..oc + 4]);
         let mut f = 0_usize;
         while f + 4 <= frames {
             let x_rows: [&[f32]; 4] =
                 core::array::from_fn(|df| &norm_buf[(f + df) * in_c..(f + df + 1) * in_c]);
             let dots = dot_4rows_sequential_ic(w_quad, x_rows, in_c);
-            let cols = transpose_4x4(
-                simd,
-                [
-                    f32x4::from_slice(simd, &dots[0]) + bv,
-                    f32x4::from_slice(simd, &dots[1]) + bv,
-                    f32x4::from_slice(simd, &dots[2]) + bv,
-                    f32x4::from_slice(simd, &dots[3]) + bv,
-                ],
-            );
-            gelu_tanh_f32x4(simd, cols[0]).store_slice(&mut r0[f..f + 4]);
-            gelu_tanh_f32x4(simd, cols[1]).store_slice(&mut r1[f..f + 4]);
-            gelu_tanh_f32x4(simd, cols[2]).store_slice(&mut r2[f..f + 4]);
-            gelu_tanh_f32x4(simd, cols[3]).store_slice(&mut r3[f..f + 4]);
+            for (df, dot_row) in dots.iter().enumerate() {
+                if let Some(dst) = band.row_mut(f + df) {
+                    gelu_tanh_f32x4(simd, f32x4::from_slice(simd, dot_row) + bv)
+                        .store_slice(&mut dst[oc..oc + 4]);
+                }
+            }
             f += 4;
         }
         while f < frames {
-            let [dots] =
+            let [dot_row] =
                 dot_4rows_sequential_ic(w_quad, [&norm_buf[f * in_c..(f + 1) * in_c]], in_c);
-            let gelus: [f32; 4] = gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &dots) + bv).into();
-            r0[f] = gelus[0];
-            r1[f] = gelus[1];
-            r2[f] = gelus[2];
-            r3[f] = gelus[3];
+            if let Some(dst) = band.row_mut(f) {
+                gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &dot_row) + bv)
+                    .store_slice(&mut dst[oc..oc + 4]);
+            }
             f += 1;
         }
     }
 
-    for oc in (tail_oc_start + tail_quads * 4)..num_rows {
-        let w_row = &w_rows[oc * in_c..(oc + 1) * in_c];
-        let b = b_rows[oc];
+    for oc in (tail_quads * 4)..count {
+        let w_row = &w_slice[oc * in_c..(oc + 1) * in_c];
+        let b = b_slice[oc];
         let bv = f32x4::splat(simd, b);
-        let dst_row = &mut transposed_rows[oc * frames..(oc + 1) * frames];
         let mut f = 0_usize;
         while f + 4 <= frames {
             let x_rows: [&[f32]; 4] =
                 core::array::from_fn(|df| &norm_buf[(f + df) * in_c..(f + df + 1) * in_c]);
             let dots = dot_1row_sequential_ic(w_row, x_rows, in_c);
-            gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &dots) + bv)
-                .store_slice(&mut dst_row[f..f + 4]);
+            let gelus: [f32; 4] = gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &dots) + bv).into();
+            for (df, &val) in gelus.iter().enumerate() {
+                if let Some(dst) = band.row_mut(f + df) {
+                    dst[oc] = val;
+                }
+            }
             f += 4;
         }
         while f < frames {
             let [dot] = dot_1row_sequential_ic(w_row, [&norm_buf[f * in_c..(f + 1) * in_c]], in_c);
-            dst_row[f] = gelu_tanh_scalar(dot + b);
+            if let Some(dst) = band.row_mut(f) {
+                dst[oc] = gelu_tanh_scalar(dot + b);
+            }
             f += 1;
         }
     }
@@ -2563,174 +2249,117 @@ fn convnext_pwconv2_res_time_first_simd<S: Simd>(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn convnext_pwconv2_res_channel_first_simd<S: Simd>(
+fn convnext_pwconv2_res_band_simd<S: Simd>(
     simd: S,
-    (w_packed, b_rows, gamma_rows): (&[f32], &[f32], &[f32]),
+    (w_slice, b_slice, g_slice): (&[f32], &[f32], &[f32]),
     (mid_buf, residual_in): (&[f32], &[f32]),
-    (frames, mid_c, total_c, oc_off): (usize, usize, usize, usize),
-    transposed_rows: &mut [f32],
+    (frames, mid_c, total_c, oc_abs_base): (usize, usize, usize, usize),
+    band: &mut conv_kernels::TimeFirstBand<'_>,
 ) {
-    let num_rows = b_rows.len();
-    let oc_blocks16 = num_rows / 16;
-
-    for oc_blk in 0..oc_blocks16 {
-        let oc_base = oc_blk * 16;
-        let oc_abs_base = oc_off + oc_base;
-        let w_blk = &w_packed[oc_base * mid_c..(oc_base + 16) * mid_c];
+    let count = band.col_len();
+    if count == 16 {
         let bias_vec = [
-            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+            f32x4::from_slice(simd, &b_slice[0..4]),
+            f32x4::from_slice(simd, &b_slice[4..8]),
+            f32x4::from_slice(simd, &b_slice[8..12]),
+            f32x4::from_slice(simd, &b_slice[12..16]),
         ];
         let gamma_vec = [
-            f32x4::from_slice(simd, &gamma_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 12..oc_base + 16]),
+            f32x4::from_slice(simd, &g_slice[0..4]),
+            f32x4::from_slice(simd, &g_slice[4..8]),
+            f32x4::from_slice(simd, &g_slice[8..12]),
+            f32x4::from_slice(simd, &g_slice[12..16]),
         ];
         for f_start in (0..frames).step_by(CONV_F_TILE) {
             let f_len = (frames - f_start).min(CONV_F_TILE);
             let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
             gemm_16oc_ic_tiled(
-                w_blk,
+                w_slice,
                 mid_buf,
                 f_start,
                 f_len,
                 mid_c,
                 &mut acc_tile[..f_len],
             );
-            let (acc_quads, acc_tail) = acc_tile[..f_len].as_chunks::<4>();
-            for (q_idx, aq) in acc_quads.iter().enumerate() {
-                let f = f_start + q_idx * 4;
+            for (df, acc_row) in acc_tile[..f_len].iter().enumerate() {
+                let f = f_start + df;
+                let (aq, _) = acc_row.as_chunks::<4>();
+                let res = &residual_in[f * total_c + oc_abs_base..f * total_c + oc_abs_base + 16];
+                let Some(dst) = band.row_mut(f) else {
+                    continue;
+                };
                 for rq in 0..4 {
                     let r_off = rq * 4;
-                    let bv = bias_vec[rq];
-                    let gv = gamma_vec[rq];
-                    let res0 = f32x4::from_slice(
-                        simd,
-                        &residual_in[f * total_c + oc_abs_base + r_off
-                            ..f * total_c + oc_abs_base + r_off + 4],
-                    );
-                    let res1 = f32x4::from_slice(
-                        simd,
-                        &residual_in[(f + 1) * total_c + oc_abs_base + r_off
-                            ..(f + 1) * total_c + oc_abs_base + r_off + 4],
-                    );
-                    let res2 = f32x4::from_slice(
-                        simd,
-                        &residual_in[(f + 2) * total_c + oc_abs_base + r_off
-                            ..(f + 2) * total_c + oc_abs_base + r_off + 4],
-                    );
-                    let res3 = f32x4::from_slice(
-                        simd,
-                        &residual_in[(f + 3) * total_c + oc_abs_base + r_off
-                            ..(f + 3) * total_c + oc_abs_base + r_off + 4],
-                    );
-                    let cols = transpose_4x4(
-                        simd,
-                        [
-                            (f32x4::from_slice(simd, &aq[0][r_off..r_off + 4]) + bv)
-                                .mul_add(gv, res0),
-                            (f32x4::from_slice(simd, &aq[1][r_off..r_off + 4]) + bv)
-                                .mul_add(gv, res1),
-                            (f32x4::from_slice(simd, &aq[2][r_off..r_off + 4]) + bv)
-                                .mul_add(gv, res2),
-                            (f32x4::from_slice(simd, &aq[3][r_off..r_off + 4]) + bv)
-                                .mul_add(gv, res3),
-                        ],
-                    );
-                    for (lane, col) in cols.into_iter().enumerate() {
-                        let row_off = (oc_base + r_off + lane) * frames + f;
-                        col.store_slice(&mut transposed_rows[row_off..row_off + 4]);
-                    }
-                }
-            }
-            let f_tail_base = f_start + acc_quads.len() * 4;
-            for (t_idx, acc_row) in acc_tail.iter().enumerate() {
-                let f = f_tail_base + t_idx;
-                for rq in 0..4 {
-                    let r_off = rq * 4;
-                    let dv = f32x4::from_slice(simd, &acc_row[r_off..r_off + 4]) + bias_vec[rq];
-                    let rv = f32x4::from_slice(
-                        simd,
-                        &residual_in[f * total_c + oc_abs_base + r_off
-                            ..f * total_c + oc_abs_base + r_off + 4],
-                    );
-                    let out_vals: [f32; 4] = dv.mul_add(gamma_vec[rq], rv).into();
-                    for (lane, &val) in out_vals.iter().enumerate() {
-                        transposed_rows[(oc_base + r_off + lane) * frames + f] = val;
-                    }
+                    let dv = f32x4::from_slice(simd, &aq[rq]) + bias_vec[rq];
+                    let rv = f32x4::from_slice(simd, &res[r_off..r_off + 4]);
+                    dv.mul_add(gamma_vec[rq], rv)
+                        .store_slice(&mut dst[r_off..r_off + 4]);
                 }
             }
         }
+        return;
     }
 
-    let w_rows = w_packed;
-
-    let tail_oc_start = oc_blocks16 * 16;
-    let tail_quads = (num_rows - tail_oc_start) / 4;
+    let tail_quads = count / 4;
     for q_idx in 0..tail_quads {
-        let oc = tail_oc_start + q_idx * 4;
-        let oc_abs = oc_off + oc;
-        let w_quad = &w_rows[oc * mid_c..(oc + 4) * mid_c];
-        let b = [b_rows[oc], b_rows[oc + 1], b_rows[oc + 2], b_rows[oc + 3]];
-        let g = [
-            gamma_rows[oc],
-            gamma_rows[oc + 1],
-            gamma_rows[oc + 2],
-            gamma_rows[oc + 3],
-        ];
-        let dst_quad = &mut transposed_rows[oc * frames..(oc + 4) * frames];
-        let (r0_r1, r2_r3) = dst_quad.split_at_mut(2 * frames);
-        let (r0, r1) = r0_r1.split_at_mut(frames);
-        let (r2, r3) = r2_r3.split_at_mut(frames);
+        let oc = q_idx * 4;
+        let oc_abs = oc_abs_base + oc;
+        let w_quad = &w_slice[oc * mid_c..(oc + 4) * mid_c];
+        let bv = f32x4::from_slice(simd, &b_slice[oc..oc + 4]);
+        let gv = f32x4::from_slice(simd, &g_slice[oc..oc + 4]);
         let mut f = 0_usize;
         while f + 4 <= frames {
             let x_rows: [&[f32]; 4] =
                 core::array::from_fn(|df| &mid_buf[(f + df) * mid_c..(f + df + 1) * mid_c]);
             let dots = dot_4rows_sequential_ic(w_quad, x_rows, mid_c);
             for (df, dot_row) in dots.iter().enumerate() {
-                let res_off = (f + df) * total_c + oc_abs;
-                r0[f + df] = (dot_row[0] + b[0]).mul_add(g[0], residual_in[res_off]);
-                r1[f + df] = (dot_row[1] + b[1]).mul_add(g[1], residual_in[res_off + 1]);
-                r2[f + df] = (dot_row[2] + b[2]).mul_add(g[2], residual_in[res_off + 2]);
-                r3[f + df] = (dot_row[3] + b[3]).mul_add(g[3], residual_in[res_off + 3]);
+                let row = f + df;
+                let res_off = row * total_c + oc_abs;
+                let dv = f32x4::from_slice(simd, dot_row) + bv;
+                let rv = f32x4::from_slice(simd, &residual_in[res_off..res_off + 4]);
+                if let Some(dst) = band.row_mut(row) {
+                    dv.mul_add(gv, rv).store_slice(&mut dst[oc..oc + 4]);
+                }
             }
             f += 4;
         }
         while f < frames {
-            let [dots] =
+            let [dot_row] =
                 dot_4rows_sequential_ic(w_quad, [&mid_buf[f * mid_c..(f + 1) * mid_c]], mid_c);
             let res_off = f * total_c + oc_abs;
-            r0[f] = (dots[0] + b[0]).mul_add(g[0], residual_in[res_off]);
-            r1[f] = (dots[1] + b[1]).mul_add(g[1], residual_in[res_off + 1]);
-            r2[f] = (dots[2] + b[2]).mul_add(g[2], residual_in[res_off + 2]);
-            r3[f] = (dots[3] + b[3]).mul_add(g[3], residual_in[res_off + 3]);
+            let dv = f32x4::from_slice(simd, &dot_row) + bv;
+            let rv = f32x4::from_slice(simd, &residual_in[res_off..res_off + 4]);
+            if let Some(dst) = band.row_mut(f) {
+                dv.mul_add(gv, rv).store_slice(&mut dst[oc..oc + 4]);
+            }
             f += 1;
         }
     }
 
-    for oc in (tail_oc_start + tail_quads * 4)..num_rows {
-        let oc_abs = oc_off + oc;
-        let w_row = &w_rows[oc * mid_c..(oc + 1) * mid_c];
-        let b = b_rows[oc];
-        let g = gamma_rows[oc];
-        let dst_row = &mut transposed_rows[oc * frames..(oc + 1) * frames];
+    for oc in (tail_quads * 4)..count {
+        let oc_abs = oc_abs_base + oc;
+        let w_row = &w_slice[oc * mid_c..(oc + 1) * mid_c];
+        let b = b_slice[oc];
+        let g = g_slice[oc];
         let mut f = 0_usize;
         while f + 4 <= frames {
             let x_rows: [&[f32]; 4] =
                 core::array::from_fn(|df| &mid_buf[(f + df) * mid_c..(f + df + 1) * mid_c]);
             let dots = dot_1row_sequential_ic(w_row, x_rows, mid_c);
             for (df, &val) in dots.iter().enumerate() {
-                dst_row[f + df] = (val + b).mul_add(g, residual_in[(f + df) * total_c + oc_abs]);
+                let row = f + df;
+                if let Some(dst) = band.row_mut(row) {
+                    dst[oc] = (val + b).mul_add(g, residual_in[row * total_c + oc_abs]);
+                }
             }
             f += 4;
         }
         while f < frames {
             let [dot] =
                 dot_1row_sequential_ic(w_row, [&mid_buf[f * mid_c..(f + 1) * mid_c]], mid_c);
-            dst_row[f] = (dot + b).mul_add(g, residual_in[f * total_c + oc_abs]);
+            if let Some(dst) = band.row_mut(f) {
+                dst[oc] = (dot + b).mul_add(g, residual_in[f * total_c + oc_abs]);
+            }
             f += 1;
         }
     }
@@ -3228,9 +2857,8 @@ impl CausalConv1d {
         let oc_align = if packed_16 { 16 } else { 4 };
 
         // Low-frame / large-weight stages (`conv_pre`, Block 0, TTFA `count = 1..4`):
-        // tile output channels across `row_workers` into a bounded `[out_c, out_frames]`
-        // scratch buffer so every worker loads weights once across all `out_frames`,
-        // then 4x4 SIMD transpose back to `[out_frames, out_c]`.
+        // scatter each worker's `[oc..oc+16]` columns directly into time-first `out`
+        // via disjoint `TimeFirstBand`s in a single `row_workers` barrier.
         if active_threads > 1
             && out_frames <= oc_max_frames
             && weight_bytes >= OC_PARALLEL_THRESHOLD_BYTES
@@ -3258,40 +2886,33 @@ impl CausalConv1d {
                 });
                 return;
             }
-            with_channel_tile_out(self.out_c * out_frames, |transposed| {
-                row_workers::run_aligned(
-                    transposed,
+            if let Some(mut bands) =
+                conv_kernels::split_time_first_bands(out, out_frames, self.out_c, oc_align)
+            {
+                row_workers::run_slice_aligned(
+                    &mut bands,
                     active_threads,
-                    oc_align * out_frames,
-                    &|elem_off, slice| {
-                        let oc_off = elem_off / out_frames;
-                        let rows = slice.len() / out_frames;
-                        let w_slice = &weight_packed[oc_off * k_in_c..(oc_off + rows) * k_in_c];
-                        let b_slice = bias.map(|b| &b[oc_off..oc_off + rows]);
-                        dispatch!(
-                            level,
-                            simd => conv1d_oc_outer_channel_first_simd(
-                                simd,
-                                w_slice,
-                                b_slice,
-                                ext,
-                                (out_frames, stride, packed_16),
-                                geom,
-                                slice,
-                            )
-                        );
+                    1,
+                    &|_, worker_bands| {
+                        for band in worker_bands {
+                            dispatch!(
+                                level,
+                                simd => conv1d_oc_band_simd(
+                                    simd,
+                                    weight_packed,
+                                    bias,
+                                    residual,
+                                    ext,
+                                    (out_frames, stride, packed_16, self.out_c),
+                                    geom,
+                                    band,
+                                )
+                            );
+                        }
                     },
                 );
-                scatter_transposed_to_time_first(
-                    transposed,
-                    residual,
-                    out_frames,
-                    self.out_c,
-                    active_threads,
-                    out,
-                );
-            });
-            return;
+                return;
+            }
         }
 
         let workers = frame_workers(threads, out_frames, work);
@@ -3524,8 +3145,8 @@ impl CausalTransConv1d {
         let work = frames.saturating_mul(self.weight.len());
 
         // Low-frame / large-weight stages (Block 0, Upsample, Block 1-2 low count):
-        // parallelize across `(phase, oc_block)` into a phase-blocked scratch buffer so
-        // each core loads each weight tile once across all frames and scales to 100% of cores.
+        // parallelize across `(phase, oc_block)` directly into disjoint phase-strided
+        // `TimeFirstBand`s of `raw` in a single `row_workers` barrier.
         if active_threads > 1
             && total_tiles >= 2
             && work >= 65_536
@@ -3533,24 +3154,26 @@ impl CausalTransConv1d {
                 || (weight_bytes >= PHASE_OC_THRESHOLD_BYTES
                     && raw_frames * self.out_c <= PHASE_OC_SCRATCH_MAX_ELEMS))
         {
-            let q_max = frames + self.kernel.div_ceil(self.stride) - 1;
-            let tile_elems = q_max * 16;
-            with_channel_tile_out(total_tiles * tile_elems, |scratch| {
-                row_workers::run_aligned(
-                    scratch,
+            if let Some(mut bands) = conv_kernels::split_phase_time_first_bands(
+                raw,
+                raw_frames,
+                self.out_c,
+                self.stride,
+                self.kernel,
+                frames,
+                16,
+            ) {
+                row_workers::run_slice_aligned(
+                    &mut bands,
                     active_threads,
-                    tile_elems,
-                    &|elem_off, slice| {
-                        let start_tile = elem_off / tile_elems;
-                        let num_tiles = slice.len() / tile_elems;
-                        for local_t in 0..num_tiles {
-                            let tile_idx = start_tile + local_t;
-                            let phase = tile_idx / oc_blocks;
-                            let oc_blk = tile_idx % oc_blocks;
+                    1,
+                    &|_, worker_bands| {
+                        for (phase, band) in worker_bands {
+                            let phase = *phase;
                             let n_taps = trans_conv_phase_taps(self.kernel, self.stride, phase);
                             let q_count = frames + n_taps - 1;
-                            let oc_base = oc_blk * 16;
-                            let lane_w = 16.min(self.out_c - oc_base);
+                            let oc_base = band.col_start();
+                            let lane_w = band.col_len();
                             let phase_base =
                                 trans_conv_phase_tap_offset(self.kernel, self.stride, phase)
                                     * self.in_c
@@ -3559,8 +3182,6 @@ impl CausalTransConv1d {
                             let w_tile =
                                 &self.weight[blk_base..blk_base + n_taps * self.in_c * lane_w];
                             let bias_blk = bias_ref.map(|b| &b[oc_base..oc_base + lane_w]);
-                            let tile_out =
-                                &mut slice[local_t * tile_elems..(local_t + 1) * tile_elems];
                             dispatch!(
                                 level,
                                 simd => trans_conv_run_q_range_simd(
@@ -3571,38 +3192,19 @@ impl CausalTransConv1d {
                                     bias_blk,
                                     (phase, self.stride, frames, n_taps, self.in_c, self.out_c, oc_base, lane_w),
                                     (0, q_count),
-                                    (tile_out, 0, 1, 16, 0),
+                                    band,
+                                    0,
                                 )
                             );
                         }
                     },
                 );
-                let scatter_workers = if raw.len() >= 8_192 {
-                    active_threads
-                } else {
-                    1
-                };
-                row_workers::run_aligned(raw, scatter_workers, self.out_c, &|offset, slice| {
-                    let first_frame = offset / self.out_c;
-                    dispatch!(
-                        level,
-                        simd => scatter_phase_blocks_to_raw_simd(
-                            simd,
-                            scratch,
-                            tile_elems,
-                            self.stride,
-                            self.out_c,
-                            first_frame,
-                            slice,
-                        )
-                    );
-                });
-            });
-            if trim > 0 {
-                carry.copy_from_slice(&raw[emit * self.out_c..]);
+                if trim > 0 {
+                    carry.copy_from_slice(&raw[emit * self.out_c..]);
+                }
+                raw.truncate(emit * self.out_c);
+                return Ok(());
             }
-            raw.truncate(emit * self.out_c);
-            return Ok(());
         }
 
         // High-frame / small-weight stages (DAC Blocks 1-3 steady state):
@@ -3629,30 +3231,41 @@ impl CausalTransConv1d {
                 let phase_base = trans_conv_phase_tap_offset(self.kernel, self.stride, phase)
                     * self.in_c
                     * self.out_c;
-                let mut q_chunk = q_begin;
-                while q_chunk < q_end {
-                    let q_chunk_end = (q_chunk + Q_TILE).min(q_end);
-                    for oc_blk in 0..oc_blocks {
-                        let oc_base = oc_blk * 16;
-                        let lane_w = 16.min(self.out_c - oc_base);
-                        let blk_base = phase_base + oc_base * n_taps * self.in_c;
-                        let w_tile = &self.weight[blk_base..blk_base + n_taps * self.in_c * lane_w];
-                        let bias_blk = bias_ref.map(|b| &b[oc_base..oc_base + lane_w]);
-                        dispatch!(
-                            level,
-                            simd => trans_conv_run_q_range_simd(
-                                simd,
-                                input,
-                                carry,
-                                w_tile,
-                                bias_blk,
-                                (phase, self.stride, frames, n_taps, self.in_c, self.out_c, oc_base, lane_w),
-                                (q_chunk, q_chunk_end),
-                                (output, first_frame, self.stride, self.out_c, oc_base),
-                            )
-                        );
+                let band_rows = q_end - q_begin;
+                let phase_off = phase * self.out_c;
+                for oc_blk in 0..oc_blocks {
+                    let oc_base = oc_blk * 16;
+                    let lane_w = 16.min(self.out_c - oc_base);
+                    let blk_base = phase_base + oc_base * n_taps * self.in_c;
+                    let w_tile = &self.weight[blk_base..blk_base + n_taps * self.in_c * lane_w];
+                    let bias_blk = bias_ref.map(|b| &b[oc_base..oc_base + lane_w]);
+                    if let Some(mut band) = conv_kernels::TimeFirstBand::from_slice_strided(
+                        &mut output[phase_off..],
+                        band_rows,
+                        self.stride * self.out_c,
+                        oc_base,
+                        lane_w,
+                    ) {
+                        let mut q_chunk = q_begin;
+                        while q_chunk < q_end {
+                            let q_chunk_end = (q_chunk + Q_TILE).min(q_end);
+                            dispatch!(
+                                level,
+                                simd => trans_conv_run_q_range_simd(
+                                    simd,
+                                    input,
+                                    carry,
+                                    w_tile,
+                                    bias_blk,
+                                    (phase, self.stride, frames, n_taps, self.in_c, self.out_c, oc_base, lane_w),
+                                    (q_chunk, q_chunk_end),
+                                    &mut band,
+                                    q_begin,
+                                )
+                            );
+                            q_chunk = q_chunk_end;
+                        }
                     }
-                    q_chunk = q_chunk_end;
                 }
             }
         });
@@ -4268,39 +3881,33 @@ impl ConvNeXtBlock {
                             );
                         },
                     );
-                } else {
-                    with_channel_tile_out(mid_c * frames, |transposed| {
-                        row_workers::run_aligned(
-                            transposed,
-                            active_threads,
-                            pw1_align * frames,
-                            &|elem_off, slice| {
-                                let oc_off = elem_off / frames;
-                                let count = slice.len() / frames;
-                                let w_slice = &pw1_w[oc_off * c..(oc_off + count) * c];
-                                let b_slice = &self.pwconv1_b[oc_off..oc_off + count];
+                } else if let Some(mut bands) =
+                    conv_kernels::split_time_first_bands(mid_buf, frames, mid_c, pw1_align)
+                {
+                    row_workers::run_slice_aligned(
+                        &mut bands,
+                        active_threads,
+                        1,
+                        &|_, worker_bands| {
+                            for band in worker_bands {
+                                let oc_base = band.col_start();
+                                let count = band.col_len();
+                                let w_slice = &pw1_w[oc_base * c..(oc_base + count) * c];
+                                let b_slice = &self.pwconv1_b[oc_base..oc_base + count];
                                 dispatch!(
                                     level,
-                                    simd => convnext_pwconv1_gelu_channel_first_simd(
+                                    simd => convnext_pwconv1_gelu_band_simd(
                                         simd,
                                         w_slice,
                                         b_slice,
                                         norm_buf,
                                         (frames, c),
-                                        slice,
+                                        band,
                                     )
                                 );
-                            },
-                        );
-                        scatter_transposed_to_time_first(
-                            transposed,
-                            None,
-                            frames,
-                            mid_c,
-                            active_threads,
-                            mid_buf,
-                        );
-                    });
+                            }
+                        },
+                    );
                 }
             } else {
                 let pw1_workers = frame_workers(threads, frames, pw1_work);
@@ -4354,39 +3961,33 @@ impl ConvNeXtBlock {
                             )
                         );
                     });
-                } else {
-                    with_channel_tile_out(c * frames, |transposed| {
-                        row_workers::run_aligned(
-                            transposed,
-                            active_threads,
-                            pw2_align * frames,
-                            &|elem_off, slice| {
-                                let oc_off = elem_off / frames;
-                                let count = slice.len() / frames;
-                                let w_slice = &pw2_w[oc_off * mid_c..(oc_off + count) * mid_c];
-                                let b_slice = &self.pwconv2_b[oc_off..oc_off + count];
-                                let g_slice = &self.gamma[oc_off..oc_off + count];
+                } else if let Some(mut bands) =
+                    conv_kernels::split_time_first_bands(out, frames, c, pw2_align)
+                {
+                    row_workers::run_slice_aligned(
+                        &mut bands,
+                        active_threads,
+                        1,
+                        &|_, worker_bands| {
+                            for band in worker_bands {
+                                let oc_base = band.col_start();
+                                let count = band.col_len();
+                                let w_slice = &pw2_w[oc_base * mid_c..(oc_base + count) * mid_c];
+                                let b_slice = &self.pwconv2_b[oc_base..oc_base + count];
+                                let g_slice = &self.gamma[oc_base..oc_base + count];
                                 dispatch!(
                                     level,
-                                    simd => convnext_pwconv2_res_channel_first_simd(
+                                    simd => convnext_pwconv2_res_band_simd(
                                         simd,
                                         (w_slice, b_slice, g_slice),
                                         (mid_buf, input),
-                                        (frames, mid_c, c, oc_off),
-                                        slice,
+                                        (frames, mid_c, c, oc_base),
+                                        band,
                                     )
                                 );
-                            },
-                        );
-                        scatter_transposed_to_time_first(
-                            transposed,
-                            None,
-                            frames,
-                            c,
-                            active_threads,
-                            out,
-                        );
-                    });
+                            }
+                        },
+                    );
                 }
             } else {
                 let pw2_workers = frame_workers(threads, frames, pw2_work);
@@ -6780,5 +6381,150 @@ mod tests {
             );
         });
         assert!(norm_row.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn direct_scatter_time_first_matches_single_thread_bits_across_codec_layers()
+    -> std::io::Result<()> {
+        // 1. CausalConv1d: large weights (>= 1 MiB) hitting direct-scatter TimeFirstBand
+        //    with both packed_16 (non-16-aligned out_c = 133, in_c = 384, k = 7, residual)
+        //    and unpacked (!packed_16, out_c = 13, in_c = 4096, k = 7) as well as stride > 1.
+        for (in_c, out_c, kernel, stride, with_residual) in [
+            (384_usize, 133_usize, 7_usize, 1_usize, true),
+            (4096_usize, 13_usize, 7_usize, 1_usize, true),
+            (384_usize, 133_usize, 7_usize, 2_usize, false),
+        ] {
+            let conv = CausalConv1d::from_oc_ic_k(
+                out_c,
+                in_c,
+                kernel,
+                1,
+                stride,
+                PadMode::Constant,
+                values(out_c * in_c * kernel),
+                Some(values(out_c)),
+            )?;
+            for frames in [2_usize, 5, 13] {
+                if stride > 1 {
+                    let input = values(frames * in_c);
+                    let (out_t1, f1) = conv.forward_parallel(&input, frames, 1)?;
+                    let (out_t16, f16) = conv.forward_parallel(&input, frames, 16)?;
+                    assert_eq!(f1, f16);
+                    assert_f32_bits_eq(
+                        &out_t16,
+                        &out_t1,
+                        &format!(
+                            "CausalConv1d stride={stride} direct-scatter in_c={in_c} out_c={out_c} frames={frames}"
+                        ),
+                    );
+                } else {
+                    let input = values(frames * in_c);
+                    let residual = with_residual.then(|| values(frames * out_c));
+                    let init_state = values(conv.stream_context_frames() * in_c);
+                    let mut st1 = init_state.clone();
+                    let mut st16 = init_state;
+                    let mut ext1 = Vec::new();
+                    let mut ext16 = Vec::new();
+                    let mut out1 = Vec::new();
+                    let mut out16 = Vec::new();
+                    conv.forward_stream_into_with_residual(
+                        &input,
+                        frames,
+                        &mut st1,
+                        1,
+                        &mut ext1,
+                        residual.as_deref(),
+                        &mut out1,
+                    )?;
+                    conv.forward_stream_into_with_residual(
+                        &input,
+                        frames,
+                        &mut st16,
+                        16,
+                        &mut ext16,
+                        residual.as_deref(),
+                        &mut out16,
+                    )?;
+                    assert_f32_bits_eq(
+                        &out16,
+                        &out1,
+                        &format!(
+                            "CausalConv1d stream direct-scatter in_c={in_c} out_c={out_c} frames={frames}"
+                        ),
+                    );
+                    assert_eq!(st16, st1);
+                }
+            }
+        }
+
+        // 2. CausalTransConv1d: phase-OC direct-scatter (>= 1 MiB) with non-multiple-of-16 out_c.
+        {
+            let (in_c, out_c, kernel, stride) = (192_usize, 101_usize, 16_usize, 8_usize);
+            let trans = CausalTransConv1d::from_ic_oc_k(
+                in_c,
+                out_c,
+                kernel,
+                stride,
+                &values(in_c * out_c * kernel),
+                Some(values(out_c)),
+            )?;
+            let init_carry = values(trans.carry_frames() * out_c);
+            for frames in [2_usize, 5, 13] {
+                let input = values(frames * in_c);
+                let mut c1 = init_carry.clone();
+                let mut c16 = init_carry.clone();
+                let out1 = trans.forward_stream_parallel(&input, frames, &mut c1, 1)?;
+                let out16 = trans.forward_stream_parallel(&input, frames, &mut c16, 16)?;
+                assert_f32_bits_eq(
+                    &out16,
+                    &out1,
+                    &format!("CausalTransConv1d direct-scatter out_c={out_c} frames={frames}"),
+                );
+                assert_f32_bits_eq(
+                    &c16,
+                    &c1,
+                    &format!(
+                        "CausalTransConv1d carry direct-scatter out_c={out_c} frames={frames}"
+                    ),
+                );
+            }
+        }
+
+        // 3. ConvNeXtBlock: Stage 2 + Stage 3 direct-scatter (>= 256 KiB) with non-multiple-of-16
+        //    channels & mid_c, plus channels < 16 (`13`) exercising `pw2_align = 4`.
+        for (channels, mid_c) in [(259_usize, 517_usize), (13_usize, 5120_usize)] {
+            let kernel = 7_usize;
+            let block = ConvNeXtBlock::from_weights_packed_only(
+                channels,
+                kernel,
+                values(channels * kernel),
+                values(channels),
+                vec![1.05_f32; channels],
+                values(channels),
+                values(mid_c * channels),
+                values(mid_c),
+                values(channels * mid_c),
+                values(channels),
+                values(channels),
+            )?;
+            let init_st = values((kernel - 1) * channels);
+            for frames in [2_usize, 5, 17] {
+                let input = values(frames * channels);
+                let mut st1 = init_st.clone();
+                let mut st16 = init_st.clone();
+                let out1 = block.forward_stream_parallel(&input, frames, &mut st1, 1)?;
+                let out16 = block.forward_stream_parallel(&input, frames, &mut st16, 16)?;
+                assert_f32_bits_eq(
+                    &out16,
+                    &out1,
+                    &format!(
+                        "ConvNeXtBlock direct-scatter c={channels} mid_c={mid_c} frames={frames}"
+                    ),
+                );
+                assert_eq!(st16, st1);
+            }
+        }
+
+        Ok(())
     }
 }
