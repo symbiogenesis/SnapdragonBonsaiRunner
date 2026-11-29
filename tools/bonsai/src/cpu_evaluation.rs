@@ -133,8 +133,15 @@ pub fn run(request: Value) -> Result<Value> {
     {
         return bundle::run(&request);
     }
-    if request["operation"] == "evaluate-source-comparison" {
-        return source_comparison::run(request);
+    match request["operation"].as_str() {
+        Some("plan-source-comparison-build" | "prepare-source-comparison") => {
+            return source_comparison::prepare::run(request);
+        }
+        Some("capture-source-comparison") => {
+            return source_comparison::capture_source_comparison(request);
+        }
+        Some("evaluate-source-comparison") => return source_comparison::run(request),
+        _ => {}
     }
     if matches!(
         request["operation"].as_str(),

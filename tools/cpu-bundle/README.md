@@ -12,13 +12,47 @@ speech and the application's K4/V4 default are outside scope. Two reversed short
 pairs do not qualify individual optimizations, uncertainty, sustained behavior,
 state/quality, promotion or a runtime pin.
 
-Prism's separate `cpu_candidate_check` collector can describe newer source
-profiles with FP16/K4/V4 and explicit ordinary/8/16/32-token ingestion. Its distinct
-schema-2 candidate receipts are **not admitted by this frozen lane**. The separate
-[Rust source-comparison evaluator](#current-source-offline-admission) accepts a
-reviewed checked-build packet and complete owner evidence. Automated checked-build
-preparation/device capture remains outstanding in [PLAN.md](../../PLAN.md#cpu-kernels);
-source collection alone supplies no performance or promotion result.
+Prism's separate `cpu_candidate_check` collector describes newer source profiles
+with FP16/K4/V4 and explicit ordinary/8/16/32-token ingestion. Runner's native
+current-source path prepares independently reviewed builds, captures an X1 short
+comparison and replays the retained evidence. Build and hardware qualification
+remain in [PLAN.md](../../PLAN.md#cpu-kernels).
+
+## Current-source X1 preparation and capture
+
+Use the following operation names with `bonsai-tools cpu-evaluation --request -`.
+All paths in the requests are absolute.
+
+1. Send `plan-source-comparison-build` with `sourceRoot` and `sourceRevision`
+   for each exact clean Prism checkout. Both arms use the reviewed `--no-adapter`
+   collector and matching collector files. The plan emits the checkout's pinned
+   toolchain, required build inputs and helper source hashes, phase commands and
+   expected controls. Execute the phases before the owner-device allowance on the
+   owning native ARM64 build lane, then independently review the source,
+   command results and executable. Seal each arm's receipt with schema version
+   1, kind `prism-cpu-source-comparison-checked-build`, the pinned Bonsai 2.5 PQ2
+   `model_sha256`, `adapter_sha256: null` and a `build` object in the format
+   below. Use the observed checks and their exit statuses and passed test names.
+2. Send `prepare-source-comparison` with `runnerRoot`, `runnerRevision`,
+   `deviceModel` (`Snapdragon X Elite`), `profile`, `rustcPath`, `cargoPath`,
+   `outputDirectory` (new), and `baseline` and `candidate` objects with
+   `sourceRoot`, `executablePath`, `checkedBuildPath` and `checkedBuildSha256`.
+   Resolve the actual native Cargo and rustc binaries with `rustup which
+   --toolchain <plan.toolchain> cargo` and the equivalent `rustc` command. The output
+   contains `preparation.json` and the fixed `messages.json`. The returned
+   digest covers the preparation bytes. Retain the checked-build receipts and
+   the prebuilt `bonsai-tools` and collector executables for independent review
+   or capture. Prepare and review these inputs before the allowance starts.
+3. Send `capture-source-comparison` with `preparationPath`, `preparationSha256`,
+   `evidenceDirectory` (new), `modelPath`, `baselineExecutable`,
+   `candidateExecutable`, `workloadPredeclared: true`, `estimatedSeconds` and
+   `budgetReason`. Run the exact prepared `bonsai-tools` on native Windows ARM64
+   on Snapdragon X Elite, with all inputs already present. Record the fixed
+   work and justification for the dedicated ten-minute allowance before launch.
+   Capture verifies the installed model, owns the fresh collector processes
+   in native Jobs and stops on failed or infeasible work. It seals `owner.json`
+   and the required arm proof. Keep any actionable failure evidence and replay
+   a complete packet with the independently verified preparation and owner digests.
 
 ## Current-source offline admission
 
@@ -44,13 +78,13 @@ a build producer nor that producer's successful-check declarations. Independentl
 verify the reviewed clean source/build provenance before supplying the packet
 digest. This command performs no build, model execution, device capture or CI work.
 
-The schema-1 `prism-cpu-source-comparison-preparation` contains:
+The `prism-cpu-source-comparison-preparation` contains:
 
 - `runner_revision`, the exact executing maintenance `evaluator_sha256`,
   `messages` (`path`, `sha256`), `model_sha256`, `adapter_sha256`, `output_tokens`
   fixed at 32, `schedule` fixed at baseline/candidate/candidate/baseline and `arms`.
 - `device_model` selects `Snapdragon X Elite` or `Snapdragon X2 Elite Extreme`.
-  Omission keeps the original schema-1 requirement for `Snapdragon X2 Elite Extreme`.
+  It is mandatory in schema 2. Omission in schema 1 selects `Snapdragon X2 Elite Extreme`.
   Every native before/after processor observation must match the selected family,
   and the evaluator reports the family with the result.
 - One shared `profile`: `kv_cache` (`f16` or `k4-v4`), `context_tokens` 8192,
@@ -81,9 +115,13 @@ The schema-1 `prism-cpu-source-comparison-preparation` contains:
   the exact named graph state control, all three current-source collector tests
   and production collector linking. Test names use their sorted full Rust names.
 
-The public messages are exactly the fixed count-to-ten fixture above. Sources
-must support the same production sampler/model stops, seed 42, disabled thinking,
-approved adapter 1.3, four effective workers, no prompt reuse or external executor.
+The public messages are exactly the fixed count-to-ten fixture. Sources must
+support the same production sampler/model stops, seed 42, disabled thinking,
+four effective workers, no prompt reuse and no external executor. Schema 2
+binds the pinned Bonsai 2.5 PQ2 model and `adapter_sha256: null`. Its schema-3 arm
+receipts bind the same model and explicit null adapter identity, observed
+adapter identity and scale. Historical schema 1 binds original Swift-Bonsai-2
+PQ2 with the approved Orca adapter at 1.3 and uses schema-2 arm receipts.
 All four outputs, exact UTF-8 digests, rendered prompt/output counts and terminal
 reasons must match. The collector limits remain 128 prompt and 32 output tokens;
 this evaluator supplies no long-prefill qualification.
@@ -106,12 +144,15 @@ Each arm retains `id` (`arm-1` through `arm-4`), `role`, `started_tick`,
 `receipt`, `started_receipt`, `supervision` references. Retain these twelve raw
 proof files for independent replay. Confirm cleanup before the next arm; admit
 neither missing power/CPU conditions nor failed/partial collector records.
+For a schema-2 preparation the supervisor proof also records `OwnedJobEmpty`
+and `CleanupSucceeded` as true.
 
 The result retains losing/no-go timing outcomes as admitted comparisons. Both
 reversed load-inclusive process-wall ratios must be at most 0.90, and owned-arm
 ratios at most 1.10, to report an observed short-request benefit. A matched
 length-capped output retains its bounded timing ratios and sets
-`complete_answer_observed` to `false`. Equal power endpoints do not prove
+`complete_answer_observed` to `false`. Schema 2 reports an observed benefit
+only for matching complete answers. Equal power endpoints do not prove
 uninterrupted stability. State/logits/adapters, uncertainty, quality, comfort,
 sustained behavior, producer authentication and promotion remain independent gates;
 no runtime pin or default changes follow from this evaluator.

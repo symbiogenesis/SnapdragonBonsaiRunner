@@ -153,6 +153,31 @@ fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() 
     Ok(())
 }
 
+#[test]
+fn source_comparison_replays_current_length_cap_and_requires_native_job_cleanup() -> Result<()> {
+    let mut fixture = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 2)?;
+    for index in 0..SCHEDULE.len() {
+        let name = format!("arm-{index}-final.json");
+        let bytes = std::fs::read(fixture.root.join(&name)).map_err(|error| error.to_string())?;
+        let mut receipt = json_bytes(&bytes)?;
+        receipt["finish"] = "length".into();
+        receipt["generated_tokens"] = 32.into();
+        fixture.owner["arms"][index]["receipt"] = save(&fixture.root, &name, &receipt)?;
+    }
+    let bounded = super::super::run(fixture.request()?)?;
+    assert_eq!(bounded["status"], "admitted");
+    assert_eq!(bounded["complete_answer_observed"], false);
+    assert_eq!(bounded["short_request_benefit_observed"], false);
+
+    let name = "arm-0-supervision.json";
+    let bytes = std::fs::read(fixture.root.join(name)).map_err(|error| error.to_string())?;
+    let mut supervision = json_bytes(&bytes)?;
+    supervision["OwnedJobEmpty"] = Value::Null;
+    fixture.owner["arms"][0]["supervision"] = save(&fixture.root, name, &supervision)?;
+    assert!(super::super::run(fixture.request()?).is_err());
+    Ok(())
+}
+
 fn fixture_on(
     processor_name: &str,
     logical_processors: u64,
@@ -202,10 +227,14 @@ fn fixture_on(
         }
         started["stage"] = "started".into();
         started["capture_status"] = "incomplete".into();
-        let supervision = json!({"Status":"completed","ExitCode":0,"ModelProcessStarted":true,
+        let mut supervision = json!({"Status":"completed","ExitCode":0,"ModelProcessStarted":true,
             "MinimumAvailablePhysicalBytes":5_000_000_000_u64,"PeakJobMemoryBytes":10_000_000_000_u64,
             "WallMilliseconds":if role == "candidate" {80} else {100},
             "CpuConditions":{"Before":observation,"After":observation}});
+        if schema_version == 2 {
+            supervision["OwnedJobEmpty"] = true.into();
+            supervision["CleanupSucceeded"] = true.into();
+        }
         arms.push(json!({"id":format!("arm-{}", index+1),"role":role,"started_tick":begin,
             "execution_deadline_tick":deadline,"collector_deadline_unix_milliseconds":unix,
             "cleanup_completed_tick":begin+200,"power_before":observation["power_snapshot"],

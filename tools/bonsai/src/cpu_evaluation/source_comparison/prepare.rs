@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 const FILE_LIMIT: u64 = 67_108_864;
 const EVALUATOR_LIMIT: u64 = 268_435_456;
 const CHECKED_BUILD_LIMIT: u64 = 4 * 1024 * 1024;
-const REVIEWED_COLLECTOR_REVISION: &str = "a6857e7ef8326074300264fb2eaa517a40f0b2c7";
+const REVIEWED_COLLECTOR_REVISION: &str = "e065309cde711e9037a23ec30e3f6fa8cb712357";
 const REVIEWED_COLLECTOR: [(&str, &str); 3] = [
     (
         "examples/cpu_candidate_check.rs",
@@ -36,7 +36,7 @@ const REVIEWED_COLLECTOR: [(&str, &str); 3] = [
     ),
     (
         "examples/cpu_bundle_check/candidate_tests.rs",
-        "0b74a6ade790fc769b3e1568a12fc36cf6ac7904",
+        "15a98973c81413e3950538f7d7903899e28d0328",
     ),
 ];
 

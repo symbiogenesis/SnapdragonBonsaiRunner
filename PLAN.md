@@ -1483,18 +1483,13 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   and adapter 1.3. Keep thread screening and one-token attribution separate.
 - [ ] Qualify CPU/prefill changes already consumed by the comparison baseline
   without requiring another repin; release newer candidates with exact source locks.
-- [ ] Finish the checked current-source CPU comparison producer and native owner
-  collection path for Prism's separate `cpu_candidate_check` collector and
-  Runner's [offline admission](docs/cpu-kernels.md#current-source-comparison-admission).
-  Freeze exact source/compiler/helper/executable locks, matching cache/context/
-  tile/scratch and approved adapter, fixed complete workload, native resource/
-  cleanup supervision and aggregate/per-arm power. Freeze the X1 device family
-  in the reviewed preparation. The original-PQ2/Orca evaluator's workload differs
-  from the collector in pinned Prism 0.1.41, so resolve collector and model
-  compatibility before selecting revisions. Qualify the evaluator's positive and
-  rejection controls and producer provenance. Keep schema-2 receipts separate
-  from the frozen 0.1.23/0.1.25 evaluator. Qualify short requests and long prefill
-  independently.
+- [ ] Qualify the [current-source X1 CPU comparison](docs/cpu-kernels.md#current-source-comparison-admission).
+  Select and independently review two exact revisions with the same reviewed
+  adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
+  source-bound Runner helper, then verify the preparation, positive and rejection
+  controls, producer provenance, native resource/cleanup supervision and
+  aggregate/per-arm power. Capture one eligible X1 short-request comparison.
+  Qualify long prefill and the daily-use adapter condition independently.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1699,8 +1694,10 @@ The tasks below do not displace native daily-use acceptance or reopen past trial
   (`v73`/`v81`) startup readiness admission, Runner `1|4|8|12` row-worker admission
   with Snapdragon X1/X2 `8`-worker live host default, and Prism per-group
   `Transforms::project_group_into_with_executor` CPU sibling dispatch under partial
-  executors under [Hexagon policy](docs/hexagon.md). Bind actual per-device
-  placement and executed-projection counts from the dynamic composite path.
+  executors under [Hexagon policy](docs/hexagon.md). Qualify Prism's private
+  placement report and per-generation counts in the owning compiled lanes,
+  then bind actual v73 and Adreno device identities, residency, completed
+  projections and the fault latch in matched physical X1 runs.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation

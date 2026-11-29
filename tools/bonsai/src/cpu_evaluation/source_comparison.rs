@@ -735,6 +735,11 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
         let receipt = referenced(owner_root, &arm.receipt, &mut seen)?;
         let started = referenced(owner_root, &arm.started_receipt, &mut seen)?;
         let supervisor = referenced(owner_root, &arm.supervision, &mut seen)?;
+        require(
+            packet.schema_version == 1
+                || (supervisor["OwnedJobEmpty"] == true && supervisor["CleanupSucceeded"] == true),
+            "Bounded native supervision did not prove Job teardown.",
+        )?;
         arm_receipt(&receipt, &started, packet, arm)?;
         supervision_conditions(
             &supervisor,
@@ -805,14 +810,16 @@ fn comparison_result(
     let process = ratios(process_times)?;
     let arm_ratios = ratios(owned_times)?;
     let request = ratios(request_times)?;
+    let complete_answer = outputs.iter().all(|output| output[5] == "stop");
     Ok(
         json!({"schema_version":1,"kind":"prism-cpu-source-comparison","status":"admitted",
         "device_model":packet.device_model().device_model(),
         "model_sha256":packet.model_sha256,"adapter_sha256":packet.adapter_sha256,
-        "short_request_benefit_observed":process.iter().all(|ratio| *ratio <= 0.90) && arm_ratios.iter().all(|ratio| *ratio <= 1.10),
+        "short_request_benefit_observed":(packet.schema_version == 1 || complete_answer)
+            && process.iter().all(|ratio| *ratio <= 0.90) && arm_ratios.iter().all(|ratio| *ratio <= 1.10),
         "candidate_over_baseline_process_wall_ratios":process,"candidate_over_baseline_owned_arm_ratios":arm_ratios,
         "candidate_over_baseline_request_ratios":request,"pairs":2,
-        "complete_answer_observed":outputs.iter().all(|output| output[5] == "stop"),
+        "complete_answer_observed":complete_answer,
         "continuous_power_stability_proven":false,"promotion_qualified":false,"benefit_gate_qualified":false,
         "default_may_change":false,"individual_optimization_verdicts":false,"long_prefill_qualified":false,
         "scope":"Two reversed bounded short-request source pairs with identical cache/tile/scratch. Build producer authentication, complete state/logits/adapters, quality, sustained use and promotion remain independent gates."}),
@@ -843,10 +850,8 @@ fn load_preparation(path: &Path, sha256: &str) -> Result<(Preparation, PathBuf, 
     let root = path.parent().ok_or("Missing preparation directory.")?;
     let messages_path = member(root, &packet.messages.path)?;
     let messages = read(&messages_path, &packet.messages.sha256, 65_536)?;
-    let expected =
-        json!([{"role":"user","content":"Count from 1 to 10. Answer with only the numbers."}]);
     require(
-        json_bytes(&messages)? == expected,
+        json_bytes(&messages)? == super::bundle::messages(),
         "Public comparison workload changed.",
     )?;
     let messages_bytes = u64::try_from(messages.len()).map_err(|error| error.to_string())?;

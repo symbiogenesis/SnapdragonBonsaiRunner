@@ -150,13 +150,24 @@ pub(super) fn run(value: Value) -> Result<Value> {
         power_after: bonsai_cpu_policy::power::unknown_snapshot(),
         arms: Vec::new(),
     };
-    bonsai_artifacts::validate_external_path(&request.evidence_directory)
-        .map_err(|error| error.to_string())?;
-    fs::create_dir(&request.evidence_directory).map_err(|error| error.to_string())?;
     let path = request.evidence_directory.join("owner.json");
     let declaration = encode(&serde_json::to_value(&owner).map_err(|error| error.to_string())?)?;
-    crate::fs_guard::write_new_atomic_bytes(&path, &declaration)
-        .map_err(|error| error.to_string())?;
+    let intake = bonsai_artifacts::validate_external_path(&request.evidence_directory)
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            fs::create_dir(&request.evidence_directory).map_err(|error| error.to_string())
+        })
+        .and_then(|()| {
+            crate::fs_guard::write_new_atomic_bytes(&path, &declaration)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = intake {
+        let power_after = crate::host_cpu::power_snapshot();
+        return Err(format!(
+            "Owner evidence setup failed: {error}. Power before: {}. Power after: {power_after}.",
+            owner.power_before
+        ));
+    }
     let mut attempted_arm = Value::Null;
     let captured = collect(&request, &clock, &mut owner, &mut attempted_arm);
     owner.power_after = crate::host_cpu::power_snapshot();

@@ -442,15 +442,12 @@ The pinned Prism source extends the shared CPU pathway:
   fallback, signed zero/subnormals, final-token/final-row failure, immutable source
   and dirty-delta recovery. These controls change no recurrent runtime arithmetic.
 
-Prism's separate `cpu_candidate_check` collector now describes explicit current
-source FP16/K4/V4 and ordinary/exact-tiled profiles. Schema-2 candidate receipts
-bind context, tile and full caller-provided scratch reserve and use distinct
-filenames. The shared collection core retains the frozen collector's seven
-arguments, schema 1 and exact seven-control inventory. Its legacy wrapper uses
-only the baseline's existing API. The new collector covers at most 128 rendered
-prompt tokens and 32 output tokens; long prefill remains outside this capture.
-It does not produce an admitted build/comparison packet: the fixed registry
-evaluator must reject candidate receipts. See Prism's
+Prism's separate `cpu_candidate_check` collector describes explicit current-source
+FP16/K4/V4 and ordinary/exact-tiled profiles. Its adapter-free Bonsai 2.5 PQ2
+schema-3 receipts bind context, tile and full caller-provided scratch reserve.
+The collector covers at most 128 rendered prompt tokens and 32 output tokens.
+The separate original-PQ2/Orca and fixed registry packets retain their historical
+replay formats. See Prism's
 [collector contract](https://github.com/symbiogenesis/prism-inference/blob/main/docs/cpu-bundle-comparison.md#current-source-cpu-profiles).
 
 The earlier predeclared local source diagnostic stopped at native supervisor
@@ -482,8 +479,8 @@ Inclusion in the 0.1.31 development bundle does not close those gates.
 
 ### Current-source comparison admission
 
-Runner's separate `cpu-evaluation evaluate-source-comparison` operation checks
-schema-2 current-source collector packets. It binds independently reviewed
+Runner's `cpu-evaluation` operation `evaluate-source-comparison` checks the
+collection packet. It binds independently reviewed
 preparation and owner digests, matching cache/context/tile/full scratch, exact
 build and helper identities, fixed messages, reversed source pairs, original
 aggregate and arm clocks, native observations, output identity and cleanup.
@@ -493,20 +490,20 @@ run models, authenticate a producer, qualify continuous power stability or
 permit a default change. It cannot admit the frozen registry collector's
 schema-1 receipts or establish long-prefill acceptance.
 
-A reviewed preparation producer and an owner-operated native collection path
-remain necessary before a real candidate comparison. Prepare helpers before
-the declared device allowance, retain failed/no-go outcomes and compare only
-matching eligible power conditions. Keep original-PQ2, PTQ1, explicit tiled
-prefill, packed-cache and full-state gates independent.
+For the current X1 path, `plan-source-comparison-build` emits exact phase
+commands and source digests, `prepare-source-comparison` verifies independently
+reviewed prebuilt receipts, and `capture-source-comparison` runs the declared
+native ABBA workload against schema-2 preparation with the pinned Bonsai 2.5 PQ2
+model and explicit adapter absence. Prism's `--no-adapter` collector seals that
+condition in schema-3 arm receipts. Select and review two compatible exact
+revisions before building either arm. Prepare all helpers before the declared
+device allowance and retain failed/no-go outcomes. Qualify PTQ1, adapters,
+explicit tiled prefill, packed-cache, full state and long prefill independently.
 
-The admitted workload binds original Swift-Bonsai-2 PQ2 and the approved Orca
-adapter at 1.3. Prism `ccec6dc286cab3fa866237ba93bca67d6ae0d5d2` switched
-`cpu_candidate_check` and its shared collector to Bonsai 2.5 PQ2 without that
-adapter. The Runner-pinned Prism 0.1.41 source already includes that change.
-For the original-PQ2 path, select two exact supported revisions and verify the
-same collector bytes and model/adapter profile before building either arm.
-For current Bonsai 2.5 source, define a separately reviewed profile and bind
-its actual adapter condition through collector, preparation and admission.
+Historical schema-1 preparations bind original Swift-Bonsai-2 PQ2 and Orca at
+1.3 to schema-2 arm receipts. Prism `ccec6dc286cab3fa866237ba93bca67d6ae0d5d2`
+switched the runtime and collector to Bonsai 2.5 PQ2. Pinned Prism 0.1.41 includes
+that switch and predates the explicit adapter-free collector contract.
 
 Prism added the current-source collector in `68c47dfb348b5f8744257527188747a00db13510`,
 after both the [joined BF16 prompt tile and fused packed-KV changes](#joined-bf16-prompt-tiles-and-fused-packed-kv-scans).
