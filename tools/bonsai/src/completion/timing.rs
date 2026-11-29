@@ -4,66 +4,67 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
-fn horizontal(text: &str) -> &str {
+fn trim_horizontal_space(text: &str) -> &str {
     text.trim_start_matches([' ', '\t'])
 }
 
-fn required_space(text: &str) -> Option<&str> {
-    let rest = horizontal(text);
+fn require_horizontal_space(text: &str) -> Option<&str> {
+    let rest = trim_horizontal_space(text);
     (rest.len() != text.len()).then_some(rest)
 }
 
-fn integer(text: &str) -> Option<(&str, &str)> {
+fn split_integer_prefix(text: &str) -> Option<(&str, &str)> {
     let length = text.bytes().take_while(u8::is_ascii_digit).count();
     (length != 0).then(|| text.split_at(length))
 }
 
-fn number(text: &str, require_fraction: bool) -> Option<(&str, &str)> {
-    let (whole, remaining) = integer(text)?;
+fn split_decimal_prefix(text: &str, require_fraction: bool) -> Option<(&str, &str)> {
+    let (whole, remaining) = split_integer_prefix(text)?;
     if let Some(fraction) = remaining.strip_prefix('.') {
-        let (fraction, rest) = integer(fraction)?;
+        let (fraction, rest) = split_integer_prefix(fraction)?;
         return Some((&text[..whole.len() + 1 + fraction.len()], rest));
     }
     (!require_fraction).then_some((whole, remaining))
 }
 
-fn common(line: &str) -> Option<&str> {
-    required_space(line.strip_prefix("common_perf_print:")?)
+fn perf_record_body(line: &str) -> Option<&str> {
+    require_horizontal_space(line.strip_prefix("common_perf_print:")?)
 }
 
 fn timing_record<'a>(line: &'a str, label: &str, unit: &str) -> Option<(&'a str, &'a str)> {
-    let text = horizontal(common(line)?.strip_prefix(label)?);
-    let text = horizontal(text.strip_prefix('=')?);
-    let (milliseconds, text) = number(text, false)?;
-    let text = horizontal(text.strip_prefix(" ms")?);
-    let text = horizontal(text.strip_prefix('/')?);
-    let (count, text) = integer(text)?;
+    let text = trim_horizontal_space(perf_record_body(line)?.strip_prefix(label)?);
+    let text = trim_horizontal_space(text.strip_prefix('=')?);
+    let (milliseconds, text) = split_decimal_prefix(text, false)?;
+    let text = trim_horizontal_space(text.strip_prefix(" ms")?);
+    let text = trim_horizontal_space(text.strip_prefix('/')?);
+    let (count, text) = split_integer_prefix(text)?;
     let text = text.strip_prefix(' ')?.strip_prefix(unit)?;
-    let text = required_space(text)?.strip_prefix('(')?;
-    let (_, text) = number(horizontal(text), false)?;
+    let text = require_horizontal_space(text)?.strip_prefix('(')?;
+    let (_, text) = split_decimal_prefix(trim_horizontal_space(text), false)?;
     let text = text.strip_prefix(" ms per token,")?;
-    let (_, text) = number(horizontal(text), false)?;
+    let (_, text) = split_decimal_prefix(trim_horizontal_space(text), false)?;
     text.strip_prefix(" tokens per second)")?
         .is_empty()
         .then_some((milliseconds, count))
 }
 
 fn prompt_record(line: &str) -> Option<&str> {
-    let (count, text) = integer(line.strip_prefix("main: number of tokens in prompt = ")?)?;
-    horizontal(text).is_empty().then_some(count)
+    let (count, text) =
+        split_integer_prefix(line.strip_prefix("main: number of tokens in prompt = ")?)?;
+    trim_horizontal_space(text).is_empty().then_some(count)
 }
 
 fn sampler_record(line: &str) -> Option<&str> {
-    let text = horizontal(common(line)?.strip_prefix("samplers time")?);
-    let (_, text) = number(horizontal(text.strip_prefix('=')?), true)?;
-    let text = horizontal(text.strip_prefix(" ms")?);
-    let (count, text) = integer(horizontal(text.strip_prefix('/')?))?;
-    horizontal(text.strip_prefix(" tokens")?)
+    let text = trim_horizontal_space(perf_record_body(line)?.strip_prefix("samplers time")?);
+    let (_, text) = split_decimal_prefix(trim_horizontal_space(text.strip_prefix('=')?), true)?;
+    let text = trim_horizontal_space(text.strip_prefix(" ms")?);
+    let (count, text) = split_integer_prefix(trim_horizontal_space(text.strip_prefix('/')?))?;
+    trim_horizontal_space(text.strip_prefix(" tokens")?)
         .is_empty()
         .then_some(count)
 }
 
-fn unique<T>(records: Vec<T>, description: &str) -> Result<T> {
+fn require_single_record<T>(records: Vec<T>, description: &str) -> Result<T> {
     let mut values = records.into_iter();
     match (values.next(), values.next()) {
         (Some(record), None) => Ok(record),
@@ -95,8 +96,8 @@ pub(super) fn parse(text: &str) -> Result<Value> {
             sampler_count.push(record);
         }
     }
-    let (decode_ms, decode_tokens) = unique(decode, "decode timing")?;
-    let (prompt_ms, prompt_tokens) = unique(prompt, "prompt timing")?;
+    let (decode_ms, decode_tokens) = require_single_record(decode, "decode timing")?;
+    let (prompt_ms, prompt_tokens) = require_single_record(prompt, "prompt timing")?;
     let milliseconds = decode_ms
         .parse::<f64>()
         .map_err(|error| error.to_string())?;
@@ -118,10 +119,10 @@ pub(super) fn parse(text: &str) -> Result<Value> {
     {
         return Err("Invalid or out-of-contract native timing counts.".into());
     }
-    let input = unique(prompt_count, "prompt counter")?
+    let input = require_single_record(prompt_count, "prompt counter")?
         .parse::<u32>()
         .map_err(|error| error.to_string())?;
-    let accepted = unique(sampler_count, "sampler counter")?
+    let accepted = require_single_record(sampler_count, "sampler counter")?
         .parse::<u32>()
         .map_err(|error| error.to_string())?;
     let generated = accepted

@@ -95,7 +95,7 @@ fn invoke(
         .ok_or("Missing native command output.")?
         .into())
 }
-fn helper(command: &str, request: &Value) -> Result<Value> {
+fn invoke_maintenance_command(command: &str, request: &Value) -> Result<Value> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let stdout = invoke(
         executable.to_str().ok_or("Non-Unicode maintenance path.")?,
@@ -122,8 +122,8 @@ fn execute(operation: &str, request: Value) -> Result<Value> {
             )?;
             Ok(Value::Null)
         }
-        "chat" => helper("source-build", &request),
-        "speech" => helper("speech-build", &request),
+        "chat" => invoke_maintenance_command("source-build", &request),
+        "speech" => invoke_maintenance_command("speech-build", &request),
         "notices" => notices(
             &PathBuf::from(
                 request["repositoryRoot"]

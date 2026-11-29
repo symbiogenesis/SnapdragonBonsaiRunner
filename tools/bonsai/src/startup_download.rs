@@ -63,7 +63,7 @@ fn repair_remaining(until: Instant) -> crate::Result<Duration> {
         .ok_or_else(|| "Pinned download repair exceeded its aggregate allowance.".into())
 }
 
-fn expected(bytes: u64, sha256: &str) -> crate::Result<()> {
+fn validate_artifact_pin(bytes: u64, sha256: &str) -> crate::Result<()> {
     if bytes == 0
         || bytes > i64::MAX.unsigned_abs()
         || sha256.len() != 64
@@ -76,7 +76,7 @@ fn expected(bytes: u64, sha256: &str) -> crate::Result<()> {
 
 fn digest_matches(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<bool> {
     repair_checkpoint()?;
-    expected(bytes, sha256)?;
+    validate_artifact_pin(bytes, sha256)?;
     if file.metadata().map_err(|error| error.to_string())?.len() != bytes {
         return Err("Artifact byte length differs from its lock.".into());
     }
@@ -96,7 +96,7 @@ fn digest_matches(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<bo
     Ok(hash.eq_ignore_ascii_case(sha256))
 }
 
-fn check(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<()> {
+fn verify_open_artifact(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<()> {
     crate::startup_cancel::checkpoint()?;
     if !digest_matches(file, bytes, sha256)? {
         return Err("Artifact SHA-256 differs from its lock; invalid bytes are retained.".into());
@@ -104,18 +104,18 @@ fn check(file: &mut File, bytes: u64, sha256: &str) -> crate::Result<()> {
     Ok(())
 }
 
-fn open_read(path: &Path) -> crate::Result<File> {
+fn open_locked_artifact(path: &Path) -> crate::Result<File> {
     crate::bounded_input::open_locked_file_sequential(path).map_err(|error| error.to_string())
 }
 
 /// Verifies a complete pinned artifact without downloading or modifying it.
 pub(crate) fn verify(path: &Path, bytes: u64, sha256: &str) -> crate::Result<()> {
-    check(&mut open_read(path)?, bytes, sha256)
+    verify_open_artifact(&mut open_locked_artifact(path)?, bytes, sha256)
 }
 
 /// Checks only cached length; native speech verifies the complete hash on use.
 pub(crate) fn verify_length(path: &Path, bytes: u64) -> crate::Result<()> {
-    if open_read(path)?
+    if open_locked_artifact(path)?
         .metadata()
         .map_err(|error| error.to_string())?
         .len()
@@ -126,7 +126,7 @@ pub(crate) fn verify_length(path: &Path, bytes: u64) -> crate::Result<()> {
     Ok(())
 }
 
-fn download_uri(uri: &str) -> crate::Result<()> {
+fn validate_download_uri(uri: &str) -> crate::Result<()> {
     crate::https_transfer::validate_uri(uri)
 }
 
@@ -456,7 +456,7 @@ fn cached_artifact(path: &Path, bytes: u64, sha256: &str) -> crate::Result<Cache
         }
         Err(error) => return Err(format!("Cannot inspect the model download: {error}")),
     }
-    let mut file = open_read(path).map_err(|error| {
+    let mut file = open_locked_artifact(path).map_err(|error| {
         format!(
             "Cannot read the downloaded file at {}. Close other apps using it and check this folder's permissions: {error}",
             path.display()
@@ -498,8 +498,8 @@ fn prepare_receive(
     hold_parents: bool,
 ) -> crate::Result<(BTreeMap<PathBuf, File>, File, PathBuf)> {
     repair_checkpoint()?;
-    expected(bytes, sha256)?;
-    download_uri(uri)?;
+    validate_artifact_pin(bytes, sha256)?;
+    validate_download_uri(uri)?;
     validate_external_path(path).map_err(|error| error.to_string())?;
     validate_external_path(working).map_err(|error| error.to_string())?;
     fs::create_dir_all(path.parent().ok_or("Artifact has no parent directory.")?).map_err(
@@ -796,7 +796,7 @@ fn receive_with(
         if offset < bytes {
             transfer(uri, &partial, offset, bytes, working)?;
         }
-        let mut completed = open_read(&partial)?;
+        let mut completed = open_locked_artifact(&partial)?;
         if digest_matches(&mut completed, bytes, sha256)? {
             break completed;
         }
@@ -1558,7 +1558,7 @@ mod tests {
         let (working, path, partial, hash) = recovery_fixture()?;
         fs::write(&path, b"old").map_err(|error| error.to_string())?;
         fs::write(&partial, b"right").map_err(|error| error.to_string())?;
-        let reader = open_read(&path)?;
+        let reader = open_locked_artifact(&path)?;
         assert!(
             receive_repair_with(
                 "https://example.invalid/artifact",
@@ -1759,11 +1759,13 @@ mod tests {
             "https://example.com/a b",
             "https://",
         ] {
-            assert!(download_uri(uri).is_err());
+            assert!(validate_download_uri(uri).is_err());
         }
-        assert!(download_uri("https://codeload.github.com/owner/repo/zip/revision").is_ok());
-        assert!(expected(0, &"0".repeat(64)).is_err());
-        assert!(expected(1, "bad").is_err());
+        assert!(
+            validate_download_uri("https://codeload.github.com/owner/repo/zip/revision").is_ok()
+        );
+        assert!(validate_artifact_pin(0, &"0".repeat(64)).is_err());
+        assert!(validate_artifact_pin(1, "bad").is_err());
     }
 
     #[test]

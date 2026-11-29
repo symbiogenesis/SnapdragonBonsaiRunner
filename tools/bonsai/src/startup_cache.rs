@@ -140,7 +140,7 @@ pub(crate) fn assert_arm64(path: &Path) -> crate::Result<()> {
     assert_arm64_file(&mut file, length)
 }
 
-fn part(hash: &mut Hasher, bytes: &[u8]) -> crate::Result<()> {
+fn hash_length_prefixed_bytes(hash: &mut Hasher, bytes: &[u8]) -> crate::Result<()> {
     hash.update(&bytes.len().to_le_bytes())?;
     hash.update(bytes)
 }
@@ -283,7 +283,7 @@ fn enumerate_scoped(
     Ok(())
 }
 
-fn build_environment(name: &str) -> bool {
+fn is_build_environment_variable(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     if matches!(
         name.as_str(),
@@ -590,7 +590,8 @@ fn embedded_inputs_with_digests(
                 supported = false;
                 continue;
             }
-            let input = normalized(&file.parent().unwrap_or(repository).join(&*value));
+            let input =
+                normalize_path_components(&file.parent().unwrap_or(repository).join(&*value));
             if !input.starts_with(repository) {
                 supported = false;
                 continue;
@@ -639,7 +640,7 @@ fn assignments<'a>(content: &'a str, key: &str) -> Vec<&'a str> {
     values
 }
 
-fn normalized(path: &Path) -> PathBuf {
+fn normalize_path_components(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
@@ -656,7 +657,7 @@ fn normalized(path: &Path) -> PathBuf {
 fn external_dependencies(content: &str, manifest: &Path, root: &Path) -> bool {
     assignments(content, "path").into_iter().any(|value| {
         let dependency = Path::new(value);
-        let dependency = normalized(&if dependency.is_absolute() {
+        let dependency = normalize_path_components(&if dependency.is_absolute() {
             dependency.to_owned()
         } else {
             manifest.parent().unwrap_or(root).join(dependency)
@@ -749,7 +750,7 @@ fn build_environment_values(
     let mut environment = BTreeMap::new();
     for (name, value) in entries {
         let name = name.to_str()?;
-        if build_environment(name) {
+        if is_build_environment_variable(name) {
             // Receipts use Unicode strings. An unrepresentable input disables
             // reuse instead of aliasing distinct native values through U+FFFD.
             environment.insert(name.to_ascii_uppercase(), value.into_string().ok()?);
@@ -790,9 +791,9 @@ fn fingerprint_with(
     let mut digests = BTreeMap::new();
     let mut supported = embedded_inputs_with_digests(repository, &mut files, Some(&mut digests))?;
     let mut hash = Hasher::new()?;
-    part(&mut hash, b"bonsai-rust-startup-v2")?;
-    part(&mut hash, repository_name.as_bytes())?;
-    part(&mut hash, identity.as_bytes())?;
+    hash_length_prefixed_bytes(&mut hash, b"bonsai-rust-startup-v2")?;
+    hash_length_prefixed_bytes(&mut hash, repository_name.as_bytes())?;
+    hash_length_prefixed_bytes(&mut hash, identity.as_bytes())?;
     for file in files {
         let relative = file
             .strip_prefix(repository)
@@ -800,7 +801,7 @@ fn fingerprint_with(
         let Some(relative) = relative.to_str() else {
             return Ok(None);
         };
-        part(&mut hash, relative.as_bytes())?;
+        hash_length_prefixed_bytes(&mut hash, relative.as_bytes())?;
         if file.file_name().is_some_and(|name| name == "Cargo.toml") {
             crate::startup_cancel::checkpoint()?;
             let mut reader = source_file(&file)?;
@@ -808,20 +809,20 @@ fn fingerprint_with(
             reader
                 .read_to_string(&mut content)
                 .map_err(|error| error.to_string())?;
-            part(
+            hash_length_prefixed_bytes(
                 &mut hash,
                 crate::identity::sha256(content.as_bytes()).as_bytes(),
             )?;
             supported &= !external_dependencies(&content, &file, repository);
         } else if let Some(digest) = digests.get(&file) {
-            part(&mut hash, digest.as_bytes())?;
+            hash_length_prefixed_bytes(&mut hash, digest.as_bytes())?;
         } else {
-            part(&mut hash, digest_file(&file)?.as_bytes())?;
+            hash_length_prefixed_bytes(&mut hash, digest_file(&file)?.as_bytes())?;
         }
     }
     for (name, value) in environment {
-        part(&mut hash, name.as_bytes())?;
-        part(&mut hash, value.as_bytes())?;
+        hash_length_prefixed_bytes(&mut hash, name.as_bytes())?;
+        hash_length_prefixed_bytes(&mut hash, value.as_bytes())?;
     }
     for name in [
         "RUSTC",
@@ -841,8 +842,8 @@ fn fingerprint_with(
         let Some(config_name) = config.to_str() else {
             return Ok(None);
         };
-        part(&mut hash, config_name.as_bytes())?;
-        part(&mut hash, content.as_bytes())?;
+        hash_length_prefixed_bytes(&mut hash, config_name.as_bytes())?;
+        hash_length_prefixed_bytes(&mut hash, content.as_bytes())?;
         for key in [
             "paths",
             "path",
@@ -1216,9 +1217,9 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         assert!(fingerprint_with(&repo, &scratch, "test", &env)?.is_none());
-        assert!(!build_environment("WT_SESSION"));
-        assert!(!build_environment("CODEX_THREAD_ID"));
-        assert!(build_environment("RUSTFLAGS"));
+        assert!(!is_build_environment_variable("WT_SESSION"));
+        assert!(!is_build_environment_variable("CODEX_THREAD_ID"));
+        assert!(is_build_environment_variable("RUSTFLAGS"));
         Ok(())
     }
 
@@ -1392,8 +1393,8 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
         assert!(fingerprint_with(&repo, &scratch, "test", &environment)?.is_none());
-        assert!(!build_environment("RUST_LOG"));
-        assert!(!build_environment("RUST_BACKTRACE"));
+        assert!(!is_build_environment_variable("RUST_LOG"));
+        assert!(!is_build_environment_variable("RUST_BACKTRACE"));
         Ok(())
     }
 

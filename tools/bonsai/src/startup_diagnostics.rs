@@ -67,7 +67,7 @@ struct Receipt {
     published_files: Vec<PublishedFile>,
 }
 
-fn ordinary_directory(path: &Path) -> Result<(), &'static str> {
+fn check_plain_directory(path: &Path) -> Result<(), &'static str> {
     validate_external_path(path).map_err(|_| "unsafe-directory")?;
     let metadata = fs::symlink_metadata(path).map_err(|_| "unsafe-directory")?;
     if !metadata.is_dir() || is_redirect(&metadata) {
@@ -114,7 +114,7 @@ fn read_bounded(path: &Path, maximum: usize) -> Result<(Vec<u8>, File), &'static
 }
 
 fn write_new(root: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
-    ordinary_directory(root)?;
+    check_plain_directory(root)?;
     let path = root.join(name);
     validate_external_path(&path).map_err(|_| "unsafe-file")?;
     let mut options = OpenOptions::new();
@@ -133,7 +133,7 @@ fn write_new(root: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> 
     file.sync_all().map_err(|_| "write-failed")
 }
 
-fn output_preflight(root: &Path) -> Result<(), &'static str> {
+fn check_output_paths(root: &Path) -> Result<(), &'static str> {
     // Inspect every name before removing any stale ordinary file. A directory or
     // reparse point is never traversed, changed or recursively removed.
     for name in PUBLIC_FILES {
@@ -158,19 +158,19 @@ fn output_preflight(root: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn session_name(name: &str) -> bool {
+fn is_session_directory_name(name: &str) -> bool {
     name.strip_prefix("SwiftBonsai-Keys-")
         .is_some_and(|suffix| crate::identity::is_lower_hex(suffix, 32))
 }
 
-fn sessions(root: &Path) -> Result<Vec<PathBuf>, &'static str> {
+fn find_session_directories(root: &Path) -> Result<Vec<PathBuf>, &'static str> {
     let mut directories = Vec::new();
     for entry in fs::read_dir(root).map_err(|_| "collection-failed")? {
         let entry = entry.map_err(|_| "collection-failed")?;
         if entry
             .file_name()
             .to_str()
-            .is_none_or(|name| !session_name(name))
+            .is_none_or(|name| !is_session_directory_name(name))
         {
             continue;
         }
@@ -191,7 +191,7 @@ fn sessions(root: &Path) -> Result<Vec<PathBuf>, &'static str> {
     Ok(directories)
 }
 
-fn contains_key(text: &str, keys: &[String]) -> bool {
+fn contains_credential(text: &str, keys: &[String]) -> bool {
     keys.iter().any(|key| {
         text.as_bytes()
             .windows(key.len())
@@ -219,7 +219,7 @@ fn is_path_delimiter_before(byte: u8) -> bool {
     )
 }
 
-fn path_value_stop(tail: &[u8], opener: Option<u8>) -> usize {
+fn path_value_len(tail: &[u8], opener: Option<u8>) -> usize {
     tail.iter()
         .position(|&byte| match opener {
             Some(quote) => {
@@ -263,7 +263,7 @@ fn local_path_len(bytes: &[u8], index: usize) -> Option<usize> {
         return None;
     }
     let opener = prev.filter(|&byte| byte == b'"' || byte == b'\'');
-    let len = path_value_stop(tail, opener);
+    let len = path_value_len(tail, opener);
     (len > 0).then_some(len)
 }
 
@@ -337,9 +337,9 @@ fn collect_logs(
     keys: &mut Vec<String>,
     guards: &mut Vec<File>,
 ) -> Result<bool, &'static str> {
-    let directories = sessions(root)?;
+    let directories = find_session_directories(root)?;
     for directory in &directories {
-        ordinary_directory(directory).map_err(|_| "key-validation-failed")?;
+        check_plain_directory(directory).map_err(|_| "key-validation-failed")?;
         for name in ["frontend.key", "backend.key"] {
             let (bytes, guard) = match read_bounded(&directory.join(name), 64) {
                 Ok(ok) => ok,
@@ -376,7 +376,7 @@ fn collect_logs(
                     }
                     Ok(text) => {
                         let text = sanitize(text, keys);
-                        if contains_key(&text, keys) {
+                        if contains_credential(&text, keys) {
                             source.classification = "credential-check-failed";
                         } else {
                             use std::fmt::Write as _;
@@ -395,7 +395,7 @@ fn collect_logs(
         if combined.is_empty() {
             continue;
         }
-        if contains_key(&combined, keys) {
+        if contains_credential(&combined, keys) {
             return Err("credential-check-failed");
         }
         write_new(root, output_name, combined.as_bytes()).map_err(|_| "collection-failed")?;
@@ -423,13 +423,17 @@ fn publish_receipt(root: &Path, receipt: &Receipt, keys: &[String]) -> Result<()
     // Check the receipt before writing as well: even an output digest matching a
     // real credential must not escape through metadata.
     let text = std::str::from_utf8(&bytes).map_err(|_| "publication-check-failed")?;
-    if contains_key(text, keys) {
+    if contains_credential(text, keys) {
         return Err("publication-check-failed");
     }
     write_new(root, PUBLIC_FILES[2], &bytes).map_err(|_| "publication-check-failed")
 }
 
-fn final_check(root: &Path, receipt: &Receipt, keys: &[String]) -> Result<(), &'static str> {
+fn verify_published_diagnostics(
+    root: &Path,
+    receipt: &Receipt,
+    keys: &[String],
+) -> Result<(), &'static str> {
     // Credential replacement shrinks hex runs; control replacement preserves
     // byte length. Input plus fixed headers stays within this aggregate bound.
     for name in receipt
@@ -444,7 +448,7 @@ fn final_check(root: &Path, receipt: &Receipt, keys: &[String]) -> Result<(), &'
         )
         .map_err(|_| "publication-check-failed")?;
         let text = std::str::from_utf8(&bytes).map_err(|_| "publication-check-failed")?;
-        if contains_key(text, keys) {
+        if contains_credential(text, keys) {
             return Err("publication-check-failed");
         }
     }
@@ -486,14 +490,14 @@ pub fn run(request: Value) -> crate::Result<Value> {
         published_files: Vec::new(),
     };
     let root = &request.evidence_directory;
-    if ordinary_directory(root).is_err() {
+    if check_plain_directory(root).is_err() {
         return Ok(
             json!({"Ready": false, "Classification": receipt.classification,
             "AllRequestedWorkloadsPassed": null}),
         );
     }
     let all_requested_workloads_passed = acceptance_workloads_passed(root);
-    if let Err(classification) = output_preflight(root) {
+    if let Err(classification) = check_output_paths(root) {
         return Ok(json!({"Ready": false, "Classification": classification,
             "AllRequestedWorkloadsPassed": all_requested_workloads_passed}));
     }
@@ -507,7 +511,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         }
     };
     let published = publish_receipt(root, &receipt, &keys).is_ok();
-    let checked = !complete || final_check(root, &receipt, &keys).is_ok();
+    let checked = !complete || verify_published_diagnostics(root, &receipt, &keys).is_ok();
     let classification = if published && checked {
         receipt.classification
     } else {

@@ -15,32 +15,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn env(name: &str) -> String {
+fn env_or_empty(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
-fn required(name: &str) -> crate::Result<String> {
+fn required_env(name: &str) -> crate::Result<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("Required owner environment is missing: {name}"))
 }
-fn ticks() -> crate::Result<(u64, u64)> {
+fn monotonic_clock() -> crate::Result<(u64, u64)> {
     bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())
 }
-fn external(path: &Path) -> crate::Result<()> {
+fn check_external_path(path: &Path) -> crate::Result<()> {
     bonsai_artifacts::validate_external_path(path).map_err(|error| error.to_string())
 }
-fn bool_env(name: &str) -> crate::Result<bool> {
-    match required(name)?.as_str() {
+fn required_bool_env(name: &str) -> crate::Result<bool> {
+    match required_env(name)?.as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(format!("Owner flag must be true or false: {name}")),
     }
 }
 
-fn github_env(name: &str, value: &str) -> crate::Result<()> {
-    let path = PathBuf::from(required("GITHUB_ENV")?);
-    external(&path)?;
+fn append_github_env(name: &str, value: &str) -> crate::Result<()> {
+    let path = PathBuf::from(required_env("GITHUB_ENV")?);
+    check_external_path(&path)?;
     let mut file = OpenOptions::new()
         .append(true)
         .open(path)
@@ -49,7 +49,7 @@ fn github_env(name: &str, value: &str) -> crate::Result<()> {
 }
 
 fn write_json(path: &Path, value: &Value) -> crate::Result<()> {
-    external(path)?;
+    check_external_path(path)?;
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     crate::fs_guard::write_atomic_bytes(path, &bytes).map_err(|error| error.to_string())
@@ -63,7 +63,7 @@ fn ci_guard() -> crate::Result<()> {
         ("RUNNER_OS", "Windows"),
         ("RUNNER_ARCH", "ARM64"),
     ] {
-        if env(name) != expected {
+        if env_or_empty(name) != expected {
             return Err(
                 "Native owner execution requires its exact main-only Windows ARM64 CI lane.".into(),
             );
@@ -75,21 +75,21 @@ fn ci_guard() -> crate::Result<()> {
     Ok(())
 }
 
-fn budget(prefix: &str, maximum: u64) -> crate::Result<(u64, u64, Value)> {
-    let (snapshot, frequency) = ticks()?;
-    let start = required(&format!("{prefix}_JOB_STARTED_TICK"))?
+fn calculate_job_limits(prefix: &str, maximum: u64) -> crate::Result<(u64, u64, Value)> {
+    let (snapshot, frequency) = monotonic_clock()?;
+    let start = required_env(&format!("{prefix}_JOB_STARTED_TICK"))?
         .parse::<u64>()
         .map_err(|_| "Original whole-job monotonic start is invalid.")?;
     let limits = crate::native_acceptance_budget::run(
-        json!({"jobStartedUtc":required(&format!("{prefix}_JOB_STARTED_UTC"))?,"jobStartedTick":start,"nowUtc":bonsai_windows_process::utc_now(),"nowTick":snapshot,"tickFrequency":frequency,"runId":required("GITHUB_RUN_ID")?,"revision":required("GITHUB_SHA")?,"wholeJobMaximumSeconds":maximum,
-        "ownerDeadline":{"RunId":env("BONSAI_NATIVE_OWNER_RUN_ID"),"Revision":env("BONSAI_NATIVE_OWNER_REVISION"),"StartedTick":env("BONSAI_NATIVE_OWNER_STARTED_TICK"),"StartedUtc":env("BONSAI_NATIVE_OWNER_STARTED_UTC"),"WorkSeconds":env("BONSAI_NATIVE_OWNER_WORK_SECONDS")}}),
+        json!({"jobStartedUtc":required_env(&format!("{prefix}_JOB_STARTED_UTC"))?,"jobStartedTick":start,"nowUtc":bonsai_windows_process::utc_now(),"nowTick":snapshot,"tickFrequency":frequency,"runId":required_env("GITHUB_RUN_ID")?,"revision":required_env("GITHUB_SHA")?,"wholeJobMaximumSeconds":maximum,
+        "ownerDeadline":{"RunId":env_or_empty("BONSAI_NATIVE_OWNER_RUN_ID"),"Revision":env_or_empty("BONSAI_NATIVE_OWNER_REVISION"),"StartedTick":env_or_empty("BONSAI_NATIVE_OWNER_STARTED_TICK"),"StartedUtc":env_or_empty("BONSAI_NATIVE_OWNER_STARTED_UTC"),"WorkSeconds":env_or_empty("BONSAI_NATIVE_OWNER_WORK_SECONDS")}}),
     )?;
     Ok((snapshot, frequency, limits))
 }
 
-fn remaining(deadline: u64, frequency: u64) -> crate::Result<Duration> {
+fn time_until_deadline(deadline: u64, frequency: u64) -> crate::Result<Duration> {
     crate::startup_cancel::checkpoint()?;
-    let (now, current_frequency) = ticks()?;
+    let (now, current_frequency) = monotonic_clock()?;
     if frequency == 0 || current_frequency != frequency || now >= deadline {
         return Err("Original owner process allowance expired.".into());
     }
@@ -125,9 +125,9 @@ fn supervise(
     deadline: u64,
     frequency: u64,
 ) -> crate::Result<ChildResult> {
-    remaining(deadline, frequency)?;
-    external(executable)?;
-    external(working)?;
+    time_until_deadline(deadline, frequency)?;
+    check_external_path(executable)?;
+    check_external_path(working)?;
     let capture = working.join(format!(
         "acceptance-driver-{}",
         crate::startup_process::unique()
@@ -153,7 +153,7 @@ fn supervise(
     .map_err(|error| error.to_string())?;
     let result = (|| -> crate::Result<ChildResult> {
         let code = loop {
-            let wait = remaining(deadline, frequency)?.min(Duration::from_millis(20));
+            let wait = time_until_deadline(deadline, frequency)?.min(Duration::from_millis(20));
             if fs::metadata(&stdout)
                 .map_err(|error| error.to_string())?
                 .len()
@@ -169,7 +169,7 @@ fn supervise(
                 .wait_for_exit(wait)
                 .map_err(|error| error.to_string())?
             {
-                remaining(deadline, frequency)?;
+                time_until_deadline(deadline, frequency)?;
                 break i32::from_ne_bytes(code.to_ne_bytes());
             }
         };
@@ -184,7 +184,9 @@ fn supervise(
             if grace.elapsed() >= Duration::from_millis(250) {
                 return Err("Owner root exited with surviving process-tree members.".into());
             }
-            std::thread::sleep(remaining(deadline, frequency)?.min(Duration::from_millis(10)));
+            std::thread::sleep(
+                time_until_deadline(deadline, frequency)?.min(Duration::from_millis(10)),
+            );
         }
         let read = |path: &Path, maximum: u64| -> crate::Result<String> {
             let file =
@@ -272,7 +274,7 @@ pub(super) fn supervised_tool(
 }
 
 fn selected_bridge(limits: &Value, snapshot: u64, frequency: u64) -> crate::Result<Bridge> {
-    let (now, current_frequency) = ticks()?;
+    let (now, current_frequency) = monotonic_clock()?;
     if frequency != current_frequency {
         return Err("Owner monotonic clock frequency changed.".into());
     }
@@ -343,9 +345,9 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
         .ok_or("Hosted acceptance package file inventory differs.")?;
     super::package_identity(
         &value,
-        &required("GITHUB_SHA")?,
-        &required("GITHUB_RUN_ID")?,
-        &required("GITHUB_RUN_ATTEMPT")?,
+        &required_env("GITHUB_SHA")?,
+        &required_env("GITHUB_RUN_ID")?,
+        &required_env("GITHUB_RUN_ATTEMPT")?,
     )?;
     let mut held = Vec::new();
     for name in names {
@@ -367,7 +369,7 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
             .ok_or("Invalid hosted acceptance digest.")?;
         held.push(
             bonsai_artifacts::VerifiedFile::verify_with(&root.join(name), length, hash, || {
-                remaining(deadline, frequency)
+                time_until_deadline(deadline, frequency)
                     .map(|_| ())
                     .map_err(|_| bonsai_artifacts::ArtifactError::Cancelled)
             })
@@ -386,8 +388,12 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
     })
 }
 
-fn diagnostics(evidence: &Path, name: &str, report: &mut Value) -> crate::Result<()> {
-    github_env("BONSAI_NATIVE_DIAGNOSTICS_READY", "false")?;
+fn collect_startup_diagnostics(
+    evidence: &Path,
+    name: &str,
+    report: &mut Value,
+) -> crate::Result<()> {
+    append_github_env("BONSAI_NATIVE_DIAGNOSTICS_READY", "false")?;
     let result = crate::startup_diagnostics::run(
         json!({"evidenceDirectory":evidence,"acceptanceExitCode":report["AcceptanceProcessExitCode"],"budgetExpired":report["AggregateBudgetExpired"]}),
     );
@@ -410,7 +416,7 @@ fn diagnostics(evidence: &Path, name: &str, report: &mut Value) -> crate::Result
     report["StartupDiagnosticsReady"] = ready.into();
     report["StartupDiagnosticsClassification"] = classification.into();
     report["PowerAfter"] = crate::host_cpu::power_snapshot();
-    github_env(
+    append_github_env(
         "BONSAI_NATIVE_DIAGNOSTICS_READY",
         if ready { "true" } else { "false" },
     )?;
@@ -422,17 +428,17 @@ fn diagnostics(evidence: &Path, name: &str, report: &mut Value) -> crate::Result
     reason = "One failure-retaining native owner operation encloses original-budget admission, exact case selection, process containment and public diagnostics."
 )]
 fn acceptance() -> crate::Result<Value> {
-    let evidence = PathBuf::from(required("BONSAI_NATIVE_EVIDENCE")?);
-    let working = PathBuf::from(required("BONSAI_NATIVE_WORK")?);
-    external(&evidence)?;
-    external(&working)?;
-    let name = required("BONSAI_NATIVE_PROFILE")?;
-    let extended = bool_env("BONSAI_NATIVE_EXTENDED")?;
-    let stalled = bool_env("BONSAI_NATIVE_STALLED_CONSUMER")?;
-    let maximum = required("BONSAI_NATIVE_WHOLE_JOB_SECONDS")?
+    let evidence = PathBuf::from(required_env("BONSAI_NATIVE_EVIDENCE")?);
+    let working = PathBuf::from(required_env("BONSAI_NATIVE_WORK")?);
+    check_external_path(&evidence)?;
+    check_external_path(&working)?;
+    let name = required_env("BONSAI_NATIVE_PROFILE")?;
+    let extended = required_bool_env("BONSAI_NATIVE_EXTENDED")?;
+    let stalled = required_bool_env("BONSAI_NATIVE_STALLED_CONSUMER")?;
+    let maximum = required_env("BONSAI_NATIVE_WHOLE_JOB_SECONDS")?
         .parse::<u64>()
         .map_err(|_| "Invalid whole-job maximum.")?;
-    let reason = env("BONSAI_NATIVE_BUDGET_REASON");
+    let reason = env_or_empty("BONSAI_NATIVE_BUDGET_REASON");
     if ![300, 600, 900].contains(&maximum)
         || (maximum != 300 && reason.trim().is_empty())
         || reason.encode_utf16().count() > 512
@@ -441,7 +447,7 @@ fn acceptance() -> crate::Result<Value> {
         return Err("Owner budget declaration is invalid.".into());
     }
     let host = bonsai_windows_process::native_build_host().map_err(|error| error.to_string())?;
-    let mut report = json!({"SchemaVersion":1,"Revision":required("GITHUB_SHA")?,"RunId":required("GITHUB_RUN_ID")?,"RunAttempt":required("GITHUB_RUN_ATTEMPT")?,"Cpu":host.processor_name,"CpuIdentitySource":"HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0","Os":host.windows_version,"Architecture":"Arm64","Profile":name,"BoundedHistoryRequested":extended,"StalledConsumerRequested":stalled,"AcceptanceProcessExitCode":null,"AggregateBudgetExpired":false,"OwnerJobStartedTick":env("BONSAI_NATIVE_JOB_STARTED_TICK"),"OwnerJobStartedUtc":env("BONSAI_NATIVE_JOB_STARTED_UTC"),"WholeJobMaximumSeconds":maximum,"PostProcessReserveSeconds":30,"BudgetReason":reason,"PreparationElapsedMilliseconds":null,"ModelCaseBudgetSeconds":null,"PreparationWallElapsedMilliseconds":null,"PreparationMonotonicElapsedMilliseconds":null,"TestProcessHardLimitSeconds":null,"OwnerDeadlineApplied":false,"OwnerElapsedMilliseconds":null,"OwnerWorkSeconds":null,"OwnerProcessExitReserveSeconds":null,"StartupDiagnosticsReceipt":"startup-diagnostics.json","StartupDiagnosticsReady":false,"StartupDiagnosticsClassification":"not-collected","StartupFailureMarkers":[],"Passed":false,"DefaultRuntimeQualified":false,"AllRequestedWorkloadsPassed":null,"PowerBefore":crate::host_cpu::power_snapshot(),"PowerAfter":null,"PowerObservationScope":"Native driver entry/exit; pre-bootstrap setup power remains independently observed or unknown."});
+    let mut report = json!({"SchemaVersion":1,"Revision":required_env("GITHUB_SHA")?,"RunId":required_env("GITHUB_RUN_ID")?,"RunAttempt":required_env("GITHUB_RUN_ATTEMPT")?,"Cpu":host.processor_name,"CpuIdentitySource":"HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0","Os":host.windows_version,"Architecture":"Arm64","Profile":name,"BoundedHistoryRequested":extended,"StalledConsumerRequested":stalled,"AcceptanceProcessExitCode":null,"AggregateBudgetExpired":false,"OwnerJobStartedTick":env_or_empty("BONSAI_NATIVE_JOB_STARTED_TICK"),"OwnerJobStartedUtc":env_or_empty("BONSAI_NATIVE_JOB_STARTED_UTC"),"WholeJobMaximumSeconds":maximum,"PostProcessReserveSeconds":30,"BudgetReason":reason,"PreparationElapsedMilliseconds":null,"ModelCaseBudgetSeconds":null,"PreparationWallElapsedMilliseconds":null,"PreparationMonotonicElapsedMilliseconds":null,"TestProcessHardLimitSeconds":null,"OwnerDeadlineApplied":false,"OwnerElapsedMilliseconds":null,"OwnerWorkSeconds":null,"OwnerProcessExitReserveSeconds":null,"StartupDiagnosticsReceipt":"startup-diagnostics.json","StartupDiagnosticsReady":false,"StartupDiagnosticsClassification":"not-collected","StartupFailureMarkers":[],"Passed":false,"DefaultRuntimeQualified":false,"AllRequestedWorkloadsPassed":null,"PowerBefore":crate::host_cpu::power_snapshot(),"PowerAfter":null,"PowerObservationScope":"Native driver entry/exit; pre-bootstrap setup power remains independently observed or unknown."});
     let result = (|| -> crate::Result<Value> {
         if bonsai_cpu_policy::hardware::SnapdragonFamily::from_processor_name(&host.processor_name)
             .is_none()
@@ -451,10 +457,11 @@ fn acceptance() -> crate::Result<Value> {
             );
         }
         let selected = profile(&name, extended, stalled)?;
-        let test = PathBuf::from(required("BONSAI_NATIVE_TEST")?);
-        let (snapshot, frequency, limits) = budget("BONSAI_NATIVE", maximum).inspect_err(|_| {
-            report["AggregateBudgetExpired"] = true.into();
-        })?;
+        let test = PathBuf::from(required_env("BONSAI_NATIVE_TEST")?);
+        let (snapshot, frequency, limits) = calculate_job_limits("BONSAI_NATIVE", maximum)
+            .inspect_err(|_| {
+                report["AggregateBudgetExpired"] = true.into();
+            })?;
         let first = selected_bridge(&limits, snapshot, frequency)?;
         let _package = hold_package(&test, first.hard_deadline, frequency)?;
         let listed = supervise(
@@ -501,7 +508,7 @@ fn acceptance() -> crate::Result<Value> {
             frequency,
         )
         .inspect_err(|_| {
-            report["AggregateBudgetExpired"] = ticks()
+            report["AggregateBudgetExpired"] = monotonic_clock()
                 .is_ok_and(|(now, _)| now >= budget.hard_deadline)
                 .into();
         })?;
@@ -523,7 +530,7 @@ fn acceptance() -> crate::Result<Value> {
         )
     })();
     report["PowerAfter"] = crate::host_cpu::power_snapshot();
-    diagnostics(&evidence, &name, &mut report)?;
+    collect_startup_diagnostics(&evidence, &name, &mut report)?;
     result
 }
 
@@ -545,7 +552,7 @@ mod tests {
 
     #[test]
     fn owned_native_child() -> crate::Result<()> {
-        let mode = env("BONSAI_ACCEPTANCE_DRIVER_FIXTURE");
+        let mode = env_or_empty("BONSAI_ACCEPTANCE_DRIVER_FIXTURE");
         if mode.is_empty() {
             return Ok(());
         }
@@ -566,8 +573,8 @@ mod tests {
             return Ok(());
         }
         assert_eq!(mode, "parent");
-        assert_eq!(env("GH_TOKEN"), "synthetic-driver-credential");
-        let (now, frequency) = ticks()?;
+        assert_eq!(env_or_empty("GH_TOKEN"), "synthetic-driver-credential");
+        let (now, frequency) = monotonic_clock()?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let working = std::env::current_dir().map_err(|error| error.to_string())?;
         let output = supervise(
@@ -580,7 +587,7 @@ mod tests {
         )?;
         assert_eq!(output.code, 0);
         assert!(output.stdout.contains("native-tree-🌳"));
-        assert_eq!(env("GH_TOKEN"), "synthetic-driver-credential");
+        assert_eq!(env_or_empty("GH_TOKEN"), "synthetic-driver-credential");
         Ok(())
     }
 
@@ -602,7 +609,7 @@ mod tests {
         let executable = root.join("native-driver-fixture.exe");
         stage_fixture_executable(&executable)?;
         let before = std::env::var_os("GH_TOKEN");
-        let (now, frequency) = ticks()?;
+        let (now, frequency) = monotonic_clock()?;
         let result = supervise(
             &executable,
             arguments(),
@@ -632,7 +639,7 @@ mod tests {
         fs::create_dir(&root).map_err(|error| error.to_string())?;
         let executable = root.join("native-driver-fixture.exe");
         stage_fixture_executable(&executable)?;
-        let (now, frequency) = ticks()?;
+        let (now, frequency) = monotonic_clock()?;
         let result = supervise(
             &executable,
             arguments(),
@@ -648,7 +655,7 @@ mod tests {
         );
         // The supervisor has completed native Job teardown before removing its
         // unique test-only capture selection, including the expected timeout.
-        external(&root)?;
+        check_external_path(&root)?;
         fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(())
     }
