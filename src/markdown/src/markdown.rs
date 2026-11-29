@@ -40,7 +40,7 @@ impl Builder<'_> {
                 continue;
             }
             if index != 0 {
-                self.newlines(if tight { 1 } else { 2 });
+                self.ensure_trailing_newlines(if tight { 1 } else { 2 });
             }
             match block {
                 Block::Paragraph(node) => self.inlines(&node.children, style),
@@ -71,7 +71,7 @@ impl Builder<'_> {
                         .unwrap_or(1);
                     for (index, item) in node.children.iter().enumerate() {
                         if index != 0 {
-                            self.newlines(if node.tight { 1 } else { 2 });
+                            self.ensure_trailing_newlines(if node.tight { 1 } else { 2 });
                         }
                         self.generated_repeated(INDENT_UNIT, INDENT_BLOCK, depth, style);
                         if node.ordered {
@@ -89,7 +89,7 @@ impl Builder<'_> {
                 Block::CodeBlock(node) => {
                     // A finite wire flag lets the trusted UI distinguish a
                     // code surface from an inline monospace span.
-                    let code = style.code(true);
+                    let code = style.with_code_style(true);
                     // Map each de-indented code line back to its actual source,
                     // excluding the fence/info string and container prefixes.
                     let mut start = node.meta.span.map_or(0, |span| span.start);
@@ -133,10 +133,10 @@ impl Builder<'_> {
                 Block::Table(node) => {
                     for (row_index, row) in node.rows.iter().enumerate() {
                         if row_index != 0 {
-                            self.newlines(1);
+                            self.ensure_trailing_newlines(1);
                         }
                         let cell_style = if row_index == 0 {
-                            style.with(STYLE_STRONG)
+                            style.with_flag(STYLE_STRONG)
                         } else {
                             style
                         };
@@ -148,7 +148,7 @@ impl Builder<'_> {
                         }
                     }
                 }
-                Block::BlankLine(_) => self.newlines(2),
+                Block::BlankLine(_) => self.ensure_trailing_newlines(2),
                 Block::Definition(_) => {}
                 // HTML and extensions stay visible and inert. Never route any
                 // model output into a browser, image loader or code executor.
@@ -220,9 +220,11 @@ impl Builder<'_> {
                         self.literal(node.meta.span, style);
                     }
                 }
-                Inline::Emphasis(node) => self.inlines(&node.children, style.with(STYLE_ITALIC)),
-                Inline::Strong(node) => self.inlines(&node.children, style.with(STYLE_STRONG)),
-                Inline::Delete(node) => self.inlines(&node.children, style.with(STYLE_STRIKE)),
+                Inline::Emphasis(node) => {
+                    self.inlines(&node.children, style.with_flag(STYLE_ITALIC))
+                }
+                Inline::Strong(node) => self.inlines(&node.children, style.with_flag(STYLE_STRONG)),
+                Inline::Delete(node) => self.inlines(&node.children, style.with_flag(STYLE_STRIKE)),
                 Inline::Code(node) => {
                     let span = node.meta.span.and_then(|span| {
                         let source = self.source.get(span.start..span.end)?;
@@ -232,7 +234,7 @@ impl Builder<'_> {
                             span.end.saturating_sub(width),
                         ))
                     });
-                    self.value(&node.value, span, style.code(false));
+                    self.value(&node.value, span, style.with_code_style(false));
                 }
                 Inline::Link(node) => self.inlines(&node.children, style),
                 Inline::LinkReference(node) => self.inlines(&node.children, style),

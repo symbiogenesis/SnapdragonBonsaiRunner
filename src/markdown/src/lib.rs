@@ -37,14 +37,14 @@ struct Style {
 impl Style {
     const NORMAL: Self = Self { flags: 0, size: 16 };
 
-    const fn with(self, flag: u8) -> Self {
+    const fn with_flag(self, flag: u8) -> Self {
         Self {
             flags: self.flags | flag,
             size: self.size,
         }
     }
 
-    const fn code(self, block: bool) -> Self {
+    const fn with_code_style(self, block: bool) -> Self {
         let extra = if block {
             STYLE_CODE | STYLE_CODE_BLOCK
         } else {
@@ -99,7 +99,7 @@ struct DocumentLayout {
     segments: Vec<Segment>,
 }
 
-struct BuilderOut {
+struct LayoutBuffer {
     text: String,
     sections: Vec<Section>,
     mappings: Vec<Mapping>,
@@ -112,7 +112,7 @@ struct BuilderOut {
     limited: bool,
 }
 
-impl BuilderOut {
+impl LayoutBuffer {
     fn append(
         &mut self,
         source_text: &str,
@@ -245,7 +245,7 @@ fn repeated_slice<'a>(
 struct Builder<'a> {
     source: &'a str,
     scratch: String,
-    out: BuilderOut,
+    out: LayoutBuffer,
 }
 
 impl Builder<'_> {
@@ -272,7 +272,7 @@ impl Builder<'_> {
         self.out.append(self.source, slice, None, style);
     }
 
-    fn newlines(&mut self, count: usize) {
+    fn ensure_trailing_newlines(&mut self, count: usize) {
         if self.out.text.is_empty() {
             return;
         }
@@ -366,7 +366,7 @@ fn parse_document(body: &str) -> DocumentLayout {
     let mut builder = Builder {
         source: body,
         scratch: String::new(),
-        out: BuilderOut {
+        out: LayoutBuffer {
             text: String::with_capacity(body.len()),
             sections: Vec::with_capacity(estimated_spans),
             mappings: Vec::with_capacity(estimated_spans),
@@ -382,7 +382,7 @@ fn parse_document(body: &str) -> DocumentLayout {
     let parsed = markdown_syntax::parse(body);
     builder.blocks(&parsed.document.children, Style::NORMAL, 0, false);
     if body.ends_with('\n') && (builder.out.segments.is_empty() || !builder.out.text.is_empty()) {
-        builder.newlines(1);
+        builder.ensure_trailing_newlines(1);
     }
     if builder.out.limited {
         return DocumentLayout {
