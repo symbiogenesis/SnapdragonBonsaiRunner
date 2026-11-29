@@ -500,7 +500,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     if !operation_name(&name) || runner == prism {
         return Err(USAGE.into());
     }
-    if publish && !cfg!(all(windows, target_arch = "aarch64")) {
+    if action == Some("--publish") && !cfg!(all(windows, target_arch = "aarch64")) {
         return Err("Coordinated publication requires native Windows ARM64.".into());
     }
     if [

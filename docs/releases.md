@@ -116,10 +116,12 @@ that GitHub Actions environment to the `main` branch. Supply `-PrismRoot` when
 Prism is checked out somewhere other than the default sibling directory.
 
 The coordinator commits Prism's publishable package versions, matching internal
-pins and lockfile, then pushes `main` and its tag through the tracked Git hook.
+pins and lockfile. It prepares the native checker in a three-minute supervised
+allowance, then pushes `main` and its tag through the tracked Git hook.
 Prism's hosted `publish-crates.yml` builds, publishes and verifies the crates.
 After it succeeds, the coordinator updates Runner's Prism registry pins and
-lockfile, bumps Runner's version and pushes its `main` and tag. It waits for the
+lockfile, bumps Runner's version, and commits those changes together. It caches
+the locked dependencies before pushing Runner's `main` and tag. It waits for the
 exact Runner Foundation and Source checks, then dispatches Windows Release as a
 prerelease and verifies the resulting publication. The separate Prism runtime
 binary and its qualification lock have their own release process.
