@@ -844,7 +844,9 @@ for the same content-fingerprint and incremental Cargo cache reuse.
 Under `.bonsai-source.lock`, `push-sanity` bounds the shared `<target>` cache by
 pruning `incremental/` directories above 6 GiB and resetting accumulated dependency
 generations above 10 GiB while preserving verified helper binaries, receipts and
-`.bonsai-source-blobs.json`.
+`.bonsai-source-blobs.json`. The first cache walk also counts the files that
+survive incremental pruning, avoiding a second walk when they fit below the
+hard limit.
 The native checker groups each tip's selected PowerShell calls into one supervised
 process, invoking each trusted script in a child scope and rejecting a failed call before
 starting another. Source-language scanning filters whole files with the existing

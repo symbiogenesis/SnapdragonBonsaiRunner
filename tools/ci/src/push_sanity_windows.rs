@@ -771,27 +771,21 @@ impl Work {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let mut expected_dirs: BTreeMap<String, BTreeMap<OsString, bool>> = BTreeMap::new();
-        expected_dirs.insert(String::new(), BTreeMap::new());
+        let mut expected_dirs = BTreeMap::<&str, BTreeMap<&str, bool>>::new();
         for path in commit_blobs.keys() {
-            let parts: Vec<&str> = path.split('/').collect();
-            let mut parent_rel = String::new();
-            for (idx, part) in parts.iter().enumerate() {
-                let is_dir = idx + 1 < parts.len();
-                expected_dirs
-                    .entry(parent_rel.clone())
-                    .or_default()
-                    .insert(OsString::from(*part), is_dir);
-                if is_dir {
-                    parent_rel = if parent_rel.is_empty() {
-                        (*part).to_owned()
-                    } else {
-                        format!("{parent_rel}/{part}")
-                    };
-                    expected_dirs.entry(parent_rel.clone()).or_default();
+            let mut relative = path.as_str();
+            let mut is_dir = false;
+            loop {
+                let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+                let children = expected_dirs.entry(parent).or_default();
+                if children.insert(name, is_dir).is_some() || parent.is_empty() {
+                    break;
                 }
+                relative = parent;
+                is_dir = true;
             }
         }
+        expected_dirs.entry("").or_default();
 
         let mut verified: BTreeMap<String, CachedBlob> = BTreeMap::new();
         let stable_exists = match fs::symlink_metadata(stable_source) {
@@ -810,7 +804,7 @@ impl Work {
         if stable_exists && !cached.is_empty() {
             let mut pending = vec![(String::new(), stable_source.to_path_buf())];
             while let Some((rel_dir, dst_dir)) = pending.pop() {
-                let Some(expected_children) = expected_dirs.get(&rel_dir) else {
+                let Some(expected_children) = expected_dirs.get(rel_dir.as_str()) else {
                     continue;
                 };
                 for entry in fs::read_dir(&dst_dir).map_err(|error| error.to_string())? {
@@ -819,19 +813,16 @@ impl Work {
                     let dst_path = entry.path();
                     let dst_meta = entry.metadata().map_err(|error| error.to_string())?;
                     let dst_type = dst_meta.file_type();
-                    let matches = expected_children.get(&name_os).is_some_and(|is_dir| {
-                        !dst_type.is_symlink()
-                            && if *is_dir {
-                                dst_type.is_dir()
-                            } else {
-                                dst_type.is_file()
-                            }
-                    });
-                    if !matches {
-                        Self::remove_entry(&dst_path)?;
-                        continue;
-                    }
-                    let Some(name) = name_os.to_str() else {
+                    let Some(name) = name_os.to_str().filter(|name| {
+                        expected_children.get(*name).is_some_and(|is_dir| {
+                            !dst_type.is_symlink()
+                                && if *is_dir {
+                                    dst_type.is_dir()
+                                } else {
+                                    dst_type.is_file()
+                                }
+                        })
+                    }) else {
                         Self::remove_entry(&dst_path)?;
                         continue;
                     };
@@ -941,7 +932,10 @@ impl Work {
             Self::remove_entry(&staged)?;
         }
 
-        if let Ok(encoded) = serde_json::to_vec(&verified) {
+        // A verified hit already has the same blob IDs and file metadata on disk.
+        if (!dirty.is_empty() || cached.is_empty() || cached.len() != verified.len())
+            && let Ok(encoded) = serde_json::to_vec(&verified)
+        {
             let _ = fs::write(&state_path, encoded);
         }
         Ok(())
@@ -986,10 +980,11 @@ impl Work {
         }
     }
 
-    fn directory_bytes(root: &Path) -> u64 {
+    fn cache_bytes(root: &Path, incremental: &[PathBuf]) -> (u64, u64) {
         let mut total = 0_u64;
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
+        let mut retained = 0_u64;
+        let mut stack = vec![(root.to_path_buf(), false)];
+        while let Some((dir, is_incremental)) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -1001,14 +996,19 @@ impl Work {
                 if kind.is_symlink() {
                     continue;
                 }
+                let is_incremental = is_incremental
+                    || (entry.file_name() == "incremental" && incremental.contains(&entry.path()));
                 if kind.is_dir() {
-                    stack.push(entry.path());
+                    stack.push((entry.path(), is_incremental));
                 } else if kind.is_file() {
                     total = total.saturating_add(meta.len());
+                    if !is_incremental {
+                        retained = retained.saturating_add(meta.len());
+                    }
                 }
             }
         }
-        total
+        (total, retained)
     }
 
     fn prune_target_cache(
@@ -1016,19 +1016,23 @@ impl Work {
         incremental_limit: u64,
         hard_limit: u64,
     ) -> Result<()> {
-        let initial = Self::directory_bytes(target_dir);
-        if initial <= incremental_limit {
-            return Ok(());
-        }
-        for relative in [
+        let incremental = [
             "debug/incremental",
             "aarch64-pc-windows-msvc/debug/incremental",
             "aarch64-unknown-linux-gnu/debug/incremental",
-        ] {
-            Self::remove_entry(&target_dir.join(relative))?;
+        ]
+        .map(|relative| target_dir.join(relative));
+        let (total, retained) = Self::cache_bytes(target_dir, &incremental);
+        if total <= incremental_limit {
+            return Ok(());
         }
-        let after_incremental = Self::directory_bytes(target_dir);
-        if after_incremental <= hard_limit {
+        for path in incremental {
+            Self::remove_entry(&path)?;
+        }
+        // The caller holds the source-cache lock. Confirm a hard reset only
+        // when the estimate still exceeds the bound, for example if Windows
+        // removed a known path whose spelling differed in case.
+        if retained <= hard_limit || Self::cache_bytes(target_dir, &[]).0 <= hard_limit {
             return Ok(());
         }
         // Multi-toolchain accumulation exceeded the hard bound: drop cached
@@ -2807,6 +2811,9 @@ mod tests {
         let _ = git(&["config", "user.name", "Test"])?;
         fs::write(repo.join("a.txt"), b"alpha-v1").map_err(|e| e.to_string())?;
         fs::write(repo.join("b.txt"), b"beta-v1").map_err(|e| e.to_string())?;
+        fs::create_dir_all(repo.join("nested/deeper")).map_err(|e| e.to_string())?;
+        fs::write(repo.join("nested/deeper/c.txt"), b"gamma").map_err(|e| e.to_string())?;
+        fs::write(repo.join("nested/deeper/d.txt"), b"delta").map_err(|e| e.to_string())?;
         let _ = git(&["add", "."])?;
         let _ = git(&["commit", "-m", "v1"])?;
         let commit1 = git(&["rev-parse", "HEAD"])?;
@@ -2841,11 +2848,20 @@ mod tests {
         let dst_a = stable_source.join("a.txt");
         fs::remove_file(&dst_a).map_err(|e| e.to_string())?;
         fs::create_dir(&dst_a).map_err(|e| e.to_string())?;
+        let nested = stable_source.join("nested/deeper");
+        fs::write(nested.join("stale.txt"), b"stale").map_err(|e| e.to_string())?;
 
         let blobs = work.commit_tree_blobs(&repo, &commit2)?;
         work.sync_commit(&repo, &commit2, 2, &target_dir, &stable_source, &blobs)?;
         assert!(dst_a.is_file());
         assert_eq!(fs::read(&dst_a).map_err(|e| e.to_string())?, b"alpha-v2");
+        assert!(nested.join("c.txt").is_file());
+        assert!(nested.join("d.txt").is_file());
+        assert!(!nested.join("stale.txt").exists());
+
+        let before = work.sequence;
+        work.sync_commit(&repo, &commit2, 3, &target_dir, &stable_source, &blobs)?;
+        assert_eq!(work.sequence, before, "warm sync needs no checkout");
 
         drop(work);
         Work::remove_entry(&root)
