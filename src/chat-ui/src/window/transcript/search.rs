@@ -375,22 +375,32 @@ impl Search {
             }
             self.refresh(messages);
             let count = self.matches.len();
-            let label: Cow<'static, str> = if count == 0 {
+            let (label, label_color): (Cow<'static, str>, egui::Color32) = if count == 0 {
                 if self.query.is_empty() {
-                    Cow::Borrowed("Message text only")
+                    (
+                        Cow::Borrowed("Message text only"),
+                        ui.visuals().weak_text_color(),
+                    )
                 } else {
-                    Cow::Borrowed("No matches")
+                    (Cow::Borrowed("No matches"), ui.visuals().warn_fg_color)
                 }
             } else {
-                Cow::Owned(format!(
-                    "{} of {count}{}",
-                    self.active + 1,
-                    if self.limited { "+" } else { "" }
-                ))
+                (
+                    Cow::Owned(format!(
+                        "{} of {count}{}",
+                        self.active + 1,
+                        if self.limited { "+" } else { "" }
+                    )),
+                    ui.visuals().text_color(),
+                )
             };
-            ui.label(egui::RichText::new(label.as_ref()).small().weak());
-            let previous = ui.add_enabled(count > 0, egui::Button::new("Previous match"));
-            let next = ui.add_enabled(count > 0, egui::Button::new("Next match"));
+            ui.label(egui::RichText::new(label.as_ref()).small().color(label_color));
+            let previous = ui
+                .add_enabled(count > 0, egui::Button::new("Previous match"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let next = ui
+                .add_enabled(count > 0, egui::Button::new("Next match"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             let nav = if previous.clicked() {
                 Some(true)
             } else if next.clicked() {
@@ -411,11 +421,14 @@ impl Search {
             if let Some(backwards) = nav {
                 self.navigate(backwards);
             }
-            let close = ui
-                .add(crate::window::controls::quiet_button("×").min_size(egui::Vec2::splat(30.0)))
+            let close_response = ui
+                .add(crate::window::controls::quiet_button("").min_size(egui::Vec2::splat(30.0)))
                 .accessible_name("Close find")
                 .on_hover_text("Close find · Escape")
-                .clicked();
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let icon_color = ui.style().interact(&close_response).fg_stroke.color;
+            crate::window::controls::paint_close_icon(ui, close_response.rect, icon_color);
+            let close = close_response.clicked();
             if close {
                 self.close();
             }

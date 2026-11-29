@@ -801,11 +801,19 @@ impl Transcript {
         );
         ui.painter()
             .add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
+        let fill = if ui.visuals().dark_mode
+            || super::appearance::is_high_contrast(ui.visuals())
+        {
+            ui.visuals().faint_bg_color
+        } else {
+            ui.visuals().extreme_bg_color
+        };
         let response = ui
             .place(
                 rect,
                 egui::Button::new(())
                     .min_size(size)
+                    .fill(fill)
                     .corner_radius(18)
                     .stroke(ui.visuals().window_stroke),
             )
@@ -813,7 +821,8 @@ impl Transcript {
             .on_hover_text("Jump to the latest message")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let center = response.rect.center();
-        let stroke = ui.style().interact(&response).fg_stroke;
+        let mut stroke = ui.style().interact(&response).fg_stroke;
+        stroke.width = 1.75;
         let painter = ui.painter_at(response.rect);
         painter.line_segment(
             [center - egui::vec2(0.0, 7.0), center + egui::vec2(0.0, 7.0)],
@@ -1036,7 +1045,8 @@ impl Message {
                 "Available when this response finishes"
             } else {
                 label
-            });
+            })
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let painter = ui.painter_at(response.rect);
         let color = ui.style().interact(&response).fg_stroke.color;
         let center = response.rect.center();
@@ -1047,7 +1057,7 @@ impl Message {
         } else if playing {
             painter.rect_filled(
                 egui::Rect::from_center_size(center, Vec2::splat(10.0)),
-                1.0,
+                2.0,
                 color,
             );
         } else {
@@ -1619,11 +1629,22 @@ impl Message {
         } else {
             ui.visuals().extreme_bg_color
         };
+        if self.role == Role::Assistant {
+            ui.painter()
+                .add(super::appearance::card_shadow(ui.visuals()).as_shape(rect, 14.0));
+        }
+        let stroke = if self.role == Role::User
+            && !super::appearance::is_high_contrast(ui.visuals())
+        {
+            ui.visuals().widgets.inactive.bg_stroke
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        };
         ui.painter().rect(
             rect,
             14.0,
             fill,
-            ui.visuals().widgets.noninteractive.bg_stroke,
+            stroke,
             egui::StrokeKind::Inside,
         );
         let mut child = ui.new_child(
@@ -1697,19 +1718,44 @@ impl Message {
                 } else {
                     "Show thinking"
                 };
+                let expanded = self.show_reasoning;
+                let chevron = egui::Atom::paint(egui::Vec2::splat(10.0), move |ui, args| {
+                    super::controls::paint_chevron(
+                        ui,
+                        args.rect,
+                        args.fallback_text_color,
+                        expanded,
+                    );
+                });
                 if child
                     .add(
-                        super::controls::quiet_button(label)
+                        super::controls::quiet_button((chevron, label))
+                            .gap(6.0)
                             .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
                     )
+                    .accessible_name(label)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.show_reasoning = !self.show_reasoning;
                     child.ctx().request_repaint();
                 }
-                if self.show_reasoning {
+                if self.show_reasoning && !cache.reasoning.is_empty() {
+                    let top = child.next_widget_position().y;
                     for reasoning in &cache.reasoning {
                         child.add(egui::Label::new(Arc::clone(reasoning)).selectable(true));
+                    }
+                    let bottom = child.min_rect().bottom();
+                    if bottom > top + 2.0 {
+                        let rail = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 8.0, top + 2.0),
+                            egui::pos2(rect.left() + 10.0, bottom - 2.0),
+                        );
+                        child.painter().rect_filled(
+                            rail,
+                            1.0,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        );
                     }
                 }
             }
@@ -2053,7 +2099,8 @@ fn render_image_card(
             "Image export is currently in progress."
         } else {
             "SVG preview is unavailable for export."
-        });
+        })
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if save_button.clicked() {
         action = Some(TranscriptAction::SaveImage {
             svg: svg.clone(),
@@ -2064,7 +2111,8 @@ fn render_image_card(
     let expand_button = footer
         .add(super::controls::quiet_button("Expand").min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)))
         .accessible_name("Expand generated image")
-        .on_hover_text("Open image in full-window view");
+        .on_hover_text("Open image in full-window view")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if expand_button.clicked() {
         action = Some(TranscriptAction::OpenLightbox {
             svg: svg.clone(),

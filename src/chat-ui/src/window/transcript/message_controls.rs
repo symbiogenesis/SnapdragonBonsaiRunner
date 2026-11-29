@@ -2,7 +2,7 @@
 use super::{
     MESSAGE_ACTION_SIZE, Message, MessageControls, RichText, Role, TranscriptAction, egui,
 };
-use crate::window::{controls, iteration::MessageAction};
+use crate::window::{appearance, controls, iteration::MessageAction};
 
 impl Message {
     pub(super) fn retry_controls(
@@ -107,18 +107,20 @@ impl Message {
             } else {
                 "Swift Bonsai"
             };
-            ui.label(RichText::new(name).strong().size(14.0));
+            ui.label(controls::strong_text(name, 14.0));
             if self.interrupted {
                 status_pill(
                     ui,
                     "Interrupted",
                     "This partial response is included in the conversation context.",
+                    true,
                 );
             } else if self.token_limit {
                 status_pill(
                     ui,
                     "Max length",
                     "This response reached the selected reply length limit and is included in the conversation context.",
+                    false,
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -142,16 +144,18 @@ impl Message {
                 {
                     action = Some(TranscriptAction::ReadAloud(self.id));
                 }
-                if ui
-                    .add(
-                        controls::quiet_button("Copy")
-                            .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE)),
-                    )
-                    .on_hover_text("Copy this message")
-                    .clicked()
-                {
-                    ui.ctx().copy_text(self.body.clone());
-                }
+                let copy_id = ui.make_persistent_id(("message-copy", self.id));
+                controls::CopyButton::new("Copy", copy_id)
+                    .source(egui::Id::unique((
+                        "message-copy-src",
+                        self.id,
+                        self.body_revision,
+                    )))
+                    .quiet(true)
+                    .min_size(egui::vec2(0.0, MESSAGE_ACTION_SIZE))
+                    .corner_radius(8)
+                    .show(ui, || self.body.clone())
+                    .on_hover_text("Copy this message");
             });
         });
         action
@@ -163,13 +167,17 @@ impl Message {
         controls: &MessageControls<'_>,
     ) -> Option<MessageAction> {
         let (response, menu) = egui::containers::menu::MenuButton::from_button(
-            controls::quiet_button("⋯").min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE)),
+            controls::quiet_button("").min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE)),
         )
         .ui(ui, |ui| self.iteration_menu(ui, controls));
+        let dot_color = ui.style().interact(&response).fg_stroke.color;
+        controls::paint_more_icon(ui, response.rect, dot_color);
         response.ctx.accesskit_node_builder(response.id, |builder| {
             builder.set_label(format!("Actions for message {}", self.id));
         });
-        response.on_hover_text("Message actions");
+        response
+            .on_hover_text("Message actions")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         menu.and_then(|response| response.inner)
     }
 
@@ -261,14 +269,29 @@ fn paint_user_badge(ui: &egui::Ui, rect: egui::Rect) {
     );
 }
 
-fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str) {
+fn status_pill(ui: &mut egui::Ui, label: &str, hover_text: &str, warn: bool) {
+    let high_contrast = appearance::is_high_contrast(ui.visuals());
+    let (fill, stroke, text_color) = if warn && !high_contrast {
+        let color = ui.visuals().warn_fg_color;
+        (
+            color.gamma_multiply(0.14),
+            egui::Stroke::new(1.0, color.gamma_multiply(0.50)),
+            color,
+        )
+    } else {
+        (
+            ui.visuals().widgets.inactive.weak_bg_fill,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            ui.visuals().weak_text_color(),
+        )
+    };
     egui::Frame::new()
-        .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).small().weak())
+            ui.label(RichText::new(label).small().color(text_color))
                 .on_hover_text(hover_text);
         });
 }
