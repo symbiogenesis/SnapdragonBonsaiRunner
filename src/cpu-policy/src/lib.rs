@@ -27,6 +27,12 @@ pub use daisyrose::{
     DaisyRoseLoraArtifact, DaisyRoseLoraLock, DaisyRoseLoraSource,
     daisyrose_lora_artifact_from_lock, parse_daisyrose_lora_lock, pinned_daisyrose_lora_artifact,
 };
+mod residual_projection;
+pub use residual_projection::{
+    RESIDUAL_DIRECTION_BYTES, ResidualProjectionArtifact, ResidualProjectionComparison,
+    ResidualProjectionDirection, ResidualProjectionLock, ResidualProjectionRuntimePolicy,
+    parse_residual_projection_lock, pinned_residual_projection_artifact,
+};
 mod nariq;
 pub use nariq::{
     NARIQ_LOCK, NARIQ_TRELLIS_SCRATCH_HEADROOM_BYTES, NariqModelArtifact, NariqVariant,

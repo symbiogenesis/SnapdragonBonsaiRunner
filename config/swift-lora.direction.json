@@ -19,5 +19,13 @@
     "writerBasisQualified": false,
     "defaultMayChange": false,
     "scope": "The selected public direction can be compared with the approved adapter's B factors. Its raw bytes are not independently authenticated as the exact original authoring input; checkpoint/conversion provenance, A reproduction, native SSM order and model behavior remain unqualified."
+  },
+  "runtimeProjection": {
+    "defaultEnabled": false,
+    "defaultEnabledNariq": false,
+    "defaultScaleTenths": 10,
+    "defaultNormPreserving": true,
+    "scaleRange": [0, 2],
+    "notes": "X2 Arms 1-3 passed cleanly (0.0 bit-exact 8/8 logits maxAbsDiff=0.0, 64-layer direction-probe peaking at L58=0.022814, 1.0:np 6/6 rollback passed). Arm 4 exited at startup memory admission with 11.2 GiB free RAM while vmmemWSL held 14.1 GiB, and runtime lock still pins v0.1.41, so defaultEnabled remains false (opt-in with norm_preserving=true, alpha=1.0 default when enabled) for Bonsai 2.5 and defaultEnabledNariq=false until X2 Arm 4 completes and v0.1.42+ is pinned."
   }
 }
