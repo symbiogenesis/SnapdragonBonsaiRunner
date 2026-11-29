@@ -1719,7 +1719,7 @@ impl Message {
                     "Show thinking"
                 };
                 let expanded = self.show_reasoning;
-                let chevron = egui::Atom::paint(egui::Vec2::splat(10.0), move |ui, args| {
+                let chevron = egui::Atom::paint(Vec2::splat(10.0), move |ui, args| {
                     super::controls::paint_chevron(
                         ui,
                         args.rect,

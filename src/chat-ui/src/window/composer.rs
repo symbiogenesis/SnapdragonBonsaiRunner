@@ -79,7 +79,7 @@ impl State {
                     });
                     if ui
                         .add(
-                            egui::Button::new((stop_icon, controls::strong_text("Stop", 14.0)))
+                            egui::Button::new((stop_icon, controls::strong_text(ui, "Stop", 14.0)))
                                 .gap(7.0)
                                 .min_size(egui::vec2(0.0, 36.0))
                                 .corner_radius(10),

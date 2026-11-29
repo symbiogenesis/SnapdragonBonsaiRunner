@@ -42,7 +42,7 @@ pub(super) fn navigation_toggle(ui: &mut egui::Ui, label: &str) -> egui::Respons
 
 pub(super) fn drawer_header(ui: &mut egui::Ui) -> egui::Response {
     ui.horizontal(|ui| {
-        ui.label(controls::strong_text("Conversations", 18.0));
+        ui.label(controls::strong_text(ui, "Conversations", 18.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let response = ui
                 .add(controls::quiet_button("").min_size(egui::Vec2::splat(36.0)))

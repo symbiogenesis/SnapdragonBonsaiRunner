@@ -964,7 +964,7 @@ impl Updates {
                         } else {
                             "Updating Swift".to_owned()
                         };
-                        ui.label(super::controls::strong_text(title, 14.0));
+                        ui.label(super::controls::strong_text(ui, title, 14.0));
                         ui.label(egui::RichText::new(&self.status).small().weak());
                     });
                 });
@@ -985,7 +985,7 @@ impl Updates {
                         3.5,
                         super::appearance::accent_color(ui.visuals()),
                     );
-                    ui.label(super::controls::strong_text("Update ready", 14.0));
+                    ui.label(super::controls::strong_text(ui, "Update ready", 14.0));
                     if let Some(version) = &self.version {
                         ui.label(egui::RichText::new(format!("v{version}")).small().weak());
                     }

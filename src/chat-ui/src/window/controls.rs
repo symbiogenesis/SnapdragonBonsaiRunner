@@ -4,9 +4,9 @@ use std::time::Duration;
 
 pub(super) const MODAL_BACKDROP: egui::Color32 = egui::Color32::from_black_alpha(145);
 
-pub(super) fn strong_text(text: impl Into<String>, size: f32) -> RichText {
+pub(super) fn strong_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text)
-        .font(super::appearance::strong_font(size))
+        .font(super::appearance::strong_font(ui.ctx(), size))
         .strong()
 }
 
@@ -193,7 +193,10 @@ impl<'a> CopyButton<'a> {
         };
         let copied = until.is_some();
         let font = if self.primary {
-            super::appearance::strong_font(egui::TextStyle::Body.resolve(ui.style()).size)
+            super::appearance::strong_font(
+                ui.ctx(),
+                egui::TextStyle::Body.resolve(ui.style()).size,
+            )
         } else {
             egui::TextStyle::Body.resolve(ui.style())
         };
@@ -401,7 +404,7 @@ fn primary_stroke(visuals: &egui::Visuals) -> egui::Stroke {
 /// Use the current theme's paired selection colors for a primary action.
 pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
     egui::Button::new(
-        strong_text(text, 14.0).color(ui.visuals().selection.stroke.color),
+        strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color),
     )
     .fill(ui.visuals().selection.bg_fill)
     .stroke(primary_stroke(ui.visuals()))
@@ -414,7 +417,7 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<
     let spinner = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
         ThrottledSpinner::new().color(color).paint_at(ui, args.rect);
     });
-    egui::Button::new((spinner, strong_text(text, 14.0).color(color)))
+    egui::Button::new((spinner, strong_text(ui, text, 14.0).color(color)))
         .gap(8.0)
         .fill(ui.visuals().selection.bg_fill)
         .stroke(primary_stroke(ui.visuals()))
@@ -424,7 +427,7 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<
 /// A choice announces its selected state, unlike a popup opener.
 pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::Button<'static> {
     let label = if selected {
-        strong_text(text, 14.0).color(ui.visuals().selection.stroke.color)
+        strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color)
     } else {
         RichText::new(text).color(ui.visuals().text_color())
     };
@@ -705,17 +708,28 @@ mod tests {
 
     #[test]
     fn quiet_copy_button_preserves_geometry_and_accessible_name_on_click() {
+        let mut copied: Option<String> = None;
         let mut control = Harness::builder()
             .with_size([200.0, 100.0])
             .with_context_setup(super::super::configure)
-            .build_ui(|ui| {
-                let id = ui.make_persistent_id("quiet-copy");
-                CopyButton::new("Copy", id)
-                    .quiet(true)
-                    .min_size(egui::vec2(0.0, 32.0))
-                    .corner_radius(8)
-                    .show(ui, || "Hello".to_owned());
-            });
+            .build_ui_state(
+                |ui, copied: &mut Option<String>| {
+                    let id = ui.make_persistent_id("quiet-copy");
+                    CopyButton::new("Copy", id)
+                        .quiet(true)
+                        .min_size(egui::vec2(0.0, 32.0))
+                        .corner_radius(8)
+                        .show(ui, || "Hello".to_owned());
+                    ui.ctx().output(|output| {
+                        for command in &output.commands {
+                            if let egui::OutputCommand::CopyText(text) = command {
+                                *copied = Some(text.clone());
+                            }
+                        }
+                    });
+                },
+                None,
+            );
         control.run();
         let before = control
             .get_by_role_and_label(egui::Role::Button, "Copy")
@@ -729,6 +743,7 @@ mod tests {
             .rect();
         assert!((before.width() - after.width()).abs() < 0.5);
         assert!((before.height() - after.height()).abs() < 0.5);
-        assert!(control.query_by_label("Copied").is_some());
+        std::mem::swap(&mut copied, control.state_mut());
+        assert_eq!(copied.as_deref(), Some("Hello"));
     }
 }

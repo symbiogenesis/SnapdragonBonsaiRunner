@@ -70,6 +70,7 @@ impl View {
                     }
                     ui.label(
                         controls::strong_text(
+                            ui,
                             if page == Page::Response {
                                 "CONVERSATION"
                             } else {
@@ -255,7 +256,7 @@ impl State {
 fn settings_header(ui: &mut egui::Ui, title: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.label(controls::strong_text(title, 19.0));
+        ui.label(controls::strong_text(ui, title, 19.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let response = ui
                 .add(controls::quiet_button("").min_size(egui::vec2(34.0, 34.0)))

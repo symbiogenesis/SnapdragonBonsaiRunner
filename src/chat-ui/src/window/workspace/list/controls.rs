@@ -56,7 +56,7 @@ impl Row<'_> {
                     .on_hover_text("Conversation actions")
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let title = if self.active {
-                    controls::strong_text(&self.conversation.title, 14.0)
+                    controls::strong_text(ui, &self.conversation.title, 14.0)
                         .color(ui.visuals().selection.stroke.color)
                 } else {
                     RichText::new(&self.conversation.title).color(ui.visuals().text_color())
@@ -196,19 +196,16 @@ pub(super) fn search_field(
         .data(|data| data.get_temp::<bool>(frame_id))
         .unwrap_or(false);
     let stroke = if focused {
-        let mut s = ui.visuals().widgets.active.bg_stroke;
-        if !appearance::is_high_contrast(ui.visuals()) {
-            s.width = 1.5;
-        }
-        s
+        ui.visuals().widgets.active.bg_stroke
     } else if hovered {
         ui.visuals().widgets.hovered.bg_stroke
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke
     };
+    let frame_stroke = egui::Stroke::new(1.0, stroke.color);
     let frame_response = egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .stroke(stroke)
+        .stroke(frame_stroke)
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -255,6 +252,18 @@ pub(super) fn search_field(
             })
             .inner
         });
+    if focused {
+        let mut focus_stroke = stroke;
+        if !appearance::is_high_contrast(ui.visuals()) {
+            focus_stroke.width = 1.5;
+        }
+        ui.painter().rect_stroke(
+            frame_response.response.rect,
+            8.0,
+            focus_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
     let next_hovered = ui.rect_contains_pointer(frame_response.response.rect);
     if next_hovered != hovered {
         ui.ctx()
@@ -278,7 +287,7 @@ fn search_icon(ui: &mut egui::Ui) {
 pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filtered: bool) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(controls::strong_text("CONVERSATIONS", 11.5).weak());
+        ui.label(controls::strong_text(ui, "CONVERSATIONS", 11.5).weak());
         ui.label(
             RichText::new(if filtered {
                 format!("{shown} / {total}")
@@ -294,7 +303,7 @@ pub(super) fn list_heading(ui: &mut egui::Ui, shown: usize, total: usize, filter
 
 pub(super) fn empty_list(ui: &mut egui::Ui) {
     ui.add_space(12.0);
-    ui.label(controls::strong_text("No conversations found", 14.0));
+    ui.label(controls::strong_text(ui, "No conversations found", 14.0));
     ui.label(
         RichText::new("Try another word from a title or message.")
             .small()

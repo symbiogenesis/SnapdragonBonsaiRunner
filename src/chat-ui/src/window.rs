@@ -2626,7 +2626,7 @@ impl State {
         if ui
             .add_enabled(
                 self.model.workspace_available(),
-                egui::Button::new(controls::strong_text("+ New conversation", 14.0))
+                egui::Button::new(controls::strong_text(ui, "+ New conversation", 14.0))
                     .min_size(egui::vec2(ui.available_width(), 44.0))
                     .fill(new_chat_fill)
                     .corner_radius(10)
@@ -2934,7 +2934,7 @@ impl State {
                 branding::paint_seedling_badge(ui, badge_rect, 16.0);
             }
             ui.add_space(16.0);
-            ui.label(controls::strong_text("What’s on your mind?", 30.0));
+            ui.label(controls::strong_text(ui, "What’s on your mind?", 30.0));
             ui.add_space(8.0);
             ui.label(RichText::new("Write, explore, or work through an idea together.").weak());
             ui.add_space(28.0);

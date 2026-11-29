@@ -219,6 +219,7 @@ impl State {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(super::controls::ThrottledSpinner::new().size(16.0));
                             ui.add(egui::Label::new(super::controls::strong_text(
+                                ui,
                                 preparation_title(
                                     self.setup.progress.as_ref(),
                                     self.setup.pausing,

@@ -366,6 +366,7 @@ impl State {
                                         ui.add(
                                             egui::Label::new(
                                                 super::controls::strong_text(
+                                                    ui,
                                                     selected.title(),
                                                     14.0,
                                                 ),
@@ -505,7 +506,7 @@ impl State {
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.0).clamp(240.0, 680.0));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.label(super::controls::strong_text("Error details", 20.0));
+                ui.label(super::controls::strong_text(ui, "Error details", 20.0));
                 ui.label(kind.title());
                 ui.push_id(kind, |ui| details(ui, error));
                 ui.separator();

@@ -107,7 +107,7 @@ impl Message {
             } else {
                 "Swift Bonsai"
             };
-            ui.label(controls::strong_text(name, 14.0));
+            ui.label(controls::strong_text(ui, name, 14.0));
             if self.interrupted {
                 status_pill(
                     ui,

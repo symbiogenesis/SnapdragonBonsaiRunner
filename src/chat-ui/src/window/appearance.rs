@@ -12,8 +12,23 @@ use std::{
 const MAX_BYTES: u64 = 4_096;
 static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Strong"));
 
-pub(super) fn strong_font(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)))
+fn strong_font_ready_id() -> egui::Id {
+    egui::Id::unique("bonsai-strong-font-ready")
+}
+
+fn mark_strong_font_ready(ctx: &egui::Context, ready: bool) {
+    ctx.data_mut(|data| data.insert_temp(strong_font_ready_id(), ready));
+}
+
+pub(super) fn strong_font(ctx: &egui::Context, size: f32) -> FontId {
+    let ready = ctx
+        .data(|data| data.get_temp::<bool>(strong_font_ready_id()))
+        .unwrap_or(false);
+    if ready {
+        FontId::new(size, egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)))
+    } else {
+        FontId::proportional(size)
+    }
 }
 
 pub(super) fn accent_color(visuals: &egui::Visuals) -> Color32 {
@@ -54,6 +69,7 @@ pub(super) fn prepare_fonts() {
 
 pub(super) fn configure_fonts(ctx: &egui::Context) {
     fonts::configure(ctx);
+    mark_strong_font_ready(ctx, true);
 }
 
 #[cfg(test)]
@@ -205,7 +221,11 @@ pub(super) fn configure(ctx: &egui::Context) {
 
 #[cfg(test)]
 pub(super) fn configure_with_fonts(ctx: &egui::Context, fonts: egui::FontDefinitions) {
+    let has_strong = fonts
+        .families
+        .contains_key(&egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)));
     ctx.set_fonts(fonts);
+    mark_strong_font_ready(ctx, has_strong);
     configure_style(ctx);
 }
 
@@ -223,7 +243,7 @@ fn configure_style(ctx: &egui::Context) {
             .insert(egui::TextStyle::Button, FontId::proportional(14.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Heading, strong_font(19.0));
+            .insert(egui::TextStyle::Heading, strong_font(ctx, 19.0));
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 9.0);
         style.spacing.interact_size.y = 34.0;
@@ -704,6 +724,7 @@ mod tests {
         hc.panel_fill = Color32::BLACK;
         hc.faint_bg_color = Color32::BLACK;
         hc.extreme_bg_color = Color32::BLACK;
+        hc.widgets.noninteractive.fg_stroke.color = Color32::WHITE;
         hc.widgets.inactive.fg_stroke.color = Color32::WHITE;
         assert!(is_high_contrast(&hc));
         assert_eq!(accent_color(&hc), Color32::WHITE);

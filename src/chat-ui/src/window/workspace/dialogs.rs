@@ -158,7 +158,7 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
                     .add_enabled(
                         can_remove,
                         egui::Button::new(
-                            crate::window::controls::strong_text("Delete conversation", 14.0)
+                            crate::window::controls::strong_text(ui, "Delete conversation", 14.0)
                                 .color(ui.visuals().error_fg_color),
                         )
                         .min_size(egui::vec2(0.0, 36.0))

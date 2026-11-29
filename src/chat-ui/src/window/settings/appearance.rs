@@ -65,6 +65,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                 .inner_margin(14)
                 .show(ui, |ui| {
                     ui.label(controls::strong_text(
+                        ui,
                         "A little space to think.",
                         f32::from(preferences.text_size),
                     ));
