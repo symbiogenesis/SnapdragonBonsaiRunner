@@ -448,7 +448,7 @@ where
             },
             ..self.options.clone()
         };
-        let stop_b = self.options.cognitive_controls && self.options.reset_on_cancel;
+        let stop_b = self.options.cognitive_controls;
         let draft_b_outcome = match self.run_stage(pending, opt_b, stop_b, false) {
             Ok((draft_b, comp_b, conf_b)) => {
                 check_commands(self.commands)?;

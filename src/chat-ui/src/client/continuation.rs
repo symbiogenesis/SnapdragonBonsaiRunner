@@ -1266,7 +1266,6 @@ mod tests {
             residual_projection: None,
             cognitive: CognitiveOptions::default(),
             cognitive_controls: true,
-            reset_on_cancel: true,
             system_appendix: None,
             turn_appendix: None,
             search_conversations: false,

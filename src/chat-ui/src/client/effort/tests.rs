@@ -382,7 +382,6 @@ fn rsa_multi_draft_shares_identical_prompt_prefix_synthesizes_and_handles_collap
         max_completion_tokens: 2048,
         enable_thinking: true,
         cognitive_controls: true,
-        reset_on_cancel: true,
         cognitive: CognitiveOptions {
             extra_effort_strategy: ExtraEffortStrategy::MultiDraftSynthesis,
             ..CognitiveOptions::default()
@@ -1243,7 +1242,6 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
     // 3. RSA Draft B stop_on_collapse=true vs continuation stop_on_collapse=false & Draft A payload
     let rsa_opts = ResponseOptions {
         cognitive_controls: true,
-        reset_on_cancel: true,
         cognitive: CognitiveOptions {
             extra_effort_strategy: ExtraEffortStrategy::MultiDraftSynthesis,
             ..CognitiveOptions::default()
