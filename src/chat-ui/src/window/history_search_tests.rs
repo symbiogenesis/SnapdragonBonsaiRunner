@@ -727,3 +727,53 @@ fn conversation_history_search_box_keeps_stable_bounds_when_typing_and_clearing(
         assert!((cleared_heading.top() - initial_heading.top()).abs() < 0.5);
     }
 }
+
+#[test]
+fn filtered_conversation_actions_menu_stays_compact_and_deletes_target() {
+    for size in [[1180.0, 860.0], [480.0, 640.0]] {
+        let mut chat = harness(size);
+        open_sidebar(&mut chat, size[0]);
+        type_query(&mut chat, "cedar");
+        chat.get_by_role_and_label(egui::Role::Button, "Actions for Garden notes")
+            .click();
+        chat.run();
+
+        let rename = chat
+            .get_by_role_and_label(egui::Role::Button, "Rename")
+            .rect();
+        let copy = chat
+            .get_by_role_and_label(egui::Role::Button, "Copy conversation")
+            .rect();
+        let delete = chat
+            .get_by_role_and_label(egui::Role::Button, "Delete")
+            .rect();
+        for (name, rect) in [
+            ("Rename", rename),
+            ("Copy conversation", copy),
+            ("Delete", delete),
+        ] {
+            assert!(
+                rect.width() >= 155.0 && rect.width() <= 240.0,
+                "size={size:?} {name} menu button unexpectedly sized: {rect:?}"
+            );
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= size[0],
+                "size={size:?} {name} menu button exceeded viewport: {rect:?}"
+            );
+        }
+        assert!(
+            (rename.width() - copy.width()).abs() < 1.0
+                && (copy.width() - delete.width()).abs() < 1.0,
+            "size={size:?} menu buttons had mismatched widths: rename={rename:?} copy={copy:?} delete={delete:?}"
+        );
+
+        chat.get_by_role_and_label(egui::Role::Button, "Delete")
+            .click();
+        chat.run();
+        assert!(
+            chat.get_by_label("Delete conversation?")
+                .rect()
+                .is_positive()
+        );
+    }
+}

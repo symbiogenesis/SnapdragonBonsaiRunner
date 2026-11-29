@@ -146,13 +146,13 @@ impl Row<'_> {
 
     fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
         ui.set_min_width(156.0);
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
         let mut action = None;
-        let width = ui.available_width();
         if ui
             .add_enabled(
                 self.availability.rename,
                 controls::quiet_button("Rename")
-                    .min_size(egui::vec2(width, 30.0))
+                    .min_size(egui::vec2(0.0, 30.0))
                     .corner_radius(6),
             )
             .clicked()
@@ -163,7 +163,7 @@ impl Row<'_> {
             .add_enabled(
                 self.copy_available,
                 controls::quiet_button("Copy conversation")
-                    .min_size(egui::vec2(width, 30.0))
+                    .min_size(egui::vec2(0.0, 30.0))
                     .corner_radius(6),
             )
             .clicked()
@@ -175,7 +175,7 @@ impl Row<'_> {
             .add_enabled(
                 self.availability.delete,
                 controls::quiet_button(RichText::new("Delete").color(ui.visuals().error_fg_color))
-                    .min_size(egui::vec2(width, 30.0))
+                    .min_size(egui::vec2(0.0, 30.0))
                     .corner_radius(6),
             )
             .clicked()
