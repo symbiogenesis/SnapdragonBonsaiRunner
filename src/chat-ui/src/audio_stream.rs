@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -67,6 +67,9 @@ fn cut_pending_wav(
         bonsai_audio::pcm16_pause_boundary_adaptive(pending, 16_000, MIN_PAUSE_SAMPLES.min(samples))
             .ok_or(CODEC_FAILURE)?
     };
+    if boundary == 0 || boundary > samples {
+        return Err(CODEC_FAILURE);
+    }
     let bytes = boundary * 2;
     let header = bonsai_audio::mono_pcm16_header(16_000, boundary).ok_or(CODEC_FAILURE)?;
     let mut wav = Vec::new();
@@ -161,6 +164,10 @@ impl PcmSegmenter {
         Ok(())
     }
 
+    pub(crate) const fn emitted_samples(&self) -> u64 {
+        self.emitted_samples
+    }
+
     pub(crate) fn finish(
         &mut self,
         mut emit: impl FnMut(AudioChunk) -> Result<(), &'static str>,
@@ -195,6 +202,13 @@ impl PcmSegmenter {
     }
 }
 
+pub(crate) fn is_digital_silence_wav(wav: &[u8]) -> bool {
+    u32::try_from(MAX_SAMPLES)
+        .ok()
+        .and_then(|max| bonsai_audio::mono_pcm16_data(wav, 16_000, max))
+        .is_some_and(|pcm| pcm.iter().all(|&byte| byte == 0))
+}
+
 #[derive(Default)]
 struct LiveQueue {
     chunks: VecDeque<AudioChunk>,
@@ -207,6 +221,40 @@ struct LiveShared {
     queue: Mutex<LiveQueue>,
     wake: Condvar,
     cancelled: AtomicBool,
+    captured_samples: AtomicU64,
+    final_total_samples: AtomicU64,
+    peak_level_x1000: AtomicU16,
+    queued_chunks: AtomicUsize,
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveMetrics {
+    shared: Arc<LiveShared>,
+}
+
+impl LiveMetrics {
+    pub(crate) fn captured_duration(&self) -> Duration {
+        let samples = self.shared.captured_samples.load(Ordering::Acquire);
+        sample_duration(samples).unwrap_or_default()
+    }
+
+    pub(crate) fn final_duration(&self) -> Option<Duration> {
+        let samples = self.shared.final_total_samples.load(Ordering::Acquire);
+        (samples > 0).then(|| sample_duration(samples).unwrap_or_default())
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        let level = self
+            .shared
+            .peak_level_x1000
+            .load(Ordering::Acquire)
+            .min(1000);
+        f32::from(level) / 1000.0
+    }
+
+    pub(crate) fn queued_chunks(&self) -> usize {
+        self.shared.queued_chunks.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) struct LiveSender {
@@ -222,6 +270,10 @@ pub(crate) fn live_channel() -> (LiveSender, LiveReceiver) {
         queue: Mutex::new(LiveQueue::default()),
         wake: Condvar::new(),
         cancelled: AtomicBool::new(false),
+        captured_samples: AtomicU64::new(0),
+        final_total_samples: AtomicU64::new(0),
+        peak_level_x1000: AtomicU16::new(0),
+        queued_chunks: AtomicUsize::new(0),
     });
     (
         LiveSender {
@@ -243,6 +295,21 @@ fn check_live_memory() -> Result<(), &'static str> {
 }
 
 impl LiveSender {
+    pub(crate) fn metrics(&self) -> LiveMetrics {
+        LiveMetrics {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    pub(crate) fn record_capture(&self, samples: u64, peak_x1000: u16) {
+        self.shared
+            .captured_samples
+            .fetch_add(samples, Ordering::AcqRel);
+        self.shared
+            .peak_level_x1000
+            .store(peak_x1000.min(1000), Ordering::Release);
+    }
+
     pub(crate) fn send_chunk(&self, chunk: AudioChunk) -> Result<(), &'static str> {
         self.send_chunk_with_memory_check(chunk, check_live_memory)
     }
@@ -271,12 +338,31 @@ impl LiveSender {
             return Err(LIVE_BACKLOG_FAILURE);
         }
         queue.chunks.push_back(chunk);
+        self.shared
+            .queued_chunks
+            .store(queue.chunks.len(), Ordering::Release);
         self.shared.wake.notify_all();
         Ok(())
     }
 
     pub(crate) fn finish(&self) {
+        let total = self.shared.captured_samples.load(Ordering::Acquire);
+        self.finish_with_total(total);
+    }
+
+    pub(crate) fn finish_with_total(&self, total_samples: u64) {
+        self.shared
+            .final_total_samples
+            .store(total_samples, Ordering::Release);
         if let Ok(mut queue) = self.shared.queue.lock() {
+            if total_samples > 0 {
+                let total_duration = sample_duration(total_samples).unwrap_or_default();
+                for chunk in &mut queue.chunks {
+                    if chunk.total.is_zero() {
+                        chunk.total = total_duration;
+                    }
+                }
+            }
             queue.finished = true;
             self.shared.wake.notify_all();
         }
@@ -310,6 +396,30 @@ pub(crate) enum PollChunk {
     Error(&'static str),
 }
 
+fn next_live_poll(
+    queue: &mut LiveQueue,
+    queued_chunks: &AtomicUsize,
+    cancelled: &AtomicBool,
+) -> PollChunk {
+    if cancelled.load(Ordering::Acquire) {
+        return PollChunk::Error("Audio capture cancelled.");
+    }
+    if let Some(chunk) = queue.chunks.pop_front() {
+        queued_chunks.store(queue.chunks.len(), Ordering::Release);
+        return PollChunk::Ready(chunk);
+    }
+    if let Some(message) = queue.error {
+        return PollChunk::Error(message);
+    }
+    if queue.finished {
+        return PollChunk::Finished;
+    }
+    if queue.closed {
+        return PollChunk::Error(LIVE_CAPTURE_DROPPED);
+    }
+    PollChunk::Pending
+}
+
 impl LiveReceiver {
     pub(crate) fn poll(&self) -> PollChunk {
         if self.shared.cancelled.load(Ordering::Acquire) {
@@ -318,25 +428,45 @@ impl LiveReceiver {
         let Ok(mut queue) = self.shared.queue.lock() else {
             return PollChunk::Error(LIVE_CAPTURE_DROPPED);
         };
-        if let Some(chunk) = queue.chunks.pop_front() {
-            return PollChunk::Ready(chunk);
+        next_live_poll(
+            &mut queue,
+            &self.shared.queued_chunks,
+            &self.shared.cancelled,
+        )
+    }
+
+    pub(crate) fn wait_chunk(&self, timeout: Duration) -> PollChunk {
+        if self.shared.cancelled.load(Ordering::Acquire) {
+            return PollChunk::Error("Audio capture cancelled.");
         }
-        if let Some(message) = queue.error {
-            return PollChunk::Error(message);
-        }
-        if queue.finished {
-            return PollChunk::Finished;
-        }
-        if queue.closed {
+        let Ok(guard) = self.shared.queue.lock() else {
             return PollChunk::Error(LIVE_CAPTURE_DROPPED);
-        }
-        PollChunk::Pending
+        };
+        let Ok((mut queue, _)) = self
+            .shared
+            .wake
+            .wait_timeout_while(guard, timeout, |queue| {
+                !self.shared.cancelled.load(Ordering::Acquire)
+                    && queue.chunks.is_empty()
+                    && queue.error.is_none()
+                    && !queue.finished
+                    && !queue.closed
+            })
+        else {
+            return PollChunk::Error(LIVE_CAPTURE_DROPPED);
+        };
+        next_live_poll(
+            &mut queue,
+            &self.shared.queued_chunks,
+            &self.shared.cancelled,
+        )
     }
 
     pub(crate) fn cancel(&self) {
         self.shared.cancelled.store(true, Ordering::Release);
         if let Ok(mut queue) = self.shared.queue.lock() {
             queue.chunks.clear();
+            self.shared.queued_chunks.store(0, Ordering::Release);
             self.shared.wake.notify_all();
         }
     }
@@ -387,6 +517,19 @@ impl AudioSource {
                 }
             }
             Self::Microphone(receiver) => receiver.poll(),
+        }
+    }
+
+    pub(crate) fn wait_chunk(&mut self, timeout: Duration) -> PollChunk {
+        match self {
+            Self::File { .. } => {
+                let poll = self.poll_chunk();
+                if matches!(poll, PollChunk::Pending) {
+                    std::thread::sleep(timeout);
+                }
+                poll
+            }
+            Self::Microphone(receiver) => receiver.wait_chunk(timeout),
         }
     }
 
@@ -447,8 +590,8 @@ impl AudioSource {
 mod tests {
     use super::{
         CHUNK_TOO_LONG, LIVE_BACKLOG_FAILURE, LIVE_CAPTURE_DROPPED, MAX_PCM_BYTES,
-        MAX_QUEUED_LIVE_CHUNKS, MAX_SAMPLES, PcmSegmenter, PollChunk, live_channel, pause_segment,
-        sample_duration,
+        MAX_QUEUED_LIVE_CHUNKS, MAX_SAMPLES, PcmSegmenter, PollChunk, is_digital_silence_wav,
+        live_channel, pause_segment, sample_duration,
     };
     use std::{io, time::Duration};
 
@@ -725,15 +868,99 @@ mod tests {
         };
         assert_eq!(mic.kind(), super::InputKind::Microphone);
         assert_eq!(mic.initial_bytes(), 0);
-        assert!(matches!(mic.poll_chunk(), PollChunk::Ready(chunk) if chunk.wav == [1, 2]));
+        assert!(
+            matches!(mic.wait_chunk(Duration::from_millis(5)), PollChunk::Ready(chunk) if chunk.wav == [1, 2])
+        );
         assert!(matches!(mic.poll_chunk(), PollChunk::Finished));
 
         let mut file = super::AudioSource::single_wav_fixture(vec![3, 4])?;
         assert_eq!(file.kind(), super::InputKind::File);
         assert_eq!(file.initial_bytes(), 2);
         assert!(
-            matches!(file.poll_chunk(), PollChunk::Ready(chunk) if chunk.wav == [3, 4] && chunk.last)
+            matches!(file.wait_chunk(Duration::from_millis(5)), PollChunk::Ready(chunk) if chunk.wav == [3, 4] && chunk.last)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn multi_minute_live_stream_backfills_total_and_wakes_waiters_immediately() -> io::Result<()> {
+        let total_samples = 16_000 * 190; // 3m10s > 1m
+        let mut original = Vec::with_capacity(total_samples * 2);
+        for index in 0..total_samples {
+            let pause = (16_000 * 27..16_000 * 28).contains(&index)
+                || (16_000 * 55..16_000 * 56).contains(&index)
+                || (16_000 * 83..16_000 * 84).contains(&index)
+                || (16_000 * 111..16_000 * 112).contains(&index)
+                || (16_000 * 139..16_000 * 140).contains(&index)
+                || (16_000 * 167..16_000 * 168).contains(&index);
+            let sample = if pause {
+                0
+            } else {
+                2_000_i16 + i16::try_from(index % 12_000).unwrap_or_default()
+            };
+            original.extend_from_slice(&sample.to_le_bytes());
+        }
+        let (sender, receiver) = live_channel();
+        let metrics = sender.metrics();
+        assert_eq!(metrics.captured_duration(), Duration::ZERO);
+        assert_eq!(metrics.final_duration(), None);
+        assert_eq!(metrics.level(), 0.0);
+        assert_eq!(metrics.queued_chunks(), 0);
+
+        let mut segmenter = PcmSegmenter::new();
+        for packet in original.chunks(320) {
+            sender.record_capture(u64::try_from(packet.len() / 2).unwrap_or_default(), 500);
+            segmenter
+                .push(packet, |chunk| sender.send_chunk(chunk))
+                .map_err(io::Error::other)?;
+        }
+        segmenter
+            .finish(|chunk| sender.send_chunk(chunk))
+            .map_err(io::Error::other)?;
+        sender.finish_with_total(segmenter.emitted_samples());
+
+        assert_eq!(metrics.captured_duration(), Duration::from_secs(190));
+        assert_eq!(metrics.final_duration(), Some(Duration::from_secs(190)));
+        assert!((metrics.level() - 0.5).abs() < 0.001);
+        assert!(metrics.queued_chunks() >= 7);
+
+        let mut reassembled = Vec::new();
+        let mut expected_start = Duration::ZERO;
+        loop {
+            match receiver.wait_chunk(Duration::from_secs(2)) {
+                PollChunk::Ready(chunk) => {
+                    assert_eq!(chunk.start, expected_start);
+                    assert_eq!(chunk.total, Duration::from_secs(190));
+                    let data = bonsai_audio::mono_pcm16_data(&chunk.wav, 16_000, 480_000)
+                        .ok_or_else(|| io::Error::other("Invalid multi-minute WAV"))?;
+                    reassembled.extend_from_slice(data);
+                    expected_start = chunk.end;
+                }
+                PollChunk::Finished => break,
+                PollChunk::Pending | PollChunk::Error(_) => {
+                    return Err(io::Error::other("Unexpected poll outcome"));
+                }
+            }
+        }
+        assert_eq!(expected_start, Duration::from_secs(190));
+        assert_eq!(reassembled, original);
+        assert_eq!(metrics.queued_chunks(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn digital_silence_wav_identifies_only_valid_all_zero_wavs() -> io::Result<()> {
+        let header = bonsai_audio::mono_pcm16_header(16_000, 160)
+            .ok_or_else(|| io::Error::other("Could not build WAV header"))?;
+        let mut silent_wav = header.to_vec();
+        silent_wav.extend_from_slice(&vec![0_u8; 320]);
+        assert!(is_digital_silence_wav(&silent_wav));
+
+        let mut spoken_wav = silent_wav;
+        spoken_wav[44] = 1;
+        assert!(!is_digital_silence_wav(&spoken_wav));
+
+        assert!(!is_digital_silence_wav(&[0_u8; 4]));
         Ok(())
     }
 }

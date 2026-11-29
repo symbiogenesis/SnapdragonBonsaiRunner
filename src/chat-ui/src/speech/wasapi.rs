@@ -1,6 +1,6 @@
 //! Shared event-driven WASAPI activation, event handles, and 16 kHz mono PCM16 capture.
 
-use crate::audio_stream::{LiveReceiver, LiveSender, PcmSegmenter, live_channel};
+use crate::audio_stream::{LiveMetrics, LiveReceiver, LiveSender, PcmSegmenter, live_channel};
 use std::{
     io,
     sync::{
@@ -21,7 +21,10 @@ use windows::{
             IActivateAudioInterfaceCompletionHandler, IAudioCaptureClient, IAudioClient,
             WAVEFORMATEX,
         },
-        System::Threading::{CreateEventW, WaitForSingleObject},
+        System::Threading::{
+            CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority,
+            THREAD_PRIORITY_ABOVE_NORMAL, WaitForMultipleObjects, WaitForSingleObject,
+        },
     },
     core::{HRESULT, Interface, PCWSTR, w},
 };
@@ -34,7 +37,7 @@ pub(super) const DEVINTERFACE_AUDIO_CAPTURE_PATH: PCWSTR =
 const START_LIMIT: Duration = Duration::from_secs(15);
 const ACTIVATE_SLICE: Duration = Duration::from_millis(25);
 const CAPTURE_WAIT_MS: u32 = 20;
-const WASAPI_CAPTURE_BUFFER_HNS: i64 = 2_000_000;
+const WASAPI_CAPTURE_BUFFER_HNS: i64 = 10_000_000;
 const WAVE_FORMAT_PCM: u16 = 1;
 const CAPTURE_STREAM_FLAGS: u32 = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
     | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
@@ -82,6 +85,12 @@ mod activation {
 
 pub(super) struct EventHandle(pub(super) HANDLE);
 
+// SAFETY: Kernel event handles created by `CreateEventW` are process-wide and thread-safe for
+// `SetEvent`, `WaitForSingleObject`, and `WaitForMultipleObjects`.
+unsafe impl Send for EventHandle {}
+// SAFETY: Shared references only pass `self.0` to thread-safe Win32 event APIs.
+unsafe impl Sync for EventHandle {}
+
 impl EventHandle {
     pub(super) fn new_auto_reset() -> io::Result<Self> {
         // SAFETY: Null security attributes and null name create a local auto-reset event.
@@ -90,9 +99,21 @@ impl EventHandle {
             .map_err(|_| io::Error::other("Could not create Windows audio event handle."))
     }
 
+    pub(super) fn signal(&self) {
+        // SAFETY: `self.0` stays a valid kernel event handle until `EventHandle::drop`.
+        let _set = unsafe { SetEvent(self.0) };
+    }
+
     pub(super) fn wait(&self, timeout_ms: u32) -> bool {
         // SAFETY: `self.0` stays a valid kernel event handle until `EventHandle::drop`.
         unsafe { WaitForSingleObject(self.0, timeout_ms) == WAIT_OBJECT_0 }
+    }
+
+    pub(super) fn wait_either(&self, other: &Self, timeout_ms: u32) -> bool {
+        let handles = [self.0, other.0];
+        // SAFETY: Both handles remain valid kernel event handles for the duration of the wait.
+        let result = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
+        result == WAIT_OBJECT_0 || result.0 == WAIT_OBJECT_0.0 + 1
     }
 }
 
@@ -238,11 +259,22 @@ fn map_capture_error(error: windows::core::Error) -> &'static str {
     }
 }
 
+fn peak_level_x1000(pcm: &[u8]) -> u16 {
+    let mut max_abs = 0_u32;
+    for pair in pcm.chunks_exact(2) {
+        let sample = i16::from_le_bytes([pair[0], pair[1]]);
+        max_abs = max_abs.max(u32::from(sample.unsigned_abs()));
+    }
+    let scaled = (max_abs * 1000) / 32_768;
+    u16::try_from(scaled.min(1000)).unwrap_or(1000)
+}
+
 fn drain_packets(
     wasapi: &WasapiCapture,
     segmenter: &mut PcmSegmenter,
     sender: &LiveSender,
     cancelled: &AtomicBool,
+    packet_scratch: &mut Vec<u8>,
 ) -> Result<(), &'static str> {
     loop {
         if cancelled.load(Ordering::Acquire) || sender.is_cancelled() {
@@ -264,44 +296,67 @@ fn drain_packets(
                 .GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)
         }
         .map_err(map_capture_error)?;
-        let push_result = if frames == 0 {
-            Ok(())
-        } else if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0.cast_unsigned()) != 0 {
-            usize::try_from(frames)
+        let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0.cast_unsigned()) != 0;
+        let mut byte_len = 0_usize;
+        let mut copy_error = None;
+        if frames > 0 {
+            match usize::try_from(frames)
                 .ok()
                 .and_then(|count| count.checked_mul(2))
-                .ok_or("Microphone capture packet length overflowed.")
-                .and_then(|byte_len| {
-                    segmenter.push_silence(byte_len, |chunk| sender.send_chunk(chunk))
-                })
-        } else if data.is_null() {
-            Err("Windows returned an empty microphone audio buffer.")
-        } else {
-            usize::try_from(frames)
-                .ok()
-                .and_then(|count| count.checked_mul(2))
-                .ok_or("Microphone capture packet length overflowed.")
-                .and_then(|byte_len| {
-                    // SAFETY: `GetBuffer` yielded `frames` 16-bit mono samples (`byte_len` bytes)
-                    // without `AUDCLNT_BUFFERFLAGS_SILENT`, and `ReleaseBuffer` follows below.
-                    let pcm = unsafe { std::slice::from_raw_parts(data, byte_len) };
-                    segmenter.push(pcm, |chunk| sender.send_chunk(chunk))
-                })
-        };
-        // SAFETY: Always release the buffer acquired by `GetBuffer`, even on push failure.
+            {
+                None => copy_error = Some("Microphone capture packet length overflowed."),
+                Some(len) => {
+                    byte_len = len;
+                    if !silent {
+                        if data.is_null() {
+                            copy_error = Some("Windows returned an empty microphone audio buffer.");
+                        } else {
+                            packet_scratch.clear();
+                            if packet_scratch.try_reserve(len).is_err() {
+                                copy_error = Some(
+                                    "There is not enough available memory to capture more microphone audio. Close other apps and try again. Any completed transcript is available to view or copy.",
+                                );
+                            } else {
+                                // SAFETY: `GetBuffer` yielded `frames` 16-bit mono samples (`len` bytes)
+                                // without `AUDCLNT_BUFFERFLAGS_SILENT`, and `ReleaseBuffer` follows below.
+                                let pcm = unsafe { std::slice::from_raw_parts(data, len) };
+                                packet_scratch.extend_from_slice(pcm);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // SAFETY: Always release the WASAPI buffer lock before segmentation, memory checks, or returning.
         let release_result =
             unsafe { wasapi.capture.ReleaseBuffer(frames) }.map_err(map_capture_error);
-        push_result?;
+        if let Some(err) = copy_error {
+            return Err(err);
+        }
         release_result?;
+        if frames == 0 {
+            return Ok(());
+        }
+        if silent {
+            sender.record_capture(u64::from(frames), 0);
+            segmenter.push_silence(byte_len, |chunk| sender.send_chunk(chunk))?;
+        } else {
+            let peak = peak_level_x1000(packet_scratch);
+            sender.record_capture(u64::from(frames), peak);
+            segmenter.push(packet_scratch, |chunk| sender.send_chunk(chunk))?;
+        }
     }
 }
 
 fn run_capture(
     finish_requested: &AtomicBool,
     cancelled: &AtomicBool,
+    wake: &EventHandle,
     started: &mpsc::SyncSender<Result<(), &'static str>>,
     sender: &LiveSender,
 ) {
+    // SAFETY: `GetCurrentThread()` returns a pseudo-handle valid on this capture thread.
+    let _priority = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     // Declare COM apartment first so `CoUninitialize` runs after `WasapiCapture` drops.
     let Ok(_apartment) = crate::com_dialog::Apartment::mta() else {
         let message = "Windows could not initialize audio capture on the worker thread.";
@@ -324,6 +379,7 @@ fn run_capture(
     }
     let _sent = started.send(Ok(()));
     let mut segmenter = PcmSegmenter::new();
+    let mut packet_scratch = Vec::new();
     loop {
         if cancelled.load(Ordering::Acquire) || sender.is_cancelled() {
             return;
@@ -331,7 +387,13 @@ fn run_capture(
         if finish_requested.load(Ordering::Acquire) {
             // SAFETY: Best-effort stop before draining final buffered packets.
             let _stopped = unsafe { wasapi.client.Stop() };
-            let drain = drain_packets(&wasapi, &mut segmenter, sender, cancelled);
+            let drain = drain_packets(
+                &wasapi,
+                &mut segmenter,
+                sender,
+                cancelled,
+                &mut packet_scratch,
+            );
             // Drop WASAPI interfaces now so the microphone device closes immediately.
             drop(wasapi);
             if let Err(message) = drain {
@@ -346,14 +408,20 @@ fn run_capture(
                 }
                 return;
             }
-            sender.finish();
+            sender.finish_with_total(segmenter.emitted_samples());
             return;
         }
-        wasapi.event.wait(CAPTURE_WAIT_MS);
+        wasapi.event.wait_either(wake, CAPTURE_WAIT_MS);
         if cancelled.load(Ordering::Acquire) || sender.is_cancelled() {
             return;
         }
-        if let Err(message) = drain_packets(&wasapi, &mut segmenter, sender, cancelled) {
+        if let Err(message) = drain_packets(
+            &wasapi,
+            &mut segmenter,
+            sender,
+            cancelled,
+            &mut packet_scratch,
+        ) {
             if !cancelled.load(Ordering::Acquire) {
                 sender.fail(message);
             }
@@ -365,11 +433,25 @@ fn run_capture(
 pub(crate) struct CaptureSession {
     finish_requested: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
+    wake: Arc<EventHandle>,
+    #[expect(
+        dead_code,
+        reason = "Wired into UI microphone events in the next commit."
+    )]
+    metrics: LiveMetrics,
     started: Option<Receiver<Result<(), &'static str>>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl CaptureSession {
+    #[expect(
+        dead_code,
+        reason = "Wired into UI microphone events in the next commit."
+    )]
+    pub(crate) fn metrics(&self) -> LiveMetrics {
+        self.metrics.clone()
+    }
+
     pub(crate) fn poll_started(&mut self) -> Option<Result<(), &'static str>> {
         let rx = self.started.as_ref()?;
         match rx.try_recv() {
@@ -387,6 +469,7 @@ impl CaptureSession {
 
     pub(crate) fn request_finish(&self) {
         self.finish_requested.store(true, Ordering::Release);
+        self.wake.signal();
     }
 
     pub(crate) fn is_finished(&mut self) -> bool {
@@ -400,6 +483,7 @@ impl CaptureSession {
 
     pub(crate) fn stop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
+        self.wake.signal();
         if let Some(worker) = self.worker.take() {
             let _joined = worker.join();
         }
@@ -414,20 +498,31 @@ impl Drop for CaptureSession {
 
 pub(crate) fn start_capture() -> io::Result<(CaptureSession, LiveReceiver)> {
     let (sender, receiver) = live_channel();
+    let metrics = sender.metrics();
+    let wake = Arc::new(EventHandle::new_auto_reset()?);
     let (started_tx, started_rx) = mpsc::sync_channel(1);
     let finish_requested = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_finish = Arc::clone(&finish_requested);
     let worker_cancel = Arc::clone(&cancelled);
+    let worker_wake = Arc::clone(&wake);
     let worker = thread::Builder::new()
         .name("bonsai-mic-capture".to_owned())
         .spawn(move || {
-            run_capture(&worker_finish, &worker_cancel, &started_tx, &sender);
+            run_capture(
+                &worker_finish,
+                &worker_cancel,
+                &worker_wake,
+                &started_tx,
+                &sender,
+            );
         })?;
     Ok((
         CaptureSession {
             finish_requested,
             cancelled,
+            wake,
+            metrics,
             started: Some(started_rx),
             worker: Some(worker),
         },
