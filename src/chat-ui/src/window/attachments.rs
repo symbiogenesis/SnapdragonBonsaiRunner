@@ -217,7 +217,13 @@ impl State {
         if opening {
             response.surrender_focus();
         }
-        let popup_width = (ui.ctx().content_rect().width() - 24.0).clamp(190.0, 290.0);
+        let asr_ready = !self.preview && self.audio_file_input;
+        let asr_loading = !self.preview
+            && !self.audio_file_input
+            && self.canary_configured
+            && !self.speech_checked;
+        let target_width = if asr_ready { 216.0 } else { 290.0 };
+        let popup_width = (ui.ctx().content_rect().width() - 24.0).clamp(190.0, target_width);
         egui::Popup::menu(&response)
             .accessible_name("Attachment options")
             .align(egui::RectAlign::TOP_START)
@@ -231,11 +237,6 @@ impl State {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(popup_width - 20.0);
-                let asr_ready = !self.preview && self.audio_file_input;
-                let asr_loading = !self.preview
-                    && !self.audio_file_input
-                    && self.canary_configured
-                    && !self.speech_checked;
                 let can_audio = asr_ready
                     && !self.model.busy()
                     && !self.speaking
@@ -244,12 +245,13 @@ impl State {
                 let can_draft_attach =
                     self.attachment_import.is_none() && self.audio_import.is_none();
 
-                ui.horizontal(|ui| {
+                if asr_ready {
                     if attachment_option_button(
                         ui,
                         AttachmentOptionIcon::Audio,
                         "Audio files",
                         can_audio,
+                        None,
                     )
                     .clicked()
                     {
@@ -258,20 +260,29 @@ impl State {
                             owner: self.native_owner.unwrap_or_default(),
                         });
                     }
-                    if !asr_ready {
+                } else {
+                    ui.horizontal(|ui| {
+                        let _ = attachment_option_button(
+                            ui,
+                            AttachmentOptionIcon::Audio,
+                            "Audio files",
+                            can_audio,
+                            Some(124.0),
+                        );
                         if asr_loading {
                             ui.add(controls::ThrottledSpinner::new().size(14.0));
                             ui.label(RichText::new("Loading ASR…").small().weak());
                         } else {
                             ui.label(RichText::new("ASR unavailable").small().weak());
                         }
-                    }
-                });
+                    });
+                }
                 if attachment_option_button(
                     ui,
                     AttachmentOptionIcon::Text,
                     "Text files",
                     can_draft_attach,
+                    None,
                 )
                 .clicked()
                 {
@@ -283,6 +294,7 @@ impl State {
                     AttachmentOptionIcon::Media,
                     "Images and Videos",
                     can_draft_attach,
+                    None,
                 )
                 .clicked()
                 {
@@ -339,8 +351,21 @@ impl State {
                                 let (_, thumb_rect) = ui.allocate_space(egui::vec2(28.0, 28.0));
                                 paint_fitted_texture(ui, thumb_rect, &tex);
                             } else {
-                                let badge = if attachment.is_media() { "IMG" } else { "TXT" };
-                                ui.label(RichText::new(badge).small().strong().weak());
+                                let (_, tile_rect) = ui.allocate_space(egui::vec2(28.0, 28.0));
+                                ui.painter().rect(
+                                    tile_rect,
+                                    6.0,
+                                    ui.visuals().faint_bg_color,
+                                    ui.visuals().widgets.noninteractive.bg_stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                                let icon_rect = tile_rect.shrink(6.0);
+                                let icon_color = ui.visuals().weak_text_color();
+                                if attachment.is_media() {
+                                    super::icons::paint_media_frame(ui, icon_rect, icon_color);
+                                } else {
+                                    super::icons::paint_file_doc(ui, icon_rect, icon_color);
+                                }
                             }
                             let summary = attachment_summary(attachment);
                             let display_name = truncate_name(attachment.name(), 22);
@@ -437,14 +462,17 @@ fn attachment_option_button(
     icon: AttachmentOptionIcon,
     label: &'static str,
     enabled: bool,
+    min_width: Option<f32>,
 ) -> egui::Response {
     let icon_atom = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
         paint_attachment_option_icon(ui, args.rect, icon, args.fallback_text_color);
     });
+    let width = min_width.unwrap_or_else(|| ui.available_width());
     ui.add_enabled(
         enabled,
-        egui::Button::selectable(false, (icon_atom, label))
+        egui::Button::selectable(false, (icon_atom, label, egui::Atom::grow()))
             .gap(8.0)
+            .min_size(egui::vec2(width, 32.0))
             .corner_radius(8),
     )
     .accessible_name(label)
@@ -502,7 +530,7 @@ mod tests {
                 .with_size([260.0, 60.0])
                 .with_context_setup(super::super::configure)
                 .build_ui(|ui| {
-                    attachment_option_button(ui, icon, label, enabled);
+                    attachment_option_button(ui, icon, label, enabled, Some(0.0));
                 });
             with_icon.step();
 

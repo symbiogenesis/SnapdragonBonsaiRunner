@@ -1795,21 +1795,25 @@ fn render_attachments_grid(
 
         let thumb_rect =
             egui::Rect::from_min_size(card_rect.min + egui::vec2(8.0, 8.0), egui::vec2(40.0, 40.0));
-        ui.painter().rect_filled(thumb_rect, 6.0, faint_bg);
+        ui.painter().rect(
+            thumb_rect,
+            6.0,
+            faint_bg,
+            bg_stroke,
+            egui::StrokeKind::Inside,
+        );
         if let Some(png) = attachment.thumbnail_png()
             && let Some(cache) = image_cache.as_deref_mut()
             && let Some(tex) = cache.png_texture(ui.ctx(), png)
         {
             paint_fitted_texture(ui, thumb_rect, &tex);
         } else {
-            let badge = if attachment.is_media() { "IMG" } else { "TXT" };
-            ui.painter().text(
-                thumb_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                badge,
-                FontId::proportional(11.0),
-                weak_text,
-            );
+            let icon_rect = thumb_rect.shrink(10.0);
+            if attachment.is_media() {
+                super::icons::paint_media_frame(ui, icon_rect, weak_text);
+            } else {
+                super::icons::paint_file_doc(ui, icon_rect, weak_text);
+            }
         }
 
         let text_rect = egui::Rect::from_min_max(
