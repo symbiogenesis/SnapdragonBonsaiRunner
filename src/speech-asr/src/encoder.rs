@@ -837,22 +837,61 @@ fn add_chunk_sinusoids_parallel(
 
 const CONV_TILE_PATCHES: usize = 360;
 const CONV_SUB_FRAMES: usize = 120;
+const CONV_IC_PANEL_TILE: usize = 256;
 
 #[inline]
-fn gemm_16oc_strided_dispatch(
+const fn ic_panel_stride(ic_len: usize) -> usize {
+    #[cfg(windows)]
+    {
+        conv_kernels::ic_panel_stride(ic_len)
+    }
+    #[cfg(not(windows))]
+    {
+        if ic_len.is_multiple_of(128) {
+            ic_len + 16
+        } else {
+            ic_len
+        }
+    }
+}
+
+fn ic_panel_total_len(frames: usize, in_c: usize) -> io::Result<usize> {
+    #[cfg(windows)]
+    {
+        conv_kernels::ic_panel_total_len(frames, in_c).ok_or_else(invalid)
+    }
+    #[cfg(not(windows))]
+    {
+        if frames == 0 || in_c == 0 {
+            return Ok(0);
+        }
+        let mut total = 0_usize;
+        for ic_base in (0..in_c).step_by(CONV_IC_PANEL_TILE) {
+            let ic_len = (in_c - ic_base).min(CONV_IC_PANEL_TILE);
+            let stride = ic_panel_stride(ic_len);
+            let tile_elems = frames.checked_mul(stride).ok_or_else(invalid)?;
+            total = total.checked_add(tile_elems).ok_or_else(invalid)?;
+        }
+        Ok(total)
+    }
+}
+
+#[inline]
+fn gemm_16oc_ic_panels_dispatch(
     w_ic_16: &[f32],
-    x_base: &[f32],
-    x_frame_stride: usize,
+    panels: &[f32],
+    panel_frames: usize,
     in_c: usize,
     frames: usize,
     acc_tile: &mut [[f32; 16]],
 ) {
     #[cfg(windows)]
     {
-        conv_kernels::gemm_f32_fma_16oc_strided(
+        conv_kernels::gemm_f32_fma_16oc_ic_panels(
             w_ic_16,
-            x_base,
-            x_frame_stride,
+            panels,
+            panel_frames,
+            0,
             in_c,
             frames,
             acc_tile,
@@ -860,15 +899,24 @@ fn gemm_16oc_strided_dispatch(
     }
     #[cfg(not(windows))]
     {
-        let (w_steps, _) = w_ic_16[..in_c * 16].as_chunks::<16>();
-        for (f, acc_row) in acc_tile[..frames].iter_mut().enumerate() {
-            let x_row = &x_base[f * x_frame_stride..f * x_frame_stride + in_c];
-            for (ic, w_16) in w_steps.iter().enumerate() {
-                let x_val = x_row[ic];
-                for (oc, &w_val) in w_16.iter().enumerate() {
-                    acc_row[oc] = x_val.mul_add(w_val, acc_row[oc]);
+        let w_used = &w_ic_16[..in_c * 16];
+        let mut panel_off = 0_usize;
+        for ic_base in (0..in_c).step_by(CONV_IC_PANEL_TILE) {
+            let ic_len = (in_c - ic_base).min(CONV_IC_PANEL_TILE);
+            let panel_stride = ic_panel_stride(ic_len);
+            let tile_elems = panel_frames * panel_stride;
+            let x_sub = &panels[panel_off..panel_off + tile_elems];
+            let (w_steps, _) = w_used[ic_base * 16..(ic_base + ic_len) * 16].as_chunks::<16>();
+            for (f, acc_row) in acc_tile[..frames].iter_mut().enumerate() {
+                let x_row = &x_sub[f * panel_stride..f * panel_stride + ic_len];
+                for (ic, w_16) in w_steps.iter().enumerate() {
+                    let x_val = x_row[ic];
+                    for (oc, &w_val) in w_16.iter().enumerate() {
+                        acc_row[oc] = x_val.mul_add(w_val, acc_row[oc]);
+                    }
                 }
             }
+            panel_off += tile_elems;
         }
     }
 }
@@ -889,6 +937,35 @@ fn fill_im2col_edge_x_ch(rows: [Option<&[f32]>; 3], width: usize, x: usize, dst:
     }
 }
 
+#[inline]
+fn write_im2col_patch9(
+    rows: [Option<&[f32]>; 3],
+    width: usize,
+    x: usize,
+    is_interior: bool,
+    patch9: &mut [f32; 9],
+) {
+    if is_interior {
+        let px0 = 2 * x - 1;
+        if let [Some(r0), Some(r1), Some(r2)] = rows {
+            patch9[0..3].copy_from_slice(&r0[px0..px0 + 3]);
+            patch9[3..6].copy_from_slice(&r1[px0..px0 + 3]);
+            patch9[6..9].copy_from_slice(&r2[px0..px0 + 3]);
+        } else {
+            for (ky, row_opt) in rows.iter().enumerate() {
+                let row_dst = &mut patch9[ky * 3..(ky + 1) * 3];
+                if let Some(in_row) = *row_opt {
+                    row_dst.copy_from_slice(&in_row[px0..px0 + 3]);
+                } else {
+                    row_dst.fill(0.0);
+                }
+            }
+        }
+    } else {
+        fill_im2col_edge_x_ch(rows, width, x, patch9);
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Row-oriented stride-2 im2col helper shares channel-plane geometry across one output row segment."
@@ -898,63 +975,140 @@ fn fill_im2col_row_segment(
     chunk_count: usize,
     width: usize,
     height: usize,
-    channels: usize,
     chunk_local: usize,
     y: usize,
     x_begin: usize,
     x_end: usize,
+    ic_base: usize,
+    ic_len: usize,
+    row_stride: usize,
     seg_dst: &mut [f32],
 ) {
     let hw = height * width;
-    let patch_width = 9 * channels;
+    let ic_end = ic_base + ic_len;
+    let ch_begin = ic_base / 9;
+    let ch_end = ic_end.div_ceil(9);
     let py_opts: [Option<usize>; 3] =
         std::array::from_fn(|ky| (2 * y + ky).checked_sub(1).filter(|&py| py < height));
     let has_left = x_begin == 0 && x_end > 0;
     let int_start = x_begin.max(1);
     let int_end = x_end.min(width / 2).max(int_start);
 
-    for ch in 0..channels {
+    for ch in ch_begin..ch_end {
         let ch_in_base = (ch * chunk_count + chunk_local) * hw;
-        let ch_p_base = ch * 9;
+        let ch_p_start = ch * 9;
+        let rel_start = ic_base.saturating_sub(ch_p_start);
+        let rel_end = (ic_end - ch_p_start).min(9);
+        let copy_len = rel_end - rel_start;
+        let dst_ic_off = (ch_p_start + rel_start) - ic_base;
         let rows: [Option<&[f32]>; 3] = py_opts.map(|py_opt| {
             py_opt.map(|py| &rounded[ch_in_base + py * width..ch_in_base + (py + 1) * width])
         });
 
-        if has_left {
-            fill_im2col_edge_x_ch(rows, width, 0, &mut seg_dst[ch_p_base..ch_p_base + 9]);
-        }
+        if copy_len == 9 {
+            if has_left {
+                fill_im2col_edge_x_ch(rows, width, 0, &mut seg_dst[dst_ic_off..dst_ic_off + 9]);
+            }
 
-        if int_start < int_end {
-            if let [Some(r0), Some(r1), Some(r2)] = rows {
-                for x in int_start..int_end {
-                    let off = (x - x_begin) * patch_width + ch_p_base;
-                    let px0 = 2 * x - 1;
-                    let dst = &mut seg_dst[off..off + 9];
-                    dst[0..3].copy_from_slice(&r0[px0..px0 + 3]);
-                    dst[3..6].copy_from_slice(&r1[px0..px0 + 3]);
-                    dst[6..9].copy_from_slice(&r2[px0..px0 + 3]);
-                }
-            } else {
-                for x in int_start..int_end {
-                    let off = (x - x_begin) * patch_width + ch_p_base;
-                    let px0 = 2 * x - 1;
-                    let dst = &mut seg_dst[off..off + 9];
-                    for (ky, row_opt) in rows.iter().enumerate() {
-                        let row_dst = &mut dst[ky * 3..(ky + 1) * 3];
-                        if let Some(in_row) = *row_opt {
-                            row_dst.copy_from_slice(&in_row[px0..px0 + 3]);
-                        } else {
-                            row_dst.fill(0.0);
+            if int_start < int_end {
+                if let [Some(r0), Some(r1), Some(r2)] = rows {
+                    for x in int_start..int_end {
+                        let off = (x - x_begin) * row_stride + dst_ic_off;
+                        let px0 = 2 * x - 1;
+                        let dst = &mut seg_dst[off..off + 9];
+                        dst[0..3].copy_from_slice(&r0[px0..px0 + 3]);
+                        dst[3..6].copy_from_slice(&r1[px0..px0 + 3]);
+                        dst[6..9].copy_from_slice(&r2[px0..px0 + 3]);
+                    }
+                } else {
+                    for x in int_start..int_end {
+                        let off = (x - x_begin) * row_stride + dst_ic_off;
+                        let px0 = 2 * x - 1;
+                        let dst = &mut seg_dst[off..off + 9];
+                        for (ky, row_opt) in rows.iter().enumerate() {
+                            let row_dst = &mut dst[ky * 3..(ky + 1) * 3];
+                            if let Some(in_row) = *row_opt {
+                                row_dst.copy_from_slice(&in_row[px0..px0 + 3]);
+                            } else {
+                                row_dst.fill(0.0);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        for x in int_end..x_end {
-            let off = (x - x_begin) * patch_width + ch_p_base;
-            fill_im2col_edge_x_ch(rows, width, x, &mut seg_dst[off..off + 9]);
+            for x in int_end..x_end {
+                let off = (x - x_begin) * row_stride + dst_ic_off;
+                fill_im2col_edge_x_ch(rows, width, x, &mut seg_dst[off..off + 9]);
+            }
+        } else {
+            let mut patch9 = [0.0_f32; 9];
+            if has_left {
+                write_im2col_patch9(rows, width, 0, false, &mut patch9);
+                seg_dst[dst_ic_off..dst_ic_off + copy_len]
+                    .copy_from_slice(&patch9[rel_start..rel_end]);
+            }
+            for x in int_start..int_end {
+                write_im2col_patch9(rows, width, x, true, &mut patch9);
+                let off = (x - x_begin) * row_stride + dst_ic_off;
+                seg_dst[off..off + copy_len].copy_from_slice(&patch9[rel_start..rel_end]);
+            }
+            for x in int_end..x_end {
+                write_im2col_patch9(rows, width, x, false, &mut patch9);
+                let off = (x - x_begin) * row_stride + dst_ic_off;
+                seg_dst[off..off + copy_len].copy_from_slice(&patch9[rel_start..rel_end]);
+            }
         }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Walks contiguous output-row segments across one IC-tiled micro-panel or patch tile."
+)]
+fn im2col_ic_panel_slice(
+    rounded: &[f32],
+    chunk_count: usize,
+    width: usize,
+    height: usize,
+    out_width: usize,
+    patches_per_chunk: usize,
+    patch_start: usize,
+    f_len: usize,
+    ic_base: usize,
+    ic_len: usize,
+    row_stride: usize,
+    dst: &mut [f32],
+) {
+    if row_stride > ic_len {
+        for f_local in 0..f_len {
+            dst[f_local * row_stride + ic_len..(f_local + 1) * row_stride].fill(0.0);
+        }
+    }
+    let mut done = 0_usize;
+    while done < f_len {
+        let pos = patch_start + done;
+        let chunk_local = pos / patches_per_chunk;
+        let local_pos = pos % patches_per_chunk;
+        let y = local_pos / out_width;
+        let x_begin = local_pos % out_width;
+        let seg_len = (out_width - x_begin).min(f_len - done);
+        let x_end = x_begin + seg_len;
+        fill_im2col_row_segment(
+            rounded,
+            chunk_count,
+            width,
+            height,
+            chunk_local,
+            y,
+            x_begin,
+            x_end,
+            ic_base,
+            ic_len,
+            row_stride,
+            &mut dst[done * row_stride..(done + seg_len) * row_stride],
+        );
+        done += seg_len;
     }
 }
 
@@ -976,29 +1130,20 @@ fn im2col_tile_slice(
 ) {
     let patch_width = 9 * channels;
     let local_count = dst.len() / patch_width;
-    let mut done = 0_usize;
-    while done < local_count {
-        let pos = tile_start + first_local + done;
-        let chunk_local = pos / patches_per_chunk;
-        let local_pos = pos % patches_per_chunk;
-        let y = local_pos / out_width;
-        let x_begin = local_pos % out_width;
-        let seg_len = (out_width - x_begin).min(local_count - done);
-        let x_end = x_begin + seg_len;
-        fill_im2col_row_segment(
-            rounded,
-            chunk_count,
-            width,
-            height,
-            channels,
-            chunk_local,
-            y,
-            x_begin,
-            x_end,
-            &mut dst[done * patch_width..(done + seg_len) * patch_width],
-        );
-        done += seg_len;
-    }
+    im2col_ic_panel_slice(
+        rounded,
+        chunk_count,
+        width,
+        height,
+        out_width,
+        patches_per_chunk,
+        tile_start + first_local,
+        local_count,
+        0,
+        patch_width,
+        patch_width,
+        dst,
+    );
 }
 
 #[expect(
@@ -1168,44 +1313,69 @@ fn convolve_batch_into_with_threads(
         }
         let rounded = &rounded_input[..input_len];
         let tile_cap = total_patches.min(CONV_TILE_PATCHES);
-        ensure_buffer(scratch, tile_cap * patch_width)?;
+        let ic_row_stride = ic_panel_total_len(1, patch_width)?;
+        ensure_buffer(scratch, tile_cap * ic_row_stride)?;
         let level = packed::simd_level();
         let out_used = &mut output[..out_channels * total_patches];
 
         for tile_start in (0..total_patches).step_by(CONV_TILE_PATCHES) {
             check(cancel)?;
             let tile_len = (total_patches - tile_start).min(CONV_TILE_PATCHES);
-            let tile_buf = &mut scratch[..tile_len * patch_width];
+            let tile_buf = &mut scratch[..tile_len * ic_row_stride];
             if patch_width > 0 {
-                if workers > 1 && tile_len >= 16 && tile_buf.len() >= 8_192 {
-                    row_workers::run_aligned(tile_buf, workers, patch_width, &|elem_off, slice| {
-                        let first_local = elem_off / patch_width;
-                        im2col_tile_slice(
+                let tile_elems = tile_buf.len();
+                let num_ic_tiles = patch_width.div_ceil(CONV_IC_PANEL_TILE);
+                let num_subs = tile_len.div_ceil(CONV_SUB_FRAMES);
+                let mut tasks = Vec::with_capacity(num_subs * num_ic_tiles);
+                let mut rem_buf = &mut *tile_buf;
+                for f_sub in (0..tile_len).step_by(CONV_SUB_FRAMES) {
+                    let f_len = (tile_len - f_sub).min(CONV_SUB_FRAMES);
+                    let (mut sub_buf, rest) = rem_buf.split_at_mut(f_len * ic_row_stride);
+                    rem_buf = rest;
+                    for ic_base in (0..patch_width).step_by(CONV_IC_PANEL_TILE) {
+                        let ic_len = (patch_width - ic_base).min(CONV_IC_PANEL_TILE);
+                        let panel_stride = ic_panel_stride(ic_len);
+                        let (ic_buf, ic_rest) = sub_buf.split_at_mut(f_len * panel_stride);
+                        sub_buf = ic_rest;
+                        tasks.push((f_sub, f_len, ic_base, ic_len, panel_stride, ic_buf));
+                    }
+                }
+                if workers > 1 && tile_len >= 16 && tile_elems >= 8_192 {
+                    row_workers::run_slice_aligned(&mut tasks, workers, 1, &|_, worker_tasks| {
+                        for (f_sub, f_len, ic_base, ic_len, panel_stride, ic_buf) in worker_tasks {
+                            im2col_ic_panel_slice(
+                                rounded,
+                                chunk_count,
+                                width,
+                                height,
+                                out_width,
+                                patches_per_chunk,
+                                tile_start + *f_sub,
+                                *f_len,
+                                *ic_base,
+                                *ic_len,
+                                *panel_stride,
+                                ic_buf,
+                            );
+                        }
+                    });
+                } else {
+                    for (f_sub, f_len, ic_base, ic_len, panel_stride, ic_buf) in tasks {
+                        im2col_ic_panel_slice(
                             rounded,
                             chunk_count,
                             width,
                             height,
-                            channels,
                             out_width,
                             patches_per_chunk,
-                            tile_start,
-                            first_local,
-                            slice,
+                            tile_start + f_sub,
+                            f_len,
+                            ic_base,
+                            ic_len,
+                            panel_stride,
+                            ic_buf,
                         );
-                    });
-                } else {
-                    im2col_tile_slice(
-                        rounded,
-                        chunk_count,
-                        width,
-                        height,
-                        channels,
-                        out_width,
-                        patches_per_chunk,
-                        tile_start,
-                        0,
-                        tile_buf,
-                    );
+                    }
                 }
             }
 
@@ -1217,24 +1387,27 @@ fn convolve_batch_into_with_threads(
                     let first_ch = elem_off / total_patches;
                     let ch_count = slice.len() / total_patches;
                     let oc_blocks_here = ch_count.div_ceil(16);
-                    for local_blk in 0..oc_blocks_here {
-                        let local_ch = local_blk * 16;
-                        let lane_w = 16.min(ch_count - local_ch);
-                        let oc_base = first_ch + local_ch;
-                        let w_blk = packed_conv.block(oc_base / 16);
-                        let mut bias_blk = [0.0_f32; 16];
-                        bias_blk[..lane_w].copy_from_slice(&linear.bias[oc_base..oc_base + lane_w]);
-                        let oc_out_slice = &mut slice
-                            [local_ch * total_patches..(local_ch + lane_w) * total_patches];
+                    for f_sub in (0..tile_len).step_by(CONV_SUB_FRAMES) {
+                        let f_len = (tile_len - f_sub).min(CONV_SUB_FRAMES);
+                        let f_sub_panels =
+                            &tile_buf[f_sub * ic_row_stride..(f_sub + f_len) * ic_row_stride];
+                        for local_blk in 0..oc_blocks_here {
+                            let local_ch = local_blk * 16;
+                            let lane_w = 16.min(ch_count - local_ch);
+                            let oc_base = first_ch + local_ch;
+                            let w_blk = packed_conv.block(oc_base / 16);
+                            let mut bias_blk = [0.0_f32; 16];
+                            bias_blk[..lane_w]
+                                .copy_from_slice(&linear.bias[oc_base..oc_base + lane_w]);
+                            let oc_out_slice = &mut slice
+                                [local_ch * total_patches..(local_ch + lane_w) * total_patches];
 
-                        for f_sub in (0..tile_len).step_by(CONV_SUB_FRAMES) {
-                            let f_len = (tile_len - f_sub).min(CONV_SUB_FRAMES);
                             let mut acc_tile = [[0.0_f32; 16]; CONV_SUB_FRAMES];
                             if patch_width > 0 {
-                                gemm_16oc_strided_dispatch(
+                                gemm_16oc_ic_panels_dispatch(
                                     w_blk,
-                                    &tile_buf[f_sub * patch_width..],
-                                    patch_width,
+                                    f_sub_panels,
+                                    f_len,
                                     patch_width,
                                     f_len,
                                     &mut acc_tile[..f_len],
@@ -1742,6 +1915,7 @@ mod wave5_tests {
             (25, 16, 4, 16),
             (50, 32, 4, 25),
             (13, 11, 2, 33),
+            (15, 13, 32, 48),
         ] {
             let patch_width = 9 * channels;
             let weights: Vec<f32> = (0..out_channels * patch_width)
