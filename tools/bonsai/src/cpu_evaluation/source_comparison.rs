@@ -782,6 +782,12 @@ fn ratios(values: &[f64]) -> Result<[f64; 2]> {
 }
 
 pub(super) fn run(value: Value) -> Result<Value> {
+    run_with_evaluator(value, || {
+        std::env::current_exe().map_err(|error| error.to_string())
+    })
+}
+
+fn run_with_evaluator(value: Value, evaluator: impl FnOnce() -> Result<PathBuf>) -> Result<Value> {
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     require(
         request.operation == "evaluate-source-comparison",
@@ -795,8 +801,7 @@ pub(super) fn run(value: Value) -> Result<Value> {
     let packet: Preparation =
         serde_json::from_value(json_bytes(&packet_bytes)?).map_err(|error| error.to_string())?;
     preparation(&packet)?;
-    let evaluator = std::env::current_exe().map_err(|error| error.to_string())?;
-    let _ = read(&evaluator, &packet.evaluator_sha256, 268_435_456)?;
+    let _ = read(&evaluator()?, &packet.evaluator_sha256, 268_435_456)?;
     let root = request
         .preparation_path
         .parent()
