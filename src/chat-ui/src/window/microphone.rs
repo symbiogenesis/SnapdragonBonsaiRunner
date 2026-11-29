@@ -6,7 +6,7 @@
 //! cancelling a recording are separate actions.
 
 use crate::{
-    audio_stream::LiveReceiver,
+    audio_stream::{LiveMetrics, LiveReceiver},
     speech::wasapi::{CaptureSession, start_capture},
 };
 use std::{
@@ -31,6 +31,7 @@ pub(super) enum Event {
     Recording {
         generation: u64,
         stream: LiveReceiver,
+        metrics: LiveMetrics,
     },
     Failed(&'static str),
 }
@@ -282,6 +283,7 @@ impl Microphone {
             match capture.poll_started() {
                 Some(Ok(())) => {
                     self.recording = true;
+                    let metrics = capture.metrics();
                     let stream = self
                         .pending_stream
                         .take()
@@ -289,6 +291,7 @@ impl Microphone {
                     return Ok(Some(Event::Recording {
                         generation: self.lifecycle.generation,
                         stream,
+                        metrics,
                     }));
                 }
                 Some(Err(message)) => return Err(message),

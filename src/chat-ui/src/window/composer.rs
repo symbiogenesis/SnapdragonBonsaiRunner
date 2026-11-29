@@ -7,17 +7,21 @@ mod queue;
 impl State {
     fn microphone_button(&mut self, ui: &mut egui::Ui) {
         let preparing = !self.speech_input && self.canary_configured && !self.speech_checked;
-        let phase = if self.dictation_finishing {
+        let mic_active = self.dictation_requested && !self.file_transcription_active();
+        let phase = if mic_active && self.dictation_finishing {
             microphone::Phase::Finishing
-        } else if self.dictation_requested {
+        } else if mic_active {
             microphone::Phase::Recording
         } else if preparing {
             microphone::Phase::Preparing
         } else {
             microphone::Phase::Idle
         };
-        let enabled =
-            self.dictation_requested || (!preparing && !self.model.busy() && !self.speaking);
+        let enabled = mic_active
+            || (!preparing
+                && !self.file_transcription_active()
+                && !self.model.busy()
+                && !self.speaking);
         if microphone::button(ui, phase, enabled).clicked() {
             self.toggle_dictation();
         }

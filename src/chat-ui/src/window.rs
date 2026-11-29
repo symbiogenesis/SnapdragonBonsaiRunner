@@ -278,6 +278,9 @@ struct State {
     audio_file_generation: u64,
     transcription_source: Option<crate::audio_stream::InputKind>,
     transcription_has_parts: bool,
+    transcription_card_active_session: bool,
+    transcription_copy_revision: u64,
+    live_metrics: Option<crate::audio_stream::LiveMetrics>,
     audio_file_notice: Option<String>,
     audio_file_progress: Option<speech::TranscriptProgress>,
     audio_file_transcript: String,
@@ -467,6 +470,9 @@ impl State {
             audio_file_generation: 0,
             transcription_source: None,
             transcription_has_parts: false,
+            transcription_card_active_session: false,
+            transcription_copy_revision: 0,
+            live_metrics: None,
             audio_file_notice: None,
             audio_file_progress: None,
             audio_file_transcript: String::new(),
@@ -1319,8 +1325,11 @@ impl State {
         // Voice cancellation takes effect before overlays consume Escape. Keep
         // the key available so the same action also dismisses Find or a modal.
         if self.dictation_requested && plain_key_pressed(ctx, egui::Key::Escape) {
-            if self.file_transcription_active() || self.transcription_has_parts {
-                self.cancel_audio_file();
+            if self.file_transcription_active()
+                || self.transcription_has_parts
+                || self.transcription_card_active_session
+            {
+                self.cancel_transcription();
             } else {
                 self.cancel_microphone();
                 "Voice message cancelled.".clone_into(&mut self.speech_status);
@@ -1953,8 +1962,11 @@ impl State {
 
     fn stop_speech(&mut self) {
         let was_active = self.speaking || self.dictation_requested || self.listening;
-        if self.file_transcription_active() || self.transcription_has_parts {
-            self.cancel_audio_file();
+        if self.file_transcription_active()
+            || self.transcription_has_parts
+            || self.transcription_card_active_session
+        {
+            self.cancel_transcription();
         } else {
             self.cancel_microphone();
         }
@@ -1991,6 +2003,12 @@ impl State {
         if let Some(import) = &self.audio_import {
             import.cancel();
         }
+        if self.transcription_card_active_session {
+            self.audio_file_notice = None;
+            self.audio_file_error = false;
+        }
+        self.live_metrics = None;
+        self.transcription_card_active_session = false;
         self.transcription_source = None;
         self.transcription_has_parts = false;
         self.audio_file_progress = None;
@@ -2032,7 +2050,7 @@ impl State {
                 self.transcription_has_parts = false;
                 self.microphone_generation = Some(generation);
                 self.dictation_requested = true;
-                "Requesting microphone permission?".clone_into(&mut self.speech_status);
+                "Requesting microphone permission…".clone_into(&mut self.speech_status);
                 self.focus_composer = true;
             } else {
                 self.speech_notice = true;
@@ -2045,7 +2063,7 @@ impl State {
 
     fn finish_dictation(&mut self) {
         if self.dictation_finishing {
-            self.cancel_microphone();
+            self.cancel_transcription();
             "Voice message cancelled.".clone_into(&mut self.speech_status);
             return;
         }
@@ -2053,15 +2071,22 @@ impl State {
             Some(Ok(true)) => {
                 self.dictation_finishing = true;
                 "Finishing voice message… Escape cancels.".clone_into(&mut self.speech_status);
+                if self.transcription_card_active_session {
+                    self.audio_file_notice = Some("Transcribing voice".to_owned());
+                }
             }
             Some(Err(_)) => {
-                self.speech_notice = true;
-                self.cancel_microphone();
+                if self.transcription_has_parts {
+                    self.fail_audio_file("Could not finish microphone capture. Try again.");
+                } else {
+                    self.speech_notice = true;
+                    self.cancel_microphone();
+                }
                 "Could not finish microphone capture. Try again."
                     .clone_into(&mut self.speech_status);
             }
             Some(Ok(false)) | None => {
-                self.cancel_microphone();
+                self.cancel_transcription();
                 "Microphone off. No voice message sent.".clone_into(&mut self.speech_status);
             }
         }
@@ -2229,9 +2254,9 @@ impl State {
                         self.fail_audio_file(message);
                     } else {
                         self.cancel_microphone();
+                        self.speech_notice = true;
                     }
                     message.clone_into(&mut self.speech_status);
-                    self.speech_notice = true;
                 }
             }
         }
@@ -2253,33 +2278,22 @@ impl State {
         }
         match self.transcription_source {
             Some(crate::audio_stream::InputKind::File) => {
-                self.audio_file_notice = Some(
-                    if progress.is_some() {
-                        "Recognizing speech in this segment. Cancel or Escape stops transcription."
-                    } else {
-                        "Preparing the next audio segment. Cancel or Escape stops transcription."
-                    }
-                    .to_owned(),
-                );
+                self.audio_file_notice = Some("Transcribing audio".to_owned());
             }
             Some(crate::audio_stream::InputKind::Microphone) => {
+                self.transcription_card_active_session = true;
                 if progress.is_some() && self.dictation_finishing {
                     "Transcribing with Qwen3-ASR 1.7B… Escape cancels."
                         .clone_into(&mut self.speech_status);
                 }
-                if self.transcription_has_parts
-                    || progress
-                        .is_some_and(|p| p.start > Duration::ZERO || !self.dictation_finishing)
-                {
-                    self.audio_file_notice = Some(
-                        if progress.is_some() {
-                            "Recognizing speech in this segment. Cancel or Escape stops transcription."
-                        } else {
-                            "Recording live. Click the microphone to finish; Escape cancels."
-                        }
-                        .to_owned(),
-                    );
-                }
+                self.audio_file_notice = Some(
+                    if self.dictation_finishing {
+                        "Transcribing voice"
+                    } else {
+                        "Recording voice"
+                    }
+                    .to_owned(),
+                );
             }
             None => {}
         }
@@ -2328,20 +2342,26 @@ impl State {
         let mic_had_parts = self.transcription_source
             == Some(crate::audio_stream::InputKind::Microphone)
             && self.transcription_has_parts;
+        let clear_live_card =
+            !from_file && (mic_had_parts || self.transcription_card_active_session);
         self.release_completed_input();
         let text = text.trim();
         if text.is_empty() {
             "No speech recognized. Your draft was kept.".clone_into(&mut self.speech_status);
             if from_file {
                 self.audio_file_notice = Some(self.speech_status.clone());
-            } else if mic_had_parts {
+            } else if clear_live_card {
                 self.audio_file_notice = None;
+                self.audio_file_error = false;
             }
             return;
         }
         let complete = self.insert_dictation(text);
         if (from_file || mic_had_parts) && !complete {
-            self.audio_file_notice = Some("Transcription complete. View or copy the full transcript below. It exceeds the chat prompt size, so no message was sent. Your draft was kept.".to_owned());
+            self.audio_file_notice = Some(
+                "Transcript exceeds prompt limit. View or copy the full transcript below. Your draft was kept."
+                    .to_owned(),
+            );
             return;
         }
         if !complete {
@@ -2358,13 +2378,9 @@ impl State {
                 "Voice message transcribed. Select Send when the model is ready."
             }
             .clone_into(&mut self.speech_status);
-            if !from_file && mic_had_parts {
-                self.audio_file_notice = None;
-                self.audio_file_error = false;
-            }
-        }
-        if from_file {
-            self.audio_file_notice = Some(self.speech_status.clone());
+            // Cleanly inserted transcripts auto-dismiss the strip for both microphone and files.
+            self.audio_file_notice = None;
+            self.audio_file_error = false;
         }
         self.focus_composer = !self.show_audio_transcript && !self.show_settings;
     }
@@ -2430,19 +2446,32 @@ impl State {
 
     fn microphone_event(&mut self, event: microphone::Event) {
         match event {
-            microphone::Event::Recording { generation, stream } => {
-                if self.dictation_requested
-                    && self.microphone_generation == Some(generation)
-                    && self.speech_command(speech::Command::Transcribe {
+            microphone::Event::Recording {
+                generation,
+                stream,
+                metrics,
+            } => {
+                if self.dictation_requested && self.microphone_generation == Some(generation) {
+                    if self.speech_command(speech::Command::Transcribe {
                         generation,
                         source: crate::audio_stream::AudioSource::Microphone(stream),
-                    })
-                {
-                    self.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
-                    self.transcription_has_parts = false;
-                    self.audio_file_progress = None;
-                    "Recording. Click the microphone to finish and transcribe; Escape cancels."
-                        .clone_into(&mut self.speech_status);
+                    }) {
+                        self.transcription_source =
+                            Some(crate::audio_stream::InputKind::Microphone);
+                        self.transcription_has_parts = false;
+                        self.audio_file_progress = None;
+                        self.live_metrics = Some(metrics);
+                        self.transcription_card_active_session = true;
+                        self.audio_file_error = false;
+                        self.audio_file_notice = Some("Recording voice".to_owned());
+                        "Recording. Click the microphone to finish and transcribe; Escape cancels."
+                            .clone_into(&mut self.speech_status);
+                    } else {
+                        let failure = self.speech_status.clone();
+                        self.cancel_microphone();
+                        self.speech_notice = true;
+                        self.speech_status = failure;
+                    }
                 }
             }
             microphone::Event::Status(message) if self.dictation_requested => {
@@ -2450,11 +2479,11 @@ impl State {
             }
             microphone::Event::Status(_) => {}
             microphone::Event::Failed(message) => {
-                self.speech_notice = true;
-                if self.transcription_has_parts {
+                if self.file_transcription_active() || self.transcription_has_parts {
                     self.fail_audio_file(message);
                 } else {
                     self.cancel_microphone();
+                    self.speech_notice = true;
                 }
                 message.clone_into(&mut self.speech_status);
             }

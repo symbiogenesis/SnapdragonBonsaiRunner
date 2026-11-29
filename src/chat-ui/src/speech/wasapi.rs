@@ -434,20 +434,12 @@ pub(crate) struct CaptureSession {
     finish_requested: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     wake: Arc<EventHandle>,
-    #[expect(
-        dead_code,
-        reason = "Wired into UI microphone events in the next commit."
-    )]
     metrics: LiveMetrics,
     started: Option<Receiver<Result<(), &'static str>>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl CaptureSession {
-    #[expect(
-        dead_code,
-        reason = "Wired into UI microphone events in the next commit."
-    )]
     pub(crate) fn metrics(&self) -> LiveMetrics {
         self.metrics.clone()
     }
@@ -528,4 +520,50 @@ pub(crate) fn start_capture() -> io::Result<(CaptureSession, LiveReceiver)> {
         },
         receiver,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventHandle, peak_level_x1000};
+    use std::{
+        io,
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn peak_level_x1000_handles_silence_full_scale_and_i16_min() {
+        assert_eq!(peak_level_x1000(&[]), 0);
+        assert_eq!(peak_level_x1000(&[0, 0, 0, 0]), 0);
+        assert_eq!(peak_level_x1000(&[0]), 0);
+        assert_eq!(peak_level_x1000(&16_384_i16.to_le_bytes()), 500);
+        assert_eq!(peak_level_x1000(&i16::MAX.to_le_bytes()), 999);
+        assert_eq!(peak_level_x1000(&i16::MIN.to_le_bytes()), 1000);
+        let mut mixed = Vec::new();
+        mixed.extend_from_slice(&100_i16.to_le_bytes());
+        mixed.extend_from_slice(&i16::MIN.to_le_bytes());
+        mixed.push(0xAA);
+        assert_eq!(peak_level_x1000(&mixed), 1000);
+    }
+
+    #[test]
+    fn event_handle_wait_either_wakes_immediately_when_wake_event_is_signaled() -> io::Result<()> {
+        let wasapi_event = EventHandle::new_auto_reset()?;
+        let wake_event = Arc::new(EventHandle::new_auto_reset()?);
+        let signal_target = Arc::clone(&wake_event);
+        let thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            signal_target.signal();
+        });
+        let started = Instant::now();
+        let woke = wasapi_event.wait_either(&wake_event, 5_000);
+        let elapsed = started.elapsed();
+        thread
+            .join()
+            .map_err(|_| io::Error::other("Signal helper thread panicked"))?;
+        assert!(woke);
+        assert!(elapsed < Duration::from_secs(1));
+        Ok(())
+    }
 }

@@ -963,4 +963,57 @@ mod tests {
         assert!(!is_digital_silence_wav(&[0_u8; 4]));
         Ok(())
     }
+
+    #[test]
+    fn live_receiver_wait_chunk_wakes_promptly_on_chunk_finish_and_cancel() -> io::Result<()> {
+        use std::time::Instant;
+
+        let (sender, receiver) = live_channel();
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            let _sent = sender.send_chunk_with_memory_check(
+                super::AudioChunk {
+                    wav: vec![7, 8],
+                    start: Duration::ZERO,
+                    end: Duration::from_secs(1),
+                    total: Duration::ZERO,
+                    last: true,
+                },
+                || Ok(()),
+            );
+            std::thread::sleep(Duration::from_millis(15));
+            sender.finish();
+        });
+        let start = Instant::now();
+        assert!(matches!(
+            receiver.wait_chunk(Duration::from_secs(5)),
+            PollChunk::Ready(chunk) if chunk.wav == [7, 8]
+        ));
+        assert!(matches!(
+            receiver.wait_chunk(Duration::from_secs(5)),
+            PollChunk::Finished
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        producer
+            .join()
+            .map_err(|_| io::Error::other("Producer panicked"))?;
+
+        let (_sender, receiver) = live_channel();
+        let cancel_rx = std::sync::Arc::new(receiver);
+        let cancel_handle = std::sync::Arc::clone(&cancel_rx);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            cancel_handle.cancel();
+        });
+        let start = Instant::now();
+        assert!(matches!(
+            cancel_rx.wait_chunk(Duration::from_secs(5)),
+            PollChunk::Error("Audio capture cancelled.")
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        canceller
+            .join()
+            .map_err(|_| io::Error::other("Canceller panicked"))?;
+        Ok(())
+    }
 }

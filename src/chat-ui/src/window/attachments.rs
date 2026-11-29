@@ -181,20 +181,6 @@ impl State {
     }
 
     pub(super) fn attachment_menu_button(&mut self, ui: &mut egui::Ui) {
-        if self.file_transcription_active() {
-            if ui
-                .add(controls::action_button("Cancel audio").selected(true))
-                .accessible_name("Cancel audio file transcription")
-                .on_hover_text(
-                    "Cancel audio file transcription - Escape. Your draft and any retained transcript are kept.",
-                )
-                .clicked()
-            {
-                self.cancel_audio_file();
-                self.speech_notice = false;
-            }
-            return;
-        }
         if self.attachment_import.is_some() {
             if ui
                 .add(controls::action_button("Cancel import").selected(true))

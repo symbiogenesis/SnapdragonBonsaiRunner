@@ -26,16 +26,18 @@ fn recording_preparation_requires_the_current_successful_capture_start() -> io::
         state.microphone_event(microphone::Event::Status(message));
         assert!(commands.try_recv().is_err());
     }
-    let (_tx6, stream6) = crate::audio_stream::live_channel();
+    let (tx6, stream6) = crate::audio_stream::live_channel();
     state.microphone_event(microphone::Event::Recording {
         generation: 6,
         stream: stream6,
+        metrics: tx6.metrics(),
     });
     assert!(commands.try_recv().is_err());
-    let (_tx7, stream7) = crate::audio_stream::live_channel();
+    let (tx7, stream7) = crate::audio_stream::live_channel();
     state.microphone_event(microphone::Event::Recording {
         generation: 7,
         stream: stream7,
+        metrics: tx7.metrics(),
     });
     assert!(matches!(
         commands.recv_timeout(Duration::from_secs(2)),
@@ -55,14 +57,37 @@ fn recording_preparation_requires_the_current_successful_capture_start() -> io::
         commands.recv_timeout(Duration::from_secs(2)),
         Ok(speech::Command::StopListening)
     ));
-    let (_tx_late, stream_late) = crate::audio_stream::live_channel();
+    let (tx_late, stream_late) = crate::audio_stream::live_channel();
     state.microphone_event(microphone::Event::Recording {
         generation: 7,
         stream: stream_late,
+        metrics: tx_late.metrics(),
     });
     assert!(commands.try_recv().is_err());
     assert!(!state.dictation_requested);
     assert!(requests.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn recording_handoff_failure_cleans_up_dictation_and_reports_error() -> io::Result<()> {
+    let (mut state, _requests, _events) = state();
+    let (session, hold) = speech::Session::fixture_bounded();
+    state.speech = Some(session);
+    hold.close();
+    state.microphone_generation = Some(7);
+    state.dictation_requested = true;
+    let (tx, stream) = crate::audio_stream::live_channel();
+    state.microphone_event(microphone::Event::Recording {
+        generation: 7,
+        stream,
+        metrics: tx.metrics(),
+    });
+    assert!(!state.dictation_requested);
+    assert!(!state.transcription_active());
+    assert!(state.microphone_generation.is_none());
+    assert!(state.speech_notice);
+    assert!(state.audio_file_notice.is_none());
     Ok(())
 }
 

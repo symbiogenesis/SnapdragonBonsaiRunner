@@ -1563,7 +1563,7 @@ fn audio_file_progress_cancel_and_rejection_are_visible_in_wide_and_narrow_windo
     for size in [[1180.0, 860.0], [620.0, 640.0], [480.0, 480.0]] {
         let mut chat = harness(size, false);
         let app = &mut chat.state_mut().app;
-        app.audio_file_notice = Some("Transcribing audio: 30–60 of 3600 seconds.".to_owned());
+        app.audio_file_notice = Some("Transcribing audio".to_owned());
         app.transcription_source = Some(crate::audio_stream::InputKind::File);
         app.dictation_requested = true;
         app.dictation_finishing = true;
@@ -1577,8 +1577,14 @@ fn audio_file_progress_cancel_and_rejection_are_visible_in_wide_and_narrow_windo
         app.input = "Keep draft".to_owned();
         // The active transcription spinner deliberately keeps requesting frames.
         chat.run_steps(2);
-        let status = chat.get_by_label("Audio transcription in progress").rect();
+        let status = chat.get_by_label("Transcribing audio").rect();
         assert!(status.is_positive() && status.bottom() <= size[1]);
+        // Plus button stays calm and Microphone stays idle/disabled during file transcription.
+        assert!(
+            chat.query_by_role_and_label(egui::Role::Button, "Cancel audio file transcription")
+                .is_none()
+        );
+        chat.get_by_role_and_label(egui::Role::Button, "Add attachment");
         chat.get_by_role_and_label(egui::Role::Button, "Cancel transcription")
             .click();
         chat.run();
@@ -1599,6 +1605,72 @@ fn audio_file_progress_cancel_and_rejection_are_visible_in_wide_and_narrow_windo
             .scroll_to_me();
         chat.run();
         chat.get_by_role_and_label(egui::Role::Button, "Dismiss alert")
+            .click();
+        chat.run();
+        assert!(chat.state().app.audio_file_notice.is_none());
+    }
+}
+
+#[test]
+fn live_microphone_unified_strip_renders_compactly_and_handles_finish_and_cancel() {
+    for size in [[1180.0, 860.0], [620.0, 640.0], [480.0, 480.0]] {
+        let mut chat = harness(size, false);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let (sender, _receiver) = crate::audio_stream::live_channel();
+        sender.record_capture(16_000 * 78, 600);
+        let app = &mut chat.state_mut().app;
+        app.transcription_source = Some(crate::audio_stream::InputKind::Microphone);
+        app.transcription_card_active_session = true;
+        app.dictation_requested = true;
+        app.dictation_finishing = false;
+        app.microphone_generation = Some(7);
+        app.live_metrics = Some(sender.metrics());
+        app.audio_file_notice = Some("Recording voice".to_owned());
+        app.audio_file_progress = Some(speech::TranscriptProgress {
+            start: Duration::ZERO,
+            end: Duration::from_secs(28),
+            total: Duration::ZERO,
+        });
+        app.speech_event(speech::Event::TranscriptPart {
+            generation: 7,
+            text: "Earlier thirty seconds.".into(),
+        });
+        chat.run_steps(2);
+
+        let recording = chat.get_by_label("Recording voice").rect();
+        let timer = chat.get_by_label("1:18").rect();
+        let finish = chat
+            .get_by_role_and_label(egui::Role::Button, "Finish recording")
+            .rect();
+        let cancel = chat
+            .get_by_role_and_label(egui::Role::Button, "Cancel transcription")
+            .rect();
+        let view = chat
+            .get_by_role_and_label(egui::Role::Button, "View transcript")
+            .rect();
+        for rect in [recording, timer, finish, cancel, view] {
+            assert!(
+                rect.is_positive() && bounds.contains_rect(rect),
+                "{size:?}: {rect:?}"
+            );
+        }
+        // Single-row compact layout: left status and right buttons stay on the same strip band.
+        assert!((recording.center().y - finish.center().y).abs() < 12.0);
+
+        chat.get_by_role_and_label(egui::Role::Button, "Cancel transcription")
+            .click();
+        chat.run();
+        assert!(!chat.state().app.transcription_active());
+        assert!(!chat.state().app.dictation_requested);
+        assert_eq!(
+            chat.state().app.audio_file_transcript,
+            "Earlier thirty seconds."
+        );
+        assert!(
+            chat.query_by_role_and_label(egui::Role::Button, "Copy transcript")
+                .is_some()
+        );
+        chat.get_by_role_and_label(egui::Role::Button, "Dismiss audio status")
             .click();
         chat.run();
         assert!(chat.state().app.audio_file_notice.is_none());

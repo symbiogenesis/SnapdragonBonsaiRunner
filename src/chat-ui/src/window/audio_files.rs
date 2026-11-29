@@ -115,8 +115,7 @@ impl State {
             self.microphone_generation = Some(generation);
             self.dictation_requested = true;
             self.dictation_finishing = true;
-            "Choose an audio file. Its transcript is inserted at the cursor for review before sending. Cancel or Escape stops import."
-                .clone_into(&mut self.speech_status);
+            "Choosing audio file…".clone_into(&mut self.speech_status);
             self.focus_composer = true;
         } else {
             self.audio_file_error = true;
@@ -167,15 +166,18 @@ impl State {
                         session: import,
                     },
                 }) {
-                    // speech_command already published the actionable failure.
+                    if self.file_transcription_active() {
+                        let failure = self.speech_status.clone();
+                        self.fail_audio_file(&failure);
+                    }
                     return;
                 }
                 // Keep the previous result through picker cancellation,
                 // decoding rejection and failed speech-worker handoff.
                 self.audio_file_transcript.clear();
+                self.transcription_copy_revision = self.transcription_copy_revision.wrapping_add(1);
                 self.show_audio_transcript = false;
-                "Loading the speech model and transcribing audio. When finished, the transcript is inserted at the cursor for review before sending. Cancel or Escape stops transcription."
-                    .clone_into(&mut self.speech_status);
+                "Transcribing audio".clone_into(&mut self.speech_status);
             }
             Ok(None) => {
                 self.cancel_audio_file();
@@ -195,17 +197,22 @@ impl State {
         self.record_speech_status();
     }
 
+    pub(super) fn cancel_transcription(&mut self) {
+        self.cancel_audio_file();
+    }
+
     pub(super) fn cancel_audio_file(&mut self) {
         let preserve = self.file_transcription_active() || self.transcription_has_parts;
         self.cancel_microphone();
         self.audio_file_notice = (preserve && !self.audio_file_transcript.is_empty()).then(|| {
-            "Audio transcription cancelled. No message was sent. Your draft was kept. The retained transcript is available to view or copy.".to_owned()
+            "Transcription cancelled. Partial transcript kept to view or copy.".to_owned()
         });
     }
 
     pub(super) fn clear_audio_file_status(&mut self) {
         self.audio_file_notice = None;
         self.audio_file_transcript.clear();
+        self.transcription_copy_revision = self.transcription_copy_revision.wrapping_add(1);
         self.audio_file_progress = None;
         self.audio_file_error = false;
         self.show_audio_transcript = false;
@@ -215,6 +222,7 @@ impl State {
         let has_partial = (self.file_transcription_active() || self.transcription_has_parts)
             && !self.audio_file_transcript.is_empty();
         self.cancel_microphone();
+        self.speech_notice = false;
         self.audio_file_error = true;
         self.audio_file_notice = Some(format!(
             "{message} No message was sent. Your draft was kept.{}",
@@ -251,6 +259,7 @@ impl State {
             .is_err()
         {
             self.cancel_microphone();
+            self.speech_notice = false;
             self.audio_file_error = true;
             self.audio_file_notice = Some("Not enough memory to retain more transcript. Close other apps and try again. Your draft was kept; any partial transcript is available to view or copy.".to_owned());
             return;
@@ -263,11 +272,10 @@ impl State {
             self.audio_file_transcript.push(separator);
         }
         self.audio_file_transcript.push_str(text);
+        self.transcription_copy_revision = self.transcription_copy_revision.wrapping_add(1);
         if kind == InputKind::Microphone && !self.dictation_finishing {
-            self.audio_file_notice = Some(
-                "Recording and transcribing live. Click the microphone to finish; Escape cancels."
-                    .to_owned(),
-            );
+            self.transcription_card_active_session = true;
+            self.audio_file_notice = Some("Recording voice".to_owned());
         }
     }
 
@@ -291,7 +299,10 @@ impl State {
             self.pending_voice_transcript = Some((generation, self.audio_file_transcript.clone()));
         } else {
             self.release_completed_input();
-            self.audio_file_notice = Some("Transcription complete. View or copy the full transcript below. It exceeds the chat prompt size, so no message was sent. Your draft was kept.".to_owned());
+            self.audio_file_notice = Some(
+                "Transcript exceeds prompt limit. View or copy the full transcript below. Your draft was kept."
+                    .to_owned(),
+            );
         }
     }
 
@@ -318,135 +329,235 @@ impl State {
         };
         enum StatusAction {
             None,
+            Finish,
             ViewTranscript,
             Cancel,
             Dismiss,
         }
         let mut status_action = StatusAction::None;
-        notice_frame(ui).show(ui, |ui| {
-            // Frame margins belong inside the available composer column.
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.horizontal_wrapped(|ui| {
-                if self.transcription_active() {
-                    ui.add(super::controls::ThrottledSpinner::new());
-                }
-                let title = if self.file_transcription_active() {
-                    egui::RichText::new("Audio transcription in progress")
-                } else if self.transcription_source == Some(InputKind::Microphone) {
-                    egui::RichText::new("Voice transcription in progress")
-                } else {
-                    egui::RichText::new("Audio transcription")
-                };
-                ui.label(title.strong());
-            });
-            if self.transcription_active()
-                && let Some(progress) = self.audio_file_progress
-            {
-                let range = format!(
-                    "Processing {}-{}",
-                    audio_time(progress.start),
-                    audio_time(progress.end),
-                );
-                if !progress.total.is_zero() && progress.end <= progress.total {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{range} · estimated length {}",
-                            audio_time(progress.total),
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                    // Only earlier segments have completed. Container duration
-                    // is an estimate, so never present a percentage or an ETA.
-                    ui.add(
-                        egui::ProgressBar::new(
-                            progress.start.as_secs_f32() / progress.total.as_secs_f32(),
-                        )
-                        .desired_height(6.0)
-                        .animate(false),
-                    )
-                    .on_hover_text(
-                        "Completed audio before the current segment. The recording length is estimated from file metadata.",
-                    );
-                } else if self.transcription_source == Some(InputKind::Microphone) {
-                    let phase = if self.dictation_finishing {
-                        "finishing"
-                    } else {
-                        "recording live"
-                    };
-                    ui.label(
-                        egui::RichText::new(format!("{range} · {phase}"))
-                            .small()
-                            .weak(),
-                    );
-                } else {
-                    ui.label(
-                        egui::RichText::new(format!("{range} · recording length unknown"))
-                            .small()
-                            .weak(),
-                    );
-                }
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("audio-status-message")
-                .max_height(64.0)
-                .show(ui, |ui| {
-                    ui.add(egui::Label::new(message).wrap());
-                });
-            let has_transcript = !self.audio_file_transcript.is_empty();
-            if has_transcript && self.audio_import.is_some() {
-                ui.weak("Your previous transcript is kept until another file is accepted.");
-            }
-            ui.horizontal_wrapped(|ui| {
-                if has_transcript {
-                    if ui.add(action_button("View transcript")).clicked() {
-                        status_action = StatusAction::ViewTranscript;
-                    }
-                    self.copy_audio_transcript(ui, "Copy transcript", false);
-                }
-                if self.transcription_active() {
-                    if ui
-                        .add(action_button("Cancel"))
-                        .accessible_name("Cancel transcription")
-                        .on_hover_text("Cancel transcription · Escape")
-                        .clicked()
-                    {
-                        status_action = StatusAction::Cancel;
-                    }
-                } else if ui
-                    .add(action_button("Dismiss").frame_when_inactive(false))
-                    .accessible_name("Dismiss audio status")
-                    .clicked()
-                {
-                    status_action = StatusAction::Dismiss;
-                }
-            });
+        let has_transcript = !self.audio_file_transcript.is_empty();
+        let active = self.transcription_active();
+        let live_mic =
+            self.transcription_source == Some(InputKind::Microphone) && !self.dictation_finishing;
+        let progress_info = self.transcription_source.and_then(|kind| {
+            self.audio_file_progress.map(|progress| {
+                let final_total = self
+                    .live_metrics
+                    .as_ref()
+                    .and_then(crate::audio_stream::LiveMetrics::final_duration);
+                transcription_progress_text(kind, progress, self.dictation_finishing, final_total)
+            })
         });
+        let high_contrast = super::appearance::is_high_contrast(ui.visuals());
+        let border = if high_contrast {
+            ui.visuals().widgets.noninteractive.bg_stroke
+        } else {
+            egui::Stroke::new(
+                1.0,
+                ui.visuals()
+                    .widgets
+                    .noninteractive
+                    .bg_stroke
+                    .color
+                    .gamma_multiply(0.75),
+            )
+        };
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(border)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if live_mic {
+                            if ui
+                                .add(
+                                    super::controls::primary_button(ui, "Done")
+                                        .min_size(egui::vec2(0.0, 28.0)),
+                                )
+                                .accessible_name("Finish recording")
+                                .on_hover_text("Finish recording and transcribe")
+                                .clicked()
+                            {
+                                status_action = StatusAction::Finish;
+                            }
+                            if compact_close_button(ui, "Cancel transcription", "Cancel · Escape")
+                                .clicked()
+                            {
+                                status_action = StatusAction::Cancel;
+                            }
+                            if has_transcript
+                                && ui
+                                    .add(
+                                        super::controls::quiet_button("View")
+                                            .min_size(egui::vec2(0.0, 28.0)),
+                                    )
+                                    .accessible_name("View transcript")
+                                    .on_hover_text("View live transcript")
+                                    .clicked()
+                            {
+                                status_action = StatusAction::ViewTranscript;
+                            }
+                        } else if active {
+                            if compact_close_button(ui, "Cancel transcription", "Cancel · Escape")
+                                .clicked()
+                            {
+                                status_action = StatusAction::Cancel;
+                            }
+                            if has_transcript
+                                && ui
+                                    .add(
+                                        super::controls::quiet_button("View")
+                                            .min_size(egui::vec2(0.0, 28.0)),
+                                    )
+                                    .accessible_name("View transcript")
+                                    .on_hover_text("View transcript")
+                                    .clicked()
+                            {
+                                status_action = StatusAction::ViewTranscript;
+                            }
+                        } else {
+                            if compact_close_button(ui, "Dismiss audio status", "Dismiss").clicked()
+                            {
+                                status_action = StatusAction::Dismiss;
+                            }
+                            if has_transcript {
+                                self.copy_audio_transcript_with(
+                                    ui,
+                                    "Copy",
+                                    "Copy transcript",
+                                    false,
+                                    28.0,
+                                    true,
+                                );
+                                if ui
+                                    .add(
+                                        super::controls::quiet_button("View")
+                                            .min_size(egui::vec2(0.0, 28.0)),
+                                    )
+                                    .accessible_name("View transcript")
+                                    .on_hover_text("View full transcript")
+                                    .clicked()
+                                {
+                                    status_action = StatusAction::ViewTranscript;
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if live_mic {
+                                let (dot_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    dot_rect.center(),
+                                    4.5,
+                                    ui.visuals().error_fg_color,
+                                );
+                                if let Some(metrics) = &self.live_metrics {
+                                    ui.label(
+                                        egui::RichText::new(audio_time(
+                                            metrics.captured_duration(),
+                                        ))
+                                        .small()
+                                        .monospace(),
+                                    );
+                                    paint_audio_level_meter(ui, metrics.level());
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("Recording voice").strong(),
+                                    )
+                                    .truncate(),
+                                );
+                                if let Some((range, _)) = &progress_info {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(range).small().weak())
+                                            .truncate(),
+                                    );
+                                }
+                            } else if active {
+                                ui.add(super::controls::ThrottledSpinner::new().size(14.0));
+                                let label = if self.audio_import.is_some() {
+                                    "Choosing audio…"
+                                } else if self.file_transcription_active() {
+                                    "Transcribing audio"
+                                } else {
+                                    "Transcribing voice"
+                                };
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(label).strong())
+                                        .truncate(),
+                                );
+                                if let Some((range, _)) = &progress_info {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("· {range}"))
+                                                .small()
+                                                .weak(),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            } else {
+                                ui.add(egui::Label::new(message).truncate())
+                                    .on_hover_text(message);
+                            }
+                        });
+                    });
+                });
+                if active && let Some((_, Some((fraction, hover)))) = progress_info {
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_height(3.0)
+                            .animate(false),
+                    )
+                    .on_hover_text(hover);
+                }
+            });
         ui.add_space(8.0);
         match status_action {
             StatusAction::None => {}
+            StatusAction::Finish => self.finish_dictation(),
             StatusAction::ViewTranscript => {
                 self.show_audio_transcript = true;
                 self.focus_composer = false;
             }
-            StatusAction::Cancel => self.cancel_audio_file(),
+            StatusAction::Cancel => self.cancel_transcription(),
             StatusAction::Dismiss => self.clear_audio_file_status(),
         }
     }
 
     fn copy_audio_transcript(&self, ui: &mut egui::Ui, label: &str, primary: bool) {
+        self.copy_audio_transcript_with(ui, label, label, primary, 36.0, false);
+    }
+
+    fn copy_audio_transcript_with(
+        &self,
+        ui: &mut egui::Ui,
+        label: &str,
+        accessible_label: &str,
+        primary: bool,
+        height: f32,
+        quiet: bool,
+    ) {
         let id = ui.make_persistent_id(("audio-transcript-copied", label));
         super::controls::CopyButton::new(label, id)
             .source(egui::Id::unique((
                 "audio-transcript-copy",
-                self.audio_file_generation,
+                self.transcription_copy_revision,
             )))
-            .min_size(egui::vec2(0.0, 36.0))
+            .min_size(egui::vec2(0.0, height))
             .corner_radius(8)
             .primary(primary)
+            .quiet(quiet)
             .confirmation_duration(Duration::from_secs(2))
-            .show(ui, || self.audio_file_transcript.clone());
+            .show(ui, || self.audio_file_transcript.clone())
+            .accessible_name(accessible_label)
+            .on_hover_text(accessible_label);
     }
 
     pub(super) fn audio_transcript_dialog(&mut self, ctx: &egui::Context) {
@@ -584,6 +695,102 @@ impl State {
     }
 }
 
+fn compact_close_button(
+    ui: &mut egui::Ui,
+    accessible_name: &str,
+    hover_text: &str,
+) -> egui::Response {
+    let response = ui
+        .add(super::controls::quiet_button("").min_size(egui::Vec2::splat(28.0)))
+        .accessible_name(accessible_name)
+        .on_hover_text(hover_text)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let icon_color = ui.style().interact(&response).fg_stroke.color;
+    super::controls::paint_close_icon(ui, response.rect, icon_color);
+    response
+}
+
+fn paint_audio_level_meter(ui: &mut egui::Ui, level: f32) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 14.0), egui::Sense::hover());
+    let active_color = if super::appearance::is_high_contrast(ui.visuals()) {
+        ui.visuals().selection.stroke.color
+    } else {
+        super::appearance::accent_color(ui.visuals())
+    };
+    let inactive_color = ui
+        .visuals()
+        .widgets
+        .noninteractive
+        .bg_stroke
+        .color
+        .gamma_multiply(0.45);
+    let heights = [5.0_f32, 8.0, 11.0, 13.0, 10.0];
+    let thresholds = [0.03_f32, 0.12, 0.28, 0.52, 0.78];
+    let bar_width = 3.0_f32;
+    let gap = 2.0_f32;
+    let painter = ui.painter_at(rect);
+    let mut x = rect.left();
+    for (height, threshold) in heights.into_iter().zip(thresholds) {
+        let top = rect.center().y - height * 0.5;
+        let bar = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(bar_width, height));
+        let color = if level >= threshold {
+            active_color
+        } else {
+            inactive_color
+        };
+        painter.rect_filled(bar, 1.5, color);
+        x += bar_width + gap;
+    }
+    response.on_hover_text("Live microphone input activity");
+}
+
+fn transcription_progress_text(
+    kind: InputKind,
+    progress: speech::TranscriptProgress,
+    finishing: bool,
+    final_total: Option<Duration>,
+) -> (String, Option<(f32, &'static str)>) {
+    let range = format!(
+        "{}-{}",
+        audio_time(progress.start),
+        audio_time(progress.end),
+    );
+    match kind {
+        InputKind::File => {
+            if !progress.total.is_zero() && progress.end <= progress.total {
+                (
+                    format!("{range} / {}", audio_time(progress.total)),
+                    Some((
+                        progress.start.as_secs_f32() / progress.total.as_secs_f32(),
+                        "Completed audio before the current segment (length estimated from file metadata).",
+                    )),
+                )
+            } else {
+                (range, None)
+            }
+        }
+        InputKind::Microphone => {
+            if finishing {
+                let total = if !progress.total.is_zero() {
+                    progress.total
+                } else {
+                    final_total.unwrap_or(Duration::ZERO)
+                };
+                if !total.is_zero() && progress.end <= total {
+                    return (
+                        format!("{range} / {}", audio_time(total)),
+                        Some((
+                            progress.start.as_secs_f32() / total.as_secs_f32(),
+                            "Completed audio before the current segment out of the recorded length.",
+                        )),
+                    );
+                }
+            }
+            (range, None)
+        }
+    }
+}
+
 fn audio_time(duration: Duration) -> String {
     let seconds = duration.as_secs();
     if seconds >= 3600 {
@@ -667,10 +874,7 @@ mod tests {
             state.speech_status,
             "Audio file transcribed. Review the draft, then select Send."
         );
-        assert_eq!(
-            state.audio_file_notice.as_deref(),
-            Some("Audio file transcribed. Review the draft, then select Send.")
-        );
+        assert!(state.audio_file_notice.is_none());
         state.accept_transcript(1_u64 << 63, "Late duplicate");
         assert_eq!(state.input, "Explain this recording");
         assert!(requests.try_recv().is_err());
@@ -1097,6 +1301,181 @@ mod tests {
                 .is_some_and(|notice| notice.contains("full transcript"))
         );
         assert!(requests.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn transcription_progress_text_separates_file_estimate_from_recorded_length() {
+        let with_total = speech::TranscriptProgress {
+            start: Duration::from_secs(30),
+            end: Duration::from_secs(60),
+            total: Duration::from_secs(120),
+        };
+        let (label, bar) = transcription_progress_text(InputKind::File, with_total, true, None);
+        assert_eq!(label, "0:30-1:00 / 2:00");
+        assert!(bar.is_some_and(
+            |(frac, hover)| (frac - 0.25).abs() < 0.001 && hover.contains("file metadata")
+        ));
+
+        let without_total = speech::TranscriptProgress {
+            start: Duration::from_secs(30),
+            end: Duration::from_secs(60),
+            total: Duration::ZERO,
+        };
+        let (label, bar) = transcription_progress_text(InputKind::File, without_total, true, None);
+        assert_eq!(label, "0:30-1:00");
+        assert!(bar.is_none());
+
+        // Live microphone recording hides any total progress bar.
+        let (label, bar) = transcription_progress_text(
+            InputKind::Microphone,
+            without_total,
+            false,
+            Some(Duration::from_secs(90)),
+        );
+        assert_eq!(label, "0:30-1:00");
+        assert!(bar.is_none());
+
+        // Finishing microphone uses recorded length (from progress.total or final_duration fallback).
+        let (label, bar) = transcription_progress_text(
+            InputKind::Microphone,
+            without_total,
+            true,
+            Some(Duration::from_secs(120)),
+        );
+        assert_eq!(label, "0:30-1:00 / 2:00");
+        assert!(bar.is_some_and(|(frac, hover)| (frac - 0.25).abs() < 0.001
+            && hover.contains("recorded length")
+            && !hover.contains("file metadata")));
+    }
+
+    #[test]
+    fn silent_multi_segment_microphone_clears_live_card_on_completion() -> io::Result<()> {
+        let (mut state, _speech_commands, requests) = fixture()?;
+        state.model = ModelLifecycle::Ready;
+        let (tx, stream) = crate::audio_stream::live_channel();
+        state.transcription_source = None;
+        state.dictation_requested = true;
+        state.dictation_finishing = false;
+        state.microphone_generation = Some(9);
+        state.microphone_event(super::super::microphone::Event::Recording {
+            generation: 9,
+            stream,
+            metrics: tx.metrics(),
+        });
+        assert!(state.audio_file_notice.is_some());
+        state.speech_event(speech::Event::TranscriptProgress {
+            generation: 9,
+            progress: Some(speech::TranscriptProgress {
+                start: Duration::ZERO,
+                end: Duration::from_secs(30),
+                total: Duration::ZERO,
+            }),
+        });
+        state.dictation_finishing = true;
+        state.speech_event(speech::Event::TranscriptFinished { generation: 9 });
+        state.flush_voice_transcript(&egui::Context::default());
+        assert!(state.audio_file_notice.is_none());
+        assert!(!state.audio_file_error);
+        assert!(!state.transcription_active());
+        assert_eq!(
+            state.speech_status,
+            "No speech recognized. Your draft was kept."
+        );
+        assert!(requests.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_segment_microphone_failure_raises_single_audio_alert_without_duplicate_speech_alert()
+    -> io::Result<()> {
+        let (mut state, _speech_commands, _requests) = fixture()?;
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.dictation_finishing = false;
+        state.microphone_generation = Some(11);
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 11,
+            text: "First spoken segment".into(),
+        });
+        state.speech_event(speech::Event::InputFailed {
+            generation: 11,
+            message: "The microphone disconnected.",
+        });
+        assert_eq!(
+            state.active_alerts(),
+            vec![super::super::error_ui::AlertKind::AudioFile]
+        );
+        assert!(!state.speech_notice);
+        assert_eq!(state.audio_file_transcript, "First spoken segment");
+        Ok(())
+    }
+
+    #[test]
+    fn second_click_finish_dictation_preserves_partial_transcript_like_escape_and_cancel()
+    -> io::Result<()> {
+        let (mut state, _speech_commands, _requests) = fixture()?;
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.dictation_finishing = true;
+        state.microphone_generation = Some(12);
+        state.speech_event(speech::Event::TranscriptPart {
+            generation: 12,
+            text: "Partial mic words".into(),
+        });
+        state.finish_dictation();
+        assert!(!state.dictation_requested);
+        assert!(!state.transcription_active());
+        assert_eq!(state.audio_file_transcript, "Partial mic words");
+        assert!(
+            state
+                .audio_file_notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("Partial transcript"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_audio_file_handoff_when_payload_too_large_cleans_up_active_state() -> io::Result<()> {
+        let (mut state, _requests, _events) = {
+            let (commands, requests) = mpsc::channel();
+            let (_events, incoming) = client::event_channel();
+            (State::create(commands, incoming, None, None), requests, ())
+        };
+        let (session, hold) = speech::Session::fixture_bounded();
+        state.speech = Some(session);
+        state.preview = false;
+        state.audio_file_input = true;
+        state.transcription_source = Some(InputKind::File);
+        state.dictation_requested = true;
+        state.dictation_finishing = true;
+        state.microphone_generation = Some(1_u64 << 63);
+        state.audio_import = Some(audio_import::Session::fixture(vec![])?);
+        state.audio_import_result(Ok(Some(chunk(vec![0; 1024 * 1024 + 1]))));
+        assert!(!state.file_transcription_active());
+        assert!(!state.dictation_requested);
+        assert!(state.audio_file_error);
+        assert!(state.audio_file_notice.is_some());
+        hold.close();
+        Ok(())
+    }
+
+    #[test]
+    fn copy_revision_advances_for_microphone_and_file_transcript_updates() -> io::Result<()> {
+        let (mut state, _speech_commands, _requests) = fixture()?;
+        let initial = state.transcription_copy_revision;
+        state.transcription_source = Some(InputKind::Microphone);
+        state.dictation_requested = true;
+        state.microphone_generation = Some(7);
+        state.audio_file_part(7, "One");
+        let after_first = state.transcription_copy_revision;
+        assert_ne!(after_first, initial);
+        state.audio_file_part(7, "Two");
+        let after_second = state.transcription_copy_revision;
+        assert_ne!(after_second, after_first);
+        state.clear_audio_file_status();
+        assert_ne!(state.transcription_copy_revision, after_second);
         Ok(())
     }
 }
