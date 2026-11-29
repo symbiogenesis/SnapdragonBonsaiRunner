@@ -269,7 +269,7 @@ fn collect(
         )?);
         crate::startup_cache::assert_arm64(executable)?;
     }
-    let _messages = verify(&messages, &packet.messages.sha256, clock, intake)?;
+    let _messages = verify(&messages, messages_bytes, &packet.messages.sha256, clock, intake)?;
     let _model = verify(
         &request.model_path,
         Bonsai25Variant::Pq2.weight_bytes(),
@@ -283,7 +283,6 @@ fn collect(
         expected_power,
         packet,
         messages,
-        messages_bytes,
         parent_created: bonsai_windows_process::current_process_creation_time()
             .map_err(|error| error.to_string())?,
     };
