@@ -4,7 +4,7 @@
 use super::dwrite::{DirectWriteEngine, GlyphCacheKey, PixelGeometry, SubpixelBin};
 use eframe::{
     egui::{self, Color32},
-    egui_wgpu::{self, wgpu},
+    egui_wgpu,
 };
 use std::{
     borrow::Cow,
@@ -64,7 +64,9 @@ pub(super) struct GlyphAtlas {
 impl GlyphAtlas {
     pub(super) fn new(max_texture_side: u32) -> Self {
         let width = ATLAS_WIDTH.min(max_texture_side).max(512);
-        let max_height = MAX_ATLAS_HEIGHT.min(max_texture_side).max(INITIAL_ATLAS_HEIGHT);
+        let max_height = MAX_ATLAS_HEIGHT
+            .min(max_texture_side)
+            .max(INITIAL_ATLAS_HEIGHT);
         let height = INITIAL_ATLAS_HEIGHT.min(max_height);
         let byte_len = usize::try_from(width)
             .unwrap_or(512)
@@ -119,7 +121,9 @@ impl GlyphAtlas {
         }
         if self.cursor_x + w > self.width {
             self.cursor_x = 0;
-            self.cursor_y = self.cursor_y.saturating_add(self.row_height + ATLAS_PADDING);
+            self.cursor_y = self
+                .cursor_y
+                .saturating_add(self.row_height + ATLAS_PADDING);
             self.row_height = 0;
         }
         let next_row_height = self.row_height.max(h);
@@ -163,7 +167,9 @@ impl GlyphAtlas {
             let max_x = dst_x + w;
             let max_y = dst_y + h;
             self.dirty_rect = Some(match self.dirty_rect {
-                Some([x0, y0, x1, y1]) => [x0.min(dst_x), y0.min(dst_y), x1.max(max_x), y1.max(max_y)],
+                Some([x0, y0, x1, y1]) => {
+                    [x0.min(dst_x), y0.min(dst_y), x1.max(max_x), y1.max(max_y)]
+                }
                 None => [dst_x, dst_y, max_x, max_y],
             });
         }
@@ -397,10 +403,8 @@ impl DirectWriteGpuResources {
             "dwrite_grayscale_pipeline",
         );
 
-        let vertex_capacity_bytes =
-            u64::try_from(INITIAL_VERTEX_CAPACITY * 20).unwrap_or(81_920);
-        let index_capacity_bytes =
-            u64::try_from(INITIAL_INDEX_CAPACITY * 4).unwrap_or(24_576);
+        let vertex_capacity_bytes = u64::try_from(INITIAL_VERTEX_CAPACITY * 20).unwrap_or(81_920);
+        let index_capacity_bytes = u64::try_from(INITIAL_INDEX_CAPACITY * 4).unwrap_or(24_576);
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dwrite_vertex_buffer"),
             size: vertex_capacity_bytes,
@@ -672,11 +676,18 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
                     color_u32,
                 },
             ]);
-            res.staging_indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            res.staging_indices.extend_from_slice(&[
+                base,
+                base + 1,
+                base + 2,
+                base,
+                base + 2,
+                base + 3,
+            ]);
         }
         let end_index = u32::try_from(res.staging_indices.len()).unwrap_or(u32::MAX);
-        res.batch_ranges.insert(self.batch_id, start_index..end_index);
+        res.batch_ranges
+            .insert(self.batch_id, start_index..end_index);
         Vec::new()
     }
 
@@ -791,7 +802,9 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
 
         let needed_v_bytes = u64::try_from(res.vertex_upload_bytes.len()).unwrap_or(0);
         if needed_v_bytes > res.vertex_capacity_bytes {
-            let new_cap = needed_v_bytes.next_power_of_two().max(res.vertex_capacity_bytes * 2);
+            let new_cap = needed_v_bytes
+                .next_power_of_two()
+                .max(res.vertex_capacity_bytes * 2);
             res.vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dwrite_vertex_buffer"),
                 size: new_cap,
@@ -804,7 +817,9 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
 
         let needed_i_bytes = u64::try_from(res.index_upload_bytes.len()).unwrap_or(0);
         if needed_i_bytes > res.index_capacity_bytes {
-            let new_cap = needed_i_bytes.next_power_of_two().max(res.index_capacity_bytes * 2);
+            let new_cap = needed_i_bytes
+                .next_power_of_two()
+                .max(res.index_capacity_bytes * 2);
             res.index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dwrite_index_buffer"),
                 size: new_cap,
@@ -841,7 +856,9 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
         let screen_h = u32_to_f32(info.screen_size_px[1].max(1));
         render_pass.set_viewport(0.0, 0.0, screen_w, screen_h, 0.0, 1.0);
         let pipeline = if res.uses_cleartype(cal.pixel_geometry) {
-            res.dual_src_pipeline.as_ref().unwrap_or(&res.grayscale_pipeline)
+            res.dual_src_pipeline
+                .as_ref()
+                .unwrap_or(&res.grayscale_pipeline)
         } else {
             &res.grayscale_pipeline
         };
@@ -896,12 +913,11 @@ mod tests {
     use eframe::egui::epaint::PaintCallbackInfo;
     use egui_wgpu::CallbackTrait as _;
     use std::{
-        future::Future,
         pin::Pin,
         task::{Context, Poll, Waker},
     };
 
-    fn block_on_ready<F: Future>(mut fut: F) -> Option<F::Output> {
+    fn block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
         // SAFETY-FREE: `Pin::new_unchecked` is unsafe, so box-pin safely via `Box::pin`.
@@ -965,16 +981,18 @@ mod tests {
         }
         assert!(!requests.is_empty());
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let Some(Ok(adapter)) = block_on_ready(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })) else {
+        let Some(Ok(adapter)) =
+            block_on_ready(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        else {
             return;
         };
         let dual_src_supported = adapter
@@ -985,25 +1003,20 @@ mod tests {
         } else {
             wgpu::Features::empty()
         };
-        let Some(Ok((device, queue))) = block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("dwrite_gpu_test_device"),
-            required_features,
-            ..Default::default()
-        })) else {
+        let Some(Ok((device, queue))) =
+            block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("dwrite_gpu_test_device"),
+                required_features,
+                ..Default::default()
+            }))
+        else {
             return;
         };
 
         let target_format = wgpu::TextureFormat::Bgra8Unorm;
         let engine_arc = Arc::new(Mutex::new(engine));
-        let resources = DirectWriteGpuResources::new(
-            &device,
-            &queue,
-            target_format,
-            1,
-            None,
-            engine_arc,
-            None,
-        );
+        let resources =
+            DirectWriteGpuResources::new(&device, &queue, target_format, 1, None, engine_arc, None);
         assert_eq!(resources.supports_dual_source, dual_src_supported);
 
         let mut cb_resources = egui_wgpu::CallbackResources::default();
@@ -1040,7 +1053,13 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("dwrite_test_encoder"),
         });
-        let _ = callback.prepare(&device, &queue, &screen_desc, &mut encoder, &mut cb_resources);
+        let _ = callback.prepare(
+            &device,
+            &queue,
+            &screen_desc,
+            &mut encoder,
+            &mut cb_resources,
+        );
         let _ = callback.finish_prepare(&device, &queue, &mut encoder, &mut cb_resources);
 
         {
@@ -1122,7 +1141,11 @@ mod tests {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert_eq!(mapped.lock().ok().and_then(|g| *g), Some(true));
 
-        let data = slice.get_mapped_range();
+        let data_res = slice.get_mapped_range();
+        assert!(data_res.is_ok());
+        let Ok(data) = data_res else {
+            return;
+        };
         let bg = [242_u8, 248_u8, 250_u8]; // BGRA8 for #FAF8F2
         let mut ink_pixels = 0_usize;
         let mut subpixel_fringed_pixels = 0_usize;
@@ -1138,7 +1161,10 @@ mod tests {
                 }
             }
         }
-        assert!(ink_pixels > 50, "Expected rendered glyph pixels, found {ink_pixels}");
+        assert!(
+            ink_pixels > 50,
+            "Expected rendered glyph pixels, found {ink_pixels}"
+        );
         if dual_src_supported {
             assert!(
                 subpixel_fringed_pixels > 10,
@@ -1149,4 +1175,3 @@ mod tests {
         readback.unmap();
     }
 }
-
