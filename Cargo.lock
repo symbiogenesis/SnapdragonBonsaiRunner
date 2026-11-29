@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "bonsai-windows-credentials"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "bonsai-native-hash",
  "hex",
