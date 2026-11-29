@@ -303,7 +303,7 @@ fn effort_truncation_stops_later_stages_and_keeps_complete_draft() -> Result<()>
 }
 
 #[test]
-fn long_history_effort_keeps_the_draft_when_review_returns_no_revision() -> Result<()> {
+fn effort_keeps_the_draft_when_review_returns_no_revision() -> Result<()> {
     let (_commands, incoming) = mpsc::channel();
     let (events, outgoing) = crate::client::event_channel();
     let mut responses = VecDeque::from([

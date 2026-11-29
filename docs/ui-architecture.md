@@ -148,6 +148,17 @@ a request. A shortened request leaves stored history available to read and branc
 within its independent limits. An input that exceeds capacity on its own remains
 editable. Ambiguous failures and streamed responses never trigger a resend.
 
+Auto-continue compacts previous continuation segments when their framing crowds
+the request. Estimated context pressure, local size limits, or a complete
+capacity rejection can shorten the original history window up to twice during
+a reply stage. Each reduction removes whole prior turns. The current task,
+attachments, active memory and stitched answer remain in the request. An
+interrupted stream keeps its last valid continuation text for recovery.
+
+Extra effort answers the original task directly after a fully received but
+incomplete or empty plan. A fully received review with no visible revision keeps
+the complete draft and its reasoning.
+
 Capacity stays pending until authenticated startup reports it. Retry clears stale
 capacity. Extra effort guidance covers its first pass only. A smaller reply limit
 releases prompt capacity. A fresh launch or Retry can change selected memory capacity.

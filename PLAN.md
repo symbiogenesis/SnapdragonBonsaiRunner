@@ -246,12 +246,18 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance)
   on X1/X2. Cover whole-turn request windows across count, image, encoded-byte
   and exact tokenizer limits, including a current turn that cannot fit by itself.
-  Verify Standard, Auto-continue and Extra effort, Stop during admission, preservation
-  of the current prompt and active memory, and incomplete or ambiguous disconnects
-  without automatic replay. Verify retained draft reasoning, queue ownership while
-  browsing, and branch bindings across rolling count and byte limits. Reopen large
-  encrypted workspaces, legacy snapshots and backup-only saves. Exercise tampered
-  chunks, interrupted writes and save-limit feedback through the normal UI.
+  Verify Standard, Auto-continue and Extra effort, including bounded continuation
+  window reductions, direct answers after incomplete plans, and retained complete
+  drafts after empty reviews. Confirm Stop during admission, preservation of
+  the current prompt and active memory, and incomplete or ambiguous disconnects
+  without automatic replay. Cover stalled uploads and terminal framing, broker
+  exit during prefill, acknowledged reset after stalled client delivery, and
+  full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
+  queue ownership while browsing, and branch bindings across rolling count and
+  byte limits. Reopen large encrypted workspaces, legacy snapshots, backup-only
+  saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
+  large interrupted multimodal turns, background snapshot encoding and
+  save-limit feedback through the normal UI.
 - [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
   long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
   Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt
