@@ -262,6 +262,21 @@ fn retry_read<T>(
     read()
 }
 
+fn parallel<T: Send, U: Send>(
+    left: impl FnOnce() -> Result<T> + Send,
+    right: impl FnOnce() -> Result<U>,
+) -> Result<(T, U)> {
+    thread::scope(|scope| {
+        let left = scope.spawn(left);
+        let right = right();
+        Ok((
+            left.join()
+                .map_err(|_| "GitHub read failed unexpectedly.")??,
+            right?,
+        ))
+    })
+}
+
 struct Release<'a> {
     workflow: Workflow<'a>,
     version: &'a str,
@@ -302,11 +317,20 @@ impl Release<'_> {
     fn wait_for_prerequisites(&self) -> Result<()> {
         let revision = self.workflow.revision;
         let mut missing = [0; WORKFLOWS.len()];
+        let [foundation, source] = WORKFLOWS;
+        let latest = |workflow| {
+            let response = self.workflow.api(&main_push_route(workflow, revision))?;
+            latest_main_push(response, workflow, revision)
+        };
         loop {
             let mut ready = true;
-            for (workflow, missing) in WORKFLOWS.into_iter().zip(&mut missing) {
-                let response = self.workflow.api(&main_push_route(workflow, revision))?;
-                if let Some(run) = latest_main_push(response, workflow, revision)? {
+            let (foundation_run, source_run) = parallel(|| latest(foundation), || latest(source))?;
+            for ((workflow, run), missing) in WORKFLOWS
+                .into_iter()
+                .zip([foundation_run, source_run])
+                .zip(&mut missing)
+            {
+                if let Some(run) = run {
                     *missing = 0;
                     ready &= run.succeeded()?;
                 } else {
@@ -320,11 +344,13 @@ impl Release<'_> {
                 }
             }
             if ready {
-                for workflow in WORKFLOWS {
-                    let verdict =
-                        check_workflow(workflow, revision, &mut |route| self.workflow.api(route))?;
-                    note(&verdict)?;
-                }
+                let check = |workflow| {
+                    check_workflow(workflow, revision, &mut |route| self.workflow.api(route))
+                };
+                let (foundation_verdict, source_verdict) =
+                    parallel(|| check(foundation), || check(source))?;
+                note(&foundation_verdict)?;
+                note(&source_verdict)?;
                 return Ok(());
             }
             let interval = if missing.iter().any(|count| *count > 0) {
@@ -476,9 +502,12 @@ impl Release<'_> {
         let checksums_asset = contents
             .get(CHECKSUMS)
             .ok_or("Missing Runner release checksums asset.")?;
-        let manifest: Value = serde_json::from_str(&self.read_metadata(MANIFEST, manifest_asset)?)
+        let (manifest, checksums) = parallel(
+            || self.read_metadata(MANIFEST, manifest_asset),
+            || self.read_metadata(CHECKSUMS, checksums_asset),
+        )?;
+        let manifest: Value = serde_json::from_str(&manifest)
             .map_err(|error| format!("Runner release manifest: {error}"))?;
-        let checksums = self.read_metadata(CHECKSUMS, checksums_asset)?;
         self.verify_manifest(&manifest, &executable, executable_asset, run_id)?;
         if checksums
             != format!(
