@@ -1213,10 +1213,9 @@ fn missing_app_selection_and_force_build_reach_build_owners() -> crate::Result<(
 }
 
 #[test]
-fn explicit_rust_runtime_survives_early_window_and_backend_preparation() -> crate::Result<()> {
+fn explicit_native_row_workers_survive_early_window_and_backend_preparation() -> crate::Result<()> {
     let mut case = fixture("native-runtime")?;
     for workers in [4, 8, 12] {
-        case.request["NativeEngine"] = json!(true);
         case.request["NativeRowWorkers"] = json!(workers);
         case.request["NoSpeechModels"] = json!(true);
         let worker_text = workers.to_string();
@@ -1374,9 +1373,6 @@ fn native_alternate_profiles_keep_verified_launch_options() -> crate::Result<()>
 fn invalid_options_reject_before_provisioning() -> crate::Result<()> {
     let fixture = fixture("invalid")?;
     for patch in [
-        json!({"NativeRowWorkers": 4}),
-        json!({"NativeRowWorkers": 8}),
-        json!({"NativeRowWorkers": 12}),
         json!({"NativeEngine": true, "NativeRowWorkers": 2}),
         json!({"NativeEngine": true, "NativeRowWorkers": 16}),
         json!({"NativeEngine": true, "NativeRowWorkers": 0}),
