@@ -648,7 +648,7 @@ fn rust_asr_decoder_incremental_prefill_matches_full_prefill_and_rolls_back() ->
 
 #[cfg(all(windows, feature = "rust-qualification"))]
 #[test]
-fn rust_asr_decoder_repacks_aligned_block_q4_k_never_embedding() -> io::Result<()> {
+fn rust_asr_decoder_repacks_aligned_block_and_embedding_q4_k() -> io::Result<()> {
     fn make_q4_k(input: usize, output: usize, seed: usize) -> io::Result<Projection> {
         let blocks_per_row = input / 256;
         let mut bytes = vec![0_u8; output * blocks_per_row * 144];
@@ -677,6 +677,7 @@ fn rust_asr_decoder_repacks_aligned_block_q4_k_never_embedding() -> io::Result<(
         cache_precision: CachePrecision::F16,
     };
     let vocab = 16_usize;
+    let embedding_raw = make_q4_k(c.hidden, vocab, 1)?;
     let embedding = make_q4_k(c.hidden, vocab, 1)?;
     let block = Block {
         attention_norm: vec![1.0; c.hidden],
@@ -693,14 +694,23 @@ fn rust_asr_decoder_repacks_aligned_block_q4_k_never_embedding() -> io::Result<(
     };
     let model = Arc::new(Model::new(c, embedding, vec![block], vec![1.0; c.hidden])?);
 
-    // CRITICAL: token_embd must stay raw Q4_K so row_into lookup succeeds.
-    assert!(model.embedding.is_raw_q4_k());
-    assert!(!model.embedding.is_repacked_q4_k());
-    let mut emb_row = vec![0.0_f32; c.hidden];
-    model.embedding.row_into(3, &mut emb_row)?;
-
-    // On ARM64 dotprod targets, all aligned block projections are repacked.
+    // On ARM64 dotprod targets, aligned token_embd and all block projections are repacked,
+    // and row_into preserves 0-ULP bit parity with raw Q4_K across every strip and lane.
     let expected_repack = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
+    assert_eq!(model.embedding.is_repacked_q4_k(), expected_repack);
+    assert_eq!(model.embedding.is_raw_q4_k(), !expected_repack);
+    let mut raw_row = vec![0.0_f32; c.hidden];
+    let mut emb_row = vec![0.0_f32; c.hidden];
+    for row in 0..vocab {
+        embedding_raw.row_into(row, &mut raw_row)?;
+        model.embedding.row_into(row, &mut emb_row)?;
+        assert_eq!(
+            emb_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            raw_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "Q4_K row_into 0-ULP parity failed at row {row}"
+        );
+    }
+
     let b = &model.blocks[0];
     for proj in [
         &b.query,

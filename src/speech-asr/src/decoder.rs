@@ -333,7 +333,73 @@ impl Projection {
                 packed::decode_q4_k_row(&bytes[row * row_bytes..(row + 1) * row_bytes], output);
             }
             #[cfg(all(windows, feature = "rust-qualification"))]
-            Storage::RepackedQ4K8(_) | Storage::RepackedQ8_0_8(_) => return Err(invalid()),
+            Storage::RepackedQ4K8(repacked) => {
+                const BLOCK_BYTES: usize =
+                    bonsai_windows_process::quant_kernels::Q4_K_REPACK8_BLOCK_BYTES;
+                let strip = row / 8;
+                let lane = row % 8;
+                let blocks_per_row = self.input / 256;
+                let strip_bytes = blocks_per_row * BLOCK_BYTES;
+                let strip_slice = repacked
+                    .get(strip * strip_bytes..(strip + 1) * strip_bytes)
+                    .ok_or_else(invalid)?;
+                for (blk, dst_block) in strip_slice
+                    .as_chunks::<BLOCK_BYTES>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks_mut::<256>().0)
+                {
+                    let d = half(u16::from_le_bytes([blk[lane * 2], blk[lane * 2 + 1]]))?;
+                    let dmin = half(u16::from_le_bytes([
+                        blk[16 + lane * 2],
+                        blk[16 + lane * 2 + 1],
+                    ]))?;
+                    for chunk_idx in 0..4 {
+                        let s_lo = blk[32 + (chunk_idx * 2) * 8 + lane];
+                        let m_lo = blk[96 + (chunk_idx * 2) * 8 + lane];
+                        let s_hi = blk[32 + (chunk_idx * 2 + 1) * 8 + lane];
+                        let m_hi = blk[96 + (chunk_idx * 2 + 1) * 8 + lane];
+                        let sc_lo = d * f32::from(s_lo);
+                        let min_lo = dmin * f32::from(m_lo);
+                        let sc_hi = d * f32::from(s_hi);
+                        let min_hi = dmin * f32::from(m_hi);
+                        let qs_off = 160 + chunk_idx * 256 + lane * 32;
+                        let q_chunk = &blk[qs_off..qs_off + 32];
+                        let dst_lo = &mut dst_block[chunk_idx * 64..chunk_idx * 64 + 32];
+                        for (dst, &q) in dst_lo.iter_mut().zip(q_chunk) {
+                            *dst = sc_lo * f32::from(q & 0x0f) - min_lo;
+                        }
+                        let dst_hi = &mut dst_block[chunk_idx * 64 + 32..chunk_idx * 64 + 64];
+                        for (dst, &q) in dst_hi.iter_mut().zip(q_chunk) {
+                            *dst = sc_hi * f32::from(q >> 4) - min_hi;
+                        }
+                    }
+                }
+            }
+            #[cfg(all(windows, feature = "rust-qualification"))]
+            Storage::RepackedQ8_0_8(repacked) => {
+                const BLOCK_BYTES: usize =
+                    bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES;
+                let strip = row / 8;
+                let lane = row % 8;
+                let blocks_per_row = self.input / 32;
+                let strip_bytes = blocks_per_row * BLOCK_BYTES;
+                let strip_slice = repacked
+                    .get(strip * strip_bytes..(strip + 1) * strip_bytes)
+                    .ok_or_else(invalid)?;
+                for (blk, target) in strip_slice
+                    .as_chunks::<BLOCK_BYTES>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks_mut::<32>().0)
+                {
+                    let scale = half(u16::from_le_bytes([blk[lane * 2], blk[lane * 2 + 1]]))?;
+                    let qs = &blk[16 + lane * 32..48 + lane * 32];
+                    for (value, &byte) in target.iter_mut().zip(qs) {
+                        *value = scale * f32::from(byte.cast_signed());
+                    }
+                }
+            }
             Storage::Q6K(raw) => {
                 let bytes = raw.as_slice();
                 let row_bytes = self.input / 256 * 210;
@@ -345,8 +411,6 @@ impl Projection {
 
     /// Repack eligible `Q8_0` linear projection matrices (`input % 32 == 0`,
     /// `output % 8 == 0`) into 8-row strips tuned for ARM64 `SDOT` / `I8MM` kernels.
-    ///
-    /// Never call on tied/embedding matrices queried via `row_into`.
     pub(super) fn repack_q8_0_if_aligned(&mut self) {
         #[cfg(all(windows, feature = "rust-qualification"))]
         {
@@ -354,6 +418,17 @@ impl Projection {
                 return;
             }
             self.repack_q8_0_if_aligned_unchecked();
+        }
+    }
+
+    /// Repack eligible `Q8_0` matrices across `row_workers` strip chunks.
+    pub(super) fn repack_q8_0_parallel_if_aligned(&mut self) {
+        #[cfg(all(windows, feature = "rust-qualification"))]
+        {
+            if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
+                return;
+            }
+            self.repack_q8_0_parallel_if_aligned_unchecked();
         }
     }
 
@@ -374,10 +449,84 @@ impl Projection {
         }
     }
 
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    pub(super) fn repack_q8_0_parallel_if_aligned_unchecked(&mut self) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if !self.output.is_multiple_of(8) || !self.input.is_multiple_of(32) {
+            return;
+        }
+        let Storage::Q8(raw) = &self.data else {
+            return;
+        };
+        let src = raw.as_slice();
+        let blocks_per_row = self.input / 32;
+        let strips = self.output / 8;
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, threads::MAX_WORKERS);
+        if strips < 16 || src.len() < 1024 * 1024 || workers <= 1 {
+            self.repack_q8_0_if_aligned_unchecked();
+            return;
+        }
+        let Some(src_strip_bytes) = blocks_per_row.checked_mul(8 * 34) else {
+            return;
+        };
+        let Some(dst_strip_bytes) = blocks_per_row
+            .checked_mul(bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES)
+        else {
+            return;
+        };
+        let Some(total_out) = strips.checked_mul(dst_strip_bytes) else {
+            return;
+        };
+        let mut out = Vec::new();
+        if out.try_reserve_exact(total_out).is_err() {
+            return;
+        }
+        out.resize(total_out, 0);
+        let ok = AtomicBool::new(true);
+        const SUBCHUNK_STRIPS: usize = 128;
+        row_workers::run_slice_aligned(
+            &mut out,
+            workers,
+            dst_strip_bytes,
+            &|dst_off, dst_chunk| {
+                if !ok.load(Ordering::Acquire) {
+                    return;
+                }
+                let first_strip = dst_off / dst_strip_bytes;
+                let chunk_strips = dst_chunk.len() / dst_strip_bytes;
+                let mut done_strips = 0_usize;
+                while done_strips < chunk_strips {
+                    let take_strips = (chunk_strips - done_strips).min(SUBCHUNK_STRIPS);
+                    let src_start = (first_strip + done_strips) * src_strip_bytes;
+                    let src_end = src_start + take_strips * src_strip_bytes;
+                    let dst_start = done_strips * dst_strip_bytes;
+                    let dst_end = dst_start + take_strips * dst_strip_bytes;
+                    if let Some(chunk_repacked) =
+                        bonsai_windows_process::quant_kernels::repack_q8_0_8rows(
+                            &src[src_start..src_end],
+                            self.input,
+                            take_strips * 8,
+                        )
+                    {
+                        dst_chunk[dst_start..dst_end].copy_from_slice(&chunk_repacked);
+                    } else {
+                        ok.store(false, Ordering::Release);
+                        return;
+                    }
+                    done_strips += take_strips;
+                }
+            },
+        );
+        if ok.load(Ordering::Acquire) {
+            self.data = Storage::RepackedQ8_0_8(out);
+        }
+    }
+
     /// Repack eligible `Q4_K` linear projection matrices (`input % 256 == 0`,
     /// `output % 8 == 0`) into 8-row strips tuned for ARM64 `SDOT` / `I8MM` kernels.
-    ///
-    /// Never call on tied/embedding matrices queried via `row_into`.
     pub(super) fn repack_q4_k_if_aligned(&mut self) {
         #[cfg(all(windows, feature = "rust-qualification"))]
         {
@@ -969,7 +1118,7 @@ impl Model {
     /// invalid scalar parameters, untied/incorrect embedding or incomplete layers.
     pub fn new(
         config: Config,
-        embedding: Projection,
+        mut embedding: Projection,
         mut blocks: Vec<Block>,
         output_norm: Vec<f32>,
     ) -> io::Result<Self> {
@@ -1010,6 +1159,8 @@ impl Model {
                 return Err(invalid());
             }
         }
+        embedding.repack_q4_k_if_aligned();
+        embedding.repack_q8_0_parallel_if_aligned();
         for block in &mut blocks {
             block.repack_q4_k_if_aligned();
             block.repack_q8_0_if_aligned();
@@ -3525,7 +3676,8 @@ mod repacked_q8_tests {
         let blocks = input / 32;
         let mut raw = vec![0_u8; output * blocks * 34];
         for (blk_idx, block) in raw.chunks_exact_mut(34).enumerate() {
-            block[0..2].copy_from_slice(&scale_bits.to_le_bytes());
+            let s = scale_bits.wrapping_add(u16::try_from(blk_idx % 17).unwrap_or(0));
+            block[0..2].copy_from_slice(&s.to_le_bytes());
             for (i, byte) in block[2..].iter_mut().enumerate() {
                 let v = i8::try_from(((blk_idx * 5 + i * 3) % 41).cast_signed() - 20).unwrap_or(0);
                 *byte = v.cast_unsigned();
@@ -3534,8 +3686,26 @@ mod repacked_q8_tests {
         Projection::q8(input, output, raw)
     }
 
+    fn make_q4_k_proj(input: usize, output: usize, seed: usize) -> io::Result<Projection> {
+        let blocks_per_row = input / 256;
+        let mut bytes = vec![0_u8; output * blocks_per_row * 144];
+        for (blk_idx, block) in bytes.chunks_exact_mut(144).enumerate() {
+            let d = 0x3000_u16.wrapping_add(u16::try_from(blk_idx % 13).unwrap_or(0));
+            let dmin = 0x2800_u16.wrapping_add(u16::try_from((blk_idx * 3) % 11).unwrap_or(0));
+            block[0..2].copy_from_slice(&d.to_le_bytes());
+            block[2..4].copy_from_slice(&dmin.to_le_bytes());
+            for (i, byte) in block[4..16].iter_mut().enumerate() {
+                *byte = u8::try_from((blk_idx + seed + i * 5) % 64 + 1).unwrap_or(1);
+            }
+            for (i, byte) in block[16..].iter_mut().enumerate() {
+                *byte = u8::try_from((blk_idx * 7 + seed + i * 3) % 256).unwrap_or(0);
+            }
+        }
+        Projection::q4_k(input, output, bytes)
+    }
+
     #[test]
-    fn model_new_repacks_non_tied_q8_projections_without_touching_embedding() -> io::Result<()> {
+    fn model_new_repacks_q8_projections_including_embedding() -> io::Result<()> {
         // Non-finite Q8_0 scales (NaN / Inf) must be rejected at load time before repacking.
         assert!(make_q8_proj(32, 8, 0x7c00).is_err());
         assert!(make_q8_proj(32, 8, 0x7e00).is_err());
@@ -3552,6 +3722,7 @@ mod repacked_q8_tests {
             rope_theta: 10_000.0,
             cache_precision: CachePrecision::F16,
         };
+        let embedding_raw = make_q8_proj(c.hidden, 16, 0x3555)?;
         let embedding = make_q8_proj(c.hidden, 16, 0x3555)?;
         let block = Block {
             attention_norm: vec![1.0; c.hidden],
@@ -3567,11 +3738,22 @@ mod repacked_q8_tests {
             down: make_q8_proj(c.intermediate, c.hidden, 0x3555)?,
         };
         let model = Model::new(c, embedding, vec![block], vec![1.0; c.hidden])?;
-        assert!(model.embedding.is_raw_q8_0());
-        let mut row = vec![0.0_f32; c.hidden];
-        model.embedding.row_into(3, &mut row)?;
-
         let has_dotprod = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
+        assert_eq!(model.embedding.is_repacked_q8_0_8(), has_dotprod);
+        assert_eq!(model.embedding.is_raw_q8_0(), !has_dotprod);
+
+        let mut raw_row = vec![0.0_f32; c.hidden];
+        let mut repacked_row = vec![0.0_f32; c.hidden];
+        for row_idx in 0..16 {
+            embedding_raw.row_into(row_idx, &mut raw_row)?;
+            model.embedding.row_into(row_idx, &mut repacked_row)?;
+            assert_eq!(
+                repacked_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                raw_row.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "Q8_0 row_into 0-ULP parity failed at row {row_idx}"
+            );
+        }
+
         let b0 = &model.blocks[0];
         for proj in [
             &b0.query,
@@ -3584,6 +3766,54 @@ mod repacked_q8_tests {
         ] {
             assert_eq!(proj.is_repacked_q8_0_8(), has_dotprod);
             assert_eq!(proj.is_raw_q8_0(), !has_dotprod);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn row_into_repacked_q8_and_q4k_match_raw_zero_ulp_and_parallel_repack() -> io::Result<()> {
+        // Exercise parallel Q8_0 repacking (>= 16 strips and >= 1 MiB) and check row_into across strips/lanes.
+        let raw_q8 = make_q8_proj(1024, 1024, 0x3400)?;
+        let mut seq_q8 = make_q8_proj(1024, 1024, 0x3400)?;
+        let mut par_q8 = make_q8_proj(1024, 1024, 0x3400)?;
+        seq_q8.repack_q8_0_if_aligned_unchecked();
+        par_q8.repack_q8_0_parallel_if_aligned_unchecked();
+        assert!(seq_q8.is_repacked_q8_0_8());
+        assert!(par_q8.is_repacked_q8_0_8());
+        match (&par_q8.data, &seq_q8.data) {
+            (Storage::RepackedQ8_0_8(par_bytes), Storage::RepackedQ8_0_8(seq_bytes)) => {
+                assert_eq!(par_bytes, seq_bytes);
+            }
+            _ => return Err(invalid()),
+        }
+
+        let mut exp = vec![0.0_f32; 1024];
+        let mut got = vec![0.0_f32; 1024];
+        for row in [0_usize, 1, 7, 8, 9, 15, 63, 127, 509, 1016, 1023] {
+            raw_q8.row_into(row, &mut exp)?;
+            par_q8.row_into(row, &mut got)?;
+            assert_eq!(
+                got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                exp.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "parallel RepackedQ8_0_8 row_into mismatch at row {row}"
+            );
+        }
+
+        // Exercise RepackedQ4K8 row_into across multiple strips, lanes, and super-blocks.
+        let raw_q4 = make_q4_k_proj(512, 24, 11)?;
+        let mut rep_q4 = make_q4_k_proj(512, 24, 11)?;
+        rep_q4.repack_q4_k_if_aligned_unchecked();
+        assert!(rep_q4.is_repacked_q4_k());
+        let mut exp4 = vec![0.0_f32; 512];
+        let mut got4 = vec![0.0_f32; 512];
+        for row in 0..24 {
+            raw_q4.row_into(row, &mut exp4)?;
+            rep_q4.row_into(row, &mut got4)?;
+            assert_eq!(
+                got4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                exp4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "RepackedQ4K8 row_into mismatch at row {row}"
+            );
         }
         Ok(())
     }
