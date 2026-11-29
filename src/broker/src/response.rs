@@ -42,7 +42,7 @@ const SSE_HEAD: &str = concat!(
 /// Value-free errors: no upstream header, body, prompt or I/O diagnostic escapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseError {
-    /// The supervisor or client-write deadline has expired.
+    /// The supplied supervisor deadline has expired.
     Deadline,
     /// The backend status, encoding or content type is unsupported.
     BackendMetadata,
@@ -50,6 +50,8 @@ pub enum ResponseError {
     BackendIo,
     /// The client stream failed while writing, flushing or shutting down.
     ClientIo,
+    /// The client did not accept a complete write operation within its time limit.
+    ClientWriteTimeout,
     /// The decoded backend body exceeds the fixed response cap.
     BodyLimit,
     /// A nonstreaming response is not a UTF-8 JSON object.
@@ -447,14 +449,15 @@ where
     F: Future<Output = std::io::Result<()>>,
 {
     let deadline = supervisor_deadline.earlier(Instant::now() + CLIENT_WRITE_TIMEOUT);
-    deadline.ensure(ResponseError::Deadline)?;
-    deadline
-        .timeout(op)
-        .await
-        .map_err(|_| ResponseError::Deadline)?
-        .map_err(|_| ResponseError::ClientIo)?;
+    supervisor_deadline.ensure(ResponseError::Deadline)?;
+    deadline.ensure(ResponseError::ClientWriteTimeout)?;
+    let result = deadline.timeout(op).await;
     // timeout_at allows an immediately ready operation to win after expiry.
-    deadline.ensure(ResponseError::Deadline)
+    supervisor_deadline.ensure(ResponseError::Deadline)?;
+    deadline.ensure(ResponseError::ClientWriteTimeout)?;
+    result
+        .map_err(|_| ResponseError::ClientWriteTimeout)?
+        .map_err(|_| ResponseError::ClientIo)
 }
 
 async fn write_vectored_group<W: AsyncWrite + Unpin>(
