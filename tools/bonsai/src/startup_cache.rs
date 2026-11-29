@@ -15,7 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::identity::Hasher;
+use crate::{
+    identity::Hasher,
+    pe_format::{PeProbeError, read_pe_machine},
+};
 use bonsai_artifacts::{is_redirect, validate_external_path};
 use serde::{Deserialize, Serialize};
 
@@ -117,13 +120,13 @@ pub(crate) fn digest_file(path: &Path) -> crate::Result<String> {
 }
 
 pub(crate) fn assert_arm64_file(file: &mut File, length: u64) -> crate::Result<()> {
-    let machine = crate::pe_machine::machine(file, length).map_err(|error| match error {
-        crate::pe_machine::Error::DosRead(_) | crate::pe_machine::Error::DosSignature => {
+    let machine = read_pe_machine(file, length).map_err(|error| match error {
+        PeProbeError::DosRead(_) | PeProbeError::DosSignature => {
             "Invalid executable DOS header.".into()
         }
-        crate::pe_machine::Error::Offset => "Invalid executable PE offset.".into(),
-        crate::pe_machine::Error::Io(error) => error.to_string(),
-        crate::pe_machine::Error::PeSignature => "Expected a native ARM64 PE image.".into(),
+        PeProbeError::Offset => "Invalid executable PE offset.".into(),
+        PeProbeError::Io(error) => error.to_string(),
+        PeProbeError::PeSignature => "Expected a native ARM64 PE image.".into(),
     })?;
     if machine != 0xaa64 {
         return Err("Expected a native ARM64 PE image.".into());

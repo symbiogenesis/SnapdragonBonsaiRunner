@@ -151,6 +151,9 @@ pub(crate) fn read_pe_machine(
     Ok(u16::from_le_bytes([m0, m1]))
 }
 
+#[cfg(test)]
+mod machine_tests;
+
 pub(crate) fn require_arm64_gui_subsystem(reader: &mut (impl Read + Seek)) -> crate::Result<()> {
     reader.rewind().map_err(|error| error.to_string())?;
     let mut dos = [0; 64];

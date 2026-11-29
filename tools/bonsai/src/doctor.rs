@@ -10,6 +10,8 @@ use bonsai_artifacts::validate_external_path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::pe_format::{PeProbeError, read_pe_machine};
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -22,14 +24,12 @@ struct Request {
 fn architecture(path: &Path) -> crate::Result<&'static str> {
     let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
-    let machine = crate::pe_machine::machine(&mut file, length).map_err(|error| match error {
-        crate::pe_machine::Error::DosRead(error) | crate::pe_machine::Error::Io(error) => {
-            error.to_string()
-        }
-        crate::pe_machine::Error::DosSignature | crate::pe_machine::Error::Offset => {
+    let machine = read_pe_machine(&mut file, length).map_err(|error| match error {
+        PeProbeError::DosRead(error) | PeProbeError::Io(error) => error.to_string(),
+        PeProbeError::DosSignature | PeProbeError::Offset => {
             "Invalid native executable header.".into()
         }
-        crate::pe_machine::Error::PeSignature => "Invalid PE signature.".into(),
+        PeProbeError::PeSignature => "Invalid PE signature.".into(),
     })?;
     Ok(match machine {
         0xaa64 => "Arm64",
