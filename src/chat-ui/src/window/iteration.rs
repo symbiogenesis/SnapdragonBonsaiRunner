@@ -2,8 +2,10 @@
 use super::{
     Command, Conversation, INPUT_LIMIT, ModelLifecycle, State, Transcript,
     branch_diff::{BranchDiffJob, BranchDiffOrigin, BranchDiffSource, DiffOp, UnicodeDiff},
-    egui,
+    client, egui,
+    transcript::Message,
 };
+use crate::attachment_import::Attachment;
 
 pub(super) const CONTINUE_PROMPT: &str = "Continue your previous response from where it stopped, without repeating what you already wrote.";
 
@@ -26,6 +28,38 @@ pub(super) struct MessageOptions {
     pub(super) regenerate: bool,
     pub(super) branch: bool,
     pub(super) continue_response: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum IterationTarget {
+    Prompt { prefix: usize },
+    Answer { index: usize },
+}
+
+impl IterationTarget {
+    pub(super) fn options(
+        self,
+        history: &[client::Message],
+        can_send: bool,
+        can_branch: bool,
+    ) -> MessageOptions {
+        match self {
+            Self::Prompt { .. } => MessageOptions {
+                edit: can_send && can_branch,
+                branch: can_branch,
+                ..MessageOptions::default()
+            },
+            Self::Answer { index } => MessageOptions {
+                regenerate: can_send
+                    && can_branch
+                    && index > 0
+                    && history[index - 1].role == "user",
+                branch: can_branch,
+                continue_response: can_send && index + 1 == history.len(),
+                ..MessageOptions::default()
+            },
+        }
+    }
 }
 
 pub(super) struct EditMessage {
@@ -108,51 +142,47 @@ impl BranchComparison {
 
 impl State {
     pub(super) fn message_options(&self, id: u64) -> MessageOptions {
+        self.iteration_target(id)
+            .map_or_else(MessageOptions::default, |(_, _, options)| options)
+    }
+
+    fn iteration_target(&self, id: u64) -> Option<(&Message, IterationTarget, MessageOptions)> {
+        let message = self
+            .transcript
+            .messages
+            .iter()
+            .find(|message| message.id == id)?;
+        let target = message.iteration_target(&self.committed)?;
         let available = !self
             .updates
             .as_ref()
             .is_some_and(super::updates::Updates::installing);
         let can_send = available && !self.preview && self.model == ModelLifecycle::Ready;
         let can_branch = available && self.model.workspace_available();
-        self.transcript
-            .messages
-            .iter()
-            .find(|message| message.id == id)
-            .map_or_else(MessageOptions::default, |message| {
-                message.iteration_options(&self.committed, can_send, can_branch)
-            })
+        Some((
+            message,
+            target,
+            target.options(&self.committed, can_send, can_branch),
+        ))
     }
 
     pub(super) fn message_action(&mut self, action: MessageAction) {
-        match action {
-            MessageAction::Retry(id) => self.retry_response(id),
-            MessageAction::Edit(id) if self.message_options(id).edit => {
-                let Some(transcript_message) = self
-                    .transcript
-                    .messages
-                    .iter()
-                    .find(|message| message.id == id && message.role == super::Role::User)
-                else {
-                    return;
-                };
-                let (text, attachments) =
-                    if let Some(index) = self.transcript.committed_index(id, &self.committed) {
-                        if transcript_message.attachments.is_empty() {
-                            (self.committed[index].content.to_string(), Vec::new())
-                        } else {
-                            (
-                                transcript_message.body.clone(),
-                                transcript_message.attachments.clone(),
-                            )
-                        }
-                    } else if transcript_message.retry_prefix(&self.committed).is_some() {
-                        (
-                            transcript_message.body.clone(),
-                            transcript_message.attachments.clone(),
-                        )
-                    } else {
-                        return;
-                    };
+        use IterationTarget::{Answer, Prompt};
+
+        let id = match action {
+            MessageAction::Retry(id) => return self.retry_response(id),
+            MessageAction::Edit(id)
+            | MessageAction::Regenerate(id)
+            | MessageAction::Branch(id)
+            | MessageAction::Continue(id) => id,
+        };
+        let Some((message, target, options)) = self.iteration_target(id) else {
+            return;
+        };
+        match (action, target) {
+            (MessageAction::Edit(_), _) if options.edit => {
+                let text = message.body.clone();
+                let attachments = message.attachments.clone();
                 self.stop_speech();
                 self.help = None;
                 self.edit_message = Some(EditMessage {
@@ -166,73 +196,48 @@ impl State {
                 });
                 self.focus_composer = false;
             }
-            MessageAction::Regenerate(id) if self.message_options(id).regenerate => {
-                let Some(index) = self.transcript.committed_index(id, &self.committed) else {
-                    return;
-                };
+            (MessageAction::Regenerate(_), Answer { index }) if options.regenerate => {
                 let prompt_index = index - 1;
-                let (prompt, attachments) = self
-                    .transcript
-                    .messages
-                    .iter()
-                    .find(|message| message.committed_index(&self.committed) == Some(prompt_index))
-                    .filter(|message| !message.attachments.is_empty())
-                    .map_or_else(
-                        || (self.committed[prompt_index].content.to_string(), Vec::new()),
-                        |message| (message.body.clone(), message.attachments.clone()),
-                    );
+                let prompt =
+                    self.transcript.messages.iter().find(|message| {
+                        message.committed_index(&self.committed) == Some(prompt_index)
+                    });
+                // Use the visible prompt when available to keep attachments separate
+                // from their formatted history representation.
+                let (text, attachments) = prompt.map_or_else(
+                    || (self.committed[prompt_index].content.to_string(), Vec::new()),
+                    |prompt| (prompt.body.clone(), prompt.attachments.clone()),
+                );
                 if self.branch_history(prompt_index, "Regenerated") {
-                    self.input = prompt;
-                    self.input_revision = self.input_revision.wrapping_add(1);
-                    self.set_draft_attachments(attachments);
+                    self.set_iteration_draft(text, attachments);
                     self.submit();
                 }
             }
-            MessageAction::Branch(id) if self.message_options(id).branch => {
-                let (end, prompt, attachments) =
-                    if let Some(index) = self.transcript.committed_index(id, &self.committed) {
-                        // A committed history always contains complete user/assistant
-                        // pairs. A user-message branch places that prompt in the draft.
-                        if self.committed[index].role == "user" {
-                            let (body, attachments) = self
-                                .transcript
-                                .messages
-                                .iter()
-                                .find(|message| message.id == id)
-                                .filter(|message| !message.attachments.is_empty())
-                                .map_or_else(
-                                    || (self.committed[index].content.to_string(), Vec::new()),
-                                    |message| (message.body.clone(), message.attachments.clone()),
-                                );
-                            (index, body, attachments)
-                        } else {
-                            (index + 1, String::new(), Vec::new())
-                        }
-                    } else if let Some(message) = self
-                        .transcript
-                        .messages
-                        .iter()
-                        .find(|message| message.id == id && message.role == super::Role::User)
-                        && let Some(prefix) = message.retry_prefix(&self.committed)
-                    {
+            (MessageAction::Branch(_), _) if options.branch => {
+                let (end, prompt, attachments) = match target {
+                    Prompt { prefix } => {
                         (prefix, message.body.clone(), message.attachments.clone())
-                    } else {
-                        return;
-                    };
+                    }
+                    Answer { index } => (index + 1, String::new(), Vec::new()),
+                };
                 if self.branch_history(end, "Branch") {
-                    self.input = prompt;
-                    self.input_revision = self.input_revision.wrapping_add(1);
-                    self.set_draft_attachments(attachments);
+                    self.set_iteration_draft(prompt, attachments);
                     self.place_composer_cursor(self.input.chars().count());
                 }
             }
-            MessageAction::Continue(id) if self.message_options(id).continue_response => {
+            (MessageAction::Continue(_), _) if options.continue_response => {
                 // Continue is an explicit ordinary followup, not an automatic
                 // replay or modification of an already committed answer.
                 self.with_temporary_draft(CONTINUE_PROMPT.to_owned(), Vec::new(), Self::submit);
             }
             _ => {}
         }
+    }
+
+    fn set_iteration_draft(&mut self, prompt: String, attachments: Vec<Attachment>) {
+        self.input = prompt;
+        self.input_revision = self.input_revision.wrapping_add(1);
+        self.set_draft_attachments(attachments);
     }
 
     fn with_temporary_draft(
@@ -380,26 +385,14 @@ impl State {
 
     fn resend_edited_message(&mut self, edit: EditMessage) {
         if edit.source_conversation != self.active_conversation
-            || !self.message_options(edit.message).edit
             || (edit.text.trim().is_empty() && edit.attachments.is_empty())
             || edit.text.chars().count() > INPUT_LIMIT
         {
             return;
         }
-        let prefix = if let Some(index) = self
-            .transcript
-            .committed_index(edit.message, &self.committed)
-        {
-            index
-        } else if let Some(message) = self
-            .transcript
-            .messages
-            .iter()
-            .find(|message| message.id == edit.message && message.role == super::Role::User)
-            && let Some(prefix) = message.retry_prefix(&self.committed)
-        {
-            prefix
-        } else {
+        let Some((_, IterationTarget::Prompt { prefix }, MessageOptions { edit: true, .. })) =
+            self.iteration_target(edit.message)
+        else {
             return;
         };
         if !self.vision_available
@@ -416,9 +409,7 @@ impl State {
             return;
         }
         if self.branch_history(prefix, "Edited") {
-            self.input = edit.text;
-            self.input_revision = self.input_revision.wrapping_add(1);
-            self.set_draft_attachments(edit.attachments);
+            self.set_iteration_draft(edit.text, edit.attachments);
             self.submit();
         }
     }
@@ -1180,6 +1171,37 @@ mod tests {
             |saved| saved.committed.len() == 4 && saved.input == "Unsent source draft 🌱"
         ));
         assert!(state.model.busy());
+    }
+
+    #[test]
+    fn iteration_preserves_attachments_and_formats_them_once_when_regenerating() {
+        let (mut state, commands) = fixture();
+        let attachment = Attachment::Text {
+            name: "notes.txt".into(),
+            text: "Original notes.".into(),
+        };
+        let prompt = &mut state.transcript.messages[2];
+        prompt.attachments.push(attachment);
+        let (wire_text, _) =
+            crate::attachment_import::format_user_turn(&prompt.body, &prompt.attachments);
+        state.committed[2].content = wire_text.clone().into();
+        let prompt_id = prompt.id;
+        let answer_id = state.transcript.messages[3].id;
+
+        state.message_action(MessageAction::Edit(prompt_id));
+        assert!(
+            state.edit_message.take().is_some_and(|edit| {
+                edit.text == "Same question" && edit.attachments.len() == 1
+            })
+        );
+        state.message_action(MessageAction::Regenerate(answer_id));
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.len() == 2)
+        );
+        assert!(matches!(commands.try_recv(), Ok(Command::Send { text, .. }) if text == wire_text));
+        let regenerated_prompt = &state.transcript.messages[2];
+        assert_eq!(regenerated_prompt.body, "Same question");
+        assert_eq!(regenerated_prompt.attachments.len(), 1);
     }
 
     #[test]

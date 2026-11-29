@@ -1,6 +1,9 @@
 //! Bind visible messages to exact committed positions before allowing iteration.
 use super::{Message, Role, Transcript};
-use crate::{client, window::iteration::MessageOptions};
+use crate::{
+    client,
+    window::iteration::{IterationTarget, MessageOptions},
+};
 
 impl Message {
     pub(in crate::window) fn retry_prefix(&self, history: &[client::Message]) -> Option<usize> {
@@ -68,35 +71,34 @@ impl Message {
         })
     }
 
+    pub(in crate::window) fn iteration_target(
+        &self,
+        history: &[client::Message],
+    ) -> Option<IterationTarget> {
+        if let Some(index) = self.committed_index(history) {
+            return Some(match self.role {
+                Role::User => IterationTarget::Prompt { prefix: index },
+                Role::Assistant => IterationTarget::Answer { index },
+            });
+        }
+        if self.role == Role::User {
+            return self
+                .retry_prefix(history)
+                .map(|prefix| IterationTarget::Prompt { prefix });
+        }
+        None
+    }
+
     pub(in crate::window) fn iteration_options(
         &self,
         history: &[client::Message],
         can_send: bool,
         can_branch: bool,
     ) -> MessageOptions {
-        if let Some(index) = self.committed_index(history) {
-            return MessageOptions {
-                edit: can_send && can_branch && self.role == Role::User,
-                regenerate: can_send
-                    && can_branch
-                    && self.role == Role::Assistant
-                    && index > 0
-                    && history[index - 1].role == "user",
-                branch: can_branch,
-                continue_response: can_send
-                    && self.role == Role::Assistant
-                    && index + 1 == history.len(),
-            };
-        }
-        if self.role == Role::User && self.retry_prefix(history).is_some() {
-            return MessageOptions {
-                edit: can_send && can_branch,
-                regenerate: false,
-                branch: can_branch,
-                continue_response: false,
-            };
-        }
-        MessageOptions::default()
+        self.iteration_target(history)
+            .map_or_else(MessageOptions::default, |target| {
+                target.options(history, can_send, can_branch)
+            })
     }
 }
 
