@@ -448,7 +448,7 @@ fn synthesis_rejects_positional_arrays_before_inference() -> io::Result<()> {
             format
         ]))?;
         assert_eq!(
-            request::synthesize("application/json", &body).err(),
+            request::parse_synthesis_request("application/json", &body).err(),
             Some(http::Error::bad("invalid_json"))
         );
         let (response, calls) = exchange(
@@ -475,7 +475,7 @@ fn strict_json_and_wave_validation_rejects_untrusted_payloads() {
         br#"{"input":"\ud800"}"#,
         &[0xff],
     ] {
-        assert!(request::synthesize("application/json", bytes).is_err());
+        assert!(request::parse_synthesis_request("application/json", bytes).is_err());
     }
     let valid = input_wav();
     assert!(wave::decode(&valid, &mut Vec::new()).is_ok());
@@ -494,7 +494,7 @@ fn native_voice_design_rejects_language_overrides_before_inference() -> io::Resu
     value["language"] = "English".into();
     let body = serde_json::to_vec(&value)?;
     assert_eq!(
-        request::synthesize("application/json", &body).err(),
+        request::parse_synthesis_request("application/json", &body).err(),
         Some(http::Error::bad("unsupported_language"))
     );
     Ok(())

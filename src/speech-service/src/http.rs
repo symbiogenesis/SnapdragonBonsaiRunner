@@ -298,13 +298,15 @@ fn receive<'a>(
     }
     match kind {
         Kind::Canary => {
-            let samples = request::transcribe(&head.media, wire, samples)?;
+            let samples = request::decode_transcription_audio(&head.media, wire, samples)?;
             // PCM has been converted into separate reusable storage. The input
             // bytes are no longer needed during potentially long inference.
             recycle_wire(wire);
             Ok(Prepared::Transcribe(samples))
         }
-        Kind::QwenTts => request::synthesize(&head.media, wire).map(Prepared::Synthesize),
+        Kind::QwenTts => {
+            request::parse_synthesis_request(&head.media, wire).map(Prepared::Synthesize)
+        }
     }
 }
 

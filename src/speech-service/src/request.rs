@@ -7,7 +7,7 @@ use std::borrow::Cow;
 pub(super) enum Prepared<'a> {
     Health,
     Transcribe(&'a [f32]),
-    Synthesize(Speech<'a>),
+    Synthesize(SynthesisRequest<'a>),
 }
 
 impl Prepared<'_> {
@@ -33,7 +33,7 @@ impl Prepared<'_> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Speech<'a> {
+pub(super) struct SynthesisRequest<'a> {
     #[serde(borrow)]
     model: Cow<'a, str>,
     #[serde(borrow)]
@@ -46,10 +46,10 @@ pub(super) struct Speech<'a> {
     response_format: Cow<'a, str>,
 }
 
-struct SpeechObject;
+struct SynthesisRequestVisitor;
 
-impl<'de> serde::de::Visitor<'de> for SpeechObject {
-    type Value = Speech<'de>;
+impl<'de> serde::de::Visitor<'de> for SynthesisRequestVisitor {
+    type Value = SynthesisRequest<'de>;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a speech request object")
@@ -58,14 +58,14 @@ impl<'de> serde::de::Visitor<'de> for SpeechObject {
     fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         // Derived structs also accept positional arrays. Require named fields
         // while retaining duplicate detection and borrowing of unescaped text.
-        Speech::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        SynthesisRequest::deserialize(serde::de::value::MapAccessDeserializer::new(map))
     }
 }
 
 pub(super) fn validate_media(kind: Kind, media: &str) -> Result<(), Error> {
     match kind {
         Kind::Canary => {
-            let _ = boundary(media)?;
+            let _ = parse_multipart_boundary(media)?;
             Ok(())
         }
         Kind::QwenTts => {
@@ -80,10 +80,13 @@ pub(super) fn validate_media(kind: Kind, media: &str) -> Result<(), Error> {
     }
 }
 
-pub(super) fn synthesize<'a>(media: &str, bytes: &'a [u8]) -> Result<Speech<'a>, Error> {
+pub(super) fn parse_synthesis_request<'a>(
+    media: &str,
+    bytes: &'a [u8],
+) -> Result<SynthesisRequest<'a>, Error> {
     validate_media(Kind::QwenTts, media)?;
     let mut input = serde_json::Deserializer::from_slice(bytes);
-    let speech = serde::Deserializer::deserialize_map(&mut input, SpeechObject)
+    let speech = serde::Deserializer::deserialize_map(&mut input, SynthesisRequestVisitor)
         .map_err(|_| Error::bad("invalid_json"))?;
     input.end().map_err(|_| Error::bad("invalid_json"))?;
     if speech.model != TTS_MODEL {
@@ -95,32 +98,32 @@ pub(super) fn synthesize<'a>(media: &str, bytes: &'a [u8]) -> Result<Speech<'a>,
     if speech.language != "Auto" {
         return Err(Error::bad("unsupported_language"));
     }
-    if !text(&speech.input, 2048) {
+    if !is_valid_bounded_text(&speech.input, 2048) {
         return Err(Error::bad("text_limit"));
     }
-    if !text(&speech.voice_description, 1024) {
+    if !is_valid_bounded_text(&speech.voice_description, 1024) {
         return Err(Error::bad("voice_description_limit"));
     }
     Ok(speech)
 }
 
-pub(super) fn transcribe<'a>(
+pub(super) fn decode_transcription_audio<'a>(
     media: &str,
     bytes: &[u8],
     samples: &'a mut Vec<f32>,
 ) -> Result<&'a [f32], Error> {
     // Multipart errors must not leave samples from an earlier request visible.
     samples.clear();
-    wave::decode(multipart(media, bytes)?, samples)
+    wave::decode(multipart_audio_bytes(media, bytes)?, samples)
 }
 
-fn text(value: &str, limit: usize) -> bool {
+fn is_valid_bounded_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
         && !value.contains('\0')
         && value.chars().take(limit + 1).count() <= limit
 }
 
-fn boundary(media: &str) -> Result<&str, Error> {
+fn parse_multipart_boundary(media: &str) -> Result<&str, Error> {
     let (name, parameter) = media
         .split_once(';')
         .ok_or(Error::new(415, "unsupported_media_type"))?;
@@ -188,8 +191,8 @@ fn multipart_parts<'a>(bytes: &'a [u8], separator: &[u8]) -> Result<[Option<&'a 
     Ok(parts)
 }
 
-fn multipart<'a>(media: &str, body: &'a [u8]) -> Result<&'a [u8], Error> {
-    let boundary = boundary(media)?.as_bytes();
+fn multipart_audio_bytes<'a>(media: &str, body: &'a [u8]) -> Result<&'a [u8], Error> {
+    let boundary = parse_multipart_boundary(media)?.as_bytes();
     let sep_len = boundary.len() + 6;
     let mut separator_buf = [0_u8; 76];
     separator_buf[..4].copy_from_slice(b"\r\n--");
@@ -241,9 +244,9 @@ fn multipart<'a>(media: &str, body: &'a [u8]) -> Result<&'a [u8], Error> {
             }
         }
         let disposition = disposition.ok_or(Error::bad("invalid_multipart"))?;
-        let (name, filename) = disposition_field(disposition)?;
+        let (name, has_filename) = parse_disposition_field(disposition)?;
         if name == "file" {
-            if !filename
+            if !has_filename
                 || content_type.is_none_or(|value| {
                     ![
                         b"audio/wav".as_slice(),
@@ -255,7 +258,7 @@ fn multipart<'a>(media: &str, body: &'a [u8]) -> Result<&'a [u8], Error> {
             {
                 return Err(Error::bad("invalid_audio"));
             }
-        } else if filename || content_type.is_some() {
+        } else if has_filename || content_type.is_some() {
             return Err(Error::bad("invalid_multipart"));
         }
         let field_slot = match name {
@@ -277,7 +280,7 @@ fn multipart<'a>(media: &str, body: &'a [u8]) -> Result<&'a [u8], Error> {
     file.ok_or(Error::bad("invalid_audio"))
 }
 
-fn disposition_field(bytes: &[u8]) -> Result<(&str, bool), Error> {
+fn parse_disposition_field(bytes: &[u8]) -> Result<(&str, bool), Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::bad("invalid_multipart"))?;
     let value = text
         .strip_prefix("form-data;")
@@ -312,17 +315,18 @@ fn disposition_field(bytes: &[u8]) -> Result<(&str, bool), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cow, Error, TTS_MODEL, multipart, multipart_parts, split_bytes, synthesize, transcribe,
+        Cow, Error, TTS_MODEL, decode_transcription_audio, multipart_audio_bytes, multipart_parts,
+        parse_synthesis_request, split_bytes,
     };
 
     #[test]
     fn multipart_syntax_accepts_only_http_whitespace_and_preserves_unicode_filenames() {
         assert_eq!(
-            super::boundary("multipart/form-data\t; \tboundary=a\t"),
+            super::parse_multipart_boundary("multipart/form-data\t; \tboundary=a\t"),
             Ok("a")
         );
         assert_eq!(
-            super::disposition_field(
+            super::parse_disposition_field(
                 "form-data;\tname=\"file\"; \tfilename=\"雨🌱.wav\"".as_bytes()
             ),
             Ok(("file", true))
@@ -336,7 +340,7 @@ mod tests {
                 format!("multipart/form-data; boundary=a{whitespace}"),
             ] {
                 assert_eq!(
-                    super::boundary(&value),
+                    super::parse_multipart_boundary(&value),
                     Err(Error::new(415, "unsupported_media_type"))
                 );
             }
@@ -345,7 +349,7 @@ mod tests {
                 format!("form-data; name=\"file\";{whitespace}filename=\"clip.wav\""),
             ] {
                 assert_eq!(
-                    super::disposition_field(value.as_bytes()),
+                    super::parse_disposition_field(value.as_bytes()),
                     Err(Error::bad("invalid_multipart"))
                 );
             }
@@ -359,7 +363,7 @@ mod tests {
             "--a\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--a\r\nContent-Disposition: form-data; name=\"file\"; filename=\"雨🌱.wav\"\r\nContent-Type: audio/wav\r\n\r\naudio\r\n--a--\r\n",
             crate::ASR_MODEL
         );
-        assert_eq!(multipart(media, body.as_bytes())?, b"audio");
+        assert_eq!(multipart_audio_bytes(media, body.as_bytes())?, b"audio");
         for (name, value) in [
             ("Content-Disposition", "form-data; name=\"model\""),
             (
@@ -375,7 +379,7 @@ mod tests {
                 "invalid_multipart"
             };
             let valid = body.replacen(&line, &format!("{name}:\t {value} \t\r\n"), 1);
-            assert_eq!(multipart(media, valid.as_bytes())?, b"audio");
+            assert_eq!(multipart_audio_bytes(media, valid.as_bytes())?, b"audio");
             for whitespace in [
                 '\u{00a0}', '\u{2003}', '\u{0085}', '\u{000b}', '\u{000c}', '\r', '\n',
             ] {
@@ -385,7 +389,7 @@ mod tests {
                 ] {
                     let invalid = body.replacen(&line, &invalid_line, 1);
                     assert_eq!(
-                        multipart(media, invalid.as_bytes()).err(),
+                        multipart_audio_bytes(media, invalid.as_bytes()).err(),
                         Some(Error::bad(expected_error))
                     );
                 }
@@ -398,7 +402,8 @@ mod tests {
     fn failed_multipart_clears_previous_recognition_samples() {
         let mut samples = vec![0.5; 16];
         assert_eq!(
-            transcribe("multipart/form-data; boundary=a", b"invalid", &mut samples).err(),
+            decode_transcription_audio("multipart/form-data; boundary=a", b"invalid", &mut samples)
+                .err(),
             Some(Error::bad("invalid_multipart"))
         );
         assert_eq!(samples.len(), 0);
@@ -426,14 +431,14 @@ mod tests {
         for payload in [b"\r\n--a--\r\n\0".as_slice(), b"\0\r\n--a--"] {
             let body = multipart_wave(payload)?;
             assert_eq!(
-                transcribe(media, &body, &mut samples).err(),
+                decode_transcription_audio(media, &body, &mut samples).err(),
                 Some(Error::bad("invalid_multipart"))
             );
             assert_eq!(samples, Vec::<f32>::new());
             // A rejected MIME body must not poison the next request or expose
             // samples retained before the malformed upload.
             assert_eq!(
-                transcribe(media, &multipart_wave(b"\0\0")?, &mut samples)?,
+                decode_transcription_audio(media, &multipart_wave(b"\0\0")?, &mut samples)?,
                 &[0.0]
             );
         }
@@ -448,7 +453,7 @@ mod tests {
             b"xx--a--\r\n\0",
         ] {
             let body = multipart_wave(payload)?;
-            let file = multipart("multipart/form-data; boundary=a", &body)?;
+            let file = multipart_audio_bytes("multipart/form-data; boundary=a", &body)?;
             let offset = body.len() - payload.len() - 44 - b"\r\n--a--\r\n".len();
             assert_eq!(file.as_ptr(), body[offset..].as_ptr());
             assert_eq!(
@@ -464,7 +469,7 @@ mod tests {
         let bytes = format!(
             r#"{{"model":"{TTS_MODEL}","input":"Hello 🌱","voice_description":"Warm and clear.","language":"Auto","response_format":"wav"}}"#
         );
-        let speech = synthesize("application/json", bytes.as_bytes())?;
+        let speech = parse_synthesis_request("application/json", bytes.as_bytes())?;
         assert!(matches!(speech.model, Cow::Borrowed(_)));
         assert!(matches!(speech.input, Cow::Borrowed(_)));
         assert!(matches!(speech.voice_description, Cow::Borrowed(_)));
@@ -472,7 +477,7 @@ mod tests {
         assert!(matches!(speech.response_format, Cow::Borrowed(_)));
         assert_eq!(speech.input, "Hello 🌱");
         let escaped = bytes.replace("Hello 🌱", r"Hello \ud83c\udf31\n");
-        let speech = synthesize("application/json", escaped.as_bytes())?;
+        let speech = parse_synthesis_request("application/json", escaped.as_bytes())?;
         assert!(matches!(speech.input, Cow::Owned(_)));
         assert_eq!(speech.input, "Hello 🌱\n");
         Ok(())
@@ -516,7 +521,7 @@ mod tests {
         body.extend_from_slice(b"invalid headers\r\n--a--\r\n");
         assert!(body.len() < 1024 * 1024);
         assert_eq!(
-            multipart("multipart/form-data; boundary=a", &body).err(),
+            multipart_audio_bytes("multipart/form-data; boundary=a", &body).err(),
             Some(Error::bad("invalid_multipart"))
         );
         assert_eq!(
