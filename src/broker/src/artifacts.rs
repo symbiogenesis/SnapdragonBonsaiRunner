@@ -25,13 +25,6 @@ pub(crate) fn default_chunk_workers() -> usize {
 
 /// Verify an artifact against its exact byte length and SHA-256, using parallel
 /// chunked verification when a complete chunk manifest is provided.
-#[cfg_attr(
-    not(windows),
-    expect(
-        dead_code,
-        reason = "Used by Windows-only launcher guards in addition to verify_selected_model."
-    )
-)]
 pub(crate) fn verify_file_with_optional_chunks(
     path: &Path,
     bytes: u64,
@@ -49,7 +42,7 @@ pub(crate) fn verify_file_with_optional_chunks(
                 chunk_bytes,
                 chunk_sha256s: chunk_sha256s.to_vec(),
             };
-            VerifiedFile::verify_chunked_with(&spec, workers.max(1), &AtomicBool::new(false))
+            VerifiedFile::verify_chunked_with(&spec, workers, &AtomicBool::new(false))
         }
         (None, None) => VerifiedFile::verify(path, bytes, sha256),
         (Some(_), None) | (None, Some(_)) => Err(ArtifactError::Configuration),

@@ -15,7 +15,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use zip::ZipArchive;
 
@@ -95,8 +95,7 @@ pub struct RuntimeSpec {
 /// threshold, [`VerifiedFile::verify_chunked_with`] hashes every contiguous
 /// chunk across `0..bytes` in parallel via `chunk_sha256s` without running a
 /// redundant second sequential whole-file pass.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkedFileSpec {
     /// Target file path held stable for the guard's lifetime.
     pub path: PathBuf,
@@ -108,50 +107,6 @@ pub struct ChunkedFileSpec {
     pub chunk_bytes: usize,
     /// Locked lowercase SHA-256 digests covering every contiguous chunk in `0..bytes`.
     pub chunk_sha256s: Vec<String>,
-}
-
-/// Artifact identity specification for bounded multi-artifact parallel verification.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FileVerificationSpec {
-    /// Verify a file by exact byte length and whole-file lowercase SHA-256.
-    Whole {
-        /// Target file path held stable for the guard's lifetime.
-        path: PathBuf,
-        /// Locked exact file length in bytes.
-        bytes: u64,
-        /// Locked lowercase whole-file SHA-256.
-        sha256: String,
-    },
-    /// Verify a file by exact byte length and fixed-chunk SHA-256 manifest.
-    Chunked(ChunkedFileSpec),
-}
-
-impl FileVerificationSpec {
-    /// Construct a whole-file verification specification.
-    #[must_use]
-    pub fn whole(path: impl Into<PathBuf>, bytes: u64, sha256: impl Into<String>) -> Self {
-        Self::Whole {
-            path: path.into(),
-            bytes,
-            sha256: sha256.into(),
-        }
-    }
-
-    /// Construct a chunk-manifest verification specification.
-    #[must_use]
-    pub const fn chunked(spec: ChunkedFileSpec) -> Self {
-        Self::Chunked(spec)
-    }
-
-    /// Target file path to verify and lock.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        match self {
-            Self::Whole { path, .. } => path,
-            Self::Chunked(spec) => &spec.path,
-        }
-    }
 }
 
 /// Identity of one installed file established by verification or installation.
@@ -328,15 +283,6 @@ impl VerifiedFile {
         })
     }
 
-    /// Verify a file against its exact byte length and fixed-chunk SHA-256 manifest.
-    ///
-    /// # Errors
-    /// Rejects unsupported platforms, unsafe paths, invalid chunk manifests, and
-    /// identity drift.
-    pub fn verify_chunked(spec: &ChunkedFileSpec) -> Result<Self, ArtifactError> {
-        Self::verify_chunked_with(spec, default_chunk_workers(), &AtomicBool::new(false))
-    }
-
     /// Verify a file against a fixed-chunk SHA-256 manifest while retaining all
     /// ancestor and file deny-write/deny-delete locks.
     ///
@@ -355,14 +301,7 @@ impl VerifiedFile {
         workers: usize,
         cancel: &AtomicBool,
     ) -> Result<Self, ArtifactError> {
-        Self::verify_chunked_until(spec, workers, &|| cancel.load(Ordering::Acquire))
-    }
-
-    fn verify_chunked_until(
-        spec: &ChunkedFileSpec,
-        workers: usize,
-        is_cancelled: &(impl Fn() -> bool + Sync),
-    ) -> Result<Self, ArtifactError> {
+        let is_cancelled = || cancel.load(Ordering::Acquire);
         if is_cancelled() {
             return Err(ArtifactError::Cancelled);
         }
@@ -416,7 +355,7 @@ impl VerifiedFile {
                 spec.chunk_bytes,
                 &expected_chunk_digests,
                 workers,
-                is_cancelled,
+                &is_cancelled,
             ) {
                 Ok(Some(true)) => {
                     file.seek(SeekFrom::Start(0))
@@ -468,166 +407,6 @@ impl VerifiedFile {
     #[must_use]
     pub fn file(&self) -> Option<&File> {
         self._handles.last()
-    }
-}
-
-/// Verify multiple artifacts concurrently across up to four scoped OS worker
-/// threads while retaining deterministic input-ordered [`VerifiedFile`] guards.
-///
-/// Sets an internal `cancel_or_error` flag upon the first peer failure or
-/// external `cancel` signal so peer workers abort promptly at their next
-/// checkpoint. Any guards already opened before an error or cancellation are
-/// dropped before returning.
-///
-/// # Errors
-/// Returns `ArtifactError::Cancelled` when cancelled externally, or the earliest
-/// non-cancellation artifact error by input order (`0..specs.len()`).
-pub fn verify_files_bounded_parallel(
-    specs: &[FileVerificationSpec],
-    max_workers: usize,
-    cancel: &AtomicBool,
-) -> Result<Vec<VerifiedFile>, ArtifactError> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(ArtifactError::Cancelled);
-    }
-    if !cfg!(windows) {
-        return Err(ArtifactError::Configuration);
-    }
-    if specs.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let file_workers = max_workers.clamp(1, 4).min(specs.len());
-    #[cfg(windows)]
-    let chunk_workers =
-        (bonsai_windows_credentials::MAX_PARALLEL_HASH_WORKERS / file_workers).max(1);
-    #[cfg(not(windows))]
-    let chunk_workers = 1;
-
-    let next_index = AtomicUsize::new(0);
-    let cancel_or_error = AtomicBool::new(false);
-    let should_abort = || {
-        if cancel.load(Ordering::Acquire) {
-            cancel_or_error.store(true, Ordering::Release);
-            true
-        } else {
-            cancel_or_error.load(Ordering::Acquire)
-        }
-    };
-
-    let worker_task = || -> Vec<(usize, Result<VerifiedFile, ArtifactError>)> {
-        let mut local = Vec::with_capacity(specs.len().div_ceil(file_workers));
-        loop {
-            if should_abort() {
-                break;
-            }
-            let index = next_index.fetch_add(1, Ordering::Relaxed);
-            let Some(spec) = specs.get(index) else {
-                break;
-            };
-            let result = match spec {
-                FileVerificationSpec::Whole {
-                    path,
-                    bytes,
-                    sha256,
-                } => VerifiedFile::verify_with(path, *bytes, sha256, || {
-                    if should_abort() {
-                        Err(ArtifactError::Cancelled)
-                    } else {
-                        Ok(())
-                    }
-                }),
-                FileVerificationSpec::Chunked(chunked) => {
-                    VerifiedFile::verify_chunked_until(chunked, chunk_workers, &should_abort)
-                }
-            };
-            if result.is_err() {
-                cancel_or_error.store(true, Ordering::Release);
-                local.push((index, result));
-                break;
-            }
-            local.push((index, result));
-        }
-        local
-    };
-
-    let worker_results = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(file_workers - 1);
-        for worker_index in 1..file_workers {
-            if let Ok(handle) = std::thread::Builder::new()
-                .name(format!("artifact-verify-{worker_index}"))
-                .spawn_scoped(scope, &worker_task)
-            {
-                handles.push(handle);
-            }
-        }
-        let current = worker_task();
-        let mut results = Vec::with_capacity(handles.len() + 1);
-        results.push(current);
-        for handle in handles {
-            match handle.join() {
-                Ok(items) => results.push(items),
-                Err(_) => {
-                    cancel_or_error.store(true, Ordering::Release);
-                    // Ensure deterministic failure rather than ignoring a panicked worker.
-                    results.push(vec![(0, Err(ArtifactError::Configuration))]);
-                }
-            }
-        }
-        results
-    });
-
-    let mut ordered: Vec<Option<Result<VerifiedFile, ArtifactError>>> =
-        std::iter::repeat_with(|| None).take(specs.len()).collect();
-    let mut panic_fallback = false;
-    for worker_items in worker_results {
-        for (index, result) in worker_items {
-            if let Some(slot) = ordered.get_mut(index) {
-                if slot.is_none() {
-                    *slot = Some(result);
-                } else if matches!(result, Err(ArtifactError::Configuration)) {
-                    panic_fallback = true;
-                }
-            }
-        }
-    }
-
-    for entry in &ordered {
-        if let Some(Err(error)) = entry
-            && *error != ArtifactError::Cancelled
-        {
-            return Err(*error);
-        }
-    }
-    if panic_fallback {
-        return Err(ArtifactError::Configuration);
-    }
-    if cancel.load(Ordering::Acquire) {
-        return Err(ArtifactError::Cancelled);
-    }
-
-    let mut verified = Vec::with_capacity(specs.len());
-    for entry in ordered {
-        match entry {
-            Some(Ok(guard)) => verified.push(guard),
-            Some(Err(error)) => return Err(error),
-            None => return Err(ArtifactError::Cancelled),
-        }
-    }
-    Ok(verified)
-}
-
-fn default_chunk_workers() -> usize {
-    #[cfg(windows)]
-    {
-        std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(4)
-            .clamp(1, bonsai_windows_credentials::MAX_PARALLEL_HASH_WORKERS)
-    }
-    #[cfg(not(windows))]
-    {
-        1
     }
 }
 
