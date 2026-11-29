@@ -145,7 +145,7 @@ performance acceptance requires optimization while keeping enforcement intact.
 
 ## Technology selection
 
-[MXC ProcessContainer](https://github.com/microsoft/mxc/tree/v1.0.1) contains the
+[MXC ProcessContainer](https://github.com/microsoft/mxc/tree/v1.1.0) contains the
 pinned Windows ARM64 workers. Separate-kernel VM isolation is an independent
 future boundary requiring model sharing, transport, resource and teardown
 qualification; see [PLAN.md](../PLAN.md#optional-agents).
@@ -202,7 +202,7 @@ The owned-worker policy grants:
 Host-loopback permission reaches services on the host's non-loopback addresses,
 even with all-address egress-deny rules.
 It **does not enforce broker-only communication** or deny all other local services.
-The [versioned networking contract](https://github.com/microsoft/mxc/blob/v1.0.1/docs/backends/process-container/networking.md)
+The [versioned networking contract](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/networking.md)
 explains the coarse host-loopback grant. Retain numeric-loopback binding, bearer
 authentication, exact Host/routes and listener PID checks. A stricter boundary
 requires a separately proven brokered transport or accepted peer identity;
@@ -247,7 +247,7 @@ SDK backend dispatch, DACL augmentation, global loopback exemptions or weaker
 fallbacks. Host Firewall restrictions remain independent. The launcher's
 `--require-broker-pipe` flag binds to `BROKER_PIPE_RELEASE` (`0.1.34`).
 
-The supported [Rust V1 spawn API](https://github.com/microsoft/mxc/blob/v1.0.1/docs/api-reference/rust/v1/api.md)
+The supported [Rust V1 spawn API](https://github.com/microsoft/mxc/blob/v1.1.0/docs/api-reference/rust/v1/api.md)
 cannot accept Runner's existing Job and suspended-launch contract. The audited
 native boundary therefore uses the exact release's doc-hidden PSEC compatibility
 exports and generated FlatBuffer types to add the security-environment attribute
@@ -263,7 +263,7 @@ also bounds the environment's lifetime. No executor wrapper is mistaken for the
 model PID.
 
 Microsoft marks those compatibility exports as unsupported SDK interfaces in the
-[SDK boundary](https://github.com/microsoft/mxc/blob/v1.0.1/src/mxc-sdk/src/lib.rs).
+[SDK boundary](https://github.com/microsoft/mxc/blob/v1.1.0/src/mxc-sdk/src/lib.rs).
 This is explicit compatibility debt: review the encoder, ABI, dependencies and
 actual enforcement before changing either exact pin. Current-main documentation
 must not substitute for the shipped release's behavior. Prefer a supported

@@ -31,8 +31,11 @@ and target. All-target lockfile counts include foreign platforms; package counts
 not measure linked code, binary size, build cost or runtime speed. Cargo feature
 unification can broaden a dependency even when Runner disables its defaults.
 
-The required MXC ProcessContainer integration broadens the shared process boundary.
-Its lifecycle and validation policy cannot be removed to reduce dependency counts.
+MXC 1.1.0 supplies the required PSEC environment and schema APIs. Its default-free
+closure still includes full Tokio, URL/ICU, and ureq's bundled TLS roots. Runner's
+own HTTPS client continues to select Windows system trust. A narrower upstream
+ProcessContainer feature needs the same suspended launch and Job membership,
+handle, network and teardown semantics on X1 and X2.
 A separate supervisor or archive crate split needs demonstrated build/size benefit,
 reviewed ownership/IPC and unchanged containment. Native speech remains in separate
 executables with independently qualified model, cancellation and resource contracts.

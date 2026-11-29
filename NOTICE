@@ -5,8 +5,8 @@ Original project code, documentation, and configuration are licensed under
 the Apache License, Version 2.0. See LICENSE.
 
 Third-party material retains its original license and attribution. This
-project links Microsoft MXC's mxc-sdk 1.0.1 under the MIT License:
-https://github.com/microsoft/mxc/tree/v1.0.1
+project links Microsoft MXC's mxc-sdk 1.1.0 under the MIT License:
+https://github.com/microsoft/mxc/tree/v1.1.0
 Copyright (c) Microsoft Corporation. Its MIT permission terms are reproduced
 below; dependency-specific notices remain applicable.
 
