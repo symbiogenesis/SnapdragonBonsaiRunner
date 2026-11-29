@@ -10,7 +10,11 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 4_096;
-static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Strong"));
+static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::STRONG_FAMILY));
+static SEMIBOLD_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::SEMIBOLD_FAMILY));
+static ITALIC_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(fonts::ITALIC_FAMILY));
+static STRONG_ITALIC_FAMILY: LazyLock<Arc<str>> =
+    LazyLock::new(|| Arc::from(fonts::STRONG_ITALIC_FAMILY));
 
 fn strong_font_ready_id() -> egui::Id {
     egui::Id::unique("bonsai-strong-font-ready")
@@ -20,15 +24,63 @@ fn mark_strong_font_ready(ctx: &egui::Context, ready: bool) {
     ctx.data_mut(|data| data.insert_temp(strong_font_ready_id(), ready));
 }
 
-pub(super) fn strong_font(ctx: &egui::Context, size: f32) -> FontId {
+fn named_font_or_proportional(
+    ctx: &egui::Context,
+    family: &Arc<str>,
+    size: f32,
+) -> FontId {
     let ready = ctx
         .data(|data| data.get_temp::<bool>(strong_font_ready_id()))
         .unwrap_or(false);
     if ready {
-        FontId::new(size, egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)))
+        FontId::new(size, egui::FontFamily::Name(Arc::clone(family)))
     } else {
         FontId::proportional(size)
     }
+}
+
+pub(super) fn strong_font(ctx: &egui::Context, size: f32) -> FontId {
+    named_font_or_proportional(ctx, &STRONG_FAMILY, size)
+}
+
+#[allow(
+    dead_code,
+    reason = "Exposed alongside strong_font for medium-weight UI labels."
+)]
+pub(super) fn semibold_font(ctx: &egui::Context, size: f32) -> FontId {
+    named_font_or_proportional(ctx, &SEMIBOLD_FAMILY, size)
+}
+
+#[allow(
+    dead_code,
+    reason = "Exposed for true native italic labels across controls."
+)]
+pub(super) fn italic_font(ctx: &egui::Context, size: f32) -> FontId {
+    named_font_or_proportional(ctx, &ITALIC_FAMILY, size)
+}
+
+#[allow(
+    dead_code,
+    reason = "Exposed for true native bold-italic labels across controls."
+)]
+pub(super) fn strong_italic_font(ctx: &egui::Context, size: f32) -> FontId {
+    named_font_or_proportional(ctx, &STRONG_ITALIC_FAMILY, size)
+}
+
+pub(super) fn has_native_italics() -> bool {
+    fonts::has_native_italics()
+}
+
+pub(super) fn has_native_code_italic() -> bool {
+    fonts::has_native_code_italic()
+}
+
+#[allow(
+    dead_code,
+    reason = "Consumed by DirectWrite engine initialization."
+)]
+pub(super) fn loaded_font_set() -> &'static fonts::LoadedFontSet {
+    fonts::loaded_font_set()
 }
 
 pub(super) fn accent_color(visuals: &egui::Visuals) -> Color32 {
@@ -243,6 +295,9 @@ fn configure_style(ctx: &egui::Context) {
             .insert(egui::TextStyle::Button, FontId::proportional(14.0));
         style
             .text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(15.0));
+        style
+            .text_styles
             .insert(egui::TextStyle::Heading, strong_font(ctx, 19.0));
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 7.0);
@@ -454,6 +509,12 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
     visuals.widgets.hovered.fg_stroke.color = ink;
     visuals.widgets.active.fg_stroke.color = strong_ink;
     visuals.widgets.open.fg_stroke.color = ink;
+    visuals.text_options.font_hinting = true;
+    visuals.text_options.subpixel_binning = true;
+    visuals.text_options.color_transfer_function = match theme {
+        egui::Theme::Dark => egui::epaint::FontColorTransferFunction::Gamma(0.62),
+        egui::Theme::Light => egui::epaint::FontColorTransferFunction::Gamma(0.92),
+    };
     visuals
 }
 

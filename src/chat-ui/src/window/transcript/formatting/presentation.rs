@@ -1,5 +1,6 @@
 //! Native reading typography, independent of the offline parser's style hints.
 use super::egui;
+use crate::window::appearance;
 use std::{
     ops::Range,
     sync::{Arc, LazyLock},
@@ -7,7 +8,11 @@ use std::{
 
 pub(super) const CODE_BLOCK: &str = "Bonsai Code Block";
 static CODE_BLOCK_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(CODE_BLOCK));
+static CODE_ITALIC_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Code Italic"));
 static STRONG_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Strong"));
+static ITALIC_FAMILY: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("Bonsai Italic"));
+static STRONG_ITALIC_FAMILY: LazyLock<Arc<str>> =
+    LazyLock::new(|| Arc::from("Bonsai Strong Italic"));
 
 fn block_code(format: &egui::TextFormat) -> bool {
     matches!(&format.font_id.family, egui::FontFamily::Name(name) if name.as_ref() == CODE_BLOCK)
@@ -59,10 +64,10 @@ pub(super) fn visit_runs(
 }
 
 pub(super) fn body_format(size: f32, visuals: &egui::Visuals) -> egui::TextFormat {
-    egui::TextFormat {
-        line_height: Some(size * 1.55),
-        ..egui::TextFormat::simple(egui::FontId::proportional(size), visuals.text_color())
-    }
+    let mut format = egui::TextFormat::simple(egui::FontId::proportional(size), visuals.text_color());
+    format.line_height = Some(size * 1.55);
+    format.coords.push(b"opsz", size.clamp(8.0, 36.0));
+    format
 }
 
 pub(super) fn text_format(
@@ -71,17 +76,49 @@ pub(super) fn text_format(
     visuals: &egui::Visuals,
 ) -> egui::TextFormat {
     let strong = span.is_strong();
+    let italic = span.is_italic();
     let code_block = span.is_code_block();
     let code = code_block || span.is_code();
     let font_size = f32::from(span.size()) * (size / 16.0);
-    let family = if code_block {
-        egui::FontFamily::Name(Arc::clone(&CODE_BLOCK_FAMILY))
+    let native_italics = appearance::has_native_italics();
+    let native_code_italic = appearance::has_native_code_italic();
+    let (family, synthetic_italics) = if code_block {
+        if italic && native_code_italic {
+            (
+                egui::FontFamily::Name(Arc::clone(&CODE_ITALIC_FAMILY)),
+                false,
+            )
+        } else {
+            (egui::FontFamily::Name(Arc::clone(&CODE_BLOCK_FAMILY)), italic)
+        }
     } else if code {
-        egui::FontFamily::Monospace
+        if italic && native_code_italic {
+            (
+                egui::FontFamily::Name(Arc::clone(&CODE_ITALIC_FAMILY)),
+                false,
+            )
+        } else {
+            (egui::FontFamily::Monospace, italic)
+        }
+    } else if strong && italic {
+        if native_italics {
+            (
+                egui::FontFamily::Name(Arc::clone(&STRONG_ITALIC_FAMILY)),
+                false,
+            )
+        } else {
+            (egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)), true)
+        }
     } else if strong {
-        egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY))
+        (egui::FontFamily::Name(Arc::clone(&STRONG_FAMILY)), false)
+    } else if italic {
+        if native_italics {
+            (egui::FontFamily::Name(Arc::clone(&ITALIC_FAMILY)), false)
+        } else {
+            (egui::FontFamily::Proportional, true)
+        }
     } else {
-        egui::FontFamily::Proportional
+        (egui::FontFamily::Proportional, false)
     };
     let color = if strong {
         visuals.strong_text_color()
@@ -89,6 +126,21 @@ pub(super) fn text_format(
         visuals.text_color()
     };
     let mut format = egui::TextFormat::simple(egui::FontId::new(font_size, family), color);
+    if !code {
+        format.coords.push(b"opsz", font_size.clamp(8.0, 36.0));
+        if span.size() >= 19 {
+            let factor = if span.size() >= 28 {
+                -0.02
+            } else if span.size() >= 24 {
+                -0.015
+            } else if span.size() >= 21 {
+                -0.01
+            } else {
+                -0.005
+            };
+            format.extra_letter_spacing = font_size * factor;
+        }
+    }
     format.background = if code && !code_block {
         visuals.code_bg_color
     } else {
@@ -102,7 +154,7 @@ pub(super) fn text_format(
     } else {
         size * 1.55
     });
-    format.italics = span.is_italic();
+    format.italics = synthetic_italics;
     if span.is_strike() {
         format.strikethrough = egui::Stroke::new(1.0, color);
     }

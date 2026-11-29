@@ -32,9 +32,17 @@ fn markdown_renders_native_headings_emphasis_and_literal_code() {
     );
     assert!(
         format_at(&layout.job, "Heading")
-            .is_some_and(|format| format.font_id.size.to_bits() == 28.0_f32.to_bits())
+            .is_some_and(|format| format.font_id.size.to_bits() == 28.0_f32.to_bits()
+                && format.extra_letter_spacing < 0.0)
     );
-    assert!(format_at(&layout.job, "emphasis").is_some_and(|format| format.italics));
+    if crate::window::appearance::has_native_italics() {
+        assert!(format_at(&layout.job, "emphasis").is_some_and(|format| {
+            format.font_id.family == egui::FontFamily::Name("Bonsai Italic".into())
+                && !format.italics
+        }));
+    } else {
+        assert!(format_at(&layout.job, "emphasis").is_some_and(|format| format.italics));
+    }
     assert!(
         format_at(&layout.job, "obsolete").is_some_and(|format| format.strikethrough.width > 0.0)
     );
@@ -67,15 +75,35 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
                 &[],
                 Some((&parsed, source.len())),
             );
+            let native_italics = crate::window::appearance::has_native_italics();
             for needle in ["Heading", "bold", "both"] {
                 let format = format_at(&layout.job, needle).ok_or("Missing styled text")?;
+                let expected_family = if needle == "both" && native_italics {
+                    "Bonsai Strong Italic"
+                } else {
+                    "Bonsai Strong"
+                };
                 assert_eq!(
                     format.font_id.family,
-                    egui::FontFamily::Name("Bonsai Strong".into())
+                    egui::FontFamily::Name(expected_family.into())
                 );
                 assert_eq!(format.color, visuals.strong_text_color());
+                assert!(
+                    format
+                        .coords
+                        .as_ref()
+                        .iter()
+                        .any(|(tag, val)| tag == &egui::epaint::text::Tag::new_checked(b"opsz").unwrap_or_default() && *val > 0.0)
+                );
             }
-            assert!(format_at(&layout.job, "both").is_some_and(|format| format.italics));
+            assert!(
+                format_at(&layout.job, "Heading")
+                    .is_some_and(|format| format.extra_letter_spacing < 0.0)
+            );
+            assert!(
+                format_at(&layout.job, "both")
+                    .is_some_and(|format| format.italics == !native_italics)
+            );
             assert_eq!(
                 format_at(&layout.job, "Heading").map(|format| format.font_id.size),
                 Some(size * 1.5)
