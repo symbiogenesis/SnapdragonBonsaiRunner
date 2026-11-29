@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 # Shared native release entry adapter. Importing performs no work.
 Set-StrictMode -Version Latest
-function Assert-RepositoryGitHooks([string]$RepositoryRoot) {
+function Initialize-RepositoryGitHooks([string]$RepositoryRoot) {
     if ($env:CI -or $env:GITHUB_ACTIONS) { return }
     if (-not (Test-Path -LiteralPath (Join-Path $RepositoryRoot '.githooks/pre-push') -PathType Leaf)) { return }
     if (-not (Test-Path -LiteralPath (Join-Path $RepositoryRoot '.git'))) { return }
@@ -23,7 +23,7 @@ function Assert-RepositoryGitHooks([string]$RepositoryRoot) {
     }
 }
 function Get-ReleaseToolchain([string]$RepositoryRoot) {
-    Assert-RepositoryGitHooks $RepositoryRoot
+    Initialize-RepositoryGitHooks $RepositoryRoot
     # Cargo's manifest path does not select rustup's compiler outside the checkout.
     $toolchain = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'rust-toolchain.toml') -Raw
     $channel = [regex]::Match($toolchain, '(?m)^channel\s*=\s*"(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})"\s*$').Groups[1].Value

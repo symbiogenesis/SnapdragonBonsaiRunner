@@ -4,7 +4,7 @@
 param([ValidateSet('create','verify')][string]$Operation='verify', [string]$PackageDirectory, [string]$SourceId, [string]$HostId, [string]$Compiler)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-function Get-CiExecutableDigest([string]$Path) {
+function Get-CiExecutableSha256([string]$Path) {
     $stream=[IO.File]::OpenRead($Path)
     try {
         $reader=[IO.BinaryReader]::new($stream,[Text.Encoding]::UTF8,$true)
@@ -30,33 +30,33 @@ function Read-CiCacheReceipt([string]$Path) {
     } finally { $document.Dispose() }
     return $raw | ConvertFrom-Json -AsHashtable
 }
-function Test-CiCache([string]$Package, [string]$Source, [string]$HostIdentity) {
-    if ($Source -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact SHA-256 source identity is required.' }
-    if (-not $HostIdentity -or $HostIdentity.Trim() -cne $HostIdentity -or $HostIdentity.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'An exact hosted image/OS identity is required.' }
-    $receipt=Read-CiCacheReceipt (Join-Path $Package 'receipt.json')
-    if ($receipt.sourceId -cne $Source -or $receipt.hostId -cne $HostIdentity -or $receipt.toolchain -cne 'nightly-2026-11-29-aarch64-pc-windows-msvc') { throw 'The CI bootstrap receipt has different build inputs.' }
+function Resolve-CachedCiExecutable([string]$PackageDirectory, [string]$SourceId, [string]$HostId) {
+    if ($SourceId -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact SHA-256 source identity is required.' }
+    if (-not $HostId -or $HostId.Trim() -cne $HostId -or $HostId.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'An exact hosted image/OS identity is required.' }
+    $receipt=Read-CiCacheReceipt (Join-Path $PackageDirectory 'receipt.json')
+    if ($receipt.sourceId -cne $SourceId -or $receipt.hostId -cne $HostId -or $receipt.toolchain -cne 'nightly-2026-11-29-aarch64-pc-windows-msvc') { throw 'The CI bootstrap receipt has different build inputs.' }
     if ($receipt.compiler -isnot [string] -or 'host: aarch64-pc-windows-msvc' -cnotin ($receipt.compiler -split '\r?\n')) { throw 'The CI bootstrap compiler identity has a different native host.' }
     if ($receipt.sha256 -isnot [string] -or $receipt.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'The CI bootstrap receipt has an invalid executable digest.' }
-    $executable=Join-Path $Package 'bonsai-ci.exe'
-    if ((Get-CiExecutableDigest $executable) -cne $receipt.sha256) { throw 'The CI bootstrap executable digest differs from its receipt.' }
+    $executable=Join-Path $PackageDirectory 'bonsai-ci.exe'
+    if ((Get-CiExecutableSha256 $executable) -cne $receipt.sha256) { throw 'The CI bootstrap executable digest differs from its receipt.' }
     return $executable
 }
-function New-CiCacheReceipt([string]$Package, [string]$Source, [string]$HostIdentity, [string]$CompilerIdentity) {
-    if ($Source -cnotmatch '^[a-f0-9]{64}$' -or -not $HostIdentity -or $HostIdentity.Trim() -cne $HostIdentity -or $HostIdentity.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'Exact source and hosted image identities are required.' }
-    $receipt=@{schemaVersion=1; sourceId=$Source; hostId=$HostIdentity; toolchain='nightly-2026-11-29-aarch64-pc-windows-msvc'; compiler=$CompilerIdentity; sha256=(Get-CiExecutableDigest (Join-Path $Package 'bonsai-ci.exe'))}
-    $receiptPath=Join-Path $Package 'receipt.json'
-    $partialPath=Join-Path $Package ('receipt.'+[guid]::NewGuid().ToString('N')+'.partial')
+function New-CiCacheReceipt([string]$PackageDirectory, [string]$SourceId, [string]$HostId, [string]$CompilerIdentity) {
+    if ($SourceId -cnotmatch '^[a-f0-9]{64}$' -or -not $HostId -or $HostId.Trim() -cne $HostId -or $HostId.IndexOfAny([char[]]"`r`n`0") -ge 0) { throw 'Exact source and hosted image identities are required.' }
+    $receipt=@{schemaVersion=1; sourceId=$SourceId; hostId=$HostId; toolchain='nightly-2026-11-29-aarch64-pc-windows-msvc'; compiler=$CompilerIdentity; sha256=(Get-CiExecutableSha256 (Join-Path $PackageDirectory 'bonsai-ci.exe'))}
+    $receiptPath=Join-Path $PackageDirectory 'receipt.json'
+    $partialPath=Join-Path $PackageDirectory ('receipt.'+[guid]::NewGuid().ToString('N')+'.partial')
     try {
         [IO.File]::WriteAllText($partialPath,($receipt | ConvertTo-Json)+"`n",[Text.UTF8Encoding]::new($false))
         [IO.File]::Move($partialPath,$receiptPath,$true)
     } finally {
         if ([IO.File]::Exists($partialPath)) { [IO.File]::Delete($partialPath) }
     }
-    return Test-CiCache $Package $Source $HostIdentity
+    return Resolve-CachedCiExecutable $PackageDirectory $SourceId $HostId
 }
 if ($MyInvocation.InvocationName -ne '.') {
     try {
         if ($Operation -ceq 'create') { if (-not $Compiler) { throw 'Receipt creation requires the native compiler identity.' }; New-CiCacheReceipt $PackageDirectory $SourceId $HostId ([IO.File]::ReadAllText($Compiler)) }
-        else { Test-CiCache $PackageDirectory $SourceId $HostId }
+        else { Resolve-CachedCiExecutable $PackageDirectory $SourceId $HostId }
     } catch { [Console]::Error.WriteLine("CI bootstrap verification failed: $_"); exit 1 }
 }
