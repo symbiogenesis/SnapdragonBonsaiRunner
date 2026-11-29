@@ -107,6 +107,29 @@ fn thinking_popup_has_only_two_controls_inside_minimum_and_wide_windows() {
 }
 
 #[test]
+fn thinking_popup_shows_brain_icon_at_top_left_header() {
+    for size in [[480.0, 480.0], [620.0, 640.0], [1180.0, 860.0]] {
+        let mut chat = harness(size, false);
+        open_thinking(&mut chat);
+        let popup = chat.get_by_label("Thinking options");
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let heading = popup
+            .get_by_role_and_label(egui::Role::Label, "Thinking")
+            .rect();
+        let subtitle = popup
+            .get_by_role_and_label(egui::Role::Label, "For this conversation")
+            .rect();
+        assert!(bounds.contains_rect(heading));
+        assert!(bounds.contains_rect(subtitle));
+        assert!(heading.bottom() <= subtitle.top() + 2.0);
+        assert!(
+            heading.left() >= subtitle.left() + 20.0,
+            "expected top-left brain icon slot before Thinking heading at {size:?}: heading={heading:?}, subtitle={subtitle:?}"
+        );
+    }
+}
+
+#[test]
 fn thinking_popup_changes_are_saved_only_for_the_selected_conversation() {
     let mut chat = harness([620.0, 640.0], false);
     let original = chat.state().app.active_conversation;

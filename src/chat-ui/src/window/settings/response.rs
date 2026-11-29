@@ -42,7 +42,17 @@ impl State {
             )
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.label(controls::strong_text(ui, "Thinking", 16.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::empty());
+                    super::super::icons::paint_brain(
+                        ui,
+                        icon_rect,
+                        ui.visuals().strong_text_color(),
+                    );
+                    ui.label(controls::strong_text(ui, "Thinking", 16.0));
+                });
                 ui.label(RichText::new("For this conversation").small().weak());
                 ui.add_space(10.0);
                 ui.separator();
