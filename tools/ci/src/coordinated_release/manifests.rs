@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use serde::Deserialize;
 use toml_edit::{Document, Item, TableLike};
@@ -207,8 +208,14 @@ pub(super) fn plan(
     prism_base: String,
     runner_base: String,
 ) -> Result<ReleasePlan, String> {
-    let prism_metadata = Metadata::read(prism)?;
-    let runner_metadata = Metadata::read(runner)?;
+    let (prism_metadata, runner_metadata) = thread::scope(|scope| {
+        let prism_metadata = scope.spawn(|| Metadata::read(prism));
+        let runner_metadata = Metadata::read(runner);
+        let prism_metadata = prism_metadata
+            .join()
+            .map_err(|_| "Prism workspace discovery stopped unexpectedly")??;
+        Ok::<_, String>((prism_metadata, runner_metadata?))
+    })?;
     let crates = ordered_crates(&prism_metadata)?;
     let prism_version = crates
         .iter()
@@ -313,6 +320,7 @@ fn rewrite(document: Document<String>, mut edits: Vec<Edit>) -> Result<String, S
 fn edit_dependency_group(
     group: &dyn TableLike,
     versions: &BTreeMap<&str, &str>,
+    include_paths: bool,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     for (name, item) in group.iter() {
@@ -325,6 +333,7 @@ fn edit_dependency_group(
         };
         let version = if let Some(settings) = settings {
             if settings.get("git").is_some()
+                || (!include_paths && settings.get("path").is_some())
                 || settings
                     .get("registry")
                     .and_then(Item::as_str)
@@ -348,6 +357,7 @@ fn edit_dependency_group(
 fn edit_dependencies(
     document: &Document<String>,
     versions: &BTreeMap<&str, &str>,
+    include_paths: bool,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     let root: &dyn TableLike = document.as_table();
@@ -358,13 +368,13 @@ fn edit_dependencies(
     for scope in std::iter::once(root).chain(targets) {
         for group in DEPENDENCY_GROUPS {
             if let Some(group) = table(scope, group) {
-                edit_dependency_group(group, versions, edits)?;
+                edit_dependency_group(group, versions, include_paths, edits)?;
             }
         }
     }
     for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
         if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
-            edit_dependency_group(group, versions, edits)?;
+            edit_dependency_group(group, versions, include_paths, edits)?;
         }
     }
     Ok(())
@@ -448,7 +458,7 @@ fn prism_updates(
         {
             edit_package(&document, true, old, new, &mut edits)?;
         }
-        edit_dependencies(&document, &versions, &mut edits)?;
+        edit_dependencies(&document, &versions, true, &mut edits)?;
         if !edits.is_empty() {
             updates.insert(manifest, rewrite(document, edits)?);
         }
@@ -473,7 +483,7 @@ fn runner_updates(
             }
             edit_value(item, current, &plan.runner_version, &mut edits)?;
         }
-        edit_dependencies(&document, &versions, &mut edits)?;
+        edit_dependencies(&document, &versions, false, &mut edits)?;
         if !edits.is_empty() {
             updates.insert(manifest, rewrite(document, edits)?);
         }
@@ -521,6 +531,7 @@ mod tests {
         edit_dependencies(
             &document,
             &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
+            true,
             &mut edits,
         )?;
         assert_eq!(edits.len(), 3);
@@ -530,6 +541,29 @@ mod tests {
                 .replace("'0.1.9' # release", "'0.1.10' # release")
                 .replace("\"=0.1.9\"", "\"=0.1.10\"")
                 .replace("'0.1.9' # pin", "'=0.1.10' # pin")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runner_repins_registry_dependencies_and_retains_local_forks() -> Result<(), String> {
+        let original = concat!(
+            "[dependencies]\n",
+            "bonsai-ternary = '=0.1.9'\n",
+            "fork = { package = 'bonsai-ternary', path = 'fork', version = '=0.1.9' }\n",
+        );
+        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let mut edits = Vec::new();
+        edit_dependencies(
+            &document,
+            &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
+            false,
+            &mut edits,
+        )?;
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            rewrite(document, edits)?,
+            original.replace("bonsai-ternary = '=0.1.9'", "bonsai-ternary = '=0.1.10'")
         );
         Ok(())
     }
