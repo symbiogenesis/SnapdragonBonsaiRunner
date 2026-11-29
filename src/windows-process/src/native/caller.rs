@@ -28,7 +28,7 @@ pub(crate) fn identity() -> io::Result<(u32, u64)> {
     }
     let id = u32::try_from(info.InheritedFromUniqueProcessId)
         .map_err(|_| super::invalid("Caller parent PID exceeds 32-bit range."))?;
-    let creation = super::process_creation_time(id)?;
+    let creation = super::process_creation_file_time(id)?;
     let own_creation = super::current_creation_time()?;
     if creation > own_creation {
         return Err(super::invalid("The original caller PID has been reused."));

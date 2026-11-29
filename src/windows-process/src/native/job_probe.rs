@@ -16,7 +16,7 @@ pub(super) fn observe(process: &super::NativeProcess) -> String {
     let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     // SAFETY: The exact live Job and correctly sized writable native structure
     // remain owned for the complete synchronous query; no pointers escape.
-    let accounting_result = super::check(unsafe {
+    let accounting_result = super::check_win32_bool(unsafe {
         QueryInformationJobObject(
             process.job.as_raw_handle(),
             JobObjectBasicAccountingInformation,
@@ -118,7 +118,9 @@ fn retained_members(process: &super::NativeProcess) -> io::Result<Vec<(u32, u32)
         }
         let mut exit_code = 0;
         // SAFETY: The same retained handle and writable DWORD remain live.
-        super::check(unsafe { GetExitCodeProcess(handle.as_raw_handle(), &raw mut exit_code) })?;
+        super::check_win32_bool(unsafe {
+            GetExitCodeProcess(handle.as_raw_handle(), &raw mut exit_code)
+        })?;
         members.push((id, exit_code));
     }
     Ok(members)

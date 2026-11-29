@@ -61,7 +61,7 @@ pub(super) fn verify(file: &File, filename: &[u16]) -> io::Result<crate::Authent
     let subsystem = DRIVER_ACTION_VERIFY;
     let algorithm = windows_sys::core::w!("SHA256");
     // SAFETY: The output is writable; static algorithm and subsystem inputs remain live.
-    super::super::check(unsafe {
+    super::super::check_win32_bool(unsafe {
         CryptCATAdminAcquireContext2(
             &raw mut admin,
             &raw const subsystem,
@@ -75,7 +75,7 @@ pub(super) fn verify(file: &File, filename: &[u16]) -> io::Result<crate::Authent
     let mut hash_bytes = 64_u32;
     // SAFETY: The retained file and catalog context are live; the destination has
     // exactly the declared writable capacity and the API is synchronous.
-    super::super::check(unsafe {
+    super::super::check_win32_bool(unsafe {
         CryptCATAdminCalcHashFromFileHandle2(
             admin.0,
             file.as_raw_handle(),
@@ -142,7 +142,7 @@ fn verify_catalog_member(
         ..CATALOG_INFO::default()
     };
     // SAFETY: The selected catalog remains owned; info is correctly sized and writable.
-    super::super::check(unsafe {
+    super::super::check_win32_bool(unsafe {
         CryptCATCatalogInfoFromContext(catalog_context, &raw mut info, 0)
     })?;
     if !info.wszCatalogFile.contains(&0) {

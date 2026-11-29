@@ -384,7 +384,7 @@ impl ParentProcess {
     }
 }
 
-pub(super) fn process_creation_time(id: u32) -> io::Result<u64> {
+pub(super) fn process_creation_file_time(id: u32) -> io::Result<u64> {
     if id == 0 {
         return Err(invalid("Process identity must be nonzero."));
     }
@@ -410,7 +410,7 @@ fn creation_file_time_raw(handle: RawHandle) -> io::Result<u64> {
     let mut user = FILETIME::default();
     // SAFETY: The queried handle is live; all four output FILETIMEs are
     // independently allocated writable values for this synchronous call.
-    check(unsafe {
+    check_win32_bool(unsafe {
         GetProcessTimes(
             handle,
             &raw mut creation,
@@ -429,7 +429,7 @@ mod parent_tests {
     use std::process::{Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{ParentProcess, process_creation_time};
+    use super::{ParentProcess, process_creation_file_time};
 
     #[test]
     fn retained_parent_identity_rejects_mismatch_and_observes_exit() -> io::Result<()> {
@@ -451,7 +451,7 @@ mod parent_tests {
             .stderr(Stdio::null())
             .spawn()?;
         let result = (|| {
-            let identity = process_creation_time(child.id())?;
+            let identity = process_creation_file_time(child.id())?;
             if ParentProcess::open(child.id(), identity + 1).is_ok() {
                 return Err(io::Error::other("reused process identity accepted"));
             }
@@ -518,7 +518,7 @@ impl InheritableReadOnlySection {
         // SAFETY: Both process handles are the borrowed current-process pseudo handle,
         // `section` is a live owned handle, `inheritable` is writable local storage, and
         // desired access attenuates the inheritable duplicate to read/query rights only.
-        check(unsafe {
+        check_win32_bool(unsafe {
             DuplicateHandle(
                 current,
                 section.as_raw_handle(),
@@ -829,7 +829,7 @@ impl NativeProcess {
         // complete double-NUL-terminated UTF-16 environment block stays allocated;
         // null inherits unchanged. Both process/thread handles are noninheritable,
         // and no breakaway is enabled.
-        check(unsafe {
+        check_win32_bool(unsafe {
             CreateProcessW(
                 executable.as_ptr(),
                 command.as_mut_ptr(),
@@ -1003,7 +1003,9 @@ impl NativeProcess {
             WAIT_OBJECT_0 => {
                 let mut code = 0;
                 // SAFETY: Process handle and writable u32 remain live for the call.
-                check(unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code) })?;
+                check_win32_bool(unsafe {
+                    GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code)
+                })?;
                 Ok(Some(code))
             }
             WAIT_FAILED => Err(io::Error::last_os_error()),
@@ -1015,7 +1017,7 @@ impl NativeProcess {
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: The owned Job handle remains live. The class matches the
         // initialized writable structure and exact byte count; no pointer is retained.
-        check(unsafe {
+        check_win32_bool(unsafe {
             QueryInformationJobObject(
                 self.job.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
@@ -1046,7 +1048,7 @@ impl NativeProcess {
         let members = self.members();
         // SAFETY: This owned/live Job has termination rights and contains only
         // processes atomically assigned by this owner and their descendants.
-        check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })?;
+        check_win32_bool(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })?;
         let timed_out = || {
             io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -1142,7 +1144,7 @@ impl NativeProcess {
                         let mut belongs = 0;
                         // SAFETY: Both process and Job handles remain owned;
                         // the writable BOOL lives through this synchronous query.
-                        check(unsafe {
+                        check_win32_bool(unsafe {
                             IsProcessInJob(
                                 handle.as_raw_handle(),
                                 self.job.as_raw_handle(),
@@ -1175,7 +1177,7 @@ impl NativeProcess {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // SAFETY: The owned/live Job, information class, writable structure and
         // exact structure size agree; optional output size is null.
-        check(unsafe {
+        check_win32_bool(unsafe {
             QueryInformationJobObject(
                 self.job.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
@@ -1194,7 +1196,7 @@ impl NativeProcess {
         };
         // SAFETY: EX extends the documented base counters structure; the pointer
         // is aligned, writable and accompanied by its full extended byte size.
-        check(unsafe {
+        check_win32_bool(unsafe {
             K32GetProcessMemoryInfo(
                 self.process.as_raw_handle(),
                 (&raw mut counters).cast(),
@@ -1212,7 +1214,7 @@ impl NativeProcess {
 fn process_in_job(process: &OwnedHandle, job: &OwnedHandle) -> io::Result<bool> {
     let mut member = 0;
     // SAFETY: Both uniquely retained handles remain live, and member is writable.
-    check(unsafe {
+    check_win32_bool(unsafe {
         IsProcessInJob(
             process.as_raw_handle(),
             job.as_raw_handle(),
@@ -1233,7 +1235,7 @@ fn require_mitigation(
     let mut flags = 0_u32;
     // SAFETY: This retained process permits queries; the selected policies use
     // one DWORD Flags union, and the exact writable size is supplied.
-    check(unsafe {
+    check_win32_bool(unsafe {
         GetProcessMitigationPolicy(
             process.as_raw_handle(),
             policy,
@@ -1286,13 +1288,15 @@ fn verify_appcontainer_and_folder(process: &OwnedHandle) -> io::Result<Option<Pa
 
     let mut raw_token = null_mut();
     // SAFETY: Retained process handle stays live; writable token slot is local.
-    check(unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &raw mut raw_token) })?;
+    check_win32_bool(unsafe {
+        OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &raw mut raw_token)
+    })?;
     let token = owned(raw_token)?;
 
     let mut is_appcontainer = 0_u32;
     let mut returned = 0_u32;
     // SAFETY: Token is opened for TOKEN_QUERY; TokenIsAppContainer returns one DWORD.
-    check(unsafe {
+    check_win32_bool(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
             TokenIsAppContainer,
@@ -1336,7 +1340,7 @@ fn verify_appcontainer_and_folder(process: &OwnedHandle) -> io::Result<Option<Pa
     let buffer_bytes = u32::try_from(size_of_val(storage.as_slice()))
         .map_err(|_| invalid("AppContainer SID buffer overflow"))?;
     // SAFETY: `storage` is 8-byte aligned and writable for `buffer_bytes`.
-    check(unsafe {
+    check_win32_bool(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
             TokenAppContainerSid,
@@ -1367,7 +1371,7 @@ fn verify_appcontainer_and_folder(process: &OwnedHandle) -> io::Result<Option<Pa
 
     let mut sid_wide: *mut u16 = null_mut();
     // SAFETY: `info.TokenAppContainer` points into live `storage`; `sid_wide` is writable.
-    check(unsafe { ConvertSidToStringSidW(info.TokenAppContainer, &raw mut sid_wide) })?;
+    check_win32_bool(unsafe { ConvertSidToStringSidW(info.TokenAppContainer, &raw mut sid_wide) })?;
     let sid_wide = LocalAllocString(sid_wide);
     if sid_wide.0.is_null() {
         return Err(io::Error::new(
@@ -1423,7 +1427,9 @@ fn resume_owned(
     if assigned {
         // SAFETY: The retained root was requested suspended and has not been
         // resumed by this owner. The live Job already has its complete limits.
-        check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) })?;
+        check_win32_bool(unsafe {
+            AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle())
+        })?;
         if !process_in_job(process, job)? {
             return Err(io::Error::other("worker did not enter its required Job"));
         }
@@ -1568,7 +1574,7 @@ fn query_memory_status() -> io::Result<MEMORYSTATUSEX> {
     };
     // SAFETY: The initialized structure has the exact advertised size, is live
     // and writable for this call, and the API retains no pointer.
-    check(unsafe { GlobalMemoryStatusEx(&raw mut status) })?;
+    check_win32_bool(unsafe { GlobalMemoryStatusEx(&raw mut status) })?;
     Ok(status)
 }
 
@@ -1784,7 +1790,7 @@ fn anonymous_pipe(child_reads: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
     // SAFETY: Both writable HANDLE slots and the readable security attributes
     // live through the call. Success creates exactly two distinct owned handles.
     // The finite buffer supplies backpressure; message bounds remain caller policy.
-    check(unsafe {
+    check_win32_bool(unsafe {
         CreatePipe(
             &raw mut reader,
             &raw mut writer,
@@ -1797,7 +1803,9 @@ fn anonymous_pipe(child_reads: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
     let parent = if child_reads { &writer } else { &reader };
     // SAFETY: The parent endpoint remains owned/live. Clearing inheritance before
     // launch keeps it outside both ordinary inheritance and the explicit list.
-    check(unsafe { SetHandleInformation(parent.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) })?;
+    check_win32_bool(unsafe {
+        SetHandleInformation(parent.as_raw_handle(), HANDLE_FLAG_INHERIT, 0)
+    })?;
     Ok((reader, writer))
 }
 
@@ -1817,7 +1825,9 @@ mod pipe_tests {
                 let mut flags = 0;
                 // SAFETY: The borrowed endpoint is live and the writable flag
                 // slot remains valid throughout the synchronous native query.
-                check(unsafe { GetHandleInformation(handle.as_raw_handle(), &raw mut flags) })?;
+                check_win32_bool(unsafe {
+                    GetHandleInformation(handle.as_raw_handle(), &raw mut flags)
+                })?;
                 assert_eq!(flags & HANDLE_FLAG_INHERIT != 0, inherited);
             }
             let mut writer = std::fs::File::from(writer);
@@ -1952,7 +1962,7 @@ fn launch_job(spec: &LaunchSpec<'_>) -> io::Result<OwnedHandle> {
     }
     // SAFETY: The handle is owned/live, class matches the initialized structure,
     // and the exact readable structure size is passed synchronously.
-    check(unsafe {
+    check_win32_bool(unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),
             JobObjectExtendedLimitInformation,
@@ -1999,7 +2009,7 @@ pub(super) fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-pub(super) fn check(result: i32) -> io::Result<()> {
+pub(super) fn check_win32_bool(result: i32) -> io::Result<()> {
     if result == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -2072,7 +2082,7 @@ impl CreationAttributes {
         };
         // SAFETY: Pointer-aligned buffer is writable for at least the requested
         // bytes. No other references alias its native attribute-list contents.
-        check(unsafe {
+        check_win32_bool(unsafe {
             InitializeProcThreadAttributeList(value.address(), count, 0, &raw mut bytes)
         })?;
         value.initialized = true;
@@ -2112,7 +2122,7 @@ impl CreationAttributes {
     fn update(&self, kind: u32, data: *const c_void, bytes: usize) -> io::Result<()> {
         // SAFETY: List is initialized, value buffer has the exact attribute size
         // and persists in a Box until this list is deleted; optional args are null.
-        check(unsafe {
+        check_win32_bool(unsafe {
             UpdateProcThreadAttribute(
                 self.address(),
                 0,
@@ -2240,7 +2250,9 @@ mod section_tests {
 
         let mut flags = 0_u32;
         // SAFETY: `section.handle` is a live owned section handle and `flags` is writable.
-        check(unsafe { GetHandleInformation(section.handle.as_raw_handle(), &raw mut flags) })?;
+        check_win32_bool(unsafe {
+            GetHandleInformation(section.handle.as_raw_handle(), &raw mut flags)
+        })?;
         assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
 
         // SAFETY: `section.handle` holds SECTION_MAP_READ over a non-empty PAGE_READONLY section.
@@ -2250,7 +2262,7 @@ mod section_tests {
         let mapped = unsafe { std::slice::from_raw_parts(view.Value.cast::<u8>(), payload.len()) };
         assert_eq!(mapped, payload);
         // SAFETY: `view` was returned by MapViewOfFile and is no longer borrowed.
-        check(unsafe { UnmapViewOfFile(view) })?;
+        check_win32_bool(unsafe { UnmapViewOfFile(view) })?;
 
         // Write mapping must be denied on the attenuated PAGE_READONLY section handle.
         // SAFETY: `section.handle` is live; requesting FILE_MAP_WRITE checks access denial.

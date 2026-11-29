@@ -257,7 +257,7 @@ pub fn current_process_creation_time() -> io::Result<u64> {
 /// # Errors
 /// Rejects PID zero and failed process/query operations.
 pub fn process_creation_file_time(id: u32) -> io::Result<u64> {
-    native::process_creation_time(id)
+    native::process_creation_file_time(id)
 }
 
 /// Observes the direct caller PID and Windows creation FILETIME.

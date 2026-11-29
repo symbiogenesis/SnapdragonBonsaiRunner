@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::library::{SystemLibrary, load_symbol};
-use super::{check, creation_file_time, invalid, owned, wide};
+use super::{check_win32_bool, creation_file_time, invalid, owned, wide};
 use crate::ProcessIdentity;
 
 const CCH_RM_SESSION_KEY: usize = 32;
@@ -434,7 +434,7 @@ pub(crate) fn file_fixed_version(path: &Path) -> io::Result<Option<(u16, u16, u1
         .div_ceil(size_of::<u32>());
     let mut storage = vec![0_u32; words];
     // SAFETY: `storage` provides at least `size` writable 4-byte-aligned bytes for `GetFileVersionInfoExW`.
-    check(unsafe {
+    check_win32_bool(unsafe {
         get_info(
             FILE_VER_GET_NEUTRAL,
             path_wide.as_ptr(),
@@ -757,7 +757,7 @@ mod tests {
         let lock_path = dir.join("chat.lock");
         let mut child = spawn_holding_lock(&lock_path, "ping -n 30 127.0.0.1 >nul")?;
         let child_pid = child.id();
-        let child_creation = super::super::process_creation_time(child_pid)?;
+        let child_creation = super::super::process_creation_file_time(child_pid)?;
 
         let result = (|| -> io::Result<()> {
             let holders = file_lock_holders(&lock_path)?;
@@ -809,7 +809,7 @@ mod tests {
         let lock_path = dir.join("chat.lock");
         let mut child = spawn_holding_lock(&lock_path, "ping -n 30 127.0.0.1 >nul")?;
         let child_pid = child.id();
-        let child_creation = super::super::process_creation_time(child_pid)?;
+        let child_creation = super::super::process_creation_file_time(child_pid)?;
 
         // Wait briefly for the `cmd` -> `ping` descendant to appear.
         let mut descendants = Vec::new();

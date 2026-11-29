@@ -12,9 +12,9 @@ pub(crate) fn monotonic_ticks() -> io::Result<(u64, u64)> {
     let mut ticks = 0;
     let mut frequency = 0;
     // SAFETY: Both calls receive live writable i64 outputs and retain no pointers.
-    super::check(unsafe { QueryPerformanceCounter(&raw mut ticks) })?;
+    super::check_win32_bool(unsafe { QueryPerformanceCounter(&raw mut ticks) })?;
     // SAFETY: The frequency output remains writable for the complete synchronous call.
-    super::check(unsafe { QueryPerformanceFrequency(&raw mut frequency) })?;
+    super::check_win32_bool(unsafe { QueryPerformanceFrequency(&raw mut frequency) })?;
     let ticks = u64::try_from(ticks).map_err(|_| super::invalid("Negative monotonic counter."))?;
     let frequency = u64::try_from(frequency)
         .ok()

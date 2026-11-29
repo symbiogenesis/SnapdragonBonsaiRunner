@@ -148,7 +148,7 @@ fn signer(data: &WINTRUST_DATA) -> io::Result<crate::AuthenticodeSigner> {
     let mut size = 20_u32;
     // SAFETY: context remains live; digest and size are writable for SHA-1's
     // fixed certificate-thumbprint property. This does not select a file hash.
-    super::check(unsafe {
+    super::check_win32_bool(unsafe {
         CertGetCertificateContextProperty(
             context,
             CERT_SHA1_HASH_PROP_ID,

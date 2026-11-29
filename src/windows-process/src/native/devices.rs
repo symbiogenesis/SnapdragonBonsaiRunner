@@ -120,7 +120,7 @@ pub(crate) fn inventory(class: &str) -> io::Result<Vec<crate::DeviceInventoryEnt
         }
         let mut id = [0_u16; 2048];
         // SAFETY: The live set/entry and writable bounded UTF-16 output remain allocated.
-        super::check(unsafe {
+        super::check_win32_bool(unsafe {
             SetupDiGetDeviceInstanceIdW(
                 set.0,
                 &raw const entry,

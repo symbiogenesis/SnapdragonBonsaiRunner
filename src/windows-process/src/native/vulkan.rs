@@ -182,7 +182,7 @@ fn module_snapshot(
     Some((basenames, candidates))
 }
 
-fn check(result: vk::Result) -> io::Result<()> {
+fn check_vulkan_status(result: vk::Result) -> io::Result<()> {
     if result == vk::Result::SUCCESS {
         Ok(())
     } else {
@@ -566,7 +566,7 @@ fn adapter(
     let enumerate_extensions = instance.0.fp_v1_0().enumerate_device_extension_properties;
     // SAFETY: Valid instance/device, no layer filter, initialized output storage
     // for count entries. The driver may only write that many entries.
-    check(unsafe {
+    check_vulkan_status(unsafe {
         enumerate_extensions(device, null(), &raw mut count, extensions.as_mut_ptr())
     })?;
     let count = usize::try_from(count).map_err(|_| invalid())?;
@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn vulkan_failure_payload_preserves_raw_results_and_unknown_versions() -> io::Result<()> {
-        let error = check(vk::Result::ERROR_INCOMPATIBLE_DRIVER)
+        let error = check_vulkan_status(vk::Result::ERROR_INCOMPATIBLE_DRIVER)
             .err()
             .ok_or_else(invalid)?;
         let context = error
@@ -878,9 +878,9 @@ mod tests {
 
     #[test]
     fn vulkan_names_and_device_types_preserve_unqualified_boundaries() -> io::Result<()> {
-        assert!(check(vk::Result::SUCCESS).is_ok());
-        assert!(check(vk::Result::INCOMPLETE).is_err());
-        assert!(check(vk::Result::ERROR_INCOMPATIBLE_DRIVER).is_err());
+        assert!(check_vulkan_status(vk::Result::SUCCESS).is_ok());
+        assert!(check_vulkan_status(vk::Result::INCOMPLETE).is_err());
+        assert!(check_vulkan_status(vk::Result::ERROR_INCOMPATIBLE_DRIVER).is_err());
         assert_eq!(text(CStr::from_bytes_until_nul(b"A\0B"))?, "A");
         assert!(text(CStr::from_bytes_until_nul(b"AB")).is_err());
         assert!(text(CStr::from_bytes_until_nul(b"\n\0")).is_err());

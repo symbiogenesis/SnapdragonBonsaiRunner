@@ -26,7 +26,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "unsupported OpenCL inventory")
 }
 
-fn check(code: i32) -> io::Result<()> {
+fn check_opencl_status(code: i32) -> io::Result<()> {
     if code == 0 {
         Ok(())
     } else {
@@ -119,7 +119,7 @@ impl Api {
         };
         // SAFETY: The id belongs to this still-loaded implementation. OpenCL
         // string fields write bytes, bounded by storage; written has native size.
-        check(unsafe {
+        check_opencl_status(unsafe {
             query(
                 id,
                 field,
@@ -141,7 +141,7 @@ impl Api {
         }
         // SAFETY: The enumerated id and loader remain live. The aligned output
         // has eight bytes and the field's exact advertised size is N (4 or 8).
-        check(unsafe {
+        check_opencl_status(unsafe {
             (self.device_info)(id, field, N, (&raw mut storage).cast(), &raw mut written)
         })?;
         if written != N {
@@ -199,7 +199,7 @@ impl Api {
         if allow_not_found && code == PLATFORM_NOT_FOUND {
             return Ok((platforms, 0));
         }
-        check(code)?;
+        check_opencl_status(code)?;
         Ok((platforms, bounded_count(count, MAX_PLATFORMS)?))
     }
 
@@ -219,7 +219,7 @@ impl Api {
         if code == DEVICE_NOT_FOUND {
             return Ok((devices, 0));
         }
-        check(code)?;
+        check_opencl_status(code)?;
         let count = bounded_count(count, *remaining)?;
         *remaining -= count;
         Ok((devices, count))
@@ -305,7 +305,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(check(-30).is_err());
+        assert!(check_opencl_status(-30).is_err());
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 //! One fixed original-PQ2 integer projection, owned by a supervised child.
 
-use super::{Api, Id, MAX_DEVICES, check, invalid};
+use super::{Api, Id, MAX_DEVICES, check_opencl_status, invalid};
 use crate::{
     AdrenoFamily, OpenClDevice, OpenClKernelKind, OpenClPq2Projection, OpenClProjectionSelection,
 };
@@ -319,7 +319,7 @@ impl Drop for Owner<'_> {
 }
 
 fn object(id: Id, code: i32) -> io::Result<()> {
-    check(code)?;
+    check_opencl_status(code)?;
     if id.is_null() { Err(invalid()) } else { Ok(()) }
 }
 
@@ -641,7 +641,7 @@ fn execute(spec: &LaunchSpec<'_>) -> io::Result<OpenClPq2Projection> {
     object(owner.program, code)?;
     // SAFETY: Synchronous build for the same live device. Fixed options install
     // no callback and request OpenCL C 1.2 without fast-math/reassociation flags.
-    check(unsafe {
+    check_opencl_status(unsafe {
         (functions.build)(
             owner.program,
             1,
@@ -657,7 +657,7 @@ fn execute(spec: &LaunchSpec<'_>) -> io::Result<OpenClPq2Projection> {
     object(owner.kernel, code)?;
     for (index, buffer) in (0_u32..3).zip(&owner.buffers) {
         // SAFETY: OpenCL copies one live cl_mem handle of the exact native size.
-        check(unsafe {
+        check_opencl_status(unsafe {
             (functions.argument)(
                 owner.kernel,
                 index,
@@ -669,7 +669,7 @@ fn execute(spec: &LaunchSpec<'_>) -> io::Result<OpenClPq2Projection> {
     for (slot, extra) in (3_u32..5).zip(spec.extra_uint_args) {
         if let Some(value) = extra {
             // SAFETY: OpenCL copies one 32-bit unsigned scalar argument by value.
-            check(unsafe {
+            check_opencl_status(unsafe {
                 (functions.argument)(
                     owner.kernel,
                     slot,
@@ -685,7 +685,7 @@ fn execute(spec: &LaunchSpec<'_>) -> io::Result<OpenClPq2Projection> {
         .map_or(std::ptr::null(), |size| &raw const *size);
     // SAFETY: One-dimensional checked work range and validated optional local size;
     // all referenced device buffers stay owned until queue drain.
-    check(unsafe {
+    check_opencl_status(unsafe {
         (functions.enqueue)(
             owner.queue,
             owner.kernel,
@@ -717,7 +717,7 @@ fn execute(spec: &LaunchSpec<'_>) -> io::Result<OpenClPq2Projection> {
     };
     // Drain before an error can drop the host readback array.
     owner.drain();
-    check(read)?;
+    check_opencl_status(read)?;
     let cleanup_codes = owner.close();
     Ok(OpenClPq2Projection {
         loader_path: api.path,
