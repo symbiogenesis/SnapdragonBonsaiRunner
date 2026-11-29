@@ -5789,8 +5789,8 @@ impl CodePredictorModel {
         for g in 0..NUM_ACOUSTIC_CODEBOOKS {
             cancel()?;
             let hidden_row: &[f32] = if g == 0 {
-                // Batch step 0 (talker_hidden) + step g=0 (embed(c0)) as a 2-token prefill
-                // with final_ffn_last_only = true.
+                // Batch the Talker hidden row and the semantic embedding. Earlier layers
+                // need both FFN outputs to build the next layer's key and value rows.
                 decoder_workspace::resize(prefill_in, 2 * talker_dim)?;
                 prefill_in[..talker_dim].copy_from_slice(talker_hidden);
                 prefill_in[talker_dim..].copy_from_slice(next_raw);
@@ -5801,7 +5801,8 @@ impl CodePredictorModel {
                     h_a.copy_from_slice(prefill_in);
                 }
                 decoder_workspace::resize(h_b, h_a.len())?;
-                for (layer, kv) in self.layers.iter().zip(kv_caches.iter_mut()) {
+                for (index, (layer, kv)) in self.layers.iter().zip(kv_caches.iter_mut()).enumerate()
+                {
                     cancel()?;
                     layer.forward_batch_reusing(
                         h_a,
@@ -5814,7 +5815,7 @@ impl CodePredictorModel {
                         kv,
                         None,
                         workers,
-                        true,
+                        index + 1 == self.layers.len(),
                         decoder_workspace,
                         h_b,
                     )?;
@@ -6205,6 +6206,107 @@ mod tests {
             codec_embeddings,
             lm_heads,
         })
+    }
+
+    #[test]
+    fn predictor_batched_prefill_matches_two_sequential_positions_across_layers()
+    -> std::io::Result<()> {
+        use crate::observation::PredictorObservation;
+
+        let mut model = code_predictor_fixture()?;
+        model.layers.push(model.layers[0].clone());
+        // Make the first layer's FFN change the input to the second layer's KV projections.
+        model.layers[0].down_proj.bias = Some(vec![-0.75, 0.5, 0.25, -0.375]);
+        let talker_hidden = [0.1, -0.2, 0.3, 0.4];
+        let semantic_row = [0.125, 0.25, -0.125, 0.375];
+        let embeddings = LinearProjection::new(
+            "talker.codec_embd.weight",
+            model.hidden_size,
+            model.vocab_size,
+            WeightQuantization::F32(semantic_row.repeat(model.vocab_size)),
+            None,
+        )?;
+
+        let mut expected_cache = vec![LayerKvCache::default(); model.layers.len()];
+        let mut expected_prefill = Vec::new();
+        let mut expected_hidden = Vec::new();
+        for (position, input) in [talker_hidden, semantic_row].into_iter().enumerate() {
+            expected_hidden = input.to_vec();
+            for (layer, cache) in model.layers.iter().zip(&mut expected_cache) {
+                expected_hidden = layer.forward_step_parallel(
+                    &expected_hidden,
+                    model.num_q_heads,
+                    model.num_kv_heads,
+                    model.head_dim,
+                    model.rope_theta,
+                    model.rms_norm_eps,
+                    cache,
+                    None,
+                    1,
+                )?;
+            }
+            if position == 0 {
+                expected_prefill.clone_from(&expected_cache);
+            }
+        }
+        let mut expected_normed = Vec::new();
+        super::rms_norm_into(
+            &expected_hidden,
+            &model.norm_w,
+            model.rms_norm_eps,
+            &mut expected_normed,
+        )?;
+        let expected_logits = model.lm_heads[0].forward_vec(&expected_normed, None)?;
+        let assert_cache = |actual: &[LayerKvCache], expected: &[LayerKvCache]| {
+            assert_eq!(actual.len(), expected.len());
+            for (layer, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                assert_eq!(actual.seq_len, expected.seq_len, "layer {layer}");
+                assert_eq!(actual.k, expected.k, "key rows for layer {layer}");
+                assert_eq!(actual.v, expected.v, "value rows for layer {layer}");
+            }
+        };
+        let assert_close = |actual: &[f32], expected: &[f32]| {
+            assert_eq!(actual.len(), expected.len());
+            for (&actual, &expected) in actual.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+            }
+        };
+
+        let mut observations = 0;
+        let _ = model.predict_frame_observed_reusing(
+            &talker_hidden,
+            3,
+            &embeddings,
+            DecoupledSamplingParams::base_clone(),
+            42,
+            100,
+            1,
+            &mut || Ok(()),
+            &mut super::predictor_workspace::PredictorWorkspace::default(),
+            &mut |event| {
+                match event {
+                    PredictorObservation::Prefill { cache } => {
+                        assert_cache(cache, &expected_prefill);
+                        observations += 1;
+                    }
+                    PredictorObservation::Logits {
+                        codebook: 0,
+                        hidden,
+                        logits,
+                        cache,
+                    } => {
+                        assert_cache(cache, &expected_cache);
+                        assert_close(hidden, &expected_normed);
+                        assert_close(logits, &expected_logits);
+                        observations += 1;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
+        assert_eq!(observations, 2);
+        Ok(())
     }
 
     #[test]
