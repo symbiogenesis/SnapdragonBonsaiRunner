@@ -1427,17 +1427,18 @@ mod quant_dispatch {
     use bonsai_windows_process::quant_kernels::{
         Arm64QuantCaps, Q4_K_BLOCK_BYTES, Q4_K_REPACK8_BLOCK_BYTES, Q6_K_BLOCK_BYTES,
         Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMENTS, Q8_0ActBlock, Q8_0ActPanel8, Q8_KActBlock,
-        Q8_KActPanel8, QK_K, REPACKED_Q8_0_8_BLOCK_BYTES, dot_q4_k_4rows, dot_q4_k_repacked8,
-        dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows, dot_q6_k_8rows,
-        dot_q6_k_row, dot_q8_0_4rows, dot_q8_0_8rows, dot_q8_0_8rows_finite_scales_strips,
-        dot_q8_0_row, dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_8_finite_scales_strips,
-        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_finite_scales, gemm_q4_k_repacked8_8x2,
-        gemm_q4_k_repacked8_8x4, gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2,
-        gemm_q6_k_8x_panels_finite_scales, gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8,
-        gemm_q8_0_4x2, gemm_q8_0_8x_panels_finite_scales, gemm_q8_0_8x2, gemm_q8_0_8x4,
-        gemm_q8_0_8x8, gemm_repacked_q8_0_8_8x_panels_finite_scales, gemm_repacked_q8_0_8_8x2,
-        gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8, pack_q8_0_act_panels8,
-        pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k,
+        Q8_KActPanel8, QK_K, REPACKED_Q8_0_8_BLOCK_BYTES, RowMajorBand, dot_q4_k_4rows,
+        dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows,
+        dot_q6_k_8rows, dot_q6_k_row, dot_q8_0_4rows, dot_q8_0_8rows,
+        dot_q8_0_8rows_finite_scales_strips, dot_q8_0_row, dot_repacked_q8_0_8_finite_scales,
+        dot_repacked_q8_0_8_finite_scales_strips, gemm_q4_k_4x2,
+        gemm_q4_k_repacked8_8x_panels_into_band, gemm_q4_k_repacked8_8x2, gemm_q4_k_repacked8_8x4,
+        gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2, gemm_q6_k_8x_panels_into_band, gemm_q6_k_8x2,
+        gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2, gemm_q8_0_8x_panels_into_band, gemm_q8_0_8x2,
+        gemm_q8_0_8x4, gemm_q8_0_8x8, gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band,
+        gemm_repacked_q8_0_8_8x2, gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8,
+        pack_q8_0_act_panels8, pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k,
+        split_row_major_bands,
     };
 
     use super::{
@@ -1558,27 +1559,23 @@ mod quant_dispatch {
         );
     }
 
-    fn with_batch_group_workspace<R>(
-        combined_len: usize,
+    fn with_batch_act_workspace<R>(
         q8_blocks: usize,
         q8_panel_elems: usize,
         qk_blocks: usize,
         qk_panel_elems: usize,
         action: impl FnOnce(
-            &mut [f32],
             &mut [Q8_0ActBlock],
             &mut [Q8_0ActPanel8],
             &mut [Q8_KActBlock],
             &mut [Q8_KActPanel8],
         ) -> R,
     ) -> R {
-        with_tls_vec(&GROUP_COMBINED, combined_len, |combined| {
-            with_tls_vec(&ACT_Q8_0, q8_blocks, |q8_slice| {
-                with_tls_vec(&ACT_Q8_0_PANELS8, q8_panel_elems, |q8_panels| {
-                    with_tls_vec(&ACT_Q8_K, qk_blocks, |qk_slice| {
-                        with_tls_vec(&ACT_Q8_K_PANELS8, qk_panel_elems, |qk_panels| {
-                            action(combined, q8_slice, q8_panels, qk_slice, qk_panels)
-                        })
+        with_tls_vec(&ACT_Q8_0, q8_blocks, |q8_slice| {
+            with_tls_vec(&ACT_Q8_0_PANELS8, q8_panel_elems, |q8_panels| {
+                with_tls_vec(&ACT_Q8_K, qk_blocks, |qk_slice| {
+                    with_tls_vec(&ACT_Q8_K_PANELS8, qk_panel_elems, |qk_panels| {
+                        action(q8_slice, q8_panels, qk_slice, qk_panels)
                     })
                 })
             })
@@ -2022,296 +2019,187 @@ mod quant_dispatch {
         }
     }
 
+    fn aligned_band_cols(output: usize, band_count: usize, align: usize) -> Vec<usize> {
+        if output == 0 {
+            return Vec::new();
+        }
+        let eff_align = align.max(1);
+        let groups = output.div_ceil(eff_align);
+        let active = band_count.clamp(1, 256).min(groups.max(1));
+        let base_groups = groups / active;
+        let rem_groups = groups % active;
+        let mut cols = Vec::with_capacity(active);
+        let mut assigned = 0_usize;
+        for idx in 0..active {
+            let count = base_groups + usize::from(idx < rem_groups);
+            let take = count.saturating_mul(eff_align).min(output - assigned);
+            if take > 0 {
+                cols.push(take);
+                assigned += take;
+            }
+        }
+        cols
+    }
+
+    #[inline]
+    fn four_rows(bytes: &[u8], abs_row: usize, row_bytes: usize) -> [&[u8]; 4] {
+        std::array::from_fn(|r| {
+            let start = (abs_row + r) * row_bytes;
+            &bytes[start..start + row_bytes]
+        })
+    }
+
+    #[inline]
+    fn eight_rows(bytes: &[u8], abs_row: usize, row_bytes: usize) -> [&[u8]; 8] {
+        std::array::from_fn(|r| {
+            let start = (abs_row + r) * row_bytes;
+            &bytes[start..start + row_bytes]
+        })
+    }
+
     #[expect(
         clippy::too_many_arguments,
-        reason = "Generic 4-row GEMM slice kernel parameterizes block geometry and activation kernels without dynamic dispatch."
+        reason = "Quantizes F32 batch inputs into Q8_0/Q8_K blocks and optional I8MM 8-token panels."
     )]
-    fn add_batch_4row_gemm<Act>(
-        dst: &mut [f32],
-        bytes: &[u8],
-        bias: Option<&[f32]>,
+    fn prepare_batch_acts(
+        inputs: &[f32],
         in_dim: usize,
         seq_len: usize,
-        local_row_start: usize,
-        rows_here: usize,
-        block_elems: usize,
-        elem_bytes: usize,
+        effective_workers: usize,
+        need_q8: bool,
+        q8_blocks_per_tok: usize,
+        q8_panel_count: usize,
+        q8_buf: &mut [Q8_0ActBlock],
+        q8_panels_buf: &mut [Q8_0ActPanel8],
+        need_qk: bool,
+        qk_blocks_per_tok: usize,
+        qk_panel_count: usize,
+        qk_buf: &mut [Q8_KActBlock],
+        qk_panels_buf: &mut [Q8_KActPanel8],
+    ) {
+        if need_q8 {
+            quantize_batch_parallel(
+                inputs,
+                in_dim,
+                seq_len,
+                q8_blocks_per_tok,
+                q8_buf,
+                effective_workers,
+                quantize_row_q8_0,
+            );
+            if q8_panel_count > 0 {
+                pack_panels8_parallel(
+                    q8_buf,
+                    q8_blocks_per_tok,
+                    q8_panel_count,
+                    seq_len,
+                    in_dim,
+                    q8_panels_buf,
+                    effective_workers,
+                    pack_q8_0_act_panels8,
+                );
+            }
+        }
+        if need_qk {
+            quantize_batch_parallel(
+                inputs,
+                in_dim,
+                seq_len,
+                qk_blocks_per_tok,
+                qk_buf,
+                effective_workers,
+                quantize_row_q8_k,
+            );
+            if qk_panel_count > 0 {
+                pack_panels8_parallel(
+                    qk_buf,
+                    qk_blocks_per_tok,
+                    qk_panel_count,
+                    seq_len,
+                    in_dim,
+                    qk_panels_buf,
+                    effective_workers,
+                    pack_q8_k_act_panels8,
+                );
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Generic 4-row GEMM kernel writes directly into a disjoint RowMajorBand with optional fused bias."
+    )]
+    fn run_band_4row_quant<Act>(
+        bytes: &[u8],
+        row_bytes: usize,
+        blocks: usize,
+        seq_len: usize,
+        bias: Option<&[f32]>,
         acts: &[Act],
+        band: &mut RowMajorBand<'_>,
+        mut local_col: usize,
         gemm_4x2: impl Fn([&[u8]; 4], &[Act], &[Act]) -> [[f32; 2]; 4],
         dot_4rows: impl Fn([&[u8]; 4], &[Act]) -> [f32; 4],
         dot_row: impl Fn(&[u8], &[Act]) -> f32,
     ) {
-        let blocks_per_tok = in_dim / block_elems;
-        let row_bytes = blocks_per_tok * elem_bytes;
-        let mut processed = 0_usize;
-        while processed + 4 <= rows_here {
-            let r0 = (local_row_start + processed) * row_bytes;
-            let row_refs = std::array::from_fn(|r| {
-                let start = r0 + r * row_bytes;
-                &bytes[start..start + row_bytes]
-            });
+        let start_row = band.col_start();
+        let rows_here = band.col_len();
+        while local_col + 4 <= rows_here {
+            let abs_row = start_row + local_col;
+            let row_refs = four_rows(bytes, abs_row, row_bytes);
+            let b4: Option<[f32; 4]> = bias.map(|b| std::array::from_fn(|r| b[abs_row + r]));
+            let b_slice = b4.as_ref().map(|a| a.as_slice());
             let mut t = 0_usize;
             while t + 1 < seq_len {
-                let a0 = &acts[t * blocks_per_tok..(t + 1) * blocks_per_tok];
-                let a1 = &acts[(t + 1) * blocks_per_tok..(t + 2) * blocks_per_tok];
+                let a0 = &acts[t * blocks..(t + 1) * blocks];
+                let a1 = &acts[(t + 1) * blocks..(t + 2) * blocks];
                 let tile = gemm_4x2(row_refs, a0, a1);
-                for (r, row_vals) in tile.iter().enumerate() {
-                    let base = (processed + r) * seq_len + t;
-                    if let Some(b_slice) = bias {
-                        let br = b_slice[processed + r];
-                        dst[base] = br + row_vals[0];
-                        dst[base + 1] = br + row_vals[1];
-                    } else {
-                        dst[base] = row_vals[0];
-                        dst[base + 1] = row_vals[1];
-                    }
-                }
+                let c0: [f32; 4] = std::array::from_fn(|r| tile[r][0]);
+                let c1: [f32; 4] = std::array::from_fn(|r| tile[r][1]);
+                let _ = band.write_token_slice_biased(t, local_col, &c0, b_slice);
+                let _ = band.write_token_slice_biased(t + 1, local_col, &c1, b_slice);
                 t += 2;
             }
             if t < seq_len {
-                let a0 = &acts[t * blocks_per_tok..(t + 1) * blocks_per_tok];
+                let a0 = &acts[t * blocks..(t + 1) * blocks];
                 let col = dot_4rows(row_refs, a0);
-                for (r, &val) in col.iter().enumerate() {
-                    let slot = &mut dst[(processed + r) * seq_len + t];
-                    *slot = if let Some(b_slice) = bias {
-                        b_slice[processed + r] + val
-                    } else {
-                        val
-                    };
-                }
+                let _ = band.write_token_slice_biased(t, local_col, &col, b_slice);
             }
-            processed += 4;
+            local_col += 4;
         }
-        for local_r in processed..rows_here {
-            let off = (local_row_start + local_r) * row_bytes;
-            let w_row = &bytes[off..off + row_bytes];
-            let base = local_r * seq_len;
-            let br = bias.map(|b_slice| b_slice[local_r]);
+        while local_col < rows_here {
+            let abs_row = start_row + local_col;
+            let w_row = &bytes[abs_row * row_bytes..(abs_row + 1) * row_bytes];
+            let b1 = bias.map(|b| [b[abs_row]]);
+            let b_slice = b1.as_ref().map(|a| a.as_slice());
             for t in 0..seq_len {
-                let a0 = &acts[t * blocks_per_tok..(t + 1) * blocks_per_tok];
-                let val = dot_row(w_row, a0);
-                dst[base + t] = if let Some(b) = br { b + val } else { val };
+                let val = dot_row(w_row, &acts[t * blocks..(t + 1) * blocks]);
+                let _ = band.write_token_slice_biased(t, local_col, &[val], b_slice);
             }
+            local_col += 1;
         }
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Executes repacked 8-row strip batched GEMM with optional 8-token panels over an arbitrary row sub-range."
+        reason = "Generic 8-row I8MM GEMM kernel writes directly into a disjoint RowMajorBand with optional fused bias."
     )]
-    fn add_batch_repacked_strip_gemm<Act, Panel>(
-        dst: &mut [f32],
+    fn run_band_8row_quant<Act>(
         bytes: &[u8],
-        bias: Option<&[f32]>,
         in_dim: usize,
         seq_len: usize,
-        local_row_start: usize,
-        rows_here: usize,
-        block_elems: usize,
-        strip_block_bytes: usize,
-        acts: &[Act],
-        panels: &[Panel],
-        panel_count: usize,
-        gemm_panels: impl Fn(&[u8], &[Panel], usize, usize, &mut [f32], usize),
-        gemm_8x8: impl Fn(&[u8], [&[Act]; 8]) -> [[f32; 8]; 8],
-        gemm_8x4: impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
-        gemm_8x2: impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
-        dot_8rows: impl Fn(&[u8], &[Act]) -> [f32; 8],
-    ) {
-        let blocks_per_tok = in_dim / block_elems;
-        let strip_bytes = blocks_per_tok * strip_block_bytes;
-        let mut idx = 0_usize;
-        while idx < rows_here {
-            let abs_row = local_row_start + idx;
-            let strip_idx = abs_row / 8;
-            let lane = abs_row % 8;
-            let take = (8 - lane).min(rows_here - idx);
-            let strip = &bytes[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
-            let mut t = 0_usize;
-            if panel_count > 0 && lane == 0 && take == 8 {
-                let tokens = panel_count * 8;
-                gemm_panels(
-                    strip,
-                    panels,
-                    panel_count,
-                    blocks_per_tok,
-                    &mut dst[idx * seq_len..],
-                    seq_len,
-                );
-                if let Some(b_slice) = bias {
-                    for k in 0..8 {
-                        let br = b_slice[idx + k];
-                        let base = (idx + k) * seq_len;
-                        for val in &mut dst[base..base + tokens] {
-                            *val = br + *val;
-                        }
-                    }
-                }
-                t = tokens;
-            } else {
-                while t + 8 <= seq_len {
-                    let tile_acts: [&[Act]; 8] = std::array::from_fn(|k| {
-                        &acts[(t + k) * blocks_per_tok..(t + k + 1) * blocks_per_tok]
-                    });
-                    let tile = gemm_8x8(strip, tile_acts);
-                    for k in 0..take {
-                        let base = (idx + k) * seq_len + t;
-                        if let Some(b_slice) = bias {
-                            let br = b_slice[idx + k];
-                            for (col_idx, &val) in tile[lane + k].iter().enumerate() {
-                                dst[base + col_idx] = br + val;
-                            }
-                        } else {
-                            dst[base..base + 8].copy_from_slice(&tile[lane + k]);
-                        }
-                    }
-                    t += 8;
-                }
-            }
-            if t + 4 <= seq_len {
-                let tile_acts: [&[Act]; 4] = std::array::from_fn(|k| {
-                    &acts[(t + k) * blocks_per_tok..(t + k + 1) * blocks_per_tok]
-                });
-                let tile = gemm_8x4(strip, tile_acts);
-                for k in 0..take {
-                    let base = (idx + k) * seq_len + t;
-                    if let Some(b_slice) = bias {
-                        let br = b_slice[idx + k];
-                        for (col_idx, &val) in tile[lane + k].iter().enumerate() {
-                            dst[base + col_idx] = br + val;
-                        }
-                    } else {
-                        dst[base..base + 4].copy_from_slice(&tile[lane + k]);
-                    }
-                }
-                t += 4;
-            }
-            if t + 2 <= seq_len {
-                let a0 = &acts[t * blocks_per_tok..(t + 1) * blocks_per_tok];
-                let a1 = &acts[(t + 1) * blocks_per_tok..(t + 2) * blocks_per_tok];
-                let tile = gemm_8x2(strip, [a0, a1]);
-                for k in 0..take {
-                    let base = (idx + k) * seq_len + t;
-                    if let Some(b_slice) = bias {
-                        let br = b_slice[idx + k];
-                        dst[base] = br + tile[lane + k][0];
-                        dst[base + 1] = br + tile[lane + k][1];
-                    } else {
-                        dst[base] = tile[lane + k][0];
-                        dst[base + 1] = tile[lane + k][1];
-                    }
-                }
-                t += 2;
-            }
-            if t < seq_len {
-                let a0 = &acts[t * blocks_per_tok..(t + 1) * blocks_per_tok];
-                let col = dot_8rows(strip, a0);
-                for k in 0..take {
-                    let val = col[lane + k];
-                    dst[(idx + k) * seq_len + t] = if let Some(b_slice) = bias {
-                        b_slice[idx + k] + val
-                    } else {
-                        val
-                    };
-                }
-            }
-            idx += take;
-        }
-    }
-
-    fn transpose_to_row_major_range(
-        src: &[f32],
-        out_dim: usize,
-        seq_len: usize,
-        t_start: usize,
-        t_count: usize,
-        dst: &mut [f32],
-    ) {
-        use fearless_simd::{Level, dispatch, f32x4, prelude::*};
-
-        let r_tiles = out_dim / 4;
-        let r_tail = r_tiles * 4;
-        let t_tiles = t_count / 4;
-        let t_tail = t_tiles * 4;
-        let level = Level::new();
-        dispatch!(level, simd => {
-            for rt in 0..r_tiles {
-                let r0 = rt * 4;
-                let row0 = &src[r0 * seq_len + t_start..r0 * seq_len + t_start + t_count];
-                let row1 =
-                    &src[(r0 + 1) * seq_len + t_start..(r0 + 1) * seq_len + t_start + t_count];
-                let row2 =
-                    &src[(r0 + 2) * seq_len + t_start..(r0 + 2) * seq_len + t_start + t_count];
-                let row3 =
-                    &src[(r0 + 3) * seq_len + t_start..(r0 + 3) * seq_len + t_start + t_count];
-                for tt in 0..t_tiles {
-                    let t0 = tt * 4;
-                    let cols = super::packed::transpose_4x4(
-                        simd,
-                        [
-                            f32x4::from_slice(simd, &row0[t0..t0 + 4]),
-                            f32x4::from_slice(simd, &row1[t0..t0 + 4]),
-                            f32x4::from_slice(simd, &row2[t0..t0 + 4]),
-                            f32x4::from_slice(simd, &row3[t0..t0 + 4]),
-                        ],
-                    );
-                    for (dt, col) in cols.into_iter().enumerate() {
-                        let base = (t0 + dt) * out_dim + r0;
-                        col.store_slice(&mut dst[base..base + 4]);
-                    }
-                }
-                for t in t_tail..t_count {
-                    let base = t * out_dim + r0;
-                    dst[base] = row0[t];
-                    dst[base + 1] = row1[t];
-                    dst[base + 2] = row2[t];
-                    dst[base + 3] = row3[t];
-                }
-            }
-        });
-        for r in r_tail..out_dim {
-            let row = &src[r * seq_len + t_start..r * seq_len + t_start + t_count];
-            for (t, &val) in row.iter().enumerate() {
-                dst[t * out_dim + r] = val;
-            }
-        }
-    }
-
-    fn transpose_to_row_major_parallel(
-        src: &[f32],
-        out_dim: usize,
-        seq_len: usize,
-        dst: &mut [f32],
-        workers: usize,
-    ) {
-        if workers > 1 && seq_len >= 2 && out_dim.saturating_mul(seq_len) >= 16_384 {
-            run_row_chunks_aligned(dst, workers, out_dim, |elem_off, dst_chunk| {
-                let t_start = elem_off / out_dim;
-                let t_count = dst_chunk.len() / out_dim;
-                transpose_to_row_major_range(src, out_dim, seq_len, t_start, t_count, dst_chunk);
-            });
-        } else {
-            transpose_to_row_major_range(src, out_dim, seq_len, 0, seq_len, dst);
-        }
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Generic 8-row I8MM GEMM kernel processes pre-packed panels, 8x8/8x4/8x2/8x1 tiles, and delegates tail rows to 4-row GEMM."
-    )]
-    fn add_batch_8row_gemm<Act>(
-        dst: &mut [f32],
-        bytes: &[u8],
-        bias: Option<&[f32]>,
-        in_dim: usize,
-        seq_len: usize,
-        local_row_start: usize,
-        rows_here: usize,
         block_elems: usize,
         elem_bytes: usize,
-        acts_buf: &[Act],
+        bias: Option<&[f32]>,
+        acts: &[Act],
         panel_count: usize,
-        gemm_panels: impl Fn([&[u8]; 8], &mut [f32], usize),
+        band: &mut RowMajorBand<'_>,
+        mut gemm_panels_into_band: impl FnMut(
+            [&[u8]; 8],
+            &mut RowMajorBand<'_>,
+            usize,
+            Option<[f32; 8]>,
+        ) -> bool,
         gemm_8x8: impl Fn([&[u8]; 8], [&[Act]; 8]) -> [[f32; 8]; 8],
         gemm_8x4: impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8],
         gemm_8x2: impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8],
@@ -2320,129 +2208,169 @@ mod quant_dispatch {
         dot_4rows: impl Fn([&[u8]; 4], &[Act]) -> [f32; 4],
         dot_row: impl Fn(&[u8], &[Act]) -> f32,
     ) {
-        let blocks_per_tok = in_dim / block_elems;
-        let row_bytes = blocks_per_tok * elem_bytes;
-        let mut processed = 0_usize;
-        while processed + 8 <= rows_here {
-            let r0 = (local_row_start + processed) * row_bytes;
-            let row_refs: [&[u8]; 8] = std::array::from_fn(|r| {
-                let start = r0 + r * row_bytes;
-                &bytes[start..start + row_bytes]
-            });
+        let blocks = in_dim / block_elems;
+        let row_bytes = blocks * elem_bytes;
+        let start_row = band.col_start();
+        let rows_here = band.col_len();
+        let mut local_col = 0_usize;
+        while local_col + 8 <= rows_here {
+            let abs_row = start_row + local_col;
+            let row_refs = eight_rows(bytes, abs_row, row_bytes);
+            let b8 = bias.map(|b| std::array::from_fn(|r| b[abs_row + r]));
+            let b_slice = b8.as_ref().map(|a| a.as_slice());
             let mut t = 0_usize;
             if panel_count > 0 {
-                let tokens = panel_count * 8;
-                gemm_panels(row_refs, &mut dst[processed * seq_len..], seq_len);
-                if let Some(b_slice) = bias {
-                    for r in 0..8 {
-                        let br = b_slice[processed + r];
-                        let base = (processed + r) * seq_len;
-                        for val in &mut dst[base..base + tokens] {
-                            *val = br + *val;
-                        }
-                    }
-                }
-                t = tokens;
+                let _ = gemm_panels_into_band(row_refs, band, local_col, b8);
+                t = panel_count * 8;
             } else {
                 while t + 8 <= seq_len {
-                    let acts: [&[Act]; 8] = std::array::from_fn(|k| {
-                        &acts_buf[(t + k) * blocks_per_tok..(t + k + 1) * blocks_per_tok]
-                    });
-                    let tile = gemm_8x8(row_refs, acts);
-                    for (r, row_vals) in tile.iter().enumerate() {
-                        let base = (processed + r) * seq_len + t;
-                        if let Some(b_slice) = bias {
-                            let br = b_slice[processed + r];
-                            for (k, &val) in row_vals.iter().enumerate() {
-                                dst[base + k] = br + val;
-                            }
-                        } else {
-                            dst[base..base + 8].copy_from_slice(row_vals);
-                        }
+                    let tile_acts: [&[Act]; 8] =
+                        std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+                    let tile = gemm_8x8(row_refs, tile_acts);
+                    for k in 0..8 {
+                        let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
+                        let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
                     }
                     t += 8;
                 }
             }
             if t + 4 <= seq_len {
-                let acts: [&[Act]; 4] = std::array::from_fn(|k| {
-                    &acts_buf[(t + k) * blocks_per_tok..(t + k + 1) * blocks_per_tok]
-                });
-                let tile = gemm_8x4(row_refs, acts);
-                for (r, row_vals) in tile.iter().enumerate() {
-                    let base = (processed + r) * seq_len + t;
-                    if let Some(b_slice) = bias {
-                        let br = b_slice[processed + r];
-                        for (k, &val) in row_vals.iter().enumerate() {
-                            dst[base + k] = br + val;
-                        }
-                    } else {
-                        dst[base..base + 4].copy_from_slice(row_vals);
-                    }
+                let tile_acts: [&[Act]; 4] =
+                    std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+                let tile = gemm_8x4(row_refs, tile_acts);
+                for k in 0..4 {
+                    let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
+                    let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
                 }
                 t += 4;
             }
             if t + 2 <= seq_len {
-                let acts: [&[Act]; 2] = std::array::from_fn(|k| {
-                    &acts_buf[(t + k) * blocks_per_tok..(t + k + 1) * blocks_per_tok]
-                });
-                let tile = gemm_8x2(row_refs, acts);
-                for (r, row_vals) in tile.iter().enumerate() {
-                    let base = (processed + r) * seq_len + t;
-                    if let Some(b_slice) = bias {
-                        let br = b_slice[processed + r];
-                        dst[base] = br + row_vals[0];
-                        dst[base + 1] = br + row_vals[1];
-                    } else {
-                        dst[base] = row_vals[0];
-                        dst[base + 1] = row_vals[1];
-                    }
+                let tile_acts: [&[Act]; 2] =
+                    std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+                let tile = gemm_8x2(row_refs, tile_acts);
+                for k in 0..2 {
+                    let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
+                    let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
                 }
                 t += 2;
             }
             if t < seq_len {
-                let a0 = &acts_buf[t * blocks_per_tok..(t + 1) * blocks_per_tok];
-                let col = dot_8rows(row_refs, a0);
-                for (r, &val) in col.iter().enumerate() {
-                    dst[(processed + r) * seq_len + t] = if let Some(b_slice) = bias {
-                        b_slice[processed + r] + val
-                    } else {
-                        val
-                    };
-                }
+                let col = dot_8rows(row_refs, &acts[t * blocks..(t + 1) * blocks]);
+                let _ = band.write_token_slice_biased(t, local_col, &col, b_slice);
             }
-            processed += 8;
+            local_col += 8;
         }
-        if processed < rows_here {
-            add_batch_4row_gemm(
-                &mut dst[processed * seq_len..],
-                bytes,
-                bias.map(|b_slice| &b_slice[processed..]),
-                in_dim,
-                seq_len,
-                local_row_start + processed,
-                rows_here - processed,
-                block_elems,
-                elem_bytes,
-                acts_buf,
-                gemm_4x2,
-                dot_4rows,
-                dot_row,
+        if local_col < rows_here {
+            run_band_4row_quant(
+                bytes, row_bytes, blocks, seq_len, bias, acts, band, local_col, gemm_4x2,
+                dot_4rows, dot_row,
             );
         }
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Dispatches batched quantized GEMM kernels over shared pre-quantized batch activations and optional panel buffers."
+        reason = "Executes repacked 8-row strip batched GEMM directly into a disjoint RowMajorBand with optional fused bias."
     )]
-    fn dispatch_batch_segment(
+    fn run_band_repacked_strip_quant<Act>(
+        bytes: &[u8],
+        in_dim: usize,
+        seq_len: usize,
+        block_elems: usize,
+        strip_block_bytes: usize,
+        bias: Option<&[f32]>,
+        acts: &[Act],
+        panel_count: usize,
+        band: &mut RowMajorBand<'_>,
+        mut gemm_panels_into_band: impl FnMut(
+            &[u8],
+            &mut RowMajorBand<'_>,
+            usize,
+            Option<[f32; 8]>,
+        ) -> bool,
+        gemm_8x8: impl Fn(&[u8], [&[Act]; 8]) -> [[f32; 8]; 8],
+        gemm_8x4: impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
+        gemm_8x2: impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
+        dot_8rows: impl Fn(&[u8], &[Act]) -> [f32; 8],
+    ) {
+        let blocks = in_dim / block_elems;
+        let strip_bytes = blocks * strip_block_bytes;
+        let start_row = band.col_start();
+        let rows_here = band.col_len();
+        let mut local_col = 0_usize;
+        while local_col < rows_here {
+            let abs_row = start_row + local_col;
+            let strip_idx = abs_row / 8;
+            let lane = abs_row % 8;
+            let take = (8 - lane).min(rows_here - local_col);
+            let strip = &bytes[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
+            let b_slice = bias.map(|b| &b[abs_row..abs_row + take]);
+            let mut t = 0_usize;
+            if panel_count > 0 && lane == 0 && take == 8 {
+                let b8: Option<[f32; 8]> = b_slice.map(|bs| std::array::from_fn(|r| bs[r]));
+                let _ = gemm_panels_into_band(strip, band, local_col, b8);
+                t = panel_count * 8;
+            } else {
+                while t + 8 <= seq_len {
+                    let tile_acts: [&[Act]; 8] =
+                        std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+                    let tile = gemm_8x8(strip, tile_acts);
+                    for k in 0..8 {
+                        let mut col = [0.0_f32; 8];
+                        for r in 0..take {
+                            col[r] = tile[lane + r][k];
+                        }
+                        let _ =
+                            band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
+                    }
+                    t += 8;
+                }
+            }
+            if t + 4 <= seq_len {
+                let tile_acts: [&[Act]; 4] =
+                    std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+                let tile = gemm_8x4(strip, tile_acts);
+                for k in 0..4 {
+                    let mut col = [0.0_f32; 8];
+                    for r in 0..take {
+                        col[r] = tile[lane + r][k];
+                    }
+                    let _ = band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
+                }
+                t += 4;
+            }
+            if t + 2 <= seq_len {
+                let a0 = &acts[t * blocks..(t + 1) * blocks];
+                let a1 = &acts[(t + 1) * blocks..(t + 2) * blocks];
+                let tile = gemm_8x2(strip, [a0, a1]);
+                for k in 0..2 {
+                    let mut col = [0.0_f32; 8];
+                    for r in 0..take {
+                        col[r] = tile[lane + r][k];
+                    }
+                    let _ = band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
+                }
+                t += 2;
+            }
+            if t < seq_len {
+                let a0 = &acts[t * blocks..(t + 1) * blocks];
+                let col = dot_8rows(strip, a0);
+                let _ =
+                    band.write_token_slice_biased(t, local_col, &col[lane..lane + take], b_slice);
+            }
+            local_col += take;
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Dispatches batched quantized GEMM directly into a disjoint RowMajorBand over shared pre-quantized batch activations."
+    )]
+    fn run_band_quant(
         kind: GroupKind<'_>,
-        dst: &mut [f32],
         bias: Option<&[f32]>,
         in_dim: usize,
         seq_len: usize,
-        local_row: usize,
-        rows_here: usize,
         caps: Arm64QuantCaps,
         q8_act: &[Q8_0ActBlock],
         q8_panels: &[Q8_0ActPanel8],
@@ -2450,6 +2378,7 @@ mod quant_dispatch {
         qk_act: &[Q8_KActBlock],
         qk_panels: &[Q8_KActPanel8],
         qk_panel_count: usize,
+        band: &mut RowMajorBand<'_>,
     ) {
         match kind {
             GroupKind::Packed {
@@ -2457,29 +2386,33 @@ mod quant_dispatch {
                 bytes,
             } => {
                 let blocks = in_dim / Q8_0_BLOCK_ELEMENTS;
-                add_batch_8row_gemm(
-                    dst,
+                let panels = if q8_panel_count > 0 {
+                    &q8_panels[..q8_panel_count * blocks]
+                } else {
+                    &[]
+                };
+                run_band_8row_quant(
                     bytes,
-                    bias,
                     in_dim,
                     seq_len,
-                    local_row,
-                    rows_here,
                     Q8_0_BLOCK_ELEMENTS,
                     Q8_0_BLOCK_BYTES,
+                    bias,
                     q8_act,
                     q8_panel_count,
-                    |r, out_rows, stride| {
+                    band,
+                    |r, b, local_col, b8| {
                         // Q8_0 scales are validated finite at load time via weights::validate_packed_parallel.
-                        gemm_q8_0_8x_panels_finite_scales(
+                        gemm_q8_0_8x_panels_into_band::<true>(
                             caps,
                             r,
-                            q8_panels,
+                            panels,
                             q8_panel_count,
                             blocks,
-                            out_rows,
-                            stride,
-                        );
+                            b,
+                            local_col,
+                            b8,
+                        )
                     },
                     |r, a| gemm_q8_0_8x8(caps, r, a),
                     |r, a| gemm_q8_0_8x4(caps, r, a),
@@ -2493,46 +2426,51 @@ mod quant_dispatch {
             GroupKind::Packed {
                 ggml_type: 12,
                 bytes,
-            } => add_batch_4row_gemm(
-                dst,
-                bytes,
-                bias,
-                in_dim,
-                seq_len,
-                local_row,
-                rows_here,
-                QK_K,
-                Q4_K_BLOCK_BYTES,
-                qk_act,
-                |r, a0, a1| gemm_q4_k_4x2(caps, r, a0, a1),
-                |r, a0| dot_q4_k_4rows(caps, r, a0),
-                |r, a0| dot_q4_k_row(caps, r, a0),
-            ),
+            } => {
+                let blocks = in_dim / QK_K;
+                run_band_4row_quant(
+                    bytes,
+                    blocks * Q4_K_BLOCK_BYTES,
+                    blocks,
+                    seq_len,
+                    bias,
+                    qk_act,
+                    band,
+                    0,
+                    |r, a0, a1| gemm_q4_k_4x2(caps, r, a0, a1),
+                    |r, a0| dot_q4_k_4rows(caps, r, a0),
+                    |r, a0| dot_q4_k_row(caps, r, a0),
+                );
+            }
             GroupKind::Packed { bytes, .. } => {
                 let blocks = in_dim / QK_K;
-                add_batch_8row_gemm(
-                    dst,
+                let panels = if qk_panel_count > 0 {
+                    &qk_panels[..qk_panel_count * blocks]
+                } else {
+                    &[]
+                };
+                run_band_8row_quant(
                     bytes,
-                    bias,
                     in_dim,
                     seq_len,
-                    local_row,
-                    rows_here,
                     QK_K,
                     Q6_K_BLOCK_BYTES,
+                    bias,
                     qk_act,
                     qk_panel_count,
-                    |r, out_rows, stride| {
+                    band,
+                    |r, b, local_col, b8| {
                         // Q6_K scales are validated finite at load time via weights::validate_packed_parallel.
-                        gemm_q6_k_8x_panels_finite_scales(
+                        gemm_q6_k_8x_panels_into_band::<true>(
                             caps,
                             r,
-                            qk_panels,
+                            panels,
                             qk_panel_count,
                             blocks,
-                            out_rows,
-                            stride,
-                        );
+                            b,
+                            local_col,
+                            b8,
+                        )
                     },
                     |r, a| gemm_q6_k_8x8(caps, r, a),
                     |r, a| gemm_q6_k_8x4(caps, r, a),
@@ -2543,52 +2481,89 @@ mod quant_dispatch {
                     |r, a0| dot_q6_k_row(caps, r, a0),
                 );
             }
-            GroupKind::RepackedQ4K8(bytes) => add_batch_repacked_strip_gemm(
-                dst,
-                bytes,
-                bias,
-                in_dim,
-                seq_len,
-                local_row,
-                rows_here,
-                QK_K,
-                Q4_K_REPACK8_BLOCK_BYTES,
-                qk_act,
-                qk_panels,
-                qk_panel_count,
-                |strip, panels, pc, blocks, out_rows, stride| {
-                    gemm_q4_k_repacked8_8x_panels_finite_scales(
-                        caps, strip, panels, pc, blocks, out_rows, stride,
-                    );
-                },
-                |strip, a| gemm_q4_k_repacked8_8x8(caps, strip, a),
-                |strip, a| gemm_q4_k_repacked8_8x4(caps, strip, a),
-                |strip, [a0, a1]| gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
-                |strip, a| dot_q4_k_repacked8(caps, strip, a),
-            ),
-            GroupKind::RepackedQ8_0_8(bytes) => add_batch_repacked_strip_gemm(
-                dst,
-                bytes,
-                bias,
-                in_dim,
-                seq_len,
-                local_row,
-                rows_here,
-                Q8_0_BLOCK_ELEMENTS,
-                REPACKED_Q8_0_8_BLOCK_BYTES,
-                q8_act,
-                q8_panels,
-                q8_panel_count,
-                |strip, panels, pc, blocks, out_rows, stride| {
-                    gemm_repacked_q8_0_8_8x_panels_finite_scales(
-                        caps, strip, panels, pc, blocks, out_rows, stride,
-                    );
-                },
-                |strip, a| gemm_repacked_q8_0_8_8x8(caps, strip, a),
-                |strip, a| gemm_repacked_q8_0_8_8x4(caps, strip, a),
-                |strip, a| gemm_repacked_q8_0_8_8x2(caps, strip, a),
-                |strip, a| dot_repacked_q8_0_8_finite_scales(caps, strip, a),
-            ),
+            GroupKind::RepackedQ4K8(bytes) => {
+                let blocks = in_dim / QK_K;
+                let panels = if qk_panel_count > 0 {
+                    &qk_panels[..qk_panel_count * blocks]
+                } else {
+                    &[]
+                };
+                run_band_repacked_strip_quant(
+                    bytes,
+                    in_dim,
+                    seq_len,
+                    QK_K,
+                    Q4_K_REPACK8_BLOCK_BYTES,
+                    bias,
+                    qk_act,
+                    qk_panel_count,
+                    band,
+                    |strip, b, local_col, b8| {
+                        // RepackedQ4K8 scales are validated finite at load time via repack_q4_k_8rows.
+                        gemm_q4_k_repacked8_8x_panels_into_band::<true>(
+                            caps,
+                            strip,
+                            panels,
+                            qk_panel_count,
+                            blocks,
+                            b,
+                            local_col,
+                            b8,
+                        )
+                    },
+                    |strip, a| gemm_q4_k_repacked8_8x8(caps, strip, a),
+                    |strip, a| gemm_q4_k_repacked8_8x4(caps, strip, a),
+                    |strip, [a0, a1]| gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
+                    |strip, a| dot_q4_k_repacked8(caps, strip, a),
+                );
+            }
+            GroupKind::RepackedQ8_0_8(bytes) => {
+                let blocks = in_dim / Q8_0_BLOCK_ELEMENTS;
+                let panels = if q8_panel_count > 0 {
+                    &q8_panels[..q8_panel_count * blocks]
+                } else {
+                    &[]
+                };
+                run_band_repacked_strip_quant(
+                    bytes,
+                    in_dim,
+                    seq_len,
+                    Q8_0_BLOCK_ELEMENTS,
+                    REPACKED_Q8_0_8_BLOCK_BYTES,
+                    bias,
+                    q8_act,
+                    q8_panel_count,
+                    band,
+                    |strip, b, local_col, b8| {
+                        // RepackedQ8_0_8 scales are validated finite at repack time via repack_q8_0_8rows.
+                        gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
+                            caps,
+                            strip,
+                            panels,
+                            q8_panel_count,
+                            blocks,
+                            b,
+                            local_col,
+                            b8,
+                        )
+                    },
+                    |strip, a| gemm_repacked_q8_0_8_8x8(caps, strip, a),
+                    |strip, a| gemm_repacked_q8_0_8_8x4(caps, strip, a),
+                    |strip, a| gemm_repacked_q8_0_8_8x2(caps, strip, a),
+                    |strip, a| dot_repacked_q8_0_8_finite_scales(caps, strip, a),
+                );
+            }
+        }
+    }
+
+    const fn kind_row_align(kind: GroupKind<'_>) -> usize {
+        match kind {
+            GroupKind::RepackedQ4K8(_)
+            | GroupKind::RepackedQ8_0_8(_)
+            | GroupKind::Packed {
+                ggml_type: 8 | 14, ..
+            } => 8,
+            GroupKind::Packed { .. } => 4,
         }
     }
 
@@ -2603,11 +2578,10 @@ mod quant_dispatch {
         worker_count: usize,
     ) -> bool {
         let caps = Arm64QuantCaps::detect();
-        if !caps.dotprod {
+        if !caps.dotprod || targets.is_empty() {
             return false;
         }
         struct Segment<'a> {
-            start: usize,
             len: usize,
             in_dim: usize,
             kind: GroupKind<'a>,
@@ -2642,7 +2616,6 @@ mod quant_dispatch {
             }
             max_target_out = max_target_out.max(proj.out_dim);
             segments.push(Segment {
-                start: total_out,
                 len: proj.out_dim,
                 in_dim: proj.in_dim,
                 kind,
@@ -2675,116 +2648,82 @@ mod quant_dispatch {
         };
         let q8_panel_elems = q8_panel_count * q8_blocks_per_tok;
         let qk_panel_elems = qk_panel_count * qk_blocks_per_tok;
-        let row_align = if segments.iter().all(|s| s.len.is_multiple_of(8)) {
-            8
-        } else if segments.iter().all(|s| s.len.is_multiple_of(4)) {
-            4
-        } else {
-            1
-        };
         let effective_workers = batch_worker_budget(worker_count, max_target_out);
-        let workers = effective_workers.min(total_out.max(1));
-        with_batch_group_workspace(
-            total_out * seq_len,
+        let target_total_bands = if effective_workers <= 1 {
+            1
+        } else if total_out >= effective_workers * 64 {
+            effective_workers * 4
+        } else {
+            effective_workers
+        };
+        let mut tasks: Vec<(usize, RowMajorBand<'_>)> = Vec::with_capacity(target_total_bands);
+        for (seg_idx, (seg, (_, _, out))) in segments.iter().zip(targets.iter_mut()).enumerate() {
+            let band_count = if effective_workers <= 1 {
+                1
+            } else {
+                (seg.len * target_total_bands)
+                    .div_ceil(total_out.max(1))
+                    .max(1)
+            };
+            let cols = aligned_band_cols(seg.len, band_count, kind_row_align(seg.kind));
+            let Some(bands) = split_row_major_bands(out, seq_len, seg.len, &cols) else {
+                return false;
+            };
+            for band in bands {
+                tasks.push((seg_idx, band));
+            }
+        }
+        let active_workers = effective_workers.min(tasks.len().max(1));
+        with_batch_act_workspace(
             q8_blocks,
             q8_panel_elems,
             qk_blocks,
             qk_panel_elems,
-            |combined, q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
-                if need_q8 {
-                    quantize_batch_parallel(
-                        inputs,
-                        in_dim,
-                        seq_len,
-                        q8_blocks_per_tok,
-                        q8_buf,
-                        effective_workers,
-                        quantize_row_q8_0,
-                    );
-                    if q8_panel_count > 0 {
-                        pack_panels8_parallel(
-                            q8_buf,
-                            q8_blocks_per_tok,
-                            q8_panel_count,
-                            seq_len,
-                            in_dim,
-                            q8_panels_buf,
-                            effective_workers,
-                            pack_q8_0_act_panels8,
-                        );
-                    }
-                }
-                if need_qk {
-                    quantize_batch_parallel(
-                        inputs,
-                        in_dim,
-                        seq_len,
-                        qk_blocks_per_tok,
-                        qk_buf,
-                        effective_workers,
-                        quantize_row_q8_k,
-                    );
-                    if qk_panel_count > 0 {
-                        pack_panels8_parallel(
-                            qk_buf,
-                            qk_blocks_per_tok,
-                            qk_panel_count,
-                            seq_len,
-                            in_dim,
-                            qk_panels_buf,
-                            effective_workers,
-                            pack_q8_k_act_panels8,
-                        );
-                    }
-                }
+            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
+                prepare_batch_acts(
+                    inputs,
+                    in_dim,
+                    seq_len,
+                    effective_workers,
+                    need_q8,
+                    q8_blocks_per_tok,
+                    q8_panel_count,
+                    q8_buf,
+                    q8_panels_buf,
+                    need_qk,
+                    qk_blocks_per_tok,
+                    qk_panel_count,
+                    qk_buf,
+                    qk_panels_buf,
+                );
                 let q8_slice: &[Q8_0ActBlock] = q8_buf;
                 let q8_panels_slice: &[Q8_0ActPanel8] = q8_panels_buf;
                 let qk_slice: &[Q8_KActBlock] = qk_buf;
                 let qk_panels_slice: &[Q8_KActPanel8] = qk_panels_buf;
-                run_row_chunks_aligned(combined, workers, row_align * seq_len, |flat_off, dst| {
-                    let global_row = flat_off / seq_len;
-                    let rows_total = dst.len() / seq_len;
-                    let chunk_end = global_row + rows_total;
-                    for seg in &segments {
-                        let seg_end = seg.start + seg.len;
-                        let ov_start = global_row.max(seg.start);
-                        let ov_end = chunk_end.min(seg_end);
-                        if ov_start >= ov_end {
-                            continue;
+                row_workers::run_slice_aligned(
+                    &mut tasks,
+                    active_workers,
+                    1,
+                    &|_, worker_tasks| {
+                        for (seg_idx, band) in worker_tasks {
+                            let seg = &segments[*seg_idx];
+                            run_band_quant(
+                                seg.kind,
+                                seg.bias,
+                                seg.in_dim,
+                                seq_len,
+                                caps,
+                                q8_slice,
+                                q8_panels_slice,
+                                q8_panel_count,
+                                qk_slice,
+                                qk_panels_slice,
+                                qk_panel_count,
+                                band,
+                            );
                         }
-                        let dst_slice = &mut dst
-                            [(ov_start - global_row) * seq_len..(ov_end - global_row) * seq_len];
-                        let local_row = ov_start - seg.start;
-                        let rows_here = ov_end - ov_start;
-                        let bias_slice = seg.bias.map(|b| &b[local_row..local_row + rows_here]);
-                        dispatch_batch_segment(
-                            seg.kind,
-                            dst_slice,
-                            bias_slice,
-                            seg.in_dim,
-                            seq_len,
-                            local_row,
-                            rows_here,
-                            caps,
-                            q8_slice,
-                            q8_panels_slice,
-                            q8_panel_count,
-                            qk_slice,
-                            qk_panels_slice,
-                            qk_panel_count,
-                        );
-                    }
-                });
-                for (seg, (_, _, out)) in segments.iter().zip(targets.iter_mut()) {
-                    let src_slice = &combined[seg.start * seq_len..(seg.start + seg.len) * seq_len];
-                    transpose_to_row_major_parallel(
-                        src_slice,
-                        seg.len,
-                        seq_len,
-                        out,
-                        effective_workers,
-                    );
-                }
+                    },
+                );
             },
         );
         true
@@ -2846,102 +2785,59 @@ mod quant_dispatch {
         let qk_panel_elems = qk_panel_count * qk_blocks_per_tok;
         let effective_workers = batch_worker_budget(worker_count, out_dim);
         let row_workers_active = effective_workers.min(out_dim.max(1));
-        let row_align = match kind {
-            GroupKind::RepackedQ4K8(_)
-            | GroupKind::RepackedQ8_0_8(_)
-            | GroupKind::Packed {
-                ggml_type: 8 | 14, ..
-            } => 8,
-            GroupKind::Packed { .. } => 4,
+        let band_cols = aligned_band_cols(out_dim, row_workers_active, kind_row_align(kind));
+        let Some(mut bands) = split_row_major_bands(out, seq_len, out_dim, &band_cols) else {
+            return Ok(false);
         };
-        with_batch_group_workspace(
-            out_dim * seq_len,
+        let active_workers = row_workers_active.min(bands.len().max(1));
+        with_batch_act_workspace(
             q8_blocks,
             q8_panel_elems,
             qk_blocks,
             qk_panel_elems,
-            |transposed, q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
-                if is_q8 {
-                    quantize_batch_parallel(
-                        inputs,
-                        in_dim,
-                        seq_len,
-                        q8_blocks_per_tok,
-                        q8_buf,
-                        effective_workers,
-                        quantize_row_q8_0,
-                    );
-                    if q8_panel_count > 0 {
-                        pack_panels8_parallel(
-                            q8_buf,
-                            q8_blocks_per_tok,
-                            q8_panel_count,
-                            seq_len,
-                            in_dim,
-                            q8_panels_buf,
-                            effective_workers,
-                            pack_q8_0_act_panels8,
-                        );
-                    }
-                } else {
-                    quantize_batch_parallel(
-                        inputs,
-                        in_dim,
-                        seq_len,
-                        qk_blocks_per_tok,
-                        qk_buf,
-                        effective_workers,
-                        quantize_row_q8_k,
-                    );
-                    if qk_panel_count > 0 {
-                        pack_panels8_parallel(
-                            qk_buf,
-                            qk_blocks_per_tok,
-                            qk_panel_count,
-                            seq_len,
-                            in_dim,
-                            qk_panels_buf,
-                            effective_workers,
-                            pack_q8_k_act_panels8,
-                        );
-                    }
-                }
+            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
+                prepare_batch_acts(
+                    inputs,
+                    in_dim,
+                    seq_len,
+                    effective_workers,
+                    is_q8,
+                    q8_blocks_per_tok,
+                    q8_panel_count,
+                    q8_buf,
+                    q8_panels_buf,
+                    !is_q8,
+                    qk_blocks_per_tok,
+                    qk_panel_count,
+                    qk_buf,
+                    qk_panels_buf,
+                );
                 let q8_slice: &[Q8_0ActBlock] = q8_buf;
                 let q8_panels_slice: &[Q8_0ActPanel8] = q8_panels_buf;
                 let qk_slice: &[Q8_KActBlock] = qk_buf;
                 let qk_panels_slice: &[Q8_KActPanel8] = qk_panels_buf;
-                run_row_chunks_aligned(
-                    transposed,
-                    row_workers_active,
-                    row_align * seq_len,
-                    |flat_off, dst| {
-                        let start_row = flat_off / seq_len;
-                        let rows_here = dst.len() / seq_len;
-                        let bias_slice = bias.map(|b| &b[start_row..start_row + rows_here]);
-                        dispatch_batch_segment(
-                            kind,
-                            dst,
-                            bias_slice,
-                            in_dim,
-                            seq_len,
-                            start_row,
-                            rows_here,
-                            caps,
-                            q8_slice,
-                            q8_panels_slice,
-                            q8_panel_count,
-                            qk_slice,
-                            qk_panels_slice,
-                            qk_panel_count,
-                        );
+                row_workers::run_slice_aligned(
+                    &mut bands,
+                    active_workers,
+                    1,
+                    &|_, worker_bands| {
+                        for band in worker_bands {
+                            run_band_quant(
+                                kind,
+                                bias,
+                                in_dim,
+                                seq_len,
+                                caps,
+                                q8_slice,
+                                q8_panels_slice,
+                                q8_panel_count,
+                                qk_slice,
+                                qk_panels_slice,
+                                qk_panel_count,
+                                band,
+                            );
+                        }
                     },
-                );
-                transpose_to_row_major_parallel(
-                    transposed,
-                    out_dim,
-                    seq_len,
-                    out,
-                    effective_workers,
                 );
             },
         );
@@ -4841,7 +4737,7 @@ fn attend_kv_group_range_f16(
                 let k_bits =
                     &kv.k[t * kv_stride + kv_head_off..t * kv_stride + kv_head_off + head_dim];
                 let (d0, d1) =
-                    bonsai_windows_process::quant_kernels::dot_f16_pair_f32(q0, q1, k_bits);
+                    bonsai_windows_process::quant_kernels::dot_f16_pair_f32_finite(q0, q1, k_bits);
                 let s0 = d0 * scale;
                 let s1 = d1 * scale;
                 scores[t] = s0;
@@ -4865,7 +4761,7 @@ fn attend_kv_group_range_f16(
                     &kv.v[t * kv_stride + kv_head_off..t * kv_stride + kv_head_off + head_dim];
                 let w0 = scores[t] * inv_0;
                 let w1 = scores[total_seq + t] * inv_1;
-                bonsai_windows_process::quant_kernels::axpy_f16_pair_f32(
+                bonsai_windows_process::quant_kernels::axpy_f16_pair_f32_finite(
                     w0, w1, v_bits, out_0, out_1,
                 );
             }
@@ -5054,6 +4950,14 @@ fn widen_kv_head_f16(
     }
 }
 
+enum AttnOutputTarget<'a, 'b> {
+    Slice {
+        dst: &'a mut [f32],
+        dst_stride: usize,
+    },
+    Band(&'a mut bonsai_windows_process::quant_kernels::RowMajorBand<'b>),
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Attends a contiguous range of query tokens for one pre-widened F32 KV head."
@@ -5072,18 +4976,39 @@ fn attend_kv_head_range_f32(
     gqa_ratio: usize,
     scale: f32,
     scores: &mut [f32],
-    dst: &mut [f32],
-    dst_stride: usize,
+    target: AttnOutputTarget<'_, '_>,
 ) {
     let group_width = gqa_ratio * head_dim;
     let qh_base = kvh * gqa_ratio;
+    let (mut dst_slice, dst_stride, mut band_opt) = match target {
+        AttnOutputTarget::Slice { dst, dst_stride } => (Some(dst), dst_stride, None),
+        AttnOutputTarget::Band(band) => (None, 0, Some(band)),
+    };
+    let mut stack_group = [0.0_f32; 512];
+    let mut heap_group = if band_opt.is_some() && group_width > stack_group.len() {
+        vec![0.0_f32; group_width]
+    } else {
+        Vec::new()
+    };
+    let group_buf: &mut [f32] = if group_width <= stack_group.len() {
+        &mut stack_group[..group_width]
+    } else if !heap_group.is_empty() {
+        &mut heap_group[..group_width]
+    } else {
+        &mut []
+    };
     if gqa_ratio <= 8 {
         dispatch!(level, simd => {
             for t in t_start..t_end {
                 let total_seq_t = initial_seq + t + 1;
                 let q_tok = &q_all[t * query_width..(t + 1) * query_width];
-                let out_off = (t - t_start) * dst_stride;
-                let out_group = &mut dst[out_off..out_off + group_width];
+                let out_group: &mut [f32] = match dst_slice.as_deref_mut() {
+                    Some(dst) => {
+                        let out_off = (t - t_start) * dst_stride;
+                        &mut dst[out_off..out_off + group_width]
+                    }
+                    None => group_buf,
+                };
                 out_group.fill(0.0);
                 let mut max_scores = [f32::NEG_INFINITY; 8];
                 for s_pos in 0..total_seq_t {
@@ -5114,6 +5039,9 @@ fn attend_kv_head_range_f32(
                         axpy_simd(simd, w, v_vec, out_head);
                     }
                 }
+                if let Some(band) = band_opt.as_deref_mut() {
+                    let _ = band.write_token_slice_biased(t, 0, out_group, None);
+                }
             }
         });
     } else {
@@ -5121,8 +5049,13 @@ fn attend_kv_head_range_f32(
             for t in t_start..t_end {
                 let total_seq_t = initial_seq + t + 1;
                 let q_tok = &q_all[t * query_width..(t + 1) * query_width];
-                let out_off = (t - t_start) * dst_stride;
-                let out_group = &mut dst[out_off..out_off + group_width];
+                let out_group: &mut [f32] = match dst_slice.as_deref_mut() {
+                    Some(dst) => {
+                        let out_off = (t - t_start) * dst_stride;
+                        &mut dst[out_off..out_off + group_width]
+                    }
+                    None => group_buf,
+                };
                 out_group.fill(0.0);
                 let token_scores = &mut scores[..total_seq_t];
                 for g in 0..gqa_ratio {
@@ -5144,6 +5077,9 @@ fn attend_kv_head_range_f32(
                         let v_vec = &v_head[s_pos * head_dim..(s_pos + 1) * head_dim];
                         axpy_simd(simd, w, v_vec, out_head);
                     }
+                }
+                if let Some(band) = band_opt.as_deref_mut() {
+                    let _ = band.write_token_slice_biased(t, 0, out_group, None);
                 }
             }
         });
@@ -5255,14 +5191,55 @@ fn attend_batch_f16(
         && seq_len.saturating_mul(max_seq).saturating_mul(num_q_heads) >= 512
         && attn_seq.len() == seq_len * query_width
     {
-        let alignment = if workers <= num_kv_heads || seq_len < 4 {
-            seq_len * group_width
-        } else {
-            group_width
-        };
+        if workers <= num_kv_heads || seq_len < 4 {
+            let band_cols = vec![group_width; num_kv_heads];
+            if let Some(mut bands) = bonsai_windows_process::quant_kernels::split_row_major_bands(
+                attn_seq,
+                seq_len,
+                query_width,
+                &band_cols,
+            ) {
+                let active_workers = workers.clamp(1, 18).min(bands.len().max(1));
+                let kv_len = max_seq * head_dim;
+                row_workers::run_slice_aligned(
+                    &mut bands,
+                    active_workers,
+                    1,
+                    &|_, worker_bands| {
+                        with_attn_scores(max_needed, |scores| {
+                            with_attn_head_f32(kv_len, |k_head, v_head| {
+                                for band in worker_bands {
+                                    let kvh = band.col_start() / group_width;
+                                    widen_kv_head_f16(
+                                        kv, kv_stride, kvh, head_dim, max_seq, k_head, v_head,
+                                    );
+                                    attend_kv_head_range_f32(
+                                        level,
+                                        q_all,
+                                        k_head,
+                                        v_head,
+                                        initial_seq,
+                                        0,
+                                        seq_len,
+                                        query_width,
+                                        kvh,
+                                        head_dim,
+                                        gqa_ratio,
+                                        scale,
+                                        scores,
+                                        AttnOutputTarget::Band(band),
+                                    );
+                                }
+                            });
+                        });
+                    },
+                );
+                return Ok(());
+            }
+        }
         let kvh_total_len = num_kv_heads * seq_len * group_width;
         with_attn_kv_f32(0, kvh_total_len, |_, _, kvh_out| {
-            row_workers::run_aligned(kvh_out, workers, alignment, &|elem_off, out_chunk| {
+            row_workers::run_aligned(kvh_out, workers, group_width, &|elem_off, out_chunk| {
                 let first_group = elem_off / group_width;
                 let groups_here = out_chunk.len() / group_width;
                 let end_group = first_group + groups_here;
@@ -5303,8 +5280,10 @@ fn attend_batch_f16(
                                 gqa_ratio,
                                 scale,
                                 scores,
-                                dst_slice,
-                                group_width,
+                                AttnOutputTarget::Slice {
+                                    dst: dst_slice,
+                                    dst_stride: group_width,
+                                },
                             );
                         });
                         cur = next;
@@ -5357,8 +5336,10 @@ fn attend_batch_f16(
                         gqa_ratio,
                         scale,
                         scores,
-                        &mut attn_seq[dst_off..],
-                        query_width,
+                        AttnOutputTarget::Slice {
+                            dst: &mut attn_seq[dst_off..],
+                            dst_stride: query_width,
+                        },
                     );
                 }
             });
