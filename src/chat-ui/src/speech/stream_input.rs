@@ -98,11 +98,10 @@ fn run(
     let mut retained_bytes = 0_usize;
     loop {
         check(generation, current)?;
-        let chunk = match source.poll_chunk() {
+        let chunk = match source.wait_chunk(POLL) {
             PollChunk::Ready(chunk) => chunk,
             PollChunk::Pending => {
                 driver.check_service()?;
-                std::thread::sleep(POLL);
                 continue;
             }
             PollChunk::Finished => return Ok(()),
@@ -119,6 +118,17 @@ fn run(
         // Let the file importer decode one segment ahead while ASR handles this request.
         if !chunk.last {
             source.advance();
+        }
+        if crate::audio_stream::is_digital_silence_wav(&chunk.wav) {
+            if chunk.last {
+                return Ok(());
+            }
+            drop(chunk);
+            let _sent = events.send(Event::TranscriptProgress {
+                generation,
+                progress: None,
+            });
+            continue;
         }
         let text = driver.transcribe(&chunk.wav)?;
         *transcribed_chunks += 1;
@@ -575,6 +585,106 @@ mod tests {
             result,
             Err(canary::Failure::Message("Speech stopped unexpectedly."))
         );
+        Ok(())
+    }
+
+    fn wav_chunk(index: u8, sample: i16, last: bool) -> io::Result<AudioChunk> {
+        let samples = 160_usize;
+        let header = bonsai_audio::mono_pcm16_header(16_000, samples)
+            .ok_or_else(|| io::Error::other("Could not frame test WAV"))?;
+        let mut wav = header.to_vec();
+        for _ in 0..samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        Ok(AudioChunk {
+            wav,
+            start: Duration::from_secs(u64::from(index) * 30),
+            end: Duration::from_secs(u64::from(index + 1) * 30),
+            total: Duration::ZERO,
+            last,
+        })
+    }
+
+    #[test]
+    fn microphone_stream_skips_digital_silence_across_over_90_seconds() -> io::Result<()> {
+        let (sender, receiver) = live_channel();
+        sender
+            .send_chunk_with_memory_check(wav_chunk(0, 1_000, false)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender
+            .send_chunk_with_memory_check(wav_chunk(1, 0, false)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender
+            .send_chunk_with_memory_check(wav_chunk(2, 2_000, false)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender
+            .send_chunk_with_memory_check(wav_chunk(3, 3_000, true)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender.finish();
+
+        let mut source = AudioSource::Microphone(receiver);
+        let current = AtomicU64::new(7);
+        let (events, incoming) = mpsc::channel();
+        let mut count = 0;
+        let mut calls = 0_usize;
+        let mut driver = stub(
+            || Ok(()),
+            || Ok(()),
+            |wav| {
+                calls += 1;
+                let sample = i16::from_le_bytes([wav[44], wav[45]]);
+                Ok(format!("Spoken {sample}"))
+            },
+            |_| Ok(()),
+        );
+        let result = run(7, &mut source, &current, &events, &mut driver, &mut count);
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, 3);
+        assert_eq!(count, 3);
+        let parts: Vec<_> = incoming
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::TranscriptPart { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(parts, vec!["Spoken 1000", "Spoken 2000", "Spoken 3000"]);
+        Ok(())
+    }
+
+    #[test]
+    fn all_digital_silence_microphone_stream_finishes_without_transcribing() -> io::Result<()> {
+        let (sender, receiver) = live_channel();
+        sender
+            .send_chunk_with_memory_check(wav_chunk(0, 0, false)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender
+            .send_chunk_with_memory_check(wav_chunk(1, 0, true)?, || Ok(()))
+            .map_err(io::Error::other)?;
+        sender.finish();
+
+        let current = AtomicU64::new(7);
+        let (events, incoming) = mpsc::channel();
+        let mut source = AudioSource::Microphone(receiver);
+        let mut count = 0;
+        let mut calls = 0_usize;
+        let mut driver = stub(
+            || Ok(()),
+            || Ok(()),
+            |_| {
+                calls += 1;
+                Ok("unexpected".to_owned())
+            },
+            |_| Ok(()),
+        );
+        let result = run(7, &mut source, &current, &events, &mut driver, &mut count);
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, 0);
+        assert_eq!(count, 0);
+        assert!(!incoming.try_iter().any(|event| matches!(
+            event,
+            Event::TranscriptPart { .. } | Event::InputFailed { .. }
+        )));
         Ok(())
     }
 }
