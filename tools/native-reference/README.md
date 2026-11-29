@@ -147,6 +147,63 @@ it supplies no new device trial, renewed owner allowance, full-context, adapter
 provenance, quality or default-promotion qualification. This fixed auditor does
 not qualify later numerical captures.
 
+## Active PQ2 DaisyRose CPU replay
+
+`bonsai-tools native-reference --request ABSOLUTE_JSON_PATH` accepts
+`operation: "daisyrose-compare"` for the fixed one-token (`248045`), F16 KV
+`swift_model_check forward` control on the active Bonsai 2.5 PQ2 lock. Supply
+absolute capture directories `absent`, `loadedZero` and `configured`, one
+explicit `backend` (`scalar` or `neon`) and one `rowWorkers` selection (`1` or
+`4`). Each capture directory contains the checker's `stdout.txt` and
+`logits-0.f32le`. The absent and loaded-zero arms also retain all 128
+`state-0/*.f32le` KV, convolution and recurrent components. The configured
+arm uses the locked service scale and retains its logits for this replay.
+
+Supply the absolute `captureTools` path to the original schema-3
+`capture-tools.json` and independently selected `captureToolsSha256` and
+`captureRunnerRevision` from its owning hosted build. The existing
+`build-tools` `ptq1-capture` package provides the source-bound
+`swift_model_check.exe` when its Rust source pin matches the active Prism
+lock. The publisher reference collector is not used by this replay. All
+three captures use the verified checker from that package. Its invocation
+selects `--bonsai-2-5 pq2 --row-workers N` before the mode and, in the two
+loaded arms, `--multi-rank-adapter ABSOLUTE_GGUF:SCALE` before `forward`.
+
+The replay reads bounded files without inference or compilation. It checks
+the declared checker build provenance, active weight and adapter hashes,
+loaded adapter rank and target count, graph identity and scale bits, explicit
+CPU controls, logits digests and derived greedy IDs. The absent and
+loaded-zero arms must match every logit and complete logical state bit.
+The configured arm must have finite logits and change at least one numerical
+logit value. A fresh optional `output` path preserves the comparison with
+all consumed stdout, logit and state hashes. A valid numerical loss gets a
+failed comparison receipt. Missing or invalid capture files reject.
+
+The owner must authenticate the actual capture execution separately with
+the verified checker identity and supervised process receipts. A future
+comparison workload needs its own fixed work and original aggregate deadline,
+including verified intake, three model loads, snapshot writes and cleanup.
+Keep aggregate and per-arm power observations with that trial under the
+[device workload rules](../../docs/validation.md). No device capture is
+admitted by the replay operation. Scalar and NEON selections report their
+own controls. Cross-backend parity, rollback, tiled execution, accelerator
+placement, timing qualification and promotion remain separate gates.
+
+### Writer basis
+
+The active lock binds the PQ2 bytes to the verified DaisyRose artifact, and
+Prism admits the 128 named targets and shapes in the live graph. The grouped
+GDN `ssm_out` basis replay covers a different adapter and target inventory.
+The DaisyRose basis needs independent evidence for the five NPU-friendly
+families (`ffn_down`, `attn_q`, `attn_k`, `attn_v`, `attn_output`). Bind the
+exact Qwen donor/base tensors and the selected factors' extraction and edit
+lineage to the active PQ2 export. Verify the original input and output lane
+ordering used at each live writer and independently compare the correction
+on fixed inputs. For writers whose packed projection uses Hadamard, sign or
+inverse output transforms, record the boundary at which Prism consumes the
+LoRA input and adds its output. The one-token replay can show a nonzero
+behavioral effect. It leaves independent writer-basis qualification false.
+
 ## Public authoring reconstruction
 
 The [public reference contract](../../docs/adapter-public-reference.md) owns the
