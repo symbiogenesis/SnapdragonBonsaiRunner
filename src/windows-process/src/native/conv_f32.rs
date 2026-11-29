@@ -4,7 +4,7 @@
 
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::{
-    float32x4_t, vdupq_n_f32, vfmaq_laneq_f32, vfmaq_n_f32, vld1q_f32, vst1q_f32,
+    float32x4_t, vaddq_f32, vdupq_n_f32, vfmaq_laneq_f32, vfmaq_n_f32, vld1q_f32, vst1q_f32,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -44,6 +44,13 @@ fn fma_lane_f32<const LANE: i32>(acc: float32x4_t, w: float32x4_t, x: float32x4_
 fn fma_n_f32(acc: float32x4_t, w: float32x4_t, x: f32) -> float32x4_t {
     // SAFETY: `vfmaq_n_f32` is a pure baseline ARM64 NEON register instruction.
     unsafe { vfmaq_n_f32(acc, w, x) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn add_f32x4(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+    // SAFETY: `vaddq_f32` is a pure baseline ARM64 NEON register instruction.
+    unsafe { vaddq_f32(a, b) }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1190,6 +1197,345 @@ pub(crate) fn conv1d_f32_fma_16oc_strided(
     );
 }
 
+/// Disjoint mutable column band over `rows` rows spaced by `row_stride` elements
+/// in a row-major `[total_rows, out_c]` buffer.
+pub struct TimeFirstBand<'a> {
+    ptr: *mut f32,
+    col_start: usize,
+    col_len: usize,
+    rows: usize,
+    row_stride: usize,
+    _marker: core::marker::PhantomData<&'a mut [f32]>,
+}
+
+// SAFETY: Each `TimeFirstBand` owns an exclusive non-overlapping `(row_set, col_range)` region
+// validated at construction, so sending distinct bands across worker threads introduces no data race.
+unsafe impl Send for TimeFirstBand<'_> {}
+
+impl<'a> TimeFirstBand<'a> {
+    /// Wraps an exclusive strided slice view `[row * row_stride + col_start ..][..col_len]`
+    /// for `row in 0..rows`.
+    #[must_use]
+    pub fn from_slice_strided(
+        buf: &'a mut [f32],
+        rows: usize,
+        row_stride: usize,
+        col_start: usize,
+        col_len: usize,
+    ) -> Option<Self> {
+        let col_end = col_start.checked_add(col_len)?;
+        if rows == 0 || col_len == 0 || row_stride < col_end {
+            return None;
+        }
+        let last_row_off = rows.checked_sub(1)?.checked_mul(row_stride)?;
+        let needed = last_row_off.checked_add(col_end)?;
+        if needed > buf.len() {
+            return None;
+        }
+        // SAFETY: `col_start < needed <= buf.len()` stays within `buf` for all `0..rows` and `0..col_len`.
+        let ptr = unsafe { buf.as_mut_ptr().add(col_start) };
+        Some(Self {
+            ptr,
+            col_start,
+            col_len,
+            rows,
+            row_stride,
+            _marker: core::marker::PhantomData,
+        })
+    }
+
+    /// Starting output channel column owned by this band.
+    #[must_use]
+    pub const fn col_start(&self) -> usize {
+        self.col_start
+    }
+
+    /// Number of contiguous output channel columns owned by this band.
+    #[must_use]
+    pub const fn col_len(&self) -> usize {
+        self.col_len
+    }
+
+    /// Number of rows accessible through this band.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Returns a mutable slice over this band's `col_len` columns at `row`, or `None` if `row >= rows`.
+    #[inline]
+    pub fn row_mut(&mut self, row: usize) -> Option<&mut [f32]> {
+        if row >= self.rows {
+            return None;
+        }
+        let off = row * self.row_stride;
+        // SAFETY: `row < self.rows` ensures `off + self.col_len` lies within the validated band region.
+        let row_ptr = unsafe { self.ptr.add(off) };
+        // SAFETY: `&mut self` guarantees exclusive mutable access for the returned slice lifetime.
+        Some(unsafe { core::slice::from_raw_parts_mut(row_ptr, self.col_len) })
+    }
+}
+
+pub(crate) fn split_time_first_bands(
+    out: &mut [f32],
+    frames: usize,
+    out_c: usize,
+    band_width: usize,
+) -> Option<Vec<TimeFirstBand<'_>>> {
+    if frames == 0 || out_c == 0 || band_width == 0 {
+        return None;
+    }
+    let expected = frames.checked_mul(out_c)?;
+    if out.len() != expected {
+        return None;
+    }
+    let band_count = out_c.div_ceil(band_width);
+    let base_ptr = out.as_mut_ptr();
+    let mut bands = Vec::with_capacity(band_count);
+    for b in 0..band_count {
+        let col_start = b * band_width;
+        let col_len = band_width.min(out_c - col_start);
+        // SAFETY: `col_start < out_c <= out.len()` (`frames >= 1`) and column ranges `[col_start..col_start + col_len)` are pairwise disjoint.
+        let ptr = unsafe { base_ptr.add(col_start) };
+        bands.push(TimeFirstBand {
+            ptr,
+            col_start,
+            col_len,
+            rows: frames,
+            row_stride: out_c,
+            _marker: core::marker::PhantomData,
+        });
+    }
+    Some(bands)
+}
+
+pub(crate) fn split_phase_time_first_bands(
+    out: &mut [f32],
+    total_frames: usize,
+    out_c: usize,
+    stride: usize,
+    kernel: usize,
+    frames: usize,
+    band_width: usize,
+) -> Option<Vec<(usize, TimeFirstBand<'_>)>> {
+    if total_frames == 0
+        || out_c == 0
+        || stride == 0
+        || kernel < stride
+        || frames == 0
+        || band_width == 0
+    {
+        return None;
+    }
+    let expected = total_frames.checked_mul(out_c)?;
+    if out.len() != expected {
+        return None;
+    }
+    let row_stride = stride.checked_mul(out_c)?;
+    let oc_blocks = out_c.div_ceil(band_width);
+    let total_bands = stride.checked_mul(oc_blocks)?;
+    let base_ptr = out.as_mut_ptr();
+    let mut bands = Vec::with_capacity(total_bands);
+    for phase in 0..stride {
+        let n_taps = (kernel - phase).div_ceil(stride);
+        let q_count = frames.checked_add(n_taps - 1)?;
+        let max_y = q_count
+            .checked_sub(1)?
+            .checked_mul(stride)?
+            .checked_add(phase)?;
+        if max_y >= total_frames {
+            return None;
+        }
+        let phase_off = phase.checked_mul(out_c)?;
+        for oc_blk in 0..oc_blocks {
+            let col_start = oc_blk * band_width;
+            let col_len = band_width.min(out_c - col_start);
+            let off = phase_off + col_start;
+            // SAFETY: Distinct `(phase, oc_blk)` pairs own disjoint `(y % stride == phase, col_start..col_start+col_len)` elements,
+            // and `max_y < total_frames` guarantees every row stays within `out`.
+            let ptr = unsafe { base_ptr.add(off) };
+            bands.push((
+                phase,
+                TimeFirstBand {
+                    ptr,
+                    col_start,
+                    col_len,
+                    rows: q_count,
+                    row_stride,
+                    _marker: core::marker::PhantomData,
+                },
+            ));
+        }
+    }
+    Some(bands)
+}
+
+#[cfg(any(not(target_arch = "aarch64"), test))]
+pub(crate) fn scatter_16oc_time_first_portable(
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    residual_stride: usize,
+    residual_col: usize,
+    start_row: usize,
+    band: &mut TimeFirstBand<'_>,
+) {
+    if acc_tile.is_empty()
+        || band.col_len != 16
+        || start_row
+            .checked_add(acc_tile.len())
+            .is_none_or(|end| end > band.rows)
+        || bias.is_some_and(|b| b.len() < 16)
+    {
+        return;
+    }
+    if let Some(res) = residual {
+        let Some(res_col_end) = residual_col.checked_add(16) else {
+            return;
+        };
+        if residual_stride < res_col_end {
+            return;
+        }
+        let Some(needed_res) = (start_row + acc_tile.len() - 1)
+            .checked_mul(residual_stride)
+            .and_then(|base| base.checked_add(res_col_end))
+        else {
+            return;
+        };
+        if res.len() < needed_res {
+            return;
+        }
+    }
+
+    for (df, acc_row) in acc_tile.iter().enumerate() {
+        let row = start_row + df;
+        let Some(dst) = band.row_mut(row) else {
+            return;
+        };
+        match (bias, residual) {
+            (Some(b), Some(res)) => {
+                let res_row = &res[row * residual_stride + residual_col..][..16];
+                for oc in 0..16 {
+                    dst[oc] = (acc_row[oc] + b[oc]) + res_row[oc];
+                }
+            }
+            (Some(b), None) => {
+                for oc in 0..16 {
+                    dst[oc] = acc_row[oc] + b[oc];
+                }
+            }
+            (None, Some(res)) => {
+                let res_row = &res[row * residual_stride + residual_col..][..16];
+                for oc in 0..16 {
+                    dst[oc] = acc_row[oc] + res_row[oc];
+                }
+            }
+            (None, None) => {
+                dst.copy_from_slice(acc_row);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn scatter_16oc_time_first(
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    residual_stride: usize,
+    residual_col: usize,
+    start_row: usize,
+    band: &mut TimeFirstBand<'_>,
+) {
+    if acc_tile.is_empty()
+        || band.col_len != 16
+        || start_row
+            .checked_add(acc_tile.len())
+            .is_none_or(|end| end > band.rows)
+        || bias.is_some_and(|b| b.len() < 16)
+    {
+        return;
+    }
+    if let Some(res) = residual {
+        let Some(res_col_end) = residual_col.checked_add(16) else {
+            return;
+        };
+        if residual_stride < res_col_end {
+            return;
+        }
+        let Some(needed_res) = (start_row + acc_tile.len() - 1)
+            .checked_mul(residual_stride)
+            .and_then(|base| base.checked_add(res_col_end))
+        else {
+            return;
+        };
+        if res.len() < needed_res {
+            return;
+        }
+    }
+
+    let bv = bias.map(|b| {
+        let (bq, _) = b[..16].as_chunks::<4>();
+        [
+            load_f32x4(&bq[0]),
+            load_f32x4(&bq[1]),
+            load_f32x4(&bq[2]),
+            load_f32x4(&bq[3]),
+        ]
+    });
+
+    for (df, acc_row) in acc_tile.iter().enumerate() {
+        let row = start_row + df;
+        let (aq, _) = acc_row.as_chunks::<4>();
+        let mut v0 = load_f32x4(&aq[0]);
+        let mut v1 = load_f32x4(&aq[1]);
+        let mut v2 = load_f32x4(&aq[2]);
+        let mut v3 = load_f32x4(&aq[3]);
+        if let Some(b) = bv {
+            v0 = add_f32x4(v0, b[0]);
+            v1 = add_f32x4(v1, b[1]);
+            v2 = add_f32x4(v2, b[2]);
+            v3 = add_f32x4(v3, b[3]);
+        }
+        if let Some(res) = residual {
+            let (rq, _) = res[row * residual_stride + residual_col..][..16].as_chunks::<4>();
+            v0 = add_f32x4(v0, load_f32x4(&rq[0]));
+            v1 = add_f32x4(v1, load_f32x4(&rq[1]));
+            v2 = add_f32x4(v2, load_f32x4(&rq[2]));
+            v3 = add_f32x4(v3, load_f32x4(&rq[3]));
+        }
+        let Some(dst) = band.row_mut(row) else {
+            return;
+        };
+        let (dq, _) = dst.as_chunks_mut::<4>();
+        store_f32x4(v0, &mut dq[0]);
+        store_f32x4(v1, &mut dq[1]);
+        store_f32x4(v2, &mut dq[2]);
+        store_f32x4(v3, &mut dq[3]);
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) fn scatter_16oc_time_first(
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    residual_stride: usize,
+    residual_col: usize,
+    start_row: usize,
+    band: &mut TimeFirstBand<'_>,
+) {
+    scatter_16oc_time_first_portable(
+        acc_tile,
+        bias,
+        residual,
+        residual_stride,
+        residual_col,
+        start_row,
+        band,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1328,5 +1674,123 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn time_first_band_scatter_non_multiple_of_16_matches_portable_bit_exact() {
+        // Non-multiple-of-16 out_c (e.g., 37, 53) and multi-phase strided bands.
+        for (out_c, frames) in [(37_usize, 13_usize), (53, 29)] {
+            let mut out_nat = vec![0.0_f32; frames * out_c];
+            let mut out_prt = vec![0.0_f32; frames * out_c];
+            let bias = make_edge_f32(out_c, out_c + 3);
+            let residual = make_edge_f32(frames * out_c, frames + 7);
+            let acc_rows: Vec<[f32; 16]> = (0..frames)
+                .map(|f| {
+                    let v = make_edge_f32(16, f * 11 + 5);
+                    std::array::from_fn(|oc| v[oc])
+                })
+                .collect();
+
+            {
+                let mut bands_nat = split_time_first_bands(&mut out_nat, frames, out_c, 16)
+                    .expect("valid time-first bands");
+                let mut bands_prt = split_time_first_bands(&mut out_prt, frames, out_c, 16)
+                    .expect("valid time-first bands");
+                assert_eq!(bands_nat.len(), out_c.div_ceil(16));
+                for (nat, prt) in bands_nat.iter_mut().zip(bands_prt.iter_mut()) {
+                    let oc_base = nat.col_start();
+                    let lane_w = nat.col_len();
+                    if lane_w == 16 {
+                        scatter_16oc_time_first(
+                            &acc_rows,
+                            Some(&bias[oc_base..oc_base + 16]),
+                            Some(&residual),
+                            out_c,
+                            oc_base,
+                            0,
+                            nat,
+                        );
+                        scatter_16oc_time_first_portable(
+                            &acc_rows,
+                            Some(&bias[oc_base..oc_base + 16]),
+                            Some(&residual),
+                            out_c,
+                            oc_base,
+                            0,
+                            prt,
+                        );
+                    } else {
+                        for (f, acc_row) in acc_rows.iter().enumerate() {
+                            let dst_nat = nat.row_mut(f).expect("valid row");
+                            let dst_prt = prt.row_mut(f).expect("valid row");
+                            for lane in 0..lane_w {
+                                let v = (acc_row[lane] + bias[oc_base + lane])
+                                    + residual[f * out_c + oc_base + lane];
+                                dst_nat[lane] = v;
+                                dst_prt[lane] = v;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                out_nat
+                    .iter()
+                    .copied()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+                out_prt
+                    .iter()
+                    .copied()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+                "non-16-aligned TimeFirstBand scatter mismatch out_c={out_c} frames={frames}"
+            );
+        }
+
+        // Phase-strided bands (stride = 3, kernel = 7, out_c = 23, frames = 5 -> raw_frames = 19).
+        let (out_c, stride, kernel, frames) = (23_usize, 3_usize, 7_usize, 5_usize);
+        let raw_frames = frames * stride + (kernel - stride);
+        let mut raw_nat = vec![0.0_f32; raw_frames * out_c];
+        let mut raw_prt = vec![0.0_f32; raw_frames * out_c];
+        {
+            let mut phase_bands = split_phase_time_first_bands(
+                &mut raw_nat,
+                raw_frames,
+                out_c,
+                stride,
+                kernel,
+                frames,
+                16,
+            )
+            .expect("valid phase bands");
+            for (phase, band) in &mut phase_bands {
+                let oc_base = band.col_start();
+                let lane_w = band.col_len();
+                for q in 0..band.rows() {
+                    let row = band.row_mut(q).expect("valid q row");
+                    for (lane, slot) in row.iter_mut().enumerate() {
+                        let y = q * stride + *phase;
+                        let oc = oc_base + lane;
+                        let v = f32::from(u16::try_from(y * out_c + oc).unwrap_or(0));
+                        *slot = v;
+                        raw_prt[y * out_c + oc] = v;
+                    }
+                    assert_eq!(row.len(), lane_w);
+                }
+            }
+        }
+        assert_eq!(
+            raw_nat
+                .iter()
+                .copied()
+                .map(f32::to_bits)
+                .collect::<Vec<_>>(),
+            raw_prt
+                .iter()
+                .copied()
+                .map(f32::to_bits)
+                .collect::<Vec<_>>(),
+        );
     }
 }

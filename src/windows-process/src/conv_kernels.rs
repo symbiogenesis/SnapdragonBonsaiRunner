@@ -2,6 +2,70 @@
 //! multi-frame outer-product `f32` convolution/GEMM kernels with exact `0-ULP` portable
 //! scalar FMA fallbacks.
 
+pub use crate::native::conv_f32::TimeFirstBand;
+
+/// Splits a row-major `[frames, out_c]` buffer into disjoint column bands of width `band_width`
+/// (with the trailing band holding `out_c % band_width` if non-zero).
+///
+/// Returns `None` if any dimension is `0` or `out.len() != frames * out_c`.
+pub fn split_time_first_bands(
+    out: &mut [f32],
+    frames: usize,
+    out_c: usize,
+    band_width: usize,
+) -> Option<Vec<TimeFirstBand<'_>>> {
+    crate::native::conv_f32::split_time_first_bands(out, frames, out_c, band_width)
+}
+
+/// Splits a row-major `[total_frames, out_c]` transposed-convolution buffer into disjoint
+/// `(phase, TimeFirstBand)` tiles across `phase in 0..stride` and `band_width`-wide column bands.
+///
+/// Returns `None` if dimensions are invalid or any phase writes past `total_frames`.
+pub fn split_phase_time_first_bands(
+    out: &mut [f32],
+    total_frames: usize,
+    out_c: usize,
+    stride: usize,
+    kernel: usize,
+    frames: usize,
+    band_width: usize,
+) -> Option<Vec<(usize, TimeFirstBand<'_>)>> {
+    crate::native::conv_f32::split_phase_time_first_bands(
+        out,
+        total_frames,
+        out_c,
+        stride,
+        kernel,
+        frames,
+        band_width,
+    )
+}
+
+/// Scatters `acc_tile` (`[f_len, 16]`) directly into disjoint 16-column rows `start_row..start_row + f_len`
+/// of `band`, adding optional `bias[..16]` and optional time-first `residual` (`[frames, residual_stride]`)
+/// in exact `(acc + bias) + residual` order.
+///
+/// No-ops if `acc_tile` is empty, `band.col_len() != 16`, or any slice/bounds check fails.
+pub fn scatter_16oc_time_first(
+    acc_tile: &[[f32; 16]],
+    bias: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    residual_stride: usize,
+    residual_col: usize,
+    start_row: usize,
+    band: &mut TimeFirstBand<'_>,
+) {
+    crate::native::conv_f32::scatter_16oc_time_first(
+        acc_tile,
+        bias,
+        residual,
+        residual_stride,
+        residual_col,
+        start_row,
+        band,
+    );
+}
+
 /// Accumulates `acc[f][oc] += sum_{ic=0..in_c} x_rows[f][ic] * w_ic_16[ic * 16 + oc]`
 /// for `F` frames (`1..=4`) and 16 contiguous output channels in sequential `ic` FMA order.
 ///
