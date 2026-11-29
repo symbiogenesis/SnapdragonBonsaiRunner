@@ -663,7 +663,6 @@ struct PendingEditedPair {
     in_features: usize,
     out_features: usize,
     rank: usize,
-    family: &'static str,
     a_f64: Vec<f64>,
     b_f64: Vec<f64>,
 }
@@ -1408,7 +1407,6 @@ pub(super) fn run_edit_adapter_with_dims(
             in_features: pair.in_features,
             out_features: pair.out_features,
             rank: new_rank,
-            family,
             a_f64,
             b_f64,
         });
@@ -1430,7 +1428,6 @@ pub(super) fn run_edit_adapter_with_dims(
         for v in item.b_f64 {
             lora_b_f32.push(check_factor_value(v * s2, out_dtype, "edited lora_b")?);
         }
-        let _ = item.family;
         final_pairs.push(ExportTensorPair {
             gguf_base_name: item.gguf_base_name,
             in_features: item.in_features,

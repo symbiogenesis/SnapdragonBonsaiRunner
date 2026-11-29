@@ -148,7 +148,6 @@ struct PendingSiteFactors {
     in_features: usize,
     out_features: usize,
     rank: usize,
-    family: &'static str,
     a_f64: Vec<f64>,
     b_f64: Vec<f64>,
 }
@@ -718,7 +717,6 @@ fn export_pending_sites(
 ) -> crate::Result<Vec<ExportTensorPair>> {
     let mut final_pairs = Vec::with_capacity(pending.len());
     for item in pending {
-        let _ = item.family;
         let s2 = (usize_to_f64(item.rank) / f64::from(new_alpha)).sqrt();
         let mut lora_a_f32 = Vec::with_capacity(item.a_f64.len());
         for v in item.a_f64 {
@@ -861,7 +859,6 @@ pub(super) fn run_fold_patch_with_dims(
                 in_features,
                 out_features,
                 rank: source_rank,
-                family,
                 a_f64,
                 b_f64,
             });
@@ -939,7 +936,6 @@ pub(super) fn run_fold_patch_with_dims(
                     in_features,
                     out_features,
                     rank: combined_rank,
-                    family,
                     a_f64,
                     b_f64,
                 });
@@ -971,7 +967,6 @@ pub(super) fn run_fold_patch_with_dims(
                     in_features,
                     out_features,
                     rank: svd_out.rank,
-                    family,
                     a_f64: svd_out.a_f64,
                     b_f64: svd_out.b_f64,
                 });
