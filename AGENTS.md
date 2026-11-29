@@ -126,6 +126,22 @@ publishing.
 
 # CI ownership and completion
 
+## New version releases
+
+Use [the coordinated release script](scripts/release/Invoke-CoordinatedRelease.ps1)
+for every new Prism crate and Runner version release. Follow
+[the release guide](docs/releases.md#release-prism-crates-and-runner-together)
+to preview and publish the same named operation after the owner requests
+publication.
+
+The script owns the version bumps, commits, tags and release workflow dispatches.
+It commits Runner's Prism dependency re-pins with Runner's version bump and
+lockfile. Resume the same operation after resolving an interruption, including
+rerunning its original hosted job when needed. Preserve the tracked push guards
+and exact-source CI prerequisites.
+
+## CI operation
+
 The owner handles Host CI and Guest CI, including dispatch, monitoring and verdicts,
 except for the Foundation release-bundle operation below. Other CI needs
 the owner's explicit direction. Fan-out scripts complete locally without pushing,

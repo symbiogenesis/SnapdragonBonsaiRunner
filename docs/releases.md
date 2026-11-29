@@ -134,13 +134,12 @@ job from that same run before continuing. Prism accepts already uploaded
 versions when their Cargo provenance identifies the exact clean release commit.
 Use a new operation name for a new release.
 
-### Release Runner independently
+### Runner publication gates
 
-When the user requests a release, review source, publish `main`, create and push
-the matching tag at that commit, then dispatch `release.yml` with
-`prerelease=true`. An omitted `tag` uses `workspace.package.version` from
-`Cargo.toml`; an explicit tag must match it. The publication body links to the
-README at that immutable source revision. No per-version notes are required.
+The coordinated script dispatches `release.yml` with the exact commit and tag
+and `prerelease=true`. The tag must match `workspace.package.version` in
+`Cargo.toml`. The publication body links to the README at that immutable source
+revision.
 
 Before dispatch, Foundation and Source checks must have completed successfully
 for that exact main-push commit. Both workflows record a verdict on every main
