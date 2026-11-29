@@ -131,14 +131,6 @@ pub const fn is_supported_sample_rate(sample_rate: u32) -> bool {
     sample_rate == SAMPLE_RATE || sample_rate == SAMPLE_RATE_48K
 }
 
-/// Complete validated mono speech audio, retained only in memory.
-pub struct Audio {
-    /// Finite normalized floating-point PCM samples, in playback order.
-    pub samples: Vec<f32>,
-    /// Sampling rate (`24_000` or `48_000` Hz).
-    pub sample_rate: u32,
-}
-
 /// Complete validated mono samples in one Rust-owned allocation.
 ///
 /// Borrow with [`AsRef::as_ref`] without copying the complete waveform.
@@ -402,20 +394,14 @@ pub struct LoadedDesign {
 }
 
 impl Synthesizer {
-    /// Load the verified pinned `VoiceDesign`, codec and Base GGUFs in Rust.
-    ///
-    /// # Errors
-    /// Rejects missing, unsafe or incompatible weights and unsupported metadata.
-    pub fn load(model: &Path, codec: &Path, voice_model: &Path) -> io::Result<Self> {
-        Self::load_with_threads(model, codec, voice_model, None)
-    }
-
-    /// Load verified weights with an optional CPU compute team size (1?256).
+    /// Load the verified `VoiceDesign`, codec and Base GGUFs with an optional
+    /// CPU compute team size (1–256).
     ///
     /// The default reserves two available CPUs for the UI and text runtime.
     ///
     /// # Errors
-    /// Returns the same failures as [`Self::load`] or rejects an invalid team size.
+    /// Rejects missing, unsafe or incompatible weights, unsupported metadata or
+    /// an invalid team size.
     pub fn load_with_threads(
         model: &Path,
         codec: &Path,
@@ -642,37 +628,11 @@ impl Synthesizer {
         Ok((voice, codec))
     }
 
-    /// Generate a complete clip using the voice selected by its description.
+    /// Generate a complete clip in a single Rust-owned waveform buffer.
     ///
     /// # Errors
     /// Rejects invalid input, incomplete token generation, invalid samples and
     /// inference failures. Text and voice descriptions are never logged.
-    pub fn synthesize(&mut self, text: &str, voice: &str) -> io::Result<Audio> {
-        self.synthesize_cancellable(text, voice, &mut || Ok(()))
-    }
-
-    /// Generate a complete clip with cooperative cancellation polling.
-    ///
-    /// # Errors
-    /// Returns [`Self::synthesize`] failures or the first error yielded by
-    /// `cancel`; cooperative `cancel` resets stream state while retaining committed warm voice/codec reuse, whereas other failures or unwinds discard it.
-    pub fn synthesize_cancellable(
-        &mut self,
-        text: &str,
-        voice: &str,
-        cancel: &mut (impl FnMut() -> io::Result<()> + Send + ?Sized),
-    ) -> io::Result<Audio> {
-        let audio = self.synthesize_owned_cancellable(text, voice, cancel)?;
-        Ok(Audio {
-            samples: audio.samples,
-            sample_rate: audio.sample_rate,
-        })
-    }
-
-    /// Generate a complete clip in a single Rust-owned waveform buffer.
-    ///
-    /// # Errors
-    /// Returns the same failures as [`Self::synthesize`].
     pub fn synthesize_owned(&mut self, text: &str, voice: &str) -> io::Result<Waveform> {
         self.synthesize_owned_cancellable(text, voice, &mut || Ok(()))
     }
@@ -681,7 +641,9 @@ impl Synthesizer {
     /// cancellation polling.
     ///
     /// # Errors
-    /// Returns the same failures as [`Self::synthesize_cancellable`].
+    /// Returns [`Self::synthesize_owned`] failures or the first error yielded by
+    /// `cancel`. Cancellation resets stream state and preserves committed warm
+    /// voice and codec reuse. Other failures or unwinds discard that state.
     pub fn synthesize_owned_cancellable(
         &mut self,
         text: &str,

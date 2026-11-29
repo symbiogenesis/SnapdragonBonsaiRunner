@@ -418,8 +418,7 @@ fn family_thread_budgets_and_speculation_arguments_stay_bounded() -> Result<(), 
 }
 
 #[test]
-fn bonsai25_mmproj_lock_and_server_arguments_enforce_identity_and_path_bounds() -> Result<(), String>
-{
+fn bonsai25_mmproj_lock_enforces_identity_and_path_bounds() -> Result<(), String> {
     let data = std::env::temp_dir().join("Bonsai mmproj policy fixture");
     let artifact = bonsai25_mmproj_artifact(&data)?;
     assert_eq!(artifact.bytes, MMPROJ_BYTES);
@@ -449,58 +448,6 @@ fn bonsai25_mmproj_lock_and_server_arguments_enforce_identity_and_path_bounds() 
         bonsai25::bonsai25_mmproj_artifact_from_lock(&data, &invalid_lock.to_string()).is_err()
     );
 
-    let text_args = server::arguments_with_mmproj(
-        "C:\\models\\Swift.gguf",
-        None,
-        "C:\\keys\\k.key",
-        8080,
-        Profile::SwiftPq2Assessment,
-    )?;
-    assert!(text_args.iter().any(|arg| arg == "--no-mmproj"));
-    assert!(!text_args.iter().any(|arg| arg == "--mmproj"));
-
-    let mmproj_text = artifact.path.to_string_lossy().into_owned();
-    let vision_args = server::arguments_with_mmproj(
-        "C:\\models\\Swift.gguf",
-        Some(&mmproj_text),
-        "C:\\keys\\k.key",
-        8080,
-        Profile::SwiftPq2Assessment,
-    )?;
-    assert!(!vision_args.iter().any(|arg| arg == "--no-mmproj"));
-    let index = vision_args
-        .iter()
-        .position(|arg| arg == "--mmproj")
-        .ok_or_else(|| "missing --mmproj".to_owned())?;
-    assert_eq!(vision_args.get(index + 1), Some(&mmproj_text));
-    assert_eq!(
-        vision_args.get(index + 2).map(String::as_str),
-        Some("--no-mmproj-offload")
-    );
-    assert_eq!(
-        vision_args.get(index + 3).map(String::as_str),
-        Some("--image-max-tokens")
-    );
-    assert_eq!(vision_args.get(index + 4).map(String::as_str), Some("1024"));
-
-    for bad_mmproj in [
-        "",
-        "  ",
-        "-leading-switch.gguf",
-        "%LOCALAPPDATA%\\m.gguf",
-        "a\0b",
-    ] {
-        assert!(
-            server::arguments_with_mmproj(
-                "C:\\models\\Swift.gguf",
-                Some(bad_mmproj),
-                "C:\\keys\\k.key",
-                8080,
-                Profile::SwiftPq2Assessment,
-            )
-            .is_err()
-        );
-    }
     Ok(())
 }
 

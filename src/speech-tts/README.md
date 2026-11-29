@@ -43,9 +43,10 @@ reference before retry. Successful turns may reuse the exact reference prefix.
 
 ## CPU execution
 
-`Synthesizer::load` reserves two logical CPUs, with at least one worker.
-`load_with_threads` and companion `--threads` accept 1–256. A bounded reusable
-thread pool belongs to the inference thread. Projections and codec convolutions/
+With the default team size, `Synthesizer::load_with_threads` reserves two logical
+CPUs, with at least one worker. It and companion `--threads` accept 1–256 as an
+explicit team size. A bounded reusable thread pool belongs to the inference
+thread. Projections and codec convolutions/
 ConvNeXt frames share that team; short convolutions may split output channels.
 Independent ranges run concurrently, preserving accumulation order and sequential
 streaming history/overlap ownership. `--threads 1` retains serial execution.

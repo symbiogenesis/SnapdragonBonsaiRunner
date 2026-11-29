@@ -213,7 +213,7 @@ Additional client/speech cancellation and parsing source controls (screening ite
   (`canary.rs` `connect_cancellable`, `CONNECT_POLL = 50 ms` slices inside the remaining
   deadline) bound local TCP connect waits into cancellation-checked steps and recheck
   pending worker commands before every request/ASR stage.
-- Cooperative Rust TTS entrypoints (`synthesize_cancellable`, `synthesize_owned_cancellable`,
+- Cooperative Rust TTS entrypoints (`synthesize_owned_cancellable`,
   `synthesize_stream_cancellable` and `synthesize_stream_observed_cancellable` in
   `src/speech-tts/src/lib.rs` and `rust_codec.rs`) poll `CancelHook` callbacks during Talker
   and codec loops while preserving `speech-service`'s out-of-process `exit(70)` watchdog.

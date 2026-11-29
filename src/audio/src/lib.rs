@@ -17,8 +17,7 @@ pub use loudness::{
     MIN_LOUDNESS_SAMPLE_RATE, build_loudness_matched_listening_wav, measure_loudness_f32,
     measure_loudness_mono_pcm16_wav,
 };
-pub use segmentation::{pcm16_pause_boundary, pcm16_pause_boundary_adaptive};
-pub use vad::{VadConfig, VadFrameStatus, VoiceActivityDetector};
+pub use segmentation::pcm16_pause_boundary_adaptive;
 
 /// Descriptive error returned by checked WAV framing and PCM16 conversion helpers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
