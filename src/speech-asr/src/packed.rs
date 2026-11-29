@@ -1098,29 +1098,38 @@ const fn quant_row_align(data: WeightSlice<'_>) -> usize {
 }
 
 #[cfg(all(windows, feature = "rust-qualification"))]
-fn run_single_rows_quant8<A>(
+fn run_single_rows_quant8_strips<A>(
     data: &[u8],
     start_row: usize,
     row_bytes: usize,
     act: &[A],
     out: &mut [f32],
-    dot8: impl Fn([&[u8]; 8], &[A]) -> [f32; 8],
+    dot_strips: impl Fn(&[u8], usize, usize, &[A], &mut [f32]),
     dot4: impl Fn([&[u8]; 4], &[A]) -> [f32; 4],
     dot1: impl Fn(&[u8], &[A]) -> f32,
 ) {
-    let mut processed = 0_usize;
-    for dst in out.as_chunks_mut::<8>().0 {
-        *dst = dot8(eight_rows(data, start_row + processed, row_bytes), act);
-        processed += 8;
+    let full_strips = out.len() / 8;
+    if full_strips > 0 {
+        dot_strips(
+            data,
+            start_row,
+            full_strips,
+            act,
+            &mut out[..full_strips * 8],
+        );
     }
-    if out[processed..].len() >= 4 {
-        let four = dot4(four_rows(data, start_row + processed, row_bytes), act);
-        out[processed..processed + 4].copy_from_slice(&four);
-        processed += 4;
+    let processed = full_strips * 8;
+    let mut rem = out.len() - processed;
+    let mut cur_off = processed;
+    if rem >= 4 {
+        let four = dot4(four_rows(data, start_row + cur_off, row_bytes), act);
+        out[cur_off..cur_off + 4].copy_from_slice(&four);
+        cur_off += 4;
+        rem -= 4;
     }
-    for (local_idx, dst) in out[processed..].iter_mut().enumerate() {
-        let off = (start_row + processed + local_idx) * row_bytes;
-        *dst = dot1(&data[off..off + row_bytes], act);
+    for local_idx in 0..rem {
+        let off = (start_row + cur_off + local_idx) * row_bytes;
+        out[cur_off + local_idx] = dot1(&data[off..off + row_bytes], act);
     }
 }
 
@@ -1135,38 +1144,18 @@ fn single_rows_quant_arm64(
 ) {
     let width = weights.input;
     match weights.data {
-        WeightSlice::Q8(data) => {
-            let row_bytes = width / 32 * 34;
-            let full_strips = out.len() / 8;
-            if full_strips > 0 {
-                quant_kernels::dot_q8_0_8rows_finite_scales_strips(
-                    caps,
-                    data,
-                    start_row,
-                    full_strips,
-                    act_q8_0,
-                    &mut out[..full_strips * 8],
-                );
-            }
-            let processed = full_strips * 8;
-            let mut rem = out.len() - processed;
-            let mut cur_off = processed;
-            if rem >= 4 {
-                let four = quant_kernels::dot_q8_0_4rows(
-                    caps,
-                    four_rows(data, start_row + cur_off, row_bytes),
-                    act_q8_0,
-                );
-                out[cur_off..cur_off + 4].copy_from_slice(&four);
-                cur_off += 4;
-                rem -= 4;
-            }
-            for local_idx in 0..rem {
-                let off = (start_row + cur_off + local_idx) * row_bytes;
-                out[cur_off + local_idx] =
-                    quant_kernels::dot_q8_0_row(caps, &data[off..off + row_bytes], act_q8_0);
-            }
-        }
+        WeightSlice::Q8(data) => run_single_rows_quant8_strips(
+            data,
+            start_row,
+            width / 32 * 34,
+            act_q8_0,
+            out,
+            |d, sr, sc, a, o| {
+                quant_kernels::dot_q8_0_8rows_finite_scales_strips(caps, d, sr, sc, a, o)
+            },
+            |rows, a| quant_kernels::dot_q8_0_4rows(caps, rows, a),
+            |row, a| quant_kernels::dot_q8_0_row(caps, row, a),
+        ),
         WeightSlice::Q4K(data) => run_single_rows_quant(
             data,
             start_row,
@@ -1179,13 +1168,15 @@ fn single_rows_quant_arm64(
         WeightSlice::RepackedQ4K8(data) => {
             run_single_rows_repacked_q4_k(caps, data, width, start_row, act_q8_k, out);
         }
-        WeightSlice::Q6K(data) => run_single_rows_quant8(
+        WeightSlice::Q6K(data) => run_single_rows_quant8_strips(
             data,
             start_row,
             width / 256 * 210,
             act_q8_k,
             out,
-            |rows, a| quant_kernels::dot_q6_k_8rows(caps, rows, a),
+            |d, sr, sc, a, o| {
+                quant_kernels::dot_q6_k_8rows_finite_scales_strips(caps, d, sr, sc, a, o)
+            },
             |rows, a| quant_kernels::dot_q6_k_4rows(caps, rows, a),
             |row, a| quant_kernels::dot_q6_k_row(caps, row, a),
         ),
@@ -2878,7 +2869,7 @@ fn batch_rows_quant_arm64(
                 |r, a| quant_kernels::gemm_q6_k_8x8(caps, r, a),
                 |r, a| quant_kernels::gemm_q6_k_8x4(caps, r, a),
                 |r, a| quant_kernels::gemm_q6_k_8x2(caps, r, a),
-                |r, a| quant_kernels::dot_q6_k_8rows(caps, r, a),
+                |r, a| quant_kernels::dot_q6_k_8rows_finite_scales(caps, r, a),
                 |r, a, b| quant_kernels::gemm_q6_k_4x2(caps, r, a, b),
                 |r, a| quant_kernels::dot_q6_k_4rows(caps, r, a),
                 |r, a| quant_kernels::dot_q6_k_row(caps, r, a),
@@ -3354,7 +3345,7 @@ fn run_band_quant_arm64(
                 q8_0_panel_count,
                 band,
                 |r, b, local_col, b8| {
-                    quant_kernels::gemm_q8_0_8x_panels_into_band::<false>(
+                    quant_kernels::gemm_q8_0_8x_panels_into_band::<true>(
                         caps,
                         r,
                         panels,
@@ -3457,7 +3448,7 @@ fn run_band_quant_arm64(
                 let mut t = 0_usize;
                 if q8_k_panel_count > 0 && lane == 0 && take == 8 {
                     let b8: Option<[f32; 8]> = b_slice.map(|bs| std::array::from_fn(|r| bs[r]));
-                    if !quant_kernels::gemm_q4_k_repacked8_8x_panels_into_band::<false>(
+                    if !quant_kernels::gemm_q4_k_repacked8_8x_panels_into_band::<true>(
                         caps,
                         strip,
                         panels,
@@ -3562,7 +3553,7 @@ fn run_band_quant_arm64(
                 q8_k_panel_count,
                 band,
                 |r, b, local_col, b8| {
-                    quant_kernels::gemm_q6_k_8x_panels_into_band::<false>(
+                    quant_kernels::gemm_q6_k_8x_panels_into_band::<true>(
                         caps,
                         r,
                         panels,
@@ -3576,7 +3567,7 @@ fn run_band_quant_arm64(
                 |r, a| quant_kernels::gemm_q6_k_8x8(caps, r, a),
                 |r, a| quant_kernels::gemm_q6_k_8x4(caps, r, a),
                 |r, a| quant_kernels::gemm_q6_k_8x2(caps, r, a),
-                |r, a| quant_kernels::dot_q6_k_8rows(caps, r, a),
+                |r, a| quant_kernels::dot_q6_k_8rows_finite_scales(caps, r, a),
                 |r, a, b| quant_kernels::gemm_q6_k_4x2(caps, r, a, b),
                 |r, a| quant_kernels::dot_q6_k_4rows(caps, r, a),
                 |r, a| quant_kernels::dot_q6_k_row(caps, r, a),
