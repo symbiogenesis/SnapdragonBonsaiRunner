@@ -1792,8 +1792,6 @@ mod tests {
 
     #[test]
     fn large_encrypted_workspace_preserves_history_and_draft_across_reopen() -> io::Result<()> {
-        use std::sync::Arc;
-
         let directory = recovery_directory("large-workspace")?;
         let mut original = state();
         original.attach_recovery(crate::recovery::Recovery::open(&directory));
@@ -2228,7 +2226,6 @@ mod tests {
     #[test]
     fn multimodal_attachments_and_legacy_v1_workspaces_roundtrip_cleanly() -> io::Result<()> {
         use crate::attachment_import::{Attachment, PrehashedPng, VideoFrame, format_user_turn};
-        use std::sync::Arc;
 
         let mut original = state();
         let draft_text = Attachment::Text {
