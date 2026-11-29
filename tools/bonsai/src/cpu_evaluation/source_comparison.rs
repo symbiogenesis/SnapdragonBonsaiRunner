@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use bonsai_cpu_policy::hardware::SnapdragonFamily;
+use bonsai_cpu_policy::{Bonsai25Variant, hardware::SnapdragonFamily};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
@@ -19,6 +19,8 @@ mod tests;
 
 const MODEL: &str = "5912bb739217cf25b4283a098c7b893d9baff36bdf2e72d3dbf4cb999d5633d5";
 const ADAPTER: &str = "f1669534803d340a496015f5c45125f3437b4d13ec764f40e34488ce83967f42";
+const CURRENT_MODEL: &str = Bonsai25Variant::Pq2.sha256();
+const CURRENT_MODEL_BYTES: u64 = Bonsai25Variant::Pq2.weight_bytes();
 const TARGET: &str = "aarch64-pc-windows-msvc";
 const SCHEDULE: [&str; 4] = ["baseline", "candidate", "candidate", "baseline"];
 const FEATURES: [&str; 3] = ["cli", "experimental-neon", "parallel-rows"];
@@ -112,28 +114,62 @@ struct Preparation {
     kind: String,
     runner_revision: String,
     evaluator_sha256: String,
-    #[serde(default = "legacy_device_model", deserialize_with = "device_model")]
-    device_model: SnapdragonFamily,
+    #[serde(default, deserialize_with = "device_model")]
+    device_model: Option<SnapdragonFamily>,
     profile: Profile,
     messages: Reference,
     output_tokens: u64,
     model_sha256: String,
-    adapter_sha256: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    adapter_sha256: Option<String>,
     schedule: Vec<String>,
     arms: BTreeMap<String, Build>,
 }
 
-const fn legacy_device_model() -> SnapdragonFamily {
-    SnapdragonFamily::X2EliteExtreme
+struct Workload {
+    receipt_schema: u64,
+    model_bytes: u64,
+    representation: &'static str,
+    adapter_scale_bits: Option<&'static str>,
+}
+
+impl Preparation {
+    fn device_model(&self) -> SnapdragonFamily {
+        self.device_model
+            .unwrap_or(SnapdragonFamily::X2EliteExtreme)
+    }
+
+    fn workload(&self) -> Result<Workload> {
+        match (
+            self.schema_version,
+            self.model_sha256.as_str(),
+            self.adapter_sha256.as_deref(),
+        ) {
+            (1, MODEL, Some(ADAPTER)) => Ok(Workload {
+                receipt_schema: 2,
+                model_bytes: 7_206_168_928,
+                representation: "PQ2_0",
+                adapter_scale_bits: Some("3fa66666"),
+            }),
+            (2, CURRENT_MODEL, None) if self.device_model.is_some() => Ok(Workload {
+                receipt_schema: 3,
+                model_bytes: CURRENT_MODEL_BYTES,
+                representation: Bonsai25Variant::Pq2.representation_name(),
+                adapter_scale_bits: None,
+            }),
+            _ => Err("Preparation version, device or model/adapter profile differs.".into()),
+        }
+    }
 }
 
 fn device_model<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<SnapdragonFamily, D::Error> {
+) -> std::result::Result<Option<SnapdragonFamily>, D::Error> {
     let label = String::deserialize(deserializer)?;
     [SnapdragonFamily::XElite, SnapdragonFamily::X2EliteExtreme]
         .into_iter()
         .find(|family| family.device_model() == label)
+        .map(Some)
         .ok_or_else(|| serde::de::Error::custom("Unsupported source comparison device model."))
 }
 
@@ -391,11 +427,11 @@ fn build_identity(build: &Build) -> Result<()> {
 
 fn preparation(packet: &Preparation) -> Result<()> {
     require(
-        packet.schema_version == 1
-            && packet.kind == "prism-cpu-source-comparison-preparation"
+        packet.kind == "prism-cpu-source-comparison-preparation"
             && crate::identity::is_lower_hex(&packet.runner_revision, 40),
         "Unknown current-source preparation identity.",
     )?;
+    packet.workload()?;
     digest(&packet.evaluator_sha256)?;
     let profile = &packet.profile;
     require(
@@ -411,11 +447,8 @@ fn preparation(packet: &Preparation) -> Result<()> {
         "Unmatched or unsupported current-source profile.",
     )?;
     require(
-        packet.output_tokens == 32
-            && packet.model_sha256 == MODEL
-            && packet.adapter_sha256 == ADAPTER
-            && packet.schedule.iter().map(String::as_str).eq(SCHEDULE),
-        "Frozen public workload, artifact or ABBA policy differs.",
+        packet.output_tokens == 32 && packet.schedule.iter().map(String::as_str).eq(SCHEDULE),
+        "Fixed output reservation or ABBA policy differs.",
     )?;
     require(
         packet
@@ -482,11 +515,13 @@ fn positive(value: &Value) -> Result<f64> {
 
 fn arm_receipt(receipt: &Value, started: &Value, packet: &Preparation, arm: &Arm) -> Result<()> {
     let build = &packet.arms[&arm.role];
+    let workload = packet.workload()?;
+    let adapter = json!(packet.adapter_sha256);
     let expected = json!({
-        "schema_version":2, "kind":"swift-cpu-source-candidate-arm",
+        "schema_version":workload.receipt_schema, "kind":"swift-cpu-source-candidate-arm",
         "source_commit_declaration":build.source_revision,
-        "model_sha256":MODEL,"model_bytes":7_206_168_928_u64,"weight_representation":"PQ2_0",
-        "adapter_sha256":ADAPTER,"adapter_scale_bits":"3fa66666","row_workers":4,
+        "model_sha256":packet.model_sha256,"model_bytes":workload.model_bytes,"weight_representation":workload.representation,
+        "adapter_sha256":adapter,"adapter_scale_bits":workload.adapter_scale_bits,"row_workers":4,
         "backend_requested":"ExperimentalNeon","execution_device":"cpu",
         "execution_basis":"direct-session-without-projection-executor","backend_statistics":null,
         "kv_cache":packet.profile.kv_cache,"context_tokens":8192,
@@ -530,7 +565,9 @@ fn arm_receipt(receipt: &Value, started: &Value, packet: &Preparation, arm: &Arm
     require(
         receipt["executable_sha256"] == build.executable_sha256
             && receipt["input_sha256"] == packet.messages.sha256
-            && receipt["observed_adapter_sha256"] == ADAPTER
+            && receipt.get("observed_adapter_sha256") == Some(&adapter)
+            && (workload.receipt_schema == 2
+                || started.get("observed_adapter_sha256") == Some(&Value::Null))
             && receipt["effective_row_workers"] == 4
             && receipt["reused_tokens"] == 0,
         "Observed collector/input/adapter/workers differ.",
@@ -697,7 +734,7 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
             &supervisor,
             arm.maximum_job_memory_bytes,
             expected_power,
-            packet.device_model,
+            packet.device_model(),
             &mut reference_conditions,
         )?;
         let arm_milliseconds = milliseconds(
@@ -736,7 +773,7 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
         );
     }
     comparison_result(
-        packet.device_model,
+        packet,
         &outputs,
         &process_times,
         &owned_times,
@@ -745,7 +782,7 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
 }
 
 fn comparison_result(
-    device_model: SnapdragonFamily,
+    packet: &Preparation,
     outputs: &[Value],
     process_times: &[f64],
     owned_times: &[f64],
@@ -756,7 +793,8 @@ fn comparison_result(
     let request = ratios(request_times)?;
     Ok(
         json!({"schema_version":1,"kind":"prism-cpu-source-comparison","status":"admitted",
-        "device_model":device_model.device_model(),
+        "device_model":packet.device_model().device_model(),
+        "model_sha256":packet.model_sha256,"adapter_sha256":packet.adapter_sha256,
         "short_request_benefit_observed":process.iter().all(|ratio| *ratio <= 0.90) && arm_ratios.iter().all(|ratio| *ratio <= 1.10),
         "candidate_over_baseline_process_wall_ratios":process,"candidate_over_baseline_owned_arm_ratios":arm_ratios,
         "candidate_over_baseline_request_ratios":request,"pairs":2,

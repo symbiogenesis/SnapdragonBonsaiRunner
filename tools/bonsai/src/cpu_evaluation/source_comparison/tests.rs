@@ -68,6 +68,15 @@ fn arm_receipt(packet: &Value, role: &str, unix: u64, text: &str) -> Result<Valu
         "original_deadline_unix_milliseconds":unix,"receipt_reserve_milliseconds":2000,
         "sampler":"production SwiftSampler and model-declared stops",
         "executable_sha256":"b".repeat(64),"input_sha256":packet["messages"]["sha256"]});
+    if packet["schema_version"] == 2 {
+        receipt["schema_version"] = 3.into();
+        receipt["model_sha256"] = CURRENT_MODEL.into();
+        receipt["model_bytes"] = CURRENT_MODEL_BYTES.into();
+        receipt["weight_representation"] = "Bonsai-2.5-PQ2_0".into();
+        receipt["adapter_sha256"] = Value::Null;
+        receipt["observed_adapter_sha256"] = Value::Null;
+        receipt["adapter_scale_bits"] = Value::Null;
+    }
     // Keep each macro expansion below the default recursion limit while
     // retaining the collector's flat receipt schema and exact fixture values.
     let outcome = json!({"arm_succeeded":true,"session_succeeded":true,"terminal_delivered":true,
@@ -90,10 +99,65 @@ fn arm_receipt(packet: &Value, role: &str, unix: u64, text: &str) -> Result<Valu
 }
 
 fn fixture() -> Result<Fixture> {
-    fixture_on("Snapdragon X2 Elite Extreme - X2E94100", 18)
+    fixture_on("Snapdragon X2 Elite Extreme - X2E94100", 18, 1)
 }
 
-fn fixture_on(processor_name: &str, logical_processors: u64) -> Result<Fixture> {
+#[test]
+fn source_comparison_replays_current_bonsai25_only_with_bound_adapter_absence() -> Result<()> {
+    let mut fixture = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 2)?;
+    let result = super::super::run(fixture.request()?)?;
+    assert_eq!(result["status"], "admitted");
+    assert_eq!(result["device_model"], "Snapdragon X Elite");
+    assert_eq!(result["model_sha256"], CURRENT_MODEL);
+    assert_eq!(result.get("adapter_sha256"), Some(&Value::Null));
+
+    let original = fixture.packet.clone();
+    for (field, invalid) in [
+        ("schema_version", json!(1)),
+        ("model_sha256", json!(MODEL)),
+        ("adapter_sha256", json!(ADAPTER)),
+    ] {
+        fixture.packet[field] = invalid;
+        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+        fixture.packet.clone_from(&original);
+    }
+    for field in ["device_model", "adapter_sha256"] {
+        fixture
+            .packet
+            .as_object_mut()
+            .ok_or("Missing preparation fields.")?
+            .remove(field);
+        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+        fixture.packet.clone_from(&original);
+    }
+
+    let name = "arm-0-final.json";
+    let original = std::fs::read(fixture.root.join(name)).map_err(|error| error.to_string())?;
+    for (field, invalid) in [
+        ("schema_version", json!(2)),
+        ("adapter_scale_bits", json!("3fa66666")),
+        ("observed_adapter_sha256", json!(ADAPTER)),
+    ] {
+        let mut receipt = json_bytes(&original)?;
+        receipt[field] = invalid;
+        fixture.owner["arms"][0]["receipt"] = save(&fixture.root, name, &receipt)?;
+        assert!(super::super::run(fixture.request()?).is_err(), "{field}");
+    }
+    let mut receipt = json_bytes(&original)?;
+    receipt
+        .as_object_mut()
+        .ok_or("Missing collector fields.")?
+        .remove("observed_adapter_sha256");
+    fixture.owner["arms"][0]["receipt"] = save(&fixture.root, name, &receipt)?;
+    assert!(super::super::run(fixture.request()?).is_err());
+    Ok(())
+}
+
+fn fixture_on(
+    processor_name: &str,
+    logical_processors: u64,
+    schema_version: u64,
+) -> Result<Fixture> {
     let root = std::env::temp_dir().join(format!(
         "bonsai-cpu-source-{}",
         crate::startup_process::unique()
@@ -106,11 +170,16 @@ fn fixture_on(processor_name: &str, logical_processors: u64) -> Result<Fixture> 
     )?;
     let evaluator = std::fs::read(std::env::current_exe().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
-    let packet = json!({"schema_version":1,"kind":"prism-cpu-source-comparison-preparation",
+    let mut packet = json!({"schema_version":schema_version,"kind":"prism-cpu-source-comparison-preparation",
         "runner_revision":"c".repeat(40),"evaluator_sha256":crate::identity::sha256(&evaluator),
         "profile":{"kv_cache":"k4-v4","context_tokens":8192,"cpu_prefill_tokens":1,"cpu_prefill_scratch_bytes":0},
         "messages":messages,"output_tokens":32,"model_sha256":MODEL,"adapter_sha256":ADAPTER,
         "schedule":SCHEDULE,"arms":{"baseline":build(&"1".repeat(40)),"candidate":build(&"2".repeat(40))}});
+    if schema_version == 2 {
+        packet["device_model"] = "Snapdragon X Elite".into();
+        packet["model_sha256"] = CURRENT_MODEL.into();
+        packet["adapter_sha256"] = Value::Null;
+    }
     let observation = snapshot(processor_name, logical_processors);
     let mut arms = Vec::new();
     for (index, role) in SCHEDULE.into_iter().enumerate() {
@@ -291,7 +360,7 @@ fn source_comparison_rejects_duplicate_json_fields_and_changed_proof_bytes() -> 
 
 #[test]
 fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()> {
-    let mut x1 = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12)?;
+    let mut x1 = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 1)?;
     let omitted = super::super::run(x1.request()?);
     assert!(matches!(omitted, Err(error) if error.contains("preparation device model")));
 
@@ -313,7 +382,7 @@ fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()
         assert!(super::super::run(fixture.request()?).is_err());
     }
 
-    let mut other = fixture_on("Snapdragon X2 Elite - X2E-88-100", 18)?;
+    let mut other = fixture_on("Snapdragon X2 Elite - X2E-88-100", 18, 1)?;
     let unsupported = super::super::run(other.request()?);
     assert!(matches!(unsupported, Err(error) if error.contains("preparation device model")));
     Ok(())
