@@ -100,7 +100,8 @@ compiling them inside its allowance.
 
 # Runner repository workflow
 
-Push Runner commits and tags when requested by the user. Keep the primary
+Push Runner commits and tags when requested by the user, including for an
+[authorized new version deployment](#new-version-releases). Keep the primary
 checkout on `main`, and review and integrate all Runner worktrees back into
 `main` at the end of the session and before publication.
 Do not create Runner pull requests as the routine delivery workflow. Each agent
@@ -118,7 +119,8 @@ See [the push guard](tools/ci/README.md#local-push-guard) for scope and limits.
 # Prism repository workflow
 
 Push commits and tags in the sibling `..\prism-inference` clone when requested by
-the user. Do not create Prism pull requests as the routine delivery
+the user, including for an [authorized new version deployment](#new-version-releases).
+Do not create Prism pull requests as the routine delivery
 workflow. Each agent must use its own Git worktree(s) and commit each logical
 change individually as soon as it is ready; review, integrate into Prism `main`,
 and retire all worktrees and branches at the end of the session and before
@@ -129,16 +131,21 @@ publishing.
 ## New version releases
 
 Use [the coordinated release script](scripts/release/Invoke-CoordinatedRelease.ps1)
-for every new Prism crate and Runner version release. Follow
+for every new version of the Prism crates and Runner. An owner request to
+deploy, publish or release a new version authorizes the script to push the
+reviewed `main` commits and matching version tags in both repositories and to
+dispatch and monitor the required hosted release workflows. Proceed under
+that authorization. Follow
 [the release guide](docs/releases.md#release-prism-crates-and-runner-together)
-to preview and publish the same named operation after the owner requests
-publication.
+to preview and publish the same named operation.
 
 The script owns the version bumps, commits, tags and release workflow dispatches.
 It commits Runner's Prism dependency re-pins with Runner's version bump and
-lockfile. Resume the same operation after resolving an interruption, including
-rerunning its original hosted job when needed. Preserve the tracked push guards
-and exact-source CI prerequisites.
+lockfile. A release push starts the repositories' push-triggered CI. Account
+for those runs when scheduling a release, and use the runs for the exact pushed
+commit to satisfy its CI prerequisites. Resume the same operation after
+resolving an interruption, including rerunning its original hosted job when
+needed. Preserve the tracked push guards.
 
 ## CI operation
 
