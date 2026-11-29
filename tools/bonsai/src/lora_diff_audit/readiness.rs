@@ -2318,7 +2318,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::run;
-    use super::{BaseModelProfile, DrG2Evidence, validate_evidence_header};
+    use super::{
+        BaseModelProfile, DrG2Evidence, read_dr_g2_evidence_with_sha256, validate_evidence_header,
+    };
     use crate::bounded_input::ScratchDir;
 
     #[test]
