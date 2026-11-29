@@ -20,9 +20,9 @@ API/diff failure or an unusable baseline select full coverage, never the event's
 unvalidated parent. Without `--workflow`, `--before` supplies the baseline.
 Invalid UTF-8 diff paths also select full coverage.
 
-The compact JSON plan is printed to stdout. If provided, `GITHUB_OUTPUT` receives
-the plan, package list, boolean groups and filtered matrices;
-`GITHUB_STEP_SUMMARY` receives a readable selection summary.
+The complete JSON plan is printed to stdout. `GITHUB_OUTPUT` receives the
+gate's group decisions under `plan`, the package list, individual boolean groups
+and filtered matrices. `GITHUB_STEP_SUMMARY` receives a readable selection summary.
 
 `gate --workflow foundation` reads `CI_NEEDS`, verifies the exact configured job
 set and rejects planner failure, malformed results and unsuccessful selected

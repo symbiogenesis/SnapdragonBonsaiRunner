@@ -185,22 +185,13 @@ pub(in crate::command) fn append_environment_file(variable: &str, contents: &str
     Ok(())
 }
 
-const MAX_ACTION_OUTPUT_PATHS: usize = 64;
-
-fn action_outputs(plan: &impact::Plan, config: &Value, serialized: &str) -> Result<String> {
+fn action_outputs(plan: &impact::Plan, config: &Value) -> Result<String> {
     use std::fmt::Write as _;
 
-    let bounded_plan;
-    let plan_output = if plan.paths.len() > MAX_ACTION_OUTPUT_PATHS {
-        let mut compact = plan.clone();
-        compact.paths.truncate(MAX_ACTION_OUTPUT_PATHS);
-        bounded_plan = serde_json::to_string(&compact).map_err(|e| e.to_string())?;
-        bounded_plan.as_str()
-    } else {
-        serialized
-    };
+    // The aggregate gate consumes only the groups object. The full plan remains on stdout.
     let mut output = format!(
-        "plan={plan_output}\npackages={}\n",
+        "plan={{\"groups\":{}}}\npackages={}\n",
+        serde_json::to_string(&plan.groups).map_err(|e| e.to_string())?,
         serde_json::to_string(&plan.packages).map_err(|e| e.to_string())?
     );
     for (name, selected) in &plan.groups {
@@ -493,7 +484,7 @@ pub fn run(arguments: &[OsString]) -> Result<String> {
     );
     let plan = impact::select(&root, &inputs.paths, inputs.full, &config, inputs.reason)?;
     let serialized = serde_json::to_string(&plan).map_err(|error| error.to_string())?;
-    let outputs = action_outputs(&plan, &config, &serialized)?;
+    let outputs = action_outputs(&plan, &config)?;
     let groups: Vec<_> = plan
         .groups
         .iter()
@@ -571,24 +562,18 @@ mod tests {
             paths: vec!["leaf/src/lib.rs".into()],
             reason: "changed inputs".into(),
         };
-        let serialized = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         let output = action_outputs(
             &plan,
             &json!({"matrices": {"lanes": {"core":"rust", "scripts":"scripts"}}}),
-            &serialized,
         )?;
-        assert!(output.contains(&format!("plan={serialized}\n")));
-        assert!(
-            output.contains("packages=[\"leaf\"]\nrust=true\nscripts=false\nlanes=[\"core\"]\n")
-        );
-        assert!(
-            action_outputs(
-                &plan,
-                &json!({"matrices":{"lanes":{"bad":"missing"}}}),
-                &serialized
+        assert_eq!(
+            output,
+            concat!(
+                "plan={\"groups\":{\"rust\":true,\"scripts\":false}}\n",
+                "packages=[\"leaf\"]\nrust=true\nscripts=false\nlanes=[\"core\"]\n"
             )
-            .is_err()
         );
+        assert!(action_outputs(&plan, &json!({"matrices":{"lanes":{"bad":"missing"}}})).is_err());
         Ok(())
     }
 
@@ -605,39 +590,6 @@ mod tests {
         }
         assert!(parse(&["impact".into(), "--full".into()]).is_ok());
         assert!(parse(&["gate".into(), "--workflow".into(), "foundation".into()]).is_ok());
-    }
-
-    #[test]
-    fn action_outputs_bounds_large_path_lists_to_protect_linux_env_limits() -> crate::Result<()> {
-        let paths: Vec<String> = (0..1600)
-            .map(|index| format!("docs/evidence/unreferenced-{index:04}/summary.json"))
-            .collect();
-        let plan = Plan {
-            packages: vec!["bonsai-broker".into()],
-            groups: BTreeMap::from([("broker_checks".into(), true), ("speech".into(), false)]),
-            full: true,
-            paths,
-            reason: "unclassified input (conservative full validation)".into(),
-        };
-        let serialized = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
-        assert!(serialized.len() > 65_536);
-        let output = action_outputs(&plan, &json!({}), &serialized)?;
-        assert!(output.len() < 8_192);
-        let plan_line = output
-            .lines()
-            .find_map(|line| line.strip_prefix("plan="))
-            .ok_or("missing plan output")?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(plan_line).map_err(|e| e.to_string())?;
-        assert_eq!(
-            parsed["groups"],
-            json!({"broker_checks": true, "speech": false})
-        );
-        assert_eq!(
-            parsed["paths"].as_array().map(Vec::len),
-            Some(super::MAX_ACTION_OUTPUT_PATHS)
-        );
-        Ok(())
     }
 
     #[cfg(feature = "github-api")]
