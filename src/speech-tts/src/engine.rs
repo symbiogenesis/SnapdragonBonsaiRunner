@@ -1429,9 +1429,9 @@ mod quant_dispatch {
         Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMENTS, Q8_0ActBlock, Q8_0ActPanel8, Q8_KActBlock,
         Q8_KActPanel8, QK_K, REPACKED_Q8_0_8_BLOCK_BYTES, RowMajorBand, dot_q4_k_4rows,
         dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows,
-        dot_q6_k_8rows, dot_q6_k_row, dot_q8_0_4rows, dot_q8_0_8rows,
-        dot_q8_0_8rows_finite_scales_strips, dot_q8_0_row, dot_repacked_q8_0_8_finite_scales,
-        dot_repacked_q8_0_8_finite_scales_strips, gemm_q4_k_4x2,
+        dot_q6_k_8rows_finite_scales, dot_q6_k_8rows_finite_scales_strips, dot_q6_k_row,
+        dot_q8_0_4rows, dot_q8_0_8rows, dot_q8_0_8rows_finite_scales_strips, dot_q8_0_row,
+        dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_8_finite_scales_strips, gemm_q4_k_4x2,
         gemm_q4_k_repacked8_8x_panels_into_band, gemm_q4_k_repacked8_8x2, gemm_q4_k_repacked8_8x4,
         gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2, gemm_q6_k_8x_panels_into_band, gemm_q6_k_8x2,
         gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2, gemm_q8_0_8x_panels_into_band, gemm_q8_0_8x2,
@@ -1726,27 +1726,24 @@ mod quant_dispatch {
                 processed = strip_rows;
             }
         } else if ggml_type == 14 {
-            for oct in dst.chunks_exact_mut(8) {
-                let r0 = (start_row + processed) * row_bytes;
-                let row_refs: [&[u8]; 8] = std::array::from_fn(|r| {
-                    let start = r0 + r * row_bytes;
-                    &bytes[start..start + row_bytes]
-                });
-                let sums = dot_q6_k_8rows(caps, row_refs, qk_act);
+            let strip_count = dst.len() / 8;
+            if strip_count > 0 {
+                let strip_rows = strip_count * 8;
+                // Q6_K scales are validated finite at load time via weights::validate_packed_parallel.
+                dot_q6_k_8rows_finite_scales_strips(
+                    caps,
+                    bytes,
+                    start_row,
+                    strip_count,
+                    qk_act,
+                    &mut dst[..strip_rows],
+                );
                 if let Some(b_slice) = bias {
-                    for ((slot, &b), add) in oct
-                        .iter_mut()
-                        .zip(&b_slice[processed..processed + 8])
-                        .zip(sums)
-                    {
-                        *slot = b + add;
-                    }
-                } else {
-                    for (slot, add) in oct.iter_mut().zip(sums) {
-                        *slot = add;
+                    for (slot, &b) in dst[..strip_rows].iter_mut().zip(&b_slice[..strip_rows]) {
+                        *slot = b + *slot;
                     }
                 }
-                processed += 8;
+                processed = strip_rows;
             }
         }
         for quad in dst[processed..].chunks_exact_mut(4) {
@@ -2475,7 +2472,7 @@ mod quant_dispatch {
                     |r, a| gemm_q6_k_8x8(caps, r, a),
                     |r, a| gemm_q6_k_8x4(caps, r, a),
                     |r, a| gemm_q6_k_8x2(caps, r, a),
-                    |r, a| dot_q6_k_8rows(caps, r, a),
+                    |r, a| dot_q6_k_8rows_finite_scales(caps, r, a),
                     |r, a0, a1| gemm_q6_k_4x2(caps, r, a0, a1),
                     |r, a0| dot_q6_k_4rows(caps, r, a0),
                     |r, a0| dot_q6_k_row(caps, r, a0),
