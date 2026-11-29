@@ -799,7 +799,8 @@ impl Transcript {
             egui::pos2(viewport.center().x, viewport.bottom() - 30.0),
             size,
         );
-        ui.painter().add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
+        ui.painter()
+            .add(ui.visuals().popup_shadow.as_shape(rect, 18.0));
         let response = ui
             .place(
                 rect,

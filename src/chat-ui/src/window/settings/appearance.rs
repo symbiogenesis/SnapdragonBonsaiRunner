@@ -59,6 +59,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
         ui.add_space(16.0);
         egui::Frame::new()
                 .fill(ui.visuals().extreme_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .corner_radius(10)
                 .inner_margin(14)
                 .show(ui, |ui| {

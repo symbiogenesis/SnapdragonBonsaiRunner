@@ -311,11 +311,16 @@ impl State {
             .unwrap_or(first);
         let mut dismiss = false;
         super::navigation::bounded_width(ui, |ui| {
+            let stroke = if super::appearance::is_high_contrast(ui.visuals()) {
+                ui.visuals().widgets.noninteractive.bg_stroke
+            } else {
+                egui::Stroke::new(1.0, ui.visuals().warn_fg_color.gamma_multiply(0.45))
+            };
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
-                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .corner_radius(10)
-                .inner_margin(10)
+                .stroke(stroke)
+                .corner_radius(12)
+                .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);

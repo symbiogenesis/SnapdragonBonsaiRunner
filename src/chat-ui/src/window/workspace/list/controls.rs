@@ -90,6 +90,7 @@ impl Row<'_> {
                             button.right_text(())
                         };
                         ui.add_sized([ui.available_width().max(40.0), ROW_HEIGHT], button)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                     })
                     .inner;
                 if response.on_hover_text(&self.conversation.title).clicked() {
@@ -174,9 +175,17 @@ pub(super) fn search_field(
     const CLEAR_BUTTON_SIZE: f32 = 24.0;
     const ITEM_SPACING: f32 = 6.0;
 
+    let focused = ui
+        .ctx()
+        .memory(|memory| memory.has_focus(history_search::field_id()));
+    let stroke_color = if focused {
+        ui.visuals().widgets.active.bg_stroke.color
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke.color
+    };
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .stroke(egui::Stroke::new(1.0, stroke_color))
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -191,6 +200,7 @@ pub(super) fn search_field(
                     .add(
                         egui::TextEdit::singleline(&mut search.text)
                             .id(history_search::field_id())
+                            .hint_text("Search conversations")
                             .event_filter(egui::EventFilter {
                                 horizontal_arrows: true,
                                 vertical_arrows: true,

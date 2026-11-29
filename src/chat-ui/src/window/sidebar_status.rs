@@ -1,6 +1,110 @@
 //! A single, native status line beneath Settings, with full accessible descriptions.
-use super::{State, egui};
+use super::{State, appearance, egui};
 use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+enum StatusTone {
+    Active,
+    Pending,
+    Caution,
+    Muted,
+}
+
+impl State {
+    pub(super) fn sidebar_status(&self, ui: &mut egui::Ui) {
+        let (model, description, tone, filled) = if self.preview {
+            ("Preview", "Interface preview", StatusTone::Muted, false)
+        } else if self.model.busy() {
+            ("Replying", "Model responding", StatusTone::Active, true)
+        } else if self.model.ready() {
+            ("Ready", "Model ready", StatusTone::Active, true)
+        } else if self.model.reloadable() {
+            ("Paused", "Model paused", StatusTone::Caution, true)
+        } else if self.model == super::ModelLifecycle::Stopping {
+            ("Stopping", "Stopping response", StatusTone::Pending, false)
+        } else if self.model.stopping() {
+            ("Stopping", "Releasing model", StatusTone::Pending, false)
+        } else if self.model.waiting_model() {
+            ("Loading", "Preparing model", StatusTone::Pending, false)
+        } else {
+            ("Offline", "Model unavailable", StatusTone::Muted, true)
+        };
+        let saving_description = if self.save_conversations {
+            "Conversation saving is on for drafts and history on this device. Change it in Settings → Privacy."
+        } else {
+            "Conversation saving is off. Conversations stay in this window. Change it in Settings → Privacy."
+        };
+        let galleys = cached_galleys(ui, model);
+        // Include the status dot, two icons, and their four-point label gaps. Only the gaps
+        // between groups tighten on a narrow dock; text keeps its natural width.
+        let content_width =
+            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 46.0;
+        let available = ui.available_width();
+        let group_gap = ((available - content_width) * 0.5).clamp(0.0, 14.0);
+        let inset = (2.0_f32.mul_add(-group_gap, available - content_width) * 0.5).max(0.0);
+        let dot_color = status_dot_color(ui.visuals(), tone);
+        super::navigation::bounded_width(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(available, 0.0),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(false),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(inset);
+                    status_dot(ui, dot_color, filled).on_hover_text(description);
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(Arc::clone(&galleys.model)).extend())
+                        .accessible_name(description)
+                        .on_hover_text(description);
+                    ui.add_space(group_gap);
+                    history_indicator(ui, self.save_conversations)
+                        .on_hover_text(saving_description);
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(Arc::clone(&galleys.history)).extend())
+                        .accessible_name(saving_description)
+                        .on_hover_text(saving_description);
+                    ui.add_space(group_gap);
+                    privacy_icon(ui).on_hover_text("Private · On your device");
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(Arc::clone(&galleys.private)).extend())
+                        .accessible_name("Private · On your device")
+                        .on_hover_text("Private · On your device");
+                },
+            );
+        });
+    }
+}
+
+fn status_dot_color(visuals: &egui::Visuals, tone: StatusTone) -> egui::Color32 {
+    if appearance::is_high_contrast(visuals) {
+        return visuals.text_color();
+    }
+    match tone {
+        StatusTone::Active => {
+            if visuals.dark_mode {
+                egui::Color32::from_rgb(132, 186, 134)
+            } else {
+                egui::Color32::from_rgb(66, 132, 76)
+            }
+        }
+        StatusTone::Pending | StatusTone::Caution => visuals.warn_fg_color,
+        StatusTone::Muted => visuals.weak_text_color(),
+    }
+}
+
+fn status_dot(ui: &mut egui::Ui, color: egui::Color32, filled: bool) -> egui::Response {
+    let (slot, response) = ui.allocate_exact_size(egui::vec2(8.0, 12.0), egui::Sense::hover());
+    if !ui.is_rect_visible(slot) {
+        return response;
+    }
+    let center = slot.center();
+    if filled {
+        ui.painter().circle_filled(center, 3.0, color);
+    } else {
+        ui.painter()
+            .circle_stroke(center, 2.75, egui::Stroke::new(1.3, color));
+    }
+    response
+}
 
 #[derive(Clone)]
 struct SidebarStatusGalleys {
@@ -63,67 +167,6 @@ fn cached_galleys(ui: &egui::Ui, model_label: &'static str) -> SidebarStatusGall
     ui.ctx()
         .data_mut(|data| data.insert_temp(cache_id, created));
     result
-}
-
-impl State {
-    pub(super) fn sidebar_status(&self, ui: &mut egui::Ui) {
-        let (model, description) = if self.preview {
-            ("◌ Preview", "Interface preview")
-        } else if self.model.busy() {
-            ("● Replying", "Model responding")
-        } else if self.model.ready() {
-            ("● Ready", "Model ready")
-        } else if self.model.reloadable() {
-            ("● Paused", "Model paused")
-        } else if self.model == super::ModelLifecycle::Stopping {
-            ("◌ Stopping", "Stopping response")
-        } else if self.model.stopping() {
-            ("◌ Stopping", "Releasing model")
-        } else if self.model.waiting_model() {
-            ("◌ Loading", "Preparing model")
-        } else {
-            ("● Offline", "Model unavailable")
-        };
-        let saving_description = if self.save_conversations {
-            "Conversation saving is on for drafts and history on this device. Change it in Settings → Privacy."
-        } else {
-            "Conversation saving is off. Conversations stay in this window. Change it in Settings → Privacy."
-        };
-        let galleys = cached_galleys(ui, model);
-        // Include the two icons and their four-point label gaps. Only the gaps
-        // between groups tighten on a narrow dock; text keeps its natural width.
-        let content_width =
-            galleys.model.size().x + galleys.history.size().x + galleys.private.size().x + 34.0;
-        let available = ui.available_width();
-        let group_gap = ((available - content_width) * 0.5).clamp(0.0, 14.0);
-        let inset = (2.0_f32.mul_add(-group_gap, available - content_width) * 0.5).max(0.0);
-        super::navigation::bounded_width(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(available, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(false),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(inset);
-                    ui.add(egui::Label::new(Arc::clone(&galleys.model)).extend())
-                        .accessible_name(description)
-                        .on_hover_text(description);
-                    ui.add_space(group_gap);
-                    history_indicator(ui, self.save_conversations)
-                        .on_hover_text(saving_description);
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(Arc::clone(&galleys.history)).extend())
-                        .accessible_name(saving_description)
-                        .on_hover_text(saving_description);
-                    ui.add_space(group_gap);
-                    privacy_icon(ui).on_hover_text("Private · On your device");
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(Arc::clone(&galleys.private)).extend())
-                        .accessible_name("Private · On your device")
-                        .on_hover_text("Private · On your device");
-                },
-            );
-        });
-    }
 }
 
 fn history_indicator(ui: &mut egui::Ui, enabled: bool) -> egui::Response {

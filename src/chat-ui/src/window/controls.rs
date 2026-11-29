@@ -273,9 +273,13 @@ pub(super) fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
 
 /// Use the current theme's paired selection colors for a primary action.
 pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).color(ui.visuals().selection.stroke.color))
-        .fill(ui.visuals().selection.bg_fill)
-        .corner_radius(10)
+    egui::Button::new(
+        RichText::new(text)
+            .strong()
+            .color(ui.visuals().selection.stroke.color),
+    )
+    .fill(ui.visuals().selection.bg_fill)
+    .corner_radius(10)
 }
 
 /// Use the current theme's paired selection colors for a primary action with a throttled loading indicator.
@@ -284,7 +288,7 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> egui::Button<
     let spinner = egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
         ThrottledSpinner::new().color(color).paint_at(ui, args.rect);
     });
-    egui::Button::new((spinner, RichText::new(text).color(color)))
+    egui::Button::new((spinner, RichText::new(text).strong().color(color)))
         .gap(8.0)
         .fill(ui.visuals().selection.bg_fill)
         .corner_radius(10)
@@ -302,7 +306,9 @@ pub(super) fn choice_button(ui: &egui::Ui, text: &str, selected: bool) -> egui::
 
 /// De-emphasize secondary actions while retaining hover and keyboard feedback.
 pub(super) fn quiet_button<'a>(contents: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
-    egui::Button::new(contents).frame_when_inactive(false)
+    egui::Button::new(contents)
+        .frame_when_inactive(false)
+        .corner_radius(8)
 }
 
 /// Keep popup openers consistent across native themes without toggle semantics.

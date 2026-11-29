@@ -2592,11 +2592,13 @@ impl State {
         if ui
             .add_enabled(
                 self.model.workspace_available(),
-                egui::Button::new("+ New conversation")
+                egui::Button::new(RichText::new("+ New conversation").strong())
                     .min_size(egui::vec2(ui.available_width(), 44.0))
-                    .corner_radius(10),
+                    .corner_radius(10)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
             )
             .on_hover_text("Start fresh · Ctrl+N")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             self.new_chat();
@@ -2617,7 +2619,13 @@ impl State {
                 .as_ref()
                 .is_some_and(updates::Updates::available);
             let response = ui
-                .add_sized([ui.available_width(), 36.0], egui::Button::new("Settings"))
+                .add_sized(
+                    [ui.available_width(), 36.0],
+                    egui::Button::new("Settings")
+                        .corner_radius(8)
+                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .accessible_name(if pending {
                     "Settings, update pending"
                 } else {

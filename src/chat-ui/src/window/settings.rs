@@ -75,6 +75,7 @@ impl View {
                             "On this device"
                         })
                         .small()
+                        .strong()
                         .weak(),
                     );
                 }
@@ -153,14 +154,20 @@ impl State {
                 if wide {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
-                        ui.vertical(|ui| {
+                        let nav = ui.vertical(|ui| {
                             ui.set_width(144.0);
                             self.settings_view.navigation(ui, false);
                         });
-                        ui.vertical(|ui| {
+                        let page = ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             done |= self.settings_page(ui, page_height, false);
                         });
+                        let divider_x = nav.response.rect.right() + 8.0;
+                        ui.painter().vline(
+                            divider_x,
+                            nav.response.rect.top()..=page.response.rect.bottom(),
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                        );
                     });
                 } else {
                     done |= self.settings_page(ui, page_height, true);

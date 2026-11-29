@@ -388,7 +388,7 @@ impl Search {
                     if self.limited { "+" } else { "" }
                 ))
             };
-            ui.label(label.as_ref());
+            ui.label(egui::RichText::new(label.as_ref()).small().weak());
             let previous = ui.add_enabled(count > 0, egui::Button::new("Previous match"));
             let next = ui.add_enabled(count > 0, egui::Button::new("Next match"));
             let nav = if previous.clicked() {
@@ -412,7 +412,7 @@ impl Search {
                 self.navigate(backwards);
             }
             let close = ui
-                .small_button("×")
+                .add(crate::window::controls::quiet_button("×").min_size(egui::Vec2::splat(30.0)))
                 .accessible_name("Close find")
                 .on_hover_text("Close find · Escape")
                 .clicked();

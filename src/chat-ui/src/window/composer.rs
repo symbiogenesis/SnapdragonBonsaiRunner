@@ -27,7 +27,12 @@ impl State {
             if self.model == super::ModelLifecycle::Stopped {
                 let can_reload = !self.preview && !self.updates_installing();
                 if ui
-                    .add_enabled(can_reload, controls::primary_button(ui, "Reload model"))
+                    .add_enabled(
+                        can_reload,
+                        controls::primary_button(ui, "Reload model")
+                            .min_size(egui::vec2(0.0, 36.0)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.retry();
@@ -43,8 +48,12 @@ impl State {
                     && vision_ok
                     && !queue_full;
                 let response = ui
-                    .add_enabled(can_queue, controls::primary_button(ui, "Queue  ↑"))
-                    .on_hover_text("Queue message · Enter");
+                    .add_enabled(
+                        can_queue,
+                        controls::primary_button(ui, "Queue  ↑").min_size(egui::vec2(0.0, 36.0)),
+                    )
+                    .on_hover_text("Queue message · Enter")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let response = if queue_full && has_content {
                     response.on_disabled_hover_ui(|ui| {
                         ui.set_max_width(ui.spacing().tooltip_width);
@@ -63,7 +72,16 @@ impl State {
                 if response.clicked() {
                     self.queue_draft();
                 }
-                if self.active_conversation_busy() && ui.button("Stop").clicked() {
+                if self.active_conversation_busy()
+                    && ui
+                        .add(
+                            egui::Button::new("Stop")
+                                .min_size(egui::vec2(0.0, 36.0))
+                                .corner_radius(10),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                {
                     self.stop_generation();
                 }
             } else {
@@ -73,8 +91,12 @@ impl State {
                 let can_send =
                     self.model == super::ModelLifecycle::Ready && has_content && vision_ok;
                 let response = ui
-                    .add_enabled(can_send, controls::primary_button(ui, "Send  ↑"))
-                    .on_hover_text("Send message · Enter");
+                    .add_enabled(
+                        can_send,
+                        controls::primary_button(ui, "Send  ↑").min_size(egui::vec2(0.0, 36.0)),
+                    )
+                    .on_hover_text("Send message · Enter")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let response =
                     if self.model == super::ModelLifecycle::Ready && has_content && !vision_ok {
                         response.on_disabled_hover_text(
@@ -141,8 +163,9 @@ impl State {
                     self.audio_file_status(ui);
                 }
                 self.composer_queued_messages(ui);
-                egui::Frame::new()
+                let frame_response = egui::Frame::new()
                     .fill(ui.visuals().faint_bg_color)
+                    .shadow(ui.visuals().popup_shadow)
                     .corner_radius(14)
                     .inner_margin(14)
                     .show(ui, |ui| {
@@ -151,7 +174,19 @@ impl State {
                         let response = self.composer_editor(ui, label.id);
                         self.composer_enter(ui, &response);
                         self.composer_actions(ui);
+                        response.has_focus()
                     });
+                let border = if frame_response.inner {
+                    ui.visuals().widgets.active.bg_stroke
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                };
+                ui.painter().rect_stroke(
+                    frame_response.response.rect,
+                    14.0,
+                    border,
+                    egui::StrokeKind::Inside,
+                );
                 self.composer_feedback(ui);
             });
         });

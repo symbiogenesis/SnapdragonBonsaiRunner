@@ -213,16 +213,13 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 51, 46);
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 62, 55);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 70, 61);
-        visuals.widgets.hovered.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(98, 120, 102));
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(98, 120, 102));
         visuals.widgets.active.weak_bg_fill = Color32::from_rgb(60, 76, 65);
         visuals.widgets.active.bg_fill = Color32::from_rgb(66, 84, 70);
-        visuals.widgets.active.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(138, 166, 136));
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(138, 166, 136));
         visuals.widgets.open.weak_bg_fill = Color32::from_rgb(50, 62, 55);
         visuals.widgets.open.bg_fill = Color32::from_rgb(56, 70, 61);
-        visuals.widgets.open.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(84, 102, 88));
         visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(52, 63, 57));
         visuals.window_shadow = egui::Shadow {
             offset: [0, 8],
@@ -258,12 +255,10 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
             egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
         visuals.widgets.active.weak_bg_fill = Color32::from_rgb(202, 219, 191);
         visuals.widgets.active.bg_fill = Color32::from_rgb(196, 216, 184);
-        visuals.widgets.active.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(92, 124, 88));
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(92, 124, 88));
         visuals.widgets.open.weak_bg_fill = Color32::from_rgb(219, 229, 210);
         visuals.widgets.open.bg_fill = Color32::from_rgb(214, 226, 204);
-        visuals.widgets.open.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
+        visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(142, 166, 134));
         visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(210, 215, 202));
         visuals.window_shadow = egui::Shadow {
             offset: [0, 8],
