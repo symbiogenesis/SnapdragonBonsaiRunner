@@ -269,8 +269,11 @@ chunk metadata.
 Chunk extensions/trailers are rejected; the pinned server emits neither.
 Immediately ready metadata work yields after bounded steps. Short bodies,
 malformed delimiters or incomplete termination return sticky I/O errors and
-drop the stream after any already-yielded payload. Framed completion does not
-wait for socket EOF; surplus is discarded and the connection is never reused.
+drop the stream after any already-yielded payload. Oversized SSE framing lets
+the decoder yield the full permitted prefix before reporting overflow and
+closing the stream without waiting for advertised surplus. Framed completion
+does not wait for socket EOF; surplus is discarded and the connection is never
+reused.
 
 ## One-response writer
 
@@ -357,9 +360,9 @@ Once generation connection is attempted, failed delivery, disconnect, expiry or
 external cancellation permanently closes admission before releasing the active
 permit by default. Clean framed completion disarms the latch. When the caller
 explicitly enables `LocalChatService::enable_reset_on_cancel` (via
-`--reset-on-cancel` on reviewed native Prism releases), a client-initiated
-disconnect during generation drops the generation socket and issues an
-authenticated private `POST /reset` while still holding the active permit; only
+`--reset-on-cancel` on reviewed native Prism releases), a client disconnect,
+delivery failure or client-write timeout during generation drops the generation
+socket and issues an authenticated private `POST /reset` while still holding the active permit; only
 a framed `200 OK` `{"status":"ok"}` acknowledgement disarms the latch before any
 queued or subsequent turn is admitted. Any failed `/reset`, non-client backend
 error or external service cancellation still closes admission permanently.
@@ -412,7 +415,7 @@ application. The historical
 | Engine | `native-chat` runs pinned native Prism and accepts `--native-engine` as confirmation. `--publisher-engine` is accepted only as confirmation on the independent Qwen `reference-cpu` profile. |
 | `--native-row-workers 1\|4\|8\|12` | Native chat defaults to eight on Snapdragon X1/X2 and four when the host family is unknown (overridable via `--cpu-family x1\|x2`). Readiness must match the selected budget. |
 | `--daisyrose-lora`, `--no-daisyrose-lora` | Require an explicitly supplied compatible verified adapter or disable discovery. Automatic discovery uses a verified local copy for the matching Bonsai 2.5 PQ2 base at the locked scale. |
-| `--reset-on-cancel` | Opt-in in-place `POST /reset` recovery on client-cancelled generation on reviewed native Prism releases. Direct broker launches close admission on abandoned generation when the option is omitted. |
+| `--reset-on-cancel` | Opt-in in-place `POST /reset` recovery after client disconnects or failed client writes during generation on reviewed native Prism releases. Direct broker launches close admission on abandoned generation when the option is omitted. |
 | `--require-broker-pipe` | Require offline anonymous `(stdin, stdout)` pipe transport with `--require-native-sandbox` and `native-chat`. Uses frontend-only credentials, authenticated `SB2PIPE1`/`SB2OKAY1` framing, read-only `KIND_VERIFIED_SECTION` inheritance, authenticated readiness, optional `KIND_RESET` recovery, and `64 MiB` / `1_024`-entry private storage monitoring. |
 | `--check-only` | Verify policy/artifacts and report admission without credentials or a process. |
 

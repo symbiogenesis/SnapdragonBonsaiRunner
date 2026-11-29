@@ -2,6 +2,7 @@
 
 use bonsai_broker::{
     AdmittedChat,
+    deadline::RequestDeadline,
     response::{
         CLIENT_WRITE_TIMEOUT, MAX_RESPONSE_BYTES, RESPONSE_BUFFER_BYTES, ResponseError,
         send_chat_response,
@@ -654,24 +655,45 @@ fn zero_writes_write_errors_and_flush_errors_drop_both_streams() {
 fn stalled_header_flush_uses_client_or_supervisor_deadline() {
     run(async {
         assert_eq!(CLIENT_WRITE_TIMEOUT, Duration::from_secs(5));
-        for bound in [CLIENT_WRITE_TIMEOUT, Duration::from_secs(2)] {
+        for (bound, expected, elapsed) in [
+            (
+                None,
+                ResponseError::ClientWriteTimeout,
+                CLIENT_WRITE_TIMEOUT,
+            ),
+            (
+                Some(Duration::from_secs(6)),
+                ResponseError::ClientWriteTimeout,
+                CLIENT_WRITE_TIMEOUT,
+            ),
+            (
+                Some(CLIENT_WRITE_TIMEOUT),
+                ResponseError::Deadline,
+                CLIENT_WRITE_TIMEOUT,
+            ),
+            (
+                Some(Duration::from_secs(2)),
+                ResponseError::Deadline,
+                Duration::from_secs(2),
+            ),
+        ] {
             let backend = Backend::new(b"{}".to_vec(), usize::MAX);
             let backend_state = backend.state.clone();
             let mut client = client(usize::MAX);
             client.stall_flush = true;
             let client_state = client.state.clone();
             let start = Instant::now();
-            assert!(matches!(
+            assert_eq!(
                 Box::pin(send_chat_response(
                     client,
                     response(backend, true),
                     &admitted(true),
-                    start + bound
+                    bound.map_or(RequestDeadline::NONE, |bound| (start + bound).into()),
                 ))
                 .await,
-                Err(ResponseError::Deadline)
-            ));
-            assert_eq!(Instant::now() - start, bound);
+                Err(expected)
+            );
+            assert_eq!(Instant::now() - start, elapsed);
             assert_closed(&client_state, &backend_state);
             assert_eq!(client_state.borrow().shutdowns, 0);
             assert_eq!(backend_state.borrow().read_polls, 0);
@@ -696,7 +718,7 @@ fn partial_chunk_writes_share_one_deadline_instead_of_resetting_it() {
                 deadline()
             ))
             .await,
-            Err(ResponseError::Deadline)
+            Err(ResponseError::ClientWriteTimeout)
         ));
         assert_eq!(Instant::now() - start, CLIENT_WRITE_TIMEOUT);
         assert_closed(&client_state, &backend_state);
@@ -721,7 +743,7 @@ fn stalled_shutdown_is_bounded_and_releases_both_streams() {
                 deadline()
             ))
             .await,
-            Err(ResponseError::Deadline)
+            Err(ResponseError::ClientWriteTimeout)
         ));
         assert_eq!(Instant::now() - start, CLIENT_WRITE_TIMEOUT);
         assert_closed(&client_state, &backend_state);

@@ -7,7 +7,7 @@ use bonsai_broker::{
 };
 use std::{collections::BTreeMap, io, time::Duration};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncBufReadExt, AsyncReadExt},
     time::{Instant, timeout},
 };
 
@@ -530,7 +530,7 @@ fn decoded_body_and_chunk_metadata_have_separate_finite_limits() {
                 assert_eq!(actual.len(), length);
             } else {
                 assert!(result.is_err());
-                assert!(actual.len() <= MAX_RESPONSE_BYTES);
+                assert_eq!(actual.len(), MAX_RESPONSE_BYTES);
             }
         }
         // Every data byte is legal, but enough tiny chunks exhaust metadata.
@@ -548,6 +548,71 @@ fn decoded_body_and_chunk_metadata_have_separate_finite_limits() {
         let mut actual = Vec::new();
         assert!(body.read_to_end(&mut actual).await.is_err());
         assert!(actual.len() < 14_000);
+
+        let declared = MAX_RESPONSE_BYTES + 1;
+        let mut backend = Stream::new(
+            chunked_response(format!("{declared:X}\r\n").as_bytes(), false),
+            usize::MAX,
+        );
+        backend.stall_after_input = true;
+        let start = Instant::now();
+        let mut body = request_chat(backend, &admitted(false), &policy(), deadline())
+            .await
+            .unwrap()
+            .into_body();
+        assert_eq!(
+            body.fill_buf().await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(Instant::now(), start);
+    });
+}
+
+#[test]
+fn oversized_sse_preserves_the_allowed_prefix_without_waiting_for_surplus() {
+    run(async {
+        for chunked in [false, true] {
+            let wire = if chunked {
+                let first_len = MAX_RESPONSE_BYTES - 3;
+                let mut chunks = format!("{first_len:X}\r\n").into_bytes();
+                chunks.resize(chunks.len() + first_len, b'x');
+                chunks.extend_from_slice(b"\r\n4\r\nxxx");
+                chunked_response(&chunks, true)
+            } else {
+                let declared = MAX_RESPONSE_BYTES + 1;
+                let mut wire = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {declared}\r\n\r\n"
+                )
+                .into_bytes();
+                wire.resize(wire.len() + MAX_RESPONSE_BYTES, b'x');
+                wire
+            };
+            let mut backend = Stream::new(wire, usize::MAX);
+            backend.stall_after_input = true;
+            let state = backend.state.clone();
+            let start = Instant::now();
+            let mut body = request_chat(backend, &admitted(true), &policy(), deadline())
+                .await
+                .unwrap()
+                .into_body();
+            let mut delivered = 0;
+            while delivered < MAX_RESPONSE_BYTES {
+                let available = body.fill_buf().await.unwrap();
+                assert!(!available.is_empty());
+                assert!(available.iter().all(|&b| b == b'x'));
+                let take = available.len();
+                body.consume(take);
+                delivered += take;
+            }
+            assert_eq!(delivered, MAX_RESPONSE_BYTES);
+            assert_eq!(
+                body.fill_buf().await.unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(Instant::now(), start);
+            assert!(state.borrow().dropped);
+            assert!(body.fill_buf().await.is_err());
+        }
     });
 }
 

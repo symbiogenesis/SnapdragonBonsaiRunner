@@ -8,6 +8,7 @@ use crate::{
     RequestPolicy,
     backend::{BackendError, BackendPolicy},
     deadline::RequestDeadline,
+    response::ResponseError,
     scheduler::{GateError, RequestGate, Reservation},
     supervisor::{BackendConnector, ServeError, serve_chat_with_budget},
     transport::LoopbackBackend,
@@ -463,7 +464,7 @@ impl LocalChatService {
         Ok(())
     }
 
-    /// Enable in-place `POST /reset` recovery when a client cancels active generation.
+    /// Enable in-place `POST /reset` recovery when delivery to a client fails during generation.
     ///
     /// By default (`false`), any interrupted generation attempt permanently closes
     /// admission. Callers may enable this only when the owned backend implements
@@ -579,7 +580,7 @@ impl AcceptedChat<'_> {
     /// generation connection is attempted, any failure or caller cancellation
     /// closes the entire admission gate unless [`LocalChatService::enable_reset_on_cancel`]
     /// is enabled and an authenticated backend `POST /reset` succeeds after a
-    /// client-initiated disconnect while still holding the active slot. Recreating
+    /// disconnect or failed client write while still holding the active slot. Recreating
     /// a closed service requires a stopped or freshly owned backend first.
     ///
     /// # Errors
@@ -659,21 +660,22 @@ impl AcceptedChat<'_> {
                 || ServiceError::Gate(GateError::Closed),
             )
             .await;
-            let client_cancelled = matches!(
+            let client_delivery_failed = matches!(
                 result,
                 Err(ServiceError::Request(
                     ServeError::ClientAbandoned
-                        | ServeError::Response(crate::response::ResponseError::ClientIo)
+                        | ServeError::Response(
+                            ResponseError::ClientIo | ResponseError::ClientWriteTimeout
+                        )
                 ))
             );
-            if result.is_ok() {
-                backend.completed.store(true, Ordering::Relaxed);
-            } else if service.reset_on_cancel
-                && client_cancelled
-                && !service.gate.is_closed()
-                && backend.generation.load(Ordering::Relaxed)
-                && service.reset_backend().await.is_ok()
-                && !service.gate.is_closed()
+            if result.is_ok()
+                || (service.reset_on_cancel
+                    && client_delivery_failed
+                    && !service.gate.is_closed()
+                    && backend.generation.load(Ordering::Relaxed)
+                    && service.reset_backend().await.is_ok()
+                    && !service.gate.is_closed())
             {
                 backend.completed.store(true, Ordering::Relaxed);
             }

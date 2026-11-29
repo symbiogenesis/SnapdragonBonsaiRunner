@@ -76,6 +76,7 @@ fn body(reader: BufReader<Source>, framing: Framing) -> BackendBody<Source> {
     BackendBody {
         reader: Some(reader),
         framing,
+        streaming: false,
         remaining_budget: MAX_RESPONSE_BYTES,
         metadata_bytes: 0,
         deadline: deadline.into(),
