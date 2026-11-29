@@ -7,7 +7,7 @@ use std::thread;
 use serde::Deserialize;
 use toml_edit::{Document, Item, TableLike};
 
-use super::{CrateRelease, ReleasePlan, capture};
+use super::{CrateVersionChange, ReleasePlan, capture};
 
 const ROOT_MANIFEST: &str = "Cargo.toml";
 const PRISM_RUNTIME: &str = "prism-inference";
@@ -138,7 +138,7 @@ fn validate_runner_version(version: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateRelease>, String> {
+fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateVersionChange>, String> {
     let packages: BTreeMap<_, _> = metadata
         .publishable()
         .map(|package| (package.name.as_str(), package))
@@ -189,11 +189,11 @@ fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateRelease>, String> {
             }
             dependencies.insert(dependency.name.clone());
         }
-        let release = CrateRelease {
+        let release = CrateVersionChange {
             name: package.name.clone(),
-            manifest: metadata.relative_manifest(package)?,
-            old: package.version.clone(),
-            new: next_patch(&package.version)?,
+            manifest_path: metadata.relative_manifest(package)?,
+            current_version: package.version.clone(),
+            next_version: next_patch(&package.version)?,
             dependencies: dependencies.into_iter().collect(),
         };
         pending.insert(release.name.clone(), release);
@@ -223,8 +223,8 @@ fn ordered_crates(metadata: &Metadata) -> Result<Vec<CrateRelease>, String> {
 pub(super) fn plan(
     prism: &Path,
     runner: &Path,
-    prism_base: String,
-    runner_base: String,
+    prism_base_commit: String,
+    runner_base_commit: String,
 ) -> Result<ReleasePlan, String> {
     let (prism_metadata, runner_metadata) = thread::scope(|scope| {
         let prism_metadata = scope.spawn(|| Metadata::read(prism));
@@ -237,14 +237,14 @@ pub(super) fn plan(
     let crates = ordered_crates(&prism_metadata)?;
     let prism_version = crates
         .iter()
-        .find(|package| package.name == PRISM_RUNTIME && package.manifest == ROOT_MANIFEST)
+        .find(|package| package.name == PRISM_RUNTIME && package.manifest_path == ROOT_MANIFEST)
         .ok_or("Prism is missing its publishable root package")?
-        .new
+        .next_version
         .clone();
     let runner_version = next_runner_version(runner)?;
     let plan = ReleasePlan {
-        prism_base,
-        runner_base,
+        prism_base_commit,
+        runner_base_commit,
         prism_version,
         runner_version,
         crates,
@@ -408,7 +408,7 @@ fn edit_dependencies(
 fn versions(plan: &ReleasePlan) -> BTreeMap<&str, &str> {
     plan.crates
         .iter()
-        .map(|package| (package.name.as_str(), package.new.as_str()))
+        .map(|package| (package.name.as_str(), package.next_version.as_str()))
         .collect()
 }
 
@@ -426,9 +426,9 @@ fn prism_updates(
         let release = plan
             .crates
             .iter()
-            .find(|release| release.name == package.name && release.manifest == actual)
+            .find(|release| release.name == package.name && release.manifest_path == actual)
             .ok_or_else(|| format!("Unplanned Prism workspace crate {}", package.name))?;
-        if package.version != release.old && package.version != release.new {
+        if package.version != release.current_version && package.version != release.next_version {
             return Err(format!(
                 "{} has unexpected version {}",
                 package.name, package.version
@@ -441,7 +441,10 @@ fn prism_updates(
             .and_then(Item::as_bool)
             == Some(true)
         {
-            let bump = (release.old.as_str(), release.new.as_str());
+            let bump = (
+                release.current_version.as_str(),
+                release.next_version.as_str(),
+            );
             if workspace_release
                 .replace(bump)
                 .is_some_and(|previous| previous != bump)
@@ -449,7 +452,13 @@ fn prism_updates(
                 return Err("Inconsistent inherited Prism release versions".into());
             }
         } else {
-            packages.insert(actual, (release.old.as_str(), release.new.as_str()));
+            packages.insert(
+                actual,
+                (
+                    release.current_version.as_str(),
+                    release.next_version.as_str(),
+                ),
+            );
         }
     }
     if metadata.publishable().count() != plan.crates.len() {
@@ -458,7 +467,7 @@ fn prism_updates(
     let runtime = plan
         .crates
         .iter()
-        .find(|package| package.name == PRISM_RUNTIME && package.new == plan.prism_version)
+        .find(|package| package.name == PRISM_RUNTIME && package.next_version == plan.prism_version)
         .ok_or("Missing planned Prism runtime version")?;
     let server = metadata
         .packages
@@ -467,7 +476,7 @@ fn prism_updates(
         .ok_or("Missing Prism server package")?;
     packages.insert(
         metadata.relative_manifest(server)?,
-        (&runtime.old, &runtime.new),
+        (&runtime.current_version, &runtime.next_version),
     );
 
     let versions = versions(plan);

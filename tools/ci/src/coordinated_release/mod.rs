@@ -26,21 +26,26 @@ const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism 
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
-    prism_base: String,
-    runner_base: String,
+    #[serde(rename = "prism_base")]
+    prism_base_commit: String,
+    #[serde(rename = "runner_base")]
+    runner_base_commit: String,
     prism_version: String,
     runner_version: String,
-    crates: Vec<CrateRelease>,
+    crates: Vec<CrateVersionChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse_prism_from: Option<String>,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
-struct CrateRelease {
+struct CrateVersionChange {
     name: String,
-    manifest: String,
-    old: String,
-    new: String,
+    #[serde(rename = "manifest")]
+    manifest_path: String,
+    #[serde(rename = "old")]
+    current_version: String,
+    #[serde(rename = "new")]
+    next_version: String,
     dependencies: Vec<String>,
 }
 
@@ -90,7 +95,7 @@ fn revision(root: &Path, reference: &str) -> Result<String> {
     Ok(commit)
 }
 
-fn clean(root: &Path) -> Result<()> {
+fn require_clean_checkout(root: &Path) -> Result<()> {
     if !git(root, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
         return Err(format!("Checkout is dirty: {}", root.display()));
     }
@@ -126,22 +131,22 @@ fn validate_checkout(root: &Path, repository: &str) -> Result<String> {
     if git(root, &["config", "--get", "core.hooksPath"])? != ".githooks" {
         return Err(format!("Enable the tracked .githooks in {repository}."));
     }
-    clean(root)?;
+    require_clean_checkout(root)?;
     revision(root, "HEAD")
 }
 
 struct ReleaseSource<'a> {
     root: &'a Path,
-    state: &'a Path,
-    base: &'a str,
+    state_dir: &'a Path,
+    base_commit: &'a str,
     operation: &'a str,
     tag: String,
     kind: &'a str,
 }
 
 struct RemoteRefs {
-    main: String,
-    tag: Option<String>,
+    main_commit: String,
+    tag_commit: Option<String>,
 }
 
 impl RemoteRefs {
@@ -163,8 +168,8 @@ impl RemoteRefs {
             return Err(format!("Remote returned a peeled tag without {tag_ref}."));
         }
         Ok(Self {
-            main: main.ok_or("Remote main is missing.")?,
-            tag: peeled.or(tag),
+            main_commit: main.ok_or("Remote main is missing.")?,
+            tag_commit: peeled.or(tag),
         })
     }
 }
@@ -204,7 +209,7 @@ impl ReleaseSource<'_> {
             ],
         )?;
         let durable = line.strip_prefix(&format!("{reference} "));
-        let legacy = read_optional(&self.state.join(self.kind))?;
+        let legacy = read_optional(&self.state_dir.join(self.kind))?;
         if !line.is_empty() && durable.is_none()
             || durable
                 .zip(legacy.as_deref())
@@ -216,7 +221,7 @@ impl ReleaseSource<'_> {
             return Ok(None);
         };
         if !is_lower_hex(commit, 40)
-            || git(self.root, &["log", "-1", "--format=%P", commit])? != self.base
+            || git(self.root, &["log", "-1", "--format=%P", commit])? != self.base_commit
         {
             return Err(format!("Invalid recorded release commit {reference}."));
         }
@@ -224,7 +229,7 @@ impl ReleaseSource<'_> {
     }
 
     fn check_main(&self, head: &str) -> Result<()> {
-        if head == self.base {
+        if head == self.base_commit {
             return Ok(());
         }
         let Some(commit) = self.recorded_commit()? else {
@@ -260,20 +265,24 @@ impl ReleaseSource<'_> {
 
     fn check_remote(&self, remote: &RemoteRefs, commit: Option<&str>) -> Result<()> {
         // Only fetch when a remote update hasn't been observed in this clone yet.
-        if remote.main != self.base
-            && Some(remote.main.as_str()) != commit
-            && revision(self.root, &format!("{}^{{commit}}", remote.main)).is_err()
+        if remote.main_commit != self.base_commit
+            && Some(remote.main_commit.as_str()) != commit
+            && revision(self.root, &format!("{}^{{commit}}", remote.main_commit)).is_err()
         {
             run(self.root, "git", &["fetch", "--no-tags", "origin", "main"])?;
         }
-        if let Some(tag) = remote.tag.as_deref() {
-            if Some(tag) != commit || !is_ancestor(self.root, tag, &remote.main)? {
+        if let Some(tag) = remote.tag_commit.as_deref() {
+            if Some(tag) != commit || !is_ancestor(self.root, tag, &remote.main_commit)? {
                 return Err(format!(
                     "Remote {} tag {} does not bind the recorded release on main.",
                     self.kind, self.tag
                 ));
             }
-        } else if !is_ancestor(self.root, &remote.main, commit.unwrap_or(self.base))? {
+        } else if !is_ancestor(
+            self.root,
+            &remote.main_commit,
+            commit.unwrap_or(self.base_commit),
+        )? {
             return Err(format!(
                 "{} remote main has advanced since this release was planned.",
                 self.kind
@@ -303,7 +312,7 @@ impl ReleaseSource<'_> {
     }
 
     fn prepare(&self, edit: impl FnOnce(&Path) -> Result<Vec<String>>) -> Result<String> {
-        let scratch = self.state.join(format!("{}-worktree", self.kind));
+        let scratch = self.state_dir.join(format!("{}-worktree", self.kind));
         let scratch_path = scratch
             .to_str()
             .ok_or("Release worktree path must be UTF-8.")?;
@@ -325,7 +334,13 @@ impl ReleaseSource<'_> {
         run(
             self.root,
             "git",
-            &["worktree", "add", "--detach", scratch_path, self.base],
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                scratch_path,
+                self.base_commit,
+            ],
         )?;
         let prepared = (|| {
             let mut files = edit(&scratch)?;
@@ -335,13 +350,14 @@ impl ReleaseSource<'_> {
             stage.extend(files.iter().map(String::as_str));
             run(&scratch, "git", &stage)?;
             if self.kind == "runner" {
-                let inventory = runner_source::update_inventory(&scratch, self.base, &files)?;
+                let inventory =
+                    runner_source::update_inventory(&scratch, self.base_commit, &files)?;
                 run(&scratch, "git", &["add", "--", &inventory])?;
             }
             run(&scratch, "git", &["diff", "--cached", "--check"])?;
             let message = format!("Prepare {} {}", self.kind, self.tag);
             run(&scratch, "git", &["commit", "-m", &message])?;
-            clean(&scratch)?;
+            require_clean_checkout(&scratch)?;
             let commit = revision(&scratch, "HEAD")?;
             run(
                 self.root,
@@ -366,10 +382,10 @@ impl ReleaseSource<'_> {
         let remote = self.remote_refs()?;
         self.check_remote(&remote, Some(commit))?;
         self.check_local_tag(Some(commit))?;
-        if remote.tag.is_some() {
+        if remote.tag_commit.is_some() {
             return Ok(());
         }
-        clean(self.root)?;
+        require_clean_checkout(self.root)?;
         if git(self.root, &["symbolic-ref", "HEAD"])? != "refs/heads/main" {
             return Err(format!(
                 "{} checkout moved off main during release preparation.",
@@ -377,7 +393,7 @@ impl ReleaseSource<'_> {
             ));
         }
         let head = revision(self.root, "HEAD")?;
-        if head != self.base && head != commit {
+        if head != self.base_commit && head != commit {
             return Err(format!(
                 "{} main moved during release preparation.",
                 self.kind
@@ -417,7 +433,7 @@ impl ReleaseSource<'_> {
             &["push", "--atomic", "origin", &main, &tag],
         )?;
         let remote = self.remote_refs()?;
-        if remote.tag.as_deref() != Some(commit) {
+        if remote.tag_commit.as_deref() != Some(commit) {
             return Err(format!(
                 "{} tag could not be verified after push.",
                 self.kind
@@ -454,7 +470,7 @@ fn write_state(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|error| format!("Could not record {}: {error}", path.display()))
 }
 
-fn operation_name(name: &str) -> bool {
+fn is_valid_operation_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 48
         && name
@@ -468,7 +484,7 @@ fn read_plan(path: &Path) -> Result<Option<ReleasePlan>> {
         .transpose()
 }
 
-fn operation_state(root: &Path, name: &str) -> PathBuf {
+fn operation_state_dir(root: &Path, name: &str) -> PathBuf {
     root.join(format!("operation-{name}"))
 }
 
@@ -476,12 +492,12 @@ fn inherit_prism_plan(
     state_root: &Path,
     old: &str,
     runner: &Path,
-    runner_base: String,
+    runner_base_commit: String,
 ) -> Result<ReleasePlan> {
-    let mut plan = read_plan(&operation_state(state_root, old).join("plan.json"))?
+    let mut plan = read_plan(&operation_state_dir(state_root, old).join("plan.json"))?
         .ok_or_else(|| format!("Prism source operation {old} has no saved release plan."))?;
     plan.reuse_prism_from = Some(plan.reuse_prism_from.unwrap_or_else(|| old.to_owned()));
-    plan.runner_base = runner_base;
+    plan.runner_base_commit = runner_base_commit;
     plan.runner_version = manifests::next_runner_version(runner)?;
     manifests::verify_runner_source(runner, &plan)?;
     Ok(plan)
@@ -491,7 +507,7 @@ fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
     let original = read_plan(&state.join("plan.json"))?
         .ok_or("The original Prism operation has no saved release plan.")?;
     if original.reuse_prism_from.is_some()
-        || original.prism_base != plan.prism_base
+        || original.prism_base_commit != plan.prism_base_commit
         || original.prism_version != plan.prism_version
         || original.crates != plan.crates
     {
@@ -505,12 +521,12 @@ fn verify_reused_prism(prism: &ReleaseSource<'_>, version: &str) -> Result<()> {
         .recorded_commit()?
         .ok_or("The original Prism operation has no recorded commit.")?;
     let remote = prism.remote_refs()?;
-    if remote.tag.as_deref() != Some(&commit) {
+    if remote.tag_commit.as_deref() != Some(&commit) {
         return Err("The original Prism release tag does not bind the recorded commit.".into());
     }
     prism.check_local_tag(Some(&commit))?;
     prism.check_remote(&remote, Some(&commit))?;
-    github::verify_published_prism(prism.root, &commit, version, prism.state)
+    github::verify_published_prism(prism.root, &commit, version, prism.state_dir)
 }
 
 fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<()> {
@@ -539,12 +555,12 @@ fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleaseP
     if plan.reuse_prism_from.is_none() {
         let commit = prism.prepare(|root| manifests::edit_prism(root, plan))?;
         prism.push(&commit)?;
-        github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state)?;
+        github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
     }
     // The Runner lockfile resolves the exact new versions from crates.io.
     let commit = runner.prepare(|root| manifests::edit_runner(root, plan))?;
     runner.push(&commit)?;
-    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state)
+    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)
 }
 
 pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
@@ -559,10 +575,10 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         Some(_) => return Err(USAGE.into()),
     };
     cursor.finish()?;
-    if !operation_name(&name)
+    if !is_valid_operation_name(&name)
         || reuse
             .as_ref()
-            .is_some_and(|old| !operation_name(old) || old == &name)
+            .is_some_and(|old| !is_valid_operation_name(old) || old == &name)
         || runner == prism
     {
         return Err(USAGE.into());
@@ -583,7 +599,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Err("Run from a normal shell with no Git repository or index override.".into());
     }
     let state_root = common_dir(&runner)?.join("coordinated-releases");
-    let state = operation_state(&state_root, &name);
+    let state = operation_state_dir(&state_root, &name);
     fs::create_dir_all(&state).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
         .write(true)
@@ -614,25 +630,25 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     };
     let prism_operation = plan.reuse_prism_from.as_deref().unwrap_or(&name);
     if plan.reuse_prism_from.is_some()
-        && (!operation_name(prism_operation)
+        && (!is_valid_operation_name(prism_operation)
             || prism_operation != prism_operation.to_ascii_lowercase()
             || prism_operation == name)
     {
         return Err("Invalid original Prism operation name in release plan.".into());
     }
-    let prism_state = operation_state(&state_root, prism_operation);
+    let prism_state = operation_state_dir(&state_root, prism_operation);
     let prism = ReleaseSource {
         root: &prism,
-        state: &prism_state,
-        base: &plan.prism_base,
+        state_dir: &prism_state,
+        base_commit: &plan.prism_base_commit,
         operation: prism_operation,
         tag: format!("v{}", plan.prism_version),
         kind: "prism",
     };
     let runner = ReleaseSource {
         root: &runner,
-        state: &state,
-        base: &plan.runner_base,
+        state_dir: &state,
+        base_commit: &plan.runner_base_commit,
         operation: &name,
         tag: format!("v{}", plan.runner_version),
         kind: "runner",
@@ -651,7 +667,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     if action == Some("--refresh-runner-source") {
         if !existing
             || runner.recorded_commit()?.is_some()
-            || !is_ancestor(runner.root, runner.base, &runner_head)?
+            || !is_ancestor(runner.root, runner.base_commit, &runner_head)?
         {
             return Err(
                 "Refreshing Runner requires an existing operation, a fast-forwarded main, and no prepared Runner release commit."
@@ -660,7 +676,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         }
         runner.check_local_tag(None)?;
         manifests::verify_runner_source(runner.root, &plan)?;
-        plan.runner_base = runner_head;
+        plan.runner_base_commit = runner_head;
         let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
         write_state(&plan_file, summary.as_bytes())?;
         return Ok(summary);
@@ -693,7 +709,11 @@ mod tests {
     fn release_plan_retains_legacy_shape_and_records_prism_reuse() -> Result<()> {
         let original = serde_json::json!({
             "prism_base": "a".repeat(40), "runner_base": "b".repeat(40),
-            "prism_version": "0.1.42", "runner_version": "0.3.14", "crates": [],
+            "prism_version": "0.1.42", "runner_version": "0.3.14",
+            "crates": [{
+                "name": "prism-inference", "manifest": "Cargo.toml",
+                "old": "0.1.41", "new": "0.1.42", "dependencies": [],
+            }],
         });
         let mut plan: ReleasePlan =
             serde_json::from_value(original.clone()).map_err(|error| error.to_string())?;
@@ -727,8 +747,8 @@ mod tests {
             tag,
             peeled,
         )?;
-        assert_eq!(snapshot.main, main);
-        assert_eq!(snapshot.tag.as_deref(), Some(commit.as_str()));
+        assert_eq!(snapshot.main_commit, main);
+        assert_eq!(snapshot.tag_commit.as_deref(), Some(commit.as_str()));
         assert!(RemoteRefs::parse(&format!("{main_line}\n{peeled_line}"), tag, peeled).is_err());
         assert!(RemoteRefs::parse(&format!("{main_line}\n{main_line}"), tag, peeled).is_err());
         assert!(RemoteRefs::parse(&tag_line, tag, peeled).is_err());

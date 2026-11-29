@@ -145,7 +145,7 @@ impl Workflow<'_> {
 
     fn prior_run(&self) -> Result<Option<Run>> {
         if let Some(record) = self.dispatch_record()? {
-            self.reconcile(record.run_id).map(Some)
+            self.resolve_pending_dispatch(record.run_id).map(Some)
         } else {
             // A workflow newly added to main can take a moment to register.
             retry_read(false, || self.existing_run())
@@ -166,7 +166,7 @@ impl Workflow<'_> {
         Ok((run.display_title.as_deref() == Some(&self.title)).then_some(run))
     }
 
-    fn run_readback(&self, run_id: Option<u64>) -> Result<Option<Run>> {
+    fn find_dispatched_run(&self, run_id: Option<u64>) -> Result<Option<Run>> {
         retry_read(true, || {
             if let Some(id) = run_id {
                 self.run_by_id(id)
@@ -176,8 +176,8 @@ impl Workflow<'_> {
         })
     }
 
-    fn reconcile(&self, run_id: Option<u64>) -> Result<Run> {
-        let run = self.run_readback(run_id)?.ok_or_else(|| format!(
+    fn resolve_pending_dispatch(&self, run_id: Option<u64>) -> Result<Run> {
+        let run = self.find_dispatched_run(run_id)?.ok_or_else(|| format!(
             "GitHub has not made the pending {} dispatch visible. Check Actions and resume with the same operation name. The dispatch record prevents a duplicate submission.",
             self.file
         ))?;
@@ -207,14 +207,14 @@ impl Workflow<'_> {
         args.extend_from_slice(inputs);
         self.record_dispatch(None)?;
         match capture(self.root, "gh", &args) {
-            Ok(raw) if raw.trim().is_empty() => self.reconcile(None),
+            Ok(raw) if raw.trim().is_empty() => self.resolve_pending_dispatch(None),
             Ok(raw) => {
                 let result: DispatchResponse = serde_json::from_str(&raw).map_err(|error| {
                     format!("Could not decode GitHub dispatch response: {error}")
                 })?;
                 let id = result.run_id(self.repository)?;
                 self.record_dispatch(Some(id))?;
-                self.reconcile(Some(id))
+                self.resolve_pending_dispatch(Some(id))
             }
             Err(error)
                 if matches!(http_status(&error), Some(400 | 401 | 403 | 404 | 422 | 429)) =>
@@ -227,7 +227,7 @@ impl Workflow<'_> {
                 Err(error)
             }
             Err(error) => self
-                .reconcile(None)
+                .resolve_pending_dispatch(None)
                 .map_err(|readback| format!("{error}\n{readback}")),
         }
     }
@@ -701,7 +701,7 @@ pub(super) fn verify_published_prism(
     let workflow = prism_workflow(root, revision, version, state)?;
     let id = workflow.dispatch_record()?.and_then(|record| record.run_id);
     let run = workflow
-        .run_readback(id)?
+        .find_dispatched_run(id)?
         .ok_or("The original Prism operation has no exact-source publish run.")?;
     if !run.succeeded()? {
         return Err(format!(
