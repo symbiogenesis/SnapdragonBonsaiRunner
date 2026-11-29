@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "f7b56de4b55b7109515d3aa8a230837761b30c1a",
+  "sourceRevision": "2fdd8ad8b678ce1ea8397c93e830aa6eaaf7c9e0",
   "exclusions": [
     {
       "path": ".git",
@@ -99,8 +99,8 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 137082,
-      "sha256": "257b3ca5f589d0dd4e60a2525ee21a8ea8e0197d24ef2e5acea4ceb709dc78bc",
+      "bytes": 137066,
+      "sha256": "8a2cd73795d1b2854be511eda9b993ab19996c2e3cc068ec8c0529b27a5b36ce",
       "family": "native-asr"
     },
     {
@@ -177,8 +177,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/mod.rs",
-      "bytes": 18537,
-      "sha256": "4bb1102a6f2c4456de038b64952612ad91fd8a3d78689954a54863785883f37a",
+      "bytes": 17710,
+      "sha256": "ad0931ff25f5487eea270964dac9e5875c2032b51ea676a982619b1af6e97352",
       "family": "hexagon-qaic"
     },
     {
@@ -189,8 +189,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/windows.rs",
-      "bytes": 31018,
-      "sha256": "fc1afd22c441cec6829213b034d6603c34a39299792e409ed54b539a12c8ca9d",
+      "bytes": 31194,
+      "sha256": "43f4f076ff515557648afa5d9cfe67edeb7e206a235cab01f04f98fb4ba86395",
       "family": "hexagon-qaic"
     },
     {
