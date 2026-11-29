@@ -430,10 +430,6 @@ pub(super) fn has_native_code_italic() -> bool {
         .is_some_and(|face| face.italic)
 }
 
-#[allow(
-    dead_code,
-    reason = "Consumed by DirectWrite engine initialization."
-)]
 pub(crate) fn loaded_font_set() -> &'static LoadedFontSet {
     &FONTS.loaded
 }
@@ -460,10 +456,7 @@ mod tests {
         let monospace = &fonts.families[&egui::FontFamily::Monospace];
         let code_block = &fonts.families[&egui::FontFamily::Name(CODE_BLOCK_FAMILY.into())];
 
-        assert_eq!(
-            regular.first().map(String::as_str),
-            Some(READING_DATA_NAME)
-        );
+        assert_eq!(regular.first().map(String::as_str), Some(READING_DATA_NAME));
         assert_eq!(
             semibold.first().map(String::as_str),
             Some(SEMIBOLD_DATA_NAME)

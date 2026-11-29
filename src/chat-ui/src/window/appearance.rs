@@ -71,7 +71,6 @@ pub(super) fn has_native_code_italic() -> bool {
     fonts::has_native_code_italic()
 }
 
-#[allow(dead_code, reason = "Consumed by DirectWrite engine initialization.")]
 pub(super) fn loaded_font_set() -> &'static fonts::LoadedFontSet {
     fonts::loaded_font_set()
 }
@@ -107,6 +106,7 @@ pub(super) fn card_shadow(visuals: &egui::Visuals) -> egui::Shadow {
 }
 
 mod fonts;
+pub(super) use fonts::LoadedFontFace;
 
 pub(super) fn prepare_fonts() {
     fonts::prepare();
