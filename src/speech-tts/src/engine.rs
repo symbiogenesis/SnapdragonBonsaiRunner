@@ -260,6 +260,11 @@ pub enum WeightQuantization {
         /// Repacked 8-row `Q4_K` superblock strips (`1184` bytes per 8x256 tile).
         bytes: Vec<u8>,
     },
+    /// 8-row repacked finite-scale `Q6_K` matrix tuned for `SDOT` / `I8MM` kernels (`out_dim % 8 == 0`).
+    RepackedQ6K8 {
+        /// Repacked 8-row `Q6_K` superblock strips (`1680` bytes per 8x256 tile).
+        bytes: Vec<u8>,
+    },
     /// 8-row repacked finite-scale `Q8_0` matrix tuned for `SDOT` / `I8MM` kernels (`out_dim % 8 == 0`).
     RepackedQ8_0_8 {
         /// Repacked 8-row `Q8_0` block strips (`272` bytes per 8x32 tile).
@@ -920,6 +925,7 @@ impl LinearProjection {
             | WeightQuantization::Packed { .. } => None,
             WeightQuantization::MappedPacked { .. }
             | WeightQuantization::RepackedQ4K8 { .. }
+            | WeightQuantization::RepackedQ6K8 { .. }
             | WeightQuantization::RepackedQ8_0_8 { .. } => None,
         }
     }
@@ -1045,6 +1051,21 @@ impl LinearProjection {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
                             "Repacked Q4_K weights require ARM64 dotprod support.",
+                        ));
+                    }
+                }
+                WeightQuantization::RepackedQ6K8 { bytes } => {
+                    if !dispatch_repacked_q6_k(
+                        bytes,
+                        self.in_dim,
+                        input,
+                        self.bias.as_deref(),
+                        worker_count,
+                        out,
+                    ) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "Repacked Q6_K weights require ARM64 dotprod support.",
                         ));
                     }
                 }
@@ -1195,6 +1216,29 @@ impl LinearProjection {
             self.out_dim,
         ) {
             self.weight = WeightQuantization::RepackedQ4K8 { bytes: repacked };
+        }
+    }
+
+    /// Convert eligible finite-scale `Q6_K` projections (`out_dim % 8 == 0`, `in_dim % 256 == 0`)
+    /// to interleaved 8-row layout tuned for ARM64 `SDOT` / `I8MM` kernels.
+    ///
+    /// Leaves the projection untouched if any `binary16` `d` scale is non-finite.
+    pub fn repack_q6_k_if_aligned(&mut self) {
+        if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod
+            || !self.out_dim.is_multiple_of(8)
+            || !self.in_dim.is_multiple_of(256)
+        {
+            return;
+        }
+        let Some((14, bytes)) = self.weight.packed_slice() else {
+            return;
+        };
+        if let Some(repacked) = bonsai_windows_process::quant_kernels::repack_q6_k_8rows(
+            bytes,
+            self.in_dim,
+            self.out_dim,
+        ) {
+            self.weight = WeightQuantization::RepackedQ6K8 { bytes: repacked };
         }
     }
 
@@ -1427,19 +1471,24 @@ mod quant_dispatch {
     use bonsai_windows_process::quant_kernels::{
         Arm64QuantCaps, Q4_K_BLOCK_BYTES, Q4_K_REPACK8_BLOCK_BYTES, Q6_K_BLOCK_BYTES,
         Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMENTS, Q8_0ActBlock, Q8_0ActPanel8, Q8_KActBlock,
-        Q8_KActPanel8, QK_K, REPACKED_Q8_0_8_BLOCK_BYTES, RowMajorBand, dot_q4_k_4rows,
-        dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows,
+        Q8_KActPanel8, QK_K, REPACKED_Q6_K_8_BLOCK_BYTES, REPACKED_Q8_0_8_BLOCK_BYTES,
+        RowMajorBand, dot_q4_k_4rows, dot_q4_k_repacked8_finite_scales,
+        dot_q4_k_repacked16_finite_scales_strips, dot_q4_k_row, dot_q6_k_4rows,
         dot_q6_k_8rows_finite_scales, dot_q6_k_8rows_finite_scales_strips, dot_q6_k_row,
         dot_q8_0_4rows, dot_q8_0_8rows_finite_scales, dot_q8_0_16rows_finite_scales_strips,
-        dot_q8_0_row, dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_16_finite_scales_strips,
-        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_into_band, gemm_q4_k_repacked8_8x2,
-        gemm_q4_k_repacked8_8x4, gemm_q4_k_repacked8_8x8, gemm_q6_k_4x2,
-        gemm_q6_k_8x_panels_into_band, gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2,
-        gemm_q8_0_8x_panels_into_band, gemm_q8_0_8x2_finite_scales, gemm_q8_0_8x4_finite_scales,
-        gemm_q8_0_8x8_finite_scales, gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band,
-        gemm_repacked_q8_0_8_8x2, gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8,
-        pack_q8_0_act_panels8, pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k,
-        split_row_major_bands,
+        dot_q8_0_row, dot_repacked_q6_k_8_finite_scales, dot_repacked_q6_k_16_finite_scales_strips,
+        dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_16_finite_scales_strips,
+        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_into_band,
+        gemm_q4_k_repacked8_8x2_finite_scales, gemm_q4_k_repacked8_8x4_finite_scales,
+        gemm_q4_k_repacked8_8x8_finite_scales, gemm_q6_k_4x2, gemm_q6_k_8x_panels_into_band,
+        gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2, gemm_q8_0_8x_panels_into_band,
+        gemm_q8_0_8x2_finite_scales, gemm_q8_0_8x4_finite_scales, gemm_q8_0_8x8_finite_scales,
+        gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band,
+        gemm_repacked_q6_k_8_8x2_finite_scales, gemm_repacked_q6_k_8_8x4_finite_scales,
+        gemm_repacked_q6_k_8_8x8_finite_scales,
+        gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band, gemm_repacked_q8_0_8_8x2,
+        gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8, pack_q8_0_act_panels8,
+        pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k, split_row_major_bands,
     };
 
     use super::{
@@ -1791,6 +1840,10 @@ mod quant_dispatch {
         }
     }
 
+    const fn strip_row_align(out_dim: usize) -> usize {
+        if out_dim.is_multiple_of(16) { 16 } else { 8 }
+    }
+
     pub(super) fn dispatch_packed_quant_kernels(
         ggml_type: u32,
         bytes: &[u8],
@@ -1808,14 +1861,19 @@ mod quant_dispatch {
             return false;
         }
         if ggml_type == 8 {
+            let align = strip_row_align(out.len());
             with_q8_0_act(input, |act| {
-                run_row_chunks_aligned(out, worker_count, 8, |start_row, dst| {
+                run_row_chunks_aligned(out, worker_count, align, |start_row, dst| {
                     let b_slice = bias.map(|b| &b[start_row..start_row + dst.len()]);
                     add_packed_rows(8, bytes, in_dim, caps, act, &[], b_slice, start_row, dst);
                 });
             });
         } else {
-            let align = if ggml_type == 14 { 8 } else { 4 };
+            let align = if ggml_type == 14 {
+                strip_row_align(out.len())
+            } else {
+                4
+            };
             with_q8_k_act(input, |act| {
                 run_row_chunks_aligned(out, worker_count, align, |start_row, dst| {
                     let b_slice = bias.map(|b| &b[start_row..start_row + dst.len()]);
@@ -1909,7 +1967,7 @@ mod quant_dispatch {
             start_row,
             dst,
             |data, strip_idx, strip_count, act, out| {
-                dot_q4_k_repacked8_finite_scales_strips(
+                dot_q4_k_repacked16_finite_scales_strips(
                     caps,
                     data,
                     strip_idx,
@@ -1918,7 +1976,40 @@ mod quant_dispatch {
                     out,
                 );
             },
-            |strip, act| dot_q4_k_repacked8(caps, strip, act),
+            |strip, act| dot_q4_k_repacked8_finite_scales(caps, strip, act),
+        );
+    }
+
+    pub(super) fn add_repacked_q6_k_rows(
+        bytes: &[u8],
+        in_dim: usize,
+        caps: Arm64QuantCaps,
+        qk_act: &[Q8_KActBlock],
+        bias: Option<&[f32]>,
+        start_row: usize,
+        dst: &mut [f32],
+    ) {
+        // RepackedQ6K8 scales are validated finite at load time via repack_q6_k_8rows.
+        add_repacked_strip_rows(
+            bytes,
+            in_dim,
+            QK_K,
+            REPACKED_Q6_K_8_BLOCK_BYTES,
+            qk_act,
+            bias,
+            start_row,
+            dst,
+            |data, strip_idx, strip_count, act, out| {
+                dot_repacked_q6_k_16_finite_scales_strips(
+                    caps,
+                    data,
+                    strip_idx,
+                    strip_count,
+                    act,
+                    out,
+                );
+            },
+            |strip, act| dot_repacked_q6_k_8_finite_scales(caps, strip, act),
         );
     }
 
@@ -1967,10 +2058,33 @@ mod quant_dispatch {
         if !caps.dotprod {
             return false;
         }
+        let align = strip_row_align(out.len());
         with_q8_k_act(input, |act| {
-            run_row_chunks_aligned(out, worker_count, 8, |start_row, dst| {
+            run_row_chunks_aligned(out, worker_count, align, |start_row, dst| {
                 let b_slice = bias.map(|b| &b[start_row..start_row + dst.len()]);
                 add_repacked_rows(bytes, in_dim, caps, act, b_slice, start_row, dst);
+            });
+        });
+        true
+    }
+
+    pub(super) fn dispatch_repacked_q6_k(
+        bytes: &[u8],
+        in_dim: usize,
+        input: &[f32],
+        bias: Option<&[f32]>,
+        worker_count: usize,
+        out: &mut [f32],
+    ) -> bool {
+        let caps = Arm64QuantCaps::detect();
+        if !caps.dotprod {
+            return false;
+        }
+        let align = strip_row_align(out.len());
+        with_q8_k_act(input, |act| {
+            run_row_chunks_aligned(out, worker_count, align, |start_row, dst| {
+                let b_slice = bias.map(|b| &b[start_row..start_row + dst.len()]);
+                add_repacked_q6_k_rows(bytes, in_dim, caps, act, b_slice, start_row, dst);
             });
         });
         true
@@ -1988,8 +2102,9 @@ mod quant_dispatch {
         if !caps.dotprod {
             return false;
         }
+        let align = strip_row_align(out.len());
         with_q8_0_act(input, |act| {
-            run_row_chunks_aligned(out, worker_count, 8, |start_row, dst| {
+            run_row_chunks_aligned(out, worker_count, align, |start_row, dst| {
                 let b_slice = bias.map(|b| &b[start_row..start_row + dst.len()]);
                 add_repacked_q8_0_8_rows(bytes, in_dim, caps, act, b_slice, start_row, dst);
             });
@@ -2001,6 +2116,7 @@ mod quant_dispatch {
     pub(super) enum GroupKind<'a> {
         Packed { ggml_type: u32, bytes: &'a [u8] },
         RepackedQ4K8(&'a [u8]),
+        RepackedQ6K8(&'a [u8]),
         RepackedQ8_0_8(&'a [u8]),
     }
 
@@ -2012,6 +2128,7 @@ mod quant_dispatch {
         }
         match &proj.weight {
             WeightQuantization::RepackedQ4K8 { bytes } => Some(GroupKind::RepackedQ4K8(bytes)),
+            WeightQuantization::RepackedQ6K8 { bytes } => Some(GroupKind::RepackedQ6K8(bytes)),
             WeightQuantization::RepackedQ8_0_8 { bytes } => Some(GroupKind::RepackedQ8_0_8(bytes)),
             _ => None,
         }
@@ -2509,10 +2626,46 @@ mod quant_dispatch {
                             b8,
                         )
                     },
-                    |strip, a| gemm_q4_k_repacked8_8x8(caps, strip, a),
-                    |strip, a| gemm_q4_k_repacked8_8x4(caps, strip, a),
-                    |strip, [a0, a1]| gemm_q4_k_repacked8_8x2(caps, strip, a0, a1),
-                    |strip, a| dot_q4_k_repacked8(caps, strip, a),
+                    |strip, a| gemm_q4_k_repacked8_8x8_finite_scales(caps, strip, a),
+                    |strip, a| gemm_q4_k_repacked8_8x4_finite_scales(caps, strip, a),
+                    |strip, a| gemm_q4_k_repacked8_8x2_finite_scales(caps, strip, a),
+                    |strip, a| dot_q4_k_repacked8_finite_scales(caps, strip, a),
+                );
+            }
+            GroupKind::RepackedQ6K8(bytes) => {
+                let blocks = in_dim / QK_K;
+                let panels = if qk_panel_count > 0 {
+                    &qk_panels[..qk_panel_count * blocks]
+                } else {
+                    &[]
+                };
+                run_band_repacked_strip_quant(
+                    bytes,
+                    in_dim,
+                    seq_len,
+                    QK_K,
+                    REPACKED_Q6_K_8_BLOCK_BYTES,
+                    bias,
+                    qk_act,
+                    qk_panel_count,
+                    band,
+                    |strip, b, local_col, b8| {
+                        // RepackedQ6K8 scales are validated finite at load time via repack_q6_k_8rows.
+                        gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
+                            caps,
+                            strip,
+                            panels,
+                            qk_panel_count,
+                            blocks,
+                            b,
+                            local_col,
+                            b8,
+                        )
+                    },
+                    |strip, a| gemm_repacked_q6_k_8_8x8_finite_scales(caps, strip, a),
+                    |strip, a| gemm_repacked_q6_k_8_8x4_finite_scales(caps, strip, a),
+                    |strip, a| gemm_repacked_q6_k_8_8x2_finite_scales(caps, strip, a),
+                    |strip, a| dot_repacked_q6_k_8_finite_scales(caps, strip, a),
                 );
             }
             GroupKind::RepackedQ8_0_8(bytes) => {
@@ -2557,6 +2710,7 @@ mod quant_dispatch {
     const fn kind_row_align(kind: GroupKind<'_>) -> usize {
         match kind {
             GroupKind::RepackedQ4K8(_)
+            | GroupKind::RepackedQ6K8(_)
             | GroupKind::RepackedQ8_0_8(_)
             | GroupKind::Packed {
                 ggml_type: 8 | 14, ..
@@ -2604,7 +2758,9 @@ mod quant_dispatch {
                         need_q8_panels = true;
                     }
                 }
-                GroupKind::RepackedQ4K8(_) | GroupKind::Packed { ggml_type: 14, .. } => {
+                GroupKind::RepackedQ4K8(_)
+                | GroupKind::RepackedQ6K8(_)
+                | GroupKind::Packed { ggml_type: 14, .. } => {
                     need_qk = true;
                     if caps.i8mm && panel_count > 0 && proj.out_dim >= 8 {
                         need_qk_panels = true;
@@ -2769,7 +2925,9 @@ mod quant_dispatch {
             };
         let qk_panel_count = if matches!(
             kind,
-            GroupKind::RepackedQ4K8(_) | GroupKind::Packed { ggml_type: 14, .. }
+            GroupKind::RepackedQ4K8(_)
+                | GroupKind::RepackedQ6K8(_)
+                | GroupKind::Packed { ggml_type: 14, .. }
         ) && caps.i8mm
             && panel_count > 0
             && out_dim >= 8
@@ -2845,7 +3003,7 @@ mod quant_dispatch {
 
 use quant_dispatch::{
     dispatch_batch_quant_kernels, dispatch_packed_quant_kernels, dispatch_repacked_q4_k,
-    dispatch_repacked_q8_0_8,
+    dispatch_repacked_q6_k, dispatch_repacked_q8_0_8,
 };
 
 const TALKER_DECODE_AUTO_CAP: usize = 8;
@@ -2912,6 +3070,7 @@ fn projection_weight_bytes(weight: &WeightQuantization) -> usize {
         WeightQuantization::F32(w) => w.len().saturating_mul(size_of::<f32>()),
         WeightQuantization::Packed { bytes, .. }
         | WeightQuantization::RepackedQ4K8 { bytes }
+        | WeightQuantization::RepackedQ6K8 { bytes }
         | WeightQuantization::RepackedQ8_0_8 { bytes } => bytes.len(),
         WeightQuantization::MappedPacked { bytes, .. } => bytes.as_slice().len(),
         WeightQuantization::Q8_0 { blocks } => blocks.len().saturating_mul(size_of::<Q8Block>()),
@@ -3078,6 +3237,12 @@ fn forward_group_into(
                 let alignment = if segments[..seg_count]
                     .iter()
                     .flatten()
+                    .all(|s| s.len.is_multiple_of(16))
+                {
+                    16
+                } else if segments[..seg_count]
+                    .iter()
+                    .flatten()
                     .all(|s| s.len.is_multiple_of(8))
                 {
                     8
@@ -3125,6 +3290,12 @@ fn forward_group_into(
                                         }
                                         quant_dispatch::GroupKind::RepackedQ4K8(bytes) => {
                                             quant_dispatch::add_repacked_rows(
+                                                bytes, seg.in_dim, caps, qk_slice, bias_slice,
+                                                local_row, dst_slice,
+                                            );
+                                        }
+                                        quant_dispatch::GroupKind::RepackedQ6K8(bytes) => {
+                                            quant_dispatch::add_repacked_q6_k_rows(
                                                 bytes, seg.in_dim, caps, qk_slice, bias_slice,
                                                 local_row, dst_slice,
                                             );
@@ -7714,6 +7885,8 @@ mod tests {
             2,
             Some(vec![-0.125; 16]),
         )?;
+        let mut p_repack_q6 = p_q6.clone();
+        p_repack_q6.repack_q6_k_if_aligned();
         let p_q8 = make_packed_test_proj(
             "talker.blk.0.attn_k.weight",
             8,
@@ -7731,7 +7904,7 @@ mod tests {
             let inputs: Vec<f32> = (0..seq_len * in_dim)
                 .map(|i| f32::from(i16::try_from((i * 13 + 7) % 41).unwrap_or(0) - 20) * 0.04)
                 .collect();
-            for proj in [&p_repack, &p_q6, &p_q8] {
+            for proj in [&p_repack, &p_q6, &p_repack_q6, &p_q8] {
                 let mut ref_batch = Vec::with_capacity(seq_len * proj.out_dim);
                 let mut step = Vec::new();
                 for t in 0..seq_len {
@@ -7884,6 +8057,134 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn repacked_q6_k_8_matches_packed_q6_k_bit_exact_and_rejects_non_finite() -> std::io::Result<()>
+    {
+        let in_dim = 512_usize;
+        for out_dim in [16_usize, 24, 32] {
+            let p_packed = make_packed_test_proj(
+                "talker.blk.0.ffn_down.weight",
+                14,
+                in_dim,
+                out_dim,
+                23,
+                Some(
+                    (0..out_dim)
+                        .map(|i| -0.025 * super::usize_to_f32((i % 7) + 1))
+                        .collect(),
+                ),
+            )?;
+            let mut p_repacked = p_packed.clone();
+            p_repacked.repack_q6_k_if_aligned();
+            if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
+                assert!(matches!(
+                    p_repacked.weight,
+                    WeightQuantization::RepackedQ6K8 { .. }
+                ));
+            }
+
+            let p_q6_nobias =
+                make_packed_test_proj("talker.blk.0.attn_v.weight", 14, in_dim, 32, 37, None)?;
+            let mut p_rep_nobias = p_q6_nobias.clone();
+            p_rep_nobias.repack_q6_k_if_aligned();
+
+            for batch in [1_usize, 2, 4, 8, 9, 17] {
+                let inputs: Vec<f32> = (0..batch * in_dim)
+                    .map(|i| f32::from(i16::try_from((i * 11 + 5) % 43).unwrap_or(0) - 21) * 0.03)
+                    .collect();
+                for threads in [1_usize, 4] {
+                    let mut want = Vec::new();
+                    let mut got = Vec::new();
+                    if batch == 1 {
+                        p_packed.forward_vec_into(&inputs, None, None, threads, &mut want)?;
+                        p_repacked.forward_vec_into(&inputs, None, None, threads, &mut got)?;
+                    } else {
+                        p_packed.forward_batch_into(&inputs, batch, None, threads, &mut want)?;
+                        p_repacked.forward_batch_into(&inputs, batch, None, threads, &mut got)?;
+                    }
+                    assert_eq!(
+                        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "RepackedQ6K8 single parity out_dim={out_dim} batch={batch} threads={threads}"
+                    );
+
+                    let mut want_a = Vec::new();
+                    let mut want_b = Vec::new();
+                    let mut got_a = Vec::new();
+                    let mut got_b = Vec::new();
+                    if batch == 1 {
+                        super::forward_group_into(
+                            &mut [
+                                (&p_packed, None, &mut want_a),
+                                (&p_q6_nobias, None, &mut want_b),
+                            ],
+                            &inputs,
+                            threads,
+                        )?;
+                        super::forward_group_into(
+                            &mut [
+                                (&p_repacked, None, &mut got_a),
+                                (&p_rep_nobias, None, &mut got_b),
+                            ],
+                            &inputs,
+                            threads,
+                        )?;
+                    } else {
+                        LinearProjection::forward_batch_group_into(
+                            &mut [
+                                (&p_packed, None, &mut want_a),
+                                (&p_q6_nobias, None, &mut want_b),
+                            ],
+                            &inputs,
+                            batch,
+                            threads,
+                        )?;
+                        LinearProjection::forward_batch_group_into(
+                            &mut [
+                                (&p_repacked, None, &mut got_a),
+                                (&p_rep_nobias, None, &mut got_b),
+                            ],
+                            &inputs,
+                            batch,
+                            threads,
+                        )?;
+                    }
+                    assert_eq!(
+                        got_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        want_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "RepackedQ6K8 group_a parity out_dim={out_dim} batch={batch} threads={threads}"
+                    );
+                    assert_eq!(
+                        got_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        want_b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "RepackedQ6K8 group_b parity out_dim={out_dim} batch={batch} threads={threads}"
+                    );
+                }
+            }
+        }
+
+        // Non-finite F16 `d` scale must leave the projection as Packed instead of repacking.
+        let p_packed = make_packed_test_proj("bad.q6_k.src", 14, in_dim, 16, 41, None)?;
+        let mut bad_bytes = match &p_packed.weight {
+            WeightQuantization::Packed { bytes, .. } => bytes.clone(),
+            _ => Vec::new(),
+        };
+        bad_bytes[208..210].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        let mut p_bad = LinearProjection {
+            name: "bad.q6_k".to_string(),
+            in_dim,
+            out_dim: 16,
+            weight: WeightQuantization::Packed {
+                ggml_type: 14,
+                bytes: bad_bytes,
+            },
+            bias: None,
+        };
+        p_bad.repack_q6_k_if_aligned();
+        assert!(matches!(p_bad.weight, WeightQuantization::Packed { .. }));
         Ok(())
     }
 

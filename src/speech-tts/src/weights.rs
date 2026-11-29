@@ -156,7 +156,9 @@ pub(crate) fn parallel_build<T: Send>(
         for _ in 0..workers - 1 {
             handles.push(scope.spawn(run_worker));
         }
-        run_worker();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_worker)).is_err() {
+            panicked = true;
+        }
         for handle in handles {
             if handle.join().is_err() {
                 panicked = true;
@@ -725,7 +727,7 @@ impl Weights {
         )
     }
 
-    pub(crate) fn projection_repacked_q4_k(
+    pub(crate) fn projection_repacked_k_quant(
         &self,
         name: &str,
         in_dim: usize,
@@ -738,26 +740,26 @@ impl Weights {
             && in_dim.is_multiple_of(256)
             && out_dim.is_multiple_of(8)
             && let Some(tensor) = self.tensors.get(name)
-            && tensor.kind == 12
+            && matches!(tensor.kind, 12 | 14)
             && tensor.shape == [in_dim, out_dim]
         {
             let start = usize::try_from(tensor.offset).map_err(|_| invalid())?;
             let end = start.checked_add(tensor.bytes).ok_or_else(invalid)?;
             let bytes = mapped.as_slice().get(start..end).ok_or_else(invalid)?;
-            if let Some(repacked) =
+            let weight = if tensor.kind == 12 {
                 bonsai_windows_process::quant_kernels::repack_q4_k_8rows(bytes, in_dim, out_dim)
-            {
-                return LinearProjection::new(
-                    name,
-                    in_dim,
-                    out_dim,
-                    WeightQuantization::RepackedQ4K8 { bytes: repacked },
-                    None,
-                );
+                    .map(|repacked| WeightQuantization::RepackedQ4K8 { bytes: repacked })
+            } else {
+                bonsai_windows_process::quant_kernels::repack_q6_k_8rows(bytes, in_dim, out_dim)
+                    .map(|repacked| WeightQuantization::RepackedQ6K8 { bytes: repacked })
+            };
+            if let Some(weight) = weight {
+                return LinearProjection::new(name, in_dim, out_dim, weight, None);
             }
         }
         let mut proj = self.projection(name, in_dim, out_dim)?;
         proj.repack_q4_k_if_aligned();
+        proj.repack_q6_k_if_aligned();
         Ok(proj)
     }
 

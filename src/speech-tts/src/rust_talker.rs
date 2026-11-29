@@ -96,7 +96,7 @@ fn load_codebook_pair(
         hidden,
         cp_vocab,
     )?;
-    let mut head = weights.projection_repacked_q4_k(
+    let mut head = weights.projection_repacked_k_quant(
         &format!("code_pred.lm_head.{codebook}.weight"),
         cp_hidden,
         cp_vocab,
@@ -117,22 +117,22 @@ impl Geometry {
         let name = format!("{prefix}.blk.{index}");
         let mut layer = QwenDecoderLayer {
             attn_norm_w: weights.tensor_f32(&format!("{name}.attn_norm.weight"), &[self.hidden])?,
-            q_proj: weights.projection_repacked_q4_k(
+            q_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.attn_q.weight"),
                 self.hidden,
                 q,
             )?,
-            k_proj: weights.projection_repacked_q4_k(
+            k_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.attn_k.weight"),
                 self.hidden,
                 kv,
             )?,
-            v_proj: weights.projection_repacked_q4_k(
+            v_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.attn_v.weight"),
                 self.hidden,
                 kv,
             )?,
-            o_proj: weights.projection_repacked_q4_k(
+            o_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.attn_output.weight"),
                 q,
                 self.hidden,
@@ -142,17 +142,17 @@ impl Geometry {
             k_norm_w: weights
                 .tensor_f32(&format!("{name}.attn_k_norm.weight"), &[self.head_dim])?,
             ffn_norm_w: weights.tensor_f32(&format!("{name}.ffn_norm.weight"), &[self.hidden])?,
-            gate_proj: weights.projection_repacked_q4_k(
+            gate_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.ffn_gate.weight"),
                 self.hidden,
                 self.intermediate,
             )?,
-            up_proj: weights.projection_repacked_q4_k(
+            up_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.ffn_up.weight"),
                 self.hidden,
                 self.intermediate,
             )?,
-            down_proj: weights.projection_repacked_q4_k(
+            down_proj: weights.projection_repacked_k_quant(
                 &format!("{name}.ffn_down.weight"),
                 self.intermediate,
                 self.hidden,
@@ -482,7 +482,7 @@ impl Talker {
             if task < tokenizer_offset {
                 Ok(TalkerLoadItem::Tokenizer(Tokenizer::from_weights(weights)?))
             } else if task == text_fc1_task {
-                let mut text_fc1 = weights.projection_repacked_q4_k(
+                let mut text_fc1 = weights.projection_repacked_k_quant(
                     "talker.text_proj.fc1.weight",
                     text_dim,
                     text_dim,
@@ -490,7 +490,7 @@ impl Talker {
                 text_fc1.bias = Some(weights.tensor_f32("talker.text_proj.fc1.bias", &[text_dim])?);
                 Ok(TalkerLoadItem::TextFc1(text_fc1))
             } else if task == text_fc2_task {
-                let mut text_fc2 = weights.projection_repacked_q4_k(
+                let mut text_fc2 = weights.projection_repacked_k_quant(
                     "talker.text_proj.fc2.weight",
                     text_dim,
                     geometry.hidden,
@@ -505,7 +505,7 @@ impl Talker {
                     geometry.vocab,
                 )?))
             } else if task == head_task {
-                Ok(TalkerLoadItem::Head(weights.projection_repacked_q4_k(
+                Ok(TalkerLoadItem::Head(weights.projection_repacked_k_quant(
                     "talker.codec_head.weight",
                     geometry.hidden,
                     geometry.vocab,
@@ -515,7 +515,7 @@ impl Talker {
                 let mtp_proj = if predictor_geometry.hidden == geometry.hidden {
                     None
                 } else {
-                    let mut projection = weights.projection_repacked_q4_k(
+                    let mut projection = weights.projection_repacked_k_quant(
                         "code_pred.mtp_proj.weight",
                         geometry.hidden,
                         predictor_geometry.hidden,
@@ -2209,6 +2209,36 @@ pub(crate) mod tests {
         bytes
     }
 
+    fn make_q6_k_matrix(in_dim: usize, out_dim: usize, seed: usize) -> Vec<u8> {
+        let blocks_per_row = in_dim / 256;
+        let mut bytes = Vec::with_capacity(out_dim * blocks_per_row * 210);
+        for row in 0..out_dim {
+            for blk in 0..blocks_per_row {
+                for i in 0..128 {
+                    bytes.push(
+                        u8::try_from((seed * 29 + row * 13 + blk * 17 + i * 23) % 256).unwrap_or(0),
+                    );
+                }
+                for i in 0..64 {
+                    bytes.push(
+                        u8::try_from((seed * 19 + row * 7 + blk * 11 + i * 31) % 256).unwrap_or(0),
+                    );
+                }
+                for i in 0..16 {
+                    let s = i8::try_from(
+                        i16::try_from((seed * 11 + row * 5 + blk * 3 + i * 19) % 127).unwrap_or(0)
+                            - 63,
+                    )
+                    .unwrap_or(0);
+                    bytes.push(s.cast_unsigned());
+                }
+                let d = 0.01_f32 * f32::from(u8::try_from((seed + row + blk) % 7 + 1).unwrap_or(1));
+                bytes.extend_from_slice(&bonsai_ternary::float_to_half(d).to_le_bytes());
+            }
+        }
+        bytes
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "Builds one complete self-contained Q4_K GGUF fixture to exercise every Talker and CodePredictor projection."
@@ -2303,6 +2333,19 @@ pub(crate) mod tests {
                 data,
             }
         };
+        let q6_spec = |name: String, in_dim: usize, out_dim: usize, seed: &mut usize| {
+            let data = make_q6_k_matrix(in_dim, out_dim, *seed);
+            *seed += 1;
+            TensorSpec {
+                name,
+                shape: vec![
+                    u64::try_from(in_dim).unwrap_or(0),
+                    u64::try_from(out_dim).unwrap_or(0),
+                ],
+                kind: 14,
+                data,
+            }
+        };
         let f32_spec = |name: String, len: usize, fill: f32| {
             let mut data = Vec::with_capacity(len * 4);
             for i in 0..len {
@@ -2343,7 +2386,7 @@ pub(crate) mod tests {
             1032,
             &mut seed,
         ));
-        specs.push(q4_spec(
+        specs.push(q6_spec(
             "talker.codec_head.weight".to_owned(),
             256,
             1032,
@@ -2371,18 +2414,36 @@ pub(crate) mod tests {
             "ffn_up",
             "ffn_down",
         ] {
-            specs.push(q4_spec(
-                format!("talker.blk.0.{suffix}.weight"),
-                256,
-                256,
-                &mut seed,
-            ));
-            specs.push(q4_spec(
-                format!("code_pred.blk.0.{suffix}.weight"),
-                512,
-                512,
-                &mut seed,
-            ));
+            if suffix == "ffn_down" {
+                specs.push(q6_spec(
+                    format!("talker.blk.0.{suffix}.weight"),
+                    256,
+                    256,
+                    &mut seed,
+                ));
+            } else {
+                specs.push(q4_spec(
+                    format!("talker.blk.0.{suffix}.weight"),
+                    256,
+                    256,
+                    &mut seed,
+                ));
+            }
+            if suffix == "attn_v" {
+                specs.push(q6_spec(
+                    format!("code_pred.blk.0.{suffix}.weight"),
+                    512,
+                    512,
+                    &mut seed,
+                ));
+            } else {
+                specs.push(q4_spec(
+                    format!("code_pred.blk.0.{suffix}.weight"),
+                    512,
+                    512,
+                    &mut seed,
+                ));
+            }
         }
         specs.push(f32_spec(
             "talker.blk.0.attn_norm.weight".to_owned(),
@@ -2509,9 +2570,13 @@ pub(crate) mod tests {
         let talker = Talker::load(&weights, tokenizer, 2)?;
 
         let has_dotprod = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
-        let is_repacked = |proj: &LinearProjection| {
+        let is_repacked_q4 = |proj: &LinearProjection| {
             matches!(proj.weight, WeightQuantization::RepackedQ4K8 { .. })
         };
+        let is_repacked_q6 = |proj: &LinearProjection| {
+            matches!(proj.weight, WeightQuantization::RepackedQ6K8 { .. })
+        };
+        let is_repacked = |proj: &LinearProjection| is_repacked_q4(proj) || is_repacked_q6(proj);
 
         assert!(!is_repacked(&talker.text_embedding));
         assert!(!is_repacked(&talker.codec_embedding));
@@ -2526,15 +2591,15 @@ pub(crate) mod tests {
         talker.predictor.codec_embeddings[0].add_row_into(2, &mut emb_row)?;
 
         if has_dotprod {
-            assert!(is_repacked(&talker.text_fc1));
-            assert!(is_repacked(&talker.text_fc2));
-            assert!(is_repacked(&talker.head));
+            assert!(is_repacked_q4(&talker.text_fc1));
+            assert!(is_repacked_q4(&talker.text_fc2));
+            assert!(is_repacked_q6(&talker.head));
             let mtp = talker
                 .predictor
                 .mtp_proj
                 .as_ref()
                 .ok_or_else(|| std::io::Error::other("missing mtp_proj"))?;
-            assert!(is_repacked(mtp));
+            assert!(is_repacked_q4(mtp));
             for proj in [
                 &talker.layers[0].q_proj,
                 &talker.layers[0].k_proj,
@@ -2542,31 +2607,39 @@ pub(crate) mod tests {
                 &talker.layers[0].o_proj,
                 &talker.layers[0].gate_proj,
                 &talker.layers[0].up_proj,
-                &talker.layers[0].down_proj,
                 &talker.predictor.layers[0].q_proj,
                 &talker.predictor.layers[0].k_proj,
-                &talker.predictor.layers[0].v_proj,
                 &talker.predictor.layers[0].o_proj,
                 &talker.predictor.layers[0].gate_proj,
                 &talker.predictor.layers[0].up_proj,
                 &talker.predictor.layers[0].down_proj,
             ] {
                 assert!(
-                    is_repacked(proj),
+                    is_repacked_q4(proj),
                     "expected repacked Q4_K for {}",
+                    proj.name
+                );
+            }
+            for proj in [
+                &talker.layers[0].down_proj,
+                &talker.predictor.layers[0].v_proj,
+            ] {
+                assert!(
+                    is_repacked_q6(proj),
+                    "expected repacked Q6_K for {}",
                     proj.name
                 );
             }
             for head in &talker.predictor.lm_heads {
                 assert!(
-                    is_repacked(head),
+                    is_repacked_q4(head),
                     "expected repacked Q4_K for {}",
                     head.name
                 );
             }
         }
 
-        // Verify parity of every repacked projection vs raw Q4_K weights.
+        // Verify 0-ULP parity of every repacked projection vs raw Q4_K / Q6_K weights.
         let x256: Vec<f32> = (0..256)
             .map(|i| f32::from(i16::try_from((i * 11) % 37).unwrap_or(0) - 18) * 0.05)
             .collect();
@@ -2589,8 +2662,9 @@ pub(crate) mod tests {
             let want = raw.forward_vec_parallel(x, None, 2)?;
             assert_eq!(got.len(), want.len());
             for (a, b) in got.iter().zip(&want) {
-                assert!(
-                    (a - b).abs() <= 1e-6,
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
                     "projection {raw_name} parity mismatch: got={a} want={b}"
                 );
             }
@@ -2652,6 +2726,14 @@ pub(crate) mod tests {
                 false,
             )?;
         }
+        assert_proj_parity(
+            &talker.predictor.layers[0].v_proj,
+            "code_pred.blk.0.attn_v.weight",
+            512,
+            512,
+            &x512,
+            false,
+        )?;
         Ok(())
     }
 
