@@ -15,6 +15,8 @@ mod attachment_import;
 )]
 mod audio_import;
 #[cfg(windows)]
+mod audio_stream;
+#[cfg(windows)]
 mod bounded_file;
 #[cfg(windows)]
 mod bounded_json;

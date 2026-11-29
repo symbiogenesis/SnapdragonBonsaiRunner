@@ -37,12 +37,12 @@ use windows::Win32::{
 mod decoder;
 mod isolated;
 mod picker;
-mod segments;
-use decoder::Decoder;
-use segments::{
+use crate::audio_stream::{
     CHUNK_TOO_LONG, CODEC_FAILURE, MAX_SAMPLES, MEMORY_FAILURE, TICKS_PER_SECOND, pause_segment,
     sample_duration,
 };
+pub(crate) use crate::audio_stream::AudioChunk as Chunk;
+use decoder::Decoder;
 
 const CANCELLED: &str = "Audio import cancelled.";
 const MAX_CONVERTED_BYTES: u64 = 16_000 * 2 * 30 + 65_536;
@@ -55,14 +55,6 @@ const CHUNK_WORKING_BYTES: u64 = 6 * MAX_CONVERTED_BYTES;
 const CONVERSION_LIMIT: Duration = Duration::from_secs(45);
 const POLL: Duration = Duration::from_millis(10);
 type ImportResult = Result<Option<Chunk>, &'static str>;
-
-pub(crate) struct Chunk {
-    pub(crate) wav: Vec<u8>,
-    pub(crate) start: Duration,
-    pub(crate) end: Duration,
-    pub(crate) total: Duration,
-    pub(crate) last: bool,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
