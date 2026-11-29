@@ -101,12 +101,11 @@ pub fn matches(path: &str, pattern: &str) -> bool {
     }
     let characters: Vec<_> = path.chars().collect();
     let mut previous = vec![false; characters.len() + 1];
+    let mut next = vec![false; previous.len()];
     previous[0] = true;
     for token in tokens(pattern) {
-        let mut next = vec![false; previous.len()];
-        if matches!(token, Token::Segment | Token::Anything | Token::Directories) {
-            next[0] = previous[0];
-        }
+        next[0] =
+            previous[0] && matches!(token, Token::Segment | Token::Anything | Token::Directories);
         let mut directory_start = false;
         for (index, &character) in characters.iter().enumerate() {
             next[index + 1] = match token {
@@ -121,7 +120,7 @@ pub fn matches(path: &str, pattern: &str) -> bool {
                 }
             };
         }
-        previous = next;
+        std::mem::swap(&mut previous, &mut next);
     }
     previous[characters.len()]
 }
@@ -344,6 +343,8 @@ mod tests {
             ("docs/sub/readme.md", "docs/**", true),
             ("docs/non\nstandard.md", "docs/**", false),
             ("docs\n/sub/readme.md", "docs\n/**", true),
+            ("", "*a", false),
+            ("", "*?", false),
             ("café/é.rs", "café/?.rs", true),
             ("café/.rs", "café/?.rs", false),
             ("café/é.rs", "café/**/*.rs", true),
