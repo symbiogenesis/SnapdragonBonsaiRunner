@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$SourceRoot,
+    [Parameter(Mandatory)][ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$Commit,
     [Parameter(Mandatory)][string]$TargetDirectory,
     [Parameter(Mandatory)][string]$ScratchDirectory,
     [Parameter(Mandatory)][long]$BootstrapMilliseconds
@@ -43,7 +44,7 @@ if ($timeoutSeconds -lt 1) { throw 'Push blocked: automatic preparation cannot f
 $words = @(
     $env:BONSAI_PUSH_PWSH_PATH, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
     (Join-Path $SourceRoot 'tools/ci/check_push_sanity.ps1'), '-Root', $Root,
-    '-TargetDirectory', $TargetDirectory, '-Prepare'
+    '-TargetDirectory', $TargetDirectory, '-Prepare', '-PreparationCommit', $Commit
 ) | ForEach-Object {
     if (-not $_ -or $_.Contains('"') -or $_.IndexOfAny([char[]]"`r`n`0") -ge 0) {
         throw 'Push blocked: unsupported automatic preparation argument.'

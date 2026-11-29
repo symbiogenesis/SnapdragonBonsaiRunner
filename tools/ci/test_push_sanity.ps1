@@ -12,6 +12,7 @@ if (-not [Console]::IsInputRedirected) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $adapter = Join-Path $PSScriptRoot 'check_push_sanity.ps1'
 $script:PushTemplateCache = @{}
+$pushPolicy = @('check_push_snapshot.ps1', 'check_owned_languages.ps1', 'check_powershell_syntax.ps1', 'check_workflow_startup.ps1', 'check_workflow_syntax.ps1', 'native_ci_cache.ps1', 'test_device_concurrency.ps1', 'test_foundation_handoff.ps1', 'test_native_ci_cache.ps1', 'test_rust_toolchain.ps1', 'test_tools_cache_inputs.ps1', 'test_source_checks.ps1', 'test_support.ps1')
 
 function Get-CiFileSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
@@ -43,22 +44,26 @@ function Get-PushRecoveryTemplate([bool]$WithPreparation) {
     $checkerInputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'tools/ci', 'src/artifacts', 'src/windows-process', 'src/windows-credentials', 'scripts/release/Release-Common.ps1')
     $recoveryInputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'src/windows-process')
     foreach ($path in @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/fixture.txt', 'tools/ci/fixture.txt', 'src/artifacts/fixture.txt', 'src/windows-process/fixture.txt', 'src/windows-credentials/fixture.txt')) { Write-CiFixture $repository $path 'Inert committed build identity; no Cargo consumer.' }
+    foreach ($name in $pushPolicy) { Write-CiFixture $repository "tools/ci/$name" "Committed checking policy: $name" }
+    Write-CiFixture $repository 'tools/ci/check_push_sanity.ps1' 'Committed preparation adapter.'
+    Write-CiFixture $repository 'tools/ci/prepare_push_helpers.ps1' "throw 'Inert preparation fixture must not execute.'"
     Write-CiFixture $repository 'unrelated-source.txt' 'Committed full-source input.'
     Write-CiFixture $repository 'scripts/release/Release-Common.ps1' "function Get-ReleaseToolchain([string]`$RepositoryRoot) { 'nightly-2026-11-29-aarch64-pc-windows-msvc' }"
     if ($WithPreparation) {
         Write-CiFixture $repository 'tools/ci/prepare_push_helpers.ps1' @'
 #Requires -Version 7.6
-param([string]$Root,[string]$SourceRoot,[string]$TargetDirectory,[string]$ScratchDirectory,[long]$BootstrapMilliseconds)
+param([string]$Root,[string]$SourceRoot,[string]$Commit,[string]$TargetDirectory,[string]$ScratchDirectory,[long]$BootstrapMilliseconds)
 $global:BonsaiPushAutomaticPreparationCalls++
 Assert-CiEqual $global:BonsaiPushAutomaticPreparationCalls 1
 Assert-CiEqual $Root $global:BonsaiPushPreparationExpectedRoot
+Assert-CiEqual $Commit $global:BonsaiPushPreparationExpectedCommit
 Assert-CiEqual $TargetDirectory $global:BonsaiPushPreparationExpectedTarget
 Assert-CiEqual $SourceRoot ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..')))
 Assert-CiEqual $ScratchDirectory (Split-Path $SourceRoot -Parent)
 Assert-Ci ($BootstrapMilliseconds -gt 0) 'Automatic preparation did not receive elapsed bootstrap time.'
 Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $TargetDirectory 'push-checker.json'))) 'Preparation retained the old checker receipt.'
 Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $TargetDirectory 'push-recovery.json'))) 'Preparation retained the old recovery receipt.'
-Assert-CiEqual ([IO.File]::ReadAllText((Join-Path $SourceRoot 'unrelated-source.txt'))) 'Committed full-source input.'
+Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'unrelated-source.txt'))) 'Automatic parent extracted the full build source.'
 if ($global:BonsaiPushPreparationState -ceq 'handoff') { throw 'Expected committed automatic preparation invocation before native execution.' }
 foreach ($entry in @(@{Receipt='push-checker.json';Image='bonsai-ci.exe'},@{Receipt='push-recovery.json';Image='bonsai-push-recovery.exe'})) {
     $image=Join-Path $TargetDirectory "aarch64-pc-windows-msvc/debug/$($entry.Image)"
@@ -150,6 +155,7 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
                 $global:BonsaiPushAutomaticPreparationCalls = 0
                 $global:BonsaiPushPreparationState = $PreparationState
                 $global:BonsaiPushPreparationExpectedRoot = $repository
+                $global:BonsaiPushPreparationExpectedCommit = $head
                 $global:BonsaiPushPreparationExpectedTarget = $target
                 function git {
                     & $gitPath @args
@@ -161,15 +167,21 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
                         if ($RecoveryState -cne 'valid') {
                             Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $target 'push-recovery.json'))) 'Automatic preparation retained the invalid recovery receipt during source intake.'
                         }
-                        Assert-Ci (-not ($args -ccontains '--')) 'Recovery selected a partial policy archive.'
                         $archive = @($args | Where-Object { $_.StartsWith('--output=', [StringComparison]::Ordinal) })[0].Substring(9)
                         $unpacked = Join-Path $scratch 'unpacked'
                         [IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked, $true)
-                        Assert-CiEqual ([IO.File]::ReadAllText((Join-Path $unpacked 'unrelated-source.txt'))) 'Committed full-source input.'
-                        Assert-Ci (Test-Path -LiteralPath (Join-Path $unpacked 'Cargo.toml')) 'Recovery omitted committed build inputs.'
                         if ($RecoveryState -cne 'valid') {
-                            if ($PreparationState -ceq 'none') { throw 'Expected automatic preparation from complete committed source before native execution.' }
-                        } elseif (-not $RunRecovery) { throw 'Expected complete committed recovery source verified before supervisor execution.' }
+                            Assert-Ci ($args -ccontains '--') 'Automatic preparation did not select a policy-only archive.'
+                            $expected = ($pushPolicy + @('check_push_sanity.ps1', 'prepare_push_helpers.ps1')) | ForEach-Object { "tools/ci/$_" }
+                            $actual = @(Get-ChildItem -LiteralPath $unpacked -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($unpacked, $_.FullName).Replace('\', '/') })
+                            Assert-CiSet $actual $expected
+                            if ($PreparationState -ceq 'none') { throw 'Expected committed automatic preparation scripts before native execution.' }
+                        } else {
+                            Assert-Ci (-not ($args -ccontains '--')) 'Recovery selected a partial policy archive.'
+                            Assert-CiEqual ([IO.File]::ReadAllText((Join-Path $unpacked 'unrelated-source.txt'))) 'Committed full-source input.'
+                            Assert-Ci (Test-Path -LiteralPath (Join-Path $unpacked 'Cargo.toml')) 'Recovery omitted committed build inputs.'
+                            if (-not $RunRecovery) { throw 'Expected complete committed recovery source verified before supervisor execution.' }
+                        }
                     }
                 }
                 $failure = $null
@@ -187,7 +199,7 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
                         Assert-Ci ($failure.Contains('automatic preparation did not produce verified helpers for the original committed source')) 'Automatic preparation admitted helpers for a different source identity.'
                     } else {
                         Assert-CiEqual $global:BonsaiPushAutomaticPreparationCalls 0
-                        Assert-CiEqual $failure 'Expected automatic preparation from complete committed source before native execution.'
+                        Assert-CiEqual $failure 'Expected committed automatic preparation scripts before native execution.'
                     }
                     Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $target 'push-recovery.json'))) 'Failed automatic preparation published or retained a recovery receipt.'
                 } elseif ($RunRecovery) {
@@ -227,8 +239,7 @@ $cases = [ordered]@{
             $repository = Join-Path $scratch 'repository'; $target = Join-Path $scratch 'target'
             $inputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'tools/ci', 'src/artifacts', 'src/windows-process', 'src/windows-credentials', 'scripts/release/Release-Common.ps1')
             foreach ($path in @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/fixture.txt', 'src/artifacts/fixture.txt', 'src/windows-process/fixture.txt', 'src/windows-credentials/fixture.txt', 'scripts/release/Release-Common.ps1', 'unrelated-source.txt')) { Write-CiFixture $repository $path 'Inert committed source; no compiler consumer.' }
-            $policy = @('check_push_snapshot.ps1', 'check_owned_languages.ps1', 'check_powershell_syntax.ps1', 'check_workflow_startup.ps1', 'check_workflow_syntax.ps1', 'native_ci_cache.ps1', 'test_device_concurrency.ps1', 'test_foundation_handoff.ps1', 'test_native_ci_cache.ps1', 'test_rust_toolchain.ps1', 'test_tools_cache_inputs.ps1', 'test_source_checks.ps1', 'test_support.ps1')
-            foreach ($name in $policy) { Write-CiFixture $repository "tools/ci/$name" "Committed checking policy: $name" }
+            foreach ($name in $pushPolicy) { Write-CiFixture $repository "tools/ci/$name" "Committed checking policy: $name" }
             & git -C $repository init --quiet
             if ($LASTEXITCODE) { throw 'Cannot initialize policy archive fixture.' }
             & git -C $repository add --all
@@ -246,7 +257,7 @@ $cases = [ordered]@{
             $binary = Join-Path $target 'aarch64-pc-windows-msvc/debug/bonsai-ci.exe'
             Write-CiFixture $target 'aarch64-pc-windows-msvc/debug/bonsai-ci.exe' 'Inert checker; archive interception must stop before execution.'
             @{SchemaVersion = 1; SourceIdentity = $sourceId; Sha256 = (Get-CiFileSha256 $binary) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $target 'push-checker.json') -Encoding utf8NoBOM
-            foreach ($name in $policy) { Write-CiFixture $repository "tools/ci/$name" 'Uncommitted poison must not become checking policy.' }
+            foreach ($name in $pushPolicy) { Write-CiFixture $repository "tools/ci/$name" 'Uncommitted poison must not become checking policy.' }
             $gitPath = (Get-Command git -CommandType Application | Select-Object -First 1).Source
             Invoke-RedirectedStdin "refs/heads/main $head refs/heads/main $head`n" {
                 $PSNativeCommandUseErrorActionPreference = $true
@@ -257,10 +268,9 @@ $cases = [ordered]@{
                         $archive = @($args | Where-Object { $_.StartsWith('--output=', [StringComparison]::Ordinal) })[0].Substring(9)
                         $unpacked = Join-Path $scratch 'unpacked'
                         [IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked, $true)
-                        $expected = @('check_push_snapshot.ps1', 'check_owned_languages.ps1', 'check_powershell_syntax.ps1', 'check_workflow_startup.ps1', 'check_workflow_syntax.ps1', 'native_ci_cache.ps1', 'test_device_concurrency.ps1', 'test_foundation_handoff.ps1', 'test_native_ci_cache.ps1', 'test_rust_toolchain.ps1', 'test_tools_cache_inputs.ps1', 'test_source_checks.ps1', 'test_support.ps1')
                         $actual = @(Get-ChildItem -LiteralPath $unpacked -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($unpacked, $_.FullName).Replace('\', '/') })
-                        Assert-CiSet $actual @($expected | ForEach-Object { "tools/ci/$_" })
-                        foreach ($name in $expected) { Assert-CiEqual ([IO.File]::ReadAllText((Join-Path $unpacked "tools/ci/$name"))) "Committed checking policy: $name" }
+                        Assert-CiSet $actual @($pushPolicy | ForEach-Object { "tools/ci/$_" })
+                        foreach ($name in $pushPolicy) { Assert-CiEqual ([IO.File]::ReadAllText((Join-Path $unpacked "tools/ci/$name"))) "Committed checking policy: $name" }
                         throw 'Expected committed policy archive verified before helper execution.'
                     }
                 }
@@ -281,6 +291,10 @@ $cases = [ordered]@{
             if ($LASTEXITCODE) { throw 'Cannot stage fresh preparation fixture.' }
             & git -C $repository -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath= -c commit.gpgsign=false commit --quiet -m fixture
             if ($LASTEXITCODE) { throw 'Cannot commit fresh preparation fixture.' }
+            $preparationCommit = (& git -C $repository rev-parse HEAD).Trim()
+            Write-CiFixture $repository 'scripts/release/Release-Common.ps1' "throw 'Preparation followed the newer HEAD.'"
+            & git -C $repository -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath= -c commit.gpgsign=false commit --quiet -am moved-head
+            if ($LASTEXITCODE) { throw 'Cannot move HEAD in fresh preparation fixture.' }
             Assert-Ci (-not (Test-Path -LiteralPath $target)) 'Fresh preparation target already exists.'
             Assert-Ci ([Console]::IsInputRedirected) 'Preparation fixture requires redirected stdin.'
             $originalInput = [Console]::In
@@ -289,7 +303,7 @@ $cases = [ordered]@{
             try {
                 # Any read fails immediately, exposing open-pipe hangs without hanging CI.
                 [Console]::SetIn($unreadableInput)
-                Assert-CiReject { & $adapter -Root $repository -TargetDirectory $target -Prepare } 'Cold-start reached committed bootstrap; Cargo must not run.'
+                Assert-CiReject { & $adapter -Root $repository -TargetDirectory $target -Prepare -PreparationCommit $preparationCommit } 'Cold-start reached committed bootstrap; Cargo must not run.'
             } finally { [Console]::SetIn($originalInput) }
             Assert-Ci (-not (Test-Path -LiteralPath (Join-Path $target 'push-checker.json'))) 'Failed fresh preparation published a receipt.'
         } finally { Remove-CiScratch $scratch }

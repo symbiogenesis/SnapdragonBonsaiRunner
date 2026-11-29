@@ -4,12 +4,14 @@
 param(
     [string]$Root = (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent),
     [string]$TargetDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'Bonsai-Push-Sanity-Cargo'),
-    [switch]$Prepare
+    [switch]$Prepare,
+    [ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$PreparationCommit
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $Root = [IO.Path]::GetFullPath($Root)
+if ($PreparationCommit -and -not $Prepare) { throw 'A preparation commit requires -Prepare.' }
 function Get-PushFileSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
@@ -242,7 +244,8 @@ try {
     [void][IO.Directory]::CreateDirectory($scratch)
     Add-PushCargoToPath
     $inputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'tools/ci', 'src/artifacts', 'src/windows-process', 'src/windows-credentials', 'scripts/release/Release-Common.ps1')
-    $revisions = @('HEAD') + @($inputs | ForEach-Object { 'HEAD:' + $_ })
+    $revision = if ($PreparationCommit) { $PreparationCommit } else { 'HEAD' }
+    $revisions = @($revision) + @($inputs | ForEach-Object { $revision + ':' + $_ })
     $resolved = @(git -C $Root rev-parse @revisions)
     if ($resolved.Count -ne ($inputs.Count + 1) -or @($resolved | Where-Object { $_ -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }).Count) { throw 'Push blocked: committed checker input identities are incomplete.' }
     $head = $resolved[0].Trim()
@@ -276,12 +279,12 @@ try {
             Write-Host 'Push checker cache is missing, stale or invalid; attempting one bounded offline incremental recovery.'
         }
     }
-    # A valid checker needs only committed checking policy. Both preparation
-    # and recovery snapshot the complete committed Cargo input closure.
+    # A valid checker needs only committed checking policy. Automatic preparation
+    # also needs its launch scripts. Its supervised child extracts the full tree.
     $archive = Join-Path $scratch 'policy.zip'
     $policy = Join-Path $scratch 'source'
-    $archiveArguments = @('-C', $Root, 'archive', '--format=zip', "--output=$archive", $head)
-    if (-not $Prepare -and -not $recover) {
+    $archiveArguments = @('-C', $Root, 'archive', '--format=zip', '-0', "--output=$archive", $head)
+    if ((-not $Prepare -and -not $recover) -or $prepareForPush) {
         $archiveArguments += @('--',
             'tools/ci/check_push_snapshot.ps1',
             'tools/ci/check_owned_languages.ps1',
@@ -296,15 +299,16 @@ try {
             'tools/ci/test_tools_cache_inputs.ps1',
             'tools/ci/test_source_checks.ps1',
             'tools/ci/test_support.ps1')
+        if ($prepareForPush) {
+            $archiveArguments += @('tools/ci/check_push_sanity.ps1', 'tools/ci/prepare_push_helpers.ps1')
+        }
     }
     git @archiveArguments
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $policy, $true)
     if ($Prepare -or $recover) {
-        . (Join-Path $policy 'scripts/release/Release-Common.ps1')
-        $toolchain = Get-ReleaseToolchain $policy
         if ($prepareForPush) {
             try {
-                & (Join-Path $policy 'tools/ci/prepare_push_helpers.ps1') -Root $Root -SourceRoot $policy -TargetDirectory $target -ScratchDirectory $scratch -BootstrapMilliseconds $started.ElapsedMilliseconds
+                & (Join-Path $policy 'tools/ci/prepare_push_helpers.ps1') -Root $Root -SourceRoot $policy -Commit $head -TargetDirectory $target -ScratchDirectory $scratch -BootstrapMilliseconds $started.ElapsedMilliseconds
                 if (-not (Test-PushHelperReceipt $recoveryReceiptPath $recoveryTool $recoveryId) -or
                     -not (Test-PushHelperReceipt $receiptPath $tool $sourceId)) {
                     throw 'Push blocked: automatic preparation did not produce verified helpers for the original committed source.'
@@ -316,6 +320,8 @@ try {
                 throw
             }
         } else {
+            . (Join-Path $policy 'scripts/release/Release-Common.ps1')
+            $toolchain = Get-ReleaseToolchain $policy
             $stableSource = [IO.Path]::TrimEndingDirectorySeparator($target) + '-source'
             $cacheLock = Lock-PushSourceCache $target $started
             try {
