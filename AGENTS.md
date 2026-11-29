@@ -143,9 +143,10 @@ The script owns the version bumps, commits, tags and release workflow dispatches
 It commits Runner's Prism dependency re-pins with Runner's version bump and
 lockfile. A release push starts the repositories' push-triggered CI. Account
 for those runs when scheduling a release, and use the runs for the exact pushed
-commit to satisfy its CI prerequisites. Resume the same operation after
-resolving an interruption, including rerunning its original hosted job when
-needed. Preserve the tracked push guards.
+commit to satisfy its CI prerequisites. Keep Runner's `main` at the tagged
+release commit through publication and verification. Resume the same operation
+after resolving an interruption, including rerunning its original hosted job
+when needed. Preserve the tracked push guards.
 
 ## CI operation
 
