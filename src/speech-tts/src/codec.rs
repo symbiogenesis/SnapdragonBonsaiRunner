@@ -21,6 +21,41 @@ use crate::{SAMPLE_RATE, SAMPLE_RATE_48K, engine::row_workers, numerics::usize_t
 thread_local! {
     static CONVNEXT_SCRATCH: RefCell<(Vec<f32>, Vec<f32>)> =
         const { RefCell::new((Vec::new(), Vec::new())) };
+    static MULTI_ACC_SCRATCH: RefCell<Vec<[f32; 16]>> = const { RefCell::new(Vec::new()) };
+    static IC_PANEL_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+const CONV_F_PANEL: usize = conv_kernels::F_PANEL_SIZE;
+const OC_MULTI_CHUNK: usize = 32;
+
+fn with_multi_acc_scratch<R>(len: usize, f: impl FnOnce(&mut [[f32; 16]]) -> R) -> R {
+    MULTI_ACC_SCRATCH.with(|slot| {
+        if let Ok(mut buf) = slot.try_borrow_mut() {
+            if buf.len() < len {
+                buf.resize(len, [0.0_f32; 16]);
+            }
+            let slice = &mut buf[..len];
+            slice.fill([0.0_f32; 16]);
+            f(slice)
+        } else {
+            let mut buf = vec![[0.0_f32; 16]; len];
+            f(&mut buf)
+        }
+    })
+}
+
+fn with_ic_panel_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+    IC_PANEL_SCRATCH.with(|slot| {
+        if let Ok(mut buf) = slot.try_borrow_mut() {
+            if buf.len() < len {
+                buf.resize(len, 0.0_f32);
+            }
+            f(&mut buf[..len])
+        } else {
+            let mut buf = vec![0.0_f32; len];
+            f(&mut buf)
+        }
+    })
 }
 
 fn with_convnext_scratch<R>(
@@ -669,6 +704,77 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
     }
 
     let oc_blocks = num_rows.div_ceil(16);
+    let oc_blocks16 = num_rows / 16;
+    let pack_or_large_input = num_frames.saturating_mul(in_c).saturating_mul(4) > 48 * 1024
+        || (num_frames >= 2 && stride.saturating_mul(in_c) >= conv_kernels::IC_PANEL_TILE);
+    if num_frames >= 2 && oc_blocks16 >= 2 && pack_or_large_input {
+        let w_blk_stride = k_in_c * 16;
+        for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+            let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+            let ext_base = (first_frame + f_start) * stride * in_c;
+            for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
+                let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
+                let oc_base0 = oc_chunk_start * 16;
+                let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
+                with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                    conv_kernels::conv1d_f32_fma_multi_16oc_strided(
+                        w_slice,
+                        oc_chunk,
+                        w_blk_stride,
+                        &ext[ext_base..],
+                        in_c,
+                        kernel,
+                        stride,
+                        dilation,
+                        f_len,
+                        acc_buf,
+                        f_len,
+                    );
+                    for local_blk in 0..oc_chunk {
+                        let oc_base = (oc_chunk_start + local_blk) * 16;
+                        let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
+                        store_16oc_time_first(
+                            simd,
+                            &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
+                            bias_vec,
+                            residual,
+                            f_start,
+                            num_rows,
+                            oc_base,
+                            out,
+                        );
+                    }
+                });
+            }
+            if oc_blocks16 < oc_blocks {
+                let oc_base = oc_blocks16 * 16;
+                let lane_w = num_rows - oc_base;
+                let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
+                conv1d_tail_oc_f_range_time_first_simd(
+                    simd,
+                    w_blk,
+                    bias_rows,
+                    residual,
+                    ext,
+                    (
+                        first_frame,
+                        f_start,
+                        f_start + f_len,
+                        stride,
+                        in_c,
+                        kernel,
+                        dilation,
+                        num_rows,
+                        oc_base,
+                        lane_w,
+                    ),
+                    out,
+                );
+            }
+        }
+        return;
+    }
+
     if num_frames.saturating_mul(in_c).saturating_mul(4) > 48 * 1024 {
         for f_start in (0..num_frames).step_by(CONV_F_TILE) {
             let f_len = (num_frames - f_start).min(CONV_F_TILE);
@@ -776,6 +882,56 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                     out,
                 );
             }
+        }
+    }
+}
+
+fn conv1d_oc_bands_multi(
+    w_packed: &[f32],
+    bias_rows: Option<&[f32]>,
+    residual: Option<&[f32]>,
+    ext: &[f32],
+    (num_frames, stride, total_out_c): (usize, usize, usize),
+    (in_c, kernel, dilation): (usize, usize, usize),
+    bands: &mut [conv_kernels::TimeFirstBand<'_>],
+) {
+    let k_in_c = kernel * in_c;
+    let w_blk_stride = k_in_c * 16;
+    for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+        let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+        let ext_base = f_start * stride * in_c;
+        for band_chunk in bands.chunks_mut(OC_MULTI_CHUNK) {
+            let oc_chunk = band_chunk.len();
+            let oc_base0 = band_chunk[0].col_start();
+            let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
+            with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                conv_kernels::conv1d_f32_fma_multi_16oc_strided(
+                    w_slice,
+                    oc_chunk,
+                    w_blk_stride,
+                    &ext[ext_base..],
+                    in_c,
+                    kernel,
+                    stride,
+                    dilation,
+                    f_len,
+                    acc_buf,
+                    f_len,
+                );
+                for (local_blk, band) in band_chunk.iter_mut().enumerate() {
+                    let oc_base = band.col_start();
+                    let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
+                    conv_kernels::scatter_16oc_time_first(
+                        &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
+                        bias_blk,
+                        residual,
+                        total_out_c,
+                        oc_base,
+                        f_start,
+                        band,
+                    );
+                }
+            });
         }
     }
 }
@@ -1901,35 +2057,79 @@ fn convnext_pwconv1_gelu_time_first_simd<S: Simd>(
     let num_rows = b_rows.len();
     let oc_blocks16 = num_rows / 16;
 
-    for oc_blk in 0..oc_blocks16 {
-        let oc_base = oc_blk * 16;
-        let w_blk = &w_packed[oc_base * in_c..(oc_base + 16) * in_c];
-        let bias_vec = [
-            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
-        ];
-        for f_start in (0..num_frames).step_by(CONV_F_TILE) {
-            let f_len = (num_frames - f_start).min(CONV_F_TILE);
-            let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
-            gemm_16oc_ic_tiled(
-                w_blk,
-                norm_buf,
-                first_frame + f_start,
-                f_len,
-                in_c,
-                &mut acc_tile[..f_len],
-            );
-            convnext_pwconv1_store_16oc_tf(
-                simd,
-                &acc_tile[..f_len],
-                bias_vec,
-                f_start,
-                num_rows,
-                oc_base,
-                mid_out,
-            );
+    if num_frames >= 2 && oc_blocks16 >= 2 {
+        let w_blk_stride = in_c * 16;
+        for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+            let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+            let x_base = &norm_buf[(first_frame + f_start) * in_c..];
+            for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
+                let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
+                let oc_base0 = oc_chunk_start * 16;
+                let w_slice = &w_packed[oc_base0 * in_c..(oc_base0 + oc_chunk * 16) * in_c];
+                with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                    conv_kernels::gemm_f32_fma_multi_16oc_strided(
+                        w_slice,
+                        oc_chunk,
+                        w_blk_stride,
+                        x_base,
+                        in_c,
+                        in_c,
+                        f_len,
+                        acc_buf,
+                        f_len,
+                    );
+                    for local_blk in 0..oc_chunk {
+                        let oc_base = (oc_chunk_start + local_blk) * 16;
+                        let bias_vec = [
+                            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+                        ];
+                        convnext_pwconv1_store_16oc_tf(
+                            simd,
+                            &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
+                            bias_vec,
+                            f_start,
+                            num_rows,
+                            oc_base,
+                            mid_out,
+                        );
+                    }
+                });
+            }
+        }
+    } else {
+        for oc_blk in 0..oc_blocks16 {
+            let oc_base = oc_blk * 16;
+            let w_blk = &w_packed[oc_base * in_c..(oc_base + 16) * in_c];
+            let bias_vec = [
+                f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+            ];
+            for f_start in (0..num_frames).step_by(CONV_F_TILE) {
+                let f_len = (num_frames - f_start).min(CONV_F_TILE);
+                let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
+                gemm_16oc_ic_tiled(
+                    w_blk,
+                    norm_buf,
+                    first_frame + f_start,
+                    f_len,
+                    in_c,
+                    &mut acc_tile[..f_len],
+                );
+                convnext_pwconv1_store_16oc_tf(
+                    simd,
+                    &acc_tile[..f_len],
+                    bias_vec,
+                    f_start,
+                    num_rows,
+                    oc_base,
+                    mid_out,
+                );
+            }
         }
     }
 
@@ -1987,6 +2187,66 @@ fn convnext_pwconv1_gelu_time_first_simd<S: Simd>(
             let [dot] = dot_1row_sequential_ic(w_row, [&norm_buf[off_x..off_x + in_c]], in_c);
             mid_out[f * num_rows + oc] = gelu_tanh_scalar(dot + b);
             f += 1;
+        }
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn convnext_pwconv1_gelu_bands_multi_simd<S: Simd>(
+    simd: S,
+    w_packed: &[f32],
+    b_rows: &[f32],
+    norm_buf: &[f32],
+    (frames, in_c): (usize, usize),
+    bands: &mut [conv_kernels::TimeFirstBand<'_>],
+) {
+    let w_blk_stride = in_c * 16;
+    for f_start in (0..frames).step_by(CONV_F_PANEL) {
+        let f_len = (frames - f_start).min(CONV_F_PANEL);
+        let x_base = &norm_buf[f_start * in_c..];
+        for band_chunk in bands.chunks_mut(OC_MULTI_CHUNK) {
+            let oc_chunk = band_chunk.len();
+            let oc_base0 = band_chunk[0].col_start();
+            let w_slice = &w_packed[oc_base0 * in_c..(oc_base0 + oc_chunk * 16) * in_c];
+            with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                conv_kernels::gemm_f32_fma_multi_16oc_strided(
+                    w_slice,
+                    oc_chunk,
+                    w_blk_stride,
+                    x_base,
+                    in_c,
+                    in_c,
+                    f_len,
+                    acc_buf,
+                    f_len,
+                );
+                for (local_blk, band) in band_chunk.iter_mut().enumerate() {
+                    let oc_base = band.col_start();
+                    let b_slice = &b_rows[oc_base..oc_base + 16];
+                    let bias_vec = [
+                        f32x4::from_slice(simd, &b_slice[0..4]),
+                        f32x4::from_slice(simd, &b_slice[4..8]),
+                        f32x4::from_slice(simd, &b_slice[8..12]),
+                        f32x4::from_slice(simd, &b_slice[12..16]),
+                    ];
+                    let acc_slice = &acc_buf[local_blk * f_len..(local_blk + 1) * f_len];
+                    for (df, acc_row) in acc_slice.iter().enumerate() {
+                        let (aq, _) = acc_row.as_chunks::<4>();
+                        let Some(dst) = band.row_mut(f_start + df) else {
+                            continue;
+                        };
+                        for rq in 0..4 {
+                            let r_off = rq * 4;
+                            gelu_tanh_f32x4(simd, f32x4::from_slice(simd, &aq[rq]) + bias_vec[rq])
+                                .store_slice(&mut dst[r_off..r_off + 4]);
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -2139,41 +2399,91 @@ fn convnext_pwconv2_res_time_first_simd<S: Simd>(
     let num_rows = b_rows.len();
     let oc_blocks16 = num_rows / 16;
 
-    for oc_blk in 0..oc_blocks16 {
-        let oc_base = oc_blk * 16;
-        let w_blk = &w_packed[oc_base * mid_c..(oc_base + 16) * mid_c];
-        let bias_vec = [
-            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
-        ];
-        let gamma_vec = [
-            f32x4::from_slice(simd, &gamma_rows[oc_base..oc_base + 4]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 4..oc_base + 8]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 8..oc_base + 12]),
-            f32x4::from_slice(simd, &gamma_rows[oc_base + 12..oc_base + 16]),
-        ];
-        for f_start in (0..num_frames).step_by(CONV_F_TILE) {
-            let f_len = (num_frames - f_start).min(CONV_F_TILE);
-            let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
-            gemm_16oc_ic_tiled(
-                w_blk,
-                mid_buf,
-                first_frame + f_start,
-                f_len,
-                mid_c,
-                &mut acc_tile[..f_len],
-            );
-            convnext_pwconv2_store_16oc_tf(
-                simd,
-                &acc_tile[..f_len],
-                bias_vec,
-                gamma_vec,
-                residual_in,
-                (first_frame, f_start, num_rows, oc_base),
-                out,
-            );
+    if num_frames >= 2 && oc_blocks16 >= 2 {
+        let w_blk_stride = mid_c * 16;
+        for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+            let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+            let x_base = &mid_buf[(first_frame + f_start) * mid_c..];
+            for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
+                let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
+                let oc_base0 = oc_chunk_start * 16;
+                let w_slice = &w_packed[oc_base0 * mid_c..(oc_base0 + oc_chunk * 16) * mid_c];
+                with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                    conv_kernels::gemm_f32_fma_multi_16oc_strided(
+                        w_slice,
+                        oc_chunk,
+                        w_blk_stride,
+                        x_base,
+                        mid_c,
+                        mid_c,
+                        f_len,
+                        acc_buf,
+                        f_len,
+                    );
+                    for local_blk in 0..oc_chunk {
+                        let oc_base = (oc_chunk_start + local_blk) * 16;
+                        let bias_vec = [
+                            f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
+                            f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+                        ];
+                        let gamma_vec = [
+                            f32x4::from_slice(simd, &gamma_rows[oc_base..oc_base + 4]),
+                            f32x4::from_slice(simd, &gamma_rows[oc_base + 4..oc_base + 8]),
+                            f32x4::from_slice(simd, &gamma_rows[oc_base + 8..oc_base + 12]),
+                            f32x4::from_slice(simd, &gamma_rows[oc_base + 12..oc_base + 16]),
+                        ];
+                        convnext_pwconv2_store_16oc_tf(
+                            simd,
+                            &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
+                            bias_vec,
+                            gamma_vec,
+                            residual_in,
+                            (first_frame, f_start, num_rows, oc_base),
+                            out,
+                        );
+                    }
+                });
+            }
+        }
+    } else {
+        for oc_blk in 0..oc_blocks16 {
+            let oc_base = oc_blk * 16;
+            let w_blk = &w_packed[oc_base * mid_c..(oc_base + 16) * mid_c];
+            let bias_vec = [
+                f32x4::from_slice(simd, &b_rows[oc_base..oc_base + 4]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 4..oc_base + 8]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 8..oc_base + 12]),
+                f32x4::from_slice(simd, &b_rows[oc_base + 12..oc_base + 16]),
+            ];
+            let gamma_vec = [
+                f32x4::from_slice(simd, &gamma_rows[oc_base..oc_base + 4]),
+                f32x4::from_slice(simd, &gamma_rows[oc_base + 4..oc_base + 8]),
+                f32x4::from_slice(simd, &gamma_rows[oc_base + 8..oc_base + 12]),
+                f32x4::from_slice(simd, &gamma_rows[oc_base + 12..oc_base + 16]),
+            ];
+            for f_start in (0..num_frames).step_by(CONV_F_TILE) {
+                let f_len = (num_frames - f_start).min(CONV_F_TILE);
+                let mut acc_tile = [[0.0_f32; 16]; CONV_F_TILE];
+                gemm_16oc_ic_tiled(
+                    w_blk,
+                    mid_buf,
+                    first_frame + f_start,
+                    f_len,
+                    mid_c,
+                    &mut acc_tile[..f_len],
+                );
+                convnext_pwconv2_store_16oc_tf(
+                    simd,
+                    &acc_tile[..f_len],
+                    bias_vec,
+                    gamma_vec,
+                    residual_in,
+                    (first_frame, f_start, num_rows, oc_base),
+                    out,
+                );
+            }
         }
     }
 
@@ -2240,6 +2550,77 @@ fn convnext_pwconv2_res_time_first_simd<S: Simd>(
             let res_off = (first_frame + f) * num_rows + oc;
             out[off] = (dot + b).mul_add(g, residual_in[res_off]);
             f += 1;
+        }
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn convnext_pwconv2_res_bands_multi_simd<S: Simd>(
+    simd: S,
+    (w_packed, b_rows, gamma_rows): (&[f32], &[f32], &[f32]),
+    (mid_buf, residual_in): (&[f32], &[f32]),
+    (frames, mid_c, total_c): (usize, usize, usize),
+    bands: &mut [conv_kernels::TimeFirstBand<'_>],
+) {
+    let w_blk_stride = mid_c * 16;
+    for f_start in (0..frames).step_by(CONV_F_PANEL) {
+        let f_len = (frames - f_start).min(CONV_F_PANEL);
+        let x_base = &mid_buf[f_start * mid_c..];
+        for band_chunk in bands.chunks_mut(OC_MULTI_CHUNK) {
+            let oc_chunk = band_chunk.len();
+            let oc_base0 = band_chunk[0].col_start();
+            let w_slice = &w_packed[oc_base0 * mid_c..(oc_base0 + oc_chunk * 16) * mid_c];
+            with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                conv_kernels::gemm_f32_fma_multi_16oc_strided(
+                    w_slice,
+                    oc_chunk,
+                    w_blk_stride,
+                    x_base,
+                    mid_c,
+                    mid_c,
+                    f_len,
+                    acc_buf,
+                    f_len,
+                );
+                for (local_blk, band) in band_chunk.iter_mut().enumerate() {
+                    let oc_abs_base = band.col_start();
+                    let b_slice = &b_rows[oc_abs_base..oc_abs_base + 16];
+                    let g_slice = &gamma_rows[oc_abs_base..oc_abs_base + 16];
+                    let bias_vec = [
+                        f32x4::from_slice(simd, &b_slice[0..4]),
+                        f32x4::from_slice(simd, &b_slice[4..8]),
+                        f32x4::from_slice(simd, &b_slice[8..12]),
+                        f32x4::from_slice(simd, &b_slice[12..16]),
+                    ];
+                    let gamma_vec = [
+                        f32x4::from_slice(simd, &g_slice[0..4]),
+                        f32x4::from_slice(simd, &g_slice[4..8]),
+                        f32x4::from_slice(simd, &g_slice[8..12]),
+                        f32x4::from_slice(simd, &g_slice[12..16]),
+                    ];
+                    let acc_slice = &acc_buf[local_blk * f_len..(local_blk + 1) * f_len];
+                    for (df, acc_row) in acc_slice.iter().enumerate() {
+                        let f = f_start + df;
+                        let (aq, _) = acc_row.as_chunks::<4>();
+                        let res =
+                            &residual_in[f * total_c + oc_abs_base..f * total_c + oc_abs_base + 16];
+                        let Some(dst) = band.row_mut(f) else {
+                            continue;
+                        };
+                        for rq in 0..4 {
+                            let r_off = rq * 4;
+                            let dv = f32x4::from_slice(simd, &aq[rq]) + bias_vec[rq];
+                            let rv = f32x4::from_slice(simd, &res[r_off..r_off + 4]);
+                            dv.mul_add(gamma_vec[rq], rv)
+                                .store_slice(&mut dst[r_off..r_off + 4]);
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -2894,7 +3275,29 @@ impl CausalConv1d {
                     active_threads,
                     1,
                     &|_, worker_bands| {
-                        for band in worker_bands {
+                        let full_16_count = if packed_16 {
+                            worker_bands
+                                .iter()
+                                .take_while(|b| b.col_len() == 16)
+                                .count()
+                        } else {
+                            0
+                        };
+                        let multi_count = if out_frames >= 2 && full_16_count >= 2 {
+                            conv1d_oc_bands_multi(
+                                weight_packed,
+                                bias,
+                                residual,
+                                ext,
+                                (out_frames, stride, self.out_c),
+                                geom,
+                                &mut worker_bands[..full_16_count],
+                            );
+                            full_16_count
+                        } else {
+                            0
+                        };
+                        for band in &mut worker_bands[multi_count..] {
                             dispatch!(
                                 level,
                                 simd => conv1d_oc_band_simd(
@@ -3216,6 +3619,98 @@ impl CausalTransConv1d {
             let first_frame = offset / self.out_c;
             let end_frame = first_frame + output.len() / self.out_c;
             let q_start = first_frame / self.stride;
+            let oc_blocks16 = self.out_c / 16;
+            let max_n_taps = trans_conv_phase_taps(self.kernel, self.stride, 0);
+            let common_mid_start = q_start.max(max_n_taps - 1);
+            let common_mid_end = (end_frame / self.stride).min(frames);
+            let use_hoisted_panels = oc_blocks16 >= 1
+                && common_mid_end.saturating_sub(common_mid_start) >= 2
+                && (self.in_c >= 128 || self.stride * oc_blocks16 >= 4)
+                && conv_kernels::ic_panel_total_len(CONV_F_PANEL + max_n_taps - 1, self.in_c)
+                    .is_some();
+
+            if use_hoisted_panels {
+                for q_tile_start in (common_mid_start..common_mid_end).step_by(CONV_F_PANEL) {
+                    let q_len = (common_mid_end - q_tile_start).min(CONV_F_PANEL);
+                    let t_lo = q_tile_start - (max_n_taps - 1);
+                    let t_count = q_len + (max_n_taps - 1);
+                    if let Some(panel_len) = conv_kernels::ic_panel_total_len(t_count, self.in_c) {
+                        with_ic_panel_scratch(panel_len, |panel_buf| {
+                            if conv_kernels::pack_ic_panels(
+                                &input[t_lo * self.in_c..],
+                                self.in_c,
+                                self.in_c,
+                                t_count,
+                                panel_buf,
+                            )
+                            .is_none()
+                            {
+                                return;
+                            }
+                            for phase in 0..self.stride {
+                                let n_taps = trans_conv_phase_taps(self.kernel, self.stride, phase);
+                                let q_count = frames + n_taps - 1;
+                                let q_end = end_frame
+                                    .saturating_sub(phase)
+                                    .div_ceil(self.stride)
+                                    .min(q_count);
+                                let q_begin = q_start.min(q_end);
+                                if q_begin >= q_end {
+                                    continue;
+                                }
+                                let phase_base =
+                                    trans_conv_phase_tap_offset(self.kernel, self.stride, phase)
+                                        * self.in_c
+                                        * self.out_c;
+                                let band_rows = q_end - q_begin;
+                                let phase_off = phase * self.out_c;
+                                for oc_blk in 0..oc_blocks16 {
+                                    let oc_base = oc_blk * 16;
+                                    let blk_base = phase_base + oc_base * n_taps * self.in_c;
+                                    let w_tile =
+                                        &self.weight[blk_base..blk_base + n_taps * self.in_c * 16];
+                                    let bias_blk = bias_ref.map(|b| &b[oc_base..oc_base + 16]);
+                                    let mut acc_tile = [[0.0_f32; 16]; CONV_F_PANEL];
+                                    for tap_idx in 0..n_taps {
+                                        let m = n_taps - 1 - tap_idx;
+                                        let t_offset = (max_n_taps - 1) - m;
+                                        let w_tap = &w_tile[tap_idx * self.in_c * 16
+                                            ..(tap_idx + 1) * self.in_c * 16];
+                                        conv_kernels::gemm_f32_fma_16oc_ic_panels(
+                                            w_tap,
+                                            panel_buf,
+                                            t_count,
+                                            t_offset,
+                                            self.in_c,
+                                            q_len,
+                                            &mut acc_tile[..q_len],
+                                        );
+                                    }
+                                    if let Some(mut band) =
+                                        conv_kernels::TimeFirstBand::from_slice_strided(
+                                            &mut output[phase_off..],
+                                            band_rows,
+                                            self.stride * self.out_c,
+                                            oc_base,
+                                            16,
+                                        )
+                                    {
+                                        conv_kernels::scatter_16oc_time_first(
+                                            &acc_tile[..q_len],
+                                            bias_blk,
+                                            None,
+                                            0,
+                                            0,
+                                            q_tile_start - q_begin,
+                                            &mut band,
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
 
             for phase in 0..self.stride {
                 let n_taps = trans_conv_phase_taps(self.kernel, self.stride, phase);
@@ -3246,24 +3741,34 @@ impl CausalTransConv1d {
                         oc_base,
                         lane_w,
                     ) {
-                        let mut q_chunk = q_begin;
-                        while q_chunk < q_end {
-                            let q_chunk_end = (q_chunk + Q_TILE).min(q_end);
-                            dispatch!(
-                                level,
-                                simd => trans_conv_run_q_range_simd(
-                                    simd,
-                                    input,
-                                    carry,
-                                    w_tile,
-                                    bias_blk,
-                                    (phase, self.stride, frames, n_taps, self.in_c, self.out_c, oc_base, lane_w),
-                                    (q_chunk, q_chunk_end),
-                                    &mut band,
-                                    q_begin,
-                                )
-                            );
-                            q_chunk = q_chunk_end;
+                        let ranges: [(usize, usize); 2] = if use_hoisted_panels && lane_w == 16 {
+                            [
+                                (q_begin, common_mid_start.min(q_end)),
+                                (common_mid_end.max(q_begin), q_end),
+                            ]
+                        } else {
+                            [(q_begin, q_end), (0, 0)]
+                        };
+                        for (range_start, range_end) in ranges {
+                            let mut q_chunk = range_start;
+                            while q_chunk < range_end {
+                                let q_chunk_end = (q_chunk + Q_TILE).min(range_end);
+                                dispatch!(
+                                    level,
+                                    simd => trans_conv_run_q_range_simd(
+                                        simd,
+                                        input,
+                                        carry,
+                                        w_tile,
+                                        bias_blk,
+                                        (phase, self.stride, frames, n_taps, self.in_c, self.out_c, oc_base, lane_w),
+                                        (q_chunk, q_chunk_end),
+                                        &mut band,
+                                        q_begin,
+                                    )
+                                );
+                                q_chunk = q_chunk_end;
+                            }
                         }
                     }
                 }
@@ -3889,7 +4394,27 @@ impl ConvNeXtBlock {
                         active_threads,
                         1,
                         &|_, worker_bands| {
-                            for band in worker_bands {
+                            let full_16_count = worker_bands
+                                .iter()
+                                .take_while(|b| b.col_len() == 16)
+                                .count();
+                            let multi_count = if frames >= 2 && full_16_count >= 2 {
+                                dispatch!(
+                                    level,
+                                    simd => convnext_pwconv1_gelu_bands_multi_simd(
+                                        simd,
+                                        pw1_w,
+                                        &self.pwconv1_b,
+                                        norm_buf,
+                                        (frames, c),
+                                        &mut worker_bands[..full_16_count],
+                                    )
+                                );
+                                full_16_count
+                            } else {
+                                0
+                            };
+                            for band in &mut worker_bands[multi_count..] {
                                 let oc_base = band.col_start();
                                 let count = band.col_len();
                                 let w_slice = &pw1_w[oc_base * c..(oc_base + count) * c];
@@ -3969,7 +4494,26 @@ impl ConvNeXtBlock {
                         active_threads,
                         1,
                         &|_, worker_bands| {
-                            for band in worker_bands {
+                            let full_16_count = worker_bands
+                                .iter()
+                                .take_while(|b| b.col_len() == 16)
+                                .count();
+                            let multi_count = if frames >= 2 && full_16_count >= 2 {
+                                dispatch!(
+                                    level,
+                                    simd => convnext_pwconv2_res_bands_multi_simd(
+                                        simd,
+                                        (pw2_w, &self.pwconv2_b, &self.gamma),
+                                        (mid_buf, input),
+                                        (frames, mid_c, c),
+                                        &mut worker_bands[..full_16_count],
+                                    )
+                                );
+                                full_16_count
+                            } else {
+                                0
+                            };
+                            for band in &mut worker_bands[multi_count..] {
                                 let oc_base = band.col_start();
                                 let count = band.col_len();
                                 let w_slice = &pw2_w[oc_base * mid_c..(oc_base + count) * mid_c];
