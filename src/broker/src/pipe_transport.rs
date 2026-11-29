@@ -254,19 +254,17 @@ impl TxState {
 
     fn record_reset(&mut self, stream_id: u32, pool: &BufferPool) {
         push_bounded(&mut self.reset_streams, stream_id);
-        let mut retained = VecDeque::with_capacity(self.queue.len());
         let mut removed_data = 0_usize;
-        for frame in self.queue.drain(..) {
-            if frame.stream_id == stream_id && matches!(frame.kind, KIND_DATA | KIND_EOF) {
-                if frame.kind == KIND_DATA {
-                    removed_data = removed_data.saturating_add(1);
-                }
-                pool.recycle(frame.payload);
-            } else {
-                retained.push_back(frame);
+        self.queue.retain_mut(|frame| {
+            if frame.stream_id != stream_id || !matches!(frame.kind, KIND_DATA | KIND_EOF) {
+                return true;
             }
-        }
-        self.queue = retained;
+            if frame.kind == KIND_DATA {
+                removed_data = removed_data.saturating_add(1);
+            }
+            pool.recycle(std::mem::take(&mut frame.payload));
+            false
+        });
         self.queued_data_frames = self.queued_data_frames.saturating_sub(removed_data);
         if removed_data > 0 {
             self.record_dropped_data(stream_id);
@@ -490,19 +488,6 @@ pub struct PipeBackend {
 }
 
 impl PipeBackend {
-    /// Connects over the child process's parent-owned `(stdin, stdout)` pipe handles.
-    ///
-    /// # Errors
-    /// Returns [`BackendError::Configuration`] for an invalid 64-byte hex credential,
-    /// or [`BackendError::Io`] if background pipe threads cannot start.
-    pub fn connect_stdio(
-        child_stdin: File,
-        child_stdout: File,
-        backend_key: &str,
-    ) -> Result<Self, BackendError> {
-        Self::connect_stdio_with_sections(child_stdin, child_stdout, backend_key, &[])
-    }
-
     /// Connects over the child's `(stdin, stdout)` pipe handles and attests inherited sections.
     ///
     /// Validates `sections` eagerly before starting background I/O threads, completes the
