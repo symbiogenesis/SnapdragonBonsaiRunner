@@ -367,10 +367,14 @@ explicit action and polled periodically for revocation during live capture.
 Denied, cancelled or unavailable access fails closed; stale permission, capture
 or transcription results cannot reactivate it. Audio stays on authenticated
 numeric loopback. Event-driven shared-mode WASAPI 16 kHz mono PCM16 capture runs
-off-thread, releases OS capture hardware immediately on Finish/Stop/Cancel, and
-streams pause-segmented (up to 30-second) WAV chunks through the shared bounded
-`audio_stream` channel (`32`-chunk limit with RAM/commit admission) into the
-same sequential `Qwen3-ASR 1.7B` pipeline as audio files. There is no fixed
+off-thread at above-normal thread priority with a 1-second capture buffer,
+copies incoming packets before releasing the WASAPI buffer prior to memory or
+segmentation work, wakes immediately on Finish/Stop/Cancel, releases OS capture
+hardware immediately on Finish/Stop/Cancel, and streams pause-segmented (up to
+30-second) WAV chunks through the shared bounded `audio_stream` channel
+(`32`-chunk limit with RAM/commit admission and `Condvar` wakeup) into the same
+sequential `Qwen3-ASR 1.7B` pipeline as audio files (skipping all-zero
+digital-silence WAV segments). There is no fixed
 25-second or single-clip duration cap; recognized parts leave the completed
 transcript in the composer draft for explicit Send, with no automatic
 submission. Cancel, revocation, conversation changes and teardown invalidate
@@ -444,11 +448,18 @@ application exit, reports failure and closes file-import admission until restart
 Native Media Foundation/Win32k compatibility and measured boundary overhead remain
 separate [acceptance gates](validation.md#boundary-overhead-acceptance).
 File input needs no microphone permission. Both imported audio files and
-multi-segment or failing live microphone transcriptions share the native
-composer audio card (`Cancel transcription`, persistent actionable failures and
-the current segment range against an estimated total duration for files or live
-phase for microphone). Its completed-audio bar appears only when file duration
-metadata supports it; this is no wall-time estimate. Both inputs use
+live microphone transcriptions share one compact single-row composer strip: live
+microphone sessions show elapsed recording time, a live input activity meter,
+`Done` (`Finish recording`), `View` (when parts have arrived), and `×`
+(`Cancel transcription`); active file and finishing microphone sessions show a
+compact spinner, concise status/segment range, `View` (when parts have arrived),
+`×` (`Cancel transcription`), and a slim 3 px completed-audio bar when total
+duration is known (estimated from file metadata for files, or exact recorded
+length when finishing microphone capture; this is no wall-time estimate). Cleanly
+inserted transcripts auto-dismiss the strip for both microphone and audio files,
+while oversized or cancelled-partial transcripts retain `View`, `Copy`, and
+`Dismiss`, and failures route solely to the shared `Audio transcription failed`
+alert when a transcript or file session was active. Both inputs use
 authenticated Qwen3-ASR and insert at the draft selection/cursor, leaving the
 text in the draft for review, editing and explicit Send with no automatic
 submission. Model readiness or closing the transcript viewer never sends it

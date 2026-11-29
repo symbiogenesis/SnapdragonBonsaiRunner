@@ -487,11 +487,15 @@ models load only when transcription or read-aloud is requested.
 
 The microphone button beside Send starts input only after explicit action and
 Windows `AppCapability` permission. Event-driven shared-mode WASAPI 16 kHz mono
-PCM16 capture runs off the UI thread and streams pause-aware 25–30 second mono
-16 kHz WAV chunks into memory over a bounded queue (`32` queued segments,
-subject to available RAM and commit admission) to Qwen3-ASR 1.7B with language
-autodetection. Click the microphone again to stop recording and release capture
-hardware immediately while any already-captured segments finish transcribing.
+PCM16 capture runs off the UI thread at above-normal priority with a 1-second
+WASAPI buffer, releasing each locked capture packet before segmentation or
+memory checks and waking immediately on Finish/Stop/Cancel. Capture streams
+pause-aware 25–30 second mono 16 kHz WAV chunks into memory over a bounded
+`Condvar`-signaled queue (`32` queued segments, subject to available RAM and
+commit admission) to Qwen3-ASR 1.7B with language autodetection, skipping
+all-zero digital-silence WAV segments. Click **Done** or the microphone again
+to stop recording and release capture hardware immediately while any
+already-captured segments finish transcribing.
 There is no 1-minute or 25-second capture cutoff; recognized text enters the
 composer as a draft for review and explicit Send, and stopping capture or model
 readiness never sends it automatically. Live capture and ASR requests remain
@@ -539,20 +543,23 @@ completion, model readiness or closing the transcript viewer never sends that
 draft automatically.
 A transcript that exceeds the chat prompt size stays complete in the separate
 transcript view; it never truncates the recording or modifies the existing draft.
-Both imported files and multi-segment or failing microphone recordings surface
-in the composer's audio card with the current segment range (plus estimated total
-duration for files) and **Cancel transcription**. A bar shows completed audio
-only while file duration metadata supports it; it does not predict remaining
-processing time. Rejections and failures remain visible with a reason and next
-step, even after microphone cleanup.
-**View transcript** opens a centered modal with read-only selectable scrolling text
+Both imported files and live microphone recordings share one compact single-row
+composer strip with concise status, live elapsed time and audio activity meter
+while recording, segment ranges (plus estimated total duration for files or
+recorded length when finishing microphone capture), **Done**, **View**, and
+**Cancel transcription** (`×`). A slim 3 px bar shows completed audio only while
+file duration metadata or recorded microphone length supports it; it does not
+predict remaining processing time. Cleanly inserted transcripts auto-dismiss the
+strip for both microphone and files, while rejections and failures route cleanly
+to the shared alert panel with **View transcript** and **Copy transcript** even
+after microphone cleanup.
+**View** opens a centered modal with read-only selectable scrolling text
 and copy feedback; background shortcuts are blocked, and Escape closes the viewer.
-**Copy transcript** also retains completed segments after failure or cancellation.
-Transcripts stay in session memory until **Dismiss audio status**, another live
-microphone segment/file first-part replacement, or a successful single-turn live
-completion (after an empty or failing session fails closed without wiping a prior
-retained file transcript). Cancelling the picker or failing a new import preserves
-the previous transcript; copy it to keep it after closing the app.
+**Copy** / **Copy transcript** also retains completed segments after failure or
+cancellation.
+Retained partial/oversized transcripts stay in session memory until **Dismiss audio status**
+or a new live/file session replaces them. Cancelling the picker or failing a new
+import preserves the previous transcript; copy it to keep it after closing the app.
 Outside the viewer, Escape cancels import/transcription; conversation changes and
 closing also cancel it and discard late results. Unsupported, empty or failed audio
 leaves the existing draft intact.
