@@ -51,7 +51,7 @@ $cases=[ordered]@{
  }
  consumers_and_checks_overlap_after_source_bound_cli={
     foreach ($name in @('checked-tools','speech','foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
-    foreach ($name in @('tools-package','maintenance','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
+    foreach ($name in @('tools-package','maintenance','speech-asr-rust','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
     $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation')); Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: speech`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
@@ -75,6 +75,10 @@ $cases=[ordered]@{
     Assert-Ci ('speech_asr' -cin $config.groups.tools.groups); Assert-Ci ('speech' -cnotin $config.groups.tools.groups); Assert-Ci ('speech_tts' -cnotin $config.groups.tools.groups)
     foreach ($pair in @(@('speech','asr'),@('speech-tts','tts'))) { $block=$jobs[$pair[0]]; $lane=$pair[1]; foreach ($fragment in @("contains(fromJSON(needs.changes.outputs.speech_lanes), '$lane')","lane: $lane",("packages: '[`"bonsai-speech-$lane`"]'"))) { Assert-Ci ($block.Contains($fragment)) $fragment }; Assert-CiEqual $config.workflows.foundation[$pair[0]] "speech_$lane" }
     Assert-Ci ($jobs.speech.Contains('uses: $/.github/actions/use-bonsai-tools')); Assert-Ci (-not $jobs['speech-tts'].Contains('bonsai-tools')); Assert-Ci (-not $jobs.speech.Contains('strategy:'))
+    $rustAsr = $jobs['speech-asr-rust']
+    foreach ($fragment in @("contains(fromJSON(needs.changes.outputs.speech_lanes), 'asr')", 'lane: asr-rust', 'profile: AsrQualification', "packages: '[`"bonsai-speech-asr`"]'")) { Assert-Ci ($rustAsr.Contains($fragment)) $fragment }
+    Assert-Ci (-not $rustAsr.Contains('bonsai-tools'))
+    Assert-CiEqual $config.workflows.foundation['speech-asr-rust'] 'speech_asr'
  }
  only_asr_needs_native_compiler={
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml')); foreach ($fragment in @("if (`$env:RUST_LANE -ceq 'asr')","if: steps.packages.outputs.has-packages == 'true' && inputs.lane == 'asr'","'--full-tests', '--build'")) { Assert-Ci ($action.Contains($fragment)) $fragment }

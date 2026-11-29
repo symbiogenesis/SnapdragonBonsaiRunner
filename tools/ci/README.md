@@ -30,14 +30,18 @@ jobs. Only deliberately unselected skips are permitted.
 The workflow transfers the planner's tested Linux executable to this gate rather
 than installing Rust and compiling it a second time. The `tools-package` producer
 builds the maintenance CLI and publishes its same-run revision/digest-bound bundle.
-ASR, native integration and release integration start after that package is ready,
+Native ASR, native integration and release integration start after that package is ready,
 alongside `checked-tools`, which still owns the CLI's format, strict Release Clippy,
 documentation, complete tests, production build and independent numerical/PE controls.
-Rust-only TTS, the six other maintenance crates, broker and UI start after planning.
+Rust-only ASR qualification, TTS, the six other maintenance crates, broker and UI
+start after planning.
 Foundation requires every selected result, including both `tools-package` and
 `checked-tools`; a successful package never substitutes for successful checks.
-Package checks retain one owning lane. The dependency change exposes concurrency;
-it supplies no measured hosted speedup or acceptance verdict.
+Production package checks retain one owning lane. ASR additionally checks its
+explicit qualification feature in a separate cache lane and without native
+compiler provisioning. Its analyzer, doc, test and build phases select
+`--no-default-features --features rust-qualification` for `bonsai-speech-asr`.
+This coverage is model-free and does not grant S2 acceptance.
 
 The build-only producer and complete tools checks use the same external Cargo
 target and build inputs, with separate immutable cache suffixes. Complete checks
