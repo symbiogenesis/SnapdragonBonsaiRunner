@@ -11,6 +11,12 @@ pub(super) fn strong_text(ui: &egui::Ui, text: impl Into<String>, size: f32) -> 
         .strong()
 }
 
+pub(super) fn section_label(ui: &egui::Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .font(appearance::strong_font(ui.ctx(), 11.0))
+        .color(ui.visuals().weak_text_color())
+}
+
 pub(super) fn paint_close_icon(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
     super::icons::paint_close(ui, rect, color);
 }
@@ -163,12 +169,29 @@ impl<'a> CopyButton<'a> {
                 });
                 measured
             });
-        let width = ui.spacing().button_padding.x.mul_add(2.0, text_width);
+        const ICON_SIDE: f32 = 13.0;
+        const ICON_GAP: f32 = 5.0;
+        let width = ui.spacing().button_padding.x.mul_add(2.0, text_width) + ICON_SIDE + ICON_GAP;
+        let icon_color = if self.primary {
+            ui.visuals().selection.stroke.color
+        } else if copied {
+            appearance::accent_color(ui.visuals())
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let icon = egui::Atom::paint(egui::Vec2::splat(ICON_SIDE), move |ui, args| {
+            if copied {
+                super::icons::paint_check(ui, args.rect, icon_color);
+            } else {
+                super::icons::paint_copy(ui, args.rect, icon_color);
+            }
+        });
         let mut text = RichText::new(if copied { "Copied" } else { self.label }).font(font);
         if self.primary {
             text = text.color(ui.visuals().selection.stroke.color);
         }
-        let mut button = egui::Button::new(text)
+        let mut button = egui::Button::new((icon, text))
+            .gap(ICON_GAP)
             .min_size(egui::vec2(width.max(self.min_size.x), self.min_size.y));
         if let Some(radius) = self.corner_radius {
             button = button.corner_radius(radius);
@@ -352,6 +375,24 @@ impl egui::Widget for PrimaryButton<'_> {
 pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static> {
     PrimaryButton(
         egui::Button::new(strong_text(ui, text, 14.0).color(ui.visuals().selection.stroke.color))
+            .corner_radius(8),
+    )
+}
+
+/// Primary action with a trailing vector icon (used by Send and Queue).
+#[allow(dead_code, reason = "Wired in Step 5 composer buttons.")]
+pub(super) fn primary_icon_button(
+    ui: &egui::Ui,
+    text: &str,
+    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+) -> PrimaryButton<'static> {
+    let color = ui.visuals().selection.stroke.color;
+    let icon = egui::Atom::paint(egui::Vec2::splat(14.0), move |ui, args| {
+        paint_icon(ui, args.rect, args.fallback_text_color);
+    });
+    PrimaryButton(
+        egui::Button::new((strong_text(ui, text, 14.0).color(color), icon))
+            .gap(6.0)
             .corner_radius(10),
     )
 }
@@ -365,7 +406,7 @@ pub(super) fn primary_loading_button(ui: &egui::Ui, text: &str) -> PrimaryButton
     PrimaryButton(
         egui::Button::new((spinner, strong_text(ui, text, 14.0).color(color)))
             .gap(8.0)
-            .corner_radius(10),
+            .corner_radius(8),
     )
 }
 

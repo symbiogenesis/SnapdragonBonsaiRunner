@@ -245,7 +245,6 @@ pub(super) fn paint_microphone(ui: &egui::Ui, rect: Rect, color: Color32) {
     painter.line_segment([g.pt(5.2, 14.2), g.pt(10.8, 14.2)], stroke);
 }
 
-#[allow(dead_code, reason = "Wired in Step 3 CopyButton.")]
 pub(super) fn paint_copy(ui: &egui::Ui, rect: Rect, color: Color32) {
     let g = Grid::fit(rect, 14.0);
     let stroke = g.stroke(1.35, color);
@@ -262,7 +261,6 @@ pub(super) fn paint_copy(ui: &egui::Ui, rect: Rect, color: Color32) {
     ));
 }
 
-#[allow(dead_code, reason = "Wired in Step 3 CopyButton.")]
 pub(super) fn paint_check(ui: &egui::Ui, rect: Rect, color: Color32) {
     let g = Grid::fit(rect, 14.0);
     let stroke = g.stroke(1.65, color);

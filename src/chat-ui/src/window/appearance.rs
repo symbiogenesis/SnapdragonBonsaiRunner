@@ -406,10 +406,10 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.selection.bg_fill = Color32::from_rgb(154, 182, 150);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(17, 31, 21));
         visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(46, 57, 52));
+            egui::Stroke::new(1.0, Color32::from_rgb(50, 62, 56));
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(38, 48, 43);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 53, 47);
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(54, 66, 59));
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(66, 80, 72));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 63, 56);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(56, 71, 62);
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(98, 122, 104));
@@ -432,6 +432,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
             spread: 0,
             color: Color32::from_black_alpha(90),
         };
+        visuals.hyperlink_color = Color32::from_rgb(154, 198, 152);
         visuals.warn_fg_color = Color32::from_rgb(232, 182, 92);
         visuals.error_fg_color = Color32::from_rgb(246, 145, 145);
         visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(154, 182, 150));
@@ -445,11 +446,11 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.selection.bg_fill = Color32::from_rgb(203, 222, 191);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(28, 54, 31));
         visuals.widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(216, 220, 208));
+            egui::Stroke::new(1.0, Color32::from_rgb(208, 214, 200));
         visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 235, 224);
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(225, 231, 217);
         visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0, Color32::from_rgb(206, 213, 198));
+            egui::Stroke::new(1.0, Color32::from_rgb(186, 196, 178));
         visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(219, 229, 210);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(214, 226, 204);
         visuals.widgets.hovered.bg_stroke =
@@ -473,6 +474,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
             spread: 0,
             color: Color32::from_black_alpha(18),
         };
+        visuals.hyperlink_color = Color32::from_rgb(36, 102, 56);
         visuals.warn_fg_color = Color32::from_rgb(130, 77, 15);
         visuals.error_fg_color = Color32::from_rgb(164, 48, 48);
         visuals.text_cursor.stroke = egui::Stroke::new(2.0, Color32::from_rgb(56, 94, 58));
