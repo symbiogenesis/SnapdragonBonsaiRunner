@@ -1,6 +1,7 @@
 //! Deterministic, prefix-stable persistent instructions and keyword-triggered context cards.
 
 use crate::client::Message;
+pub(crate) use crate::prompt_compact::contains_control_tokens;
 
 pub(crate) const MAX_CARDS: usize = 64;
 pub(crate) const MAX_INSTRUCTIONS_CHARS: usize = 2_048;
@@ -12,59 +13,6 @@ pub(crate) const MIN_TOKEN_BUDGET: usize = 128;
 pub(crate) const DEFAULT_TOKEN_BUDGET: usize = 1_024;
 pub(crate) const MAX_TOKEN_BUDGET: usize = 4_096;
 pub(crate) const SCAN_HISTORY_MESSAGES: usize = 4;
-
-const PIPE_SPELLINGS: &[&str] = &[
-    "<|endoftext|>",
-    "<|im_start|>",
-    "<|im_end|>",
-    "<|object_ref_start|>",
-    "<|object_ref_end|>",
-    "<|box_start|>",
-    "<|box_end|>",
-    "<|quad_start|>",
-    "<|quad_end|>",
-    "<|vision_start|>",
-    "<|vision_end|>",
-    "<|vision_pad|>",
-    "<|image_pad|>",
-    "<|video_pad|>",
-    "<|fim_prefix|>",
-    "<|fim_middle|>",
-    "<|fim_suffix|>",
-    "<|fim_pad|>",
-    "<|repo_name|>",
-    "<|file_sep|>",
-    "<|audio_start|>",
-    "<|audio_end|>",
-    "<|audio_pad|>",
-];
-const SLASH_SPELLINGS: &[&str] = &["</tool_call>", "</tool_response>", "</think>"];
-const T_SPELLINGS: &[&str] = &[
-    "<tool_call>",
-    "<tool_response>",
-    "<think>",
-    "<tts_pad>",
-    "<tts_text_bos>",
-    "<tts_text_eod>",
-    "<tts_text_bos_single>",
-];
-
-/// Exact 33-token Swift control-token detector aligned with `bonsai-broker`.
-pub(crate) fn contains_control_tokens(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    memchr::memchr_iter(b'<', bytes).any(|offset| {
-        let remainder = &bytes[offset..];
-        let candidates = match remainder.get(1) {
-            Some(b'|') => PIPE_SPELLINGS,
-            Some(b'/') => SLASH_SPELLINGS,
-            Some(b't') => T_SPELLINGS,
-            _ => return false,
-        };
-        candidates
-            .iter()
-            .any(|spelling| remainder.starts_with(spelling.as_bytes()))
-    })
-}
 
 const fn default_token_budget() -> usize {
     DEFAULT_TOKEN_BUDGET
@@ -216,9 +164,9 @@ fn find_word_boundary_match(haystack_folded: &str, trigger: &str) -> bool {
 
 fn format_card_section(card: &ContextCard) -> String {
     let title = card.title.trim();
-    let body = card.content.trim();
+    let body = crate::prompt_compact::compact_prompt_text(&card.content);
     if title.is_empty() {
-        body.to_owned()
+        body
     } else {
         format!("[Context: {title}]\n{body}")
     }
@@ -322,10 +270,11 @@ impl MemoryStore {
 
         let instr = self.persistent_instructions.trim();
         if !instr.is_empty() {
-            if contains_control_tokens(instr) {
+            let compacted = crate::prompt_compact::compact_prompt_text(instr);
+            if contains_control_tokens(instr) || contains_control_tokens(&compacted) {
                 resolved.instructions_rejected_control = true;
-            } else {
-                let section = format!("[Persistent instructions]\n{instr}");
+            } else if !compacted.is_empty() {
+                let section = format!("[Persistent instructions]\n{compacted}");
                 let cost = crate::context::text_tokens(&section);
                 if used_tokens.saturating_add(cost) <= self.token_budget {
                     used_tokens = used_tokens.saturating_add(cost);
@@ -360,13 +309,17 @@ impl MemoryStore {
                 CardDecision::SkippedEmpty
             } else if card.pinned {
                 let section = format_card_section(card);
-                let cost = crate::context::text_tokens(&section);
-                if used_tokens.saturating_add(cost) <= self.token_budget {
-                    used_tokens = used_tokens.saturating_add(cost);
-                    pinned_sections.push(section);
-                    CardDecision::IncludedPinned
+                if contains_control_tokens(&section) {
+                    CardDecision::SkippedControlToken
                 } else {
-                    CardDecision::SkippedBudgetExceeded
+                    let cost = crate::context::text_tokens(&section);
+                    if used_tokens.saturating_add(cost) <= self.token_budget {
+                        used_tokens = used_tokens.saturating_add(cost);
+                        pinned_sections.push(section);
+                        CardDecision::IncludedPinned
+                    } else {
+                        CardDecision::SkippedBudgetExceeded
+                    }
                 }
             } else if let Some(matched) = card
                 .triggers
@@ -374,13 +327,17 @@ impl MemoryStore {
                 .find(|trigger| find_word_boundary_match(&scan_lower, trigger))
             {
                 let section = format_card_section(card);
-                let cost = crate::context::text_tokens(&section);
-                if used_tokens.saturating_add(cost) <= self.token_budget {
-                    used_tokens = used_tokens.saturating_add(cost);
-                    triggered_sections.push(section);
-                    CardDecision::IncludedMatched(matched.clone())
+                if contains_control_tokens(&section) {
+                    CardDecision::SkippedControlToken
                 } else {
-                    CardDecision::SkippedBudgetExceeded
+                    let cost = crate::context::text_tokens(&section);
+                    if used_tokens.saturating_add(cost) <= self.token_budget {
+                        used_tokens = used_tokens.saturating_add(cost);
+                        triggered_sections.push(section);
+                        CardDecision::IncludedMatched(matched.clone())
+                    } else {
+                        CardDecision::SkippedBudgetExceeded
+                    }
                 }
             } else {
                 CardDecision::SkippedNoMatch
@@ -519,6 +476,43 @@ mod tests {
         assert_eq!(
             resolved.reports[0].decision,
             CardDecision::SkippedControlToken
+        );
+    }
+
+    #[test]
+    fn instructions_and_cards_compact_formatting_deterministically_for_budget_and_prefix() {
+        let mut store = MemoryStore {
+            persistent_instructions: concat!(
+                "Rules   \r\n\r\n\r\n\r\n",
+                "| Key             | Rule             |\r\n",
+                "|-----------------|------------------|\r\n",
+                "| Units           | SI only          |"
+            )
+            .to_owned(),
+            ..MemoryStore::default()
+        };
+        assert!(
+            store
+                .add_card(
+                    "Specs",
+                    "table",
+                    "Header\r\n\r\n\r\n| A       | B       |\r\n|---------|---------|\r\n| 1       | 2       |",
+                    true
+                )
+                .is_ok()
+        );
+        let first = store.resolve(&[user_msg("turn one")], "");
+        let second = store.resolve(&[user_msg("turn one"), user_msg("turn two")], "draft");
+        assert_eq!(first.pinned_appendix, second.pinned_appendix);
+        let pinned = first.pinned_appendix.as_deref().unwrap_or_default();
+        assert!(pinned.contains("| Key | Rule |\n|---|---|\n| Units | SI only |"));
+        assert!(pinned.contains("| A | B |\n|---|---|\n| 1 | 2 |"));
+        assert!(!pinned.contains('\r'));
+        assert!(!pinned.contains("\n\n\n"));
+        assert!(
+            first.estimated_tokens
+                < crate::context::text_tokens(&store.persistent_instructions)
+                    + crate::context::text_tokens(&store.cards[0].content)
         );
     }
 }

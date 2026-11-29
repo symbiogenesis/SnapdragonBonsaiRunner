@@ -64,7 +64,7 @@ pub(super) fn normalize_text_bytes(
             "\"{name}\" contains NUL bytes and cannot be attached as text. Your draft was kept."
         ));
     }
-    let normalized = utf8.replace("\r\n", "\n");
+    let normalized = crate::prompt_compact::compact_attachment_text(utf8);
     if normalized.len() > remaining_bytes {
         return Err(
             "Attached text files exceed the 512 KiB per-message text budget. Your draft was kept."
@@ -80,8 +80,13 @@ mod tests {
 
     #[test]
     fn text_validation_strips_bom_normalizes_crlf_and_rejects_binary_or_oversized() {
-        let ok = normalize_text_bytes(b"\xEF\xBB\xBFalpha\r\nbeta\r\n", 4096, "sample.txt");
-        assert_eq!(ok.as_deref(), Ok("alpha\nbeta\n"));
+        let ok = normalize_text_bytes(
+            b"\xEF\xBB\xBF  alpha   \r\n    beta\t \r\ngamma\r",
+            4096,
+            "sample.txt",
+        );
+        assert_eq!(ok.as_deref(), Ok("  alpha\n    beta\ngamma\n"));
+        assert_eq!(ok.as_deref().map(|s| s.lines().count()), Ok(3));
 
         assert!(normalize_text_bytes(b"\xEF\xBB\xBF", 4096, "bom-only.txt").is_err());
         assert!(normalize_text_bytes(b"", 4096, "empty.txt").is_err());

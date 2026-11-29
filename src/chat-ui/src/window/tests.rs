@@ -2039,3 +2039,28 @@ fn speech_disconnect_stops_per_frame_alerts_and_oversized_read_aloud_preserves_s
     assert!(!state.speech_command(speech::Command::StopSpeaking));
     Ok(())
 }
+
+#[test]
+fn submit_compacts_crlf_and_padded_table_consistently_across_wire_and_transcript() {
+    let (mut state, commands, _events) = state();
+    state.model = ModelLifecycle::Ready;
+    state.input = concat!(
+        "Intro   \r\n\r\n\r\n\r\n",
+        "| Col A          | Col B          |\r\n",
+        "|----------------|----------------|\r\n",
+        "| alpha          | beta           |\r\n"
+    )
+    .to_owned();
+    let expected = concat!(
+        "Intro\n\n",
+        "| Col A | Col B |\n",
+        "|---|---|\n",
+        "| alpha | beta |"
+    );
+    state.submit();
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::Send { text, .. }) if text == expected
+    ));
+    assert_eq!(state.transcript.messages[0].body, expected);
+}

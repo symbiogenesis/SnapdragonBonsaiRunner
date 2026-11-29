@@ -960,6 +960,14 @@ impl State {
         attachments: Vec<crate::attachment_import::Attachment>,
         retry: Option<u64>,
     ) -> Result<(), Vec<crate::attachment_import::Attachment>> {
+        let text = if retry.is_some() {
+            text
+        } else {
+            crate::prompt_compact::compact_prompt_text(&text)
+        };
+        if text.is_empty() && attachments.is_empty() {
+            return Err(attachments);
+        }
         if !self.is_routing_request() {
             if self.dictation_requested {
                 self.stop_speech();

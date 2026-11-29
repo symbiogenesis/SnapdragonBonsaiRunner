@@ -44,6 +44,7 @@ mod isolated_worker;
 mod markdown_service;
 #[cfg(windows)]
 mod native_speech;
+mod prompt_compact;
 #[cfg(windows)]
 mod recovery;
 #[cfg(windows)]

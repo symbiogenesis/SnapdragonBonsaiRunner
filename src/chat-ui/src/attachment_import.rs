@@ -263,20 +263,6 @@ impl Attachment {
     }
 }
 
-fn longest_backtick_run(text: &str) -> usize {
-    let mut best = 0_usize;
-    let mut current = 0_usize;
-    for ch in text.chars() {
-        if ch == '`' {
-            current += 1;
-            best = best.max(current);
-        } else {
-            current = 0;
-        }
-    }
-    best
-}
-
 /// Formats one user turn's caption and attachments into broker prompt text and ordered image URLs.
 pub(crate) fn format_user_turn(
     caption: &str,
@@ -290,7 +276,8 @@ pub(crate) fn format_user_turn(
     for attachment in attachments {
         match attachment {
             Attachment::Text { name, text } => {
-                let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
+                let fence =
+                    "`".repeat(crate::prompt_compact::longest_backtick_run(text).max(2) + 1);
                 if text.ends_with('\n') {
                     sections.push(format!("File: {name}\n{fence}\n{text}{fence}"));
                 } else {
