@@ -120,22 +120,15 @@ fn hex(bytes: &[u8]) -> String {
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let first = args.next().ok_or("archive or inventory command required")?;
-    let inventory_mode = first == "inventory";
-    let archive = if inventory_mode {
-        args.next().ok_or("archive required")?
-    } else {
-        first
-    };
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("inventory")) {
+        return Err(
+            "usage: bonsai-sdk-reader inventory ARCHIVE PIN OUTPUT PUBLIC_DIRECTORY".into(),
+        );
+    }
+    let archive = args.next().ok_or("archive required")?;
     let pin_path = args.next().ok_or("pin required")?;
-    let destination = if inventory_mode {
-        Some((
-            args.next().ok_or("output required")?,
-            args.next().ok_or("public directory required")?,
-        ))
-    } else {
-        None
-    };
+    let output = args.next().ok_or("output required")?;
+    let public = args.next().ok_or("public directory required")?;
     if args.next().is_some() {
         return Err("unexpected argument".into());
     }
@@ -173,47 +166,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     source.seek(SeekFrom::Start(0))?;
     let decoded = lzma_rust2::XzReader::new_mem_limit(BufReader::new(source), true, 256 * 1024);
-    if let Some((output, public)) = destination {
-        let receipt = inventory::collect(decoded, &pin, std::path::Path::new(&public), deadline)?;
-        let count = receipt["selectedFiles"]
-            .as_array()
-            .ok_or("selected metadata absent")?
-            .len();
-        if Instant::now() >= deadline {
-            return Err("SDK inventory aggregate allowance expired".into());
-        }
-        inventory::write(
-            std::path::Path::new(&output),
-            receipt,
-            std::path::Path::new(&pin_path),
-            &pin,
-        )?;
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            json!({"inventoryWritten":true,"selectedFiles":count,"sdkCodeExecuted":false})
-        )?;
-        return Ok(());
+    let receipt = inventory::collect(decoded, &pin, std::path::Path::new(&public), deadline)?;
+    let count = receipt["selectedFiles"]
+        .as_array()
+        .ok_or("selected metadata absent")?
+        .len();
+    if Instant::now() >= deadline {
+        return Err("SDK inventory aggregate allowance expired".into());
     }
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
-    scan_archive(decoded, &pin, &mut output, deadline)
-}
-fn scan_archive<R: Read, W: Write>(
-    inner: R,
-    pin: &Value,
-    mut output: W,
-    deadline: Instant,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let metrics = scan_entries(inner, pin, deadline, |mut entry, payload| {
-        entry["hex"] = json!(hex(&payload));
-        serde_json::to_writer(&mut output, &entry)?;
-        output.write_all(b"\n")?;
-        Ok(())
-    })?;
-    serde_json::to_writer(&mut output, &metrics)?;
-    output.write_all(b"\n")?;
-    output.flush()?;
+    inventory::write(
+        std::path::Path::new(&output),
+        receipt,
+        std::path::Path::new(&pin_path),
+        &pin,
+    )?;
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        json!({"inventoryWritten":true,"selectedFiles":count,"sdkCodeExecuted":false})
+    )?;
     Ok(())
 }
 
@@ -424,21 +395,20 @@ mod tests {
             tar::EntryType::Regular,
             b"typedef int remote_handle;",
         )])?;
-        let mut output = Vec::new();
-        scan_archive(
+        let mut selected = Vec::new();
+        let metrics = scan_entries(
             valid.as_slice(),
             &pin,
-            &mut output,
             Instant::now() + Duration::from_secs(5),
+            |entry, payload| {
+                selected.push(entry);
+                assert_eq!(payload.as_slice(), b"typedef int remote_handle;");
+                Ok(())
+            },
         )?;
-        let text = std::str::from_utf8(&output)?;
-        let lines = text
-            .lines()
-            .map(serde_json::from_str::<Value>)
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["path"], "sdk/remote.h");
-        assert_eq!(lines[1]["complete"], true);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["path"], "sdk/remote.h");
+        assert_eq!(metrics["complete"], true);
         for entries in [
             vec![
                 ("sdk/remote.h", tar::EntryType::Regular, b"a".as_slice()),
@@ -453,11 +423,11 @@ mod tests {
         ] {
             let bytes = archive(&entries)?;
             assert!(
-                scan_archive(
+                scan_entries(
                     bytes.as_slice(),
                     &pin,
-                    io::sink(),
-                    Instant::now() + Duration::from_secs(5)
+                    Instant::now() + Duration::from_secs(5),
+                    |_, _| Ok(())
                 )
                 .is_err()
             );
@@ -472,11 +442,11 @@ mod tests {
             let mut changed = pin.clone();
             changed["limits"][field] = json!(value);
             assert!(
-                scan_archive(
+                scan_entries(
                     valid.as_slice(),
                     &changed,
-                    io::sink(),
-                    Instant::now() + Duration::from_secs(5)
+                    Instant::now() + Duration::from_secs(5),
+                    |_, _| Ok(())
                 )
                 .is_err()
             );
