@@ -412,8 +412,8 @@ impl State {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             self.attachment_menu_button(ui);
-            self.thinking_button(ui, compact_thinking);
             self.context_ring_button(ui);
+            self.thinking_button(ui, compact_thinking);
             self.read_aloud_controls(ui);
             if !separate_send_row {
                 self.composer_send_controls(ui);

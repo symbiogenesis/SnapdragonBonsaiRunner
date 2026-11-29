@@ -272,14 +272,23 @@ fn context_capacity_toolbar_keeps_plain_actions_visible_at_minimum_and_wide_size
             chat.state().app.appearance.apply(&chat.ctx);
             chat.run();
             let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            let add = chat
+                .get_by_role_and_label(egui::Role::Button, "Add attachment")
+                .rect();
             let space = chat
                 .get_by_role_and_label(egui::Role::Button, "Context")
                 .rect();
             let options = chat
                 .get_by_role_and_label(egui::Role::Button, "Thinking")
                 .rect();
-            assert!(bounds.contains_rect(space) && bounds.contains_rect(options));
+            assert!(
+                bounds.contains_rect(add)
+                    && bounds.contains_rect(space)
+                    && bounds.contains_rect(options)
+            );
             assert!(!space.intersects(options));
+            assert!(add.right() <= space.left() && space.right() <= options.left());
+            assert!((space.center().y - options.center().y).abs() < 2.0);
             assert!(space.height() >= 32.0 && options.height() >= 32.0);
             assert!(space.width() < 112.0 && options.width() < 104.0);
             for label in ["Context", "Thinking"] {
