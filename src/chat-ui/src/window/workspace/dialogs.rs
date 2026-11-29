@@ -74,6 +74,7 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
     let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 340.0);
     let modal = egui::Modal::new(egui::Id::unique("rename-conversation"))
         .frame(crate::window::controls::dialog_frame(ctx))
+        .backdrop_color(crate::window::controls::MODAL_BACKDROP)
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -97,12 +98,24 @@ fn rename_prompt(ctx: &egui::Context, title: &mut String) -> Decision {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!title.trim().is_empty(), egui::Button::new("Save name"))
+                    .add_enabled(
+                        !title.trim().is_empty(),
+                        crate::window::controls::primary_button(ui, "Save name")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     decision = Decision::Confirm;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui
+                    .add(
+                        crate::window::controls::action_button("Cancel")
+                            .min_size(egui::vec2(0.0, 34.0)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     decision = Decision::Cancel;
                 }
             });
@@ -119,6 +132,7 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
     let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 340.0);
     let modal = egui::Modal::new(egui::Id::unique("delete-conversation"))
         .frame(crate::window::controls::dialog_frame(ctx))
+        .backdrop_color(crate::window::controls::MODAL_BACKDROP)
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -128,16 +142,30 @@ fn delete_prompt(ctx: &egui::Context, title: &str, can_remove: bool) -> Decision
             ui.label("This conversation and its unsent draft will be removed. You can undo the most recent deletion during this session.");
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                if ui.button("Keep conversation").clicked() {
+                if ui
+                    .add(crate::window::controls::action_button("Keep conversation"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     decision = Decision::Cancel;
                 }
+                let delete_stroke = if crate::window::appearance::is_high_contrast(ui.visuals()) {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                } else {
+                    egui::Stroke::new(1.0, ui.visuals().error_fg_color.gamma_multiply(0.55))
+                };
                 if ui
                     .add_enabled(
                         can_remove,
                         egui::Button::new(
-                            RichText::new("Delete conversation").color(ui.visuals().error_fg_color),
-                        ),
+                            crate::window::controls::strong_text("Delete conversation", 14.0)
+                                .color(ui.visuals().error_fg_color),
+                        )
+                        .min_size(egui::vec2(0.0, 36.0))
+                        .corner_radius(8)
+                        .stroke(delete_stroke),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     decision = Decision::Confirm;

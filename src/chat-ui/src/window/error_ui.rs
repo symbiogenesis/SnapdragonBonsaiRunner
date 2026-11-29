@@ -311,16 +311,22 @@ impl State {
             .unwrap_or(first);
         let mut dismiss = false;
         super::navigation::bounded_width(ui, |ui| {
-            let stroke = if super::appearance::is_high_contrast(ui.visuals()) {
+            let high_contrast = super::appearance::is_high_contrast(ui.visuals());
+            let stroke = if high_contrast {
                 ui.visuals().widgets.noninteractive.bg_stroke
             } else {
                 egui::Stroke::new(1.0, ui.visuals().warn_fg_color.gamma_multiply(0.45))
             };
-            egui::Frame::new()
+            let frame_response = egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
                 .stroke(stroke)
                 .corner_radius(12)
-                .inner_margin(12)
+                .inner_margin(egui::Margin {
+                    left: 14,
+                    right: 12,
+                    top: 12,
+                    bottom: 12,
+                })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
@@ -328,14 +334,21 @@ impl State {
                     ui.spacing_mut().interact_size.y = 28.0;
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            dismiss = ui
+                            let dismiss_response = ui
                                 .add(
-                                    super::controls::quiet_button("×")
+                                    super::controls::quiet_button("")
                                         .min_size(egui::Vec2::splat(28.0)),
                                 )
                                 .accessible_name("Dismiss alert")
                                 .on_hover_text("Dismiss alert")
-                                .clicked();
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let icon_color = ui.style().interact(&dismiss_response).fg_stroke.color;
+                            super::controls::paint_close_icon(
+                                ui,
+                                dismiss_response.rect,
+                                icon_color,
+                            );
+                            dismiss = dismiss_response.clicked();
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
@@ -352,7 +365,10 @@ impl State {
                                     if alerts.len() == 1 {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(selected.title()).strong(),
+                                                super::controls::strong_text(
+                                                    selected.title(),
+                                                    14.0,
+                                                ),
                                             )
                                             .truncate(),
                                         )
@@ -411,6 +427,16 @@ impl State {
                         });
                     });
                 });
+            if !high_contrast {
+                let rect = frame_response.response.rect;
+                let bar_height = (rect.height() - 16.0).max(8.0);
+                let bar_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 4.0, rect.top() + 8.0),
+                    egui::vec2(3.0, bar_height),
+                );
+                ui.painter()
+                    .rect_filled(bar_rect, 1.5, ui.visuals().warn_fg_color);
+            }
         });
         if dismiss {
             self.dismiss_alert(selected);
@@ -475,17 +501,21 @@ impl State {
         let (_, error) = self.alert_text(kind);
         let modal = egui::Modal::new(egui::Id::unique("alert-details"))
             .frame(super::controls::dialog_frame(ctx))
+            .backdrop_color(super::controls::MODAL_BACKDROP)
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 80.0).clamp(240.0, 680.0));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.label(RichText::new("Error details").strong().size(22.0));
+                ui.label(super::controls::strong_text("Error details", 20.0));
                 ui.label(kind.title());
                 ui.push_id(kind, |ui| details(ui, error));
                 ui.separator();
                 let mut close = false;
                 ui.horizontal_wrapped(|ui| {
                     copy_button(ui, "Copy full error", error);
-                    close = ui.button("Close").clicked();
+                    close = ui
+                        .add(super::controls::action_button("Close"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
                 });
                 close
             });

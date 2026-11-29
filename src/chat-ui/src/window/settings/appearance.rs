@@ -23,6 +23,7 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                         controls::choice_button(ui, theme.label(), selected)
                             .min_size(egui::vec2(78.0, 36.0)),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     preferences.theme = theme;
@@ -63,7 +64,10 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
                 .corner_radius(10)
                 .inner_margin(14)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("A little space to think.").strong().size(f32::from(preferences.text_size)));
+                    ui.label(controls::strong_text(
+                        "A little space to think.",
+                        f32::from(preferences.text_size),
+                    ));
                     ui.add_space(8.0);
                     ui.label(RichText::new("Follow an idea at your own pace. Find the words, take a breath, and leave room for what comes next.").size(f32::from(preferences.text_size)));
                 });
@@ -76,7 +80,11 @@ fn appearance_preferences(ui: &mut egui::Ui, preferences: &mut appearance::Prefe
         .small()
         .weak(),
     );
-    if ui.button("Reset appearance").clicked() {
+    if ui
+        .button("Reset appearance")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
         let defaults = appearance::Preferences::default();
         preferences.theme = defaults.theme;
         preferences.text_size = defaults.text_size;

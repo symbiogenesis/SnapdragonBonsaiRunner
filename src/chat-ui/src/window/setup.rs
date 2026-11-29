@@ -210,6 +210,7 @@ impl State {
                         if let Some(startup) = &self.startup
                             && ui.add_enabled(!self.setup.pausing, egui::Button::new("Pause setup"))
                                 .on_hover_text("Stop setup safely and keep partial downloads for later.")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                         {
                             startup.cancel();
@@ -217,9 +218,13 @@ impl State {
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(super::controls::ThrottledSpinner::new().size(16.0));
-                            ui.add(egui::Label::new(RichText::new(preparation_title(
-                                self.setup.progress.as_ref(), self.setup.pausing,
-                            )).strong()).wrap());
+                            ui.add(egui::Label::new(super::controls::strong_text(
+                                preparation_title(
+                                    self.setup.progress.as_ref(),
+                                    self.setup.pausing,
+                                ),
+                                14.0,
+                            )).wrap());
                         });
                     });
                 });

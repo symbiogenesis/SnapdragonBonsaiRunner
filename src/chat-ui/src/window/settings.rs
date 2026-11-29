@@ -69,22 +69,25 @@ impl View {
                         ui.add_space(12.0);
                     }
                     ui.label(
-                        RichText::new(if page == Page::Response {
-                            "Conversation"
-                        } else {
-                            "On this device"
-                        })
-                        .small()
-                        .strong()
+                        controls::strong_text(
+                            if page == Page::Response {
+                                "CONVERSATION"
+                            } else {
+                                "ON THIS DEVICE"
+                            },
+                            11.0,
+                        )
                         .weak(),
                     );
                 }
                 let selected = self.page == page;
-                let response = ui.add(
-                    controls::choice_button(ui, page.label(), selected)
-                        .min_size(egui::vec2(button_width, 34.0))
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                );
+                let response = ui
+                    .add(
+                        controls::choice_button(ui, page.label(), selected)
+                            .min_size(egui::vec2(button_width, 34.0))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if self.focus && selected {
                     response.request_focus();
                     self.focus = false;
@@ -145,7 +148,7 @@ impl State {
         let mut done = false;
         let modal = egui::Modal::new(egui::Id::unique("settings-modal"))
             .frame(frame)
-            .backdrop_color(egui::Color32::from_black_alpha(150))
+            .backdrop_color(controls::MODAL_BACKDROP)
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -182,6 +185,7 @@ impl State {
                                 controls::primary_button(ui, "Done")
                                     .min_size(egui::vec2(72.0, 34.0)),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();
                     });
                 });
@@ -251,27 +255,32 @@ impl State {
 fn settings_header(ui: &mut egui::Ui, title: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong().size(18.0));
+        ui.label(controls::strong_text(title, 19.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui
-                .add(
-                    controls::quiet_button(RichText::new("×").size(22.0))
-                        .min_size(egui::vec2(34.0, 34.0)),
-                )
+            let response = ui
+                .add(controls::quiet_button("").min_size(egui::vec2(34.0, 34.0)))
                 .accessible_name("Close settings")
                 .on_hover_text("Close settings · Escape")
-                .clicked();
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let icon_color = ui.style().interact(&response).fg_stroke.color;
+            controls::paint_close_icon(ui, response.rect, icon_color);
+            close = response.clicked();
         });
     });
     close
 }
 
 fn settings_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let fill = if ui.visuals().dark_mode || super::appearance::is_high_contrast(ui.visuals()) {
+        ui.visuals().faint_bg_color
+    } else {
+        ui.visuals().extreme_bg_color
+    };
     egui::Frame::new()
-        .fill(ui.visuals().panel_fill)
+        .fill(fill)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(12)
-        .inner_margin(12)
+        .inner_margin(14)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             contents(ui);

@@ -957,14 +957,14 @@ impl Updates {
                         ui.painter().circle_stroke(
                             dot.center(),
                             3.5,
-                            egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
+                            egui::Stroke::new(1.5, super::appearance::accent_color(ui.visuals())),
                         );
                         let title = if let Some(version) = &self.version {
                             format!("Updating to v{version}")
                         } else {
                             "Updating Swift".to_owned()
                         };
-                        ui.label(egui::RichText::new(title).strong());
+                        ui.label(super::controls::strong_text(title, 14.0));
                         ui.label(egui::RichText::new(&self.status).small().weak());
                     });
                 });
@@ -983,9 +983,9 @@ impl Updates {
                     ui.painter().circle_filled(
                         dot.center(),
                         3.5,
-                        ui.visuals().selection.stroke.color,
+                        super::appearance::accent_color(ui.visuals()),
                     );
-                    ui.label(egui::RichText::new("Update ready").strong());
+                    ui.label(super::controls::strong_text("Update ready", 14.0));
                     if let Some(version) = &self.version {
                         ui.label(egui::RichText::new(format!("v{version}")).small().weak());
                     }
@@ -1033,6 +1033,7 @@ impl Updates {
         let idle = self.task.is_none() && !self.installing() && !self.cleanup_unconfirmed;
         let modal = egui::Modal::new(egui::Id::unique("application-update-prompt"))
             .frame(super::controls::dialog_frame(ctx))
+            .backdrop_color(super::controls::MODAL_BACKDROP)
             .show(ctx, |ui| {
             ui.set_width(width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
