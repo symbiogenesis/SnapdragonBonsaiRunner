@@ -896,7 +896,9 @@ derivation and held-out evidence.
   finite nonzero application at the configured scale, scalar/NEON/tiled
   logits, complete rollback, identity changes, and Hexagon FFN fusion or
   supported fallback. Qualify Adreno and composite separately and include
-  adapter bytes and scheduler/scratch costs.
+  adapter bytes and scheduler/scratch costs. Use the
+  [fixed CPU replay](tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
+  for the absent, loaded-zero and configured control from an authenticated capture.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
   base-SHA match, local verified attachment, disable/scale, missing/corrupt
   adapter recovery, clean-install base behavior and independent X1/X2
