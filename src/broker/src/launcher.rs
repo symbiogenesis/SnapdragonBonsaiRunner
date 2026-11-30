@@ -62,8 +62,8 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--cpu-prefill-gdn sequential|wy-f32] (native-chat only; requires --cpu-prefill-tokens; wy-f32 excludes suffix speculation)\n",
     "  [--spec-type none|suffix] [--draft-max 1..=8] (native-chat only; suffix requires --cpu-prefill-tokens and suppresses mmproj)\n",
     "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
-    "  [--placement auto|cpu|vulkan|composite] (native-chat only)\n",
-    "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and excludes --placement cpu)\n",
+    "  [--placement auto|cpu|vulkan|composite] (native-chat only; vulkan uses f16 KV and text-only graph execution)\n",
+    "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and auto or composite placement)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
     "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
@@ -500,7 +500,6 @@ impl LaunchConfig {
             1
         });
         let prompt_reuse = prompt_reuse.unwrap_or_default();
-        let kv_cache = crate::inference::select_kv_cache(native_chat, kv_cache)?;
         if (cpu_prefill_tokens.is_some()
             || prefill_row_workers.is_some()
             || cpu_prefill_gdn.is_some()
@@ -522,6 +521,7 @@ impl LaunchConfig {
             cpu_family,
         )?;
         let placement = crate::inference::select_placement(native_chat, placement)?;
+        let kv_cache = crate::inference::select_kv_cache(native_chat, kv_cache, placement)?;
         let mut configuration = Self {
             data: data.ok_or(LaunchError::Arguments)?,
             evidence_parent: evidence_parent.ok_or(LaunchError::Arguments)?,
@@ -646,6 +646,9 @@ impl LaunchConfig {
                 && self.cpu_prefill_tokens.is_none())
             || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
                 && self.spec_type == Some(crate::inference::SpeculationType::Suffix))
+            || (self.placement == crate::inference::Placement::Vulkan
+                && (self.cpu_prefill_tokens.is_some()
+                    || self.spec_type == Some(crate::inference::SpeculationType::Suffix)))
             || (self.reset_on_cancel && !native_chat)
             || (self.no_mmproj && !native_chat)
             || (self.daisyrose_lora.is_some() && !native_chat)
@@ -655,7 +658,10 @@ impl LaunchConfig {
             || (self.hexagon_arena_cache.is_some()
                 && (!native_chat
                     || is_nariq
-                    || self.placement == crate::inference::Placement::Cpu
+                    || matches!(
+                        self.placement,
+                        crate::inference::Placement::Cpu | crate::inference::Placement::Vulkan
+                    )
                     || self.requires_native_sandbox()))
             || (is_nariq
                 && (!native_chat
@@ -713,6 +719,7 @@ impl LaunchConfig {
     const fn runtime_supports_vision(&self) -> bool {
         self.memory_context_supported()
             && !self.no_mmproj
+            && !matches!(self.placement, crate::inference::Placement::Vulkan)
             && self.nariq_variant().is_none()
             && self.effective_speculation_tokens().is_none()
     }
@@ -779,7 +786,7 @@ impl LaunchConfig {
         let profile = self.native_context_profile();
         let options = self.calibrated_context_options(
             bonsai_cpu_policy::context::SwiftWeightPacking::Bonsai25Pq2,
-            !self.no_mmproj,
+            !self.no_mmproj && self.placement != crate::inference::Placement::Vulkan,
         );
         bonsai_cpu_policy::select_default_bonsai25_variant(memory, cached, profile, options)
     }
@@ -5522,6 +5529,12 @@ mod tests {
                 &leaf_str,
             ],
             vec!["--placement", "cpu", "--hexagon-arena-cache", &existing_str],
+            vec![
+                "--placement",
+                "vulkan",
+                "--hexagon-arena-cache",
+                &existing_str,
+            ],
         ] {
             let mut rejected = native.clone();
             rejected.extend(bad_args.into_iter().map(OsString::from));
@@ -5975,8 +5988,7 @@ mod tests {
     }
 
     #[test]
-    fn daisyrose_stacks_with_suffix_speculation_and_vulkan_or_composite_sandbox_paths()
-    -> std::io::Result<()> {
+    fn daisyrose_stacks_with_vulkan_and_with_composite_suffix_speculation() -> std::io::Result<()> {
         let temp = crate::test_util::TempDir::new("Bonsai-suffix-placement-daisy")?;
         let gguf_path = temp.path().join("daisy-stack.gguf");
         let sha256 = build_test_daisyrose_gguf(&gguf_path, 16)?;
@@ -5996,23 +6008,14 @@ mod tests {
         let artifacts = super::VerifiedArtifacts::synthetic_for_test();
         let exe = temp.path().join("prism-inference.exe");
 
-        for (placement_flag, expected_placement, expects_hexagon) in [
-            ("vulkan", "vulkan", false),
-            ("composite", "composite", true),
-        ] {
+        for (placement, expects_hexagon) in [("vulkan", false), ("composite", true)] {
             let mut args = arguments();
             args.extend(
                 [
                     "--profile",
                     "native-chat",
-                    "--cpu-prefill-tokens",
-                    "16",
-                    "--spec-type",
-                    "suffix",
-                    "--draft-max",
-                    "6",
                     "--placement",
-                    placement_flag,
+                    placement,
                     "--daisyrose-lora",
                     gguf_path
                         .to_str()
@@ -6020,11 +6023,23 @@ mod tests {
                 ]
                 .map(OsString::from),
             );
+            if expects_hexagon {
+                args.extend(
+                    [
+                        "--cpu-prefill-tokens",
+                        "16",
+                        "--spec-type",
+                        "suffix",
+                        "--draft-max",
+                        "6",
+                    ]
+                    .map(OsString::from),
+                );
+            }
             let mut cfg =
                 LaunchConfig::parse(args).map_err(|e| std::io::Error::other(format!("{e:?}")))?;
             cfg.data = temp.path().to_path_buf();
             cfg.evidence_parent = temp.path().to_path_buf();
-            cfg.kv_cache = Some(crate::inference::KvCache::Rsq4);
             assert!(!cfg.runtime_supports_vision());
 
             let (calibrated, admitted) = cfg
@@ -6061,20 +6076,18 @@ mod tests {
             );
 
             let child_args = cfg.native_arguments(&plan, None);
-            assert!(has_flag_pair(
-                &child_args,
-                "--spec-type",
-                std::ffi::OsStr::new("suffix"),
-            ));
-            assert!(has_flag_pair(
-                &child_args,
-                "--draft-max",
-                std::ffi::OsStr::new("6")
-            ));
+            assert_eq!(
+                has_flag_pair(&child_args, "--spec-type", std::ffi::OsStr::new("suffix")),
+                expects_hexagon
+            );
+            assert_eq!(
+                has_flag_pair(&child_args, "--draft-max", std::ffi::OsStr::new("6")),
+                expects_hexagon
+            );
             assert!(has_flag_pair(
                 &child_args,
                 "--placement",
-                std::ffi::OsStr::new(expected_placement),
+                std::ffi::OsStr::new(placement),
             ));
             assert!(has_flag_pair(
                 &child_args,

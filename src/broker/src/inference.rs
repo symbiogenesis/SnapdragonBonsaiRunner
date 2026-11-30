@@ -219,12 +219,19 @@ impl KvCache {
 pub(super) fn select_kv_cache(
     native: bool,
     requested: Option<KvCache>,
+    placement: Placement,
 ) -> Result<Option<KvCache>, LaunchError> {
     if !native {
         return if requested.is_some() {
             Err(LaunchError::Arguments)
         } else {
             Ok(None)
+        };
+    }
+    if placement == Placement::Vulkan {
+        return match requested {
+            None | Some(KvCache::F16) => Ok(Some(KvCache::F16)),
+            Some(_) => Err(LaunchError::Arguments),
         };
     }
     if requested == Some(KvCache::Rsq4K3v) {
@@ -469,28 +476,31 @@ mod tests {
     #[test]
     fn bundled_kv_cache_selection_defaults_to_rsq4_and_rejects_rsq4k3v() -> Result<(), LaunchError>
     {
-        assert_eq!(select_kv_cache(true, None)?, Some(KvCache::Rsq4));
         assert_eq!(
-            select_kv_cache(true, Some(KvCache::F16))?,
-            Some(KvCache::F16)
-        );
-        assert_eq!(
-            select_kv_cache(true, Some(KvCache::Rsq4))?,
+            select_kv_cache(true, None, Placement::Auto)?,
             Some(KvCache::Rsq4)
         );
         assert_eq!(
-            select_kv_cache(true, Some(KvCache::Rsq4Kvf))?,
+            select_kv_cache(true, Some(KvCache::F16), Placement::Auto)?,
+            Some(KvCache::F16)
+        );
+        assert_eq!(
+            select_kv_cache(true, Some(KvCache::Rsq4), Placement::Auto)?,
+            Some(KvCache::Rsq4)
+        );
+        assert_eq!(
+            select_kv_cache(true, Some(KvCache::Rsq4Kvf), Placement::Auto)?,
             Some(KvCache::Rsq4Kvf)
         );
         assert_eq!(
-            select_kv_cache(true, Some(KvCache::Rsq4K3v)),
+            select_kv_cache(true, Some(KvCache::Rsq4K3v), Placement::Auto),
             Err(LaunchError::NativeRuntime)
         );
         assert_eq!(
             KvCache::parse(Some(std::ffi::OsStr::new("rsq4k3v")))?,
             KvCache::Rsq4K3v
         );
-        assert_eq!(select_kv_cache(false, None)?, None);
+        assert_eq!(select_kv_cache(false, None, Placement::Auto)?, None);
         for cache in [
             KvCache::F16,
             KvCache::Rsq4,
@@ -498,7 +508,7 @@ mod tests {
             KvCache::Rsq4K3v,
         ] {
             assert_eq!(
-                select_kv_cache(false, Some(cache)),
+                select_kv_cache(false, Some(cache), Placement::Auto),
                 Err(LaunchError::Arguments)
             );
         }

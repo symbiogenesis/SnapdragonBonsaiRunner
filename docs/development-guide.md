@@ -820,6 +820,13 @@ On the `0.1.34` pin, native source/installed/broker launches also expose
 (`-CpuPrefillGdn`, `wy-f32` supports `f16` and rotated-KV profiles on `0.1.34`, cannot combine with speculation),
 `--spec-type none|suffix` (`-SpecType`, `suffix` requires `--cpu-prefill-tokens` and
 suppresses optional `mmproj`), `--draft-max 1..=8` (`-DraftMax`), opt-in Vulkan/composite placement (`--placement vulkan`, `--placement composite`), opt-in `--hexagon-arena-cache`, and multi-rank LoRA adapters.
+Explicit Vulkan selects the pinned batched graph with FP16 KV and text-only execution.
+Its prefill and decode run without the CPU prefill and suffix settings. The
+source and installed chat routes retain native containment and require the
+outstanding Adreno driver and serving checks on both Snapdragon families.
+For an explicit development comparison, add `--placement vulkan` to the
+[direct native broker command](#provision-a-native-prism-backend).
+See the [Adreno contract](adreno.md#backend-and-device-boundaries).
 
 The prepared `rsq4k3v` capacity option rejects the current pin. Activation requires
 a separate exact-source review of K4/V3 with the complete

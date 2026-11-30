@@ -285,7 +285,11 @@ fn startup_projection_matches(
         }
         "adreno-vulkan" => {
             requested == "vulkan"
-                && valid_graphic_identity
+                && startup
+                    .identity
+                    .as_deref()
+                    .and_then(|identity| identity.strip_prefix("adreno-vulkan-batched-v1:"))
+                    .is_some_and(is_sha256_hex)
                 && startup.resident_tensors >= 1
                 && startup.resident_weight_bytes >= 1
                 && startup.host_metadata_bytes == 0
@@ -1318,19 +1322,22 @@ mod tests {
         base["prefill_row_workers"] = json!(8);
 
         let mut vulkan_model = base.clone();
+        let vulkan_obj = vulkan_model.as_object_mut().ok_or("Missing model object")?;
+        vulkan_obj.remove("kv_cache");
+        vulkan_obj.remove("startup_graph_identity");
         vulkan_model["placement"] = json!("vulkan");
         vulkan_model["projection_backend"] = json!("adreno-vulkan");
         vulkan_model["startup_projection"] = json!({
             "schema_version": 1,
             "requested": "vulkan",
             "effective": "adreno-vulkan",
-            "identity": "adreno-vulkan-pq2-v1",
+            "identity": format!("adreno-vulkan-batched-v1:{}", "ab".repeat(32)),
             "resident_tensors": 256,
             "resident_weight_bytes": 4_000_000_000_u64,
             "host_metadata_bytes": 0,
         });
         let vulkan_policy = WorkerReadiness {
-            kv_cache: Some(KvCache::Rsq4),
+            kv_cache: Some(KvCache::F16),
             placement: Placement::Vulkan,
             ..WorkerReadiness::new(8)
         };
@@ -1339,6 +1346,22 @@ mod tests {
             validate_native_identity_detailed(&vulkan_wire, false, vulkan_policy),
             Ok(())
         );
+        for invalid_identity in [
+            format!("adreno-vulkan-pq2-v1:{}", "ab".repeat(32)),
+            format!("adreno-vulkan-batched-v1:{}", "AB".repeat(32)),
+            format!("adreno-vulkan-batched-v1:{}", "a".repeat(63)),
+        ] {
+            let mut candidate = vulkan_model.clone();
+            candidate["startup_projection"]["identity"] = json!(invalid_identity);
+            assert_eq!(
+                validate_native_identity_detailed(
+                    &model_response(&candidate).map_err(|e| e.to_string())?,
+                    false,
+                    vulkan_policy,
+                ),
+                Err(NativeIdentityError::StartupProjection)
+            );
+        }
         let mut bad_vulkan_backend = vulkan_model.clone();
         bad_vulkan_backend["projection_backend"] = json!("cpu");
         assert_eq!(
@@ -2086,8 +2109,7 @@ mod context_tests {
     }
 
     #[test]
-    fn daisyrose_accepts_suffix_speculation_with_vulkan_and_composite_placements()
-    -> Result<(), String> {
+    fn daisyrose_accepts_suffix_speculation_with_composite_placement() -> Result<(), String> {
         use super::NativeIdentityError;
         use serde_json::json;
 
@@ -2099,93 +2121,76 @@ mod context_tests {
             variant.sha256()
         );
 
-        let composite_identity = format!("composite-projection-v1:{}", "ab".repeat(32));
-        for (placement, requested, effective, identity, host_meta_bytes, resident_tensors) in [
-            (
-                crate::inference::Placement::Vulkan,
-                "vulkan",
-                "adreno-vulkan",
-                "adreno-vulkan-test-v1",
-                0_u64,
-                1_usize,
+        let placement = crate::inference::Placement::Composite;
+        let requested = "composite";
+        let effective = "composite-hexagon-vulkan";
+        let identity = format!("composite-projection-v1:{}", "ab".repeat(32));
+        let payload = json!({
+            "id": variant.model_id(),
+            "object": "model",
+            "model_sha256": variant.sha256(),
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 32_768,
+            "seed": 42,
+            "row_workers": 4,
+            "prefill_row_workers": 4,
+            "weight_representation": variant.representation_name(),
+            "supports_daisyrose_scale": true,
+            "daisyrose_scale_range": [0, 2],
+            "daisyrose_adapter_sha256": daisy_sha,
+            "daisyrose_adapter_max_rank": 16,
+            "kv_cache": "rsq4",
+            "startup_graph_identity": graph,
+            "cpu_prefill_tokens": 16,
+            "cpu_prefill_scratch_bytes": 1,
+            "cpu_speculative_tokens": 6,
+            "cpu_verification_scratch_bytes": 1,
+            "cpu_speculative_checkpoint_bytes": 1,
+            "placement": requested,
+            "projection_backend": effective,
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": requested,
+                "effective": effective,
+                "identity": identity,
+                "resident_tensors": 2,
+                "resident_weight_bytes": 1_048_576_u64,
+                "host_metadata_bytes": 4096,
+            },
+        });
+        let wire =
+            crate::test_util::http_models_response(&payload).map_err(|err| format!("{err:?}"))?;
+        let policy = WorkerReadiness {
+            kv_cache: Some(crate::inference::KvCache::Rsq4),
+            context_tokens: 32_768,
+            cpu_prefill: Some((16, 1)),
+            cpu_speculation: Some((6, 1, 1)),
+            placement,
+            daisyrose: Some((daisy_sha.as_str(), 16)),
+            ..WorkerReadiness::new(4)
+        };
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                policy,
             ),
-            (
-                crate::inference::Placement::Composite,
-                "composite",
-                "composite-hexagon-vulkan",
-                composite_identity.as_str(),
-                4096_u64,
-                2_usize,
-            ),
-        ] {
-            let payload = json!({
-                "id": variant.model_id(),
-                "object": "model",
-                "model_sha256": variant.sha256(),
-                "template_sha256": crate::inference::TEMPLATE_SHA256,
-                "runtime": "prism-inference",
-                "context_tokens": 32_768,
-                "seed": 42,
-                "row_workers": 4,
-                "prefill_row_workers": 4,
-                "weight_representation": variant.representation_name(),
-                "supports_daisyrose_scale": true,
-                "daisyrose_scale_range": [0, 2],
-                "daisyrose_adapter_sha256": daisy_sha,
-                "daisyrose_adapter_max_rank": 16,
-                "kv_cache": "rsq4",
-                "startup_graph_identity": graph,
-                "cpu_prefill_tokens": 16,
-                "cpu_prefill_scratch_bytes": 1,
-                "cpu_speculative_tokens": 6,
-                "cpu_verification_scratch_bytes": 1,
-                "cpu_speculative_checkpoint_bytes": 1,
-                "placement": requested,
-                "projection_backend": effective,
-                "startup_projection": {
-                    "schema_version": 1,
-                    "requested": requested,
-                    "effective": effective,
-                    "identity": identity,
-                    "resident_tensors": resident_tensors,
-                    "resident_weight_bytes": 1_048_576_u64,
-                    "host_metadata_bytes": host_meta_bytes,
-                },
-            });
-            let wire = crate::test_util::http_models_response(&payload)
-                .map_err(|err| format!("{err:?}"))?;
-            let policy = WorkerReadiness {
-                kv_cache: Some(crate::inference::KvCache::Rsq4),
-                context_tokens: 32_768,
-                cpu_prefill: Some((16, 1)),
-                cpu_speculation: Some((6, 1, 1)),
-                placement,
-                daisyrose: Some((daisy_sha.as_str(), 16)),
-                ..WorkerReadiness::new(4)
-            };
-            assert_eq!(
-                super::validate_native_identity_for_representation(
-                    &wire,
-                    super::super::WeightRepresentation::Bonsai25(variant),
-                    policy,
-                ),
-                Ok(())
-            );
+            Ok(())
+        );
 
-            let mut missing_verify = payload;
-            missing_verify["startup_graph_identity"] =
-                json!(graph.replace(":cpu-tiled-verify-v1", ""));
-            let bad_wire = crate::test_util::http_models_response(&missing_verify)
-                .map_err(|err| format!("{err:?}"))?;
-            assert_eq!(
-                super::validate_native_identity_for_representation(
-                    &bad_wire,
-                    super::super::WeightRepresentation::Bonsai25(variant),
-                    policy,
-                ),
-                Err(NativeIdentityError::KvCacheGraph)
-            );
-        }
+        let mut missing_verify = payload;
+        missing_verify["startup_graph_identity"] = json!(graph.replace(":cpu-tiled-verify-v1", ""));
+        let bad_wire = crate::test_util::http_models_response(&missing_verify)
+            .map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &bad_wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                policy,
+            ),
+            Err(NativeIdentityError::KvCacheGraph)
+        );
         Ok(())
     }
 

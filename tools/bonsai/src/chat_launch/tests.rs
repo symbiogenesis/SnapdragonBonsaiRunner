@@ -410,10 +410,30 @@ fn placement_survives_deferred_preparation_and_rejects_publisher_selection() -> 
                 .count(),
             1
         );
+        if value == "vulkan" {
+            assert!(arguments.contains(&json!("--no-mmproj")));
+            assert!(
+                arguments
+                    .array_windows::<2>()
+                    .any(|[flag, value]| flag == "--kv-cache" && value == "f16")
+            );
+            assert!(!arguments.contains(&json!("--cpu-prefill-tokens")));
+            assert!(!arguments.contains(&json!("--cpu-prefill-gdn")));
+        }
         fs::remove_file(request_path).map_err(|error| error.to_string())?;
         fixture.request["NativeEngine"] = json!(false);
         assert!(plan(fixture.request.clone()).is_err());
         fixture.request["NativeEngine"] = json!(true);
+    }
+    fixture.request["Placement"] = json!("vulkan");
+    for (field, value) in [
+        ("KvCache", json!("rsq4")),
+        ("CpuPrefillTokens", json!(16)),
+        ("SpecType", json!("suffix")),
+    ] {
+        let mut incompatible = fixture.request.clone();
+        incompatible[field] = value;
+        assert!(plan(incompatible).is_err());
     }
     for invalid in [
         json!("CPU"),

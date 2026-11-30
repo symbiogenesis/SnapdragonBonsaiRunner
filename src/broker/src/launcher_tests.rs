@@ -734,7 +734,7 @@ fn launched_service_stops_with_sandbox_error_when_storage_budget_exceeded() -> i
 }
 
 #[test]
-fn launch_usage_and_vulkan_composite_wy_f32_gates_match_pinned_contract() -> Result<(), LaunchError>
+fn vulkan_uses_f16_text_graph_and_keeps_composite_cpu_prefill_available() -> Result<(), LaunchError>
 {
     for snippet in [
         "--prompt-reuse disabled|latest|prompt-end-and-latest",
@@ -759,6 +759,29 @@ fn launch_usage_and_vulkan_composite_wy_f32_gates_match_pinned_contract() -> Res
     ] {
         let parsed = parse_native_launch_config(&data, &["--placement", flag])?;
         assert_eq!(parsed.placement, expected);
+    }
+    let vulkan = parse_native_launch_config(&data, &["--placement", "vulkan"])?;
+    assert_eq!(vulkan.kv_cache, Some(crate::inference::KvCache::F16));
+    assert!(!vulkan.runtime_supports_vision());
+    assert!(!vulkan.requires_native_sandbox());
+    assert_eq!(
+        parse_native_launch_config(&data, &["--placement", "vulkan", "--kv-cache", "f16"])?
+            .kv_cache,
+        vulkan.kv_cache
+    );
+    for options in [
+        &["--kv-cache", "rsq4"][..],
+        &["--kv-cache", "rsq4kvf"],
+        &["--cpu-prefill-tokens", "16"],
+        &["--cpu-prefill-tokens", "16", "--cpu-prefill-gdn", "wy-f32"],
+        &["--cpu-prefill-tokens", "16", "--spec-type", "suffix"],
+    ] {
+        let mut args = vec!["--placement", "vulkan"];
+        args.extend_from_slice(options);
+        assert_eq!(
+            parse_native_launch_config(&data, &args).err(),
+            Some(LaunchError::Arguments)
+        );
     }
     for wy_admitted in [
         &["--cpu-prefill-tokens", "16", "--cpu-prefill-gdn", "wy-f32"][..],
@@ -793,9 +816,11 @@ fn launch_usage_and_vulkan_composite_wy_f32_gates_match_pinned_contract() -> Res
         Some(LaunchError::NativeRuntime)
     );
 
-    let mut base = parse_native_launch_config(
+    let composite = parse_native_launch_config(
         &data,
         &[
+            "--placement",
+            "composite",
             "--cpu-prefill-tokens",
             "16",
             "--kv-cache",
@@ -807,17 +832,18 @@ fn launch_usage_and_vulkan_composite_wy_f32_gates_match_pinned_contract() -> Res
     let key = data.join("backend.key");
     let plan = LaunchPlan::for_bonsai25(&data, 8081, &key, bonsai_cpu_policy::Bonsai25Variant::Pq2)
         .map_err(|_| LaunchError::Policy)?;
-    for (placement, expected) in [
-        (crate::inference::Placement::Vulkan, "vulkan"),
-        (crate::inference::Placement::Composite, "composite"),
-    ] {
-        base.placement = placement;
-        let child = base.native_arguments(&plan, Some(&key));
+    for (config, expected) in [(vulkan, "vulkan"), (composite, "composite")] {
+        let child = config.native_arguments(&plan, Some(&key));
         assert!(
             child
                 .array_windows::<2>()
                 .any(|[flag, value]| flag == "--placement" && value == expected),
             "missing [--placement, {expected}] in {child:?}"
+        );
+        assert!(
+            child
+                .array_windows::<2>()
+                .any(|[flag, value]| flag == "--kv-cache" && value == "f16")
         );
     }
     Ok(())
@@ -852,30 +878,27 @@ fn daisyrose_stacks_with_nariq_no_orca_suffix_speculation_and_placements() -> Re
         .map_err(|_| LaunchError::Policy)?;
     assert_eq!(nariq_plan.native_child_memory_limit_bytes(), base_ws);
 
-    // Suffix speculation + Vulkan/Composite placements parse alongside --daisyrose-lora.
-    for placement in ["vulkan", "composite"] {
-        let parsed = parse_native_launch_config(
-            &data,
-            &[
-                "--cpu-prefill-tokens",
-                "16",
-                "--spec-type",
-                "suffix",
-                "--draft-max",
-                "6",
-                "--placement",
-                placement,
-                "--daisyrose-lora",
-                daisy_text,
-            ],
-        )?;
-        assert_eq!(
-            parsed.spec_type,
-            Some(crate::inference::SpeculationType::Suffix)
-        );
-        assert_eq!(parsed.draft_max, Some(6));
-        assert_eq!(parsed.daisyrose_lora.as_ref(), Some(&daisy_path));
-    }
+    let parsed = parse_native_launch_config(
+        &data,
+        &[
+            "--cpu-prefill-tokens",
+            "16",
+            "--spec-type",
+            "suffix",
+            "--draft-max",
+            "6",
+            "--placement",
+            "composite",
+            "--daisyrose-lora",
+            daisy_text,
+        ],
+    )?;
+    assert_eq!(
+        parsed.spec_type,
+        Some(crate::inference::SpeculationType::Suffix)
+    );
+    assert_eq!(parsed.draft_max, Some(6));
+    assert_eq!(parsed.daisyrose_lora.as_ref(), Some(&daisy_path));
     Ok(())
 }
 
