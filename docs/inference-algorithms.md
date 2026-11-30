@@ -285,6 +285,34 @@ and batched verifier while preserving Swift's stochastic sampler contract:
   `generate_sampled_speculative_with_gate_until`, verified locally via unit parity/rollback controls
   while hosted CI and X1/X2 device benchmarks remain open.
 
+#### Full-cycle verifier width screen
+
+After fixed-width sampled verification and folded replay qualify, compare the
+serial sampled path with explicit draft caps from one through eight and a
+bounded adaptive candidate. For the fixed-cap controls, disable the adaptive
+serial-burst gate through `AdaptiveGateConfig` and keep the admitted graph
+verification capacity fixed. Record adapter-free Bonsai 2.5 creative prose and
+DaisyRose coding/copying separately at short and long occupied contexts. Pair
+the same rendered IDs, sampler/seed, decoder capacity, cache, Stop position,
+device and observed power for each arm.
+
+Prism's `SpeculativeStats::sampled_suffix_costs` bins completed rounds by realized
+draft width. Record the number of rounds, prefix acceptance through every
+position, emitted tokens, proposal time, verification time and eager replay
+time. Truncated proposals and folded correction anchors can make realized
+draft width differ from graph tile width. Keep unmatched proposal, serial
+fallback/cooldown, deferred flush and correction-anchor costs in the request
+total. Verification includes replay folded into its layer pass. Eager replay
+has its own interval, and adding folded replay again would double-count it.
+Use measured wall time for whole-request comparison and report attributed decode
+cost per emitted token alongside it. Zero-output Stop rounds still charge cost.
+
+Test each policy against serial sampler/RNG continuation, position logits and
+committed KV/GDN/convolution state, including rejection at each position, Stop,
+cancellation and checkpoint restoration. Admit adaptive widths only if paired
+X1/X2 evidence shows complete-cycle benefit for the specific workload. Preserve
+losing arms and keep learned proposals under their compatible-weight contract.
+
 ### 2026 state-traffic and verification research
 
 The [hybrid-state catalog](research-register.md#hybrid-recurrence-prefix-caching-and-speculative-decoding)
