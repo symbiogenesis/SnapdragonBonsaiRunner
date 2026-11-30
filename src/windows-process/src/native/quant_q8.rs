@@ -7426,6 +7426,24 @@ fn widen_f16x4_neon_mode<const FINITE_ONLY: bool>(bits: &[u16; 4]) -> float32x4_
 }
 
 #[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "neon")]
+fn reduce_f16_pair_neon(
+    acc0_lo: float32x4_t,
+    acc0_hi: float32x4_t,
+    acc1_lo: float32x4_t,
+    acc1_hi: float32x4_t,
+) -> (f32, f32) {
+    let sum0 = vaddq_f32(acc0_lo, acc0_hi);
+    let sum1 = vaddq_f32(acc1_lo, acc1_hi);
+    let pair = vpaddq_f32(sum0, sum1);
+    let reduced = vpaddq_f32(pair, pair);
+    let mut lanes = [0.0_f32; 4];
+    store_f32x4(reduced, &mut lanes);
+    (lanes[0], lanes[1])
+}
+
+#[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 fn dot_f16_pair_f32_neon<const FINITE_ONLY: bool>(
     q0: &[f32],
@@ -7471,14 +7489,7 @@ fn dot_f16_pair_f32_neon<const FINITE_ONLY: bool>(
         acc1_0 = vfmaq_f32(acc1_0, load_f32x4(q1c), kv);
     }
 
-    let sum0_v = vaddq_f32(acc0_0, acc0_1);
-    let sum1_v = vaddq_f32(acc1_0, acc1_1);
-    let pair = vpaddq_f32(sum0_v, sum1_v);
-    let reduced = vpaddq_f32(pair, pair);
-    let mut lanes = [0.0_f32; 4];
-    store_f32x4(reduced, &mut lanes);
-    let mut total0 = lanes[0];
-    let mut total1 = lanes[1];
+    let (mut total0, mut total1) = reduce_f16_pair_neon(acc0_0, acc0_1, acc1_0, acc1_1);
     for ((&k_bits, &q0_v), &q1_v) in k_tail.iter().zip(q0_tail.iter()).zip(q1_tail.iter()) {
         let kv = bonsai_ternary::half_to_float(k_bits);
         total0 = q0_v.mul_add(kv, total0);
@@ -7571,6 +7582,109 @@ pub(crate) fn dot_f16_pair_f32(q0: &[f32], q1: &[f32], k_f16: &[u16]) -> (f32, f
 /// without per-vector infinity/NaN guards.
 pub(crate) fn dot_f16_pair_f32_finite(q0: &[f32], q1: &[f32], k_f16: &[u16]) -> (f32, f32) {
     dot_f16_pair_f32_dispatch::<true>(q0, q1, k_f16)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+fn dot_f16_pair_two_rows_neon(
+    queries: [&[[[f32; 4]; 2]]; 2],
+    keys: [&[u16]; 2],
+) -> [(f32, f32); 2] {
+    let mut first = [vdupq_n_f32(0.0); 4];
+    let mut second = first;
+    let query_chunks = queries[0].iter().zip(queries[1]);
+    let key_chunks = keys[0]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(keys[1].as_chunks::<8>().0);
+    for (([q0_lo, q0_hi], [q1_lo, q1_hi]), (first_key, second_key)) in query_chunks.zip(key_chunks)
+    {
+        let q0_lo = load_f32x4(q0_lo);
+        let q0_hi = load_f32x4(q0_hi);
+        let q1_lo = load_f32x4(q1_lo);
+        let q1_hi = load_f32x4(q1_hi);
+        let (first_lo, first_hi) = widen_f16x8_neon_ptr::<true>(first_key);
+        let (second_lo, second_hi) = widen_f16x8_neon_ptr::<true>(second_key);
+        // Two adjacent key rows reuse the same queries. Each key keeps
+        // the single-row kernel's two accumulators per query and FMA order.
+        first[0] = vfmaq_f32(first[0], q0_lo, first_lo);
+        first[1] = vfmaq_f32(first[1], q0_hi, first_hi);
+        first[2] = vfmaq_f32(first[2], q1_lo, first_lo);
+        first[3] = vfmaq_f32(first[3], q1_hi, first_hi);
+        second[0] = vfmaq_f32(second[0], q0_lo, second_lo);
+        second[1] = vfmaq_f32(second[1], q0_hi, second_hi);
+        second[2] = vfmaq_f32(second[2], q1_lo, second_lo);
+        second[3] = vfmaq_f32(second[3], q1_hi, second_hi);
+    }
+    [
+        reduce_f16_pair_neon(first[0], first[1], first[2], first[3]),
+        reduce_f16_pair_neon(second[0], second[1], second[2], second[3]),
+    ]
+}
+
+pub(crate) fn score_f16_pair_f32_rows_finite(
+    [q0, q1]: [&[f32]; 2],
+    keys: &[u16],
+    stride: usize,
+    scale: f32,
+    [scores0, scores1]: [&mut [f32]; 2],
+) -> [f32; 2] {
+    let width = q0.len();
+    let rows = scores0.len();
+    let mut maxima = [f32::NEG_INFINITY; 2];
+    if rows == 0
+        || width == 0
+        || q1.len() != width
+        || scores1.len() != rows
+        || stride < width
+        || (rows - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(width))
+            .is_none_or(|extent| extent > keys.len())
+    {
+        return maxima;
+    }
+
+    let mut record = |out0: &mut f32, out1: &mut f32, (d0, d1): (f32, f32)| {
+        let scores = [d0 * scale, d1 * scale];
+        *out0 = scores[0];
+        *out1 = scores[1];
+        for (maximum, score) in maxima.iter_mut().zip(scores) {
+            if score > *maximum {
+                *maximum = score;
+            }
+        }
+    };
+    let rows = keys.chunks(stride).zip(scores0).zip(scores1);
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let mut rows = rows;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if width.is_multiple_of(8) {
+        let queries = [q0, q1].map(|q| q.as_chunks::<4>().0.as_chunks::<2>().0);
+        while let Some(((key0, first0), first1)) = rows.next() {
+            let Some(((key1, second0), second1)) = rows.next() else {
+                record(
+                    first0,
+                    first1,
+                    dot_f16_pair_f32_finite(q0, q1, &key0[..width]),
+                );
+                break;
+            };
+            // SAFETY: Baseline NEON is enabled. The validated extent covers
+            // both key rows, and their width is a whole number of tiles.
+            let [first, second] =
+                unsafe { dot_f16_pair_two_rows_neon(queries, [&key0[..width], &key1[..width]]) };
+            record(first0, first1, first);
+            record(second0, second1, second);
+        }
+    }
+
+    for ((key, out0), out1) in rows {
+        record(out0, out1, dot_f16_pair_f32_finite(q0, q1, &key[..width]));
+    }
+    maxima
 }
 
 #[cfg(target_arch = "aarch64")]
