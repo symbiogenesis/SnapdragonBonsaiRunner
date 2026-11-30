@@ -223,7 +223,6 @@ fn is_sha256_hex(value: &str) -> bool {
 fn startup_projection_matches(
     model: &NativeModel<'_>,
     workers: WorkerReadiness<'_>,
-    is_ptq1: bool,
     is_nariq: bool,
 ) -> bool {
     let Some(startup) = &model.startup_projection else {
@@ -254,7 +253,6 @@ fn startup_projection_matches(
         "hexagon-native-q2" => {
             requested == "auto"
                 && workers.cpu_speculation.is_none()
-                && !is_ptq1
                 && startup.identity.as_deref()
                     == Some("hexagon-hvx-native-q2-resident-v1-experimental")
                 && startup.resident_tensors == 168
@@ -264,7 +262,6 @@ fn startup_projection_matches(
         "hexagon-native-q2-partial" => {
             requested == "auto"
                 && workers.cpu_speculation.is_none()
-                && !is_ptq1
                 && matches!(
                     startup.identity.as_deref(),
                     Some(
@@ -404,10 +401,6 @@ pub(super) fn validate_native_identity_for_representation(
     let crate::Object(models): crate::Object<Models<'_>> =
         serde_json::from_slice(body).map_err(|_| NativeIdentityError::Schema)?;
     let [crate::Object(model)] = &models.data;
-    let is_ptq1 = matches!(
-        representation_kind,
-        super::WeightRepresentation::Bonsai25(bonsai_cpu_policy::Bonsai25Variant::Ptq1)
-    );
     let is_nariq = matches!(representation_kind, super::WeightRepresentation::NariQ(_));
     let (id, hash, representation) = match representation_kind {
         super::WeightRepresentation::Source => return Err(NativeIdentityError::Model),
@@ -519,7 +512,7 @@ pub(super) fn validate_native_identity_for_representation(
     {
         return Err(NativeIdentityError::Placement);
     }
-    if !startup_projection_matches(model, workers, is_ptq1, is_nariq) {
+    if !startup_projection_matches(model, workers, is_nariq) {
         return Err(NativeIdentityError::StartupProjection);
     }
     let vision_match = if is_nariq {
@@ -649,7 +642,7 @@ mod tests {
         assert!(validate_native_identity(&model_response(&model)?, false, cpu).is_ok());
         let (mut ptq1, _) = kv_cache_model(true);
         ptq1["startup_projection"] = projection_startup("hexagon-native-q2");
-        assert!(validate_native_identity(&model_response(&ptq1)?, true, auto).is_err());
+        assert!(validate_native_identity(&model_response(&ptq1)?, true, auto).is_ok());
         ptq1["startup_projection"] = projection_startup("cpu");
         assert!(validate_native_identity(&model_response(&ptq1)?, true, auto).is_ok());
         Ok(())
@@ -662,6 +655,7 @@ mod tests {
         use serde_json::json;
 
         let (mut model, _) = kv_cache_model(false);
+        let (mut ptq1, _) = kv_cache_model(true);
         let auto = WorkerReadiness {
             kv_cache: Some(KvCache::Rsq4),
             ..WorkerReadiness::new(4)
@@ -681,7 +675,12 @@ mod tests {
             });
             assert!(
                 validate_native_identity(&model_response(&model)?, false, auto).is_ok(),
-                "{identity}"
+                "PQ2 {identity}"
+            );
+            ptq1["startup_projection"] = model["startup_projection"].clone();
+            assert!(
+                validate_native_identity(&model_response(&ptq1)?, true, auto).is_ok(),
+                "PTQ1 {identity}"
             );
         }
 
@@ -694,10 +693,6 @@ mod tests {
         cpu_model["projection_backend"] = json!("cpu");
         cpu_model["startup_projection"]["requested"] = json!("cpu");
         assert!(validate_native_identity(&model_response(&cpu_model)?, false, cpu).is_err());
-
-        let (mut ptq1, _) = kv_cache_model(true);
-        ptq1["startup_projection"] = model["startup_projection"].clone();
-        assert!(validate_native_identity(&model_response(&ptq1)?, true, auto).is_err());
 
         for (field, value) in [
             ("identity", json!(null)),
@@ -716,12 +711,14 @@ mod tests {
             ("host_metadata_bytes", json!(0)),
             ("host_metadata_bytes", json!(524_289)),
         ] {
-            let mut candidate = model.clone();
-            candidate["startup_projection"][field] = value;
-            assert!(
-                validate_native_identity(&model_response(&candidate)?, false, auto).is_err(),
-                "{field}"
-            );
+            for (fixture, is_ptq1) in [(&model, false), (&ptq1, true)] {
+                let mut candidate = fixture.clone();
+                candidate["startup_projection"][field] = value.clone();
+                assert!(
+                    validate_native_identity(&model_response(&candidate)?, is_ptq1, auto).is_err(),
+                    "{field} (PTQ1={is_ptq1})"
+                );
+            }
         }
         Ok(())
     }
@@ -1651,7 +1648,6 @@ mod context_tests {
 
         for variant in [Bonsai25Variant::Pq2, Bonsai25Variant::Ptq1] {
             let repr = super::super::WeightRepresentation::Bonsai25(variant);
-            let is_ptq1 = variant == Bonsai25Variant::Ptq1;
             for vision in [false, true] {
                 for kv_cache in [KvCache::F16, KvCache::Rsq4] {
                     for placement in [Placement::Auto, Placement::Cpu] {
@@ -1661,9 +1657,7 @@ mod context_tests {
                                     for effective in
                                         ["cpu", "hexagon-native-q2", "hexagon-native-q2-partial"]
                                     {
-                                        if effective != "cpu"
-                                            && (placement == Placement::Cpu || is_ptq1)
-                                        {
+                                        if effective != "cpu" && placement == Placement::Cpu {
                                             continue;
                                         }
                                         let model = build_payload(
