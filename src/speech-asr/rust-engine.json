@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "provider": "rust-complete-asr-qualification-consumer",
-  "scope": "opt-in-gguf-tokenizer-frontend-cnn-transformer-causal-decoder-and-complete-transcript-pipeline",
-  "arithmeticIdentity": "rust-asr-sdot-i8mm-v3-f16-kv-minimax-gelu",
-  "applicationDefault": "native-transcribe-cpp-unchanged-pending-qualification",
+  "provider": "rust-qwen3-asr",
+  "scope": "gguf-tokenizer-frontend-cnn-transformer-causal-decoder-and-complete-transcript-pipeline",
+  "arithmeticIdentity": "rust-asr-sdot-i8mm-v5-f16-kv-minimax-gelu-exp-fma",
+  "applicationDefault": "rust-qwen3-asr-pending-qualification",
   "nativeFallback": false,
   "buildBoundary": {
-    "defaultFeatures": ["native-engine"],
+    "defaultFeatures": ["rust-service"],
     "rustOnlyLibrary": "--no-default-features --lib",
     "qualificationFeature": "rust-qualification",
     "qualificationBinary": "bonsai-asr-rust-qualification",
-    "productionBinaryRequires": "native-engine",
-    "qualificationIdentity": "distinct-name-and-arithmetic-identity-with-ProductionQualified-false",
+    "productionBinaryRequires": "rust-service",
+    "qualificationIdentity": "distinct-name-and-provider-with-shared-rust-arithmetic-identity-and-ProductionQualified-false",
     "serviceAdmission": "compiled-model-lock-verified-file-and-ancestor-guards-protected-credentials-native-windows-arm64-and-existing-bounded-protocol",
-    "applicationSelection": false
+    "applicationSelection": true
   },
   "componentContracts": ["rust-intake.json", "rust-tokenizer.json", "rust-frontend.json", "rust-encoder.json", "rust-decoder.json", "rust-protocol.json"],
   "nativeSource": {
@@ -59,11 +59,11 @@
     "reset": "all-kv-and-position-cleared-at-request-entry-and-after-success-failure-cancellation-or-unwind"
   },
   "pending": [
-    "owning-crate hosted consumer acceptance and retained native control build/link",
+    "owning-crate hosted companion and replay consumer acceptance",
     "independent pinned-vocabulary-frontend-layerwise-logit-kv-and-full-transcript observations",
     "source-bound actual-model qualification with matched power and predeclared aggregate allowance",
     "microphone-to-Swift integration, quality, cancellation, lifecycle and resource acceptance",
-    "optimized arithmetic and performance work before any production-default promotion",
-    "native dependencies and provisioning paths retained until every retirement gate passes"
+    "comparison against independently retained native controls with source and executable identity",
+    "optimized arithmetic and performance qualification"
   ]
 }

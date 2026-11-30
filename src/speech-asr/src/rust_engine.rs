@@ -1,8 +1,7 @@
-//! Explicit qualification consumer for the complete independent Rust ASR graph.
+//! Rust Qwen3-ASR execution shared by the application and qualification service.
 //!
-//! This opt-in API loads no native inference library and never falls back to one.
-//! Default application serving remains native until the source-bound numerical,
-//! transcript, quality, cancellation and resource gates pass. See `rust-engine.json`.
+//! The application uses this graph with the verified model and normal containment.
+//! See `rust-engine.json` for pending source-bound qualification.
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -142,9 +141,9 @@ impl RustRecognizer {
                 .share_mode(1)
                 .custom_flags(0x0020_0000 | 0x0800_0000);
         }
-        #[cfg(not(all(windows, feature = "rust-qualification")))]
+        #[cfg(not(all(windows, feature = "rust-service")))]
         let mut file = options.open(path)?;
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         let file = options.open(path)?;
         let properties = file.metadata()?;
         if !properties.is_file() {
@@ -157,14 +156,14 @@ impl RustRecognizer {
                 return Err(invalid());
             }
         }
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         let (tokenizer, prompt_tokens, encoder, frontend, model) = {
             let mapping =
                 Arc::new(bonsai_windows_process::MappedFile::from_file_without_prefetch(&file)?);
             drop(file);
             crate::intake::load_artifacts_mapped(&mapping, CachePrecision::F16, cancel)?
         };
-        #[cfg(not(all(windows, feature = "rust-qualification")))]
+        #[cfg(not(all(windows, feature = "rust-service")))]
         let (tokenizer, prompt_tokens, encoder, frontend, model) = crate::intake::load_artifacts(
             &mut file,
             properties.len(),

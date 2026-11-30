@@ -14,16 +14,14 @@ description = "Bounded native Qwen3-ASR 1.7B recognition for Bonsai speech servi
 doctest = false
 
 [features]
-default = ["native-engine"]
-# Production remains on the independently retained native control engine.
-native-engine = ["dep:bonsai-speech-service", "dep:serde_json", "dep:transcribe-cpp"]
-# Explicit qualification binary; never selected by application provisioning.
-rust-qualification = ["dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:bonsai-speech-service", "dep:hex", "dep:serde", "dep:serde_json"]
+default = ["rust-service"]
+rust-service = ["dep:bonsai-speech-service", "dep:serde_json"]
+rust-qualification = ["rust-service", "dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:hex", "dep:serde"]
 
 [[bin]]
 name = "bonsai-speech-asr"
 path = "src/main.rs"
-required-features = ["native-engine"]
+required-features = ["rust-service"]
 test = false
 
 [[bin]]
@@ -49,7 +47,6 @@ fearless_simd.workspace = true
 hex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
-transcribe-cpp = { version = "=0.4.1", default-features = false, optional = true }
 
 [dev-dependencies]
 sha2.workspace = true

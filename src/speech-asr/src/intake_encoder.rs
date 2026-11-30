@@ -115,7 +115,7 @@ pub(super) fn load<R: Read + Seek>(
     Ok((Encoder::new(c, weights)?, frontend))
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 pub(super) fn load_mapped(
     index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,

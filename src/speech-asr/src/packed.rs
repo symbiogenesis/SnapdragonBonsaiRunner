@@ -10,7 +10,7 @@
 )]
 
 use bonsai_windows_process::quant_kernels;
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 use bonsai_windows_process::quant_kernels::{
     Arm64QuantCaps, Q8_0ActBlock, Q8_0ActPanel8, Q8_KActBlock, Q8_KActPanel8, RowMajorBand,
 };
@@ -30,10 +30,10 @@ pub(super) fn simd_level() -> Level {
 pub(super) enum WeightSlice<'a> {
     Float(&'a [f32]),
     Q8(&'a [u8]),
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     RepackedQ8_0_8(&'a [u8]),
     Q4K(&'a [u8]),
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     RepackedQ4K8(&'a [u8]),
     Q6K(&'a [u8]),
 }
@@ -58,21 +58,21 @@ pub(super) struct PreparedBatch {
     panels16: Vec<[f32; 16]>,
     quads_ready: bool,
     panels16_ready: bool,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     act_q8_0: Vec<Q8_0ActBlock>,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     act_q8_0_panels8: Vec<Q8_0ActPanel8>,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     act_q8_k: Vec<Q8_KActBlock>,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     act_q8_k_panels8: Vec<Q8_KActPanel8>,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     q8_0_ready: bool,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     q8_0_panel_count: usize,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     q8_k_ready: bool,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     q8_k_panel_count: usize,
 }
 
@@ -189,7 +189,7 @@ impl PreparedBatch {
         if self.panels16.capacity() > p16_cap.saturating_mul(2) {
             self.panels16.shrink_to(p16_cap);
         }
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         {
             self.q8_0_ready = false;
             self.q8_0_panel_count = 0;
@@ -232,7 +232,7 @@ impl PreparedBatch {
         self.num_panels16 = batch.div_ceil(16);
         self.quads_ready = false;
         self.panels16_ready = false;
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         {
             self.q8_0_ready = false;
             self.q8_0_panel_count = 0;
@@ -951,7 +951,7 @@ fn single_rows_simd<S: Simd>(
                 *dst = single_q4_k_1row(simd, &data[off..off + row_bytes], input);
             }
         }
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
         WeightSlice::Q6K(data) => {
             let row_bytes = width / 256 * 210;
@@ -972,7 +972,7 @@ fn single_rows_simd<S: Simd>(
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn run_single_rows_quant<A>(
     data: &[u8],
     start_row: usize,
@@ -993,7 +993,7 @@ fn run_single_rows_quant<A>(
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Executes repacked 8-row quantized decode strips with optional 8-row tail alignment."
@@ -1030,7 +1030,7 @@ fn run_single_rows_repacked8<A>(
     }
 }
 
-#[cfg(all(test, windows, feature = "rust-qualification"))]
+#[cfg(all(test, windows, feature = "rust-service"))]
 fn run_single_rows_repacked_q4_k(
     caps: Arm64QuantCaps,
     data: &[u8],
@@ -1061,14 +1061,14 @@ fn run_single_rows_repacked_q4_k(
     );
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[inline(always)]
 fn eight_rows<T>(data: &[T], start_row: usize, stride: usize) -> [&[T]; 8] {
     let row0 = start_row * stride;
     std::array::from_fn(|r| &data[row0 + r * stride..row0 + (r + 1) * stride])
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 std::thread_local! {
     static DECODE_ACT_Q8_0: std::cell::RefCell<Vec<Q8_0ActBlock>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1076,7 +1076,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn with_decode_act_buffers<'a>(
     weights: impl IntoIterator<Item = WeightMatrix<'a>>,
     input: &[f32],
@@ -1120,7 +1120,7 @@ fn with_decode_act_buffers<'a>(
     });
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[inline(always)]
 const fn quant_row_align(data: WeightSlice<'_>) -> usize {
     match data {
@@ -1132,7 +1132,7 @@ const fn quant_row_align(data: WeightSlice<'_>) -> usize {
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn run_single_rows_quant8_strips<A>(
     data: &[u8],
     start_row: usize,
@@ -1168,7 +1168,7 @@ fn run_single_rows_quant8_strips<A>(
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn single_rows_quant_arm64(
     caps: Arm64QuantCaps,
     weights: WeightMatrix<'_>,
@@ -1265,7 +1265,7 @@ pub(super) fn multiply_single_into(
     workers: usize,
     out: &mut [f32],
 ) {
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
         let align = quant_row_align(weights.data);
         with_decode_act_buffers(
@@ -1292,14 +1292,14 @@ fn run_single_group_with_acts(
     input: &[f32],
     workers: usize,
     scratch: &mut Vec<f32>,
-    #[cfg(all(windows, feature = "rust-qualification"))] caps: Arm64QuantCaps,
-    #[cfg(all(windows, feature = "rust-qualification"))] act_q8_0: &[Q8_0ActBlock],
-    #[cfg(all(windows, feature = "rust-qualification"))] act_q8_k: &[Q8_KActBlock],
+    #[cfg(all(windows, feature = "rust-service"))] caps: Arm64QuantCaps,
+    #[cfg(all(windows, feature = "rust-service"))] act_q8_0: &[Q8_0ActBlock],
+    #[cfg(all(windows, feature = "rust-service"))] act_q8_k: &[Q8_KActBlock],
 ) {
     let level = simd_level();
     if workers <= 1 {
         for (weights, out) in targets.iter_mut() {
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             if !matches!(weights.data, WeightSlice::Float(_)) {
                 single_rows_quant_arm64(caps, *weights, 0, act_q8_0, act_q8_k, out);
                 continue;
@@ -1309,13 +1309,13 @@ fn run_single_group_with_acts(
         return;
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     let row_align = targets
         .iter()
         .map(|(w, _)| quant_row_align(w.data))
         .max()
         .unwrap_or(4);
-    #[cfg(not(all(windows, feature = "rust-qualification")))]
+    #[cfg(not(all(windows, feature = "rust-service")))]
     let row_align = 4_usize;
 
     let mut offsets = [0_usize; 4];
@@ -1344,7 +1344,7 @@ fn run_single_group_with_acts(
             }
             let local_row = lo - t_start;
             let dst = &mut slice[lo - chunk_start..hi - chunk_start];
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             if !matches!(matrices[t_idx].data, WeightSlice::Float(_)) {
                 single_rows_quant_arm64(caps, matrices[t_idx], local_row, act_q8_0, act_q8_k, dst);
                 continue;
@@ -1378,7 +1378,7 @@ pub(super) fn multiply_single_group_into(
         return;
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     if targets
         .iter()
         .any(|(w, _)| !matches!(w.data, WeightSlice::Float(_)))
@@ -1404,7 +1404,7 @@ pub(super) fn multiply_single_group_into(
         return;
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     run_single_group_with_acts(
         targets,
         input,
@@ -1414,7 +1414,7 @@ pub(super) fn multiply_single_group_into(
         &[],
         &[],
     );
-    #[cfg(not(all(windows, feature = "rust-qualification")))]
+    #[cfg(not(all(windows, feature = "rust-service")))]
     run_single_group_with_acts(targets, input, workers, scratch);
 }
 
@@ -1543,7 +1543,7 @@ fn batch_f32_1row<S: Simd>(
     }
 }
 
-#[cfg(not(all(windows, feature = "rust-qualification")))]
+#[cfg(not(all(windows, feature = "rust-service")))]
 fn batch_f32_nonfma_4x16_fallback(
     rows: [&[f32]; 4],
     act_panel: &[[f32; 16]],
@@ -1627,13 +1627,13 @@ fn batch_f32_panels16<S: Simd>(
                             &data[(r0 + 2) * width + k_base..(r0 + 2) * width + k_end],
                             &data[(r0 + 3) * width + k_base..(r0 + 3) * width + k_end],
                         ];
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         quant_kernels::gemm_f32_nonfma_4x16(
                             rows4,
                             panel_k,
                             &mut acc[s_local][p_local],
                         );
-                        #[cfg(not(all(windows, feature = "rust-qualification")))]
+                        #[cfg(not(all(windows, feature = "rust-service")))]
                         batch_f32_nonfma_4x16_fallback(rows4, panel_k, &mut acc[s_local][p_local]);
                     }
                 }
@@ -2263,7 +2263,7 @@ fn batch_rows_simd<S: Simd>(
                 );
             }
         }
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
         WeightSlice::Q6K(data) => {
             let row_bytes = width / 256 * 210;
@@ -2386,7 +2386,7 @@ fn scatter_quads_simd<S: Simd>(
     all_finite
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn activation_needs<'a>(weights: impl IntoIterator<Item = WeightMatrix<'a>>) -> (bool, bool) {
     let mut needs_q8_0 = false;
     let mut needs_q8_k = false;
@@ -2402,7 +2402,7 @@ fn activation_needs<'a>(weights: impl IntoIterator<Item = WeightMatrix<'a>>) -> 
     (needs_q8_0, needs_q8_k)
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Quantizes requested Q8_0/Q8_K activations directly into caller-owned reusable buffers."
@@ -2490,7 +2490,7 @@ fn quantize_batch_activations_flags(
     caps
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Shared panel-8 activation packing helper for both Q8_0 and Q8_K batch GEMM paths."
@@ -2528,7 +2528,7 @@ fn pack_act_panels8<B: Sync, P: Default + Clone + Send>(
     panel_count
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn quantize_batch_activations_into<'a>(
     prepared: &mut PreparedBatch,
     weights: impl IntoIterator<Item = WeightMatrix<'a>>,
@@ -2583,7 +2583,7 @@ fn quantize_batch_activations_into<'a>(
     caps
 }
 
-#[cfg(all(test, windows, feature = "rust-qualification"))]
+#[cfg(all(test, windows, feature = "rust-service"))]
 fn quantize_batch_activations<'a>(
     weights: impl IntoIterator<Item = WeightMatrix<'a>>,
     raw_input: &[f32],
@@ -2607,7 +2607,7 @@ fn quantize_batch_activations<'a>(
     (caps, act_q8_0, act_q8_k)
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Parameterizes Q8_0/Q4_K/Q6_K batched row quantization kernels without extra state structs."
@@ -2660,7 +2660,7 @@ fn run_batch_rows_quant<A>(
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "8-row I8MM GEMM kernel driver handles pre-packed panels, 8x8/8x4/8x2/8x1 tiles, and <8-row tails."
@@ -2743,7 +2743,7 @@ fn run_batch_rows_quant8<A>(
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Executes repacked 8-row quantized batched GEMM with optional pre-packed SMMLA panels and tail tiles."
@@ -2825,7 +2825,7 @@ fn run_batch_rows_repacked8<A>(
     }
 }
 
-#[cfg(all(test, windows, feature = "rust-qualification"))]
+#[cfg(all(test, windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Test wrapper exercising arbitrary row offsets on repacked Q4_K strips."
@@ -2875,7 +2875,7 @@ fn run_batch_rows_repacked_q4_k(
     );
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Dispatches ARM64 quantized batch kernels with optional pre-packed Q8_0 and Q8_K SMMLA panels."
@@ -3323,13 +3323,13 @@ fn add_bias_and_check_finite_simd<S: Simd>(
     all_finite
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 struct TargetBandPlan {
     cols: Vec<usize>,
     workers: Vec<usize>,
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn plan_group_band_buckets(
     outputs: &[usize],
     row_align: usize,
@@ -3382,7 +3382,7 @@ fn plan_group_band_buckets(
     (target_workers, plans)
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn aligned_band_cols(output: usize, workers: usize, align: usize) -> Vec<usize> {
     if output == 0 {
         return Vec::new();
@@ -3407,7 +3407,7 @@ fn aligned_band_cols(output: usize, workers: usize, align: usize) -> Vec<usize> 
     cols
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Executes quantized 8-row/4-row/1-row GEMMs directly into a disjoint RowMajorBand with optional fused bias."
@@ -3542,7 +3542,7 @@ fn run_band_8row_quant<A>(
     all_finite
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Executes repacked 8-row quantized band GEMM directly into a disjoint RowMajorBand."
@@ -3645,7 +3645,7 @@ fn run_band_repacked8_quant<A>(
     all_finite
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Executes quantized GEMM directly into a disjoint RowMajorBand with fused bias and finiteness check."
@@ -3892,7 +3892,7 @@ pub(super) fn multiply_batch_prepared_biased_into(
         return true;
     }
     let level = simd_level();
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
         if batch == 1 {
             multiply_single_into(weights, raw_input, workers, out);
@@ -4005,7 +4005,7 @@ pub(super) fn multiply_batch_channel_major_into(
     if batch == 0 || output == 0 {
         return;
     }
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
         if batch == 1 {
             multiply_single_into(weights, raw_input, workers, out);
@@ -4224,7 +4224,7 @@ pub(super) fn multiply_batch_group_biased_into(
         targets.get(3).and_then(|t| t.1),
     ];
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     {
         let all_quant = targets
             .iter()
@@ -6205,7 +6205,7 @@ pub(super) fn multiply_single_argmax(
     if weights.output == 0 || input.len() != weights.input {
         return None;
     }
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     if !matches!(weights.data, WeightSlice::Float(_)) {
         let align = match weights.data {
             WeightSlice::Q8(_) | WeightSlice::RepackedQ8_0_8(_)
@@ -6281,7 +6281,7 @@ mod tests {
                         input,
                     );
                 }
-                #[cfg(all(windows, feature = "rust-qualification"))]
+                #[cfg(all(windows, feature = "rust-service"))]
                 WeightSlice::RepackedQ4K8(_) | WeightSlice::RepackedQ8_0_8(_) => {}
                 WeightSlice::Q6K(data) => {
                     let row_bytes = weights.input / 256 * 210;
@@ -6295,7 +6295,7 @@ mod tests {
         output
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     fn scalar_q8_x_q8_reference(weights: WeightMatrix<'_>, input: &[f32]) -> Vec<f32> {
         let WeightSlice::Q8(data) = weights.data else {
             return scalar_multiply_reference(weights, input);
@@ -6408,7 +6408,7 @@ mod tests {
                 }
                 let expected_bits_full: Vec<u32> =
                     expected_full.iter().map(|v| v.to_bits()).collect();
-                #[cfg(all(windows, feature = "rust-qualification"))]
+                #[cfg(all(windows, feature = "rust-service"))]
                 let q8_ref_bits_full: Vec<u32> = if is_q8 {
                     let mut q8_ref = Vec::with_capacity(max_batch * output);
                     for pos in 0..max_batch {
@@ -6441,7 +6441,7 @@ mod tests {
 
                 for batch in [1_usize, 2, 3, 4, 5, 7, 8, 9, 15, 16, max_batch] {
                     let raw_input = &raw_input_full[..batch * input];
-                    #[cfg(all(windows, feature = "rust-qualification"))]
+                    #[cfg(all(windows, feature = "rust-service"))]
                     let expected = &expected_full[..batch * output];
                     let expected_bits = &expected_bits_full[..batch * output];
                     let mut worker1_batch_bits: Option<Vec<u32>> = None;
@@ -6473,13 +6473,13 @@ mod tests {
                             batch_bits[..],
                             "single vs batch q8={is_q8} out={output} batch={batch} workers={workers}"
                         );
-                        #[cfg(not(all(windows, feature = "rust-qualification")))]
+                        #[cfg(not(all(windows, feature = "rust-service")))]
                         assert_eq!(
                             batch_bits.as_slice(),
                             expected_bits,
                             "exact bits q8={is_q8} out={output} batch={batch} workers={workers}"
                         );
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         if !is_q8 {
                             assert_eq!(
                                 batch_bits.as_slice(),
@@ -6835,7 +6835,7 @@ mod tests {
                         exp_batch
                             .extend_from_slice(&full_exp[t * MAX_ROWS..t * MAX_ROWS + out_rows]);
                     }
-                    #[cfg(not(all(windows, feature = "rust-qualification")))]
+                    #[cfg(not(all(windows, feature = "rust-service")))]
                     let exp_bits: Vec<u32> = exp_batch.iter().map(|v| v.to_bits()).collect();
                     let mut prev_bits: Option<Vec<u32>> = None;
                     let worker_list: &[usize] =
@@ -6868,12 +6868,12 @@ mod tests {
                         } else {
                             prev_bits = Some(got_bits.clone());
                         }
-                        #[cfg(not(all(windows, feature = "rust-qualification")))]
+                        #[cfg(not(all(windows, feature = "rust-service")))]
                         assert_eq!(
                             got_bits, exp_bits,
                             "exact SIMD bits {name} out={out_rows} batch={batch} workers={workers}"
                         );
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         for (&g, &w) in got.iter().zip(&exp_batch) {
                             let tol = 2.0_f32.max(w.abs() * 0.03);
                             assert!(
@@ -6887,7 +6887,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn parallel_quantize_batch_activations_matches_serial_bits() {
         let batch = 19_usize;
@@ -6948,7 +6948,7 @@ mod tests {
         assert_eq!(outer, [1.0_f32; 4]);
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn repacked_q4_k_single_batch_and_groups_match_raw_q4_k_bits() -> io::Result<()> {
         let input = 512_usize;
@@ -7331,10 +7331,10 @@ mod tests {
                     .collect();
                 let mut full_exp_single = Vec::with_capacity(MAX_Q8_BATCH * output);
                 for t in 0..MAX_Q8_BATCH {
-                    #[cfg(all(windows, feature = "rust-qualification"))]
+                    #[cfg(all(windows, feature = "rust-service"))]
                     let row_buf =
                         scalar_q8_x_q8_reference(wm, &full_raw_in[t * input..(t + 1) * input]);
-                    #[cfg(not(all(windows, feature = "rust-qualification")))]
+                    #[cfg(not(all(windows, feature = "rust-service")))]
                     let row_buf =
                         scalar_multiply_reference(wm, &full_raw_in[t * input..(t + 1) * input]);
                     full_exp_single.extend_from_slice(&row_buf);
@@ -7364,7 +7364,7 @@ mod tests {
                             &mut scratch,
                             &mut batch_out,
                         );
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         assert_eq!(
                             prepared.quads_capacity(),
                             0,
@@ -7386,7 +7386,7 @@ mod tests {
                             &mut scratch,
                             &mut ch_out,
                         );
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         assert_eq!(prepared.quads_capacity(), 0);
                         assert_eq!(
                             ch_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
@@ -7404,7 +7404,7 @@ mod tests {
                             workers,
                             &mut scratch,
                         );
-                        #[cfg(all(windows, feature = "rust-qualification"))]
+                        #[cfg(all(windows, feature = "rust-service"))]
                         assert_eq!(prepared.quads_capacity(), 0);
                         assert_eq!(
                             grp_a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
@@ -7853,7 +7853,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn repacked_q8_0_8_matches_raw_q8_0_decode_prefill_and_argmax_bit_exact() -> io::Result<()> {
         let input = 256_usize;
@@ -8010,7 +8010,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn multiply_batch_group_bucket_partition_balances_x1_x2_qkv_zero_ulp() -> io::Result<()> {
         // 1. Check bucket partition spread <= row_align on X1 (10) & X2 (16) decoder & encoder QKV.
@@ -8169,7 +8169,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn reduce_argmax_parallel_16_row_align_consistent_across_workers() -> io::Result<()> {
         let input = 64_usize;

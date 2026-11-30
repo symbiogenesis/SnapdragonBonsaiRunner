@@ -2105,7 +2105,7 @@ mod wave5_tests {
         Ok(())
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn encoder_new_repacks_aligned_q8_projections() -> io::Result<()> {
         let cfg = Config {

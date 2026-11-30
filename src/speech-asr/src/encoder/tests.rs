@@ -610,7 +610,7 @@ fn rust_asr_encoder_simd_gelu_and_windowed_attention_parity() -> io::Result<()> 
     Ok(())
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[test]
 fn rust_asr_encoder_repacks_aligned_q4_k_projections() -> io::Result<()> {
     fn make_q4_k_linear(input: usize, output: usize, seed: usize) -> io::Result<Linear> {

@@ -57,7 +57,7 @@ fn finite(values: &[f32]) -> io::Result<()> {
 /// Borrowed owned-or-mmap byte backing for quantized projections.
 pub(super) enum WeightBytes {
     Owned(Vec<u8>),
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     Mapped {
         _mapping: Arc<bonsai_windows_process::MappedFile>,
         offset: usize,
@@ -69,7 +69,7 @@ impl WeightBytes {
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Owned(bytes) => bytes.as_slice(),
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             Self::Mapped {
                 _mapping,
                 offset,
@@ -90,10 +90,10 @@ pub struct Projection {
 enum Storage {
     Float(Vec<f32>),
     Q8(WeightBytes),
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     RepackedQ8_0_8(Vec<u8>),
     Q4K(WeightBytes),
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     RepackedQ4K8(Vec<u8>),
     Q6K(WeightBytes),
 }
@@ -265,7 +265,7 @@ impl Projection {
         )
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) fn q8_repacked_bytes(
         input: usize,
         output: usize,
@@ -279,7 +279,7 @@ impl Projection {
         )
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) fn q8_parallel_repacked_bytes(
         input: usize,
         output: usize,
@@ -288,7 +288,7 @@ impl Projection {
         Self::q8_bytes_with_repack(input, output, data, repack_q8_0_parallel)
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     fn q8_bytes_with_repack(
         input: usize,
         output: usize,
@@ -374,7 +374,7 @@ impl Projection {
                 let row_bytes = self.input / 256 * 144;
                 packed::decode_q4_k_row(&bytes[row * row_bytes..(row + 1) * row_bytes], output);
             }
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             Storage::RepackedQ4K8(repacked) => {
                 const BLOCK_BYTES: usize =
                     bonsai_windows_process::quant_kernels::Q4_K_REPACK8_BLOCK_BYTES;
@@ -418,7 +418,7 @@ impl Projection {
                     }
                 }
             }
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             Storage::RepackedQ8_0_8(repacked) => {
                 const BLOCK_BYTES: usize =
                     bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES;
@@ -454,7 +454,7 @@ impl Projection {
     /// Repack eligible `Q8_0` linear projection matrices (`input % 32 == 0`,
     /// `output % 8 == 0`) into 8-row strips tuned for ARM64 `SDOT` / `I8MM` kernels.
     pub(super) fn repack_q8_0_if_aligned(&mut self) {
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         {
             if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
                 return;
@@ -465,7 +465,7 @@ impl Projection {
 
     /// Repack buffered `Q8_0` embeddings across `row_workers` strip chunks.
     fn repack_owned_q8_0_parallel(&mut self) {
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         {
             // The mapped loader already attempts repacking during admission.
             if let Storage::Q8(WeightBytes::Owned(raw)) = &self.data
@@ -477,7 +477,7 @@ impl Projection {
         }
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) fn repack_q8_0_if_aligned_unchecked(&mut self) {
         if !self.output.is_multiple_of(8) || !self.input.is_multiple_of(32) {
             return;
@@ -497,7 +497,7 @@ impl Projection {
     /// Repack eligible `Q4_K` linear projection matrices (`input % 256 == 0`,
     /// `output % 8 == 0`) into 8-row strips tuned for ARM64 `SDOT` / `I8MM` kernels.
     pub(super) fn repack_q4_k_if_aligned(&mut self) {
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         {
             if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
                 return;
@@ -506,7 +506,7 @@ impl Projection {
         }
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) fn repack_q4_k_if_aligned_unchecked(&mut self) {
         if !self.output.is_multiple_of(8) || !self.input.is_multiple_of(256) {
             return;
@@ -523,22 +523,22 @@ impl Projection {
         }
     }
 
-    #[cfg(all(test, windows, feature = "rust-qualification"))]
+    #[cfg(all(test, windows, feature = "rust-service"))]
     pub(super) const fn is_raw_q8_0(&self) -> bool {
         matches!(self.data, Storage::Q8(_))
     }
 
-    #[cfg(all(test, windows, feature = "rust-qualification"))]
+    #[cfg(all(test, windows, feature = "rust-service"))]
     pub(super) const fn is_repacked_q8_0_8(&self) -> bool {
         matches!(self.data, Storage::RepackedQ8_0_8(_))
     }
 
-    #[cfg(all(test, windows, feature = "rust-qualification"))]
+    #[cfg(all(test, windows, feature = "rust-service"))]
     pub(super) const fn is_raw_q4_k(&self) -> bool {
         matches!(self.data, Storage::Q4K(_))
     }
 
-    #[cfg(all(test, windows, feature = "rust-qualification"))]
+    #[cfg(all(test, windows, feature = "rust-service"))]
     pub(super) const fn is_repacked_q4_k(&self) -> bool {
         matches!(self.data, Storage::RepackedQ4K8(_))
     }
@@ -547,10 +547,10 @@ impl Projection {
         let data = match &self.data {
             Storage::Float(values) => WeightSlice::Float(values),
             Storage::Q8(bytes) => WeightSlice::Q8(bytes.as_slice()),
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             Storage::RepackedQ8_0_8(bytes) => WeightSlice::RepackedQ8_0_8(bytes.as_slice()),
             Storage::Q4K(bytes) => WeightSlice::Q4K(bytes.as_slice()),
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             Storage::RepackedQ4K8(bytes) => WeightSlice::RepackedQ4K8(bytes.as_slice()),
             Storage::Q6K(bytes) => WeightSlice::Q6K(bytes.as_slice()),
         };
@@ -868,7 +868,7 @@ impl Projection {
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn repack_q8_0_parallel(src: &[u8], input: usize, output: usize) -> Option<Vec<u8>> {
     use bonsai_windows_process::quant_kernels;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3678,7 +3678,7 @@ mod gqa_attention_tests {
     }
 }
 
-#[cfg(all(test, windows, feature = "rust-qualification"))]
+#[cfg(all(test, windows, feature = "rust-service"))]
 mod repacked_q8_tests {
     use super::*;
 

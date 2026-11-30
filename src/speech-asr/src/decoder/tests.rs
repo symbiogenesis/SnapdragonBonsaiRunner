@@ -646,7 +646,7 @@ fn rust_asr_decoder_incremental_prefill_matches_full_prefill_and_rolls_back() ->
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 #[test]
 fn rust_asr_decoder_repacks_aligned_block_and_embedding_q4_k() -> io::Result<()> {
     fn make_q4_k(input: usize, output: usize, seed: usize) -> io::Result<Projection> {

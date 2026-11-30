@@ -45,25 +45,17 @@ pub(super) fn select_asr_threads(
     Ok((decode, batch))
 }
 
-#[cfg(any(feature = "native-engine", test))]
-pub(super) fn select_native_threads(requested: Option<usize>, available: usize) -> io::Result<i32> {
-    let (decode, _) = select_asr_threads(requested, available)?;
-    i32::try_from(decode).map_err(|_| invalid_threads())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MAX_THREADS, MAX_WORKERS, select_asr_threads, select_native_threads};
+    use super::{MAX_THREADS, MAX_WORKERS, select_asr_threads};
     use std::io;
 
     #[test]
     fn asr_thread_budget_matches_x1_x2_defaults_and_bounds() -> io::Result<()> {
         // 12-core Snapdragon X Elite -> 8 decode (2 Oryon clusters), 10 batch (12 - 2).
         assert_eq!(select_asr_threads(None, 12)?, (8, 10));
-        assert_eq!(select_native_threads(None, 12)?, 8);
         // 18-core Snapdragon X2 Elite Extreme -> 8 decode, 16 batch (18 - 2).
         assert_eq!(select_asr_threads(None, 18)?, (8, 16));
-        assert_eq!(select_native_threads(None, 18)?, 8);
         // Clamped extremes.
         assert_eq!(select_asr_threads(None, 0)?, (1, 1));
         assert_eq!(select_asr_threads(None, 3)?, (1, 1));
@@ -71,20 +63,10 @@ mod tests {
         // Explicit override pins both stages symmetrically, including serial control `1`.
         for count in [1, 4, 8, 12, MAX_THREADS] {
             assert_eq!(select_asr_threads(Some(count), 12)?, (count, count));
-            assert_eq!(
-                usize::try_from(select_native_threads(Some(count), 12)?).ok(),
-                Some(count)
-            );
         }
         for invalid in [0, MAX_THREADS + 1, usize::MAX] {
             assert_eq!(
                 select_asr_threads(Some(invalid), 12)
-                    .err()
-                    .map(|error| error.kind()),
-                Some(io::ErrorKind::InvalidInput)
-            );
-            assert_eq!(
-                select_native_threads(Some(invalid), 12)
                     .err()
                     .map(|error| error.kind()),
                 Some(io::ErrorKind::InvalidInput)

@@ -62,7 +62,7 @@ fn projection_dims(index: &AsrGgufIndex, name: &str) -> io::Result<(usize, usize
     Ok((input, output, tensor.kind))
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 fn mapped_tensor_range(
     tensor: &super::TensorEntry,
     mapping_len: usize,
@@ -76,7 +76,7 @@ fn mapped_tensor_range(
     Ok((offset, len))
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
     count: usize,
     cancel: &mut Cancel,
@@ -219,7 +219,7 @@ pub(super) struct Loader<'a, R> {
     pub(super) index: &'a AsrGgufIndex,
     pub(super) source: &'a mut R,
     pub(super) remaining: u64,
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) mapping: Option<&'a std::sync::Arc<bonsai_windows_process::MappedFile>>,
 }
 
@@ -233,12 +233,12 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             index,
             source,
             remaining,
-            #[cfg(all(windows, feature = "rust-qualification"))]
+            #[cfg(all(windows, feature = "rust-service"))]
             mapping: None,
         }
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     pub(super) const fn new_mapped(
         index: &'a AsrGgufIndex,
         source: &'a mut R,
@@ -303,7 +303,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         name: &str,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<(u32, WeightBytes)> {
-        #[cfg(all(windows, feature = "rust-qualification"))]
+        #[cfg(all(windows, feature = "rust-service"))]
         if let Some(mapping) = self.mapping {
             let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
             self.remaining = self
@@ -443,13 +443,13 @@ fn decode_f16(bits: u16) -> io::Result<f32> {
     Ok(value)
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 pub(super) struct MappedSliceLoader<'a> {
     index: &'a AsrGgufIndex,
     mapping: &'a std::sync::Arc<bonsai_windows_process::MappedFile>,
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 impl<'a> MappedSliceLoader<'a> {
     pub(super) const fn new(
         index: &'a AsrGgufIndex,
@@ -550,7 +550,7 @@ impl<'a> MappedSliceLoader<'a> {
     }
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 impl BlockLoader for &MappedSliceLoader<'_> {
     fn vector(&mut self, name: &str) -> io::Result<Vec<f32>> {
         MappedSliceLoader::vector(self, name)
@@ -600,7 +600,7 @@ pub(super) fn load<R: Read + Seek>(
     Model::new(config, embedding, blocks, output_norm)
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 pub(super) fn load_mapped(
     index: &AsrGgufIndex,
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
@@ -926,7 +926,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(all(windows, feature = "rust-qualification"))]
+    #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn load_mapped_blocks_obeys_cooperative_cancellation() {
         let mut checks = 0_usize;

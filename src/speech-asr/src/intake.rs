@@ -147,7 +147,7 @@ fn map_index_value(entry: bonsai_gguf::IndexValue) -> AsrMetadataValue {
     }
 }
 
-#[cfg(any(feature = "native-engine", test))]
+#[cfg(test)]
 pub(super) fn validate(source: &mut (impl Read + Seek), length: u64) -> io::Result<()> {
     model::validate(&read_index(source, length, &mut || false)?)
 }
@@ -232,7 +232,7 @@ pub(super) fn tokenizer(
     load_tokenizer(&mut index, cancel)
 }
 
-#[cfg(not(all(windows, feature = "rust-qualification")))]
+#[cfg(not(all(windows, feature = "rust-service")))]
 pub(super) fn load_artifacts(
     source: &mut (impl Read + Seek),
     length: u64,
@@ -256,7 +256,7 @@ pub(super) fn load_artifacts(
     Ok((tokenizer, prompt_tokens, encoder, frontend, decoder))
 }
 
-#[cfg(all(windows, feature = "rust-qualification"))]
+#[cfg(all(windows, feature = "rust-service"))]
 pub(super) fn load_artifacts_mapped(
     mapping: &std::sync::Arc<bonsai_windows_process::MappedFile>,
     precision: crate::decoder::CachePrecision,
