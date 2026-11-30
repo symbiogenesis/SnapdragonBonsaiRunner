@@ -489,10 +489,12 @@ Each launch verifies file contents with retained read-only handles. Runner
 maps files from `4 MiB`, with buffered fallback for smaller or unmappable
 inputs. For files from `64 MiB`, one scoped worker calls `PrefetchVirtualMemory`
 on the next `16 MiB` window while the caller updates a single ordered CNG
-SHA-256 digest for the current window. Hash updates retain the `4 MiB`
-cancellation checkpoints. The verifier joins any in-flight prefetch before
-returning or releasing the mapped view. Cold and unchanged X1 startup benefit
-remains to be measured.
+SHA-256 digest for the current window. A single pending hint lets hash updates
+and their `4 MiB` cancellation checkpoints proceed while the worker is busy.
+Mapped reads supply any bytes the worker has yet to prefetch. The verifier
+discards pending hints at completion and joins any in-flight prefetch before
+releasing the mapped view. Cold and unchanged X1 startup benefit remains to be
+measured.
 In `prism-inference` `main` (pending release repin and X1/X2 device qualification),
 `bonsai-gguf` and `bonsai-native-hash` likewise map `>= 4 MiB` GGUF files zero-copy
 (`MappedSlice`) with `16 MiB` `PrefetchVirtualMemory`, `4 MiB` chunked CNG
