@@ -240,6 +240,8 @@ adoption decisions without displacing native daily-use acceptance.
   Verify exact large-file digest and short-tail coverage, mapped/buffered fallback,
   cancellation with an in-flight hint and a full hint queue, and matched-power
   startup cost on the same runtime, model and launch profile.
+  Exercise peer-triggered model hash cancellation for runtime, adapter and
+  projector rejection, including the reported peer failure and worker joins.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -381,6 +383,8 @@ adoption decisions without displacing native daily-use acceptance.
   font changes, including one oversized selectable message and deferred layouts.
   Exercise retained plain-source blocks during unavailable or size-limited
   Markdown formatting, including split CRLF, active Find and parser recovery.
+  Verify the single-pass Find segment lookup across mapped text, unmapped
+  text and images, with unchanged underline, anchor and queued-scroll results.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -419,9 +423,10 @@ adoption decisions without displacing native daily-use acceptance.
   representative warm operations, with the 1% warm-operation target, identical
   inputs, independent correctness and eligible power conditions. Source work/
   allocation controls and removed duplicate probes alone provide no timing verdict.
-  Include batched broker-pipe frames for long canonical count and generation
-  requests. Verify wire parity, queue bounds, backpressure, flush and reset, and
-  measure transfer to the start of prefill with matched X1 power.
+  Include directly written broker-pipe frame batches for long canonical count
+  and generation requests. Verify wire parity, queue bounds, backpressure,
+  buffer reuse, flush and reset. Measure transfer to the start of prefill with
+  matched X1 power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -637,9 +642,11 @@ adoption decisions without displacing native daily-use acceptance.
   parallel copy/residual, `speech-asr` Conv2d stem & lazy `PreparedBatch`, and
   `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
   paired TTS GQA value-row tile with ARM64 and fallback bit parity, including
-  signed zero and uneven tails. Measure X1 first audio and streaming supply
-  gaps with matched power. Complete compiled CI, actual-model
-  `fp64`/teacher-forced/WER/listening and X1/X2 device gates before promotion.
+  signed zero and uneven tails. Qualify reused stochastic weights and
+  cumulative draw boundaries against the captured sampler controls. Measure X1
+  first audio and streaming supply gaps with matched power. Complete compiled CI,
+  actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
+  promotion.
 - [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
