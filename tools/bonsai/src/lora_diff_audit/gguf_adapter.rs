@@ -967,17 +967,20 @@ fn parse_gguf_header(
     let mut by_base: BTreeMap<String, (Option<ParsedTensorDesc>, Option<ParsedTensorDesc>)> =
         BTreeMap::new();
     for t in parsed_tensors {
-        if let Some(base) = t.name.strip_suffix(".lora_a") {
-            let entry = by_base.entry(base.to_owned()).or_insert((None, None));
-            entry.0 = Some(t);
-        } else if let Some(base) = t.name.strip_suffix(".lora_b") {
-            let entry = by_base.entry(base.to_owned()).or_insert((None, None));
-            entry.1 = Some(t);
-        } else {
+        let Some((base, factor @ ("lora_a" | "lora_b"))) = t.name.rsplit_once('.') else {
             return Err(format!(
                 "Unsupported adapter tensor suffix on '{}'.",
                 t.name
             ));
+        };
+        let pair = match by_base.get_mut(base) {
+            Some(pair) => pair,
+            None => by_base.entry(base.to_owned()).or_default(),
+        };
+        if factor == "lora_a" {
+            pair.0 = Some(t);
+        } else {
+            pair.1 = Some(t);
         }
     }
 
