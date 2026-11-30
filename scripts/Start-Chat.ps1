@@ -6,7 +6,8 @@ Launches native chat with the Rust inference engine development default.
 .DESCRIPTION
 Automatically builds or refreshes bonsai-tools from this checkout when -ToolPath
 and BONSAI_TOOLS_PATH are omitted, then launches native chat. Rust owns startup
-and application policy.
+and application policy. -AsrPath uses a trusted, prebuilt ARM64 ASR companion
+and skips building ASR locally.
 .EXAMPLE
 ./scripts/Start-Chat.ps1
 .EXAMPLE
@@ -51,7 +52,8 @@ param(
     [string]$GraphicsBackend,
     [switch]$ForceBuild,
     [string]$DataDirectory,
-    [string]$ToolPath = $env:BONSAI_TOOLS_PATH
+    [string]$ToolPath = $env:BONSAI_TOOLS_PATH,
+    [string]$AsrPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -182,6 +184,7 @@ try {
 
     $launchArguments = @('chat', '--repository-root', $repoRoot)
     if ($DataDirectory) { $launchArguments += @('--data-directory', $DataDirectory) }
+    if ($AsrPath) { $launchArguments += @('--asr-path', $AsrPath) }
     if ($ForceBuild) { $launchArguments += '--force-build' }
     if ($NativeEngine) { $launchArguments += '--native-engine' }
     if ($RequireBrokerPipe) { $launchArguments += '--require-broker-pipe' }
