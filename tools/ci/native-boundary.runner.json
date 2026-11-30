@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "fe5eff983b1a32006241d39a5b6f3959d010220f",
+  "sourceRevision": "08aec53f867fe4a19b9251bda03c88e2c7d3ee81",
   "exclusions": [
     {
       "path": ".git",
@@ -87,14 +87,14 @@
     },
     {
       "path": ".github/actions/check-rust/action.yml",
-      "bytes": 10288,
-      "sha256": "ad4af2eb4eac7af1a1cccb9697c99068e58f9a7f30c3d928091e92e7186eb71b",
+      "bytes": 7996,
+      "sha256": "e72ea5f7e5ced9f883df904c1cca949c596a9911eb854caf19f7d832a7dc9543",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 22031,
-      "sha256": "ceb4c62affb6c4abc8918d941f1ca9924d7d6f8df985b970c2e276f5b249ed49",
+      "bytes": 26268,
+      "sha256": "5f46c144eda41efc42ba89dee69130956438859c821f20987f3ba5f6b3fa1a4b",
       "family": "compiler-provisioning"
     },
     {
@@ -111,8 +111,8 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 130963,
-      "sha256": "77bcc8b6afab777053717ec2a9c7397e77faf6eedd37102f594364604fd2d1c5",
+      "bytes": 130985,
+      "sha256": "de4739f622dd67f88a8ac459e5463d3f95b8cade2ea65c21dcdf118fdc9ca397",
       "family": "native-asr"
     },
     {
@@ -135,8 +135,8 @@
     },
     {
       "path": "src/cpu-policy/src/lib.rs",
-      "bytes": 36042,
-      "sha256": "3f9bd7c7f5fb7812caf6b6da2997bc469b21c21184df15083b2cc79061d0cb12",
+      "bytes": 36152,
+      "sha256": "962fc773e36c79ad7568a2e29ae10b8628ee2512f1b3f0d1ce967d6150e582c4",
       "family": "msvc-unwind"
     },
     {
@@ -177,8 +177,8 @@
     },
     {
       "path": "tools/bonsai/src/build_tools/capture.rs",
-      "bytes": 8756,
-      "sha256": "08334c2873cad5d78d8a1d82cc22cb41e3e09671f2cfd60f61a55e0e8925fe03",
+      "bytes": 8746,
+      "sha256": "eb22bbf207b3e02075280f156c450f48ec60a5a57490f7258be7a6f9221842d9",
       "family": "compiler-provisioning"
     },
     {
