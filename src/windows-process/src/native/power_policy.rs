@@ -1,6 +1,7 @@
 //! Read-only power-policy observations through documented Windows APIs.
 
 use std::ffi::c_void;
+use std::mem::offset_of;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use std::{io, ptr};
@@ -210,15 +211,16 @@ unsafe extern "system" fn energy_saver_notified(
         return ERROR_INVALID_PARAMETER;
     }
     let header = setting.cast::<POWERBROADCAST_SETTING>();
-    // SAFETY: The notification API supplies a POWERBROADCAST_SETTING header
-    // for this callback. Read only the fixed fields until validating the payload.
-    let (guid, length) = unsafe { ((*header).PowerSetting, (*header).DataLength) };
+    // SAFETY: The notification API supplies a POWERBROADCAST_SETTING header.
+    let guid = unsafe { (*header).PowerSetting };
+    // SAFETY: DataLength belongs to the same fixed header.
+    let length = unsafe { (*header).DataLength };
     let expected = GUID_ENERGY_SAVER_STATUS;
     if guid.data1 != expected.data1
         || guid.data2 != expected.data2
         || guid.data3 != expected.data3
         || guid.data4 != expected.data4
-        || length != size_of::<u32>() as u32
+        || usize::try_from(length).ok() != Some(size_of::<u32>())
     {
         return ERROR_INVALID_PARAMETER;
     }
@@ -226,7 +228,7 @@ unsafe extern "system" fn energy_saver_notified(
     // array. Address it through the original buffer, beyond the binding's u8[1].
     let value = unsafe {
         setting
-            .byte_add(offset_of!(POWERBROADCAST_SETTING, Data))
+            .wrapping_byte_add(offset_of!(POWERBROADCAST_SETTING, Data))
             .cast::<u32>()
             .read_unaligned()
     };
@@ -264,10 +266,10 @@ pub(crate) fn energy_saver_status() -> io::Result<EnergySaverStatus> {
             Ok(Some((registration, parameters)))
         },
         |(registration, parameters)| {
+            let handle = registration.as_ptr().addr().cast_signed();
             // SAFETY: This is the exact success handle returned for these
             // still-live subscription parameters and is unregistered once.
-            let result =
-                unsafe { PowerSettingUnregisterNotification(registration.as_ptr() as isize) };
+            let result = unsafe { PowerSettingUnregisterNotification(handle) };
             if result != ERROR_SUCCESS {
                 let _ = Box::leak(parameters);
                 return Err(io::Error::from_raw_os_error(result.cast_signed()));
