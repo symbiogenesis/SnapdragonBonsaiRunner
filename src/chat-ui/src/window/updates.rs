@@ -279,6 +279,31 @@ impl Drop for UpdateScratch {
     }
 }
 
+#[derive(Debug)]
+struct UnconfirmedCleanup(String);
+
+impl std::fmt::Display for UnconfirmedCleanup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Application update process cleanup could not be confirmed. {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnconfirmedCleanup {}
+
+fn unconfirmed_cleanup(detail: impl Into<String>) -> io::Error {
+    io::Error::other(UnconfirmedCleanup(detail.into()))
+}
+
+fn cleanup_unconfirmed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<UnconfirmedCleanup>())
+}
+
 struct Process<'a> {
     inner: Option<OwnedProcess>,
     scratch: &'a UpdateScratch,
@@ -417,6 +442,9 @@ fn execute(
         Err(error) => {
             if bonsai_windows_process::process_start_cleanup_unconfirmed(&error) {
                 scratch.set_cleanup_allowed(false);
+                return Err(unconfirmed_cleanup(format!(
+                    "Close Swift before trying another update. {error}"
+                )));
             }
             return Err(error);
         }
@@ -453,9 +481,7 @@ fn execute(
         }
     })();
     child.stop(Duration::from_secs(3)).map_err(|error| {
-        io::Error::other(format!(
-            "Application update process cleanup could not be confirmed. Close Swift before trying another update. {error}"
-        ))
+        unconfirmed_cleanup(format!("Close Swift before trying another update. {error}"))
     })?;
     let code = outcome?;
     if code != 0 {
@@ -533,21 +559,15 @@ impl Task {
             .take()
             .is_some_and(|worker| worker.join().is_err())
         {
-            return Err(io::Error::other(
-                "Application update process cleanup could not be confirmed. The update worker panicked during cancellation.",
+            return Err(unconfirmed_cleanup(
+                "The update worker panicked during cancellation.",
             ));
         }
         match self.incoming.try_recv() {
-            Ok(Err(error))
-                if error
-                    .to_string()
-                    .contains("Application update process cleanup could not be confirmed.") =>
-            {
-                Err(error)
-            }
+            Ok(Err(error)) if cleanup_unconfirmed(&error) => Err(error),
             Ok(_) => Ok(()),
-            Err(_) => Err(io::Error::other(
-                "Application update process cleanup could not be confirmed. The cancelled update worker returned no result.",
+            Err(_) => Err(unconfirmed_cleanup(
+                "The cancelled update worker returned no result.",
             )),
         }
     }
@@ -582,10 +602,26 @@ impl InstallReadiness {
     }
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Downloaded bytes, confirmation, model teardown and the queued installer retain separate state."
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Approval {
+    Idle,
+    Confirming,
+    Approved,
+    WaitingForStop,
+    Queued,
+}
+
+#[cfg(test)]
+impl Approval {
+    fn is_approved(self) -> bool {
+        matches!(self, Self::Approved | Self::WaitingForStop | Self::Queued)
+    }
+
+    fn is_waiting_for_stop(self) -> bool {
+        self == Self::WaitingForStop
+    }
+}
+
 pub(super) struct Updates {
     installation: Installation,
     task: Option<Task>,
@@ -593,10 +629,7 @@ pub(super) struct Updates {
     version: Option<String>,
     release_identity: Option<String>,
     downloaded: bool,
-    queued: bool,
-    confirming: bool,
-    confirmed: bool,
-    waiting_for_stop: bool,
+    approval: Approval,
     cleanup_unconfirmed: bool,
     notified: bool,
     deferred: bool,
@@ -623,10 +656,7 @@ impl Updates {
             version: None,
             release_identity: None,
             downloaded: false,
-            queued: false,
-            confirming: false,
-            confirmed: false,
-            waiting_for_stop: false,
+            approval: Approval::Idle,
             cleanup_unconfirmed: false,
             notified: false,
             deferred: false,
@@ -649,8 +679,7 @@ impl Updates {
     }
 
     pub(super) fn installing(&self) -> bool {
-        self.waiting_for_stop
-            || self.queued
+        matches!(self.approval, Approval::WaitingForStop | Approval::Queued)
             || self
                 .task
                 .as_ref()
@@ -672,8 +701,7 @@ impl Updates {
             && (!self.installation.portable || self.release_identity == result.release_identity);
         self.downloaded = self.downloaded && same;
         if !same {
-            self.confirming = false;
-            self.confirmed = false;
+            self.approval = Approval::Idle;
             self.notified = false;
             self.deferred = false;
         }
@@ -696,14 +724,13 @@ impl Updates {
     }
 
     fn start_operation(&mut self, operation: Operation, manual: bool, background: bool) {
-        if self.task.is_some() || self.queued || self.cleanup_unconfirmed {
+        if self.task.is_some() || self.approval == Approval::Queued || self.cleanup_unconfirmed {
             return;
         }
-        self.confirming = false;
         self.error = None;
         self.error_offline = false;
         if operation != Operation::Install {
-            self.confirmed = false;
+            self.approval = Approval::Idle;
         }
         if operation == Operation::Check {
             self.next_check = Instant::now() + CHECK_INTERVAL;
@@ -728,7 +755,7 @@ impl Updates {
                 .into();
             }
             Err(error) => {
-                self.confirmed = false;
+                self.approval = Approval::Idle;
                 self.status = "Could not start the update check. Try again.".into();
                 self.error = Some(error.to_string());
                 self.error_offline = false;
@@ -747,7 +774,7 @@ impl Updates {
     pub(super) fn poll(&mut self) -> Option<String> {
         if self.task.is_none()
             && !self.installing()
-            && !self.confirming
+            && !self.confirmation_pending()
             && !self.cleanup_unconfirmed
             && !self.close_requested
             && Instant::now() >= self.next_check
@@ -758,8 +785,8 @@ impl Updates {
         let result = match task.incoming.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other(
-                "Application update process cleanup could not be confirmed. The update worker stopped unexpectedly. Close Swift before trying another update.",
+            Err(mpsc::TryRecvError::Disconnected) => Err(unconfirmed_cleanup(
+                "The update worker stopped unexpectedly. Close Swift before trying another update.",
             )),
         };
         let operation = task.operation;
@@ -783,7 +810,7 @@ impl Updates {
                 self.version = None;
                 self.release_identity = None;
                 self.downloaded = false;
-                self.confirming = false;
+                self.approval = Approval::Idle;
                 self.deferred = false;
                 self.status = if result.status == "current" {
                     "Swift is up to date."
@@ -798,14 +825,17 @@ impl Updates {
                 self.status = "Update ready to install.".into();
             }
             "queued" => {
-                if operation != Operation::Install || !self.confirmed || !self.verified_download() {
-                    self.confirmed = false;
+                if operation != Operation::Install
+                    || self.approval != Approval::Approved
+                    || !self.verified_download()
+                {
+                    self.approval = Approval::Idle;
                     self.status = "The update was not approved for this verified download. Check for updates and confirm again.".into();
                     self.error = Some(self.status.clone());
                     self.error_offline = false;
                     return Some("Application update: rejected a queued result without current confirmation and a verified download.".into());
                 }
-                self.queued = true;
+                self.approval = Approval::Queued;
                 self.status = if self.close_requested {
                     "Closing Swift to replace the executable..."
                 } else if self.installation.portable {
@@ -822,16 +852,14 @@ impl Updates {
 
     fn operation_failed(&mut self, operation: Operation, error: &io::Error) -> String {
         let message = error.to_string();
-        self.cleanup_unconfirmed =
-            message.contains("Application update process cleanup could not be confirmed.");
+        self.cleanup_unconfirmed = cleanup_unconfirmed(error);
         let offline = !self.cleanup_unconfirmed && is_offline_error(&message);
         self.error = Some(message);
         self.error_offline = offline;
         if operation == Operation::Install {
             // Failed queue preparation never carries an old approval or
             // a potentially changed publication into another attempt.
-            self.confirming = false;
-            self.confirmed = false;
+            self.approval = Approval::Idle;
             self.downloaded = false;
             self.release_identity = None;
             if !self.cleanup_unconfirmed {
@@ -862,7 +890,7 @@ impl Updates {
     }
 
     pub(super) const fn should_close(&self) -> bool {
-        self.queued && self.confirmed
+        matches!(self.approval, Approval::Queued)
     }
 
     pub(super) const fn closing(&self) -> bool {
@@ -884,10 +912,7 @@ impl Updates {
             version: None,
             release_identity: None,
             downloaded: false,
-            queued: true,
-            confirming: false,
-            confirmed: true,
-            waiting_for_stop: false,
+            approval: Approval::Queued,
             cleanup_unconfirmed: false,
             notified: false,
             deferred: false,
@@ -906,7 +931,7 @@ impl Updates {
             || !self.deferred
             || self.cleanup_unconfirmed
             || !self.verified_download()
-            || self.queued
+            || self.approval == Approval::Queued
             || self
                 .task
                 .as_ref()
@@ -922,18 +947,16 @@ impl Updates {
             self.operation_failed(Operation::Check, &error);
             return false;
         }
-        self.confirming = false;
-        self.confirmed = true;
+        self.approval = Approval::Approved;
         self.close_requested = true;
         self.wait_for_stop();
-        self.waiting_for_stop
+        self.approval == Approval::WaitingForStop
     }
 
     fn defer(&mut self) {
         self.notified = true;
         self.deferred = self.installation.portable && self.verified_download();
-        self.confirming = false;
-        self.confirmed = false;
+        self.approval = Approval::Idle;
     }
 
     pub(super) fn notification_pending(&self) -> bool {
@@ -971,7 +994,7 @@ impl Updates {
             ui.add_space(8.0);
             return;
         }
-        if !self.notification_pending() || self.confirming {
+        if !self.notification_pending() || self.confirmation_pending() {
             return;
         }
         super::controls::notice_frame(ui)
@@ -1004,7 +1027,7 @@ impl Updates {
                     .on_disabled_hover_text(hover_text)
                     .clicked()
                     {
-                        self.confirming = true;
+                        self.approval = Approval::Confirming;
                     }
                     if add_update_button(ui, true, "Later", false, false)
                         .on_hover_text(
@@ -1020,7 +1043,7 @@ impl Updates {
     }
 
     pub(super) const fn confirmation_pending(&self) -> bool {
-        self.confirming
+        matches!(self.approval, Approval::Confirming)
     }
 
     pub(super) fn confirmation(
@@ -1073,38 +1096,35 @@ impl Updates {
             );
         });
         if install {
-            self.confirming = false;
             self.notified = true;
-            self.confirmed = true;
+            self.approval = Approval::Approved;
         } else if cancel || modal.should_close() {
-            self.confirming = false;
-            self.confirmed = false;
+            self.approval = Approval::Idle;
         }
         install
     }
 
     pub(super) fn wait_for_stop(&mut self) {
         if self.task.is_some()
-            || self.queued
             || self.cleanup_unconfirmed
-            || !self.confirmed
+            || self.approval != Approval::Approved
             || !self.verified_download()
         {
             return;
         }
-        self.waiting_for_stop = true;
+        self.approval = Approval::WaitingForStop;
         self.status = "Stopping the local model before installation...".into();
     }
 
     pub(super) fn finish_stop(&mut self, stopped: bool) {
-        if !self.waiting_for_stop {
+        if self.approval != Approval::WaitingForStop {
             return;
         }
-        self.waiting_for_stop = false;
         if stopped {
+            self.approval = Approval::Approved;
             self.start(Operation::Install);
         } else {
-            self.confirmed = false;
+            self.approval = Approval::Idle;
             self.status =
                 "The model could not stop safely. Close Swift before updating manually.".into();
             self.error = Some(self.status.clone());
@@ -1242,7 +1262,7 @@ impl Updates {
             .clicked()
         {
             if ready {
-                self.confirming = true;
+                self.approval = Approval::Confirming;
             } else if self.version.is_some() {
                 self.start_operation(Operation::Download, false, true);
             } else {
@@ -1253,9 +1273,6 @@ impl Updates {
 }
 
 fn is_offline_error(message: &str) -> bool {
-    if message.contains("Application update process cleanup could not be confirmed.") {
-        return false;
-    }
     if message.contains("No internet connection:")
         || message.contains("Native HTTPS operation exceeded its aggregate allowance.")
         || message.contains("The update operation timed out.")
@@ -1381,10 +1398,8 @@ mod tests {
             version: Some(next_version(env!("CARGO_PKG_VERSION"))?),
             release_identity: Some("a".repeat(64)),
             downloaded: true,
-            queued: false,
-            confirming: false,
-            confirmed: false,
-            waiting_for_stop: false,
+
+            approval: Approval::Idle,
             cleanup_unconfirmed: false,
             notified: false,
             deferred: false,
@@ -1468,7 +1483,7 @@ mod tests {
             .ok_or_else(|| io::Error::other("Missing updates"))?;
         assert!(updates.deferred && updates.downloaded);
         assert!(!updates.notification_pending());
-        assert!(!updates.confirmed && !updates.should_close());
+        assert!(!updates.approval.is_approved() && !updates.should_close());
         assert!(
             harness
                 .query_by_role_and_label(egui::Role::Button, "Settings, update pending")
@@ -1540,7 +1555,9 @@ mod tests {
             .updates
             .as_ref()
             .ok_or_else(|| io::Error::other("Missing updates"))?;
-        assert!(!updates.confirming && !updates.confirmed && !updates.deferred);
+        assert!(
+            !updates.confirmation_pending() && !updates.approval.is_approved() && !updates.deferred
+        );
         assert!(harness.query_by_label("Restart to update?").is_none());
         assert!(commands.try_recv().is_err());
         harness
@@ -1560,13 +1577,9 @@ mod tests {
             harness.state().model,
             super::super::ModelLifecycle::StoppingModel
         );
-        assert!(
-            harness
-                .state()
-                .updates
-                .as_ref()
-                .is_some_and(|updates| updates.waiting_for_stop && updates.confirmed)
-        );
+        assert!(harness.state().updates.as_ref().is_some_and(|updates| {
+            updates.approval.is_waiting_for_stop() && updates.approval.is_approved()
+        }));
         assert!(harness.query_by_label("Restart to update?").is_none());
         assert!(harness.query_by_label("Model needs attention").is_none());
         Ok(())
@@ -1585,7 +1598,7 @@ mod tests {
         assert!(updates.deferred && !updates.notification_pending());
         updates.task = Some(completed_task(Operation::Download, None));
         assert!(!updates.approve_on_close());
-        assert!(!updates.closing() && !updates.confirmed);
+        assert!(!updates.closing() && !updates.approval.is_approved());
         updates.task.take();
         let changed = Response {
             status: "available".into(),
@@ -1636,7 +1649,11 @@ mod tests {
             .updates
             .as_ref()
             .ok_or_else(|| io::Error::other("Missing updates"))?;
-        assert!(updates.waiting_for_stop && updates.confirmed && updates.closing());
+        assert!(
+            updates.approval.is_waiting_for_stop()
+                && updates.approval.is_approved()
+                && updates.closing()
+        );
         assert!(updates.task.is_none() && !updates.should_close());
         let request = update_request(
             &updates.installation,
@@ -1691,16 +1708,18 @@ mod tests {
     fn cancelled_check_with_unknown_cleanup_never_authorizes_close_update() -> io::Result<()> {
         for result in [
             None,
-            Some(Err(io::Error::other(
-                "Application update process cleanup could not be confirmed. Synthetic cancellation failure.",
-            ))),
+            Some(Err(unconfirmed_cleanup("Synthetic cancellation failure."))),
         ] {
             let mut updates = update_fixture()?;
             updates.defer();
             updates.task = Some(completed_task(Operation::Check, result));
             assert!(!updates.approve_on_close());
             assert!(updates.cleanup_unconfirmed);
-            assert!(!updates.confirmed && !updates.waiting_for_stop && !updates.closing());
+            assert!(
+                !updates.approval.is_approved()
+                    && !updates.approval.is_waiting_for_stop()
+                    && !updates.closing()
+            );
             assert!(updates.task.is_none());
         }
         Ok(())
@@ -1710,7 +1729,7 @@ mod tests {
     fn failed_deferred_install_never_starts_another_check_while_closing() -> io::Result<()> {
         let mut updates = update_fixture()?;
         updates.close_requested = true;
-        updates.confirmed = true;
+        updates.approval = Approval::Approved;
         updates.task = Some(completed_task(
             Operation::Install,
             Some(Err(io::Error::other(
@@ -1777,8 +1796,8 @@ mod tests {
             .click();
         harness.run();
         assert_eq!(harness.state().2, 0);
-        assert!(harness.state().0.confirming);
-        assert!(!harness.state().0.confirmed);
+        assert!(harness.state().0.confirmation_pending());
+        assert!(!harness.state().0.approval.is_approved());
         assert!(!harness.state().0.should_close());
         assert!(
             harness
@@ -1797,8 +1816,8 @@ mod tests {
             .get_by_role_and_label(egui::Role::Button, "Cancel")
             .click();
         harness.run();
-        assert!(!harness.state().0.confirming);
-        assert!(!harness.state().0.confirmed);
+        assert!(!harness.state().0.confirmation_pending());
+        assert!(!harness.state().0.approval.is_approved());
         assert!(!harness.state().0.deferred);
         assert_eq!(harness.state().2, 0);
         harness.state_mut().1 = InstallReadiness::Ready;
@@ -1812,8 +1831,8 @@ mod tests {
             .click();
         harness.run();
         assert_eq!(harness.state().2, 1);
-        assert!(!harness.state().0.confirming);
-        assert!(harness.state().0.confirmed);
+        assert!(!harness.state().0.confirmation_pending());
+        assert!(harness.state().0.approval.is_approved());
         assert!(harness.state().0.task.is_none());
         assert!(!harness.state().0.should_close());
         Ok(())
@@ -1886,17 +1905,17 @@ mod tests {
     #[test]
     fn periodic_check_waits_for_confirmation_without_losing_ready_status() -> io::Result<()> {
         let mut updates = update_fixture()?;
-        updates.confirming = true;
+        updates.approval = Approval::Confirming;
         updates.next_check = Instant::now();
         assert!(updates.poll().is_none());
-        assert!(updates.confirming && updates.task.is_none());
+        assert!(updates.confirmation_pending() && updates.task.is_none());
         let same = Response {
             status: "available".into(),
             version: updates.version.clone(),
             release_identity: updates.release_identity.clone(),
         };
         assert!(!updates.select_candidate(same));
-        assert!(updates.confirming && updates.verified_download());
+        assert!(updates.confirmation_pending() && updates.verified_download());
         assert_eq!(updates.status, "Update ready to install.");
         Ok(())
     }
@@ -1906,27 +1925,27 @@ mod tests {
         let mut updates = update_fixture()?;
         updates.wait_for_stop();
         assert!(
-            !updates.waiting_for_stop,
+            !updates.approval.is_waiting_for_stop(),
             "A direct call cannot replace user confirmation"
         );
-        updates.confirmed = true;
+        updates.approval = Approval::Approved;
         updates.wait_for_stop();
-        assert!(updates.waiting_for_stop);
+        assert!(updates.approval.is_waiting_for_stop());
         updates.finish_stop(false);
-        assert!(!updates.waiting_for_stop);
+        assert!(!updates.approval.is_waiting_for_stop());
         assert!(updates.task.is_none());
         assert!(!updates.should_close());
         assert!(updates.status.contains("could not stop safely"));
-        assert!(!updates.confirmed);
+        assert!(!updates.approval.is_approved());
         updates.downloaded = false;
-        updates.confirmed = true;
+        updates.approval = Approval::Approved;
         updates.wait_for_stop();
-        assert!(!updates.waiting_for_stop);
+        assert!(!updates.approval.is_waiting_for_stop());
         assert!(updates.task.is_none());
         updates.downloaded = true;
         updates.version = Some(env!("CARGO_PKG_VERSION").into());
         updates.wait_for_stop();
-        assert!(!updates.waiting_for_stop);
+        assert!(!updates.approval.is_waiting_for_stop());
         assert!(updates.task.is_none());
         Ok(())
     }
@@ -1935,9 +1954,7 @@ mod tests {
     fn unknown_update_cleanup_blocks_further_tasks_and_never_closes() -> io::Result<()> {
         for result in [
             None,
-            Some(Err(io::Error::other(
-                "Application update process cleanup could not be confirmed. Synthetic native failure.",
-            ))),
+            Some(Err(unconfirmed_cleanup("Synthetic native failure."))),
         ] {
             let mut updates = update_fixture()?;
             updates.task = Some(completed_task(Operation::Install, result));
@@ -1956,7 +1973,7 @@ mod tests {
                 );
             }
             updates.wait_for_stop();
-            assert!(!updates.waiting_for_stop);
+            assert!(!updates.approval.is_waiting_for_stop());
             updates.next_check = Instant::now();
             assert!(updates.poll().is_none());
             assert!(updates.task.is_none());
@@ -1968,15 +1985,15 @@ mod tests {
     fn failed_queue_is_retryable_but_only_verified_queue_success_requests_close() -> io::Result<()>
     {
         let mut updates = update_fixture()?;
-        updates.confirmed = true;
+        updates.approval = Approval::Approved;
         updates.task = Some(completed_task(
             Operation::Install,
             Some(Err(io::Error::other("Publication changed; confirm again"))),
         ));
         assert!(updates.poll().is_some());
         assert!(!updates.cleanup_unconfirmed);
-        assert!(!updates.confirming);
-        assert!(!updates.confirmed);
+        assert!(!updates.confirmation_pending());
+        assert!(!updates.approval.is_approved());
         assert!(!updates.should_close());
         assert!(updates.task.is_none());
         assert!(!updates.downloaded);
@@ -1998,7 +2015,7 @@ mod tests {
         assert!(!updates.should_close());
         updates.downloaded = true;
         updates.release_identity = Some("b".repeat(64));
-        updates.confirmed = true;
+        updates.approval = Approval::Approved;
         let queued = response(
             &serde_json::json!({"Status":"queued","Version":selected}).to_string(),
             Operation::Install,
@@ -2048,11 +2065,11 @@ mod tests {
             state.setup.speech_error = Some("Synthetic resumable speech failure".into());
             state.input = "Keep this draft through update confirmation".into();
             let mut updates = update_fixture()?;
-            updates.confirmed = true;
+            updates.approval = Approval::Approved;
             match phase {
                 0 => updates.wait_for_stop(),
                 1 => updates.task = Some(completed_task(Operation::Install, None)),
-                _ => updates.queued = true,
+                _ => updates.approval = Approval::Queued,
             }
             assert!(updates.installing());
             state.updates = Some(updates);
@@ -2105,20 +2122,20 @@ mod tests {
                 );
             }
         }
-        updates.confirming = true;
+        updates.approval = Approval::Confirming;
         let same = verified_response(&serde_json::json!({"Status":"available","Version":version,"ReleaseIdentity":"a".repeat(64)}).to_string(), Operation::Check, None, true)?;
         assert!(!updates.select_candidate(same));
-        assert!(updates.downloaded && updates.confirming);
+        assert!(updates.downloaded && updates.confirmation_pending());
         assert!(updates.verified_download());
         let changed = verified_response(&serde_json::json!({"Status":"available","Version":version,"ReleaseIdentity":"b".repeat(64)}).to_string(), Operation::Check, None, true)?;
         assert!(updates.select_candidate(changed));
         assert!(!updates.downloaded);
-        assert!(!updates.confirming);
+        assert!(!updates.confirmation_pending());
         assert!(updates.release_identity.is_none());
         assert!(!updates.verified_download());
         assert!(!updates.should_close());
         updates.wait_for_stop();
-        assert!(!updates.waiting_for_stop);
+        assert!(!updates.approval.is_waiting_for_stop());
         Ok(())
     }
 
@@ -2564,7 +2581,7 @@ mod tests {
         );
 
         let mut installing_updates = update_fixture()?;
-        installing_updates.confirmed = true;
+        installing_updates.approval = Approval::Approved;
         installing_updates.wait_for_stop();
         let strip_harness = Harness::builder().with_size([640.0, 240.0]).build_ui_state(
             |ui, updates: &mut Updates| updates.nudge(ui, InstallReadiness::Ready),
