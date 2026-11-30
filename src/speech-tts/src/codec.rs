@@ -7531,7 +7531,7 @@ mod tests {
         }
 
         // Full multi-chunk DacResUnit parity against manual unfused act1 -> conv1 -> act2 -> conv2 + skip.
-        for (ch, kernel, dilation) in [(17_usize, 1, 1), (19, 7, 9), (96, 7, 3), (192, 7, 1)] {
+        for (ch, kernel, dilation) in [(17_usize, 1, 1), (19, 7, 9), (96, 7, 3), (208, 7, 1)] {
             let ru = DacResUnit {
                 act1: SnakeBeta::from_log_params(&vec![0.15; ch], &vec![0.05; ch])?,
                 conv1: CausalConv1d::from_oc_ic_k(
