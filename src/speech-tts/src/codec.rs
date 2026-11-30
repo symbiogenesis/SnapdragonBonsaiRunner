@@ -4279,16 +4279,6 @@ pub struct DacResUnit {
 }
 
 impl DacResUnit {
-    /// Execute one residual unit with streaming `conv1_state`.
-    pub fn forward_stream(
-        &self,
-        input: &[f32],
-        frames: usize,
-        conv1_state: &mut [f32],
-    ) -> io::Result<Vec<f32>> {
-        self.forward_stream_parallel(input, frames, conv1_state, 1)
-    }
-
     /// Execute a residual unit using bounded convolution workers.
     pub fn forward_stream_parallel(
         &self,
@@ -4370,18 +4360,8 @@ pub struct DacBlock {
 }
 
 impl DacBlock {
-    /// Execute one DAC block, upsampling `frames` to `frames * stride`.
-    pub fn forward_stream(
-        &self,
-        input: &[f32],
-        frames: usize,
-        carry: &mut [f32],
-        ru_states: &mut [Vec<f32>; 3],
-    ) -> io::Result<(Vec<f32>, usize)> {
-        self.forward_stream_parallel(input, frames, carry, ru_states, 1)
-    }
-
-    /// Execute a DAC block with bounded independent-frame convolution workers.
+    /// Execute a DAC block with bounded independent-frame convolution workers,
+    /// upsampling `frames` to `frames * stride`.
     pub fn forward_stream_parallel(
         &self,
         input: &[f32],
@@ -4967,13 +4947,6 @@ pub struct RvqGroup {
 
 impl RvqGroup {
     /// Decode `[frames, num_codebooks]` time-first codes into `[frames, hidden_dim]`.
-    pub fn decode(&self, codes: &[i32], frames: usize) -> io::Result<Vec<f32>> {
-        let mut sum_emb = Vec::new();
-        let mut out = Vec::new();
-        self.decode_into(codes, frames, &mut sum_emb, &mut out)?;
-        Ok(out)
-    }
-
     fn decode_into(
         &self,
         codes: &[i32],
