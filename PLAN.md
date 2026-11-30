@@ -247,6 +247,10 @@ adoption decisions without displacing native daily-use acceptance.
   startup cost on the same runtime, model and launch profile.
   Exercise peer-triggered model hash cancellation for runtime, adapter and
   projector rejection, including the reported peer failure and worker joins.
+- [ ] Qualify Prism's mapped model read-ahead candidate (`f488939`). Verify
+  distinct 16 MiB hints, the one-pending-window bound, exact ordered 4 MiB hash
+  checkpoints, short tails, cancellation, join and buffered fallback. Attribute
+  Runner and Prism verification separately in matched X2 cold and warm launches.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -450,6 +454,10 @@ adoption decisions without displacing native daily-use acceptance.
   fourth frame. Verify directly filled reply packets across split and back-to-back
   frames, truncated payloads and buffer recycling. Measure transfer to the start
   of prefill and streamed reply delivery with matched X1 power.
+- [ ] Qualify Prism's direct large private request intake (`13fbb30`) for
+  count, generation and warm requests. Verify fragmented and coalesced bodies,
+  declared lengths, truncation, trailing bytes, deadlines and exact canonical
+  parity over the broker pipe. Measure long-request intake on X2 with matched power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -1305,6 +1313,17 @@ schedule calibration after native daily-use acceptance.
   geometry, late-group replay, native ARM64 and feature-disabled arithmetic,
   strict Release analysis/linking and full-model state/logit parity. Compare
   matched X2 complete requests for the selected prefill and decode profiles.
+- [ ] Qualify Prism's zero-state pinned WY prefill (`5c9766e`) and grouped FP16
+  value scan (`adbb3bc`). Verify positive-zero state, nonfinite input rejection,
+  resumed state, packed probability and output bits at cache boundaries, and
+  the scalar fallback and bounded NEON stack on native ARM64. Compare cold-prompt
+  latency with the default K4/V4 cache and FP16 decode separately on matched X2
+  requests. Production linking and complete-model parity remain required.
+- [ ] Qualify Prism's grouped K4/V4 decode scale reuse (`74531b4`). Verify
+  exact F32 weighting and accumulation, zero-scale rows, validation and 64-row
+  block tails across sealed pages and the current row. Check native NEON and
+  portable fallback separately, including compiled parity and complete-model
+  state. Compare matched X2 short and long requests with the default cache.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
