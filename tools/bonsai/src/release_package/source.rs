@@ -156,11 +156,15 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
                 .ok_or("Missing bundle output parent.")?,
         )
         .map_err(|error| error.to_string())?;
+        let config = plan.repository.join(crate::source_build::CARGO_CONFIG);
+        let environment = crate::source_build::portable_build_environment(&config, |_| None)?;
         let arguments = json!([
             format!("+{}", plan.channel),
             "build",
             "--locked",
             "--release",
+            "--config",
+            config,
             "--manifest-path",
             plan.repository.join("Cargo.toml"),
             "--package",
@@ -174,7 +178,7 @@ fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>
         ]);
         execute(
             "launcher",
-            json!({"arguments":arguments,"environment":{"CARGO_BUILD_FINGERPRINT":"content","CARGO_UNSTABLE_CHECKSUM_FRESHNESS":"true","CARGO_ENCODED_RUSTFLAGS":"-C\u{1f}target-feature=+crt-static"}}),
+            json!({"arguments":arguments,"environment":environment}),
         )?;
         let launcher = resolve(
             &plan
@@ -347,6 +351,13 @@ mod tests {
                         "[toolchain]\nchannel = \"nightly-2026-11-29\"\n",
                     )
                 })
+                .and_then(|()| fs::create_dir(root.join(".cargo")))
+                .and_then(|()| {
+                    fs::write(
+                        root.join(crate::source_build::CARGO_CONFIG),
+                        include_str!("../../../../.cargo/config.toml"),
+                    )
+                })
                 .map_err(|error| error.to_string())?;
                 let data = root.join(mode);
                 let selected = (mode != "default").then(|| root.join(format!("{mode} cache")));
@@ -403,9 +414,26 @@ mod tests {
                         "Shared cache override was not forwarded.",
                     )?;
                 }
+                let launcher = &calls[0].1;
+                let arguments = launcher["arguments"]
+                    .as_array()
+                    .ok_or("Missing launcher arguments.")?;
+                let config = json!(root.join(crate::source_build::CARGO_CONFIG));
                 require(
-                    calls[0].1["environment"]["CARGO_ENCODED_RUSTFLAGS"]
-                        == "-C\u{1f}target-feature=+crt-static"
+                    arguments
+                        .array_windows::<2>()
+                        .any(|pair| pair[0] == "--config" && pair[1] == config)
+                        && arguments.array_windows::<2>().any(|pair| {
+                            pair[0] == "--target" && pair[1] == "aarch64-pc-windows-msvc"
+                        })
+                        && launcher["environment"]["CARGO_ENCODED_RUSTFLAGS"]
+                            .as_str()
+                            .is_some_and(|flags| {
+                                flags.contains("target-feature=+crt-static")
+                                    && flags.contains("linker=rust-lld")
+                                    && flags.contains("threads=")
+                            })
+                        && launcher["environment"]["CARGO_BUILD_FINGERPRINT"] == "content"
                         && calls[4].1["version"] == "0.2.2"
                         && plan.output.is_file(),
                     "Source build CRT/version/output changed.",

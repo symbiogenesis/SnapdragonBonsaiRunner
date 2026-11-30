@@ -16,6 +16,9 @@ use crate::{startup_cache as cache, startup_process};
 
 mod bootstrap;
 
+pub(crate) const CARGO_CONFIG: &str = ".cargo/config.toml";
+const ARM64_TARGET: &str = "aarch64-pc-windows-msvc";
+
 pub(crate) struct BuildSpec {
     pub(crate) repository_root: PathBuf,
     pub(crate) working_directory: PathBuf,
@@ -133,6 +136,8 @@ fn cargo_arguments(spec: &BuildSpec) -> Vec<OsString> {
         "build".into(),
         "--locked".into(),
         "--release".into(),
+        "--config".into(),
+        spec.repository_root.join(CARGO_CONFIG).into_os_string(),
         "--manifest-path".into(),
         spec.repository_root.join("Cargo.toml").into_os_string(),
         "--target-dir".into(),
@@ -147,31 +152,76 @@ fn cargo_arguments(spec: &BuildSpec) -> Vec<OsString> {
     args
 }
 
-/// Preserve reviewed compiler options while requiring a portable static CRT.
-fn static_runtime_environment(environment: &mut BTreeMap<String, String>) -> crate::Result<()> {
-    let mut flags = environment
-        .get("CARGO_ENCODED_RUSTFLAGS")
-        .cloned()
-        .or_else(|| std::env::var("CARGO_ENCODED_RUSTFLAGS").ok())
-        .unwrap_or_else(|| {
-            environment
-                .get("RUSTFLAGS")
-                .cloned()
-                .or_else(|| std::env::var("RUSTFLAGS").ok())
-                .unwrap_or_default()
-                .split_ascii_whitespace()
-                .collect::<Vec<_>>()
-                .join("\u{1f}")
-        });
+#[derive(Deserialize)]
+struct CargoConfig {
+    target: BTreeMap<String, CargoTarget>,
+}
+
+#[derive(Deserialize)]
+struct CargoTarget {
+    rustflags: Option<Vec<String>>,
+}
+
+fn target_rustflags(config: &Path) -> crate::Result<String> {
+    let bytes = crate::bounded_input::read_regular_file(
+        config,
+        1024 * 1024,
+        "Source build Cargo configuration exceeds its byte bound.",
+    )?;
+    let content = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    let config: CargoConfig = toml::from_str(content).map_err(|error| error.to_string())?;
+    let flags = config
+        .target
+        .get(ARM64_TARGET)
+        .and_then(|target| target.rustflags.as_ref())
+        .ok_or("Source builds require the repository's ARM64 compiler flags.")?;
+    Ok(flags.join("\u{1f}"))
+}
+
+/// Applies the source target policy and content freshness from an external work directory.
+pub(crate) fn portable_build_environment(
+    config: &Path,
+    get_rustflags: impl Fn(&str) -> Option<String>,
+) -> crate::Result<BTreeMap<String, String>> {
+    let flags = effective_rustflags(target_rustflags(config)?, get_rustflags)?;
+    Ok(BTreeMap::from([
+        ("CARGO_ENCODED_RUSTFLAGS".into(), flags),
+        ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
+        ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
+    ]))
+}
+
+fn effective_rustflags(
+    defaults: String,
+    get: impl Fn(&str) -> Option<String>,
+) -> crate::Result<String> {
+    // Keep Cargo's encoded-first override behavior for explicit Rust flags,
+    // including hosted compiler/linker candidate comparisons.
+    let mut flags = get("CARGO_ENCODED_RUSTFLAGS")
+        .or_else(|| {
+            get("RUSTFLAGS").map(|flags| {
+                flags
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>()
+                    .join("\u{1f}")
+            })
+        })
+        .unwrap_or(defaults);
     if flags.contains("-crt-static") {
         return Err("Application builds cannot disable the portable static CRT.".into());
     }
-    if !flags.is_empty() {
-        flags.push('\u{1f}');
+    let arguments: Vec<_> = flags.split('\u{1f}').collect();
+    let has_static_crt = arguments.contains(&"-Ctarget-feature=+crt-static")
+        || arguments
+            .array_windows::<2>()
+            .any(|pair| *pair == ["-C", "target-feature=+crt-static"]);
+    if !has_static_crt {
+        if !flags.is_empty() {
+            flags.push('\u{1f}');
+        }
+        flags.push_str("-C\u{1f}target-feature=+crt-static");
     }
-    flags.push_str("-C\u{1f}target-feature=+crt-static");
-    environment.insert("CARGO_ENCODED_RUSTFLAGS".into(), flags);
-    Ok(())
+    Ok(flags)
 }
 
 fn default_build_jobs() -> String {
@@ -251,9 +301,14 @@ fn cached_build_with(
         }
     }
     let mut environment = prepare()?;
-    static_runtime_environment(&mut environment)?;
-    environment.insert("CARGO_BUILD_FINGERPRINT".into(), "content".into());
-    environment.insert("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into());
+    let build_environment =
+        portable_build_environment(&spec.repository_root.join(CARGO_CONFIG), |name| {
+            environment
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+        })?;
+    environment.extend(build_environment);
     environment
         .entry("CARGO_BUILD_JOBS".into())
         .or_insert_with(default_build_jobs);
@@ -404,20 +459,35 @@ mod tests {
     #[test]
     fn portable_build_preserves_codegen_options_and_rejects_dynamic_runtime_overrides()
     -> crate::Result<()> {
-        let mut environment = BTreeMap::from([(
-            "CARGO_ENCODED_RUSTFLAGS".into(),
-            "-C\u{1f}opt-level=2".into(),
-        )]);
-        static_runtime_environment(&mut environment)?;
+        let spec = fixture()?;
+        let _scratch = crate::fs_guard::TempDirGuard::new(
+            spec.repository_root
+                .parent()
+                .ok_or("Missing fixture parent.")?
+                .to_path_buf(),
+        );
+        let defaults = target_rustflags(&spec.repository_root.join(CARGO_CONFIG))?;
+        assert!(defaults.contains("threads=") && defaults.contains("linker=rust-lld"));
+        assert_eq!(effective_rustflags(defaults.clone(), |_| None)?, defaults);
         assert_eq!(
-            environment["CARGO_ENCODED_RUSTFLAGS"],
+            effective_rustflags(defaults.clone(), |name| match name {
+                "CARGO_ENCODED_RUSTFLAGS" => Some("-C\u{1f}opt-level=2".into()),
+                "RUSTFLAGS" => Some("-C opt-level=1".into()),
+                _ => None,
+            })?,
             "-C\u{1f}opt-level=2\u{1f}-C\u{1f}target-feature=+crt-static"
         );
-        environment.insert(
-            "CARGO_ENCODED_RUSTFLAGS".into(),
-            "-C\u{1f}target-feature=-crt-static".into(),
+        assert_eq!(
+            effective_rustflags(defaults.clone(), |name| {
+                (name == "RUSTFLAGS").then(|| "-C opt-level=1".into())
+            })?,
+            "-C\u{1f}opt-level=1\u{1f}-C\u{1f}target-feature=+crt-static"
         );
-        assert!(static_runtime_environment(&mut environment).is_err());
+        assert!(
+            effective_rustflags(defaults, |name| (name == "RUSTFLAGS")
+                .then(|| "-C target-feature=-crt-static".into()))
+            .is_err()
+        );
         Ok(())
     }
 
@@ -443,6 +513,14 @@ mod tests {
         let repository = scratch.join("repository");
         fs::create_dir_all(repository.join("src")).map_err(|error| error.to_string())?;
         fs::write(repository.join("src/main.rs"), "source").map_err(|error| error.to_string())?;
+        fs::create_dir(repository.join(".cargo"))
+            .and_then(|()| {
+                fs::write(
+                    repository.join(CARGO_CONFIG),
+                    include_str!("../../../.cargo/config.toml"),
+                )
+            })
+            .map_err(|error| error.to_string())?;
         Ok(BuildSpec {
             repository_root: repository,
             working_directory: scratch.join("work"),
@@ -478,6 +556,9 @@ mod tests {
             Some(std::ffi::OsStr::new("build"))
         );
         assert!(arguments.contains(&"--locked".into()));
+        assert!(arguments.array_windows::<2>().any(|pair| {
+            pair[0] == "--config" && pair[1] == spec.repository_root.join(CARGO_CONFIG).as_os_str()
+        }));
         assert_eq!(
             arguments
                 .array_windows::<2>()
@@ -625,6 +706,13 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
         assert_eq!(builds.get(), 3);
+        fs::write(
+            spec.repository_root.join(CARGO_CONFIG),
+            "[target.aarch64-pc-windows-msvc]\nrustflags = [\"-C\", \"target-feature=+crt-static\", \"-Z\", \"threads=2\"]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let _ = cached_build_with(&spec, || Ok(BTreeMap::new()), build)?;
+        assert_eq!(builds.get(), 4);
         Ok(())
     }
 
