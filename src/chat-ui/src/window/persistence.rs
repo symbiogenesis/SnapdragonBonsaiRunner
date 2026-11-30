@@ -1506,13 +1506,7 @@ mod tests {
     }
 
     fn recovery_directory(label: &str) -> io::Result<std::path::PathBuf> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-{label}-{stamp}"));
-        std::fs::create_dir(&directory)?;
-        Ok(directory)
+        crate::test_directory(&format!("recovery-{label}"))
     }
 
     fn remove_recovery_directory(directory: &std::path::Path) -> io::Result<()> {
@@ -2153,12 +2147,7 @@ mod tests {
 
     #[test]
     fn recovery_invalid_live_state_preserves_last_valid_encrypted_snapshot() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-bounds-{stamp}"));
-        std::fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-bounds")?;
         let mut state = state();
         state.attach_recovery(crate::recovery::Recovery::open(&directory));
         state.save_conversations = true;

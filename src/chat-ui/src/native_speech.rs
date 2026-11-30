@@ -486,7 +486,7 @@ pub(crate) mod tests {
         io::Read as _,
         path::{Path, PathBuf},
         thread,
-        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant},
     };
 
     #[test]
@@ -557,18 +557,7 @@ fn main() -> std::io::Result<()> {
 "#;
 
     fn build_resource_guard_template() -> io::Result<PathBuf> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static TEMPLATE_SEQ: AtomicU64 = AtomicU64::new(0);
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let template_dir = std::env::temp_dir().join(format!(
-            "Bonsai-ResourceGuard-Template-{}-{}-{stamp}",
-            std::process::id(),
-            TEMPLATE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&template_dir)?;
+        let template_dir = crate::test_directory("ResourceGuard-Template")?;
         // The GUI test executable imports Windows presentation DLLs and cannot
         // initialize under worker Win32k denial. Compile a std-only fixture with
         // the compiler beside the pinned Cargo that built this test instead.
@@ -700,12 +689,7 @@ fn main() -> std::io::Result<()> {
 
     #[test]
     fn designed_voice_model_is_required_and_granted_to_the_owned_worker() -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-VoiceLaunch-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("TTS-VoiceLaunch")?;
         let executable = directory.join("tts.exe");
         let model = directory.join("design.gguf");
         let codec = directory.join("codec.gguf");
@@ -771,12 +755,7 @@ fn main() -> std::io::Result<()> {
 
     #[test]
     fn speech_memory_monitor_stops_only_its_owned_service() -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-Memory-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("TTS-Memory")?;
         let executable = resource_guard_executable(&directory)?;
         let start = |name: &str| {
             let process = OwnedProcess::start(&ProcessSpec {
@@ -820,12 +799,7 @@ fn main() -> std::io::Result<()> {
 
     #[test]
     fn speech_storage_monitor_stops_only_its_owned_service() -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-Storage-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("TTS-Storage")?;
         let executable = resource_guard_executable(&directory)?;
         let start = |name: &str| {
             let process = OwnedProcess::start(&ProcessSpec {
@@ -875,12 +849,7 @@ fn main() -> std::io::Result<()> {
             Arc,
             atomic::{AtomicU32, Ordering},
         };
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-TTS-StorageCadence-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("TTS-StorageCadence")?;
         let executable = resource_guard_executable(&directory)?;
         let start = |name: &str| {
             let process = OwnedProcess::start(&ProcessSpec {
@@ -964,12 +933,7 @@ fn main() -> std::io::Result<()> {
     #[test]
     fn asr_launch_allows_bounded_threads_and_rejects_quantization_or_invalid_threads()
     -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-ASR-Launch-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("ASR-Launch")?;
         let executable = directory.join("asr.exe");
         let model = directory.join("asr.gguf");
         let key = directory.join("token.key");

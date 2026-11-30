@@ -136,18 +136,10 @@ fn save(path: &Path, voice: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     fn fixture() -> io::Result<std::path::PathBuf> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-profile-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("profile")?;
         Ok(directory)
     }
 

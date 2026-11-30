@@ -727,12 +727,7 @@ mod tests {
     #[test]
     fn encrypted_recovery_reports_replace_failure_and_preserves_previous_snapshot() -> io::Result<()>
     {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-failure-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-failure")?;
         let path = directory.join("chat-recovery.dpapi");
         let store = Recovery::open_without_retry_sleep(&directory)?.store;
         store.finish_with(|| Some(b"Last saved private draft".to_vec()));
@@ -873,12 +868,7 @@ mod tests {
 
     #[test]
     fn recovery_lock_prevents_path_replacement_until_owner_exits() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-lock-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-lock")?;
         let path = directory.join("chat-recovery.lock");
         let renamed = directory.join("renamed.lock");
         let opened = Recovery::open(&directory)?;
@@ -897,12 +887,7 @@ mod tests {
 
     #[test]
     fn recovery_lock_rejects_a_leaf_redirect_at_open() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-redirect-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-redirect")?;
         let target = directory.join("ordinary.lock");
         let alias = directory.join("redirect.lock");
         fs::write(&target, b"Retain this unrelated file.")?;
@@ -920,12 +905,7 @@ mod tests {
 
     #[test]
     fn encrypted_recovery_replaces_atomically_locks_and_erases() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery")?;
         let path = directory.join("chat-recovery.dpapi");
         let opened = Recovery::open(&directory)?;
         assert!(opened.saved.is_none());
@@ -963,12 +943,7 @@ mod tests {
 
     #[test]
     fn encrypted_recovery_finishes_erase_after_queued_saves() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-order-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-order")?;
         let opened = Recovery::open(&directory)?;
         let store = opened.store;
         store.finish_with(|| Some(b"First saved draft".to_vec()));
@@ -1006,12 +981,7 @@ mod tests {
 
     #[test]
     fn encrypted_recovery_rotates_backup_and_erases_all_copies() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-backup-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-backup")?;
         let path = directory.join("chat-recovery.dpapi");
         let backup = directory.join("chat-recovery.backup.dpapi");
         let opened = Recovery::open(&directory)?;
@@ -1050,12 +1020,7 @@ mod tests {
 
     #[test]
     fn encrypted_recovery_quarantines_unreadable_primary_before_overwrite() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-quarantine-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-quarantine")?;
         let path = directory.join("chat-recovery.dpapi");
         let backup = directory.join("chat-recovery.backup.dpapi");
         let preserved = directory.join("chat-recovery.preserved.dpapi");
@@ -1119,13 +1084,7 @@ mod tests {
 
     #[test]
     fn quarantine_failure_preserves_damaged_primary_snapshot() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("Bonsai-recovery-quarantine-fail-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-quarantine-fail")?;
         let path = directory.join("chat-recovery.dpapi");
         let backup = directory.join("chat-recovery.backup.dpapi");
         let preserved = directory.join("chat-recovery.preserved.dpapi");
@@ -1150,12 +1109,7 @@ mod tests {
 
     #[test]
     fn oversized_primary_quarantine_renames_and_fails_closed() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-oversized-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-oversized")?;
         let path = directory.join("chat-recovery.dpapi");
         let backup = directory.join("chat-recovery.backup.dpapi");
         let preserved = directory.join("chat-recovery.preserved.dpapi");
@@ -1199,12 +1153,7 @@ mod tests {
 
     #[test]
     fn background_encode_saves_scrubs_and_reports_errors_and_oversize() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-recovery-bg-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("recovery-bg")?;
         let path = directory.join("chat-recovery.dpapi");
         let store = Recovery::open_without_retry_sleep(&directory)?.store;
 

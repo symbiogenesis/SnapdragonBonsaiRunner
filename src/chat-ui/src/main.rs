@@ -64,6 +64,23 @@ mod tts;
 #[cfg(windows)]
 mod window;
 
+/// Creates a new uniquely named directory under the system temporary directory for one test.
+#[cfg(all(test, windows))]
+fn test_directory(label: &str) -> std::io::Result<std::path::PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "Bonsai-{label}-{}-{}-{stamp}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&directory)?;
+    Ok(directory)
+}
+
 #[cfg(windows)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum HostFamily {
@@ -714,12 +731,7 @@ mod tests {
 
     #[test]
     fn native_speech_configuration_requires_complete_groups() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-native-speech-config-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("native-speech-config")?;
         let broker = directory.join("broker.exe");
         let model = directory.join("model.gguf");
         let codec = directory.join("codec.gguf");
@@ -836,12 +848,7 @@ mod tests {
     }
     #[test]
     fn canary_configuration_requires_explicit_key_and_distinct_port() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-canary-config-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("canary-config")?;
         let broker = directory.join("broker.exe");
         let key = directory.join("canary.key");
         fs::write(&broker, b"")?;
@@ -887,12 +894,7 @@ mod tests {
 
     #[test]
     fn native_model_selection_rejects_conflicts_and_preserves_representations() -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-pq2-config-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("pq2-config")?;
         let broker = directory.join("broker.exe");
         fs::write(&broker, b"")?;
         let base = vec![
@@ -1212,12 +1214,7 @@ mod tests {
     #[test]
     fn placement_kv_cache_and_rust_defaults_preserve_explicit_runtime_weight_and_adapter_choices()
     -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-demo-config-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("demo-config")?;
         let broker = directory.join("broker.exe");
         fs::write(&broker, b"")?;
         let args = vec![

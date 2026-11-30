@@ -555,10 +555,7 @@ fn save(path: &Path, preferences: Preferences) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     #[test]
     fn appearance_preferences_reject_unbounded_or_nonfinite_geometry() {
@@ -610,12 +607,7 @@ mod tests {
 
     #[test]
     fn appearance_store_flushes_latest_and_defaults_invalid_files() -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-appearance-{stamp}"));
-        fs::create_dir(&directory)?;
+        let directory = crate::test_directory("appearance")?;
         let (mut store, initial) = Store::open(&directory)?;
         assert_eq!(initial, Preferences::default());
         store.queue(Preferences {

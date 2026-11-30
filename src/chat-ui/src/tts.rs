@@ -311,21 +311,15 @@ fn validate_wav(wav: &[u8]) -> Result<(), Failure> {
 mod tests {
     use super::{Client, Config, Failure, MODEL, bounded_text, validate_wav};
     use std::{
-        fs,
         io::{self, Read, Write},
         net::TcpListener,
         sync::atomic::AtomicU64,
         thread,
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        time::Duration,
     };
 
     fn client(port: u16) -> io::Result<(bonsai_windows_credentials::PrivateCredentials, Client)> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let parent = std::env::temp_dir().join(format!("Bonsai-TTS-Protocol-{stamp}"));
-        fs::create_dir(&parent)?;
+        let parent = crate::test_directory("TTS-Protocol")?;
         let credentials = bonsai_windows_credentials::PrivateCredentials::create(&parent)?;
         let client = Client::new(&Config {
             port,

@@ -833,12 +833,7 @@ mod tests {
     #[test]
     fn speech_command_wait_preserves_monitoring_for_warm_active_and_retained_input()
     -> io::Result<()> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-speech-waits-{stamp}"));
-        std::fs::create_dir(&directory)?;
+        let directory = crate::test_directory("speech-waits")?;
         let credentials = bonsai_windows_credentials::PrivateCredentials::create(&directory)?;
         let config = crate::canary::Config {
             port: 8766,
@@ -987,12 +982,7 @@ mod tests {
     fn stale_input_generation_releases_its_native_job_without_audio_or_transcript() -> io::Result<()>
     {
         use bonsai_windows_process::{OwnedProcess, ProcessSpec};
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-stale-input-{stamp}"));
-        std::fs::create_dir(&directory)?;
+        let directory = crate::test_directory("stale-input")?;
         let credentials = bonsai_windows_credentials::PrivateCredentials::create(&directory)?;
         let config = crate::canary::Config {
             port: 8766,
@@ -1164,12 +1154,7 @@ mod tests {
     #[test]
     fn owned_speech_discovery_does_not_launch_or_load_models_before_explicit_use() -> io::Result<()>
     {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let parent = std::env::temp_dir().join(format!("Bonsai-lazy-tts-{stamp}"));
-        std::fs::create_dir(&parent)?;
+        let parent = crate::test_directory("lazy-tts")?;
         let evidence = parent.join("evidence");
         std::fs::create_dir(&evidence)?;
         let credentials = bonsai_windows_credentials::PrivateCredentials::create(&parent)?;

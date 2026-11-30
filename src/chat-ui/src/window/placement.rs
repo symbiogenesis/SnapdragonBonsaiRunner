@@ -211,10 +211,7 @@ fn save(path: &Path, saved: Saved) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs;
 
     const fn ordinary() -> Saved {
         Saved {
@@ -292,12 +289,6 @@ mod tests {
     }
 
     fn directory(label: &str) -> io::Result<std::path::PathBuf> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!("Bonsai-window-{label}-{stamp}"));
-        fs::create_dir(&directory)?;
-        Ok(directory)
+        crate::test_directory(&format!("window-{label}"))
     }
 }
