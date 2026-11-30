@@ -41,8 +41,10 @@ retained observations and Rust assertions satisfy its owning contract.
 Queue observation schema 2 records every asserted size, alignment, member offset
 and constant, together with separate timed/nonblocking mock results. The verifier
 rejects omitted or changed observations; the Rust producer exposes the same
-complete layout selection. This closes the former partial-output gap. Original
-Windows C observations and owning hosted capture remain required before deletion.
+complete layout selection and drives all six ordered mock calls through the
+runtime's Rust declarations. Its inputs include both the shared ABI definitions
+and the standalone mocks. Original Windows C observations and owning hosted
+capture remain required before deletion.
 
 The public QAIC start/stop harness and its generator/Haskell/Cabal/GCC route are
 retired. The [public wire contract](hexagon-source-audit.md#public-qaic-generation-and-wire-control)
@@ -159,12 +161,13 @@ orphaned patch/grammar helpers, and the legacy `tools/prism` C++ LoRA overlay
 hosted acceptance remain pending.
 
 The [checked-in boundary verifier](../tools/ci/README.md#checked-in-native-retirement-boundary)
-now binds Runner's remaining C file (`29` edges, `6` families) and the reviewed
+now binds Runner's remaining C file (`37` edges, `6` families) and the reviewed
 Prism snapshot's `0` checked-in C/C++ files (`"files": []`, `135` edges across
 `44` families). Exact per-file families and declared
 compiler/provider/contracts identities preserve the green-ID baseline and both
 original ordered geometry schedules. Five `native_boundary_` controls, strict
-Release analysis/docs and real snapshot verification passed. The guard rejects
+Release analysis/docs and real snapshot verification passed for the prior
+inventory. The guard rejects
 added, deleted or changed files/declared edges and every retirement-qualified
 status; inventory acceptance cannot authorize deletion. It verifies original
 bytes, not Git revision provenance, external archives or compiled/link closure.
@@ -175,7 +178,7 @@ bytes, not Git revision provenance, external archives or compiled/link closure.
 | --- | --- |
 | TTS | Serving executes GGUF intake, Talker/CodePredictor, codec and speaker graphs in Rust on CPU. Preserve immutable controls and qualify Q8/Q4 model parity, listening, state/lifecycle and resources; native-linked results do not qualify Rust serving. |
 | ASR | Source launch and release builds compile the Rust Qwen3-ASR graph through Cargo. Retain independent upstream observations and qualify verification, audio/token contracts, cancellation/state, output quality and device resources under S2. |
-| Publisher runtime and original Swift PTQ1 collector | Native chat retired the Swift publisher path. Historical collectors used pinned inference DLLs and replay with their producing revisions. The separate Qwen reference tooling retains its own runtime gates. Preserve original locks, archive identities and required evidence for independent replay. |
+| Publisher runtime and original Swift PTQ1 collector | Native chat and the live PTQ1 collector retired the Swift publisher path. Historical evidence replays with its producing revisions. The separate Qwen reference tooling retains its own runtime gates. Preserve original locks, archive identities and required evidence for independent replay. |
 | Hexagon | Pure Rust model/codec execution and signed `hexagon-native-rpc` replace GGML host engines. Review vendor FastRPC separately: DriverStore `libcdsprpc.dll` (`qcnspmcdm`), `remote_handle64_*`, `rpcmem_*`, `dspqueue_*` and signed `libggml-htp-v73.so` / `libggml-htp-v81.so` DSP skels. |
 
 Expand external families to exact pinned source files before porting. Prism's
@@ -195,6 +198,21 @@ Rust TTS port. Retired requests fail before intake. Both speech engines now
 build through Cargo. Legacy publisher source builders have been retired from
 Runner, and the [original candidate records](runtime-candidates/README.md)
 remain available for review and replay.
+
+The live Swift PTQ1 numerical collector now refuses before intake. Its
+schema-4 hosted build produces only the pinned Rust checker used by request
+timing and DaisyRose. The original collector source, ABI observations and
+fixed numerical replay remain available for the historical receipt schemas.
+The owning checker build and availability of the original remote payload need
+verification. See the [PTQ1 replay contract](../tools/native-reference/README.md).
+
+The pinned `b11840` Qwen runtime still supplies Foundation's ARM64 executable
+and CLI switch check, plus explicit maintenance comparisons. The Rust checker
+for Bonsai and NariQ does not implement the same admission and request contract.
+Replacement includes the exact Qwen quantization mix, inference and template
+behavior, sampler settings and server switches. Migrate after retaining and
+verifying independent observations with their original model and executable
+identities. See the [runtime and model pin](../config/runtime.lock.json).
 
 ASR's original [registry-package inventory](../src/speech-asr/native-sources.json) binds
 all 1,718 files in `transcribe-cpp-sys` 0.4.1 to byte lengths and SHA-256 identities,
@@ -520,6 +538,17 @@ workers, and scoped cancellation/completion guards depend on destructors. Changi
 `panic = "abort"` would alter recovery; ordinary passing tests do not qualify
 [abort-mode releases](https://doc.rust-lang.org/cargo/reference/profiles.html#panic).
 Neither workspace has a qualified pure Rust ARM64 MSVC CRT/SEH provider.
+The pinned sysroot's `libpanic_unwind` COFF archive references both symbols.
+`native-coff-runtime-observe` accepts exact object and archive bytes before a
+link capture exists and reports each known binding and member offset. This
+records input evidence, while selected link membership and shipped PE ancestry
+remain separate. See the
+[COFF observer](../tools/bonsai/README.md#selected-native-link-and-package-capture).
+
+The Rust panic provider and compiler-emitted ARM64 exception metadata must agree
+on payload transfer, catch and cleanup funclets, and invalid or foreign exception
+handling. Qualify startup separately through the real image entry, required
+process and TLS initialization, security-cookie setup and Rust exit mapping.
 
 Schema 2 of the retained [link/package verifier](../tools/bonsai/README.md#selected-native-link-and-package-capture)
 additionally inspects actual ARM64 COFF objects and MSVC archive members for a
