@@ -1197,18 +1197,19 @@ impl Message {
             underline_unchanged,
             can_reuse_galleys,
             can_reuse_reasoning,
+            can_extend_source,
         ) = if let Some(cache) = self.cache.as_ref() {
             let same_geometry = cache.width.to_bits() == width.to_bits()
                 && cache.pixels_per_point.to_bits() == pixels_per_point.to_bits()
                 && cache.text_size.to_bits() == text_size.to_bits();
-            let can_reuse_galleys = same_geometry
+            let same_body_style = same_geometry
                 && cache.color == color
                 && cache.code_background == code_background
                 && cache.strong_color == strong_color
-                && cache.highlights == highlights
                 && (matches.is_empty()
                     || (cache.highlight_fill == highlight_fill
                         && cache.highlight_color == highlight_color));
+            let can_reuse_galleys = same_body_style && cache.highlights == highlights;
             let body_unchanged = can_reuse_galleys
                 && !markdown_changed
                 && cache.body_revision == self.body_revision
@@ -1237,15 +1238,19 @@ impl Message {
             {
                 return cache;
             }
+            let can_extend_source = same_body_style
+                && matches!(cache.prefix_anchor, Some(RetainedPrefix::Source(prefix))
+                    if prefix.matches_highlights(matches, highlights.query_revision));
             (
                 body_unchanged,
                 reasoning_unchanged,
                 underline_unchanged,
                 can_reuse_galleys,
                 can_reuse_reasoning,
+                can_extend_source,
             )
         } else {
-            (false, false, false, false, false)
+            (false, false, false, false, false, false)
         };
         #[cfg(test)]
         {
@@ -1292,11 +1297,18 @@ impl Message {
                     width,
                     text_size,
                     matches,
+                    highlights.query_revision,
                     streaming_visible_prefix,
                     streaming_chunks,
                     can_reuse_galleys,
                     previous_segments,
-                    previous_anchor.filter(|_| can_reuse_galleys && prev_streaming_chunks),
+                    previous_anchor.filter(|anchor| {
+                        prev_streaming_chunks
+                            && match anchor {
+                                RetainedPrefix::Markdown(_) => can_reuse_galleys,
+                                RetainedPrefix::Source(_) => can_extend_source,
+                            }
+                    }),
                 )
             };
         if !body_unchanged {
@@ -1445,6 +1457,7 @@ impl Message {
         width: f32,
         text_size: f32,
         matches: &[search::Match],
+        query_revision: u64,
         streaming_visible_prefix: Option<usize>,
         streaming_chunks: bool,
         can_reuse_galleys: bool,
@@ -1458,21 +1471,24 @@ impl Message {
             streaming_visible_prefix.map_or(self.body.as_str(), |end| &self.body[..end]);
         let parsed = self.markdown.parsed_for(self.content_epoch, parse_slice);
 
-        if streaming_chunks
-            && parsed.is_none()
-            && streaming_visible_prefix.is_none()
-            && matches.is_empty()
-        {
+        if streaming_chunks && parsed.is_none() && streaming_visible_prefix.is_none() {
             // A replacement clears the cache. With the same layout style, the
             // earlier blocks of this append-only source still own their galleys.
             let prefix = match previous_anchor {
                 Some(RetainedPrefix::Source(prefix)) => prefix,
                 _ => formatting::SourcePrefix::default(),
             };
-            let (tail_segments, next_prefix) =
-                formatting::layout_source_tail(&self.body, prefix, width, text_size, ui.visuals());
+            let (tail_segments, next_prefix) = formatting::layout_source_tail(
+                &self.body,
+                prefix,
+                width,
+                text_size,
+                ui.visuals(),
+                matches,
+                query_revision,
+            );
             let mut cached = previous_segments
-                .filter(|_| can_reuse_galleys)
+                .filter(|_| prefix.segments > 0 || can_reuse_galleys)
                 .unwrap_or_default();
             let old_tail = if prefix.segments == 0 {
                 std::mem::take(&mut cached)
