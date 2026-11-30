@@ -683,6 +683,10 @@ adoption decisions without displacing native daily-use acceptance.
   callbacks, complete and overlapping decode, and cancellation before delivery.
   Verify fused DAC stage activations against separate passes for PCM and streaming
   state bits, including short chunks and scalar/parallel paths.
+  Qualify fused ASR query/key RMS normalization and rotary embedding for single
+  decode and causal prefill, including exact rounding, tails, nonfinite rejection
+  and rollback. Qualify TTS prefill's caller-side widened K/V scratch reuse while
+  staging worker output, including retained memory and complete-clip latency.
   In the Rust ASR qualification graph, verify mapped
   Q8_0 scale checks during layer and tied embedding packing, exact packed and
   decoded rows, truncated strips, malformed scales and raw fallback. Verify
@@ -1435,6 +1439,13 @@ schedule calibration after native daily-use acceptance.
 
 ## Adreno Vulkan
 
+- [ ] Qualify Runner's explicit Vulkan launch profile against the pinned worker
+  on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion and batched
+  graph readiness. Check ICD access under the existing desktop PSEC and direct
+  headless launch policies, which both disable Win32k system calls.
+- [ ] Qualify Prism's direct Vulkan logits readback (`902007f`): native Release
+  analysis/linking, mapped-buffer and request failure controls, full-vocabulary
+  bit parity and X1/X2 complete-request timings before release and repin.
 - [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
   active Bonsai 2.5 profiles. Verify actual placement, admitted weights and
   scratch, complete logits/state, multi-rank adapters, fallback and cleanup.
