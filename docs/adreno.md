@@ -29,6 +29,16 @@ direct development broker also disables them through its headless process
 profile. Both serving routes need their own ICD access proof. The graphics
 probe has a separate mitigation policy.
 
+The owner-operated [sandbox qualification workflow](../.github/workflows/sandbox-qualification.yml)
+offers `vulkan-serving-access-v1` with the `snapdragon` target. Its prebuilt
+fixtures observe Vulkan instance and compute-adapter enumeration under each
+launch policy, record the failure stage when available, and confirm Win32k
+denial and worker Job teardown. The workload estimates 125 seconds, including
+intake, power observations and cleanup. The receipt's pass flag covers
+collection. Adreno access is recorded per route in `VulkanInstanceAccess`.
+Device creation, batched graph execution and model performance require separate
+qualification on each family.
+
 [OpenCL access and source coverage](#opencl-access-and-source-audit) remain unqualified.
 X1-85 needs independent evidence from X2 prebuilt-kernel claims. [DirectML][directml]/Windows ML needs faithful
 model/runtime integration rather than a GGUF switch. Conversion/custom DX12 is a separate route
