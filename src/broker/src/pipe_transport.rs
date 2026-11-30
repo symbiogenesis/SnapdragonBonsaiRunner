@@ -38,53 +38,76 @@ const KEY_HEX_BYTES: usize = 64;
 const FRAME_HEADER_BYTES: usize = 9;
 const MAX_FRAME_PAYLOAD: usize = 16_384;
 const PIPE_BUF_CAPACITY: usize = 64 * 1024;
-const MAX_WRITE_FRAMES: usize = PIPE_BUF_CAPACITY / (FRAME_HEADER_BYTES + MAX_FRAME_PAYLOAD);
+const MAX_FRAME_WIRE_BYTES: usize = FRAME_HEADER_BYTES + MAX_FRAME_PAYLOAD;
+const MAX_WRITE_FRAMES: usize = PIPE_BUF_CAPACITY / MAX_FRAME_WIRE_BYTES;
 const FREE_LIST_CAPACITY: usize = 32;
+const FREE_LIST_BYTES: usize = FREE_LIST_CAPACITY * MAX_FRAME_PAYLOAD;
 const CHANNEL_CAPACITY: usize = 64;
 const MAX_TRACKED_RESETS: usize = 16;
 
-struct BufferPool(Mutex<Vec<Vec<u8>>>);
+struct FreeBuffers {
+    buffers: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+struct BufferPool(Mutex<FreeBuffers>);
 
 impl BufferPool {
     fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Vec::with_capacity(FREE_LIST_CAPACITY))))
+        Arc::new(Self(Mutex::new(FreeBuffers {
+            buffers: Vec::with_capacity(FREE_LIST_CAPACITY),
+            bytes: 0,
+        })))
     }
 
-    fn take_raw(&self) -> Vec<u8> {
-        lock_unpoisoned(&self.0)
-            .pop()
-            .unwrap_or_else(|| Vec::with_capacity(MAX_FRAME_PAYLOAD))
+    fn take_raw(&self, capacity: usize) -> Vec<u8> {
+        let mut list = lock_unpoisoned(&self.0);
+        if let Some(index) = list
+            .buffers
+            .iter()
+            .rposition(|buffer| buffer.capacity() == capacity)
+        {
+            let buffer = list.buffers.swap_remove(index);
+            list.bytes -= buffer.capacity();
+            return buffer;
+        }
+        drop(list);
+        Vec::with_capacity(capacity)
     }
 
     fn take_zeroed(&self, len: usize) -> Vec<u8> {
-        let mut buf = self.take_raw();
+        let mut buf = self.take_raw(MAX_FRAME_PAYLOAD);
         buf.resize(len, 0);
         buf
     }
 
     #[cfg(test)]
     fn take_from_slice(&self, bytes: &[u8]) -> Vec<u8> {
-        let mut buf = self.take_raw();
-        buf.clear();
+        let mut buf = self.take_raw(MAX_FRAME_PAYLOAD);
         buf.extend_from_slice(bytes);
         buf
     }
 
     fn recycle(&self, mut buf: Vec<u8>) {
-        if !(MAX_FRAME_PAYLOAD..=MAX_FRAME_PAYLOAD * 2).contains(&buf.capacity()) {
+        crate::scrub_bytes(&mut buf);
+        let capacity = buf.capacity();
+        if capacity != MAX_FRAME_PAYLOAD
+            && (!capacity.is_multiple_of(MAX_FRAME_WIRE_BYTES)
+                || !(1..=MAX_WRITE_FRAMES).contains(&(capacity / MAX_FRAME_WIRE_BYTES)))
+        {
             return;
         }
-        crate::scrub_bytes(&mut buf);
         buf.clear();
         let mut list = lock_unpoisoned(&self.0);
-        if list.len() < FREE_LIST_CAPACITY {
-            list.push(buf);
+        if capacity <= FREE_LIST_BYTES - list.bytes {
+            list.bytes += capacity;
+            list.buffers.push(buf);
         }
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        lock_unpoisoned(&self.0).len()
+        lock_unpoisoned(&self.0).buffers.len()
     }
 }
 
@@ -182,14 +205,21 @@ impl Drop for ScrubHandshake {
     }
 }
 
-struct OutgoingFrame {
+struct OutgoingWrite {
     stream_id: u32,
     kind: u8,
-    payload: Vec<u8>,
+    data_frames: usize,
+    wire: Vec<u8>,
+}
+
+impl OutgoingWrite {
+    fn wire_len(&self) -> usize {
+        self.wire.len().max(FRAME_HEADER_BYTES)
+    }
 }
 
 struct TxState {
-    queue: VecDeque<OutgoingFrame>,
+    queue: VecDeque<OutgoingWrite>,
     queued_data_frames: usize,
     enqueued_seq: u64,
     flushed_seq: u64,
@@ -219,23 +249,26 @@ impl TxState {
         }
     }
 
-    fn push_frame(&mut self, stream_id: u32, kind: u8, payload: Vec<u8>) -> u64 {
-        self.enqueued_seq = self.enqueued_seq.saturating_add(1);
-        if kind == KIND_DATA {
-            self.queued_data_frames = self.queued_data_frames.saturating_add(1);
-        }
-        self.queue.push_back(OutgoingFrame {
+    fn push_control(&mut self, stream_id: u32, kind: u8) -> u64 {
+        self.push_write(OutgoingWrite {
             stream_id,
             kind,
-            payload,
-        });
+            data_frames: 0,
+            wire: Vec::new(),
+        })
+    }
+
+    fn push_write(&mut self, write: OutgoingWrite) -> u64 {
+        self.enqueued_seq = self.enqueued_seq.saturating_add(1);
+        self.queued_data_frames += write.data_frames;
+        self.queue.push_back(write);
         self.enqueued_seq
     }
 
     fn fail_and_drain(&mut self, pool: &BufferPool) {
         self.failed = true;
-        for frame in self.queue.drain(..) {
-            pool.recycle(frame.payload);
+        for write in self.queue.drain(..) {
+            pool.recycle(write.wire);
         }
         self.queued_data_frames = 0;
         self.wake_io();
@@ -256,14 +289,12 @@ impl TxState {
     fn record_reset(&mut self, stream_id: u32, pool: &BufferPool) {
         push_bounded(&mut self.reset_streams, stream_id);
         let mut removed_data = 0_usize;
-        self.queue.retain_mut(|frame| {
-            if frame.stream_id != stream_id || !matches!(frame.kind, KIND_DATA | KIND_EOF) {
+        self.queue.retain_mut(|write| {
+            if write.stream_id != stream_id || !matches!(write.kind, KIND_DATA | KIND_EOF) {
                 return true;
             }
-            if frame.kind == KIND_DATA {
-                removed_data = removed_data.saturating_add(1);
-            }
-            pool.recycle(std::mem::take(&mut frame.payload));
+            removed_data += write.data_frames;
+            pool.recycle(std::mem::take(&mut write.wire));
             false
         });
         self.queued_data_frames = self.queued_data_frames.saturating_sub(removed_data);
@@ -684,7 +715,7 @@ impl BackendConnector for PipeBackend {
                 let _ = lock_unpoisoned(&self.rx_state).take_if_active(stream_id);
                 return Err(BackendError::Io);
             }
-            state.push_frame(stream_id, KIND_OPEN, Vec::new());
+            state.push_control(stream_id, KIND_OPEN);
             drop(state);
             self.tx.writer_ready.notify_one();
         }
@@ -746,7 +777,7 @@ impl Drop for PipeStream {
                 if kind == KIND_RESET {
                     state.record_reset(self.stream_id, &self.pool);
                 }
-                state.push_frame(self.stream_id, kind, Vec::new());
+                state.push_control(self.stream_id, kind);
                 drop(state);
                 self.tx.writer_ready.notify_one();
             }
@@ -837,40 +868,39 @@ impl AsyncWrite for PipeStream {
                 state.write_waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            // Enqueue one writer buffer's worth of frames per poll. Large
-            // canonical payloads cross the pipe for both counting and
-            // generation, so avoid locking and notifying for every frame.
+            // Frame directly into one owned write per poll. Large canonical
+            // payloads cross the pipe for both counting and generation.
             let room = (CHANNEL_CAPACITY - state.queued_data_frames).min(MAX_WRITE_FRAMES);
             let target = total_len.min(room * MAX_FRAME_PAYLOAD);
-            let mut payload = self.pool.take_raw();
+            let frames = target.div_ceil(MAX_FRAME_PAYLOAD);
+            let mut wire = self.pool.take_raw(frames * MAX_FRAME_WIRE_BYTES);
             let mut copied = 0_usize;
-            let mut seq = self.pending_data_seq;
+            let mut frame_remaining = 0;
             for slice in bufs {
                 let mut bytes = &slice[..slice.len().min(target - copied)];
                 while !bytes.is_empty() {
-                    let take = bytes.len().min(MAX_FRAME_PAYLOAD - payload.len());
-                    let (prefix, tail) = bytes.split_at(take);
-                    payload.extend_from_slice(prefix);
-                    copied += take;
-                    bytes = tail;
-                    if payload.len() == MAX_FRAME_PAYLOAD {
-                        seq = state.push_frame(
-                            self.stream_id,
-                            KIND_DATA,
-                            std::mem::take(&mut payload),
-                        );
-                        if copied < target {
-                            payload = self.pool.take_raw();
-                        }
+                    if frame_remaining == 0 {
+                        frame_remaining = (target - copied).min(MAX_FRAME_PAYLOAD);
+                        let size = u32::try_from(frame_remaining).map_err(io::Error::other)?;
+                        wire.extend_from_slice(&encode_header(self.stream_id, KIND_DATA, size));
                     }
+                    let take = bytes.len().min(frame_remaining);
+                    let (prefix, tail) = bytes.split_at(take);
+                    wire.extend_from_slice(prefix);
+                    copied += take;
+                    frame_remaining -= take;
+                    bytes = tail;
                 }
                 if copied == target {
                     break;
                 }
             }
-            if !payload.is_empty() {
-                seq = state.push_frame(self.stream_id, KIND_DATA, payload);
-            }
+            let seq = state.push_write(OutgoingWrite {
+                stream_id: self.stream_id,
+                kind: KIND_DATA,
+                data_frames: frames,
+                wire,
+            });
             drop(state);
             self.tx.writer_ready.notify_one();
             (copied, seq)
@@ -925,7 +955,7 @@ impl AsyncWrite for PipeStream {
                 self.eof_sent = true;
                 return self.poll_flush(cx);
             }
-            let seq = state.push_frame(self.stream_id, KIND_EOF, Vec::new());
+            let seq = state.push_control(self.stream_id, KIND_EOF);
             drop(state);
             self.pending_eof_seq = seq;
             self.eof_sent = true;
@@ -1264,6 +1294,32 @@ fn flush_writer_scratch(writer: &mut impl Write, frame_scratch: &mut Vec<u8>) ->
     result
 }
 
+fn write_outgoing(
+    writer: &mut impl Write,
+    scratch: &mut Vec<u8>,
+    outgoing: &OutgoingWrite,
+    next_len: Option<usize>,
+) -> io::Result<()> {
+    let control_header;
+    let wire = if outgoing.wire.is_empty() {
+        control_header = encode_header(outgoing.stream_id, outgoing.kind, 0);
+        control_header.as_slice()
+    } else {
+        outgoing.wire.as_slice()
+    };
+    if scratch.len() + wire.len() > PIPE_BUF_CAPACITY {
+        flush_writer_scratch(writer, scratch)?;
+    }
+    // A packet that cannot share this OS write with a neighbor can go straight
+    // to the pipe. Short adjacent packets still share a single write.
+    if scratch.is_empty() && next_len.is_none_or(|len| wire.len() + len > PIPE_BUF_CAPACITY) {
+        writer.write_all(wire)
+    } else {
+        scratch.extend_from_slice(wire);
+        Ok(())
+    }
+}
+
 fn run_writer<W: Write>(
     mut writer: W,
     handshake_key: ScrubHandshake,
@@ -1321,27 +1377,18 @@ fn run_writer<W: Write>(
             if state.failed || (state.queue.is_empty() && state.closed) {
                 break;
             }
-            batch.clear();
-            let mut flushed_data = 0_usize;
-            while let Some(frame) = state.queue.pop_front() {
-                if frame.kind == KIND_DATA {
-                    flushed_data = flushed_data.saturating_add(1);
-                }
-                if matches!(frame.kind, KIND_DATA | KIND_EOF) && state.is_reset(frame.stream_id) {
-                    if frame.kind == KIND_DATA {
-                        state.record_dropped_data(frame.stream_id);
+            while let Some(write) = state.queue.pop_front() {
+                if matches!(write.kind, KIND_DATA | KIND_EOF) && state.is_reset(write.stream_id) {
+                    if write.data_frames > 0 {
+                        state.record_dropped_data(write.stream_id);
                     }
-                    pool.recycle(frame.payload);
+                    pool.recycle(write.wire);
                     continue;
                 }
-                batch.push(frame);
+                batch.push(write);
             }
-            state.queued_data_frames = state.queued_data_frames.saturating_sub(flushed_data);
-            let waker = if state.queued_data_frames < CHANNEL_CAPACITY {
-                state.write_waker.take()
-            } else {
-                None
-            };
+            state.queued_data_frames = 0;
+            let waker = state.write_waker.take();
             let seq = state.enqueued_seq;
             drop(state);
             if let Some(waker) = waker {
@@ -1351,33 +1398,17 @@ fn run_writer<W: Write>(
         };
 
         let mut io_result = Ok(());
-        for frame in batch.drain(..) {
-            let Ok(payload_len) = u32::try_from(frame.payload.len()) else {
-                pool.recycle(frame.payload);
-                io_result = Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "broker-pipe frame exceeds u32 bound",
-                ));
-                break;
-            };
-            let frame_bytes = FRAME_HEADER_BYTES + frame.payload.len();
-            if !frame_scratch.is_empty()
-                && frame_scratch.len().saturating_add(frame_bytes) > PIPE_BUF_CAPACITY
-                && let Err(error) = flush_writer_scratch(&mut writer, &mut frame_scratch)
-            {
-                pool.recycle(frame.payload);
-                io_result = Err(error);
-                break;
+        let mut pending = batch.drain(..).peekable();
+        while let Some(outgoing) = pending.next() {
+            if io_result.is_ok() {
+                io_result = write_outgoing(
+                    &mut writer,
+                    &mut frame_scratch,
+                    &outgoing,
+                    pending.peek().map(OutgoingWrite::wire_len),
+                );
             }
-            let header = encode_header(frame.stream_id, frame.kind, payload_len);
-            frame_scratch.extend_from_slice(&header);
-            if !frame.payload.is_empty() {
-                frame_scratch.extend_from_slice(&frame.payload);
-            }
-            pool.recycle(frame.payload);
-        }
-        for frame in batch.drain(..) {
-            pool.recycle(frame.payload);
+            pool.recycle(outgoing.wire);
         }
         if io_result.is_ok() && !frame_scratch.is_empty() {
             io_result = flush_writer_scratch(&mut writer, &mut frame_scratch);
@@ -1669,6 +1700,26 @@ mod tests {
             pool.recycle(buf);
         }
         assert_eq!(pool.len(), FREE_LIST_CAPACITY);
+
+        let held: Vec<_> = (0..4).map(|_| pool.take_zeroed(16)).collect();
+        let capacity = MAX_WRITE_FRAMES * MAX_FRAME_WIRE_BYTES;
+        let mut outgoing = pool.take_raw(capacity);
+        outgoing.extend_from_slice(b"sent bytes");
+        let outgoing_ptr = outgoing.as_ptr();
+        pool.recycle(outgoing);
+        let outgoing = pool.take_raw(capacity);
+        assert_eq!(outgoing.as_ptr(), outgoing_ptr);
+        assert!(outgoing.is_empty());
+        pool.recycle(outgoing);
+        for buf in held {
+            pool.recycle(buf);
+        }
+        let free = lock_unpoisoned(&pool.0);
+        assert!(free.bytes <= FREE_LIST_BYTES);
+        assert_eq!(
+            free.bytes,
+            free.buffers.iter().map(Vec::capacity).sum::<usize>()
+        );
     }
 
     #[test]
@@ -2051,6 +2102,62 @@ mod tests {
             assert_eq!(p_to_c_r.buffered_bytes(), 0);
             Ok(())
         })
+    }
+
+    #[test]
+    fn writer_uses_owned_wire_storage_for_standalone_data_and_groups_small_neighbors()
+    -> io::Result<()> {
+        struct FirstWrite<'a> {
+            expected: &'a [u8],
+            calls: usize,
+        }
+
+        impl Write for FirstWrite<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                assert_eq!(bytes.as_ptr(), self.expected.as_ptr());
+                assert_eq!(bytes, self.expected);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut wire = Vec::new();
+        write_test_frame(&mut wire, 5, KIND_DATA, b"body")?;
+        let data = OutgoingWrite {
+            stream_id: 5,
+            kind: KIND_DATA,
+            data_frames: 1,
+            wire,
+        };
+        let mut writer = FirstWrite {
+            expected: &data.wire,
+            calls: 0,
+        };
+        let mut scratch = Vec::with_capacity(PIPE_BUF_CAPACITY);
+        write_outgoing(&mut writer, &mut scratch, &data, None)?;
+        assert_eq!(writer.calls, 1);
+        assert!(scratch.is_empty());
+
+        let open = OutgoingWrite {
+            stream_id: 5,
+            kind: KIND_OPEN,
+            data_frames: 0,
+            wire: Vec::new(),
+        };
+        write_outgoing(&mut writer, &mut scratch, &open, Some(data.wire_len()))?;
+        write_outgoing(&mut writer, &mut scratch, &data, None)?;
+        assert_eq!(writer.calls, 1);
+        let mut combined = Vec::new();
+        flush_writer_scratch(&mut combined, &mut scratch)?;
+        let mut frames = combined.as_slice();
+        assert_eq!(read_frame(&mut frames)?, (5, KIND_OPEN, Vec::new()));
+        assert_eq!(read_frame(&mut frames)?, (5, KIND_DATA, b"body".to_vec()));
+        assert!(frames.is_empty());
+        Ok(())
     }
 
     #[test]
