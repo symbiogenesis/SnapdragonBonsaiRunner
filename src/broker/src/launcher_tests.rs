@@ -159,7 +159,11 @@ fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Resu
     .map_err(|_| io::Error::other("Invalid fixture launch policy."))?;
     assert_eq!(
         config
-            .verify_artifacts(&plan, crate::artifacts::default_chunk_workers())
+            .verify_artifacts(
+                &plan,
+                crate::artifacts::default_chunk_workers(),
+                &AtomicBool::new(false),
+            )
             .err(),
         Some(LaunchError::Artifacts)
     );
