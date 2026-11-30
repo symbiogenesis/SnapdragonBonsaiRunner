@@ -76,12 +76,6 @@ impl BufferPool {
         Vec::with_capacity(capacity)
     }
 
-    fn take_zeroed(&self, len: usize) -> Vec<u8> {
-        let mut buf = self.take_raw(MAX_FRAME_PAYLOAD);
-        buf.resize(len, 0);
-        buf
-    }
-
     #[cfg(test)]
     fn take_from_slice(&self, bytes: &[u8]) -> Vec<u8> {
         let mut buf = self.take_raw(MAX_FRAME_PAYLOAD);
@@ -1099,7 +1093,7 @@ fn fail_transport(
 }
 
 fn handle_reader_frame<R: Read>(
-    reader: &mut R,
+    reader: &mut ScrubBufReader<R>,
     tx: &Arc<TxShared>,
     rx_state: &Arc<Mutex<RxState>>,
     ready_tx: &watch::Sender<ReadyState>,
@@ -1124,8 +1118,8 @@ fn handle_reader_frame<R: Read>(
                     "invalid data frame",
                 ));
             }
-            let mut payload = pool.take_zeroed(len);
-            if let Err(error) = reader.read_exact(&mut payload) {
+            let mut payload = pool.take_raw(MAX_FRAME_PAYLOAD);
+            if let Err(error) = reader.read_payload(&mut payload, len) {
                 pool.recycle(payload);
                 return Err(error);
             }
@@ -1224,6 +1218,22 @@ impl<R: Read> ScrubBufReader<R> {
             };
         }
         Ok(&self.buf[self.pos..self.len])
+    }
+
+    // Copy initialized bytes from the pipe scratch directly into the pooled
+    // packet. Leave a partial packet available for scrubbing on read failure.
+    fn read_payload(&mut self, payload: &mut Vec<u8>, mut remaining: usize) -> io::Result<()> {
+        while remaining != 0 {
+            let available = self.fill_buf_once()?;
+            let count = remaining.min(available.len());
+            if count == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            payload.extend_from_slice(&available[..count]);
+            self.pos += count;
+            remaining -= count;
+        }
+        Ok(())
     }
 }
 
@@ -1674,7 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn buffer_pool_recycles_16kib_buffers_respects_bound_and_scrubs_bytes() {
+    fn buffer_pool_reuses_empty_packets_within_byte_budget() {
         let pool = BufferPool::new();
         assert_eq!(pool.len(), 0);
 
@@ -1684,12 +1694,11 @@ mod tests {
         pool.recycle(first);
         assert_eq!(pool.len(), 1);
 
-        // Reusing a recycled buffer preserves its allocation, starts zeroed for RX,
-        // and carries no residual payload bytes past the requested read slice.
-        let second = pool.take_zeroed(16);
+        // The reader can append directly to the same allocation.
+        let second = pool.take_raw(MAX_FRAME_PAYLOAD);
         assert_eq!(pool.len(), 0);
         assert_eq!(second.as_ptr(), first_ptr);
-        assert!(second.iter().all(|byte| *byte == 0));
+        assert!(second.is_empty());
         pool.recycle(second);
 
         // Undersized and oversized buffers are never retained in the free-list.
@@ -1700,14 +1709,14 @@ mod tests {
         // The free-list enforces FREE_LIST_CAPACITY.
         let mut held = Vec::with_capacity(FREE_LIST_CAPACITY + 4);
         for _ in 0..(FREE_LIST_CAPACITY + 4) {
-            held.push(pool.take_zeroed(MAX_FRAME_PAYLOAD));
+            held.push(pool.take_raw(MAX_FRAME_PAYLOAD));
         }
         for buf in held {
             pool.recycle(buf);
         }
         assert_eq!(pool.len(), FREE_LIST_CAPACITY);
 
-        let held: Vec<_> = (0..4).map(|_| pool.take_zeroed(16)).collect();
+        let held: Vec<_> = (0..4).map(|_| pool.take_raw(MAX_FRAME_PAYLOAD)).collect();
         let capacity = PIPE_BUF_CAPACITY;
         let mut outgoing = pool.take_raw(capacity);
         outgoing.extend_from_slice(b"sent bytes");
@@ -2231,6 +2240,26 @@ mod tests {
         );
         assert_eq!(reader.inner.read_calls, 1);
         assert_eq!(read_test_frame_opt(&mut reader)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn pooled_read_payload_keeps_frame_bounds_and_truncated_prefix() -> io::Result<()> {
+        let pool = BufferPool::new();
+        let mut payload = pool.take_raw(MAX_FRAME_PAYLOAD);
+        let mut reader = ScrubBufReader::new(b"first".as_slice().chain(b"-tailnext".as_slice()));
+        reader.read_payload(&mut payload, 10)?;
+        assert_eq!(payload, b"first-tail");
+        pool.recycle(payload);
+
+        let mut payload = pool.take_raw(MAX_FRAME_PAYLOAD);
+        assert!(matches!(
+            reader.read_payload(&mut payload, 5),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof
+        ));
+        assert_eq!(payload, b"next");
+        pool.recycle(payload);
+        assert!(pool.take_raw(MAX_FRAME_PAYLOAD).is_empty());
         Ok(())
     }
 
