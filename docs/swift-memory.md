@@ -495,6 +495,13 @@ Mapped reads supply any bytes the worker has yet to prefetch. The verifier
 discards pending hints at completion and joins any in-flight prefetch before
 releasing the mapped view. Cold and unchanged X1 startup benefit remains to be
 measured.
+
+During native artifact verification, a required runtime, adapter or projector
+rejection signals the model verifier to stop at its next checkpoint. The broker
+joins all verification workers and reports the rejection that prevented startup.
+Successful launches still verify the complete model and retain the same handles
+for section inheritance.
+
 In `prism-inference` `main` (pending release repin and X1/X2 device qualification),
 `bonsai-gguf` and `bonsai-native-hash` likewise map `>= 4 MiB` GGUF files zero-copy
 (`MappedSlice`) with `16 MiB` `PrefetchVirtualMemory`, `4 MiB` chunked CNG

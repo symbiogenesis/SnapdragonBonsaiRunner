@@ -13,7 +13,7 @@ use startup::StartupTimer;
 pub use startup::{StartupPhase, StartupProgress};
 
 use crate::{
-    artifacts::VerifiedArtifacts,
+    artifacts::{ArtifactError, VerifiedArtifacts},
     launch_policy::{LaunchPlan, LaunchProfile},
     runtime::{BackendResources, RunExit, RunReport, run},
     scheduler::MAX_WAITING,
@@ -34,6 +34,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
     path::PathBuf,
     pin::pin,
+    sync::atomic::{AtomicBool, Ordering},
     task::Poll,
     time::Duration,
 };
@@ -1253,6 +1254,7 @@ impl LaunchConfig {
             artifact.chunk_bytes,
             artifact.chunk_sha256s.as_deref(),
             workers,
+            &AtomicBool::new(false),
         )
         .map_err(|_| LaunchError::Artifacts)?;
         Ok(Some((artifact, guard)))
@@ -1262,16 +1264,20 @@ impl LaunchConfig {
         &self,
         plan: &LaunchPlan,
         workers: usize,
+        cancel_model: &AtomicBool,
     ) -> Result<VerifiedArtifacts, LaunchError> {
         if self.uses_native_engine() {
             let artifacts = if let Some(variant) = self.nariq_variant() {
-                VerifiedArtifacts::verify_nariq_model(&self.data, variant, workers)
+                VerifiedArtifacts::verify_nariq_model(&self.data, variant, workers, cancel_model)
             } else if let Some(variant) = self.bonsai25_variant() {
-                VerifiedArtifacts::verify_bonsai25_model(&self.data, variant, workers)
+                VerifiedArtifacts::verify_bonsai25_model(&self.data, variant, workers, cancel_model)
             } else {
-                Err(crate::artifacts::ArtifactError::Configuration)
+                Err(ArtifactError::Configuration)
             }
-            .map_err(|_| LaunchError::Artifacts)?;
+            .map_err(|error| match error {
+                ArtifactError::Cancelled => LaunchError::Cancelled,
+                _ => LaunchError::Artifacts,
+            })?;
             if artifacts.model() != plan.model_path {
                 return Err(LaunchError::Artifacts);
             }
@@ -1327,30 +1333,52 @@ impl LaunchConfig {
             .map(Self::verify_residual_projection_selection)
             .transpose()?
             .flatten();
+        let cancel_model = AtomicBool::new(false);
+        let signal_peer_failure = |_: &LaunchError| cancel_model.store(true, Ordering::Release);
         std::thread::scope(|scope| {
             let native_handle = self.uses_native_engine().then(|| {
                 std::thread::Builder::new()
-                    .spawn_scoped(scope, || self.native_executable_guard())
+                    .spawn_scoped(scope, || {
+                        self.native_executable_guard()
+                            .inspect_err(signal_peer_failure)
+                    })
                     .map_err(|_| LaunchError::NativeRuntime)
+                    .inspect_err(signal_peer_failure)
             });
             let daisyrose_handle = daisyrose_selection.as_ref().map(|selection| {
                 std::thread::Builder::new()
-                    .spawn_scoped(scope, || Self::verify_daisyrose_selection(selection))
+                    .spawn_scoped(scope, || {
+                        Self::verify_daisyrose_selection(selection).inspect_err(signal_peer_failure)
+                    })
                     .map_err(|_| LaunchError::Adapter)
+                    .inspect_err(signal_peer_failure)
             });
             let mmproj_handle = verify_vision.then(|| {
                 std::thread::Builder::new()
-                    .spawn_scoped(scope, || self.mmproj_guard(mmproj_workers))
+                    .spawn_scoped(scope, || {
+                        self.mmproj_guard(mmproj_workers)
+                            .inspect_err(signal_peer_failure)
+                    })
                     .map_err(|_| LaunchError::Artifacts)
+                    .inspect_err(signal_peer_failure)
             });
 
-            let artifacts_result = self.verify_artifacts(plan, model_workers);
+            let artifacts_result = self.verify_artifacts(plan, model_workers, &cancel_model);
             let native_executable =
                 Self::join_guard_handle(native_handle, LaunchError::NativeRuntime);
             let daisyrose = Self::join_guard_handle(daisyrose_handle, LaunchError::Adapter);
             let mmproj = Self::join_guard_handle(mmproj_handle, LaunchError::Artifacts);
+            let native_executable = native_executable?;
+            // A cancelled model verifier has no independent verdict. Return the
+            // peer failure that stopped it instead of reporting a console Stop.
+            if matches!(artifacts_result, Err(LaunchError::Cancelled)) {
+                return Err(daisyrose
+                    .err()
+                    .or_else(|| mmproj.err())
+                    .unwrap_or(LaunchError::Artifacts));
+            }
             Ok(VerifiedLaunchGuards {
-                native_executable: native_executable?,
+                native_executable,
                 artifacts: artifacts_result?,
                 daisyrose: daisyrose?,
                 residual_projection,
