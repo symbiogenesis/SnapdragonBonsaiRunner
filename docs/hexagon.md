@@ -29,8 +29,9 @@ bounded floating-point tolerance; it does not promise the bitwise PQ2/Q8_K
 parity of the independent block-preserving controls. The pinned Prism release
 retains a model-thread initialization handshake before authenticated serving
 readiness and reports a versioned `startup_projection` observation. Runner
-requires that object to match the requested and effective placement, the fixed
-168-tensor/2,888,663,040-byte resident layout and bounded host metadata (`"hexagon-native-q2-resident"`),
+checks both pinned Bonsai 2.5 PQ2 and PTQ1 reports against the requested and
+effective placement, the fixed 168-tensor/2,888,663,040-byte resident layout
+and bounded host metadata (`"hexagon-native-q2-resident"`),
 or—under `auto` placement when secondary CDSP arenas fall back cleanly without
 repacking—`"hexagon-native-q2-partial"` (`hexagon-v73-hvx-native-q2-partial-v1-experimental`
 or `hexagon-v81-hvx-native-q2-partial-v1-experimental` with `1..168` resident

@@ -1,8 +1,8 @@
 //! Hosted preparation and one original-budget native sandbox fixture sequence.
 
 use super::{
-    FILES, TOOLCHAIN, Workload, inventory, package_identity, remaining_fit, selected_artifacts,
-    text,
+    FILES, MXC_SDK_VERSION, TOOLCHAIN, Workload, inventory, package_identity, remaining_fit,
+    selected_artifacts, text, vulkan_instance_access,
 };
 use serde_json::{Value, json};
 use std::{
@@ -80,7 +80,7 @@ fn compile(
     work: &Path,
     package: &str,
     test: &str,
-    features: bool,
+    features: Option<&str>,
 ) -> crate::Result<String> {
     let mut arguments = vec![
         format!("+{TOOLCHAIN}").into(),
@@ -98,8 +98,8 @@ fn compile(
         "--test".into(),
         test.into(),
     ];
-    if features {
-        arguments.extend(["--features".into(), "test-probe".into()]);
+    if let Some(features) = features {
+        arguments.extend(["--features".into(), features.into()]);
     }
     let result = crate::startup_process::run(
         std::ffi::OsStr::new("cargo.exe"),
@@ -174,7 +174,7 @@ fn locked_mxc(repository: &Path, evidence: &Path) -> crate::Result<()> {
         .filter(|package| package["name"] == "mxc-sdk")
         .map(|package| package["version"].clone())
         .collect::<Vec<_>>();
-    if versions.as_slice() != [json!("1.0.1")] {
+    if versions.as_slice() != [json!(MXC_SDK_VERSION)] {
         return Err("Sandbox locked MXC dependency identity differs.".into());
     }
     clean_capture(evidence, "metadata")
@@ -242,7 +242,11 @@ fn prepare(request: &Value) -> crate::Result<Value> {
             &evidence,
             "bonsai-windows-process",
             "ownership",
-            true,
+            Some(if workload == Workload::VulkanServingAccess {
+                "test-probe,containment,vulkan"
+            } else {
+                "test-probe"
+            }),
         )?;
         let selected = selected_artifacts(
             &ownership,
@@ -259,7 +263,7 @@ fn prepare(request: &Value) -> crate::Result<Value> {
             &evidence,
             "bonsai-artifacts",
             "contained",
-            false,
+            None,
         )?;
         let selected = selected_artifacts(&contained, &[("contained", "test")])?;
         fs::copy(&selected[0], output.join("sandbox-contained.exe"))
@@ -289,7 +293,7 @@ fn prepare(request: &Value) -> crate::Result<Value> {
             let (bytes, hash) = digest(&path)?;
             files.push(json!({"Name":name,"Bytes":bytes,"Sha256":hash}));
         }
-        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":env("GITHUB_SHA")?,"RunId":env("GITHUB_RUN_ID")?,"RunAttempt":env("GITHUB_RUN_ATTEMPT")?,"Toolchain":TOOLCHAIN,"MxcVersion":"1.0.1","Files":files,"Workload":workload.name(),"Cases":workload.cases(),"ModelExecuted":false});
+        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":env("GITHUB_SHA")?,"RunId":env("GITHUB_RUN_ID")?,"RunAttempt":env("GITHUB_RUN_ATTEMPT")?,"Toolchain":TOOLCHAIN,"MxcVersion":MXC_SDK_VERSION,"Files":files,"Workload":workload.name(),"Cases":workload.cases(),"ModelExecuted":false});
         package_identity(
             &receipt,
             &env("GITHUB_SHA")?,
@@ -439,6 +443,7 @@ fn execute_case(
     binary: &str,
     name: &str,
     record: &mut Value,
+    workload: Workload,
 ) -> crate::Result<()> {
     let output = child(
         execution.root,
@@ -485,6 +490,9 @@ fn execute_case(
             "Native sandbox case failed or produced no exact positive test result: {name}"
         ));
     }
+    if workload == Workload::VulkanServingAccess {
+        record["VulkanInstanceAccess"] = vulkan_instance_access(&output.1)?;
+    }
     Ok(())
 }
 
@@ -507,6 +515,10 @@ fn native_host(report: &mut Value, target: &str) -> crate::Result<()> {
 fn qualify(request: &Value) -> crate::Result<Value> {
     ci_guard(false)?;
     let workload = Workload::select(request.get("workload"))?;
+    let target = text(request, "target")?;
+    if workload == Workload::VulkanServingAccess && target != "snapdragon" {
+        return Err("Vulkan serving access requires a native Snapdragon X1/X2 target.".into());
+    }
     let root = path(request, "packageDirectory")?;
     let evidence = path(request, "evidenceDirectory")?;
     let work = path(request, "workingDirectory")?;
@@ -518,7 +530,6 @@ fn qualify(request: &Value) -> crate::Result<Value> {
     fs::create_dir(&evidence)
         .and_then(|()| fs::create_dir(&work))
         .map_err(|error| error.to_string())?;
-    let target = text(request, "target")?;
     if !["hosted-arm64", "snapdragon"].contains(&target) {
         return Err("Unknown sandbox qualification target.".into());
     }
@@ -573,7 +584,13 @@ fn qualify(request: &Value) -> crate::Result<Value> {
             report["Tests"][index]["Status"] = "running".into();
             report["Tests"][index]["PowerBefore"] = crate::host_cpu::power_snapshot();
             write_json(&evidence.join("qualification.json"), &report)?;
-            let outcome = execute_case(&execution, binary, name, &mut report["Tests"][index]);
+            let outcome = execute_case(
+                &execution,
+                binary,
+                name,
+                &mut report["Tests"][index],
+                workload,
+            );
             report["Tests"][index]["PowerAfter"] = crate::host_cpu::power_snapshot();
             report["Tests"][index]["Passed"] = outcome.is_ok().into();
             report["Tests"][index]["Status"] =

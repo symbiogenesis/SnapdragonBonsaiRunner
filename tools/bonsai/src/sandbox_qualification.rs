@@ -46,6 +46,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+const MXC_SDK_VERSION: &str = "1.1.0";
 // Fixed controls contain different numbers of ten-second native waits. Keep
 // their conservative remaining estimates attached to the original case order.
 const CASE_SECONDS: &[u64] = &[45, 25, 15, 15, 50, 30];
@@ -79,12 +80,24 @@ const INFERENCE_AUTHORITY_CASES: &[(&str, &str)] = &[
     ),
 ];
 const INFERENCE_AUTHORITY_CASE_SECONDS: &[u64] = &[45, 30, 45];
+const VULKAN_SERVING_ACCESS_CASES: &[(&str, &str)] = &[
+    (
+        "sandbox-ownership.exe",
+        "direct_inference_observes_vulkan_instance_access",
+    ),
+    (
+        "sandbox-ownership.exe",
+        "broker_pipe_inference_observes_vulkan_instance_access",
+    ),
+];
+const VULKAN_SERVING_ACCESS_CASE_SECONDS: &[u64] = &[30, 35];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Workload {
     Authority,
     LogCapture,
     InferenceAuthority,
+    VulkanServingAccess,
 }
 
 impl Workload {
@@ -96,6 +109,9 @@ impl Workload {
             Some(Value::String(name)) if name == "inference-authority-v1" => {
                 Ok(Self::InferenceAuthority)
             }
+            Some(Value::String(name)) if name == "vulkan-serving-access-v1" => {
+                Ok(Self::VulkanServingAccess)
+            }
             _ => Err("Unknown sandbox qualification workload.".into()),
         }
     }
@@ -105,6 +121,7 @@ impl Workload {
             Self::Authority => "authority-v1",
             Self::LogCapture => "log-capture-v1",
             Self::InferenceAuthority => "inference-authority-v1",
+            Self::VulkanServingAccess => "vulkan-serving-access-v1",
         }
     }
 
@@ -113,6 +130,7 @@ impl Workload {
             Self::Authority => CASES,
             Self::LogCapture => LOG_CASES,
             Self::InferenceAuthority => INFERENCE_AUTHORITY_CASES,
+            Self::VulkanServingAccess => VULKAN_SERVING_ACCESS_CASES,
         }
     }
 
@@ -121,6 +139,7 @@ impl Workload {
             Self::Authority => CASE_SECONDS,
             Self::LogCapture => LOG_CASE_SECONDS,
             Self::InferenceAuthority => INFERENCE_AUTHORITY_CASE_SECONDS,
+            Self::VulkanServingAccess => VULKAN_SERVING_ACCESS_CASE_SECONDS,
         }
     }
 
@@ -140,8 +159,40 @@ impl Workload {
             Self::InferenceAuthority => {
                 "Three fixed model-free offline broker-pipe sandbox controls: AppContainer offline broker-pipe communication and egress denial, 64 MiB/1024-entry private storage ceiling across scratch and private temp, and abrupt owner termination; no model, throughput or complete application qualification."
             }
+            Self::VulkanServingAccess => {
+                "Two fixed model-free Vulkan instance and Adreno enumeration observations under direct inference and offline broker-pipe policies. Passed describes observation collection. The reported access outcomes leave device creation, graph readiness, safety and performance qualification open."
+            }
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn vulkan_instance_access(output: &str) -> crate::Result<Value> {
+    let mut observations = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("vulkan-instance-access-v1 "));
+    let observation = observations
+        .next()
+        .filter(|line| line.len() <= 4096 && !line.chars().any(char::is_control))
+        .ok_or("Vulkan instance access observation missing or malformed.")?;
+    let (status, details) = observation
+        .split_once(' ')
+        .filter(|(status, details)| {
+            matches!(
+                *status,
+                "adreno-enumerated" | "no-target-adreno-enumerated" | "query-failed"
+            ) && details
+                .split(' ')
+                .next()
+                .and_then(|flag| flag.strip_prefix("win32k="))
+                .and_then(|flags| flags.parse::<u32>().ok())
+                .is_some_and(|flags| flags & 1 != 0)
+        })
+        .ok_or("Vulkan instance access observation has an invalid outcome or mitigation.")?;
+    if observations.next().is_some() {
+        return Err("Vulkan instance access observation is duplicated.".into());
+    }
+    Ok(json!({"Status":status,"Details":details,"OwnedWorkerStopped":true}))
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> crate::Result<&'a str> {
@@ -198,7 +249,7 @@ fn package_identity(
         || receipt["RunAttempt"] != attempt
         || receipt["Toolchain"] != TOOLCHAIN
         || receipt["ModelExecuted"] != false
-        || receipt["MxcVersion"] != "1.0.1"
+        || receipt["MxcVersion"] != MXC_SDK_VERSION
         // Legacy schema-1 packages omit Workload and retain only the original
         // six authority controls. They can never authorize the log workload.
         || Workload::select(receipt.get("Workload"))? != workload
@@ -286,6 +337,39 @@ pub fn run(request: &Value) -> crate::Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn sandbox_vulkan_access_workload_keeps_both_policies_and_losing_observations()
+    -> crate::Result<()> {
+        let workload = Workload::select(Some(&json!("vulkan-serving-access-v1")))?;
+        assert_eq!(workload.cases(), VULKAN_SERVING_ACCESS_CASES);
+        assert_eq!(workload.seconds(), &[30, 35]);
+        assert_eq!(workload.estimated_total_seconds(), 125);
+        remaining_fit(0, 10, 650, 2, workload)?;
+        assert!(remaining_fit(1, 10, 650, 2, workload).is_err());
+        for status in [
+            "adreno-enumerated",
+            "no-target-adreno-enumerated",
+            "query-failed",
+        ] {
+            let record = vulkan_instance_access(&format!(
+                "running 1 test\nvulkan-instance-access-v1 {status} win32k=1 vk_result=Some(-9)\n"
+            ))?;
+            assert_eq!(record["Status"], status);
+            assert_eq!(record["OwnedWorkerStopped"], true);
+        }
+        let valid = "vulkan-instance-access-v1 adreno-enumerated win32k=1 adapters=X2_90:0000:1:1";
+        for output in [
+            String::new(),
+            format!("{valid}\n{valid}"),
+            valid.replace("win32k=1", "win32k=0"),
+            valid.replace("adreno-enumerated", "unknown-outcome"),
+            format!("{valid}{}", "x".repeat(4096)),
+        ] {
+            assert!(vulkan_instance_access(&output).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sandbox_artifacts_require_every_exact_prebuilt_binary() -> crate::Result<()> {
         let root = std::env::temp_dir();
         let message = |name: &str, kind: &str| {
@@ -315,10 +399,11 @@ mod tests {
             .iter()
             .map(|name| json!({"Name":name,"Bytes":1,"Sha256":"b".repeat(64)}))
             .collect::<Vec<_>>();
-        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":"1.0.1","Cases":CASES,"Files":files});
+        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":MXC_SDK_VERSION,"Cases":CASES,"Files":files});
         package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::Authority)?;
         for (field, value) in [
             ("RunId", json!("124")),
+            ("MxcVersion", json!("1.0.1")),
             ("Cases", json!([])),
             ("ModelExecuted", json!(0)),
             ("Files", json!([])),
@@ -381,7 +466,7 @@ mod tests {
             .iter()
             .map(|name| json!({"Name":name,"Bytes":1,"Sha256":"b".repeat(64)}))
             .collect::<Vec<_>>();
-        let mut receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":"1.0.1","Workload":"log-capture-v1","Cases":LOG_CASES,"Files":files});
+        let mut receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":MXC_SDK_VERSION,"Workload":"log-capture-v1","Cases":LOG_CASES,"Files":files});
         package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::LogCapture)?;
         assert!(
             package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::Authority).is_err()

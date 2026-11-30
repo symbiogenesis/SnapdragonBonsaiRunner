@@ -1336,11 +1336,12 @@ schedule calibration after native daily-use acceptance.
   the scalar fallback and bounded NEON stack on native ARM64. Compare cold-prompt
   latency with the default K4/V4 cache and FP16 decode separately on matched X2
   requests. Production linking and complete-model parity remain required.
-- [ ] Qualify Prism's grouped K4/V4 decode scale reuse (`74531b4`). Verify
-  exact F32 weighting and accumulation, zero-scale rows, validation and 64-row
-  block tails across sealed pages and the current row. Check native NEON and
-  portable fallback separately, including compiled parity and complete-model
-  state. Compare matched X2 short and long requests with the default cache.
+- [ ] Qualify Prism's grouped K4/V4 decode scale reuse (`74531b4`, `d0871c2`).
+  Verify exact F32 weighting and accumulation, zero-scale rows, late-window
+  rejection without publication and 64-row block tails across sealed pages
+  and the current row. Check native NEON and portable fallback separately,
+  including compiled parity and complete-model state. Compare matched X1 and
+  X2 short and long requests with the default cache before release and repin.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1441,8 +1442,15 @@ schedule calibration after native daily-use acceptance.
 
 - [ ] Qualify Runner's explicit Vulkan launch profile against the pinned worker
   on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion and batched
-  graph readiness. Check ICD access under the existing desktop PSEC and direct
-  headless launch policies, which both disable Win32k system calls.
+  graph readiness. Qualify the source-bound `vulkan-serving-access-v1` prebuilt
+  workflow and verify ICD access, mitigation and teardown under both desktop
+  PSEC and direct headless launch policies on each family before model loading.
+  Retain losing outcomes.
+- [ ] Qualify Prism's X1-85-specific GQA-3 decode, dual-wave Hadamard and 16-token
+  GEMM path (`5b8da0a`) and the shared X1/X2 batched graph improvements on a
+  reviewed exact-source candidate. Compare submission counts, arithmetic,
+  placement, prefill and complete-request latency independently for each family
+  before release and repin.
 - [ ] Qualify Prism's direct Vulkan logits readback (`902007f`): native Release
   analysis/linking, mapped-buffer and request failure controls, full-vocabulary
   bit parity and X1/X2 complete-request timings before release and repin.
@@ -1506,7 +1514,9 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify the pinned model-thread initialization/readiness handshake
   and `startup_projection` facts, including failed initialization, CPU/external
   executors, actual resident counts/bytes and Runner's bounded observation
-  parser. Bind the receipt to the selected active profile and exact runtime.
+  parser. Cover both Bonsai 2.5 PQ2 and PTQ1 under full and partial admission on
+  the supported v73/v81 placements. Bind the receipt to the selected active
+  profile and exact runtime.
 - [ ] Qualify existing full-FFN chains, sibling packets, multi-tile N=1 and
   tile-major reuse independently. Implement true N>1 prefill only with a supported
   signed solver, causal state, bounded VTCM/DMA and measured total-cost benefit.
