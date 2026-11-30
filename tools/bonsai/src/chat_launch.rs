@@ -558,15 +558,25 @@ impl Request {
                 );
             }
         }
+        let vulkan = self.placement == Some(Placement::Vulkan);
+        if vulkan {
+            if !matches!(self.kv_cache, None | Some(KvCache::F16)) {
+                return Err("Vulkan placement requires f16 KvCache.".into());
+            }
+            if self.cpu_prefill_tokens.is_some() || self.spec_type == Some(SpeculationType::Suffix)
+            {
+                return Err("Vulkan placement uses its own prefill and decode.".into());
+            }
+            self.kv_cache = Some(KvCache::F16);
+            self.no_mmproj = true;
+        }
         if self.spec_type != Some(SpeculationType::Suffix) {
             if self.prompt_reuse.is_none() {
                 self.prompt_reuse = Some(PromptReuse::PromptEndAndLatest);
             }
-            if self.cpu_prefill_tokens.is_none() {
-                self.cpu_prefill_tokens = Some(16);
-            }
-            if self.cpu_prefill_gdn.is_none() {
-                self.cpu_prefill_gdn = Some(CpuPrefillGdn::WyF32);
+            if !vulkan {
+                self.cpu_prefill_tokens.get_or_insert(16);
+                self.cpu_prefill_gdn.get_or_insert(CpuPrefillGdn::WyF32);
             }
         }
         self.native_row_workers = Some(workers);

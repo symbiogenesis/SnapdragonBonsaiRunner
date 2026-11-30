@@ -22,6 +22,13 @@ coopmat1 and integer-dot paths. Device execution requires its own evidence.
 | Qwen reference [server policy](../tools/bonsai/src/server.rs) | The separate planned CPU reference uses `--gpu-layers 0` and `--device none`, with KV and operation offload disabled. |
 | Rust [Doctor](hardware-capabilities.md#host-inventory) reports GPU identity/driver | Inventory does not establish loader/ICD, API features, kernels or budgets |
 
+Explicit Vulkan uses the pinned whole-graph executor with FP16 KV and text-only
+inputs. Runner requires its `adreno-vulkan-batched-v1:<sha256>` startup identity.
+Desktop and source chat disable Win32k system calls in native containment. The
+direct development broker also disables them through its headless process
+profile. Both serving routes need their own ICD access proof. The graphics
+probe has a separate mitigation policy.
+
 [OpenCL access and source coverage](#opencl-access-and-source-audit) remain unqualified.
 X1-85 needs independent evidence from X2 prebuilt-kernel claims. [DirectML][directml]/Windows ML needs faithful
 model/runtime integration rather than a GGUF switch. Conversion/custom DX12 is a separate route
@@ -185,8 +192,8 @@ and complete logits/state to independent CPU arithmetic, and exercise odd tiles,
 causal boundaries, long sums, changed shapes and cancellation between stages.
 Moving packet boundaries or adding unused work must not silently change arithmetic
 or upload unread inputs. Adapters, native policy access and complete-request
-benefit retain their separate gates. Runner's pinned release lock introduces no Adreno GPU
-serving path yet; local Prism prototype work in `bonsai-adreno-vulkan` awaits hosted CI,
+benefit retain their separate gates. Runner's pinned release exposes an opt-in batched Vulkan
+path. Later local Prism candidates in `bonsai-adreno-vulkan` await hosted CI,
 physical X1-85 verification, lock promotion and complete-request benefit in PLAN.
 
 ## Resources, failure and acceptance
