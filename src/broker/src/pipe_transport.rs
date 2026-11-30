@@ -39,7 +39,8 @@ const FRAME_HEADER_BYTES: usize = 9;
 const MAX_FRAME_PAYLOAD: usize = 16_384;
 const PIPE_BUF_CAPACITY: usize = 64 * 1024;
 const MAX_FRAME_WIRE_BYTES: usize = FRAME_HEADER_BYTES + MAX_FRAME_PAYLOAD;
-const MAX_WRITE_FRAMES: usize = PIPE_BUF_CAPACITY / MAX_FRAME_WIRE_BYTES;
+const MAX_WRITE_FRAMES: usize = PIPE_BUF_CAPACITY.div_ceil(MAX_FRAME_WIRE_BYTES);
+const MAX_WRITE_PAYLOAD: usize = PIPE_BUF_CAPACITY - MAX_WRITE_FRAMES * FRAME_HEADER_BYTES;
 const FREE_LIST_CAPACITY: usize = 32;
 const FREE_LIST_BYTES: usize = FREE_LIST_CAPACITY * MAX_FRAME_PAYLOAD;
 const CHANNEL_CAPACITY: usize = 64;
@@ -91,10 +92,10 @@ impl BufferPool {
     fn recycle(&self, mut buf: Vec<u8>) {
         crate::scrub_bytes(&mut buf);
         let capacity = buf.capacity();
-        if capacity != MAX_FRAME_PAYLOAD
-            && (!capacity.is_multiple_of(MAX_FRAME_WIRE_BYTES)
-                || !(1..=MAX_WRITE_FRAMES).contains(&(capacity / MAX_FRAME_WIRE_BYTES)))
-        {
+        let outgoing = capacity == PIPE_BUF_CAPACITY
+            || (capacity.is_multiple_of(MAX_FRAME_WIRE_BYTES)
+                && (MAX_FRAME_WIRE_BYTES..PIPE_BUF_CAPACITY).contains(&capacity));
+        if capacity != MAX_FRAME_PAYLOAD && !outgoing {
             return;
         }
         buf.clear();
@@ -871,9 +872,14 @@ impl AsyncWrite for PipeStream {
             // Frame directly into one owned write per poll. Large canonical
             // payloads cross the pipe for both counting and generation.
             let room = (CHANNEL_CAPACITY - state.queued_data_frames).min(MAX_WRITE_FRAMES);
-            let target = total_len.min(room * MAX_FRAME_PAYLOAD);
+            // Leave space for every frame header, using a short fourth frame
+            // to fill the remaining pipe buffer on a large write.
+            let target = total_len
+                .min(room * MAX_FRAME_PAYLOAD)
+                .min(MAX_WRITE_PAYLOAD);
             let frames = target.div_ceil(MAX_FRAME_PAYLOAD);
-            let mut wire = self.pool.take_raw(frames * MAX_FRAME_WIRE_BYTES);
+            let capacity = (frames * MAX_FRAME_WIRE_BYTES).min(PIPE_BUF_CAPACITY);
+            let mut wire = self.pool.take_raw(capacity);
             let mut copied = 0_usize;
             let mut frame_remaining = 0;
             for slice in bufs {
@@ -1702,7 +1708,7 @@ mod tests {
         assert_eq!(pool.len(), FREE_LIST_CAPACITY);
 
         let held: Vec<_> = (0..4).map(|_| pool.take_zeroed(16)).collect();
-        let capacity = MAX_WRITE_FRAMES * MAX_FRAME_WIRE_BYTES;
+        let capacity = PIPE_BUF_CAPACITY;
         let mut outgoing = pool.take_raw(capacity);
         outgoing.extend_from_slice(b"sent bytes");
         let outgoing_ptr = outgoing.as_ptr();
@@ -2071,14 +2077,14 @@ mod tests {
     }
 
     #[test]
-    fn pipe_stream_vectored_write_batches_full_frames_and_preserves_the_tail() -> io::Result<()> {
+    fn pipe_stream_vectored_write_fills_pipe_buffer_and_preserves_the_tail() -> io::Result<()> {
         run_async(async {
             let (backend, mut p_to_c_r, _c_to_p_w) = ready_memory_backend().await?;
             let mut stream = backend
                 .connect(Instant::now() + Duration::from_secs(1))
                 .await
                 .map_err(|_| io::Error::other("connect failed"))?;
-            let batch_bytes = MAX_WRITE_FRAMES * MAX_FRAME_PAYLOAD;
+            let batch_bytes = MAX_WRITE_PAYLOAD;
             let payload: Vec<u8> = (0..=250_u8).cycle().take(batch_bytes + 47).collect();
             let parts = [
                 &payload[..57],
@@ -2095,10 +2101,21 @@ mod tests {
             crate::wire::write_vectored_all(&mut stream, remaining).await?;
 
             assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_OPEN, Vec::new()));
-            for expected in payload.chunks(MAX_FRAME_PAYLOAD) {
+            let mut wire_bytes = 0;
+            let mut frame_count = 0;
+            for expected in payload[..batch_bytes].chunks(MAX_FRAME_PAYLOAD) {
                 let (stream_id, kind, data) = read_frame(&mut p_to_c_r)?;
                 assert_eq!((stream_id, kind, data.as_slice()), (1, KIND_DATA, expected));
+                wire_bytes += FRAME_HEADER_BYTES + data.len();
+                frame_count += 1;
             }
+            assert_eq!(wire_bytes, PIPE_BUF_CAPACITY);
+            assert_eq!(frame_count, MAX_WRITE_FRAMES);
+            let (stream_id, kind, data) = read_frame(&mut p_to_c_r)?;
+            assert_eq!(
+                (stream_id, kind, data.as_slice()),
+                (1, KIND_DATA, &payload[batch_bytes..])
+            );
             assert_eq!(p_to_c_r.buffered_bytes(), 0);
             Ok(())
         })
