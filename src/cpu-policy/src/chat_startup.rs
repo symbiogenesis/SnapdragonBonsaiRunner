@@ -4,7 +4,192 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Bonsai25Variant, NariqVariant};
+use crate::{Bonsai25Variant, NariqVariant, hardware::SnapdragonFamily};
+
+// Keep CLI parsing, child arguments, and request JSON on the same exact spellings.
+macro_rules! startup_choice {
+    ($(#[$ty_attr:meta])* pub enum $name:ident {
+        $($(#[$variant_attr:meta])* $variant:ident => $text:literal),+ $(,)?
+    }) => {
+        $(#[$ty_attr])*
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        pub enum $name {
+            $($(#[$variant_attr])* #[serde(rename = $text)] $variant),+
+        }
+
+        impl $name {
+            /// Returns the canonical CLI and JSON spelling.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            /// Accepts only the exact canonical spelling.
+            #[must_use]
+            pub fn from_cli(value: &str) -> Option<Self> {
+                match value {
+                    $($text => Some(Self::$variant)),+,
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+startup_choice! {
+    /// Requested KV cache layout before broker-specific admission.
+    pub enum KvCache {
+        /// Full half-precision keys and values.
+        F16 => "f16",
+        /// RSQ4 keys and values.
+        Rsq4 => "rsq4",
+        /// RSQ4 with the KVF value layout.
+        Rsq4Kvf => "rsq4kvf",
+        /// RSQ4K3V mixed precision.
+        Rsq4K3v => "rsq4k3v",
+    }
+}
+
+startup_choice! {
+    /// Requested placement before broker-specific admission.
+    #[derive(Default)]
+    pub enum Placement {
+        /// Select placement automatically.
+        #[default]
+        Auto => "auto",
+        /// CPU placement.
+        Cpu => "cpu",
+        /// Vulkan placement.
+        Vulkan => "vulkan",
+        /// Composite placement.
+        Composite => "composite",
+    }
+}
+
+startup_choice! {
+    /// Prompt reuse checkpoint policy.
+    #[derive(Default)]
+    pub enum PromptReuse {
+        /// Do not retain prompt reuse checkpoints.
+        #[default]
+        Disabled => "disabled",
+        /// Retain the latest checkpoint.
+        Latest => "latest",
+        /// Keep the prompt-end and latest checkpoints.
+        PromptEndAndLatest => "prompt-end-and-latest",
+    }
+}
+
+impl PromptReuse {
+    /// Whether this mode retains any prompt reuse checkpoints.
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    /// Whether explicit checkpoint settings are permitted.
+    #[must_use]
+    pub const fn permits_checkpoints(self, count: Option<u8>, bytes: Option<usize>) -> bool {
+        self.enabled() || (count.is_none() && bytes.is_none())
+    }
+}
+
+startup_choice! {
+    /// Gated delta network mode for native CPU prefill.
+    pub enum CpuPrefillGdn {
+        /// Sequential GDN.
+        Sequential => "sequential",
+        /// Chunkwise WY solve in F32.
+        WyF32 => "wy-f32",
+    }
+}
+
+impl CpuPrefillGdn {
+    /// Whether this mode uses the chunkwise WY solve.
+    #[must_use]
+    pub const fn is_wy_f32(self) -> bool {
+        matches!(self, Self::WyF32)
+    }
+}
+
+startup_choice! {
+    /// Requested native draft selection.
+    pub enum SpeculationType {
+        /// Disable speculative decoding.
+        None => "none",
+        /// Use suffix speculation.
+        Suffix => "suffix",
+    }
+}
+
+startup_choice! {
+    /// Explicit native CPU family override.
+    pub enum CpuFamily {
+        /// Snapdragon X Elite.
+        X1 => "x1",
+        /// Snapdragon X2 Elite Extreme.
+        X2 => "x2",
+    }
+}
+
+impl CpuFamily {
+    /// Default native decode worker count for this explicit family.
+    #[must_use]
+    pub const fn default_native_row_workers(self) -> u8 {
+        SnapdragonFamily::default_native_row_workers(Some(self.into_snapdragon()))
+    }
+
+    /// The hardware family named by this explicit override.
+    #[must_use]
+    pub const fn into_snapdragon(self) -> SnapdragonFamily {
+        match self {
+            Self::X1 => SnapdragonFamily::XElite,
+            Self::X2 => SnapdragonFamily::X2EliteExtreme,
+        }
+    }
+}
+
+/// Invalid relationships among the requested prefill and speculation options.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrefillOptionError {
+    /// A GDN mode requires a prefill tile length.
+    GdnRequiresPrefill,
+    /// An explicit draft length requires suffix speculation.
+    DraftRequiresSuffix,
+    /// Suffix speculation requires a prefill tile length.
+    SuffixRequiresPrefill,
+    /// The current WY F32 and suffix paths cannot run together.
+    WyWithSuffix,
+}
+
+/// Checks the prefill and speculation rules common to each startup boundary.
+///
+/// # Errors
+///
+/// Returns the first conflicting option pair in CLI diagnostic order.
+pub const fn validate_prefill_options(
+    tokens: Option<u8>,
+    gdn: Option<CpuPrefillGdn>,
+    speculation: Option<SpeculationType>,
+    draft_max: Option<u8>,
+) -> Result<(), PrefillOptionError> {
+    let suffix = matches!(speculation, Some(SpeculationType::Suffix));
+    if gdn.is_some() && tokens.is_none() {
+        return Err(PrefillOptionError::GdnRequiresPrefill);
+    }
+    if draft_max.is_some() && !suffix {
+        return Err(PrefillOptionError::DraftRequiresSuffix);
+    }
+    if suffix && tokens.is_none() {
+        return Err(PrefillOptionError::SuffixRequiresPrefill);
+    }
+    if suffix && matches!(gdn, Some(CpuPrefillGdn::WyF32)) {
+        return Err(PrefillOptionError::WyWithSuffix);
+    }
+    Ok(())
+}
 
 /// Negotiates the private response while preserving mixed-version startup.
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]

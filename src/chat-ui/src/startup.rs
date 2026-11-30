@@ -905,6 +905,9 @@ mod tests {
                 "PromptReuse": "latest",
                 "PromptReuseCheckpoints": 2,
                 "KvCache": "f16",
+                "CpuPrefillTokens": 16,
+                "CpuPrefillGdn": "wy-f32",
+                "CpuFamily": "x2",
                 "Placement": "cpu",
                 "Canary": {"Port": 8766, "KeyFile": key}
             }
@@ -917,8 +920,19 @@ mod tests {
             Some(crate::client::Bonsai25Variant::Ptq1)
         );
         assert_eq!(typed.prompt_reuse_checkpoints, Some(2));
+        assert_eq!(
+            typed.cpu_prefill_gdn,
+            Some(crate::client::CpuPrefillGdn::WyF32)
+        );
+        assert_eq!(typed.cpu_family, Some(crate::client::CpuFamily::X2));
         assert!(typed.canary.is_some_and(|service| service.launch.is_none()));
         assert!(configuration(&value.to_string()).is_err());
+        let mut candidate = value.clone();
+        candidate["ConfigurationV1"]["CpuPrefillGdn"] = serde_json::json!("wy_f32");
+        assert!(
+            prepared_configuration(&candidate.to_string())
+                .is_err_and(|error| error.to_string() == "Unrecognized native preparation option.")
+        );
         for (field, invalid) in [
             ("NativeRowWorkers", serde_json::json!(3)),
             ("PromptReuse", serde_json::json!("disabled")),

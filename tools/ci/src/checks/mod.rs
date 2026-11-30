@@ -21,7 +21,7 @@ pub(super) fn regressions(arguments: &[OsString]) -> Result<String> {
 
 mod lane_cache;
 
-const USAGE: &str = "bonsai-ci rust-select [--root PATH] [--cache-inputs]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
+const USAGE: &str = "bonsai-ci rust-select [--root PATH] [--cache-inputs] [--lane-scope affected|complete|release]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
 const PHASES: &[&str] = &["fmt", "clippy", "doc", "test", "build"];
 const NATIVE_TARGET: &str = "aarch64-pc-windows-msvc";
 const TEST_SUFFIX: &[&str] = &[
@@ -80,6 +80,13 @@ enum Registry {
     },
 }
 
+#[derive(Clone, Copy)]
+enum LaneScope {
+    Affected,
+    Complete,
+    Release,
+}
+
 struct Options {
     command: String,
     root: PathBuf,
@@ -95,6 +102,7 @@ struct Options {
     github_release: bool,
     build_timings: bool,
     cache_inputs: bool,
+    lane_scope: Option<LaneScope>,
     focused: FocusedTests,
 }
 
@@ -128,12 +136,15 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         github_release: false,
         build_timings: false,
         cache_inputs: false,
+        lane_scope: None,
         focused: FocusedTests::default(),
     };
     let mut extra_phases = Vec::new();
     let mut full_tests = false;
     while let Some(option) = cursor.next_flag()? {
-        if options.command == "rust-select" && !matches!(option, "--root" | "--cache-inputs") {
+        if options.command == "rust-select"
+            && !matches!(option, "--root" | "--cache-inputs" | "--lane-scope")
+        {
             return Err(USAGE.into());
         }
         match option {
@@ -192,6 +203,14 @@ fn parse_value(options: &mut Options, option: &str, value: &OsStr) -> Result<()>
             options.packages.extend(selected);
         }
         "--phase" => options.phases.push(value.to_str().ok_or(USAGE)?.into()),
+        "--lane-scope" if options.command == "rust-select" && options.lane_scope.is_none() => {
+            options.lane_scope = Some(match value.to_str() {
+                Some("affected") => LaneScope::Affected,
+                Some("complete") => LaneScope::Complete,
+                Some("release") => LaneScope::Release,
+                _ => return Err(USAGE.into()),
+            });
+        }
         "--group" => options.group = value.to_str().ok_or(USAGE)?.into(),
         "--profile" => options.profile = value.to_str().ok_or(USAGE)?.into(),
         "--toolchain" => options.toolchain = Some(value.to_str().ok_or(USAGE)?.into()),
@@ -734,16 +753,29 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
             serde_json::from_str(&std::env::var(name).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())
         };
-        let owned = list("LANE_PACKAGES")?;
-        let selected = select_lane(
-            &packages,
-            &list("AFFECTED_PACKAGES")?,
-            &owned,
-            &std::env::var("RUST_LANE").map_err(|error| error.to_string())?,
-        )?;
+        let lane = std::env::var("RUST_LANE").map_err(|error| error.to_string())?;
+        let (owned, config) = if let Some(scope) = options.lane_scope {
+            let config = lane_cache::read_policy(&options.root, &workspace)?;
+            let owned =
+                config.lane_packages(&workspace, &lane, matches!(scope, LaneScope::Release))?;
+            (owned, Some(config))
+        } else {
+            (list("LANE_PACKAGES")?, None)
+        };
+        let affected;
+        let eligible = match options.lane_scope {
+            Some(LaneScope::Complete | LaneScope::Release) => &owned,
+            _ => {
+                affected = list("AFFECTED_PACKAGES")?;
+                &affected
+            }
+        };
+        let selected = select_lane(&packages, eligible, &owned, &lane)?;
         let serialized = serde_json::to_string(&selected).map_err(|error| error.to_string())?;
         if options.cache_inputs && !selected.is_empty() {
-            let (cargo, lane) = lane_cache::identity(&options.root, &workspace, &owned)?;
+            let config =
+                config.map_or_else(|| lane_cache::read_policy(&options.root, &workspace), Ok)?;
+            let (cargo, lane) = lane_cache::identity(&options.root, &workspace, &config, &owned)?;
             super::append_environment_file(
                 "GITHUB_OUTPUT",
                 &format!("cargo-input-id={cargo}\nlane-input-id={lane}\n"),

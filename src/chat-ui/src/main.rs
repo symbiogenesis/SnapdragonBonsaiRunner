@@ -64,6 +64,12 @@ mod tts;
 #[cfg(windows)]
 mod window;
 
+#[cfg(windows)]
+use bonsai_cpu_policy::{
+    chat_startup::{CpuFamily, PrefillOptionError, validate_prefill_options},
+    hardware::SnapdragonFamily,
+};
+
 /// Creates a new uniquely named directory under the system temporary directory for one test.
 #[cfg(all(test, windows))]
 fn test_directory(label: &str) -> std::io::Result<std::path::PathBuf> {
@@ -82,85 +88,22 @@ fn test_directory(label: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum HostFamily {
-    SnapdragonXElite,
-    SnapdragonX2EliteExtreme,
-    Other,
-}
-
-#[cfg(windows)]
-impl HostFamily {
-    const fn default_native_row_workers(self) -> u8 {
-        match self {
-            Self::SnapdragonXElite | Self::SnapdragonX2EliteExtreme => 8,
-            Self::Other => 4,
-        }
-    }
-}
-
-#[cfg(windows)]
-fn host_family_from_processor_name(name: &str) -> HostFamily {
-    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
-        return HostFamily::Other;
-    }
-    let mut words = name
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|word| {
-            !word.is_empty() && !word.eq_ignore_ascii_case("r") && !word.eq_ignore_ascii_case("tm")
-        });
-    let Some(mut word) = words.next() else {
-        return HostFamily::Other;
-    };
-    if word.eq_ignore_ascii_case("qualcomm") {
-        let Some(next) = words.next() else {
-            return HostFamily::Other;
-        };
-        word = next;
-    }
-    if !word.eq_ignore_ascii_case("snapdragon") {
-        return HostFamily::Other;
-    }
-    let Some(generation) = words.next() else {
-        return HostFamily::Other;
-    };
-    let Some(tier) = words.next() else {
-        return HostFamily::Other;
-    };
-    let extreme = words
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("extreme"));
-    if !tier.eq_ignore_ascii_case("elite") {
-        return HostFamily::Other;
-    }
-    if (generation.eq_ignore_ascii_case("x") || generation.eq_ignore_ascii_case("x1")) && !extreme {
-        HostFamily::SnapdragonXElite
-    } else if generation.eq_ignore_ascii_case("x2") && extreme {
-        HostFamily::SnapdragonX2EliteExtreme
-    } else {
-        HostFamily::Other
-    }
-}
-
-#[cfg(windows)]
-fn detect_host_family() -> HostFamily {
+fn detect_host_family() -> Option<SnapdragonFamily> {
     let enough_cores = std::thread::available_parallelism()
         .ok()
         .is_some_and(|cores| cores.get() >= 8);
     if !enough_cores {
-        return HostFamily::Other;
+        return None;
     }
-    let Ok(host) = bonsai_windows_process::native_build_host() else {
-        return HostFamily::Other;
-    };
-    host_family_from_processor_name(&host.processor_name)
+    let host = bonsai_windows_process::native_build_host().ok()?;
+    SnapdragonFamily::from_processor_name(&host.processor_name)
 }
 
 #[cfg(windows)]
 fn configuration(
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<client::Config, &'static str> {
-    configuration_for_family(args, HostFamily::Other)
+    configuration_for_family(args, None)
 }
 
 #[cfg(windows)]
@@ -218,7 +161,7 @@ fn next_strict_decimal(
 )]
 fn configuration_for_family(
     args: impl IntoIterator<Item = std::ffi::OsString>,
-    host_family: HostFamily,
+    host_family: Option<SnapdragonFamily>,
 ) -> Result<client::Config, &'static str> {
     let mut args = args.into_iter();
     let (mut broker, mut data, mut evidence) = (None, None, None);
@@ -473,9 +416,10 @@ fn configuration_for_family(
             }
         }
     }
-    let native_row_workers = native_row_workers.unwrap_or(match cpu_family {
-        Some(family) => family.default_native_row_workers(),
-        None => host_family.default_native_row_workers(),
+    let native_row_workers = native_row_workers.unwrap_or_else(|| {
+        SnapdragonFamily::default_native_row_workers(
+            cpu_family.map(CpuFamily::into_snapdragon).or(host_family),
+        )
     });
     let prompt_reuse = prompt_reuse.unwrap_or_default();
     let canary_launch = match (canary_executable, canary_model) {
@@ -586,29 +530,32 @@ fn finalize_configuration(
     {
         return Err("Draft max must be between 1 and 8.");
     }
-    if (config.prompt_reuse_checkpoints.is_some() || config.prompt_reuse_checkpoint_bytes.is_some())
-        && !config.prompt_reuse.enabled()
-    {
+    if !config.prompt_reuse.permits_checkpoints(
+        config.prompt_reuse_checkpoints,
+        config.prompt_reuse_checkpoint_bytes,
+    ) {
         return Err("Prompt reuse checkpoints require enabled prompt reuse.");
-    }
-    if config.cpu_prefill_gdn.is_some() && config.cpu_prefill_tokens.is_none() {
-        return Err("CPU prefill GDN selection requires --cpu-prefill-tokens.");
     }
     // `wy-f32` supports default `rsq4` (`kv_cache == None`) as well as explicit
     // `f16`, `rsq4`, `rsq4kvf`, and `rsq4k3v`; broker admission validates the pinned release.
-    if config.draft_max.is_some() && config.spec_type != Some(client::SpeculationType::Suffix) {
-        return Err("Draft max requires --spec-type suffix.");
-    }
-    if config.spec_type == Some(client::SpeculationType::Suffix)
-        && config.cpu_prefill_tokens.is_none()
-    {
-        return Err("Suffix speculation requires --cpu-prefill-tokens.");
-    }
-    if config.spec_type == Some(client::SpeculationType::Suffix)
-        && config.cpu_prefill_gdn == Some(client::CpuPrefillGdn::WyF32)
-    {
-        return Err("CPU prefill GDN wy-f32 cannot be combined with suffix speculation.");
-    }
+    validate_prefill_options(
+        config.cpu_prefill_tokens,
+        config.cpu_prefill_gdn,
+        config.spec_type,
+        config.draft_max,
+    )
+    .map_err(|error| match error {
+        PrefillOptionError::GdnRequiresPrefill => {
+            "CPU prefill GDN selection requires --cpu-prefill-tokens."
+        }
+        PrefillOptionError::DraftRequiresSuffix => "Draft max requires --spec-type suffix.",
+        PrefillOptionError::SuffixRequiresPrefill => {
+            "Suffix speculation requires --cpu-prefill-tokens."
+        }
+        PrefillOptionError::WyWithSuffix => {
+            "CPU prefill GDN wy-f32 cannot be combined with suffix speculation."
+        }
+    })?;
     if config.no_daisyrose_lora && config.daisyrose_lora.is_some() {
         return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
     }
@@ -1290,7 +1237,7 @@ mod tests {
         }
         let x1_default = super::configuration_for_family(
             args.clone(),
-            super::host_family_from_processor_name(
+            super::SnapdragonFamily::from_processor_name(
                 "Snapdragon(R) X Elite - X1E78100 - Qualcomm(R) Oryon(TM) CPU",
             ),
         )
@@ -1298,7 +1245,7 @@ mod tests {
         assert_eq!(x1_default.native_row_workers, 8);
         let x2_default = super::configuration_for_family(
             args.clone(),
-            super::host_family_from_processor_name(
+            super::SnapdragonFamily::from_processor_name(
                 "Snapdragon(R) X2 Elite Extreme - X2E-94-100 - Qualcomm(R) Oryon(TM) CPU",
             ),
         )

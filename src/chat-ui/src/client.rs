@@ -279,169 +279,9 @@ impl ResidualProjectionReadiness {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum KvCache {
-    F16,
-    Rsq4,
-    Rsq4Kvf,
-    Rsq4K3v,
-}
-
-impl KvCache {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::F16 => "f16",
-            Self::Rsq4 => "rsq4",
-            Self::Rsq4Kvf => "rsq4kvf",
-            Self::Rsq4K3v => "rsq4k3v",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "f16" => Some(Self::F16),
-            "rsq4" => Some(Self::Rsq4),
-            "rsq4kvf" => Some(Self::Rsq4Kvf),
-            "rsq4k3v" => Some(Self::Rsq4K3v),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Placement {
-    Auto,
-    Cpu,
-    Vulkan,
-    Composite,
-}
-
-impl Placement {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Cpu => "cpu",
-            Self::Vulkan => "vulkan",
-            Self::Composite => "composite",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "cpu" => Some(Self::Cpu),
-            "vulkan" => Some(Self::Vulkan),
-            "composite" => Some(Self::Composite),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum PromptReuse {
-    #[default]
-    Disabled,
-    Latest,
-    PromptEndAndLatest,
-}
-
-impl PromptReuse {
-    pub(crate) const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Latest => "latest",
-            Self::PromptEndAndLatest => "prompt-end-and-latest",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "disabled" => Some(Self::Disabled),
-            "latest" => Some(Self::Latest),
-            "prompt-end-and-latest" => Some(Self::PromptEndAndLatest),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CpuPrefillGdn {
-    Sequential,
-    WyF32,
-}
-
-impl CpuPrefillGdn {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Sequential => "sequential",
-            Self::WyF32 => "wy-f32",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "sequential" => Some(Self::Sequential),
-            "wy-f32" => Some(Self::WyF32),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SpeculationType {
-    None,
-    Suffix,
-}
-
-impl SpeculationType {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Suffix => "suffix",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "none" => Some(Self::None),
-            "suffix" => Some(Self::Suffix),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CpuFamily {
-    X1,
-    X2,
-}
-
-impl CpuFamily {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::X1 => "x1",
-            Self::X2 => "x2",
-        }
-    }
-
-    pub(crate) fn from_cli(value: &str) -> Option<Self> {
-        match value {
-            "x1" => Some(Self::X1),
-            "x2" => Some(Self::X2),
-            _ => None,
-        }
-    }
-
-    pub(crate) const fn default_native_row_workers(self) -> u8 {
-        match self {
-            Self::X1 | Self::X2 => 8,
-        }
-    }
-}
+pub(crate) use bonsai_cpu_policy::chat_startup::{
+    CpuFamily, CpuPrefillGdn, KvCache, Placement, PromptReuse, SpeculationType,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Bonsai25Variant {
@@ -1186,10 +1026,10 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
         .into(),
     ]);
     if let Some(family) = config.cpu_family {
-        arguments.extend(["--cpu-family".into(), family.name().into()]);
+        arguments.extend(["--cpu-family".into(), family.as_str().into()]);
     }
     if config.prompt_reuse.enabled() {
-        arguments.extend(["--prompt-reuse".into(), config.prompt_reuse.name().into()]);
+        arguments.extend(["--prompt-reuse".into(), config.prompt_reuse.as_str().into()]);
     }
     if let Some(checkpoints) = config.prompt_reuse_checkpoints {
         arguments.extend(["--prompt-reuse-checkpoints".into(), checkpoints.to_string()]);
@@ -1198,7 +1038,7 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
         arguments.extend(["--prompt-reuse-checkpoint-bytes".into(), bytes.to_string()]);
     }
     if let Some(policy) = config.kv_cache {
-        arguments.extend(["--kv-cache".into(), policy.name().into()]);
+        arguments.extend(["--kv-cache".into(), policy.as_str().into()]);
     }
     if let Some(tokens) = config.cpu_prefill_tokens {
         arguments.extend([
@@ -1214,16 +1054,16 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
         ]);
     }
     if let Some(gdn) = config.cpu_prefill_gdn {
-        arguments.extend(["--cpu-prefill-gdn".into(), gdn.name().into()]);
+        arguments.extend(["--cpu-prefill-gdn".into(), gdn.as_str().into()]);
     }
     if let Some(spec_type) = config.spec_type {
-        arguments.extend(["--spec-type".into(), spec_type.name().into()]);
+        arguments.extend(["--spec-type".into(), spec_type.as_str().into()]);
     }
     if let Some(draft_max) = config.draft_max {
         arguments.extend(["--draft-max".into(), draft_max.to_string()]);
     }
     if let Some(placement) = config.placement {
-        arguments.extend(["--placement".into(), placement.name().into()]);
+        arguments.extend(["--placement".into(), placement.as_str().into()]);
     }
     arguments
 }
@@ -2904,7 +2744,7 @@ mod tests {
             assert_eq!(
                 arguments
                     .array_windows::<2>()
-                    .filter(|args| **args == ["--kv-cache", policy.name()])
+                    .filter(|args| **args == ["--kv-cache", policy.as_str()])
                     .count(),
                 1
             );
@@ -2920,7 +2760,7 @@ mod tests {
             assert_eq!(
                 arguments
                     .array_windows::<2>()
-                    .filter(|args| **args == ["--placement", placement.name()])
+                    .filter(|args| **args == ["--placement", placement.as_str()])
                     .count(),
                 1
             );

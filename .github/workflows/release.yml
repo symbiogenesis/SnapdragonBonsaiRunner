@@ -95,19 +95,14 @@ jobs:
       matrix:
         include:
           - lane: maintenance
-            packages: '["bonsai-tools","bonsai-ci","bonsai-artifacts","bonsai-audio","bonsai-cpu-policy","bonsai-windows-process","bonsai-windows-credentials"]'
             executable: bonsai-tools.exe
           - lane: core
-            packages: '["bonsai-broker","bonsai-markdown","bonsai-speech-service"]'
             executable: bonsai-broker.exe
           - lane: ui
-            packages: '["bonsai-chat"]'
             executable: bonsai-chat.exe
           - lane: asr
-            packages: '["bonsai-speech-asr"]'
             executable: bonsai-speech-asr.exe
           - lane: tts
-            packages: '["bonsai-speech-tts"]'
             executable: bonsai-speech-tts.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,8 +111,6 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: ${{ matrix.lane }}
-          packages: ${{ matrix.packages }}
-          affected: ${{ matrix.packages }}
           profile: ${{ matrix.lane == 'asr' && 'Native' || 'Foundation' }}
           github-release: 'true'
           # Foundation owns format/analyzers/docs/tests at this exact SHA.

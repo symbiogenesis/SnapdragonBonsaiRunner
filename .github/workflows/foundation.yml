@@ -107,8 +107,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && (inputs.build_timings == 'cached' || inputs.build_timings == 'cold')
     runs-on: windows-11-arm
     timeout-minutes: 40
-    env:
-      TIMING_PACKAGES: ${{ toJSON(fromJSON('{"asr":["bonsai-speech-asr"],"tts":["bonsai-speech-tts"],"core":["bonsai-broker","bonsai-markdown","bonsai-speech-service"],"ui":["bonsai-chat"],"tools":["bonsai-tools"]}')[inputs.timing_lane]) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,8 +114,6 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: ${{ inputs.timing_lane }}
-          packages: ${{ env.TIMING_PACKAGES }}
-          affected: ${{ env.TIMING_PACKAGES }}
           profile: ${{ inputs.timing_lane == 'asr' && 'Native' || 'Foundation' }}
           build-only: 'true'
           build-timings: ${{ inputs.build_timings }}
@@ -236,7 +232,6 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: ${{ matrix.lane }}
-          packages: ${{ matrix.lane == 'ui' && '["bonsai-chat"]' || '["bonsai-broker","bonsai-markdown","bonsai-speech-service"]' }}
           affected: ${{ needs.changes.outputs.packages }}
   maintenance:
     if: needs.changes.outputs.maintenance == 'true'
@@ -252,7 +247,6 @@ jobs:
         uses: $/.github/actions/check-rust
         with:
           lane: maintenance
-          packages: '["bonsai-artifacts","bonsai-audio","bonsai-cpu-policy","bonsai-windows-process","bonsai-windows-credentials","bonsai-ci"]'
           affected: ${{ needs.changes.outputs.packages }}
   tools-package:
     # Package source-bound binaries first. Full CLI checks and consuming lanes
@@ -269,7 +263,6 @@ jobs:
         uses: $/.github/actions/check-rust
         with:
           lane: tools
-          packages: '["bonsai-tools"]'
           affected: ${{ needs.changes.outputs.packages }}
           build-only: 'true'
       - name: Reuse a packaged CLI when only its consumers changed
@@ -320,7 +313,6 @@ jobs:
         uses: $/.github/actions/check-rust
         with:
           lane: tools
-          packages: '["bonsai-tools"]'
           affected: ${{ needs.changes.outputs.packages }}
       - name: Use the current run's source-bound maintenance CLI
         uses: $/.github/actions/use-bonsai-tools
@@ -350,7 +342,6 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: asr
-          packages: '["bonsai-speech-asr"]'
           affected: ${{ needs.changes.outputs.packages }}
   speech-tts:
     # TTS is entirely Rust and can start while the maintenance CLI is checked.
@@ -366,7 +357,6 @@ jobs:
       - uses: $/.github/actions/check-rust
         with:
           lane: tts
-          packages: '["bonsai-speech-tts"]'
           affected: ${{ needs.changes.outputs.packages }}
   # Preserve the required check name; only the planner may authorize skips.
   foundation:

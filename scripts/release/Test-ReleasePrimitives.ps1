@@ -22,19 +22,17 @@ foreach ($source in $sources) {
 Write-Host 'Passed release control: PowerShell source parsing'
 foreach ($control in @(
     'Test-ReleaseAdapter.ps1'
-    'Test-ReleaseNotices.ps1'
     'Test-ReleasePolicy.ps1'
-    'Test-PortableReleaseAssets.ps1'
 )) {
     Write-Host "Starting release control: $control"
     & (Join-Path $PSScriptRoot $control)
     if (-not $?) { throw "Release control failed: $control (exit code $LASTEXITCODE)." }
     Write-Host "Passed release control: $control"
 }
-Write-Host 'Starting release control: Rust release publication, cleanup, and source build tests'
-& cargo test --locked --manifest-path (Join-Path $repository 'Cargo.toml') -p bonsai-tools --features test-probe --lib -- release_publication_ release_cleanup_ release_package::source::tests::
+Write-Host 'Starting release control: Rust publication, cleanup, source build, notices and asset tests'
+& cargo test --locked --manifest-path (Join-Path $repository 'Cargo.toml') -p bonsai-tools --features test-probe --lib -- release_publication_ release_cleanup_ release_package::source::tests:: release_tool::assets::tests:: release_tool::notices::tests::
 if ($LASTEXITCODE -ne 0) { throw "Release control failed: Rust release lib tests (exit code $LASTEXITCODE)." }
-Write-Host 'Passed release control: Rust release publication, cleanup, and source build tests'
+Write-Host 'Passed release control: Rust publication, cleanup, source build, notices and asset tests'
 Write-Host 'Starting release control: Test-ReleaseCommandFailures.ps1'
 & (Join-Path $PSScriptRoot 'Test-ReleaseCommandFailures.ps1')
 if (-not $?) { throw "Release control failed: Test-ReleaseCommandFailures.ps1 (exit code $LASTEXITCODE)." }

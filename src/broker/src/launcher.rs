@@ -20,6 +20,7 @@ use crate::{
     service::{LocalChatService, bound_loopback_socket},
     supervisor::BackendConnector,
 };
+use bonsai_cpu_policy::chat_startup::validate_prefill_options;
 use bonsai_windows_credentials::{PrivateCredentials, validate_external_path};
 use bonsai_windows_process::{
     MAX_WORKER_PRIVATE_STORAGE_BYTES, MAX_WORKER_PRIVATE_STORAGE_ENTRIES, OwnedProcess,
@@ -385,7 +386,10 @@ impl LaunchConfig {
                     })?;
                 }
                 Some("--prompt-reuse") => take_once(&mut prompt_reuse, &mut args, |v| {
-                    crate::inference::PromptReuseMode::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::PromptReuseMode::from_cli,
+                    )
                 })?,
                 Some("--prompt-reuse-checkpoints") => {
                     take_once(&mut prompt_reuse_checkpoints, &mut args, |v| {
@@ -400,7 +404,10 @@ impl LaunchConfig {
                     )?;
                 }
                 Some("--kv-cache") => take_once(&mut kv_cache, &mut args, |v| {
-                    crate::inference::KvCache::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::KvCache::from_cli,
+                    )
                 })?,
                 Some("--cpu-prefill-tokens") => {
                     take_once(&mut cpu_prefill_tokens, &mut args, |v| {
@@ -408,19 +415,31 @@ impl LaunchConfig {
                     })?;
                 }
                 Some("--cpu-prefill-gdn") => take_once(&mut cpu_prefill_gdn, &mut args, |v| {
-                    crate::inference::CpuPrefillGdn::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::CpuPrefillGdn::from_cli,
+                    )
                 })?,
                 Some("--spec-type") => take_once(&mut spec_type, &mut args, |v| {
-                    crate::inference::SpeculationType::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::SpeculationType::from_cli,
+                    )
                 })?,
                 Some("--draft-max") => {
                     take_once(&mut draft_max, &mut args, |v| decimal_range_u8(v, 1..=8))?;
                 }
                 Some("--cpu-family") => take_once(&mut cpu_family, &mut args, |v| {
-                    crate::inference::CpuFamily::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::CpuFamily::from_cli,
+                    )
                 })?,
                 Some("--placement") => take_once(&mut placement, &mut args, |v| {
-                    crate::inference::Placement::parse(v.as_deref())
+                    crate::inference::parse_startup_choice(
+                        v.as_deref(),
+                        crate::inference::Placement::from_cli,
+                    )
                 })?,
                 Some("--hexagon-arena-cache") => {
                     take_once(&mut hexagon_arena_cache, &mut args, take_path)?;
@@ -492,7 +511,7 @@ impl LaunchConfig {
         }
         let native_row_workers = native_row_workers.unwrap_or(if native_chat {
             if let Some(explicit_family) = cpu_family {
-                explicit_family.default_row_workers()
+                explicit_family.default_native_row_workers()
             } else {
                 bonsai_cpu_policy::hardware::SnapdragonFamily::default_native_row_workers(family)
             }
@@ -628,24 +647,25 @@ impl LaunchConfig {
             || (self.native_row_workers != 1 && !native_chat)
             || (self.prefill_row_workers.is_some() && !native_chat)
             || (self.prompt_reuse.enabled() && !native_chat)
-            || ((self.prompt_reuse_checkpoints.is_some()
-                || self.prompt_reuse_checkpoint_bytes.is_some())
-                && (!native_chat || !self.prompt_reuse.enabled()))
+            || !self.prompt_reuse.permits_checkpoints(
+                self.prompt_reuse_checkpoints,
+                self.prompt_reuse_checkpoint_bytes,
+            )
             || ((self.cpu_prefill_tokens.is_some()
                 || self.cpu_prefill_gdn.is_some()
                 || self.spec_type.is_some()
                 || self.draft_max.is_some()
                 || self.cpu_family.is_some())
                 && !native_chat)
-            || (self.cpu_prefill_gdn.is_some() && self.cpu_prefill_tokens.is_none())
             || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
                 && self.kv_cache.is_none())
-            || (self.draft_max.is_some()
-                && self.spec_type != Some(crate::inference::SpeculationType::Suffix))
-            || (self.spec_type == Some(crate::inference::SpeculationType::Suffix)
-                && self.cpu_prefill_tokens.is_none())
-            || (self.cpu_prefill_gdn == Some(crate::inference::CpuPrefillGdn::WyF32)
-                && self.spec_type == Some(crate::inference::SpeculationType::Suffix))
+            || validate_prefill_options(
+                self.cpu_prefill_tokens,
+                self.cpu_prefill_gdn,
+                self.spec_type,
+                self.draft_max,
+            )
+            .is_err()
             || (self.placement == crate::inference::Placement::Vulkan
                 && (self.cpu_prefill_tokens.is_some()
                     || self.spec_type == Some(crate::inference::SpeculationType::Suffix)))
@@ -1473,8 +1493,8 @@ impl LaunchConfig {
         if let Some(family) = self.cpu_family {
             push_arg(&mut arguments, "--cpu-family", family.as_str());
         }
-        if let Some(mode) = self.prompt_reuse.as_wire() {
-            push_arg(&mut arguments, "--prompt-reuse", mode);
+        if self.prompt_reuse.enabled() {
+            push_arg(&mut arguments, "--prompt-reuse", self.prompt_reuse.as_str());
         }
         if let Some(checkpoints) = self.prompt_reuse_checkpoints {
             push_num(&mut arguments, "--prompt-reuse-checkpoints", checkpoints);
@@ -1483,7 +1503,7 @@ impl LaunchConfig {
             push_num(&mut arguments, "--prompt-reuse-checkpoint-bytes", bytes);
         }
         if let Some(policy) = self.kv_cache {
-            push_arg(&mut arguments, "--kv-cache", policy.name());
+            push_arg(&mut arguments, "--kv-cache", policy.as_str());
         }
         if let Some((tokens, scratch_bytes)) = plan.cpu_prefill {
             push_num(&mut arguments, "--cpu-prefill-tokens", tokens);
@@ -4194,8 +4214,7 @@ mod tests {
             assert_eq!(
                 child
                     .array_windows()
-                    .filter(|[flag, value]| flag == "--prompt-reuse"
-                        && value == mode.as_wire().unwrap_or(""))
+                    .filter(|[flag, value]| flag == "--prompt-reuse" && value == mode.as_str())
                     .count(),
                 usize::from(mode.enabled())
             );
@@ -4285,7 +4304,7 @@ mod tests {
             assert_eq!(
                 child
                     .array_windows::<2>()
-                    .filter(|[flag, value]| flag == "--kv-cache" && value == policy.name())
+                    .filter(|[flag, value]| flag == "--kv-cache" && value == policy.as_str())
                     .count(),
                 1
             );

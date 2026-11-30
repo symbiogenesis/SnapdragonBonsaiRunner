@@ -60,26 +60,20 @@ $cases=[ordered]@{
     Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys $allJobs; Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: checked-tools`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
- every_package_has_one_owning_lane={
-    $registry=[IO.File]::ReadAllText((Join-Path $repository 'config/rust-packages.json')) | ConvertFrom-Json -AsHashtable
-    $workspaceNames=if ($registry.Contains('Packages')) { $registry.Packages.Name } else {
-        $rootManifest=[IO.File]::ReadAllText((Join-Path $repository 'Cargo.toml'))
-        $members=[regex]::Match($rootManifest,'(?s)\[workspace\].*?\bmembers\s*=\s*\[([^\]]*)\]')
-        Assert-Ci $members.Success 'Missing workspace members'
-        foreach ($member in [regex]::Matches($members.Groups[1].Value,'"([^"]+)"')) {
-            $path=Join-Path $repository ($member.Groups[1].Value + '/Cargo.toml')
-            $package=[regex]::Match([IO.File]::ReadAllText($path),'(?m)^name\s*=\s*"([^"]+)"')
-            Assert-Ci $package.Success "Missing Cargo package name in $path"
-            $package.Groups[1].Value
-        }
+ lanes_use_policy_and_preserve_affected_or_complete_scope={
+    $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
+    Assert-Ci ($action.Contains('LANE_SCOPE: ${{ inputs.github-release == ''true'' && ''release'' || (inputs.build-timings != ''off'' && ''complete'' || ''affected'') }}'))
+    Assert-Ci ($action.Contains('--lane-scope $env:LANE_SCOPE'))
+    foreach ($name in @('broker','maintenance','tools-package','checked-tools','speech','speech-tts')) {
+        Assert-Ci ($jobs[$name].Contains('affected: ${{ needs.changes.outputs.packages }}')) $name
+        Assert-Ci ($jobs[$name] -cnotmatch '(?m)^ +packages:') $name
     }
-    $owned=@()
-    foreach ($name in @('maintenance','checked-tools')) {
-        Assert-Ci ($jobs[$name] -cmatch '(?m)^          packages: ''(\[.*\])''$'); $packages=@(ConvertFrom-Json $Matches[1]); $group=$config.groups[$(if ($name -ceq 'checked-tools') { 'tools' } else { 'maintenance' })]
-        $expected=if ($group.packages.Count -eq 1 -and $group.packages[0] -ceq '*') { @($workspaceNames | Where-Object { $_ -cnotin $group.exclude_packages }) } else { @($group.packages) }
-        Assert-CiSet $packages $expected; $owned+=$packages
+    $timings=$jobs['build-timings']
+    Assert-CiSet (Get-CiDependencies $timings) @()
+    Assert-Ci ($timings -cnotmatch '(?m)^ +(?:packages|affected):')
+    foreach ($fragment in @('lane: ${{ inputs.timing_lane }}','profile: ${{ inputs.timing_lane == ''asr'' && ''Native'' || ''Foundation'' }}','build-timings: ${{ inputs.build_timings }}',"build-only: 'true'")) {
+        Assert-Ci ($timings.Contains($fragment)) $fragment
     }
-    Assert-CiEqual $owned.Count @($owned | Sort-Object -Unique).Count; Assert-CiSet $owned @('bonsai-artifacts','bonsai-audio','bonsai-cpu-policy','bonsai-windows-process','bonsai-windows-credentials','bonsai-ci','bonsai-tools')
  }
  cli_built_before_publication_and_fully_checked_independently={
     $producer=$jobs['tools-package']; Assert-Ci ($producer.IndexOf('uses: $/.github/actions/check-rust') -lt $producer.IndexOf('Stage the source-bound maintenance CLI'))
@@ -97,7 +91,7 @@ $cases=[ordered]@{
     Assert-CiSet $config.groups.tools.groups @('integration','release')
     foreach ($pair in @(@('speech','asr'),@('speech-tts','tts'))) {
         $block=$jobs[$pair[0]]; $lane=$pair[1]
-        foreach ($fragment in @("contains(fromJSON(needs.changes.outputs.speech_lanes), '$lane')","lane: $lane","packages: '[`"bonsai-speech-$lane`"]'",'uses: $/.github/actions/check-rust')) {
+        foreach ($fragment in @("contains(fromJSON(needs.changes.outputs.speech_lanes), '$lane')","lane: $lane",'uses: $/.github/actions/check-rust')) {
             Assert-Ci ($block.Contains($fragment)) $fragment
         }
         Assert-CiEqual $config.workflows.foundation[$pair[0]] "speech_$lane"
@@ -113,9 +107,10 @@ $cases=[ordered]@{
  release_asr_links_the_service_after_exact_source_checks={
     $release=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/release.yml'))
     $releaseJobs=Get-CiJobBlocks $release
-    foreach ($fragment in @('lane: asr','executable: bonsai-speech-asr.exe','profile: ${{ matrix.lane == ''asr'' && ''Native'' || ''Foundation'' }}',"build-only: 'true'")) {
+    foreach ($fragment in @('lane: asr','executable: bonsai-speech-asr.exe','lane: ${{ matrix.lane }}','profile: ${{ matrix.lane == ''asr'' && ''Native'' || ''Foundation'' }}',"github-release: 'true'","build-only: 'true'")) {
         Assert-Ci ($releaseJobs.build.Contains($fragment)) $fragment
     }
+    Assert-Ci ($releaseJobs.build -cnotmatch '(?m)^ +(?:packages|affected):')
     Assert-Ci ($releaseJobs.build -cnotmatch 'uses: \$/\.github/actions/(?:use-)?bonsai-tools')
     Assert-Ci ($release -cmatch '(?m)^          & \$env:BONSAI_CI_PATH release-prerequisites --revision \$env:GITHUB_SHA\r?$')
     Assert-CiSet (Get-CiDependencies $releaseJobs.build) @('validate')

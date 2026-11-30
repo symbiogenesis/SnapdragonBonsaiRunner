@@ -326,6 +326,8 @@ Cargo invocation. Foundation compiles and runs these during hosted Linux CI
 bootstrap before impact selection;
 the native maintenance lane also checks and runs this registered package. These
 gates detect a compiler or flag change that removes the required semantics.
+Mark source that relies on the new trait solver with a `Next-gen trait solver:`
+comment describing the specific inference or normalization involved.
 Polonius already supports branch-sensitive broker lending; caller-owned reusable
 logits also work on stable. Both compiler components analyze code at compile time;
 their use alone establishes no application throughput or memory improvement.
@@ -340,7 +342,10 @@ allowances still require their specific reason. Existing all-target Clippy,
 rustdoc and owning tests enforce the policy across supported feature profiles.
 
 Clippy requires correctness, suspicious-code and performance checks plus explicit
-safety and ownership requirements. Style, complexity, pedantic, nursery and Cargo
+safety and ownership requirements. `implied_bounds_in_impls` rejects redundant
+supertraits on opaque return types. `trait_duplication_in_bounds` rejects repeated
+generic constraints. Cache lending tests check buffer identity where a copy would
+be an observable regression. Style, complexity, pedantic, nursery and Cargo
 preference groups are allowed explicitly so `-D warnings` cannot turn their
 defaults into release blockers. New required lints need a concrete defect or
 boundary contract; avoid adding a preference rule to repair a cosmetic failure.

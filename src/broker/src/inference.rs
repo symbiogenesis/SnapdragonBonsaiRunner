@@ -31,156 +31,18 @@ fn parse_enum<T: Copy>(
         .ok_or(LaunchError::Arguments)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum KvCache {
-    F16,
-    Rsq4,
-    Rsq4Kvf,
-    Rsq4K3v,
-}
+pub(super) use bonsai_cpu_policy::chat_startup::{
+    CpuFamily, CpuPrefillGdn, KvCache, Placement, PromptReuse as PromptReuseMode, SpeculationType,
+};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum PromptReuseMode {
-    #[default]
-    Disabled,
-    Latest,
-    PromptEndAndLatest,
-}
-
-impl PromptReuseMode {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(
-            value,
-            &[
-                ("disabled", Self::Disabled),
-                ("latest", Self::Latest),
-                ("prompt-end-and-latest", Self::PromptEndAndLatest),
-            ],
-        )
-    }
-
-    pub(super) const fn as_wire(self) -> Option<&'static str> {
-        match self {
-            Self::Disabled => None,
-            Self::Latest => Some("latest"),
-            Self::PromptEndAndLatest => Some("prompt-end-and-latest"),
-        }
-    }
-
-    pub(super) const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum CpuPrefillGdn {
-    #[default]
-    Sequential,
-    WyF32,
-}
-
-impl CpuPrefillGdn {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(
-            value,
-            &[("sequential", Self::Sequential), ("wy-f32", Self::WyF32)],
-        )
-    }
-
-    pub(super) const fn is_wy_f32(self) -> bool {
-        matches!(self, Self::WyF32)
-    }
-
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sequential => "sequential",
-            Self::WyF32 => "wy-f32",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SpeculationType {
-    #[default]
-    None,
-    Suffix,
-}
-
-impl SpeculationType {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(value, &[("none", Self::None), ("suffix", Self::Suffix)])
-    }
-
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Suffix => "suffix",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CpuFamily {
-    X1,
-    X2,
-}
-
-impl CpuFamily {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(value, &[("x1", Self::X1), ("x2", Self::X2)])
-    }
-
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::X1 => "x1",
-            Self::X2 => "x2",
-        }
-    }
-
-    pub(super) const fn default_row_workers(self) -> u8 {
-        match self {
-            Self::X1 | Self::X2 => 8,
-        }
-    }
-
-    pub(super) const fn into_snapdragon(self) -> bonsai_cpu_policy::hardware::SnapdragonFamily {
-        match self {
-            Self::X1 => bonsai_cpu_policy::hardware::SnapdragonFamily::XElite,
-            Self::X2 => bonsai_cpu_policy::hardware::SnapdragonFamily::X2EliteExtreme,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Placement {
-    #[default]
-    Auto,
-    Cpu,
-    Vulkan,
-    Composite,
-}
-
-impl Placement {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(
-            value,
-            &[
-                ("auto", Self::Auto),
-                ("cpu", Self::Cpu),
-                ("vulkan", Self::Vulkan),
-                ("composite", Self::Composite),
-            ],
-        )
-    }
-
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Cpu => "cpu",
-            Self::Vulkan => "vulkan",
-            Self::Composite => "composite",
-        }
-    }
+pub(super) fn parse_startup_choice<T>(
+    value: Option<&std::ffi::OsStr>,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, LaunchError> {
+    value
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(parse)
+        .ok_or(LaunchError::Arguments)
 }
 
 pub(super) fn select_placement(
@@ -191,29 +53,6 @@ pub(super) fn select_placement(
         return requested.map_or(Ok(Placement::Auto), |_| Err(LaunchError::Arguments));
     }
     Ok(requested.unwrap_or_default())
-}
-
-impl KvCache {
-    pub(super) fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self, LaunchError> {
-        parse_enum(
-            value,
-            &[
-                ("f16", Self::F16),
-                ("rsq4", Self::Rsq4),
-                ("rsq4kvf", Self::Rsq4Kvf),
-                ("rsq4k3v", Self::Rsq4K3v),
-            ],
-        )
-    }
-
-    pub(super) const fn name(self) -> &'static str {
-        match self {
-            Self::F16 => "f16",
-            Self::Rsq4 => "rsq4",
-            Self::Rsq4Kvf => "rsq4kvf",
-            Self::Rsq4K3v => "rsq4k3v",
-        }
-    }
 }
 
 pub(super) fn select_kv_cache(
@@ -497,7 +336,7 @@ mod tests {
             Err(LaunchError::NativeRuntime)
         );
         assert_eq!(
-            KvCache::parse(Some(std::ffi::OsStr::new("rsq4k3v")))?,
+            parse_startup_choice(Some(std::ffi::OsStr::new("rsq4k3v")), KvCache::from_cli)?,
             KvCache::Rsq4K3v
         );
         assert_eq!(select_kv_cache(false, None, Placement::Auto)?, None);
@@ -595,61 +434,69 @@ mod tests {
         use std::ffi::OsStr;
 
         assert_eq!(
-            PromptReuseMode::parse(Some(OsStr::new("disabled")))?,
+            parse_startup_choice(Some(OsStr::new("disabled")), PromptReuseMode::from_cli)?,
             PromptReuseMode::Disabled
         );
         assert!(!PromptReuseMode::Disabled.enabled());
         assert_eq!(
-            PromptReuseMode::parse(Some(OsStr::new("latest")))?,
+            parse_startup_choice(Some(OsStr::new("latest")), PromptReuseMode::from_cli)?,
             PromptReuseMode::Latest
         );
         assert!(PromptReuseMode::Latest.enabled());
         assert_eq!(
-            PromptReuseMode::parse(Some(OsStr::new("prompt-end-and-latest")))?,
+            parse_startup_choice(
+                Some(OsStr::new("prompt-end-and-latest")),
+                PromptReuseMode::from_cli
+            )?,
             PromptReuseMode::PromptEndAndLatest
         );
         assert!(PromptReuseMode::PromptEndAndLatest.enabled());
-        assert!(PromptReuseMode::parse(Some(OsStr::new("prompt_end"))).is_err());
+        assert!(
+            parse_startup_choice(Some(OsStr::new("prompt_end")), PromptReuseMode::from_cli)
+                .is_err()
+        );
 
         assert_eq!(
-            CpuPrefillGdn::parse(Some(OsStr::new("sequential")))?,
+            parse_startup_choice(Some(OsStr::new("sequential")), CpuPrefillGdn::from_cli)?,
             CpuPrefillGdn::Sequential
         );
         assert!(!CpuPrefillGdn::Sequential.is_wy_f32());
         assert_eq!(
-            CpuPrefillGdn::parse(Some(OsStr::new("wy-f32")))?,
+            parse_startup_choice(Some(OsStr::new("wy-f32")), CpuPrefillGdn::from_cli)?,
             CpuPrefillGdn::WyF32
         );
         assert!(CpuPrefillGdn::WyF32.is_wy_f32());
-        assert!(CpuPrefillGdn::parse(Some(OsStr::new("wy"))).is_err());
+        assert!(parse_startup_choice(Some(OsStr::new("wy")), CpuPrefillGdn::from_cli).is_err());
 
         assert_eq!(
-            SpeculationType::parse(Some(OsStr::new("none")))?,
+            parse_startup_choice(Some(OsStr::new("none")), SpeculationType::from_cli)?,
             SpeculationType::None
         );
         assert_eq!(
-            SpeculationType::parse(Some(OsStr::new("suffix")))?,
+            parse_startup_choice(Some(OsStr::new("suffix")), SpeculationType::from_cli)?,
             SpeculationType::Suffix
         );
-        assert!(SpeculationType::parse(Some(OsStr::new("ngram"))).is_err());
+        assert!(
+            parse_startup_choice(Some(OsStr::new("ngram")), SpeculationType::from_cli).is_err()
+        );
 
-        let x1 = CpuFamily::parse(Some(OsStr::new("x1")))?;
-        let x2 = CpuFamily::parse(Some(OsStr::new("x2")))?;
+        let x1 = parse_startup_choice(Some(OsStr::new("x1")), CpuFamily::from_cli)?;
+        let x2 = parse_startup_choice(Some(OsStr::new("x2")), CpuFamily::from_cli)?;
         assert_eq!(x1.as_str(), "x1");
         assert_eq!(x2.as_str(), "x2");
-        assert_eq!(x1.default_row_workers(), 8);
-        assert_eq!(x2.default_row_workers(), 8);
-        assert!(CpuFamily::parse(Some(OsStr::new("x3"))).is_err());
+        assert_eq!(x1.default_native_row_workers(), 8);
+        assert_eq!(x2.default_native_row_workers(), 8);
+        assert!(parse_startup_choice(Some(OsStr::new("x3")), CpuFamily::from_cli).is_err());
 
-        let vulkan = Placement::parse(Some(OsStr::new("vulkan")))?;
-        let composite = Placement::parse(Some(OsStr::new("composite")))?;
+        let vulkan = parse_startup_choice(Some(OsStr::new("vulkan")), Placement::from_cli)?;
+        let composite = parse_startup_choice(Some(OsStr::new("composite")), Placement::from_cli)?;
         assert_eq!(vulkan, Placement::Vulkan);
         assert_eq!(composite, Placement::Composite);
         assert_eq!(Placement::Auto.as_str(), "auto");
         assert_eq!(Placement::Cpu.as_str(), "cpu");
         assert_eq!(vulkan.as_str(), "vulkan");
         assert_eq!(composite.as_str(), "composite");
-        assert!(Placement::parse(Some(OsStr::new("npu"))).is_err());
+        assert!(parse_startup_choice(Some(OsStr::new("npu")), Placement::from_cli).is_err());
         Ok(())
     }
 

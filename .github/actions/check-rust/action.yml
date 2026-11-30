@@ -4,12 +4,8 @@ inputs:
   lane:
     description: Stable cache and evidence lane name.
     required: true
-  packages:
-    description: JSON array of registered packages owned by this lane.
-    required: true
   affected:
-    description: JSON array of affected packages selected by the planner.
-    required: true
+    description: JSON array of affected packages selected by the planner for ordinary Foundation checks.
   profile:
     description: Feature profile accepted by the native Rust check runner.
     default: Foundation
@@ -36,13 +32,13 @@ runs:
       working-directory: ${{ runner.temp }}
       env:
         AFFECTED_PACKAGES: ${{ inputs.affected }}
-        LANE_PACKAGES: ${{ inputs.packages }}
         RUST_LANE: ${{ inputs.lane }}
+        LANE_SCOPE: ${{ inputs.github-release == 'true' && 'release' || (inputs.build-timings != 'off' && 'complete' || 'affected') }}
       run: |
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        & $env:BONSAI_CI_PATH rust-select --root $env:GITHUB_WORKSPACE --cache-inputs
+        & $env:BONSAI_CI_PATH rust-select --root $env:GITHUB_WORKSPACE --cache-inputs --lane-scope $env:LANE_SCOPE
     - name: Reuse the pinned native Rust compiler
       if: steps.packages.outputs.has-packages == 'true'
       uses: $/.github/actions/rust-toolchain

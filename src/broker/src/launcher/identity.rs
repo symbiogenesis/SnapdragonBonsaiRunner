@@ -324,11 +324,11 @@ fn cache_identity_matches(
             && model.kv_cache.is_none()
             && model.startup_graph_identity.is_none();
     }
-    let expected_kv = (policy != crate::inference::KvCache::F16).then_some(policy.name());
+    let expected_kv = (policy != crate::inference::KvCache::F16).then_some(policy.as_str());
     let cache = if policy == crate::inference::KvCache::F16 {
         "kv-f16".to_owned()
     } else {
-        format!("kv-{}-d256-rht3-v1", policy.name())
+        format!("kv-{}-d256-rht3-v1", policy.as_str())
     };
     let prefix = format!(
         "{}:qwen35-text-v1:nonflash-f16:{cache}:gdn-f32:prism-arm64-fused-v1{}",
@@ -435,7 +435,11 @@ pub(super) fn validate_native_identity_for_representation(
     }
     let expected_checkpoints =
         (workers.prompt_reuse_checkpoints > 1).then_some(workers.prompt_reuse_checkpoints);
-    if model.prompt_reuse.as_deref() != workers.prompt_reuse.as_wire()
+    let expected_reuse = workers
+        .prompt_reuse
+        .enabled()
+        .then_some(workers.prompt_reuse.as_str());
+    if model.prompt_reuse.as_deref() != expected_reuse
         || model.prompt_reuse_checkpoints != expected_checkpoints
     {
         return Err(NativeIdentityError::PromptReuse);
@@ -899,8 +903,8 @@ mod tests {
         for policy in [KvCache::Rsq4, KvCache::Rsq4Kvf, KvCache::Rsq4K3v] {
             for ptq1 in [false, true] {
                 let (mut model, graph) = kv_cache_model(ptq1);
-                let graph = graph.replace("kv-rsq4-", &format!("kv-{}-", policy.name()));
-                model["kv_cache"] = json!(policy.name());
+                let graph = graph.replace("kv-rsq4-", &format!("kv-{}-", policy.as_str()));
+                model["kv_cache"] = json!(policy.as_str());
                 model["startup_graph_identity"] = json!(graph);
                 let f16 = WorkerReadiness::new(4);
                 let selected = WorkerReadiness {
@@ -917,7 +921,7 @@ mod tests {
                 };
                 for (field, replacement) in [
                     ("kv_cache", json!("f16")),
-                    ("kv_cache", json!(other.name())),
+                    ("kv_cache", json!(other.as_str())),
                     ("kv_cache", json!(null)),
                     ("startup_graph_identity", json!("wrong-model-or-codec")),
                     (
@@ -926,7 +930,7 @@ mod tests {
                     ),
                     (
                         "startup_graph_identity",
-                        json!(graph.replace(policy.name(), other.name())),
+                        json!(graph.replace(policy.as_str(), other.as_str())),
                     ),
                     ("startup_graph_identity", json!(null)),
                 ] {
@@ -1628,9 +1632,9 @@ mod context_tests {
             if kv_cache != KvCache::F16 {
                 let graph = format!(
                     "{hash}:qwen35-text-v1:nonflash-f16:kv-{}-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1",
-                    kv_cache.name()
+                    kv_cache.as_str()
                 );
-                model["kv_cache"] = json!(kv_cache.name());
+                model["kv_cache"] = json!(kv_cache.as_str());
                 model["startup_graph_identity"] = json!(graph);
             }
             model

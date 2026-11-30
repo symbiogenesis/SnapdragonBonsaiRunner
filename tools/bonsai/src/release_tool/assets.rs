@@ -118,15 +118,19 @@ fn validate_builds(manifest: &Value, revision: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use super::{Result, portable_executable_name};
+    use crate::release_tool::run;
+    use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
+    use std::{fs, path::Path};
 
-    fn write_portable_fixture(root: &std::path::Path, exe_name: &str) -> Result<()> {
-        let revision = "a".repeat(40);
-        let payload = b"inert portable release fixture";
-        let exe_path = root.join(exe_name);
-        fs::write(&exe_path, payload).map_err(|error| error.to_string())?;
-        let exe_sha = crate::identity::sha256(payload);
+    const EXE: &str = "SnapdragonBonsaiRunner-0.2.0-windows-arm64.exe";
+    const MSI: &str = "SnapdragonBonsaiRunner-0.2.0-windows-arm64.msi";
+    const LEGACY: &str = "SwiftBonsai2Runner-0.2.0-windows-arm64.exe";
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PAYLOAD: &[u8] = b"inert portable release fixture";
+
+    fn portable_manifest() -> Value {
         let builds = [
             ("maintenance", "bonsai-tools.exe"),
             ("core", "bonsai-broker.exe"),
@@ -138,7 +142,7 @@ mod tests {
         .map(|(lane, file)| {
             json!({
                 "schemaVersion": 1,
-                "sourceRevision": revision,
+                "sourceRevision": REVISION,
                 "target": "aarch64-pc-windows-msvc",
                 "lane": lane,
                 "file": file,
@@ -147,37 +151,40 @@ mod tests {
             })
         })
         .collect::<Vec<_>>();
-        let manifest = json!({
+        json!({
             "schemaVersion": 1,
             "distribution": "portable-executable",
             "version": "0.2.0",
             "tag": "v0.2.0",
-            "sourceRevision": revision,
+            "sourceRevision": REVISION,
             "target": "aarch64-pc-windows-msvc",
             "executableSmoke": "passed-inspect-extract-verify-without-model",
             "signed": false,
             "manifestSha256": "b".repeat(64),
             "builds": builds,
             "assets": [{
-                "name": exe_name,
-                "bytes": payload.len(),
-                "sha256": exe_sha
+                "name": EXE,
+                "bytes": PAYLOAD.len(),
+                "sha256": hex::encode(Sha256::digest(PAYLOAD))
             }]
-        });
-        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
-        let manifest_sha = crate::identity::sha256(&manifest_bytes);
+        })
+    }
+
+    fn write_portable_manifest(root: &Path, manifest: &Value) -> Result<()> {
+        let manifest_bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
         fs::write(root.join("release-manifest.json"), &manifest_bytes)
             .map_err(|error| error.to_string())?;
-        let checksums = format!("{exe_sha}  {exe_name}\n{manifest_sha}  release-manifest.json\n");
+        let checksums = format!(
+            "{}  {EXE}\n{}  release-manifest.json\n",
+            hex::encode(Sha256::digest(PAYLOAD)),
+            hex::encode(Sha256::digest(&manifest_bytes))
+        );
         fs::write(root.join("SHA256SUMS.txt"), checksums).map_err(|error| error.to_string())
     }
 
     #[test]
-    fn release_assets_require_snapdragon_bonsai_runner_portable_name() -> Result<()> {
-        assert_eq!(
-            portable_executable_name("0.3.13"),
-            "SnapdragonBonsaiRunner-0.3.13-windows-arm64.exe"
-        );
+    fn release_assets_require_exact_inventory_and_bound_manifest() -> Result<()> {
+        assert_eq!(portable_executable_name("0.2.0"), EXE);
         let root = std::env::temp_dir().join(format!(
             "Bonsai-ReleaseAssets-{}",
             crate::startup_process::unique()
@@ -185,29 +192,70 @@ mod tests {
         fs::create_dir(&root).map_err(|error| error.to_string())?;
         let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
 
-        let valid_dir = root.join("valid");
-        fs::create_dir(&valid_dir).map_err(|error| error.to_string())?;
-        write_portable_fixture(&valid_dir, "SnapdragonBonsaiRunner-0.2.0-windows-arm64.exe")?;
-        let validated = validate(&json!({
-            "assetDirectory": valid_dir,
+        let executable = root.join(EXE);
+        fs::write(&executable, PAYLOAD).map_err(|error| error.to_string())?;
+        let manifest = portable_manifest();
+        write_portable_manifest(&root, &manifest)?;
+        let request = json!({
+            "operation": "assets",
+            "assetDirectory": root,
             "tag": "v0.2.0",
-            "sourceRevision": "a".repeat(40)
-        }))?;
-        assert_eq!(
-            validated["assets"][0]["name"],
-            "SnapdragonBonsaiRunner-0.2.0-windows-arm64.exe"
-        );
+            "sourceRevision": REVISION
+        });
+        assert_eq!(run(&request)?, manifest);
 
-        let legacy_dir = root.join("legacy");
-        fs::create_dir(&legacy_dir).map_err(|error| error.to_string())?;
-        write_portable_fixture(&legacy_dir, "SwiftBonsai2Runner-0.2.0-windows-arm64.exe")?;
-        assert!(
-            validate(&json!({
-                "assetDirectory": legacy_dir,
-                "tag": "v0.2.0",
-                "sourceRevision": "a".repeat(40)
-            }))
-            .is_err()
+        let unexpected = "Unexpected release asset inventory.";
+        for extra in [
+            MSI,
+            "SnapdragonBonsaiRunner-0.2.0-windows-arm64.zip",
+            LEGACY,
+        ] {
+            let path = root.join(extra);
+            fs::write(&path, PAYLOAD).map_err(|error| error.to_string())?;
+            assert_eq!(run(&request).err().as_deref(), Some(unexpected), "{extra}");
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+        let legacy = root.join(LEGACY);
+        fs::rename(&executable, &legacy).map_err(|error| error.to_string())?;
+        assert_eq!(run(&request).err().as_deref(), Some(unexpected));
+        fs::rename(legacy, &executable).map_err(|error| error.to_string())?;
+
+        let bad_manifest = "Portable release manifest source, architecture or checks differ.";
+        let bad_executable = "Portable executable identity disagrees with checksum record.";
+        let bad_build = "Unexpected build lane, source or executable identity.";
+        for (field, change, expected) in [
+            ("/distribution", json!("msi"), bad_manifest),
+            ("/sourceRevision", json!("d".repeat(40)), bad_manifest),
+            ("/assets/0/name", json!(MSI), bad_executable),
+            ("/assets/0/name", json!(LEGACY), bad_executable),
+            ("/assets/0/bytes", json!(PAYLOAD.len() + 1), bad_executable),
+            ("/builds/0/sourceRevision", json!("e".repeat(40)), bad_build),
+            ("/builds/0/lane", json!("Maintenance"), bad_build),
+            (
+                "/builds/1/lane",
+                manifest["builds"][0]["lane"].clone(),
+                bad_build,
+            ),
+        ] {
+            let mut altered = manifest.clone();
+            *altered.pointer_mut(field).ok_or("Missing fixture field.")? = change;
+            write_portable_manifest(&root, &altered)?;
+            assert_eq!(run(&request).err().as_deref(), Some(expected), "{field}");
+        }
+        write_portable_manifest(&root, &manifest)?;
+        fs::write(&executable, [1, 2, 3]).map_err(|error| error.to_string())?;
+        assert_eq!(
+            run(&request).err(),
+            Some(format!("Release checksum differs: {EXE}"))
+        );
+        fs::write(executable, PAYLOAD).map_err(|error| error.to_string())?;
+        let sums = root.join("SHA256SUMS.txt");
+        let records = fs::read_to_string(&sums).map_err(|error| error.to_string())?;
+        let first = records.lines().next().ok_or("Missing fixture checksum.")?;
+        fs::write(&sums, format!("{records}{first}\n")).map_err(|error| error.to_string())?;
+        assert_eq!(
+            run(&request).err().as_deref(),
+            Some("Unexpected or duplicate checksum record.")
         );
         Ok(())
     }

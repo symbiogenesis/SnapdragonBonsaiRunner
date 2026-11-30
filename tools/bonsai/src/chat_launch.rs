@@ -17,7 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bonsai_artifacts::validate_external_path;
 use bonsai_cpu_policy::chat_startup::{
-    PreparedChat, PreparedOutput, PreparedResponse, Recognition, Speech, Synthesis,
+    CpuFamily, CpuPrefillGdn, KvCache, Placement, PrefillOptionError, PreparedChat, PreparedOutput,
+    PreparedResponse, PromptReuse, Recognition, SpeculationType, Speech, Synthesis,
+    validate_prefill_options,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,123 +30,6 @@ enum GraphicsBackend {
     Dx12,
     Vulkan,
     Gl,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum PromptReuse {
-    #[default]
-    Disabled,
-    Latest,
-    PromptEndAndLatest,
-}
-
-impl PromptReuse {
-    const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Latest => "latest",
-            Self::PromptEndAndLatest => "prompt-end-and-latest",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum CpuPrefillGdn {
-    Sequential,
-    WyF32,
-}
-
-impl CpuPrefillGdn {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sequential => "sequential",
-            Self::WyF32 => "wy-f32",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum SpeculationType {
-    None,
-    Suffix,
-}
-
-impl SpeculationType {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Suffix => "suffix",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum CpuFamily {
-    X1,
-    X2,
-}
-
-impl CpuFamily {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::X1 => "x1",
-            Self::X2 => "x2",
-        }
-    }
-
-    const fn default_native_row_workers(self) -> u8 {
-        match self {
-            Self::X1 | Self::X2 => 8,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum KvCache {
-    F16,
-    Rsq4,
-    Rsq4Kvf,
-    Rsq4K3v,
-}
-
-impl KvCache {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::F16 => "f16",
-            Self::Rsq4 => "rsq4",
-            Self::Rsq4Kvf => "rsq4kvf",
-            Self::Rsq4K3v => "rsq4k3v",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Placement {
-    Auto,
-    Cpu,
-    Vulkan,
-    Composite,
-}
-
-impl Placement {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Cpu => "cpu",
-            Self::Vulkan => "vulkan",
-            Self::Composite => "composite",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -217,7 +102,7 @@ struct Request {
     native_row_workers: Option<u8>,
     #[serde(
         default,
-        deserialize_with = "requested_prompt_reuse",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     prompt_reuse: Option<PromptReuse>,
@@ -235,7 +120,7 @@ struct Request {
     prompt_reuse_checkpoint_bytes: Option<usize>,
     #[serde(
         default,
-        deserialize_with = "requested_kv_cache",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     kv_cache: Option<KvCache>,
@@ -247,13 +132,13 @@ struct Request {
     cpu_prefill_tokens: Option<u8>,
     #[serde(
         default,
-        deserialize_with = "requested_cpu_prefill_gdn",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     cpu_prefill_gdn: Option<CpuPrefillGdn>,
     #[serde(
         default,
-        deserialize_with = "requested_spec_type",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     spec_type: Option<SpeculationType>,
@@ -265,13 +150,13 @@ struct Request {
     draft_max: Option<u8>,
     #[serde(
         default,
-        deserialize_with = "requested_cpu_family",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     cpu_family: Option<CpuFamily>,
     #[serde(
         default,
-        deserialize_with = "requested_placement",
+        deserialize_with = "requested_choice",
         skip_serializing_if = "Option::is_none"
     )]
     placement: Option<Placement>,
@@ -321,18 +206,13 @@ where
     u8::deserialize(deserializer).map(Some)
 }
 
-fn requested_prompt_reuse<'de, D>(deserializer: D) -> Result<Option<PromptReuse>, D::Error>
+fn requested_choice<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    PromptReuse::deserialize(deserializer).map(Some)
-}
-
-fn requested_kv_cache<'de, D>(deserializer: D) -> Result<Option<KvCache>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    KvCache::deserialize(deserializer).map(Some)
+    // An omitted field uses its default. An explicit null is not a choice.
+    T::deserialize(deserializer).map(Some)
 }
 
 fn requested_cpu_prefill_tokens<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
@@ -347,13 +227,6 @@ where
             "CpuPrefillTokens must be 8, 16, 32 or 64.",
         ))
     }
-}
-
-fn requested_placement<'de, D>(deserializer: D) -> Result<Option<Placement>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Placement::deserialize(deserializer).map(Some)
 }
 
 fn requested_prompt_reuse_checkpoints<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
@@ -386,20 +259,6 @@ where
     }
 }
 
-fn requested_cpu_prefill_gdn<'de, D>(deserializer: D) -> Result<Option<CpuPrefillGdn>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    CpuPrefillGdn::deserialize(deserializer).map(Some)
-}
-
-fn requested_spec_type<'de, D>(deserializer: D) -> Result<Option<SpeculationType>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    SpeculationType::deserialize(deserializer).map(Some)
-}
-
 fn requested_draft_max<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -412,13 +271,6 @@ where
             "DraftMax must be between 1 and 8.",
         ))
     }
-}
-
-fn requested_cpu_family<'de, D>(deserializer: D) -> Result<Option<CpuFamily>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    CpuFamily::deserialize(deserializer).map(Some)
 }
 
 impl Request {
@@ -510,10 +362,10 @@ impl Request {
         if !matches!(workers, 1 | 4 | 8 | 12) {
             return Err("NativeRowWorkers must be 1, 4, 8 or 12.".into());
         }
-        let prompt_reuse_enabled = self.prompt_reuse.is_some_and(PromptReuse::enabled);
-        if (self.prompt_reuse_checkpoints.is_some() || self.prompt_reuse_checkpoint_bytes.is_some())
-            && !prompt_reuse_enabled
-        {
+        if !self.prompt_reuse.unwrap_or_default().permits_checkpoints(
+            self.prompt_reuse_checkpoints,
+            self.prompt_reuse_checkpoint_bytes,
+        ) {
             return Err(
                 "PromptReuseCheckpoints and PromptReuseCheckpointBytes require enabled PromptReuse."
                     .into(),
@@ -524,20 +376,22 @@ impl Request {
         {
             return Err("CpuPrefillTokens must be 8, 16, 32 or 64.".into());
         }
-        if self.cpu_prefill_gdn.is_some() && self.cpu_prefill_tokens.is_none() {
-            return Err("CpuPrefillGdn requires CpuPrefillTokens.".into());
-        }
-        if self.draft_max.is_some() && self.spec_type != Some(SpeculationType::Suffix) {
-            return Err("DraftMax requires SpecType suffix.".into());
-        }
-        if self.spec_type == Some(SpeculationType::Suffix) && self.cpu_prefill_tokens.is_none() {
-            return Err("SpecType suffix requires CpuPrefillTokens.".into());
-        }
-        if self.spec_type == Some(SpeculationType::Suffix)
-            && self.cpu_prefill_gdn == Some(CpuPrefillGdn::WyF32)
-        {
-            return Err("CpuPrefillGdn wy-f32 cannot be combined with SpecType suffix.".into());
-        }
+        validate_prefill_options(
+            self.cpu_prefill_tokens,
+            self.cpu_prefill_gdn,
+            self.spec_type,
+            self.draft_max,
+        )
+        .map_err(|error| match error {
+            PrefillOptionError::GdnRequiresPrefill => "CpuPrefillGdn requires CpuPrefillTokens.",
+            PrefillOptionError::DraftRequiresSuffix => "DraftMax requires SpecType suffix.",
+            PrefillOptionError::SuffixRequiresPrefill => {
+                "SpecType suffix requires CpuPrefillTokens."
+            }
+            PrefillOptionError::WyWithSuffix => {
+                "CpuPrefillGdn wy-f32 cannot be combined with SpecType suffix."
+            }
+        })?;
         if self.no_daisyrose_lora && self.daisyrose_lora.is_some() {
             return Err("NoDaisyRoseLora cannot be combined with DaisyRoseLora.".into());
         }
