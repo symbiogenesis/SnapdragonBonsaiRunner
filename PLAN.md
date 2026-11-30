@@ -39,13 +39,13 @@ adoption decisions without displacing native daily-use acceptance.
   qualify published source in Source checks/Foundation, migrated fixture
   inventories, exact native helper/cache handoffs and separate SDK/ABI controls.
   Include native CPU packet/evaluator and retained scalar replay identities;
-  SDK, wire, Windows ABI and source-ledger controls; Rust icon/source-builder,
+  SDK, wire, Windows ABI and source-ledger controls; Rust icon,
   release/publication and notice tools; native report/fixture admission; and
   prebuilt sandbox, acceptance and X2 owner clock/power/teardown handoffs.
   Preserve missing pre-bootstrap power as unknown and qualify exact cache hits,
   original aggregate deadlines, losing/no-go retention and independent replay.
-  Include the expanded language guard, native PE closure and direct headless-build
-  handoff; local checks do not establish hosted or actual-system acceptance.
+  Include the expanded language guard and native PE closure. Hosted and actual-system
+  acceptance remain pending until their owning checks run.
   Public reconstruction and replay retain P1's schema-2 scalar-v2 identity.
 - [ ] **C1 — Qualify current CI source.** Require owner-operated Source checks,
   Foundation and dependency-audit acceptance for the published startup,
@@ -53,14 +53,13 @@ adoption decisions without displacing native daily-use acceptance.
   syntax/selector guards, portable and planner compiler-cache recovery, portable
   environment fixtures and separate hosted/device scheduling. Qualify
   producer/check overlap, TTS-only routing, complete lane cache-input closure,
-  separate build/check snapshots, coordinator-only fast bootstrap and the
-  exact-source Foundation maintenance CLI handoff to Release ASR. Verify cache-hit,
-  absent or expired artifact fallback and rejection of invalid artifacts. Verify
-  that source builds use the checked ARM64 flags, retain static CRT and reuse
-  receipts for unchanged inputs. Compare cold, unchanged and edited production
-  builds on matching hosted images using [build timing](tools/ci/README.md#hosted-build-timing),
-  including cache transfer and storage costs. Use ASR timings to decide whether
-  to compare Cargo and CMake job limits or gate qualification-only Rust modules.
+  separate build/check snapshots, coordinator-only fast bootstrap and exact-source
+  Foundation acceptance before release. Verify cache hits and rejection of invalid
+  artifacts. Verify that source builds use the checked ARM64 flags, retain static
+  CRT and reuse receipts for unchanged inputs. Compare cold, unchanged and edited
+  production builds on matching hosted images using [build timing](tools/ci/README.md#hosted-build-timing),
+  including cache transfer and storage costs. Measure ASR build timings with
+  Cargo and keep qualification-only modules out of ordinary service builds.
   Preserve every selected analyzer, test, reference and integration verdict and
   keep O3 Release builds non-incremental. Include fresh
   advisory/yank checks for both Runner lockfiles and the exact distributed Prism
@@ -623,21 +622,18 @@ adoption decisions without displacing native daily-use acceptance.
   then qualify actual signed-path error on device independently of the exact diagnostic
   subset. Verify cancellation and the original absolute work deadline through
   controlled oracle preparation and final review, preserving native cleanup reserves.
-- [ ] **S2 — Qualify Rust ASR for production.** Compare the complete Rust graph and
-  explicit Rust-only service against pinned Qwen3-ASR 1.7B controls. Complete
-  owning hosted Rust-only build/link and separate native-control regressions.
-  Preserve independent frontend/numerical/tokenizer observations. Qualify transcript/state,
-  microphone-to-chat submission, quality, cancellation, lifecycle and resources
-  before replacing production or removing native dependencies.
+- [ ] **S2 — Qualify Rust ASR for production.** Compare the default Rust graph
+  and service against independent pinned Qwen3-ASR 1.7B observations. Complete
+  the owning hosted Rust-only build/link and preserve independent frontend,
+  numerical and tokenizer controls. Qualify transcript/state, microphone-to-chat
+  submission, quality, cancellation, lifecycle and resources on X1 and X2.
   Supply a reviewed upstream numerical observation ABI and capture every generation
   step's raw logits and complete all-layer committed KV through the bounded packet
   writer; current debug output and device argmax cannot populate the complete
   independent replay.
   Qualify the prebuilt source-bound replay consumer with actual independent
   packets, matching provider identities and the original owner clock/power scope.
-  After qualification, switch source launches and production release builds to
-  Rust ASR and retire their CMake and Ninja prerequisites. Retain the separate
-  upstream native control for comparisons.
+  Keep `ProductionQualified: false` until this acceptance is complete.
 - [ ] **S3 — Qualify speech & kernel Tier 2 performance, memory, and reliability lifts.**
   Source implementations and unit parity controls have landed across
   `bonsai-windows-process`, `bonsai-audio`, `bonsai-chat`, `bonsai-speech-tts`,
@@ -698,7 +694,7 @@ adoption decisions without displacing native daily-use acceptance.
   with matched power. Complete compiled CI,
   actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
   promotion.
-- [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
+- [ ] Retire the remaining Windows queue ABI, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
   codec/ABI, state and fallback obligations with independent controls, then remove
@@ -711,7 +707,7 @@ adoption decisions without displacing native daily-use acceptance.
   GGML bridge compilation and separate performance work remains open.
   Retain required replay data and qualify owning hosted builds without a project
   C++ toolchain. Capture original selected compiled/preprocessed/generated inputs
-  and the complete schema-3 compilation database beyond ASR's registry inventory;
+  and the complete schema-3 compilation database for independent native evidence;
   run source and [link/package verification](tools/bonsai/README.md#selected-native-link-and-package-capture)
   on those actual captures in owning CI.
   Qualify the retained-artifact collector and explicit live compiler-capture route

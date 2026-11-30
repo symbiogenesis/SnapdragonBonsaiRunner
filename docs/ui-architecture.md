@@ -404,19 +404,19 @@ cannot bypass ownership, admission, credentials or context limits.
 ## Speech input and output
 
 Rust owns companion HTTP/authentication, schema validation, WAV processing and
-verified model files. TTS weight loading, Talker/CodePredictor, 24 kHz codec and
-speaker inference run in Rust in the owned speech executable. The ASR executable
-retains its separate reviewed native C++ core. Application executables carry the
-static CRT, so installed use requires no compiler or Visual C++ runtime installer.
+verified model files. The owned ASR executable runs GGUF loading, log-mel, encoder
+and decoder inference in Rust. The separate TTS executable runs weight loading,
+Talker/CodePredictor, the 24 kHz codec and speaker inference in Rust. Application
+executables carry the static CRT and install without a compiler or separate runtime.
 The dependency-free `bonsai-audio` codec borrows
 validated mono PCM16 WAV payloads and opens no devices; callers retain their own
 sample-rate, duration and error policies.
 
 Qwen3-ASR 1.7B and the Rust TTS engine use CPU. TTS does not load GGML backend
 DLLs or dispatch the experimental Hexagon helper. Swift's resident `native-q2`
-acceleration remains separate. The [TTS contract](../src/speech-tts/README.md)
-records the current engine and pending parity, audio-quality and resource gates;
-containment and resource admission still apply.
+acceleration remains separate. The [ASR contract](../src/speech-asr/README.md)
+and [TTS contract](../src/speech-tts/README.md) record pending parity, audio-quality
+and resource gates. Containment and resource admission still apply.
 
 Microphone access is requested on the UI thread (`AppCapability`) only after
 explicit action and polled periodically for revocation during live capture.

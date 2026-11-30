@@ -84,8 +84,8 @@ by [retention policy](validation.md#evidence-retention).
 
 ## Build a single executable
 
-On Windows ARM64 with PowerShell 7.6+, the pinned Rust compiler and the native
-speech prerequisites, run this from the checkout:
+On Windows ARM64 with PowerShell 7.6+, the pinned Rust toolchain, ARM64 MSVC
+target libraries and Windows SDK, run this from the checkout:
 
 ```powershell
 ./scripts/Build-WindowsExecutable.ps1
@@ -99,13 +99,9 @@ Existing outputs are never overwritten; choose a new path or explicitly remove
 an earlier local build first. `-RepositoryRoot` and `-DataDirectory` select an
 alternate checkout or local data/cache root. Existing source-launch caches remain
 the default. `-TargetDirectory` (or `CARGO_TARGET_DIR`) selects an absolute Cargo
-cache root for local builds or CI cache restoration: maintenance and chat share
-native-target artifacts there; speech keeps its required repository/compiler/host/ISA
-partition beneath that root. Cargo checks content freshness, and native receipts
-still verify source, host and executable identities. Notice collection reuses
-verified speech sources without repeating compiler or Visual Studio preparation.
-Cold native compiler/source setup
-and compilation can take several minutes; this build performs no model trial,
+cache root for local builds or CI cache restoration. Cargo checks content
+freshness, and build receipts verify executable and input identities. A cold
+build can take several minutes. This build performs no model trial,
 application launch or CI operation.
 
 The executable embeds the native window, broker, ASR, TTS, maintenance tool,
@@ -140,11 +136,10 @@ runnable binary.
 
 ```powershell
 cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-chat
-cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-speech-asr --no-default-features --features rust-qualification
+cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-speech-asr
 ```
 
-Substitute `bonsai-broker`, `bonsai-tools` or the package you changed. The ASR
-command checks the Rust qualification engine without starting a CMake build.
+Substitute `bonsai-broker`, `bonsai-tools` or the package you changed.
 Keep the explicit target, toolchain and feature selection consistent across
 repeat builds. See [CI build timing](../tools/ci/README.md#hosted-build-timing)
 for production build comparisons.
@@ -493,7 +488,7 @@ The app prepares native ARM64 Qwen3-ASR 1.7B and Qwen3-TTS 1.7B
 VoiceDesign/Base companions. Rust owns services, authentication, validation, WAV
 processing and process ownership. TTS also performs Talker, acoustic prediction,
 codec and speaker inference in Rust on the CPU; it requires no native speech
-library or compiler at deployment. Qwen3-ASR retains its reviewed CPU C++ core.
+library or compiler at deployment. Qwen3-ASR also executes its CPU graph in Rust.
 The portable application's runtime dependencies are linked into its executables;
 users do not install a separate Visual C++ speech runtime.
 Swift's `native-q2` policy is separate. TTS NPU/GPU, ternary and new 48 kHz
@@ -670,30 +665,21 @@ no unused provisioning/builds. Authenticated capabilities are checked; TTS requi
 `consistent_voice: true` and can use complete-WAV playback without streaming.
 No substitute recognizer or Windows voice is used. Idle controls expose missing
 setup guidance. See [Qwen3-ASR](../tools/canary-asr/README.md) and
-[Qwen](../tools/qwen-tts/README.md) for protocols. Native smoke checks establish a
-working path, not full audio quality, latency or daily-use qualification.
+[Qwen](../tools/qwen-tts/README.md) for protocols. Actual-model audio quality,
+latency and daily-use qualification remain separate.
 
 ### Source launch, caches and runtime selection
 
-Source launches build or reuse ASR from the checkout by default. An ASR build
-requires the pinned Rust compiler, native MSVC ARM64 C++ tools, a Windows SDK
-and the C++ CMake tools for Windows component, which supplies CMake and Ninja.
-Setup selects the newest Visual Studio or Build Tools installation with both
-C++ components registered and checks its tool files before provisioning LLVM.
-If discovery finds no match, add both components to the same installation in
-Visual Studio Installer.
-TTS builds through Cargo without GGML, CMake or external native source
-provisioning. These build tools are not required on a machine running the
-portable executable. Pinned LLVM ARM64 compiler archives and all outputs stay
-outside Git; only child compiler settings change. Downloads use the shared native
-Rust HTTPS client with Windows Schannel,
-HTTPS-only redirects and resumable verified partials; LLVM extraction uses
-`System32/tar.exe`. Downloads require no separately installed curl executable.
+Source launches build or reuse both Rust speech companions from the checkout
+through Cargo. Build with the pinned Rust toolchain and ARM64 MSVC target
+libraries and Windows SDK. The portable executable includes both companions.
+Model downloads use the native Rust HTTPS client with Windows Schannel,
+HTTPS-only redirects and resumable verified partials.
 
-To skip the local ASR build and its CMake and Ninja prerequisites, pass a trusted
-ARM64 speech companion with `Start-Chat.ps1 -AsrPath` or `bonsai-tools chat
---asr-path`. The launcher still prepares the pinned ASR model and starts the
-companion with its normal process containment.
+To skip the local ASR build, pass a trusted ARM64 speech companion with
+`Start-Chat.ps1 -AsrPath` or `bonsai-tools chat --asr-path`. The launcher still
+prepares the pinned ASR model and starts the companion with its normal process
+containment.
 
 Use a reviewed hosted ASR build bound to the intended source revision, or
 extract `bonsai-asr.exe` from a Windows ARM64 portable release matching the
@@ -746,10 +732,7 @@ checked immutable snapshots when requested through `source-build`.
 
 Chat/broker outputs use `DataDirectory/build/chat/`; companions use
 `DataDirectory/build/native-speech/`. Source/build fingerprints and SHA-256 executable
-receipts skip Cargo, LLVM checks and VS setup when unchanged.
-Speech receipts/output additionally bind CPU registry identity, Windows kernel
-and OS processor-feature observations: moving X1 data to X2 rebuilds native
-objects and CMake ISA probes. Missing mandatory host facts reject reuse/build.
+receipts allow unchanged builds to skip Cargo.
 Source, embedded/configuration pins, locks, local dependencies, build environment
 or executable changes invalidate receipts; unknown embedded inputs disable reuse.
 Unrepresentable native environment names, build-affecting values or fingerprinted
@@ -758,8 +741,7 @@ inputs keep their exact spelling, including canonically equivalent sequences.
 Documentation and CI changes alone do not rebuild Rust. Cargo's
 content freshness handles preserved timestamps. Each variant has an atomic receipt,
 and short labels protect MSVC path space. Build locks protect cleanup of abandoned
-receipt temporaries, including obsolete identities. Compiler preparation removes
-abandoned compiler extraction arenas under its namespace lock. Valid build variants
+receipt temporaries, including obsolete identities. Valid build variants
 remain reusable. The former TTS source ZIP staging and source-cache paths are removed;
 original Qwen/GGML source identities remain attribution data.
 A version probe is reused only for the executable digest checked during that launch.
@@ -1280,26 +1262,6 @@ Provision with the rebuilt tool's `provision` operation `inference`, then run th
 required checks on the settled `main` revision. Preserve the previous runtime pin for
 rollback. Packaging and hosted synthetic checks do not broaden the retained model/device evidence.
 
-### Publisher Prism source build
-
-Install Visual Studio 2026 native ARM64 C++ tools and CMake, or explicitly choose
-the supported Visual Studio 2022 generator. The builder installs no toolchain.
-
-```powershell
-$doctor = bonsai-tools doctor --json '{}' | ConvertFrom-Json
-$gitPath = ($doctor.Tools | Where-Object Name -eq Git).Path
-$cmakePath = ($doctor.Tools | Where-Object Name -eq CMake).Path
-& $env:BONSAI_TOOLS_PATH build-tools --json (@{ operation = 'engine'; repositoryRoot = $PWD.Path; dataDirectory = $data; gitPath = $gitPath; cmakePath = $cmakePath; fetchSource = $true } | ConvertTo-Json -Compress)
-```
-
-The builder fetches only the pinned commit, requires an exact clean checkout on
-reuse, and builds Release `llama-server` under `builds/<commit>/cpu/`. External
-receipts record configuration, compiler, hashes and version. Subprocess tools,
-accelerators and automatic dependency/UI downloads are disabled. No test suite,
-inference or benchmark runs; the native Rust UI is built separately from inference.
-
-Default parallelism reserves two CPU threads and 2 GiB, budgets 1 GiB per compiler,
-and caps project/shared compiler workers at eight. If memory is unavailable it
-uses at most two. The `build-tools` request's `parallel` field accepts 1 through
-12 to override that budget.
-Incremental outputs are reused only after source/configuration checks.
+The historical [publisher candidate records](runtime-candidates/README.md)
+retain source, binary and supervision identities for independent startup replay
+with their producing revision.

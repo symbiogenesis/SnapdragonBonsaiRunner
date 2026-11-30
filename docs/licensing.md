@@ -113,10 +113,10 @@ modifies that exact Swift assessment source under its MIT license. Its manifest
 retains the source LICENSE digest; preserve the upstream copyright/license with
 any source or binary integration. No UCRT implementation source is distributed.
 
-ASR includes the MIT-licensed transcribe.cpp native core. Rust TTS derives from
-reviewed Qwen/GGML source without linking those C++ engines. Retain source-specific
-notices from the exact [speech pins](../config/native-speech.lock.json),
-[ASR lock](../src/speech-asr/model.lock.json) and `src/speech-tts/LICENSE.*` files.
+The Rust ASR and TTS engines derive from reviewed transcribe.cpp and Qwen/GGML
+sources. Retain `src/speech-asr/LICENSE.transcribe` and the
+`src/speech-tts/LICENSE.*` files. The [ASR lock](../src/speech-asr/model.lock.json)
+and TTS model locks bind the separate checkpoint revisions.
 These code terms are separate from the speech model terms below.
 
 Because Runner and Prism share Apache-2.0 with Apache-2.0 and permissive MIT

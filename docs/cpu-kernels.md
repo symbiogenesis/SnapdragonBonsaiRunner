@@ -1044,13 +1044,10 @@ automatically replace the installed publisher runtime.
 
 ### Device evidence separation
 
-Native speech builds use a separate checked host identity for build-cache reuse. CPU registry
-identity, Windows kernel version, native target and OS feature observations partition the entire
-Cargo/native output directory and its receipt. Changing from X1 to X2 repeats native compilation and
-CMake's ISA probes. Speech CI retains the same host identity in every compiled-cache restore prefix
-and verifies it in the static-library receipt. This prevents an older machine's native output from
-silently bypassing X2 compilation; it does not select new thread counts or qualify a speech
-performance gain.
+The speech companions select ARM64 kernels using runtime CPU feature checks.
+Bind each speech device observation to its own CPU, operating system and exact
+binary. Moving the same binary from X1 to X2 still requires separate qualification
+of the selected kernels, resource use and ordinary speech behavior.
 
 LoRA and PTQ1 captures retain the observed processor name and distinguish the target families
 `Snapdragon X Elite` and `Snapdragon X2 Elite Extreme`. X2 receipts require a matching processor
@@ -1091,7 +1088,7 @@ pending; source parallelism supplies no measured acceleration verdict.
   lazy Mimi encoder, `gate+up`/QKV fusion, batched Talker prefill, `u16` F16 KV, vectorized
   `SnakeBeta`, `col2im_1d` `CausalTransConv1d`, tail-12 priming, dyadic `1 -> 2 -> 4 -> 8`
   streaming ramp, warm cancel, and 1024-pt real FFT speaker encoder). `bonsai-speech-asr`
-  uses `rust-asr-sdot-i8mm-v3-f16-kv-minimax-gelu` (mmap intake under `rust-qualification`,
+  uses `rust-asr-sdot-i8mm-v3-f16-kv-minimax-gelu` (mapped model intake,
   `Q4_K`/`Q6_K` + `Q8_0` kernels, QKV fusion, `u16` F16 KV, `f32x4` minimax `erf`-GELU,
   radix-2/5 400-pt FFT, `cu_seqlens` windowed encoder, 8s incremental `LiveCapture` prefill,
   short-clip language hints, and repetition trimming).

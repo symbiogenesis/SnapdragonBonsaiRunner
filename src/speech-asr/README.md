@@ -1,58 +1,39 @@
 # Native Qwen3-ASR recognition
 
-This Rust library runs the selected **Qwen3-ASR 1.7B** checkpoint
-through the CPU-only `transcribe-cpp` 0.4.1 binding. Its packaged native sources
-come from `handy-computer/transcribe.cpp` commit
-`4d7c1ccefd39e5a9ea36cca5f8fefc6dcc14b99b`.
+The Windows ARM64 `bonsai-speech-asr` executable runs **Qwen3-ASR 1.7B** on CPU.
+Rust implements GGUF intake, tokenizer, log-mel frontend, CNN, transformer and
+decoder. Cargo builds the executable with the ARM64 MSVC target libraries and
+Windows SDK. ARM64 DOTPROD and I8MM dispatch checks host support at runtime and
+retains a fallback for each feature.
 
-Before `Recognizer::load`, the service must verify and retain the Q8_0 file in
-`model.lock.json`. Rust first checks the bounded GGUF metadata, tokenizer tables,
-complete required tensor catalog and aligned, nonoverlapping file ranges while
-holding a read-only file guard. The native library then maps it, verifies architecture `qwen3_asr`, variant
-`qwen3-asr-1.7b` and audio capabilities, then reuses one session (defaulting to
-up to eight threads across two Oryon clusters on Snapdragon X1/X2 via
-`Recognizer::load_with_threads`, or bounded `--threads 1..=256`) with
-an 8,192-token decoder context. It accepts up to thirty seconds of normalized
-mono 16 kHz audio, detects language automatically and returns complete text.
-Cancellation discards partial text. The backend checks cancellation before
-inference; owned process teardown, deadlines and memory limits bound active
-inference because it does not check between decoder steps.
-
-Windows ARM64 native builds require clang-cl and Ninja, the ARM64 MSVC libraries,
-and Windows SDK. ggml's ARM backend does not support MSVC cl.exe. Build with CPU
-features only, `GGML_NATIVE=OFF`, and OpenMP disabled; the launcher/build tooling
-owns that explicit child environment. Upstream build scripts were reviewed:
-they compile/install vendored C++ sources and create a verified short build
-junction outside Git, without downloading or executing speech models.
-
-Host-bound source builds explicitly enable DOTPROD and I8MM independently when
-Windows reports support, retaining ARMv8-A for unavailable observations. The
-selected architecture partitions the native build cache. Portable ASR candidates
-keep ARMv8-A regardless of their build host. This selects existing quantized CPU
-kernels; actual-model transcript parity and latency still require qualification.
+The service verifies and retains the Q8_0 file in `model.lock.json`. Intake
+checks the bounded GGUF metadata, tokenizer tables, complete required tensor
+catalog and aligned, nonoverlapping file ranges while holding an immutable
+mapped file guard. It accepts up to thirty seconds of normalized mono 16 kHz
+audio, detects language automatically and returns complete text. The graph
+discards partial text and resets request state when cancelled. The app owns the
+service process and enforces deadlines and memory limits.
 
 The original Qwen model and converted GGUF are **Apache-2.0** licensed; their
 immutable source and conversion revisions are recorded in the lock.
 The selected Q8_0 file is 2,185,030,624 bytes. Its revision, size and SHA-256
 come from the converter publisher's public Hugging Face file metadata.
-This is the transcribe.cpp conversion, not a llama.cpp multimodal split model.
-transcribe.cpp and its Rust bindings are **MIT** licensed.
+The transcribe.cpp conversion uses a single GGUF. The MIT-licensed upstream
+engine at `4d7c1ccefd39e5a9ea36cca5f8fefc6dcc14b99b` remains an independent
+reference for arithmetic, model metadata and token contracts.
 
 Native device qualification of loading, transcription, microphone lifecycle,
 quality, accuracy, performance and resources remains pending. Model-free regressions cover family/variant/audio
 identity rejection, bounded input and cancellation; compilation and protocol checks
 do not establish model qualification.
 
-## Rust replacement prerequisite
+## Rust graph and source controls
 
-`protocol.rs` implements the native-independent automatic-language prompt,
+`protocol.rs` implements the automatic-language prompt,
 chunk/pad geometry, EOS completion boundary and first-`<asr_text>` envelope split.
-The current native engine still performs inference; the production wrapper shares
-only final transcript validation with these helpers. The prompt leaves 256 output
-tokens inside the smaller of the model context and the current 8,192-token session
-ceiling. Per-chunk three-stage convolution rounding retains 390 real audio rows
-for 3,000 mel frames in 100-frame chunks, rather than incorrectly rounding the
-whole utterance to 375 rows.
+The prompt leaves 256 output tokens inside the smaller of the model context and
+the current 8,192-token session ceiling. Per-chunk three-stage convolution
+rounding retains 390 real audio rows for 3,000 mel frames in 100-frame chunks.
 
 The named `rust_asr_protocol_` controls use literal symbolic prompt expansion,
 hand-calculated integer geometry, UTF-8 byte bounds and incomplete/cancelled
@@ -60,8 +41,8 @@ output rejection. They need no speech engine or model execution and are not
 captured native inference. `rust-protocol.json` binds their scope to the exact
 reviewed upstream source bytes; `LICENSE.transcribe` retains MIT attribution.
 
-`intake.rs` adds native-independent GGUF v3 metadata/tensor admission and checks
-tokenizer table types, special IDs and Qwen tensor geometry before native loading.
+`intake.rs` admits GGUF v3 metadata and tensors and checks tokenizer table types,
+special IDs and Qwen tensor geometry before loading.
 Its 64 MiB charged metadata budget, bounded counts/strings, checked arithmetic,
 alignment and range checks reject malformed inputs before model allocation.
 `rust-intake.json` binds the reviewed native source and ten independent wire/
@@ -76,18 +57,10 @@ normalization. Checkpoint window/filterbank tensors override generated tables.
 Cancellation and invalid input publish no partial features. Seven mathematical
 `rust_asr_frontend_` controls cover independent DFT answers, reflection, tables,
 layout, normalization and cancellation; `rust-frontend.json` binds source identities.
-This frontend is preparation for the Rust engine; native serving still computes
-its own frontend and performs inference.
-
-The [native package inventory](native-sources.json) records 1,718 immutable package
-file identities, including GGML, build inputs and notices. Its
-[Rust verifier](../../tools/ci/README.md#native-source-inventory) binds the original
-archive checksum and Cargo lock. Selected compiled/preprocessed/generated-source
-closure remains separate. A failed local Cargo-lock control exposed the use of a
-TOML value parser for a document. The document-parser correction passes its
-owning-crate runtime control and strict Clippy; local verification also admits all
-1,718 pinned package files and the original archive checksum. Owning hosted
-acceptance and complete selected compiler/link closure remain pending.
+The [original native package inventory](native-sources.json) preserves 1,718
+immutable file identities, including GGML, build inputs and notices, for
+independent upstream evidence. Selected compiled/preprocessed/generated-source
+closure remains a separate requirement for original native observations.
 
 `tokenizer.rs` now provides bounded Qwen2 pretokenization, ranked byte-level BPE
 and literal GPT-2 byte decoding, with a GGUF extraction entry point that first
@@ -99,8 +72,8 @@ tokenizer definition and does not change with the host Rust Unicode version.
 Only absent/empty/`qwen2` pretokenizer metadata is admitted by this replacement.
 Focused `rust_asr_tokenizer_` controls use literal Unicode splits, byte answers and
 hand-calculated miniature merge schedules; `rust-tokenizer.json` binds their
-source and scope. Native serving still owns tokenization and inference. Complete
-pinned-vocabulary observations and owning-crate acceptance remain necessary.
+source and scope. Complete pinned-vocabulary observations and owning-crate
+acceptance remain necessary.
 
 `decoder.rs` implements a complete independent scalar causal decoder: token/audio
 prefill, GQA, per-head Q/K RMSNorm, temporal NeoX RoPE, SwiGLU, tied output logits
@@ -155,71 +128,59 @@ two-stage GELU controls cover this correction. Candidate arithmetic is v2;
 old v1 packet identities reject rather than being reinterpreted. Native SIMD
 reduction order, complete model parity and S2 acceptance remain pending.
 
-`rust_engine::RustRecognizer` composes the complete Rust graph as an explicit
-qualification API. It loads all components through one immutable model-file
-handle and enforces the selected 16 kHz PCM, automatic-language prompt, native
-output-budget/repetition rules, lowest-ID greedy ties, mandatory EOS and bounded
-complete-transcript contract. Every request clears all KV/position state at
-entry and on success, failure, cancellation or unwind. It never calls or falls
-back to a native engine. Six `rust_asr_engine_` controls exercise the real tiny
-Rust frontend/CNN/transformer/decoder graph with known EOS, plus numerical driver
-boundaries and reset/cancellation. `rust-engine.json` binds its separate arithmetic
-and qualification limits. Default service/application inference remains native.
+`rust_engine::RustRecognizer` composes the complete Rust graph. It loads all
+components through one immutable model-file handle and enforces the selected
+16 kHz PCM, automatic-language prompt, output budget and repetition rules,
+lowest-ID greedy ties, mandatory EOS and bounded complete-transcript contract.
+Every request clears all KV/position state at entry and on success, failure,
+cancellation or unwind. Six `rust_asr_engine_` controls exercise a miniature
+Rust frontend/CNN/transformer/decoder graph with known EOS, plus numerical
+driver boundaries and reset/cancellation. `rust-engine.json` binds the
+arithmetic and qualification limits.
 
 Prompt intake retains the three admitted audio IDs from the model metadata,
 including a selected later duplicate spelling; chat-role IDs retain the first
 vocabulary occurrence, as in the pinned native provider. A literal duplicate-ID
 control covers this distinction without loading a model or executing C++.
 
-## Rust-only owning-crate qualification
+## Build and qualification
 
-The default `native-engine` feature retains `transcribe-cpp` and the existing
-`bonsai-speech-asr` executable. With defaults disabled, the complete Rust library
-has no native inference dependency, service provisioning or CMake build. This
-is an owning-crate build of the production Rust modules, rather than a standalone
-source-module harness:
+Source launch and release packaging use the default `rust-service` feature and
+the `bonsai-speech-asr` executable. The portable package stores it as
+`bin/bonsai-asr.exe`. The companion's `--version` reports
+`Name: "bonsai-speech-asr"`, `Provider: "rust"`, its `ArithmeticIdentity` and
+`ProductionQualified: false`. For a standalone build and owning-crate checks:
 
 ```powershell
-cargo clippy --locked --package bonsai-speech-asr --no-default-features --lib --all-targets --release
-cargo test --locked --package bonsai-speech-asr --no-default-features --lib --release --no-run
+cargo build --locked --package bonsai-speech-asr --bin bonsai-speech-asr --release --target aarch64-pc-windows-msvc
+cargo clippy --locked --package bonsai-speech-asr --all-targets --release --target aarch64-pc-windows-msvc
 ```
 
 Select only named focused controls for local execution; full suites stay CI-only.
 For example, after the build, `rust_asr_engine_complete_rust_pipeline_eos_and_fresh_replay`
 exercises the complete miniature Rust graph and session reset without models.
 
-An explicit qualification service uses the same compiled model lock, immutable
-file/ancestor guards, protected credentials, bounded loopback protocol and native
-Windows ARM64 host requirement as the retained control service:
+An explicit qualification service uses the same graph, compiled model lock,
+immutable file/ancestor guards, protected credentials, bounded loopback protocol
+and native Windows ARM64 host requirement:
 
 ```powershell
 cargo build --locked --package bonsai-speech-asr --no-default-features --features rust-qualification --bin bonsai-asr-rust-qualification --release
 ```
 
-Its CLI accepts the ordinary ASR `--model`, `--token-file`, optional `--port`
-and optional `--threads 1..=256` arguments (`RustRecognizer::load_with_threads`
+Both services accept `--model`, `--token-file`, optional `--port` and optional
+`--threads 1..=256` (`RustRecognizer::load_with_threads`
 defaults to `(8, 10)` decode/batch threads on 12-core X1 and `(8, 16)` on
 18-core X2 while keeping `ARITHMETIC_IDENTITY` unchanged via bit-exact non-FMA
 `fearless_simd` `1x4` / `4x8` tiles, 4-frame `mixed_fft_4`, batched encoder and
-causal prefill, and `row_workers`). `--version` identifies `bonsai-asr-rust-qualification`, the independent
-scalar arithmetic identity and `ProductionQualified: false`; it cannot match the
-production binary identity used by provisioning. The application neither builds
-nor selects this binary automatically. It performs no native inference or
-fallback, even if the native feature is explicitly enabled alongside it. Active
-service inference still requires the caller's existing contained process owner,
-absolute deadline and verified teardown; cooperative graph cancellation alone
-does not establish service cancellation acceptance.
+causal prefill, and `row_workers`). `--version` identifies the separately built
+qualification companion as `bonsai-asr-rust-qualification`. Active service
+inference still requires a contained process owner, an absolute deadline and
+verified teardown.
 
-Independent numerical observations and actual-model comparisons remain necessary
-before replacing default serving or removing native dependencies. Owning-crate
-build/link and miniature graph controls do not establish native arithmetic,
-transcript/state parity, microphone integration, quality, listening or resources.
-
-Foundation's `speech / asr rust qualification` job analyzes, documents, tests
-and links the Rust-only service and replay executable with
-`--no-default-features --features rust-qualification`. It runs without ASR
-native compiler provisioning, in a separate cache lane. Foundation requires
-this model-free verdict and the existing ASR job when it selects ASR.
+Owning hosted build/link acceptance, independent numerical observations and
+actual-model transcript/state, microphone integration, quality and resource
+comparisons remain pending in [PLAN S2](../../PLAN.md#complete-c-retirement).
 
 ### Independent numerical replay boundary
 

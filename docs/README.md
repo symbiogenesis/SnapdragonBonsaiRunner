@@ -33,7 +33,7 @@ updates and publication. [PLAN.md](../PLAN.md) is the single backlog.
 | [Native Rust engine](native-rust-engine.md) | Graph/API, numerical state, overhead and evaluation |
 | [C++ retirement](cpp-retirement.md) | Native dependency boundaries and replacement controls |
 | [Prism conformance](prism-upstream-tests.md) | Independent upstream acceptance and source reuse |
-| [Runtime candidates](runtime-candidates/README.md) | Headless-startup candidate and reproduction |
+| [Runtime candidates](runtime-candidates/README.md) | Archived headless-startup candidate and replay |
 
 ## Hardware and inference
 

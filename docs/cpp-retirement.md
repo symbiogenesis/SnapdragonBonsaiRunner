@@ -174,7 +174,7 @@ bytes, not Git revision provenance, external archives or compiled/link closure.
 | Boundary | Retirement requirement |
 | --- | --- |
 | TTS | Serving executes GGUF intake, Talker/CodePredictor, codec and speaker graphs in Rust on CPU. Preserve immutable controls and qualify Q8/Q4 model parity, listening, state/lifecycle and resources; native-linked results do not qualify Rust serving. |
-| ASR | `transcribe-cpp` / `transcribe-cpp-sys` bundles Qwen3-ASR/GGML. A replacement must preserve verification, audio/token contracts, cancellation/state, output quality and device resources. |
+| ASR | Source launch and release builds compile the Rust Qwen3-ASR graph through Cargo. Retain independent upstream observations and qualify verification, audio/token contracts, cancellation/state, output quality and device resources under S2. |
 | Publisher runtime and original Swift PTQ1 collector | Native chat retired the Swift publisher path. Historical collectors used pinned inference DLLs and replay with their producing revisions. The separate Qwen reference tooling retains its own runtime gates. Preserve original locks, archive identities and required evidence for independent replay. |
 | Hexagon | Pure Rust model/codec execution and signed `hexagon-native-rpc` replace GGML host engines. Review vendor FastRPC separately: DriverStore `libcdsprpc.dll` (`qcnspmcdm`), `remote_handle64_*`, `rpcmem_*`, `dspqueue_*` and signed `libggml-htp-v73.so` / `libggml-htp-v81.so` DSP skels. |
 
@@ -190,21 +190,22 @@ tokenizer and graph-lifetime fixtures have no live source-overlay generator or
 native Qwen/GGML registration dependency.
 
 The obsolete `speech-build stage-source` command and its Qwen/GGML ZIP extraction,
-source-copy verification and cache-publication machinery are removed. It has no
-serving, build or notice consumer after the Rust TTS port. Retired requests fail
-before intake. Native ASR's compiler provisioning and LLVM archive-name guard
-remain operative; this deletion grants no ASR or whole-application retirement.
+source-copy verification and cache-publication machinery were removed after the
+Rust TTS port. Retired requests fail before intake. Both speech engines now
+build through Cargo. Legacy publisher source builders have been retired from
+Runner, and the [original candidate records](runtime-candidates/README.md)
+remain available for review and replay.
 
-ASR's [registry-package inventory](../src/speech-asr/native-sources.json) binds
+ASR's original [registry-package inventory](../src/speech-asr/native-sources.json) binds
 all 1,718 files in `transcribe-cpp-sys` 0.4.1 to byte lengths and SHA-256 identities,
 including GGML, platform sources, generators, build inputs and notices. It retains
-file identities rather than copied source. The Rust
+file identities rather than copied source. The archival Rust
 [`native-source-verify` command](../tools/ci/README.md#native-source-inventory)
-checks the complete extracted file set, original archive checksum, Cargo lock and
-upstream revision without compiling or executing the package. Only Cargo's local
-`.cargo-ok` extraction marker is excluded. This package inventory includes unused
-backend families; it does not establish the selected preprocessed/compiled source
-closure, inference parity or permission to delete native files.
+checks the complete extracted file set, original archive checksum, legacy Cargo
+lock and upstream revision without compiling or executing the package. Only
+Cargo's local `.cargo-ok` extraction marker is excluded. Selected
+preprocessed/compiled source closure and inference parity require separate
+original observations.
 
 The Rust [`native-closure-verify` command](../tools/ci/README.md#selected-compiler-source-closure)
 separately checks a reviewed selection of compiled translation units against
@@ -322,8 +323,8 @@ generation decision and all-layer KV, including exceptional bits when requested.
 Engine success, the exact terminal transcript and EOF are mandatory; cancellation
 during terminal/EOF intake cannot grant success. Seven focused controls and strict
 Rust-only Release analysis/docs passed. Arbitrary readers still need caller-bound
-I/O and the original absolute deadline. No independent native observations were
-manufactured or captured, and production ASR remains on its existing native engine.
+I/O and the original absolute deadline. Complete independent upstream observations
+remain pending.
 
 The explicit [`bonsai-asr-replay` consumer](../src/speech-asr/README.md#prebuilt-independent-replay-consumer)
 verifies the reviewed request, executing candidate image, pinned model, original
@@ -501,8 +502,8 @@ queued-PCM underrun recovery, slow supply and chat overlap. Diagnose the observe
 latency regression before claiming benefit. Cancellation, recovery, resources,
 full-model numerical/audio parity and human listening remain independent gates.
 Source checks, literal replay controls and a source/cache-path deletion do not
-close them. S2 independently retains its native numerical/transcript controls and
-microphone-to-Swift, quality, lifecycle and resource requirements.
+close them. S2 independently retains its numerical/transcript comparisons and
+microphone-to-chat, quality, lifecycle and resource requirements for Rust ASR.
 
 ## MSVC startup and panic runtime
 

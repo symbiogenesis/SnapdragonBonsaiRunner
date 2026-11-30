@@ -1,10 +1,8 @@
 # Native Qwen3-ASR speech recognition
 
 The app uses the selected **Qwen3-ASR 1.7B** model through the
-[native Rust companion](../../src/speech-asr/README.md) and the CPU-only
-transcribe.cpp engine.
-The first-party UI remains Rust and native; inference includes a reviewed C++
-GGML core. This is not a claim of pure-Rust tensor inference.
+[native Rust companion](../../src/speech-asr/README.md), which executes its
+inference graph in Rust on CPU.
 
 The [speech setup and operation guide](../../docs/development-guide.md#speech-setup-and-operation)
 owns app provisioning, microphone permission/capture, prompt submission,

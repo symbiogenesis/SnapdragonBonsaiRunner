@@ -65,7 +65,6 @@ not evidence of a browser frontend.
 | `egui_kittest`, `egui_system_font_provider` | Test harness/font checks; capture-only splitting offers little while production needs graphics. |
 | `toml` | CI-only manifest parsing with parse/serde/std features. |
 | `ureq` | Synchronous HTTPS for native provisioning, updates and CI. Reuse the workspace pin with defaults, automatic compression and cookies disabled; Windows selects Schannel and system trust through native-tls-no-default and PlatformVerifier, portable checks select Rustls. No new async runtime is required. |
-| `transcribe-cpp` | Static CPU ASR, defaults disabled; reviewed CMake script downloads no source and explicitly enables MSVC optimization. |
 | `fearless_simd` | Pinned safe SIMD (`=1.3.0` in Runner speech and the active external runtime, with independent locks). ASR uses it in `validate_pcm` and the Rust `frontend`/`encoder`/`decoder`/`packed` SIMD kernels; TTS uses it in the serving Rust `engine`/`codec` modules. |
 | `bonsai-gguf` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml) with `default-features = false`. The checked `Read + Seek` index parser serves ASR and TTS. It validates tightly packed tensor extents and zero padding, with cancellation available to ASR. Speech keeps its model-specific policies and tensor validation. |
 | `bonsai-native-hash` | Exact published `crates.io` pin in the [workspace manifest](../Cargo.toml). Shared Windows CNG / portable SHA-256 streaming serves `bonsai-windows-credentials`, `bonsai-artifacts`, `bonsai-tools`, `bonsai-speech-asr`, `bonsai-speech-tts`, and `bonsai-ci`, avoiding duplicated CNG FFI handles and reducing direct `sha2` edges to independent dev-test verification. |
@@ -76,11 +75,10 @@ not evidence of a browser frontend.
 | `mxc-sdk`, `flatbuffers` | Required security integration; pursue upstream modularity. |
 | Internal crates | Retain shared process/credential/audio/policy/artifact boundaries; no unused direct path edge found. |
 
-ASR/TTS have separate executables and ownership. ASR pins CPU-only CMake;
-RustSec does not fully cover its bundled C/C++. TTS serves in Rust on CPU under
-its [source contract](../src/speech-tts/README.md). Speech uses only `VerifiedFile`
-from `bonsai-artifacts`; splitting its unconditional ZIP APIs needs demonstrated
-build/size benefit after Cargo unification and linker elimination.
+ASR and TTS have separate executables and ownership. Both CPU engines are Rust
+and use `VerifiedFile` from `bonsai-artifacts`. Splitting the unconditional ZIP
+APIs needs demonstrated build/size benefit after Cargo unification and linker
+elimination.
 
 ### Native HTTPS downloads
 

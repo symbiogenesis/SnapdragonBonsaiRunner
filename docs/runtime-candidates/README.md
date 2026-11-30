@@ -1,13 +1,14 @@
 # Runtime source candidates
 
-The headless-startup patch, manifest and immutable receipt remain build/replay inputs.
-They do not change Runner's release lock or qualify a production runtime.
+The headless-startup patch, manifest and immutable receipt preserve the original
+candidate and its replay inputs. Runtime changes require a reviewed upstream
+release and a separate Runner lock update.
 
 ## Headless UCRT argv candidate
 
 The [patch](headless-ucrt-argv.patch), [manifest](headless-ucrt-argv.json) and
-[model-free receipt](headless-ucrt-argv.evidence.json) are inputs to the candidate
-builder and startup fixture. They bind source, compiler, binary, dependency and
+[model-free receipt](headless-ucrt-argv.evidence.json) record the candidate
+and startup fixture. They bind source, compiler, binary, dependency and
 supervision identities; Runner's runtime lock remains separate.
 
 The patch targets MIT-licensed Prism
@@ -26,9 +27,8 @@ lines, wildcard-expanding CRTs and other toolchains require separate review.
 ### Validation scope
 
 The manifest and immutable model-free receipt identify the original compiler,
-source patch, binary and native mitigation checks. They are build inputs for the
-candidate producer and the fixed startup fixture. They do not qualify model loading,
-numerical equivalence, actual-model state, adapters or performance on current source.
+source patch, binary and native mitigation checks. Model loading, numerical
+equivalence, actual-model state, adapters and performance remain separate gates.
 
 The argument fixture exercises Unicode, quoting, backslashes, whitespace and literal
 wildcards without loading a model. Every launch must require effective Win32k,
@@ -36,80 +36,39 @@ extension-point and unsafe-image denial, a one-process 512 MiB Job, ten-second
 process deadline, 64 KiB output bounds and artifact handles held through teardown.
 Version/argument success supplies no inference or power verdict.
 
-### Reproduce
-
-Verify the exact source archive, patch length and SHA-256 against the manifest. From
-native ARM64 developer PowerShell with the recorded MSVC/SDK environment, use the
-recorded LLVM compiler and separate absolute source/build directories. Build a control
-before applying the patch if reproducing the paired result.
-
-```powershell
-git -c core.autocrlf=false -c core.eol=lf -C $source apply --check $patch
-git -c core.autocrlf=false -c core.eol=lf -C $source apply $patch
-cmake -S $source -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  "-DCMAKE_C_COMPILER=$llvm/bin/clang-cl.exe" `
-  "-DCMAKE_CXX_COMPILER=$llvm/bin/clang-cl.exe" `
-  "-DCMAKE_LINKER=$llvm/bin/lld-link.exe" `
-  -DBUILD_SHARED_LIBS=ON -DGGML_CPU=ON -DGGML_NATIVE=OFF `
-  -DGGML_BACKEND_DL=OFF -DGGML_CPU_ALL_VARIANTS=OFF -DGGML_OPENMP=OFF `
-  -DGGML_CPU_KLEIDIAI=OFF -DGGML_LLAMAFILE=OFF `
-  -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_OPENCL=OFF -DGGML_HEXAGON=OFF `
-  -DLLAMA_BUILD_TESTS=ON -DGGML_BUILD_TESTS=OFF `
-  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF `
-  -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_SUBPROCESS=OFF `
-  -DLLAMA_LLGUIDANCE=OFF -DLLAMA_BUILD_COMMIT=73bfe6c -DLLAMA_BUILD_NUMBER=10787
-cmake --build $build --target llama-completion test-headless-argv --parallel 4
-```
-
-The fixture deliberately requires worker creation mitigations and is an explicit build
-target, outside ordinary CTest. Use Runner's existing checked maintenance tool and
-`bonsai-tools completion --request ABSOLUTE_JSON_PATH` from an external directory, with
-`ciOnly=false`,
-no runtime override, all generated EXE/DLL files listed as exact `artifacts`, the limits
-above and no model artifacts. Probe `llama-completion.exe` with only `--version`. For
-`test-headless-argv.exe`, pass `@('--model','模型/test.gguf','--seed','1','--prompt','日本語
-🪴 café')` for the Unicode case; the retained evidence lists all seven exact argument
-arrays. Each successful fixture prints its observed mitigation values. Other invocations
-must retain absolute parent lifetime and owned teardown through the same tool. Do not
-treat an inspection-policy launch as this check.
-
 The owning runtime must review/integrate/build a CPU release and qualify model loading,
 Unicode paths, continuation/state, adapters and cancellation under production
 containment before a Runner lock update and settled-main X2 CI preflight/thread screen.
 The retained checks are model-free and establish no speed, memory, energy or promotion
 verdict. Benchmarks and full suites remain CI-only.
 
-### Hosted headless comparator preparation
+### Historical hosted headless comparator
 
-The native
-[build-tools headless publisher operation](../../tools/bonsai/src/build_tools/headless.rs)
-applies this exact patch to the verified source archive on hosted CI. It builds separate
-`llama-completion`, `llama-server`, `llama-bench` and argument-fixture executables.
-Preparation downloads no models and launches no owner-device job.
+The retired `build-tools headless-publisher` operation applied this patch to the
+verified source archive in the producing revision. It built `llama-completion`,
+`llama-server`, `llama-bench` and the argument fixture. Historical replay uses
+the exact archived candidate from that build.
 
 The compiler archive and its ARM64 executables reuse the retained LLVM 23.1.4
-identities. The build records its hosted image, installed MSVC/SDK, compiler,
-supervisor, CMake flags/cache and all packaged file digests. It uses four compile
-jobs and restores the publisher toolchain's global `armv8.7-a` and floating-point
-flags. Shared CPU libraries remain enabled; dynamic backend loading, OpenMP,
-optional accelerators, UI, TLS fetching and subprocess support are disabled.
+identities. The build recorded its hosted image, installed MSVC/SDK, compiler,
+supervisor, CMake flags/cache and all packaged file digests. It used four compile
+jobs and the publisher toolchain's global `armv8.7-a` and floating-point flags.
+It enabled shared CPU libraries and disabled dynamic backend loading, OpenMP,
+optional accelerators, UI, TLS fetching and subprocess support.
 Numerical and performance qualification remain pending.
 
-A bounded static PE audit checks every candidate EXE/DLL, including normal and
-delay imports, then follows mandatory system imports through the hosted image's
-API-set mapping. GUI modules reject the candidate. Optional Windows delay imports
-are retained in the report rather than described as absent: core Windows DLLs
-themselves expose optional GUI APIs. Export forwarders and runtime `LoadLibrary`
-calls are outside this static audit. The separate effective-mitigation probes
-remain required; a named-import graph alone is not startup qualification.
+A bounded static PE audit checked every candidate EXE/DLL, including normal and
+delay imports, then followed mandatory system imports through the hosted image's
+API-set mapping. GUI modules caused rejection. The report retained optional
+Windows delay imports. Export forwarders and runtime `LoadLibrary` calls were
+outside the audit's scope. Effective mitigations required a separate startup probe.
 
-On the hosted runner, completion/server receive only `--version` and the benchmark
-tool receives only `--help` (its pinned CLI has no version switch); the seven
-argument fixtures call parsing without loading their nonexistent model paths.
-The unchanged supervisor retains all candidate artifact handles through a
-one-process 512 MiB Job, ten-second deadline and 64 KiB output bounds. The fixture
-requires effective Win32k, extension-point and unsafe-image denial. Actions
-credentials are removed from the preparation child before these probes.
+On the hosted runner, completion/server received `--version` and the benchmark
+tool received `--help`. Seven argument fixtures parsed their inputs without
+loading the model paths. The supervisor retained candidate artifact handles
+through a one-process 512 MiB Job, ten-second deadline and 64 KiB output bounds.
+The fixture required effective Win32k, extension-point and unsafe-image denial.
+The preparation child ran these probes with Actions credentials removed.
 
 The resulting artifact is a source-bound candidate for review, not an installed
 runtime or a model speed result. A passed hosted preparation still needs a
