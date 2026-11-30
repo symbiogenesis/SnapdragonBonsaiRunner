@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "fbca8c0d340a3ed78400f8b1cd00c84f2c9c5bff",
+  "sourceRevision": "f091b9eae6aa3461518baca97adb268a2df3f82c",
   "exclusions": [
     {
       "path": ".git",
@@ -41,7 +41,7 @@
     {
       "id": "native-asr",
       "obligations": [
-        "Preserve all 1718 native registry-package identities and exact model/tokenizer/frontend/numerical/transcript/state/lifecycle obligations before native-engine removal.",
+        "Preserve all 1718 historical registry-package identities and verify the Rust service against exact model/tokenizer/frontend/numerical/transcript/state/lifecycle controls.",
         "Rust service and actual-model parity, microphone integration, quality, cancellation and resource acceptance remain separate."
       ],
       "retirementQualified": false
@@ -57,7 +57,7 @@
     {
       "id": "compiler-provisioning",
       "obligations": [
-        "Remove native compiler/CMake/Ninja/source/cache/build edges only after replacement coverage and hosted no-project-C++ builds pass."
+        "Verify source and release ASR build/link coverage through hosted Rust jobs after removing native compiler, CMake, Ninja and native source/cache edges."
       ],
       "retirementQualified": false
     },
@@ -86,9 +86,15 @@
       "family": "msvc-unwind"
     },
     {
-      "path": ".github/actions/native-speech/action.yml",
-      "bytes": 851,
-      "sha256": "aed8c979bb10fb64e3a2c9e6b6c0be2bdcd28486c6f978f049686142a76b19d5",
+      "path": ".github/actions/check-rust/action.yml",
+      "bytes": 10288,
+      "sha256": "ad4af2eb4eac7af1a1cccb9697c99068e58f9a7f30c3d928091e92e7186eb71b",
+      "family": "compiler-provisioning"
+    },
+    {
+      "path": ".github/workflows/foundation.yml",
+      "bytes": 22031,
+      "sha256": "ceb4c62affb6c4abc8918d941f1ca9924d7d6f8df985b970c2e276f5b249ed49",
       "family": "compiler-provisioning"
     },
     {
@@ -98,9 +104,15 @@
       "family": "hexagon-windows-abi"
     },
     {
+      "path": ".github/workflows/release.yml",
+      "bytes": 13022,
+      "sha256": "e24f72654ae70d145bf529717bc7b5d0f5efe59684954ee85497a3b49e148461",
+      "family": "compiler-provisioning"
+    },
+    {
       "path": "Cargo.lock",
-      "bytes": 131703,
-      "sha256": "aed10ecca956fe3de189b2b6cca0c1f1063a838069437f5bf6603be23be62130",
+      "bytes": 130963,
+      "sha256": "77bcc8b6afab777053717ec2a9c7397e77faf6eedd37102f594364604fd2d1c5",
       "family": "native-asr"
     },
     {
@@ -108,12 +120,6 @@
       "bytes": 5514,
       "sha256": "fe7ce2c354c01150c07f999d716fc8ce776d914f60c6e55315bb16dd013035a0",
       "family": "msvc-unwind"
-    },
-    {
-      "path": "config/native-speech.lock.json",
-      "bytes": 1784,
-      "sha256": "c10dfa889455b7b6a695894dad741f39af5c0c1efd8e8791289396eb0c59e8cc",
-      "family": "compiler-provisioning"
     },
     {
       "path": "config/profiles/reference-cpu.json",
@@ -135,8 +141,8 @@
     },
     {
       "path": "src/speech-asr/Cargo.toml",
-      "bytes": 1941,
-      "sha256": "1f06fb7f3a3bf14d9f5b7d1849bd0406cdf178b91bf7350a0ca1b38d8b23301c",
+      "bytes": 1651,
+      "sha256": "c826ff1e7df07b99e6715d1f6dff0d16fd339b31b6b6ffda12b7a0e7c121ff8a",
       "family": "native-asr"
     },
     {
@@ -152,27 +158,27 @@
       "family": "native-asr"
     },
     {
-      "path": "src/speech-asr/src/native.rs",
-      "bytes": 13402,
-      "sha256": "5437d634ce898193678fd59c0b47f45cc0f70b070d78f7ea973655fbf2a0fdbe",
+      "path": "src/speech-asr/src/main.rs",
+      "bytes": 195,
+      "sha256": "76bee4b272b189d77c4380c25244c293981fe2fe3906b8e09bdbbeb5eec59737",
       "family": "native-asr"
+    },
+    {
+      "path": "src/speech-asr/src/service.rs",
+      "bytes": 4654,
+      "sha256": "eb99fd22c17e0c32304686b058aa8d8b0ddf19496528a4db3283b0e9cbe07ebc",
+      "family": "native-asr"
+    },
+    {
+      "path": "tools/bonsai/src/build_tools/candidates.rs",
+      "bytes": 15489,
+      "sha256": "ed198c31893ead77ef65daaf0df75cb502c38181f9f11807f0f394fab164749a",
+      "family": "compiler-provisioning"
     },
     {
       "path": "tools/bonsai/src/build_tools/capture.rs",
       "bytes": 13812,
       "sha256": "f66d3f68c9381683a8c4badf50c4164ab11d07000d010bd82bd9e0287f8438bc",
-      "family": "compiler-provisioning"
-    },
-    {
-      "path": "tools/bonsai/src/build_tools/engine.rs",
-      "bytes": 15835,
-      "sha256": "43044ef1fecd898324ec5df81fc7be7cbdc383b8f22dccb8ec1fbc84165821c8",
-      "family": "compiler-provisioning"
-    },
-    {
-      "path": "tools/bonsai/src/build_tools/headless.rs",
-      "bytes": 27710,
-      "sha256": "c6cd911b9dd31aba8b36eb21920df0cc400db82a556edaadb5af9740479e5bcc",
       "family": "compiler-provisioning"
     },
     {
@@ -201,14 +207,8 @@
     },
     {
       "path": "tools/bonsai/src/native_startup.rs",
-      "bytes": 37073,
-      "sha256": "a6e77254eca9b7ce9423596f8047088b01328b273ff01b57531a93f94f721ab2",
-      "family": "compiler-provisioning"
-    },
-    {
-      "path": "tools/bonsai/src/native_startup/asr_cpu.rs",
-      "bytes": 3833,
-      "sha256": "b083c75017d0dd60adc7381cd9e41e1b0136a2afbf49cffcf37a33b8079a8105",
+      "bytes": 17182,
+      "sha256": "54989804290e76cc28bba2d28de1a863812f07302bdcf433cf66597b5f086e2c",
       "family": "compiler-provisioning"
     },
     {
@@ -219,8 +219,8 @@
     },
     {
       "path": "tools/bonsai/src/speech_build.rs",
-      "bytes": 10952,
-      "sha256": "d54a1f38398bce329b8dbd54a85e6584c9ce076d73a85ef71b237cab716fe588",
+      "bytes": 4086,
+      "sha256": "7d55e5638ac2d7f038f161e103d4d6a0b5b6f9333acf0ba4d2e394f218cc8a80",
       "family": "compiler-provisioning"
     },
     {

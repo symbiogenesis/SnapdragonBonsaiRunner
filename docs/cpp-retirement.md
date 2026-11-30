@@ -159,7 +159,7 @@ orphaned patch/grammar helpers, and the legacy `tools/prism` C++ LoRA overlay
 hosted acceptance remain pending.
 
 The [checked-in boundary verifier](../tools/ci/README.md#checked-in-native-retirement-boundary)
-now binds Runner's remaining C file (`31` edges, `6` families) and the reviewed
+now binds Runner's remaining C file (`29` edges, `6` families) and the reviewed
 Prism snapshot's `0` checked-in C/C++ files (`"files": []`, `135` edges across
 `44` families). Exact per-file families and declared
 compiler/provider/contracts identities preserve the green-ID baseline and both
