@@ -2179,13 +2179,42 @@ fn serialize_request_with_options(
     } else {
         MAX_REQUEST
     };
+    let limit_failure = if total_images > 0 {
+        multimodal_request_byte_limit()
+    } else {
+        request_byte_limit()
+    };
+    let turn_appendix = options
+        .turn_appendix
+        .as_deref()
+        .filter(|_| history.last().is_some_and(|message| message.role == "user"));
+    let minimum_bytes = history.iter().fold(
+        SYSTEM_PROMPT
+            .len()
+            .saturating_add(options.system_appendix.as_deref().map_or(0, str::len))
+            .saturating_add(turn_appendix.map_or(0, str::len)),
+        |bytes, message| bytes.saturating_add(stored_message_bytes(message)),
+    );
+    if minimum_bytes >= limit {
+        return Err(limit_failure);
+    }
+    // Size the initial buffer from string lengths alone. The bounded writer
+    // still checks the full encoded size, including escaping and JSON framing.
+    let initial_capacity = if minimum_bytes >= 16 * 1024 {
+        minimum_bytes
+            .saturating_add(1024)
+            .saturating_add(128 * history.len())
+            .saturating_add(64 * total_images)
+    } else {
+        0
+    };
     let cognitive = WireCognitiveFields::from_options(options);
-    crate::bounded_json::to_vec(
+    crate::bounded_json::to_vec_with_capacity(
         &ChatRequest {
             messages: RequestMessages {
                 history,
                 system_appendix: options.system_appendix.as_deref(),
-                turn_appendix: options.turn_appendix.as_deref(),
+                turn_appendix,
             },
             max_completion_tokens: options.max_completion_tokens,
             stream: true,
@@ -2209,14 +2238,11 @@ fn serialize_request_with_options(
             top_logprobs: cognitive.top_logprobs,
         },
         limit,
+        initial_capacity,
     )
     .map_err(|error| {
         if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
-            if total_images > 0 {
-                multimodal_request_byte_limit()
-            } else {
-                request_byte_limit()
-            }
+            limit_failure
         } else {
             Failure::Message("Could not prepare the chat request.")
         }
@@ -4321,6 +4347,41 @@ mod tests {
             serialize_request(&oversized, 4096, false, None),
             Err(Failure::Rejected(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn request_byte_preflight_counts_only_content_sent_on_the_wire() -> Result<(), Failure> {
+        let oversized: super::Arc<str> = "雪".repeat(super::MAX_REQUEST / 3).into();
+        let options = super::ResponseOptions {
+            max_completion_tokens: 512,
+            turn_appendix: Some(super::Arc::clone(&oversized)),
+            ..super::ResponseOptions::default()
+        };
+        let mut history = [Message {
+            role: "assistant",
+            content: "Earlier reply".into(),
+            reasoning_content: None,
+            images: super::Arc::default(),
+        }];
+        assert_eq!(
+            super::serialize_request_with_options(&history, &options)?,
+            serialize_request(&history, 512, false, None)?
+        );
+        history[0].role = "user";
+        assert_eq!(
+            super::serialize_request_with_options(&history, &options),
+            Err(super::request_byte_limit())
+        );
+        let options = super::ResponseOptions {
+            system_appendix: Some(oversized),
+            turn_appendix: None,
+            ..options
+        };
+        assert_eq!(
+            super::serialize_request_with_options(&history, &options),
+            Err(super::request_byte_limit())
+        );
         Ok(())
     }
 
