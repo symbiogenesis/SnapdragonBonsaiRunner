@@ -268,7 +268,9 @@ adoption decisions without displacing native daily-use acceptance.
   byte limits. Reopen large encrypted workspaces, legacy snapshots, backup-only
   saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
   large interrupted multimodal turns, background snapshot encoding and
-  save-limit feedback through the normal UI.
+  save-limit feedback through the normal UI. Verify that shared transcript text
+  preserves the queued snapshot through append and replacement. Measure X1
+  frame latency during large-workspace saves and retention during streaming.
 - [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
   long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
   Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt
@@ -425,8 +427,8 @@ adoption decisions without displacing native daily-use acceptance.
   allocation controls and removed duplicate probes alone provide no timing verdict.
   Include directly written broker-pipe frame batches for long canonical count
   and generation requests. Verify wire parity, queue bounds, backpressure,
-  buffer reuse, flush and reset. Measure transfer to the start of prefill with
-  matched X1 power.
+  buffer reuse, flush and reset, including full 64 KiB writes with a shortened
+  fourth frame. Measure transfer to the start of prefill with matched X1 power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -643,8 +645,12 @@ adoption decisions without displacing native daily-use acceptance.
   `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
   paired TTS GQA value-row tile with ARM64 and fallback bit parity, including
   signed zero and uneven tails. Qualify reused stochastic weights and
-  cumulative draw boundaries against the captured sampler controls. Measure X1
-  first audio and streaming supply gaps with matched power. Complete compiled CI,
+  cumulative draw boundaries against the captured sampler controls. Qualify the
+  single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
+  paths and channel-parallel dispatch. In the Rust ASR qualification graph,
+  verify mapped Q8_0 validation during packing, bit-exact tied embedding output,
+  and raw fallback. Measure X1 first audio, streaming supply gaps and Rust ASR
+  model intake with matched power. Complete compiled CI,
   actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
   promotion.
 - [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
