@@ -1303,6 +1303,11 @@ schedule calibration after native daily-use acceptance.
   sizing and dispatch use the same head groups and order across worker counts,
   including serial dispatch, and verify exact logits and state with native NEON
   and the feature-disabled fallback before measuring complete requests.
+- [ ] Qualify Prism's causal tiled-prefill scheduler changes (`98f5f1b`) on X1 and X2.
+  Cover reused scratch when tiles grow and when sort keys tie, then compare
+  complete requests with the same explicit tile size, workers and KV codec.
+  Include the desktop's 16-token prefill path and separate FP16 and packed KV
+  controls.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1415,6 +1420,11 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify Prism's direct Vulkan logits readback (`902007f`): native Release
   analysis/linking, mapped-buffer and request failure controls, full-vocabulary
   bit parity and X1/X2 complete-request timings before release and repin.
+- [ ] Qualify Prism's model-bound Vulkan RoPE preparation (`a0abac6`) on X1-85 and X2-90.
+  Check bit parity across tile widths and positions, full-model logits/state
+  and cancellation, then compare complete-request prefill and decode timings on
+  each family. Record the private graph submission count (`8f4ae39`) alongside
+  phase timings for the whole-graph candidate.
 - [ ] Qualify Prism's capability-selected Vulkan pipeline cache on X1-85 and
   X2-90. Confirm cold initialization and warm reuse on launches with persistent
   cache storage, including portable integer dot and non-wave64 shader variants.
@@ -1513,7 +1523,9 @@ schedule calibration after native daily-use acceptance.
   cancellation/resources and matched complete-request benefit.
   Include reuse of the admitted resident entries for FFN-chain accounting, with
   failed preparation leaving evaluation flags and cache-hit counts unchanged on
-  signed v73/v81 paths.
+  signed v73/v81 paths. Verify single resident-index resolution (`be3a020`)
+  per group or chain member, exact selected names after host-weight release
+  and unchanged queue and cache counters on rejected bindings.
 - [ ] Qualify persistent guarded-bridge session admission through the implemented
   explicit partial placement and whole-request reservation or a separately
   reviewed supported lifetime/fused design. Account for all prompt/output/attempted
