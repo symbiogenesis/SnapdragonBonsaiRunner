@@ -43,9 +43,10 @@ readiness, supplied-history streaming, owned Stop, disconnect recovery,
 fresh restart and cleanup. The [daily-use review packet](daily-use-review.md#source-and-acceptance-handoff)
 owns the preparation and owner handoff.
 
-Hosted preparation runs strict Release all-target Clippy and production linking
-for `bonsai-chat`, `bonsai-broker` and `bonsai-tools`, alongside the exact model-free
-fixture inventory and renderer/default/rollback and owner-shutdown controls.
+The [Foundation workflow](../.github/workflows/foundation.yml) has a separate
+hosted preparation mode. It runs strict Release all-target Clippy and production
+linking for `bonsai-chat`, `bonsai-broker` and `bonsai-tools` plus model-free
+fixture, renderer, profile and owner-shutdown controls.
 The source-bound schema-2 package holds `native-model-acceptance.exe`,
 `bonsai-tools.exe`, `bonsai-ci.exe`, `strict-release-analyzers.json`,
 `workflow-contract.json` and `receipt.json`. Package admission checks the same

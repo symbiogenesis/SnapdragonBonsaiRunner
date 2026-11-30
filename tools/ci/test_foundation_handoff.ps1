@@ -4,6 +4,8 @@ param([string]$Case,[string]$CandidateRoot)
 $repository=if ($CandidateRoot) { (Resolve-Path -LiteralPath $CandidateRoot).ProviderPath } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
 $jobs=Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/workflows/foundation.yml')))
 $config=[IO.File]::ReadAllText((Join-Path $repository '.github/ci/impact.json')) | ConvertFrom-Json -AsHashtable
+# The trusted fixture also checks archived outgoing tips predating the hosted package.
+$hasModelAcceptance=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository 'tools/ci/prepare_model_acceptance.ps1') -PathType Leaf)
 function Assert-FoundationPlannerGuard([string]$Job) {
     $steps=@([regex]::Split($Job,'(?m)^      - ') | Select-Object -Skip 1)
     Assert-Ci ($steps.Count -ge 3) 'Foundation must reject planner failure before checking out or downloading artifacts.'
@@ -52,7 +54,10 @@ $cases=[ordered]@{
  consumers_and_checks_overlap_after_source_bound_cli={
     foreach ($name in @('checked-tools','foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
     foreach ($name in @('tools-package','maintenance','speech','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
-    $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation','build-timings')); Assert-Ci (Test-CiAcyclic $jobs)
+    $expected=@($config.workflows.foundation.Keys)+@('changes')
+    $allJobs=$expected+@('foundation','build-timings')
+    if ($hasModelAcceptance) { $allJobs+=@('model-acceptance-package') }
+    Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys $allJobs; Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: checked-tools`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
  every_package_has_one_owning_lane={
@@ -153,14 +158,27 @@ $cases=[ordered]@{
     foreach ($fragment in @("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", 'runs-on: windows-11-arm', "build-only: 'true'", 'build-timings: ${{ inputs.build_timings }}')) {
         Assert-Ci ($timing.Contains($fragment)) $fragment
     }
-    foreach ($job in @($jobs.changes, $jobs.foundation)) {
-        Assert-Ci ($job.Contains("github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"))
-    }
+    $gate=if ($hasModelAcceptance) { "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance)" } else { "github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'" }
+    foreach ($job in @($jobs.changes, $jobs.foundation)) { Assert-Ci ($job.Contains($gate)) }
     Assert-Ci ('build-timings' -cnotin (Get-CiDependencies $jobs.foundation))
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
     foreach ($fragment in @("inputs.build-timings != 'cold'", 'SwiftBonsai-Broker-Cold-', 'steps.cargo-cache.outputs.cache-matched-key', "'--build-timings'")) {
         Assert-Ci ($action.Contains($fragment)) $fragment
     }
+ }
+ model_acceptance_preparation_is_hosted_only_and_separate_from_foundation={
+    if (-not $hasModelAcceptance) {
+        Assert-Ci ('model-acceptance-package' -cnotin $jobs.Keys)
+        return
+    }
+    $package=$jobs['model-acceptance-package']
+    foreach ($fragment in @("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", 'runs-on: windows-11-arm', "inputs.build_timings == 'off' && inputs.prepare_model_acceptance", '--phase clippy --phase build', 'owner_shutdown_', 'owned_broker_', 'tools/ci/prepare_model_acceptance.ps1', 'native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}')) {
+        Assert-Ci ($package.Contains($fragment)) $fragment
+    }
+    Assert-Ci ($package.IndexOf('--phase clippy --phase build') -lt $package.IndexOf('tools/ci/prepare_model_acceptance.ps1'))
+    Assert-Ci ($package.IndexOf('tools/ci/prepare_model_acceptance.ps1') -lt $package.IndexOf('uses: actions/upload-artifact@'))
+    Assert-Ci ($package -cnotmatch 'self-hosted|continue-on-error')
+    Assert-Ci ('model-acceptance-package' -cnotin (Get-CiDependencies $jobs.foundation))
  }
 }
 Invoke-CiCases $cases $Case

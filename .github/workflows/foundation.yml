@@ -14,6 +14,10 @@ on:
         type: choice
         options: [asr, tts, core, ui, tools]
         default: asr
+      prepare_model_acceptance:
+        description: Prepare the exact-source Bonsai 2.5 PQ2 lifecycle package on hosted ARM64.
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -28,6 +32,76 @@ concurrency:
   group: foundation-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && 'latest' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
+  model-acceptance-package:
+    name: Bonsai 2.5 model acceptance package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.prepare_model_acceptance
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: nightly-2026-11-29-aarch64-pc-windows-msvc
+      - uses: $/.github/actions/ci-tool
+      - uses: $/.github/actions/bonsai-tools
+      - name: Require strict Release analyzers and production linking
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $target = Join-Path $env:RUNNER_TEMP 'Bonsai25-Acceptance-Target'
+          $evidence = Join-Path $env:RUNNER_TEMP 'Bonsai25-Acceptance-Analyzers'
+          "ACCEPTANCE_TARGET=$target" >> $env:GITHUB_ENV
+          "ACCEPTANCE_ANALYZERS=$evidence" >> $env:GITHUB_ENV
+          "ACCEPTANCE_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'Bonsai25-Acceptance-Package')" >> $env:GITHUB_ENV
+          & $env:BONSAI_CI_PATH rust-check --root $env:GITHUB_WORKSPACE --package bonsai-chat --package bonsai-broker --package bonsai-tools --phase clippy --phase build --target $target --evidence $evidence --timeout-seconds 1200
+      - name: Require renderer and launch-selection controls
+        uses: $/.github/actions/native-regressions
+        with:
+          package: bonsai-tools
+          target-directory: ${{ env.ACCEPTANCE_TARGET }}
+          selections: >-
+            [{"name":"chat_launch::tests::graphics_backend_selection_is_explicit_and_scoped_to_the_chat_child","exact":true,"expected-passed":1},
+            {"name":"chat_launch::tests::graphics_backend_selection_rejects_unsupported_values_before_startup","exact":true,"expected-passed":1},
+            {"name":"cli::tests::graphics_backend_option_preserves_explicit_selection_and_rejects_duplicates","exact":true,"expected-passed":1},
+            {"name":"chat_launch::tests::native_defaults_survive_deferred_preparation_and_retired_options_reject","exact":true,"expected-passed":1},
+            {"name":"chat_launch::tests::placement_survives_deferred_preparation_and_rejects_publisher_selection","exact":true,"expected-passed":1}]
+      - name: Require broker owner shutdown controls
+        uses: $/.github/actions/native-regressions
+        with:
+          package: bonsai-broker
+          target-directory: ${{ env.ACCEPTANCE_TARGET }}
+          selections: '[{"name":"owner_shutdown_","exact":false,"expected-passed":null}]'
+      - name: Require UI owner shutdown controls
+        uses: $/.github/actions/native-regressions
+        with:
+          package: bonsai-chat
+          target-kind: bin
+          target-name: bonsai-chat
+          target-directory: ${{ env.ACCEPTANCE_TARGET }}
+          selections: '[{"name":"owned_broker_","exact":false,"expected-passed":null}]'
+      - name: Build and verify the exact model-free test inventory
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          pwsh -NoLogo -NoProfile -File tools/ci/prepare_model_acceptance.ps1
+      - name: Retain the source-bound package for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.ACCEPTANCE_PACKAGE }}
+          if-no-files-found: error
+          retention-days: 90
   build-timings:
     name: Build timings / ${{ inputs.timing_lane }} / ${{ inputs.build_timings }}
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && (inputs.build_timings == 'cached' || inputs.build_timings == 'cold')
@@ -48,7 +122,7 @@ jobs:
           build-only: 'true'
           build-timings: ${{ inputs.build_timings }}
   changes:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off')
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -296,7 +370,7 @@ jobs:
           affected: ${{ needs.changes.outputs.packages }}
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off')
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance))
     needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10

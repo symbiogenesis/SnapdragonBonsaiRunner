@@ -23,11 +23,20 @@ gh workflow run source-checks.yml --ref main
 gh workflow run foundation.yml --ref main
 ```
 
-Prepare a current native Bonsai 2.5 PQ2 acceptance handoff under A1. Bind its
-strict Release analyzer, production-link and exact-inventory receipts before
-device work. The bounded `bonsai25-pq2-no-adapter-row4` case covers authenticated
-CPU readiness, supplied-history streaming, owned Stop, disconnect and fresh
-restart. It requires a current exact-source producer and owner handoff.
+After C1, the owner can produce the current A1 package from that exact published
+revision of `main` with Foundation's hosted preparation mode.
+
+```powershell
+gh workflow run foundation.yml --ref main -f prepare_model_acceptance=true
+```
+
+Review `native-acceptance-bin-<run>-<attempt>` with its strict Release analyzer,
+production-link and exact test inventory receipts, then record the revision,
+run and attempt. A passing run supplies hosted producer evidence. Owner
+execution requires an explicit bounded same-run device handoff, which remains
+pending.
+The `bonsai25-pq2-no-adapter-row4` case covers authenticated CPU readiness,
+supplied-history streaming, owned Stop, disconnect and fresh restart.
 The retired Swift workflow's four-token Orca stream remains historical evidence.
 A bundle-only Prism run supplies the runtime package while the owning Foundation
 and Runner acceptance gates remain separate.

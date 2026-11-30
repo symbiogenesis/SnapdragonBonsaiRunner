@@ -509,6 +509,7 @@ The retained workflows own current checks or open gates in [PLAN.md](../../PLAN.
 | Purpose | Workflows |
 | --- | --- |
 | Routine source checks | `foundation`, `source-checks` |
+| Hosted Bonsai 2.5 lifecycle package preparation | `foundation` with `prepare_model_acceptance=true` |
 | Windows ARM64 packaging and publication | `release` |
 | Native accelerator and containment controls | `hexagon-qualification`, `sandbox-qualification` |
 | Hosted speech evaluation | `tts-evaluation` |

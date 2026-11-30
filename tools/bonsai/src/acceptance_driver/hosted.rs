@@ -21,6 +21,8 @@ const MODEL_FREE_CASES: &[&str] = &[
     "native_case_budget_cancels_owned_tasks_before_followup",
 ];
 const IGNORED_CASES: &[&str] = &[super::BONSAI25_CASE];
+const PACKAGES: [&str; 3] = ["bonsai-broker", "bonsai-chat", "bonsai-tools"];
+const PHASES: [&str; 2] = ["clippy", "build"];
 
 fn text<'a>(request: &'a Value, key: &str) -> crate::Result<&'a str> {
     request[key]
@@ -54,22 +56,31 @@ fn artifact(raw: &[u8]) -> crate::Result<Value> {
     Ok(json!({"Executable":selected.ok_or("Exactly one native_model test binary is required.")?}))
 }
 
-fn inventory(lines: &[String]) -> crate::Result<Value> {
+fn test_names(lines: &[String]) -> crate::Result<BTreeSet<&str>> {
     if lines.len() > 16_384 || lines.iter().any(|line| line.len() > 4096) {
         return Err("Hosted acceptance case inventory exceeds its bound.".into());
     }
     let mut seen = BTreeSet::new();
     for line in lines {
-        if line.ends_with(": test") && !seen.insert(line.as_str()) {
+        if let Some(name) = line.strip_suffix(": test")
+            && !seen.insert(name)
+        {
             return Err("Hosted acceptance inventory duplicates a case.".into());
         }
     }
-    for case in MODEL_FREE_CASES.iter().chain(IGNORED_CASES) {
-        if !seen.contains(format!("{case}: test").as_str()) {
-            return Err(format!(
-                "Required hosted acceptance case was not found: {case}"
-            ));
-        }
+    Ok(seen)
+}
+
+fn inventory(lines: &[String], ignored: &[String]) -> crate::Result<Value> {
+    let expected = MODEL_FREE_CASES
+        .iter()
+        .chain(IGNORED_CASES)
+        .copied()
+        .collect();
+    if test_names(lines)? != expected
+        || test_names(ignored)? != IGNORED_CASES.iter().copied().collect()
+    {
+        return Err("Hosted acceptance case or ignored-case inventory differs.".into());
     }
     Ok(
         json!({"ModelFreeCases":MODEL_FREE_CASES,"IgnoredCases":IGNORED_CASES,"ModelFreeCount":MODEL_FREE_CASES.len(),"IgnoredCount":IGNORED_CASES.len()}),
@@ -102,6 +113,88 @@ fn digest(path: &std::path::Path) -> crate::Result<(u64, String)> {
     Ok((length, hash.finalize_hex()?))
 }
 
+fn read_receipt(root: &std::path::Path, name: &str) -> crate::Result<Value> {
+    let file =
+        bonsai_artifacts::open_locked_file(&root.join(name)).map_err(|error| error.to_string())?;
+    let bytes = crate::bounded_input::read(file, 256 * 1024)
+        .map_err(|error| error.into_message("Hosted preparation receipt exceeds its bound."))?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+fn verify_analyzers(analyzers: &Value, receipt: &Value) -> crate::Result<()> {
+    if analyzers["SchemaVersion"] != 2
+        || analyzers["Revision"] != receipt["Revision"]
+        || analyzers["Toolchain"] != receipt["Toolchain"]
+        || analyzers["CompilerIdentity"] != receipt["CompilerIdentity"]
+        || analyzers["Success"] != true
+        || analyzers["SkippedChecks"] != json!([])
+    {
+        return Err("Hosted strict Release check admission failed.".into());
+    }
+    let mut remaining: BTreeSet<_> = PHASES
+        .into_iter()
+        .flat_map(|phase| PACKAGES.map(|package| (phase, package)))
+        .collect();
+    for check in analyzers["Checks"]
+        .as_array()
+        .ok_or("Missing Release check results.")?
+    {
+        let phase = text(check, "Phase")?;
+        let arguments = check["Arguments"]
+            .as_array()
+            .ok_or("Missing Release check arguments.")?;
+        if check["Passed"] != true
+            || check["ExitCode"] != 0
+            || !arguments.contains(&json!("--release"))
+            || !arguments
+                .windows(2)
+                .any(|pair| pair == [json!("--target"), json!("aarch64-pc-windows-msvc")])
+            || (phase == "clippy"
+                && (!arguments.contains(&json!("--all-targets"))
+                    || !arguments.ends_with(&[json!("--"), json!("-D"), json!("warnings")])))
+        {
+            return Err("Hosted Release analyzer or link result differs.".into());
+        }
+        for package in check["Packages"]
+            .as_array()
+            .filter(|list| !list.is_empty())
+            .ok_or("Missing checked packages.")?
+        {
+            if !remaining.remove(&(phase, package.as_str().unwrap_or_default())) {
+                return Err("Hosted Release check package or phase differs.".into());
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("Hosted strict Release check selection is incomplete.".into());
+    }
+    Ok(())
+}
+
+fn verify_controls(controls: &Value, receipt: &Value) -> crate::Result<()> {
+    if controls["SchemaVersion"] != 2
+        || controls["Kind"] != "bonsai25-acceptance-hosted-controls"
+        || controls["Revision"] != receipt["Revision"]
+        || controls["RunId"] != receipt["RunId"]
+        || controls["RunAttempt"] != receipt["RunAttempt"]
+        || controls["IgnoredCases"] != json!(IGNORED_CASES)
+    {
+        return Err("Hosted case receipt identity differs.".into());
+    }
+    let results = controls["ModelFreeCases"]
+        .as_array()
+        .ok_or("Missing hosted case results.")?;
+    if results.len() != MODEL_FREE_CASES.len()
+        || !results
+            .iter()
+            .zip(MODEL_FREE_CASES)
+            .all(|(result, name)| result["Name"] == *name && result["Passed"] == 1)
+    {
+        return Err("Hosted model-free case results differ.".into());
+    }
+    Ok(())
+}
+
 fn package(request: &Value) -> crate::Result<Value> {
     if !cfg!(windows)
         || std::env::consts::ARCH != "aarch64"
@@ -111,13 +204,7 @@ fn package(request: &Value) -> crate::Result<Value> {
     }
     let root = PathBuf::from(text(request, "packageDirectory")?);
     bonsai_artifacts::validate_external_path(&root).map_err(|error| error.to_string())?;
-    let names = [
-        "native-model-acceptance.exe",
-        "bonsai-tools.exe",
-        "bonsai-ci.exe",
-        "strict-release-analyzers.json",
-        "workflow-contract.json",
-    ];
+    let names = super::PACKAGE_FILES;
     let actual = fs::read_dir(&root)
         .map_err(|error| error.to_string())?
         .map(|entry| {
@@ -140,10 +227,14 @@ fn package(request: &Value) -> crate::Result<Value> {
     }
     let mut files = Vec::new();
     for name in names {
-        let (bytes, hash) = digest(&root.join(name))?;
+        let path = root.join(name);
+        if name.ends_with(".exe") {
+            crate::startup_cache::assert_arm64(&path)?;
+        }
+        let (bytes, hash) = digest(&path)?;
         files.push(json!({"Name":name,"Bytes":bytes,"Sha256":hash}));
     }
-    let mut receipt = json!({"SchemaVersion":2,"Revision":std::env::var("GITHUB_SHA").unwrap_or_default(),"RunId":std::env::var("GITHUB_RUN_ID").unwrap_or_default(),"RunAttempt":std::env::var("GITHUB_RUN_ATTEMPT").unwrap_or_default(),"Toolchain":"nightly-2026-11-29-aarch64-pc-windows-msvc","CompilerIdentity":text(request,"compilerIdentity")?,"ToolsSourceId":text(request,"toolsSourceId")?,"Files":files,"ModelExecuted":false});
+    let mut receipt = json!({"SchemaVersion":2,"Revision":std::env::var("GITHUB_SHA").unwrap_or_default(),"RunId":std::env::var("GITHUB_RUN_ID").unwrap_or_default(),"RunAttempt":std::env::var("GITHUB_RUN_ATTEMPT").unwrap_or_default(),"Toolchain":super::TOOLCHAIN,"CompilerIdentity":text(request,"compilerIdentity")?,"ToolsSourceId":text(request,"toolsSourceId")?,"Files":files,"ModelExecuted":false});
     super::package_identity(
         &receipt,
         text(&receipt, "Revision")?,
@@ -156,6 +247,11 @@ fn package(request: &Value) -> crate::Result<Value> {
     {
         return Err("Hosted acceptance source/run identity is missing.".into());
     }
+    verify_analyzers(
+        &read_receipt(&root, "strict-release-analyzers.json")?,
+        &receipt,
+    )?;
+    verify_controls(&read_receipt(&root, "workflow-contract.json")?, &receipt)?;
     let destination = root.join("receipt.json");
     let mut output = OpenOptions::new()
         .write(true)
@@ -184,6 +280,8 @@ pub(super) fn run(request: &Value) -> crate::Result<Value> {
         }
         "hosted-inventory" => inventory(
             &serde_json::from_value::<Vec<String>>(request["outputLines"].clone())
+                .map_err(|error| error.to_string())?,
+            &serde_json::from_value::<Vec<String>>(request["ignoredLines"].clone())
                 .map_err(|error| error.to_string())?,
         ),
         "hosted-package" => package(request),
@@ -219,12 +317,54 @@ mod tests {
             .chain(IGNORED_CASES)
             .map(|name| format!("{name}: test"))
             .collect::<Vec<_>>();
-        inventory(&valid)?;
+        let ignored = [format!("{}: test", IGNORED_CASES[0])];
+        inventory(&valid, &ignored)?;
+        assert!(inventory(&valid, &[]).is_err());
         valid.pop();
-        assert!(inventory(&valid).is_err());
-        valid.push(format!("{}: test", IGNORED_CASES[0]));
+        assert!(inventory(&valid, &ignored).is_err());
+        valid.push(ignored[0].clone());
+        valid.push("unexpected_case: test".into());
+        assert!(inventory(&valid, &ignored).is_err());
+        valid.pop();
         valid.push(valid[0].clone());
-        assert!(inventory(&valid).is_err());
+        assert!(inventory(&valid, &ignored).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hosted_receipts_require_exact_source_and_all_positive_results() -> crate::Result<()> {
+        let receipt = json!({
+            "Revision": "revision", "RunId": "42", "RunAttempt": "1",
+            "Toolchain": super::super::TOOLCHAIN, "CompilerIdentity": "compiler",
+        });
+        let mut checks = json!({
+            "SchemaVersion": 2, "Revision": receipt["Revision"],
+            "Toolchain": receipt["Toolchain"], "CompilerIdentity": receipt["CompilerIdentity"],
+            "Success": true, "SkippedChecks": [],
+            "Checks": [
+                {"Phase": "clippy", "Packages": PACKAGES, "Passed": true, "ExitCode": 0,
+                 "Arguments": ["--target", "aarch64-pc-windows-msvc", "--release",
+                               "--all-targets", "--", "-D", "warnings"]},
+                {"Phase": "build", "Packages": PACKAGES, "Passed": true, "ExitCode": 0,
+                 "Arguments": ["--target", "aarch64-pc-windows-msvc", "--release"]},
+            ]
+        });
+        verify_analyzers(&checks, &receipt)?;
+        checks["Checks"][0]["Packages"] = json!(["bonsai-chat", "bonsai-broker"]);
+        assert!(verify_analyzers(&checks, &receipt).is_err());
+
+        let results: Vec<_> = MODEL_FREE_CASES
+            .iter()
+            .map(|name| json!({"Name": name, "Passed": 1}))
+            .collect();
+        let mut cases = json!({
+            "SchemaVersion": 2, "Kind": "bonsai25-acceptance-hosted-controls",
+            "Revision": "revision", "RunId": "42", "RunAttempt": "1",
+            "IgnoredCases": IGNORED_CASES, "ModelFreeCases": results,
+        });
+        verify_controls(&cases, &receipt)?;
+        cases["ModelFreeCases"][0]["Passed"] = json!(0);
+        assert!(verify_controls(&cases, &receipt).is_err());
         Ok(())
     }
 }

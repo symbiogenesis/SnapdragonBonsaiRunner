@@ -246,11 +246,11 @@ commands and evidence required to close them.
 
 ### Actual-model acceptance
 
-- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, prepare a
+- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, qualify the
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
-  with pinned runtime and model digests, strict Release analysis and production
-  linking. Prepare an exact-source producer and owner handoff for the bounded
-  `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
+  from Foundation's hosted preparation mode with pinned runtime and model digests,
+  strict Release analysis and production linking. Complete the same-run owner
+  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
   readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
   verified DaisyRose service separately. Qualify the recovery options under
   B25-1 before publishing the removal of the Swift publisher path.
