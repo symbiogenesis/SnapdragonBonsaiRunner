@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 
-// Flow-sensitive lending: the first borrow escapes only on the occupied path.
+// Polonius lets the occupied path return its borrow and the vacant path insert.
 // https://blog.rust-lang.org/2026/08/04/enabling-polonius-alpha-on-nightly/
 fn existing_or_default(values: &mut HashMap<u8, String>, key: u8) -> &mut String {
     if let Some(value) = values.get_mut(&key) {
@@ -33,8 +33,8 @@ struct SlotCache {
 }
 
 impl SlotCache {
-    // Loop-carried mutable lending: a hit returns an immutable borrow from the
-    // mutable slice iteration; a miss reuses `&mut self` after the loop ends.
+    // Polonius lets a hit return a borrow from the mutable slice iteration.
+    // When the loop finds no hit, it can reborrow `self` to fill a slot.
     fn get_or_insert(&mut self, key: u64, fill: &[u8]) -> &[u8] {
         for (slot_key, value) in &mut self.slots {
             if *slot_key == key {

@@ -334,6 +334,7 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
                     manifests.push(candidate);
                 }
             }
+            // Polonius lets a hit lend the set while a miss reborrows the map to insert.
             let dependents = match dependents_by_directory.get_mut(directory) {
                 Some(dependents) => dependents,
                 None => dependents_by_directory

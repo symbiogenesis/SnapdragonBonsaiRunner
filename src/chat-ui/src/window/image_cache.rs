@@ -219,6 +219,8 @@ impl ImageCache {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
 
+        // Polonius lends a ready texture directly and frees the cache to
+        // search for a fallback or add a raster request on other paths.
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -401,6 +403,7 @@ impl ImageCache {
     ) -> Option<Cow<'_, egui::TextureHandle>> {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
+        // Polonius confines the returned loan to hits, allowing insertion and eviction on misses.
         if let Some(entry) = self.png_entries.iter_mut().find(|entry| entry.key == key) {
             entry.last_used = stamp;
             return entry.texture.as_ref().map(Cow::Borrowed);
