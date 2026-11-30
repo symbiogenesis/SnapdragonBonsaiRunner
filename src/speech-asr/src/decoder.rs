@@ -271,13 +271,36 @@ impl Projection {
         output: usize,
         data: WeightBytes,
     ) -> io::Result<Self> {
+        Self::q8_bytes_with_repack(
+            input,
+            output,
+            data,
+            bonsai_windows_process::quant_kernels::repack_q8_0_8rows,
+        )
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    pub(super) fn q8_parallel_repacked_bytes(
+        input: usize,
+        output: usize,
+        data: WeightBytes,
+    ) -> io::Result<Self> {
+        Self::q8_bytes_with_repack(input, output, data, repack_q8_0_parallel)
+    }
+
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    fn q8_bytes_with_repack(
+        input: usize,
+        output: usize,
+        data: WeightBytes,
+        repack: impl FnOnce(&[u8], usize, usize) -> Option<Vec<u8>>,
+    ) -> io::Result<Self> {
         use bonsai_windows_process::quant_kernels;
 
         extent(input, output)?;
-        // Successful repacking checks every scale. Loaders of mapped layers
-        // already run in parallel, so each projection packs on its caller.
+        // Successful repacking checks every scale before admitting the tensor.
         if quant_kernels::Arm64QuantCaps::detect().dotprod
-            && let Some(repacked) = quant_kernels::repack_q8_0_8rows(data.as_slice(), input, output)
+            && let Some(repacked) = repack(data.as_slice(), input, output)
         {
             return Ok(Self {
                 input,
@@ -447,14 +470,17 @@ impl Projection {
         }
     }
 
-    /// Repack eligible `Q8_0` matrices across `row_workers` strip chunks.
-    pub(super) fn repack_q8_0_parallel_if_aligned(&mut self) {
+    /// Repack buffered `Q8_0` embeddings across `row_workers` strip chunks.
+    fn repack_owned_q8_0_parallel(&mut self) {
         #[cfg(all(windows, feature = "rust-qualification"))]
         {
-            if !bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
-                return;
+            // The mapped loader already attempts repacking during admission.
+            if let Storage::Q8(WeightBytes::Owned(raw)) = &self.data
+                && bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod
+                && let Some(repacked) = repack_q8_0_parallel(raw, self.input, self.output)
+            {
+                self.data = Storage::RepackedQ8_0_8(repacked);
             }
-            self.repack_q8_0_parallel_if_aligned_unchecked();
         }
     }
 
@@ -472,57 +498,6 @@ impl Projection {
             self.output,
         ) {
             self.data = Storage::RepackedQ8_0_8(repacked);
-        }
-    }
-
-    #[cfg(all(windows, feature = "rust-qualification"))]
-    pub(super) fn repack_q8_0_parallel_if_aligned_unchecked(&mut self) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        if !self.output.is_multiple_of(8) || !self.input.is_multiple_of(32) {
-            return;
-        }
-        let Storage::Q8(raw) = &self.data else {
-            return;
-        };
-        let src = raw.as_slice();
-        let blocks_per_row = self.input / 32;
-        let strips = self.output / 8;
-        let workers = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .clamp(1, threads::MAX_WORKERS);
-        if strips < 16 || src.len() < 1024 * 1024 || workers <= 1 {
-            self.repack_q8_0_if_aligned_unchecked();
-            return;
-        }
-        let Some(strip_bytes) = blocks_per_row
-            .checked_mul(bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES)
-        else {
-            return;
-        };
-        // Raw and repacked strips have the same byte extent.
-        let mut out = Vec::new();
-        if out.try_reserve_exact(src.len()).is_err() {
-            return;
-        }
-        out.resize(src.len(), 0);
-        let ok = AtomicBool::new(true);
-        row_workers::run_slice_aligned(&mut out, workers, strip_bytes, &|dst_off, dst_chunk| {
-            if !ok.load(Ordering::Acquire) {
-                return;
-            }
-            let chunk_strips = dst_chunk.len() / strip_bytes;
-            if !bonsai_windows_process::quant_kernels::repack_q8_0_8rows_into(
-                &src[dst_off..dst_off + dst_chunk.len()],
-                self.input,
-                chunk_strips * 8,
-                dst_chunk,
-            ) {
-                ok.store(false, Ordering::Release);
-            }
-        });
-        if ok.load(Ordering::Acquire) {
-            self.data = Storage::RepackedQ8_0_8(out);
         }
     }
 
@@ -900,6 +875,47 @@ impl Projection {
     }
 }
 
+#[cfg(all(windows, feature = "rust-qualification"))]
+fn repack_q8_0_parallel(src: &[u8], input: usize, output: usize) -> Option<Vec<u8>> {
+    use bonsai_windows_process::quant_kernels;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    if !output.is_multiple_of(8) || !input.is_multiple_of(32) {
+        return None;
+    }
+    let strips = output / 8;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, threads::MAX_WORKERS);
+    if strips < 16 || src.len() < 1024 * 1024 || workers <= 1 {
+        return quant_kernels::repack_q8_0_8rows(src, input, output);
+    }
+    let strip_bytes = (input / 32).checked_mul(quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES)?;
+    // Each worker validates a subset of rows, so check the full extent first.
+    if strip_bytes == 0 || src.len() != strip_bytes.checked_mul(strips)? {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(src.len()).ok()?;
+    out.resize(src.len(), 0);
+    let ok = AtomicBool::new(true);
+    row_workers::run_slice_aligned(&mut out, workers, strip_bytes, &|dst_off, dst_chunk| {
+        if !ok.load(Ordering::Acquire) {
+            return;
+        }
+        let chunk_strips = dst_chunk.len() / strip_bytes;
+        if !quant_kernels::repack_q8_0_8rows_into(
+            &src[dst_off..dst_off + dst_chunk.len()],
+            input,
+            chunk_strips * 8,
+            dst_chunk,
+        ) {
+            ok.store(false, Ordering::Release);
+        }
+    });
+    ok.load(Ordering::Acquire).then_some(out)
+}
+
 fn extent(input: usize, output: usize) -> io::Result<usize> {
     input
         .checked_mul(output)
@@ -1161,7 +1177,7 @@ impl Model {
             }
         }
         embedding.repack_q4_k_if_aligned();
-        embedding.repack_q8_0_parallel_if_aligned();
+        embedding.repack_owned_q8_0_parallel();
         for block in &mut blocks {
             block.repack_q4_k_if_aligned();
             block.repack_q8_0_if_aligned();
@@ -3798,19 +3814,35 @@ mod repacked_q8_tests {
     #[test]
     fn row_into_repacked_q8_and_q4k_match_raw_zero_ulp_and_parallel_repack() -> io::Result<()> {
         // Exercise parallel Q8_0 repacking (>= 16 strips and >= 1 MiB) and check row_into across strips/lanes.
-        let raw_q8 = make_q8_proj(1024, 1024, 0x3400)?;
-        let mut seq_q8 = make_q8_proj(1024, 1024, 0x3400)?;
-        let mut par_q8 = make_q8_proj(1024, 1024, 0x3400)?;
+        let (input, output) = (1024, 1024);
+        let raw_q8 = make_q8_proj(input, output, 0x3400)?;
+        let mut seq_q8 = make_q8_proj(input, output, 0x3400)?;
         seq_q8.repack_q8_0_if_aligned_unchecked();
-        par_q8.repack_q8_0_parallel_if_aligned_unchecked();
-        assert!(seq_q8.is_repacked_q8_0_8());
-        assert!(par_q8.is_repacked_q8_0_8());
-        match (&par_q8.data, &seq_q8.data) {
-            (Storage::RepackedQ8_0_8(par_bytes), Storage::RepackedQ8_0_8(seq_bytes)) => {
-                assert_eq!(par_bytes, seq_bytes);
-            }
-            _ => return Err(invalid()),
-        }
+        let (Storage::Q8(raw), Storage::RepackedQ8_0_8(seq_bytes)) = (&raw_q8.data, &seq_q8.data)
+        else {
+            return Err(invalid());
+        };
+        let raw = raw.as_slice();
+        let par_bytes = repack_q8_0_parallel(raw, input, output).ok_or_else(invalid)?;
+        assert_eq!(&par_bytes, seq_bytes);
+        // Omitting one complete strip leaves enough data to enter the parallel
+        // path. Individual chunks would still be well-formed.
+        let strip_bytes =
+            input / 32 * bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES;
+        let short = &raw[..raw.len() - strip_bytes];
+        assert!(repack_q8_0_parallel(short, input, output).is_none());
+        let mut bad = raw.to_vec();
+        let last_scale = bad.len() - 34;
+        bad[last_scale..last_scale + 2].copy_from_slice(&0x7c00_u16.to_le_bytes());
+        assert!(
+            Projection::q8_parallel_repacked_bytes(input, output, WeightBytes::Owned(bad)).is_err()
+        );
+        let par_q8 = Projection {
+            input,
+            output,
+            f16_rounded: false,
+            data: Storage::RepackedQ8_0_8(par_bytes),
+        };
 
         let mut exp = vec![0.0_f32; 1024];
         let mut got = vec![0.0_f32; 1024];
