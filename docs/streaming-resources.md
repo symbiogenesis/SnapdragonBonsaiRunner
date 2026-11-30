@@ -77,6 +77,8 @@ in the current results. Response replacement, message eviction and closing the
 query discard stale targets before rendering; retained results preserve active
 selection and navigation across prefix eviction. Queries use the same scalar
 lowercase mapping as complete and streamed message bodies, including Greek sigma.
+Find resolves the source segment boundary once per underline, anchor or scroll
+operation, keeping segment lookup linear in the number of laid-out blocks.
 This is a model-free correctness boundary; native-device interaction acceptance
 remains pending.
 
