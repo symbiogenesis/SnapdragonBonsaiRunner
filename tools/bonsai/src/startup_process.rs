@@ -73,14 +73,14 @@ pub(crate) fn unique() -> String {
 
 fn github_release_context(value: impl Fn(&str) -> String) -> bool {
     value("BONSAI_RELEASE_BUILD") == "true"
-        && value("GITHUB_ACTIONS") == "true"
         && value("RUNNER_ENVIRONMENT") == "github-hosted"
         && value("RUNNER_OS") == "Windows"
-        && value("RUNNER_ARCH") == "ARM64"
-        && value("GITHUB_REPOSITORY") == "symbiogenesis/SnapdragonBonsaiRunner"
-        && value("GITHUB_REF") == "refs/heads/main"
-        && value("GITHUB_WORKFLOW_REF")
-            == "symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/release.yml@refs/heads/main"
+        && crate::ci_context::is_main_arm64(|name| Some(value(name)))
+        && crate::ci_context::repository().is_some_and(|repository| {
+            value("GITHUB_WORKFLOW_REF")
+                .strip_prefix(repository)
+                .is_some_and(|suffix| suffix == "/.github/workflows/release.yml@refs/heads/main")
+        })
 }
 
 // Only build/preparation callers opt in. HTTP, model and teardown deadlines keep

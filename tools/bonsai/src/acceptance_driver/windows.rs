@@ -56,18 +56,12 @@ fn write_json(path: &Path, value: &Value) -> crate::Result<()> {
 }
 
 fn ci_guard() -> crate::Result<()> {
-    for (name, expected) in [
-        ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
-        ("GITHUB_REF", "refs/heads/main"),
-        ("RUNNER_OS", "Windows"),
-        ("RUNNER_ARCH", "ARM64"),
-    ] {
-        if env_or_empty(name) != expected {
-            return Err(
-                "Native owner execution requires its exact main-only Windows ARM64 CI lane.".into(),
-            );
-        }
+    if !crate::ci_context::is_main_arm64(|key| std::env::var(key).ok())
+        || env_or_empty("RUNNER_OS") != "Windows"
+    {
+        return Err(
+            "Native owner execution requires its exact main-only Windows ARM64 CI lane.".into(),
+        );
     }
     if std::env::consts::ARCH != "aarch64" {
         return Err("Owner acceptance requires a native ARM64 executable.".into());

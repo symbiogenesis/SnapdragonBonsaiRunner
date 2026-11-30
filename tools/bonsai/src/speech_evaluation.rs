@@ -85,17 +85,10 @@ fn validate_context(
             "The full TTS comparison requires GitHub-hosted CI; owner-device speech qualification remains pending a hosted-prepared workload within the complete five-minute budget.".into(),
         );
     }
-    for (name, expected) in [
-        ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_REF", "refs/heads/main"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
-        ("RUNNER_ARCH", "ARM64"),
-    ] {
-        if variable(name).as_deref() != Some(expected) {
-            return Err(
-                "TTS measurements require this repository's Windows ARM64 main CI lane.".into(),
-            );
-        }
+    if !crate::ci_context::is_main_arm64(&variable) {
+        return Err(
+            "TTS measurements require this repository's Windows ARM64 main CI lane.".into(),
+        );
     }
     if architecture != "aarch64"
         || !variable("GITHUB_RUN_ID").is_some_and(|value| {
@@ -192,7 +185,7 @@ mod tests {
         let identity = std::collections::BTreeMap::from([
             ("GITHUB_ACTIONS", "true"),
             ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+            ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
             ("RUNNER_ARCH", "ARM64"),
             ("GITHUB_RUN_ID", "1234"),
             ("RUNNER_NAME", "hosted-arm64"),
@@ -216,6 +209,7 @@ mod tests {
             ("GITHUB_ACTIONS", "false"),
             ("GITHUB_REF", "refs/heads/work/test"),
             ("GITHUB_REPOSITORY", "someone/fork"),
+            ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
             ("GITHUB_RUN_ID", ""),
             ("RUNNER_NAME", " "),
             ("RUNNER_ENVIRONMENT", "self-hosted"),

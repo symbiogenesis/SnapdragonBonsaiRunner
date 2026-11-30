@@ -255,6 +255,7 @@ pub mod ci_report;
 pub mod assets;
 
 mod bounded_input;
+mod ci_context;
 mod data_dir;
 mod fs_guard;
 mod https_transfer;
