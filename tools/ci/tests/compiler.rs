@@ -56,8 +56,8 @@ fn polonius_lends_from_mutable_slice_loop_with_fallback_mutation() {
     assert_eq!(cache.get_or_insert(3, b"third_unused"), b"third");
 }
 
-// The recursive opaque return is normalized inside its defining function.
-// Debug/PartialEq expose the result to assertions, without declaring Add.
+// Next-gen trait solver: normalize the recursive opaque return inside its
+// defining function. Debug and PartialEq expose the result to assertions.
 // https://blog.rust-lang.org/2026/08/21/enabling-next-solver-on-nightly/
 fn recursive_opaque(recursive: bool) -> impl Sized + Debug + PartialEq<u8> {
     if recursive {
@@ -100,8 +100,8 @@ trait SupportsView {
     fn visit(&mut self) -> usize;
 }
 
-// Higher-ranked associated-type projection normalization: `B::View<'a>` inside
-// `for<'a> fn(B::View<'a>) -> usize` normalizes without helper traits.
+// Next-gen trait solver: normalize `B::View<'a>` under the function pointer's
+// `for<'a>` binder when matching this implementation.
 impl<B: LendingBackend> SupportsView for (B, for<'a> fn(B::View<'a>) -> usize) {
     fn visit(&mut self) -> usize {
         let mut total = 0;
