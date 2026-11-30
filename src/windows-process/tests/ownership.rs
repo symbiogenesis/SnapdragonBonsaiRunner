@@ -1057,6 +1057,69 @@ fn graphics_probe_keeps_non_win32k_mitigations_and_rejects_worker_arguments() ->
     })
 }
 
+#[cfg(all(target_arch = "aarch64", feature = "vulkan"))]
+fn observe_vulkan_instance_access(
+    name: &str,
+    launch: impl FnOnce(&ProcessSpec) -> io::Result<OwnedProcess>,
+) -> io::Result<()> {
+    let lane = Lane::new(name)?;
+    let mut spec = lane.spec(vec!["inference-vulkan-access".into()]);
+    spec.active_process_limit = 1;
+    spec.memory_limit_bytes = 512 * 1024 * 1024;
+    spec.working_directory = lane.path.join("scratch");
+    fs::create_dir(&spec.working_directory)?;
+    let process = launch(&spec)?;
+    let exit = process.wait_for_exit(TIMEOUT);
+    process.stop(TIMEOUT)?;
+    assert_eq!(process.active_processes()?, 0);
+    assert_eq!(exit?, Some(0), "Vulkan instance probe did not report");
+
+    let report = spec.working_directory.join("vulkan-instance.txt");
+    if fs::metadata(&report)?.len() > 4096 {
+        return Err(io::Error::other(
+            "Vulkan instance probe exceeded its report bound",
+        ));
+    }
+    let observation = fs::read_to_string(&report)?;
+    if observation.is_empty() || observation.chars().any(char::is_control) {
+        return Err(io::Error::other(
+            "Vulkan instance probe report is malformed",
+        ));
+    }
+    // Publish only the fixed observation after the owned worker has stopped.
+    for path in [&report, &spec.stdout, &spec.stderr] {
+        fs::remove_file(path)?;
+    }
+    io::Write::write_fmt(
+        &mut io::stdout().lock(),
+        format_args!("\nvulkan-instance-access-v1 {observation}\n"),
+    )
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "vulkan"))]
+#[test]
+#[ignore = "Requires a source-bound prebuilt workload on a native Snapdragon X1/X2 host."]
+fn direct_inference_observes_vulkan_instance_access() -> io::Result<()> {
+    observe_vulkan_instance_access("direct-inference-vulkan", OwnedProcess::start)
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "containment", feature = "vulkan"))]
+#[test]
+#[ignore = "Requires a source-bound prebuilt workload on a native Snapdragon PSEC v1.1 host."]
+fn broker_pipe_inference_observes_vulkan_instance_access() -> io::Result<()> {
+    observe_vulkan_instance_access("broker-pipe-inference-vulkan", |spec| {
+        let (process, input, output) = OwnedProcess::start_sandboxed_broker_pipe(
+            spec,
+            &SandboxPolicy {
+                readonly_paths: vec![spec.executable.clone()],
+                writable_directory: spec.working_directory.clone(),
+            },
+        )?;
+        drop((input, output));
+        Ok(process)
+    })
+}
+
 #[test]
 fn committed_memory_limit_denies_allocations() -> io::Result<()> {
     let lane = Lane::new("memory-limit")?;
