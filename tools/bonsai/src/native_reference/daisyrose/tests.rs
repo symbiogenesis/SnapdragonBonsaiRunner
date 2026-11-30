@@ -101,6 +101,33 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
         assert_eq!(result["captureExecutionAuthenticated"], false);
         assert_eq!(state_layout().len(), 128);
 
+        receipt["SchemaVersion"] = json!(4);
+        receipt["RustToolchain"] = json!(crate::native_qualification::CHANNEL);
+        receipt["Compiler"] = json!({"RustcVerbose":crate::ptq1_capture::COMPILER_VERSION,
+            "Sha256":"d".repeat(64),"LinkerSha256":"e".repeat(64)});
+        receipt["Files"] = json!([receipt["Files"][0].clone()]);
+        tools = receipt.to_string();
+        write(&receipt_path, &tools)?;
+        request["captureToolsSha256"] = json!(sha256(tools.as_bytes()));
+        assert_eq!(
+            compare_with_layout(&request, &layout)?["status"],
+            result["status"]
+        );
+
+        receipt["Files"]
+            .as_array_mut()
+            .ok_or("Missing checker inventory")?
+            .push(json!({"Name":"swift-ptq1-reference.exe","Bytes":256,"Sha256":"f".repeat(64)}));
+        tools = receipt.to_string();
+        write(&receipt_path, &tools)?;
+        request["captureToolsSha256"] = json!(sha256(tools.as_bytes()));
+        assert!(compare_with_layout(&request, &layout).is_err());
+
+        receipt["Files"] = json!([receipt["Files"][0].clone()]);
+        tools = receipt.to_string();
+        write(&receipt_path, &tools)?;
+        request["captureToolsSha256"] = json!(sha256(tools.as_bytes()));
+
         write(&zero.join(relative), (-0.0_f32).to_le_bytes())?;
         let result = compare_with_layout(&request, &layout)?;
         assert_eq!(result["status"], "failed-fixed-step-cpu-replay");

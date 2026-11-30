@@ -15,7 +15,7 @@ const FIXTURES: &str = "tools/native-reference/fixtures";
 const PIN_MISMATCH: &str = "Hosted capture tools differ from reviewed source/revision pins.";
 const BINARY_NAMES: [&str; 2] = ["swift-ptq1-reference.exe", "swift_model_check.exe"];
 const BINARY_LIMIT: u64 = 134_217_728;
-const COMPILER_VERSION: &str = "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\n\
+pub(super) const COMPILER_VERSION: &str = "rustc 1.102.0-nightly (6181cc4f0 2026-11-28)\n\
 binary: rustc\n\
 commit-hash: 6181cc4f077f1a16ce605e297173b01c6ddff553\n\
 commit-date: 2026-11-28\n\
@@ -133,18 +133,31 @@ pub(super) fn validate_checker_capability(receipt: &Value, row_workers: u8) -> c
                 && receipt.get("CheckerFeatures").is_none()
                 && receipt.get("SupportedRowWorkers").is_none()
         }
-        Some(3) => {
-            matches!(row_workers, 1 | 4)
-                && receipt["BuildFeatures"] == json!(["parallel-rows"])
-                && receipt["CheckerFeatures"] == json!(["parallel-rows"])
-                && receipt["SupportedRowWorkers"] == json!([1, 4])
+        Some(3) => required_parallel_rows(receipt, row_workers),
+        Some(4) => {
+            required_parallel_rows(receipt, row_workers)
+                && receipt["RustToolchain"] == crate::native_qualification::CHANNEL
+                && receipt.as_object().is_some_and(|fields| fields.len() == 9)
+                && ["RunnerRevision", "RustSource", "Files", "Compiler"]
+                    .iter()
+                    .all(|key| receipt.get(key).is_some())
         }
         _ => false,
     };
     if !accepted {
         return Err(PIN_MISMATCH.into());
     }
+    if receipt["SchemaVersion"] == 4 {
+        validate_compiler(receipt)?;
+    }
     Ok(())
+}
+
+fn required_parallel_rows(receipt: &Value, row_workers: u8) -> bool {
+    matches!(row_workers, 1 | 4)
+        && receipt["BuildFeatures"] == json!(["parallel-rows"])
+        && receipt["CheckerFeatures"] == json!(["parallel-rows"])
+        && receipt["SupportedRowWorkers"] == json!([1, 4])
 }
 
 pub(super) fn validate_binary_inventory(receipt: &Value) -> crate::Result<()> {
@@ -153,8 +166,13 @@ pub(super) fn validate_binary_inventory(receipt: &Value) -> crate::Result<()> {
         .ok_or("Capture receipt requires its exact binary inventory.")?;
     // Exact membership is independent of locale and the producer's ordering.
     // Requiring one record per expected name also rejects duplicate records.
-    if files.len() != BINARY_NAMES.len()
-        || BINARY_NAMES
+    let names = if receipt["SchemaVersion"] == 4 {
+        &BINARY_NAMES[1..]
+    } else {
+        &BINARY_NAMES[..]
+    };
+    if files.len() != names.len()
+        || names
             .iter()
             .any(|name| files.iter().filter(|entry| entry["Name"] == *name).count() != 1)
         || files.iter().any(|entry| {
@@ -199,6 +217,7 @@ fn receipt(
     let bytes = read_bounded(&bundle.join("capture-tools.json"), LIMIT)?;
     let receipt: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if !is_lower_hex(revision, 40)
+        || !matches!(receipt["SchemaVersion"].as_u64(), Some(2 | 3))
         || receipt["RunnerRevision"] != revision
         || receipt["CollectorLanguage"] != "rust"
         || receipt["CollectorSourcePath"] != COLLECTOR

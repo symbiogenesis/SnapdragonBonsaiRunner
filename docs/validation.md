@@ -240,10 +240,11 @@ no actual-model verdict.
 
 ### Bounded source request attribution
 
-The retired legacy `native-ptq1-numerics.yml` PTQ1 capture workflow defaulted
-to `capture_mode: numerical`. Explicit `request-timing` selects one production
-SwiftSession request through the same source-bound hosted checker package and
-native Rust owner; it does not execute the native reference model or ABI probes.
+The retired `native-ptq1-numerics.yml` workflow used the publisher for a
+one-token numerical comparison. Its original inputs remain available for
+[retained replay](../tools/native-reference/README.md). Explicit `request-timing`
+selects one production SwiftSession request through the source-bound hosted
+Rust checker package and native Rust owner.
 Only current PTQ1 with the standard adapter at 1.3 is admitted, with one selected
 backend and one/four-worker policy. The fixed public tree-name messages use thinking
 disabled, seed 42, production sampling/stops, no prefix reuse, at most 128 rendered

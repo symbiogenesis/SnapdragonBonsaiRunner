@@ -1,4 +1,4 @@
-//! Fixed numerical/row captures and source request attribution under original owner deadlines.
+//! Retained PTQ1 control metadata, Rust row captures and source request attribution.
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +11,7 @@ mod windows;
 
 #[cfg(any(windows, test))]
 const LIMIT: u64 = 1_048_576;
-#[cfg(windows)]
-const CHANNEL: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+pub(super) const CHANNEL: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
 const PENDING: &[&str] = &[
     "no-adapter",
     "loaded-zero-identity",
@@ -194,8 +193,10 @@ fn plan(request: &Request, pins: &Value) -> Value {
         value["RustRowWorkers"] = json!(request.row_workers);
         value["AdapterCondition"] = json!(request.adapter_condition.name());
         value["AdapterLoaded"] = json!(request.adapter_condition != AdapterCondition::NoAdapter);
-        value["NativeSamples"] = json!(1);
-        value["RustSamples"] = json!(1);
+        value["Status"] = json!("retained-reference-only");
+        value["NativeSamples"] = json!(0);
+        value["RustSamples"] = json!(0);
+        value["RetainedReferenceOperation"] = json!("retained-audit");
         value["EstimatedSnapshotBytes"] = json!(315_971_136);
         value["NativeSource"] = pins["nativeSource"].clone();
         value["PendingControls"] = json!(PENDING);
@@ -211,50 +212,19 @@ fn plan(request: &Request, pins: &Value) -> Value {
 }
 
 #[cfg(any(windows, test))]
-fn sample_arguments(
-    request: &Request,
-    admission: &Value,
-    runtime: Option<&Value>,
-    lane: &Path,
-    workers: u8,
-) -> crate::Result<Value> {
-    let standard = request.adapter_condition == AdapterCondition::Standard;
-    let loaded = request.adapter_condition != AdapterCondition::NoAdapter;
-    if workers == 0 {
-        return Ok(json!([
-            "capture",
-            runtime.ok_or("Missing reference runtime.")?["Runtime"]["runtimeDirectory"],
-            admission["ModelPath"],
-            lane,
-            if loaded {
-                admission["AdapterPath"].clone()
-            } else {
-                json!("none")
-            },
-            if standard { "1.3" } else { "0" }
-        ]));
-    }
-    let mut arguments = if request.kind == Kind::Ptq1 {
-        vec![json!("--use-repacked-ptq1")]
-    } else {
-        vec![]
-    };
-    arguments.extend([json!("--row-workers"), json!(workers.to_string())]);
-    if loaded {
-        arguments.extend([
-            json!("--rank-one-adapter"),
-            admission["AdapterPath"].clone(),
-            json!(if standard { "1.3" } else { "0" }),
-        ]);
-    }
-    arguments.extend([
-        json!("forward"),
-        admission["ModelPath"].clone(),
-        json!(lane),
-        json!(request.rust_backend),
-        json!("248045"),
-    ]);
-    Ok(json!(arguments))
+fn row_sample_arguments(admission: &Value, lane: &Path, workers: u8) -> Value {
+    json!([
+        "--row-workers",
+        workers.to_string(),
+        "--rank-one-adapter",
+        admission["AdapterPath"],
+        "1.3",
+        "forward",
+        admission["ModelPath"],
+        lane,
+        "auto",
+        "248045",
+    ])
 }
 
 #[cfg(any(windows, test))]
@@ -288,7 +258,7 @@ fn remaining_seconds(
     Ok(remaining)
 }
 
-/// Plan or execute one fixed numerical capture or source request attribution.
+/// Describe retained PTQ1 conditions or run a fixed Rust row capture or source attribution.
 ///
 /// Captures require source-bound hosted tools, main-only owner CI and an original
 /// monotonic deadline. The command never builds tools or downloads models.
@@ -311,6 +281,12 @@ pub fn run(value: Value) -> crate::Result<Value> {
         && (request.kind != Kind::Ptq1 || request.adapter_condition != AdapterCondition::Standard)
     {
         return Err("Request timing selects only current-weight PTQ1 with the approved adapter at scale 1.3; no numerical pair or adapter matrix is run.".into());
+    }
+    if matches!(request.operation, Operation::Capture)
+        && request.kind == Kind::Ptq1
+        && request.capture_mode == CaptureMode::Numerical
+    {
+        return Err("Live publisher PTQ1 capture is retired. Replay the original observations with native-reference retained-audit.".into());
     }
     let pins = source_pins(&request.repository_directory, request.kind)?;
     match request.operation {

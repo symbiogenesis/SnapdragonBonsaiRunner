@@ -24,7 +24,7 @@ struct Contract<'a> {
 fn checker(receipt: &Value, runtime: &Value, revision: &str, workers: u8) -> crate::Result<Value> {
     let source = &receipt["RustSource"];
     require(
-        receipt["SchemaVersion"] == 3
+        matches!(receipt["SchemaVersion"].as_u64(), Some(3 | 4))
             && receipt["RunnerRevision"] == revision
             && source["commit"] == runtime["commit"]
             && source["commit"] == runtime["Source"]["Commit"]

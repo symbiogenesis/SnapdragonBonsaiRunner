@@ -14,7 +14,7 @@ use crate::identity::Hasher;
 
 use super::{
     AdapterCondition, CHANNEL, CaptureMode, Kind, LIMIT, PENDING, Request, plan, read_json,
-    remaining_seconds, request_timing, require_runtime_source, sample_arguments, save_report,
+    remaining_seconds, request_timing, require_runtime_source, row_sample_arguments, save_report,
 };
 
 const ACTIVE_MODELS: &[&str] = &[
@@ -115,8 +115,6 @@ fn publish_evidence(path: &Path, request: &Request) -> crate::Result<()> {
         .ok_or("Evidence path must be single-line Unicode.")?;
     let name = if request.capture_mode == CaptureMode::RequestTiming {
         "BONSAI_PTQ1_TIMING_EVIDENCE"
-    } else if request.kind == Kind::Ptq1 {
-        "BONSAI_PTQ1_NUMERICS_EVIDENCE"
     } else {
         "BONSAI_ROW_QUALIFICATION_EVIDENCE"
     };
@@ -194,7 +192,7 @@ impl Context<'_> {
         samples.push(sample);
         // Persist the before observation even when process intake or capture fails.
         save_report(&self.report_path, &self.report)?;
-        let result = self.completion(executable, arguments, lane, true);
+        let result = self.completion(executable, arguments, lane);
         let sample = &mut self.report["Samples"][index];
         sample["powerAfter"] = crate::host_cpu::power_snapshot();
         sample["powerConditions"] = bonsai_cpu_policy::power::compare_endpoints(
@@ -263,7 +261,6 @@ impl Context<'_> {
         executable: &Path,
         arguments: &Value,
         lane: &Path,
-        model: bool,
     ) -> crate::Result<Value> {
         let remaining = self.remaining()?;
         // Reserve bounded teardown and verification time inside the same original
@@ -277,11 +274,11 @@ impl Context<'_> {
         crate::completion::run(
             json!({"schemaVersion": 1, "executable": executable, "arguments": arguments,
             "workingDirectory": lane, "evidenceDirectory": lane, "artifacts": self.artifacts,
-            "memoryLimitBytes": if model { 12_348_030_976_u64 } else { 536_870_912 },
+            "memoryLimitBytes": 12_348_030_976_u64,
             "requiredAvailableBytes": 16_642_998_272_u64, "physicalReserveBytes": 4_294_967_296_u64,
-            "timeoutSeconds": if model { remaining - 32 } else { 10_u64.min(remaining - 32) },
+            "timeoutSeconds": remaining - 32,
             "totalTimeoutSeconds": remaining, "stdoutLimitBytes": 65_536,
-            "stderrLimitBytes": if model { 67_108_864 } else { 65_536 },
+            "stderrLimitBytes": 67_108_864,
             "requireNonemptyStdout": self.request.capture_mode != CaptureMode::RequestTiming,
             "ciOnly": false, "parentProcessId": self.parent_id, "parentCreationTimeFileTime": self.parent_creation }),
         )
@@ -296,22 +293,11 @@ impl Context<'_> {
 
     fn compare(&mut self) -> crate::Result<()> {
         self.report["Status"] = json!("comparing");
-        self.report[if self.request.kind == Kind::Ptq1 {
-            "ActiveBackend"
-        } else {
-            "ActiveCondition"
-        }] = Value::Null;
+        self.report["ActiveCondition"] = Value::Null;
         self.phase("logits-and-complete-state-comparison")?;
         let output = self.evidence.join("comparison.json");
-        let request = if self.request.kind == Kind::Ptq1 {
-            json!({"operation":"native-compare", "native":self.evidence.join("native"),
-                "rust":self.evidence.join(&self.request.rust_backend),
-                "backend":self.request.rust_backend,"rowWorkers":self.request.row_workers,
-                "adapterCondition":self.request.adapter_condition.name(),"output":output})
-        } else {
-            json!({"operation":"row-compare", "serial":self.evidence.join("serial"),
-                "parallel":self.evidence.join("parallel"),"output":output})
-        };
+        let request = json!({"operation":"row-compare", "serial":self.evidence.join("serial"),
+                "parallel":self.evidence.join("parallel"),"output":output});
         let arguments = vec![
             "native-reference".into(),
             "--json".into(),
@@ -338,12 +324,7 @@ impl Context<'_> {
             return Err("Fixed-input numerical comparison failed.".into());
         }
         let comparison = read_json(&output, LIMIT)?;
-        let expected = if self.request.kind == Kind::Ptq1 {
-            "passed-bounded-one-token-smoke"
-        } else {
-            "fixed-step-serial-parallel-byte-exact"
-        };
-        if comparison["status"] != expected
+        if comparison["status"] != "fixed-step-serial-parallel-byte-exact"
             || comparison["defaultMayChange"].as_bool() != Some(false)
         {
             return Err("Numerical comparison did not report the fixed successful scope.".into());
@@ -353,20 +334,27 @@ impl Context<'_> {
     }
 }
 
-fn check_row_receipt(receipt: &Value, pins: &Value, revision: &str) -> crate::Result<()> {
-    if receipt["SchemaVersion"] != 1
+fn check_checker_receipt(
+    receipt: &Value,
+    pins: &Value,
+    revision: &str,
+    request: &Request,
+) -> crate::Result<()> {
+    let expected_schema = if request.kind == Kind::Ptq1 { 4 } else { 1 };
+    if receipt["SchemaVersion"] != expected_schema
         || receipt["RunnerRevision"] != revision
         || receipt["RustToolchain"] != CHANNEL
         || receipt["BuildFeatures"] != json!(["parallel-rows"])
         || receipt["Files"].as_array().map(Vec::len) != Some(1)
     {
-        return Err(
-            "Hosted row checker differs from reviewed source/revision/feature pins.".into(),
-        );
+        return Err("Hosted checker differs from reviewed source/revision/feature pins.".into());
+    }
+    if request.kind == Kind::Ptq1 {
+        crate::ptq1_capture::validate_checker_capability(receipt, request.row_workers)?;
     }
     for field in ["commit", "url", "bytes", "sha256"] {
         if receipt["RustSource"][field] != pins["rustSource"][field] {
-            return Err("Hosted row source pins changed.".into());
+            return Err("Hosted checker source pins changed.".into());
         }
     }
     Ok(())
@@ -374,24 +362,20 @@ fn check_row_receipt(receipt: &Value, pins: &Value, revision: &str) -> crate::Re
 
 fn intake(context: &mut Context<'_>) -> crate::Result<Value> {
     context.phase("capture-tool-intake")?;
-    let names: &[&str] = if context.request.kind == Kind::Ptq1 {
-        &["swift-ptq1-reference.exe", "swift_model_check.exe"]
-    } else {
-        &["swift_model_check.exe"]
-    };
+    let name = "swift_model_check.exe";
     let entries = fs::read_dir(&context.bundle)
         .map_err(|error| error.to_string())?
-        .take(names.len() + 2)
+        .take(3)
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
-    if entries.len() != names.len() + 1
+    if entries.len() != 2
         || entries.iter().any(|entry| {
             !fs::symlink_metadata(entry.path()).is_ok_and(|metadata| {
                 metadata.is_file() && !bonsai_artifacts::is_redirect(&metadata)
             }) || !entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| name == "capture-tools.json" || names.contains(&name))
+                .is_some_and(|entry_name| entry_name == "capture-tools.json" || entry_name == name)
         })
     {
         return Err("Capture bundle contains unselected, missing or redirected entries.".into());
@@ -400,42 +384,22 @@ fn intake(context: &mut Context<'_>) -> crate::Result<Value> {
     let receipt_pin = context.hash_file(&receipt_path, 65_536)?;
     context.hold(receipt_pin)?;
     let revision = std::env::var("GITHUB_SHA").map_err(|error| error.to_string())?;
-    let receipt = if context.request.kind == Kind::Ptq1 {
-        crate::ptq1_capture::run(
-            json!({"operation": "receipt", "bundleDirectory": context.bundle,
-            "repositoryDirectory": context.request.repository_directory, "revision": revision,
-            "pins": context.pins, "rowWorkers": context.request.row_workers}),
-        )?
-    } else {
-        let receipt = read_json(&receipt_path, 65_536)?;
-        check_row_receipt(&receipt, context.pins, &revision)?;
-        receipt
-    };
-    for name in names {
-        let files = receipt["Files"]
-            .as_array()
-            .ok_or("Missing capture inventory.")?;
-        let found: Vec<_> = files
-            .iter()
-            .filter(|entry| entry["Name"] == *name)
-            .collect();
-        if found.len() != 1 {
-            return Err("Capture inventory is missing or duplicates a required tool.".into());
-        }
-        let entry = found[0];
-        if !entry["Bytes"]
+    let receipt = read_json(&receipt_path, 65_536)?;
+    check_checker_receipt(&receipt, context.pins, &revision, context.request)?;
+    let entry = &receipt["Files"][0];
+    if entry["Name"] != name
+        || !entry["Bytes"]
             .as_u64()
             .is_some_and(|bytes| (1..=134_217_728).contains(&bytes))
-            || !entry["Sha256"]
-                .as_str()
-                .is_some_and(|hash| crate::identity::is_lower_hex(hash, 64))
-        {
-            return Err("Invalid capture-tool inventory identity.".into());
-        }
-        let path = context.bundle.join(name);
-        context.hold(json!({"path": path, "bytes": entry["Bytes"], "sha256": entry["Sha256"]}))?;
-        crate::startup_cache::assert_arm64(&path)?;
+        || !entry["Sha256"]
+            .as_str()
+            .is_some_and(|hash| crate::identity::is_lower_hex(hash, 64))
+    {
+        return Err("Invalid capture-tool inventory identity.".into());
     }
+    let path = context.bundle.join(name);
+    context.hold(json!({"path": path, "bytes": entry["Bytes"], "sha256": entry["Sha256"]}))?;
+    crate::startup_cache::assert_arm64(&path)?;
     fs::copy(&receipt_path, context.evidence.join("capture-tools.json"))
         .map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -496,121 +460,27 @@ fn admission(context: &mut Context<'_>) -> crate::Result<Value> {
     Ok(checked)
 }
 
-fn runtime(context: &mut Context<'_>, receipt: &Value) -> crate::Result<Value> {
-    context.phase("runtime-verification")?;
-    let lock: Value = serde_json::from_str(include_str!(
-        "../../../../config/swift-assessment.lock.json"
-    ))
-    .map_err(|error| error.to_string())?;
-    if lock["runtime"]["commit"] != context.pins["nativeSource"]["commit"] {
-        return Err("Native reference runtime differs from the reviewed source.".into());
-    }
-    let remaining = context
-        .remaining()?
-        .checked_sub(10)
-        .filter(|seconds| *seconds != 0)
-        .ok_or("No runtime verification/cleanup allowance remains.")?;
-    let runtime = crate::runtime::run(
-        json!({"schemaVersion": 1, "commit": lock["runtime"]["commit"],
-        "runtime": crate::cpu_check::runtime_spec(&context.data, &lock)?, "timeoutSeconds": remaining,
-        "parentProcessId": context.parent_id, "parentCreationTimeFileTime": context.parent_creation}),
-    )?;
-    let files = runtime["RuntimeFiles"]
-        .as_array()
-        .filter(|files| files.len() == 63)
-        .ok_or("Expected the complete pinned native package inventory.")?;
-    for file in files {
-        context
-            .artifacts
-            .push(json!({"path": file["Path"], "bytes": file["Bytes"], "sha256": file["Sha256"]}));
-    }
-    context.artifacts.push(json!({"path": runtime["ArchivePath"], "bytes": lock["runtime"]["asset"]["bytes"], "sha256": lock["runtime"]["asset"]["sha256"]}));
-    context.report["RuntimeFiles"] = runtime["RuntimeFiles"].clone();
-    let collector = context.bundle.join("swift-ptq1-reference.exe");
-    for (phase, flag, field) in [
-        ("abi-preflight", "--abi-probe", "AbiPreflight"),
-        ("abi-observations", "--abi-observations", "AbiObservations"),
-    ] {
-        context.phase(phase)?;
-        let lane = context.lane(phase)?;
-        context.report[field] = context.completion(
-            &collector,
-            &json!([flag, runtime["Runtime"]["runtimeDirectory"]]),
-            &lane,
-            false,
-        )?;
-        if field == "AbiPreflight" {
-            let probe = read_json(&lane.join("stdout.txt"), 65_536)?;
-            if probe["status"] != "native-default-parameter-abi-probe-passed"
-                || probe["modelLoaded"].as_bool() != Some(false)
-                || probe["modelParamsBytes"] != 80
-                || probe["contextParamsBytes"] != 168
-                || probe["batchBytes"] != 56
-            {
-                return Err("Exact native public-header ABI preflight failed.".into());
-            }
-        } else {
-            crate::ptq1_capture::run(
-                json!({"operation": "compare-abi", "actualPath": lane.join("stdout.txt"),
-                "expectedPath": context.request.repository_directory.join("tools/native-reference/fixtures/collector-abi-v1.txt"),
-                "expectedSha256": receipt["AbiControlSha256"]}),
-            )?;
-        }
-        save_report(&context.report_path, &context.report)?;
-    }
-    Ok(runtime)
-}
-
-fn model_samples(
-    context: &mut Context<'_>,
-    checked: &Value,
-    runtime: Option<&Value>,
-) -> crate::Result<()> {
+fn model_samples(context: &mut Context<'_>, checked: &Value) -> crate::Result<()> {
     let admission = &checked["Report"];
-    let conditions = if context.request.kind == Kind::Ptq1 {
-        [
-            ("native".to_owned(), 0),
-            (
-                context.request.rust_backend.clone(),
-                context.request.row_workers,
-            ),
-        ]
-    } else {
-        [("serial".into(), 1), ("parallel".into(), 4)]
-    };
-    for (name, workers) in conditions {
-        let lane = context.lane(&name)?;
-        let native = workers == 0;
-        let executable = context.bundle.join(if native {
-            "swift-ptq1-reference.exe"
-        } else {
-            "swift_model_check.exe"
-        });
-        let arguments = sample_arguments(context.request, admission, runtime, &lane, workers)?;
+    let executable = context.bundle.join("swift_model_check.exe");
+    for (name, workers) in [("serial", 1), ("parallel", 4)] {
+        let lane = context.lane(name)?;
+        let arguments = row_sample_arguments(admission, &lane, workers);
         save_report(&lane.join("arguments.json"), &arguments)?;
         save_report(&lane.join("artifacts.json"), &json!(context.artifacts))?;
-        if context.request.kind == Kind::Rows {
-            save_report(
-                &lane.join("capture.json"),
-                &json!({"SchemaVersion": 1, "RunnerRevision": context.report["Revision"],
-                "RustSource": context.pins["rustSource"], "Condition": name, "RowWorkers": workers, "Representation": "PQ2_0",
-                "ModelSha256": checked["Artifact"]["Sha256"], "AdapterSha256": checked["AdapterLock"]["adapter"]["sha256"],
+        save_report(
+            &lane.join("capture.json"),
+            &json!({"SchemaVersion": 1, "RunnerRevision": context.report["Revision"],
+                "RustSource": context.pins["rustSource"], "Condition": name, "RowWorkers": workers,
+                "Representation": "PQ2_0", "ModelSha256": checked["Artifact"]["Sha256"],
+                "AdapterSha256": checked["AdapterLock"]["adapter"]["sha256"],
                 "AdapterScale": 1.3, "SuppliedTokens": [248_045], "Backend": "auto", "AppTpsQualified": false}),
-            )?;
-        }
+        )?;
         context.report["ModelTrialsRequested"] = json!(true);
         context.report["Status"] = json!("capturing");
-        context.report[if context.request.kind == Kind::Ptq1 {
-            "ActiveBackend"
-        } else {
-            "ActiveCondition"
-        }] = json!(name);
+        context.report["ActiveCondition"] = json!(name);
         context.phase("model-capture")?;
-        let sample = if context.request.kind == Kind::Ptq1 {
-            json!({"Backend": name, "RustRowWorkers": if native { Value::Null } else { json!(workers) }})
-        } else {
-            json!({"Condition": name, "RowWorkers": workers})
-        };
+        let sample = json!({"Condition": name, "RowWorkers": workers});
         context.model_sample(&executable, &arguments, &lane, sample)?;
     }
     Ok(())
@@ -636,19 +506,11 @@ fn execute(context: &mut Context<'_>) -> crate::Result<()> {
     {
         return Err("Close the existing Bonsai app and project model processes before qualification; no process was interrupted.".into());
     }
-    // Source attribution executes one Rust checker only. Numerical mode retains
-    // its exact native runtime, public-header ABI controls and comparison pair.
+    let checked = admission(context)?;
     if context.request.capture_mode == CaptureMode::RequestTiming {
-        let checked = admission(context)?;
         return timing_sample(context, &checked, &receipt);
     }
-    let runtime = if context.request.kind == Kind::Ptq1 {
-        Some(runtime(context, &receipt)?)
-    } else {
-        None
-    };
-    let checked = admission(context)?;
-    model_samples(context, &checked, runtime.as_ref())?;
+    model_samples(context, &checked)?;
     context.compare()
 }
 
@@ -786,8 +648,6 @@ pub(super) fn capture(request: &Request, pins: &Value) -> crate::Result<Value> {
     }
     let report_path = evidence.join(if request.capture_mode == CaptureMode::RequestTiming {
         "request-timing-owner.json"
-    } else if request.kind == Kind::Ptq1 {
-        "numerics.json"
     } else {
         "qualification.json"
     });
@@ -826,8 +686,6 @@ fn finish(context: &mut Context<'_>, result: crate::Result<()>) -> crate::Result
                 == CaptureMode::RequestTiming
             {
                 "completed-source-request-timing"
-            } else if context.request.kind == Kind::Ptq1 {
-                "completed-one-token-smoke"
             } else {
                 "completed-one-token-row-control"
             });
