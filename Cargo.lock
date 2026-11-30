@@ -718,7 +718,6 @@ dependencies = [
  "flatbuffers",
  "hex",
  "mxc-sdk",
- "windows",
  "windows-sys 0.61.2",
 ]
 

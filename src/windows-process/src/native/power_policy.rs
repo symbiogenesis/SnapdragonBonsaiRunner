@@ -7,12 +7,10 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use std::{io, ptr};
 
-use windows::Win32::Foundation::{E_NOINTERFACE, REGDB_E_CLASSNOTREG, RPC_E_CHANGED_MODE};
-use windows::Win32::System::WinRT::{
-    RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize, RoUninitialize,
+use windows_sys::Win32::Foundation::{
+    E_NOINTERFACE, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, LocalFree, REGDB_E_CLASSNOTREG,
+    RPC_E_CHANGED_MODE,
 };
-use windows::core::{GUID as WinRtGuid, HRESULT, HSTRING, IInspectable_Vtbl, IUnknown, Interface};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
     EffectivePowerModeBalanced as BALANCED, EffectivePowerModeBatterySaver as BATTERY_SAVER,
@@ -24,7 +22,7 @@ use windows_sys::Win32::System::Power::{
     PowerSettingUnregisterNotification, PowerUnregisterFromEffectivePowerModeNotifications,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
-use windows_sys::core::GUID;
+use windows_sys::core::{GUID, HRESULT, HSTRING, IInspectable_Vtbl};
 
 use crate::{EffectivePowerMode, EnergySaverStatus, PowerPolicy};
 
@@ -193,8 +191,29 @@ fn unregister(registration: ptr::NonNull<c_void>) -> io::Result<()> {
     Ok(())
 }
 
-// These are the first two IPowerManagerStatics2 methods in the Windows SDK's
-// windows.system.power.h. The pinned Rust projection does not expose them.
+// WinRT declarations from the Windows SDK's roapi.h, winstring.h and
+// windows.system.power.h. The pinned windows-sys does not project these APIs.
+#[link(name = "api-ms-win-core-winrt-l1-1-0.dll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn RoInitialize(init_type: i32) -> HRESULT;
+    fn RoUninitialize();
+    fn RoGetActivationFactory(
+        class: HSTRING,
+        iid: *const GUID,
+        factory: *mut *mut c_void,
+    ) -> HRESULT;
+}
+
+#[link(name = "api-ms-win-core-winrt-string-l1-1-0.dll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn WindowsCreateString(source: *const u16, length: u32, string: *mut HSTRING) -> HRESULT;
+    fn WindowsDeleteString(string: HSTRING) -> HRESULT;
+}
+
+const RO_INIT_MULTITHREADED: i32 = 1;
+const IID_POWER_MANAGER_STATICS2: GUID = GUID::from_u128(0x67a446c3_4f2e_5d56_b2e8_7707c264745b);
+
+// Only the first two IPowerManagerStatics2 methods are needed.
 #[repr(C)]
 struct PowerManagerStatics2Vtable {
     base: IInspectable_Vtbl,
@@ -202,14 +221,32 @@ struct PowerManagerStatics2Vtable {
     is_energy_saver_status_supported: unsafe extern "system" fn(*mut c_void, *mut u8) -> HRESULT,
 }
 
-#[derive(Clone)]
-#[repr(transparent)]
-struct PowerManagerStatics2(IUnknown);
+struct PowerManagerStatics2(ptr::NonNull<*const PowerManagerStatics2Vtable>);
 
-// SAFETY: The IID and leading vtable layout match IPowerManagerStatics2.
-unsafe impl Interface for PowerManagerStatics2 {
-    type Vtable = PowerManagerStatics2Vtable;
-    const IID: WinRtGuid = WinRtGuid::from_u128(0x67a446c3_4f2e_5d56_b2e8_7707c264745b);
+impl PowerManagerStatics2 {
+    fn vtable(&self) -> &PowerManagerStatics2Vtable {
+        // SAFETY: This owned COM interface starts with a pointer to its vtable.
+        let vtable = unsafe { *self.0.as_ref() };
+        // SAFETY: The vtable is live for as long as this interface reference.
+        unsafe { &*vtable }
+    }
+}
+
+impl Drop for PowerManagerStatics2 {
+    fn drop(&mut self) {
+        let release = self.vtable().base.base.Release;
+        // SAFETY: Activating the factory transferred one interface reference.
+        unsafe { release(self.0.as_ptr().cast()) };
+    }
+}
+
+struct WinRtString(HSTRING);
+
+impl Drop for WinRtString {
+    fn drop(&mut self) {
+        // SAFETY: This is the handle created by WindowsCreateString.
+        let _ = unsafe { WindowsDeleteString(self.0) };
+    }
 }
 
 // Own one WinRT initialization on the current thread, including S_FALSE.
@@ -225,34 +262,51 @@ impl Drop for WinRtApartment {
 fn current_energy_saver() -> io::Result<Option<EnergySaverStatus>> {
     // SAFETY: Initialize WinRT for the calling thread. The guard outlives the factory.
     let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-        Ok(()) => Some(WinRtApartment(PhantomData)),
-        Err(error) if error.code() == RPC_E_CHANGED_MODE => None,
-        Err(error) => return Err(io::Error::other(error)),
-    };
-    let class = HSTRING::from("Windows.System.Power.PowerManager");
-    // SAFETY: This thread has an apartment and the class and interface are from the SDK.
-    let factory: PowerManagerStatics2 = match unsafe { RoGetActivationFactory(&class) } {
-        Ok(factory) => factory,
-        Err(error) if matches!(error.code(), E_NOINTERFACE | REGDB_E_CLASSNOTREG) => {
-            return Ok(None);
+        RPC_E_CHANGED_MODE => None,
+        result => {
+            winrt_result(result)?;
+            Some(WinRtApartment(PhantomData))
         }
-        Err(error) => return Err(io::Error::other(error)),
     };
+    let name: Vec<u16> = "Windows.System.Power.PowerManager".encode_utf16().collect();
+    let length = u32::try_from(name.len()).map_err(io::Error::other)?;
+    let mut class = ptr::null_mut();
+    // SAFETY: The API copies exactly length UTF-16 units into its owned string.
+    winrt_result(unsafe { WindowsCreateString(name.as_ptr(), length, &raw mut class) })?;
+    let class = WinRtString(class);
+    let mut factory = ptr::null_mut();
+    // SAFETY: This thread has an apartment and the class and interface are from the SDK.
+    let result =
+        unsafe { RoGetActivationFactory(class.0, &IID_POWER_MANAGER_STATICS2, &raw mut factory) };
+    if matches!(result, E_NOINTERFACE | REGDB_E_CLASSNOTREG) {
+        return Ok(None);
+    }
+    winrt_result(result)?;
+    let factory = PowerManagerStatics2(ptr::NonNull::new(factory.cast()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows returned no power manager factory",
+        )
+    })?);
     let vtable = factory.vtable();
+    let this = factory.0.as_ptr().cast();
     let mut supported = 0_u8;
     // SAFETY: The live factory has this vtable and the output is a WinRT boolean.
-    unsafe { (vtable.is_energy_saver_status_supported)(factory.as_raw(), &raw mut supported) }
-        .ok()
-        .map_err(io::Error::other)?;
+    winrt_result(unsafe { (vtable.is_energy_saver_status_supported)(this, &raw mut supported) })?;
     if supported == 0 {
         return Ok(None);
     }
     let mut value = 0_i32;
     // SAFETY: The live factory has this vtable and the output is a 32-bit WinRT enum.
-    unsafe { (vtable.energy_saver_status)(factory.as_raw(), &raw mut value) }
-        .ok()
-        .map_err(io::Error::other)?;
+    winrt_result(unsafe { (vtable.energy_saver_status)(this, &raw mut value) })?;
     energy_saver_status2(value).map(Some)
+}
+
+fn winrt_result(result: HRESULT) -> io::Result<()> {
+    if result < 0 {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    Ok(())
 }
 
 fn energy_saver_status2(value: i32) -> io::Result<EnergySaverStatus> {
