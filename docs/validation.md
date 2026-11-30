@@ -589,7 +589,10 @@ before a new request snapshot. Record any restore/copy, zero-fill, metadata
 and backing-allocation bytes independently, including when a switch uses reset,
 adapter invalidation or saved-prefix restore. The split capture timing phases
 identify where to attribute this work without interpreting allocation charges
-as copied bytes.
+as copied bytes. [Upstream cache restore](https://github.com/ggml-org/llama.cpp/pull/32828),
+[upstream transfer completion](https://github.com/sgl-project/sglang/pull/44220),
+[upstream reasoning history](https://github.com/alesha-pro/llm.asm/issues/12),
+[upstream empty and closed state copies](https://github.com/google-ai-edge/LiteRT-LM/issues/4406).
 
 ## Evidence retention
 

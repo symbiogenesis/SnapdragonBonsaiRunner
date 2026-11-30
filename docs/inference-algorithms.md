@@ -118,7 +118,9 @@ semantics and keep split-and-resume as a fallback. Compare restored state and
 continuation logits with fresh recomputation before screening the candidate
 against the split path for latency and retained bytes. The
 [R3 controls](validation.md#r3-restore-and-cache-hit-controls) cover the baseline
-checkpoint transaction.
+checkpoint transaction. [Upstream interior checkpoints](https://github.com/vllm-project/vllm/pull/60050),
+[upstream history buffers](https://github.com/ollama/ollama/pull/19913),
+[upstream convolution snapshots](https://github.com/ollama/ollama/pull/19881).
 
 ## Packed lookup kernels
 
