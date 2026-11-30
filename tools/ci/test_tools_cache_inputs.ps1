@@ -109,7 +109,7 @@ function Get-LaneCachePatterns([string]$Lane) {
 }
 function Invoke-LanePhaseFixture([string]$BuildOnly) {
     $scratch=New-CiScratch 'bonsai-lane-phase-'; $original=@{}
-    $environment=@{BUILD_ONLY=$BuildOnly;INCREMENTAL='false';GITHUB_RELEASE_BUILD='false';RUST_PROFILE='Foundation';BONSAI_CI_PATH='Invoke-CapturedLane';RUNNER_TEMP=$scratch;GITHUB_ENV=(Join-Path $scratch 'environment');GITHUB_WORKSPACE=$repository;BROKER_PACKAGES='["bonsai-tools"]';CARGO_TARGET_DIR=(Join-Path $scratch 'target')}
+    $environment=@{BUILD_ONLY=$BuildOnly;INCREMENTAL='false';GITHUB_RELEASE_BUILD='false';BONSAI_BUILD_TIMING_MODE='off';RUST_PROFILE='Foundation';BONSAI_CI_PATH='Invoke-CapturedLane';RUNNER_TEMP=$scratch;GITHUB_ENV=(Join-Path $scratch 'environment');GITHUB_WORKSPACE=$repository;BROKER_PACKAGES='["bonsai-tools"]';CARGO_TARGET_DIR=(Join-Path $scratch 'target')}
     foreach ($key in $environment.Keys) { $original[$key]=[Environment]::GetEnvironmentVariable($key) }
     try {
         foreach ($key in $environment.Keys) { [Environment]::SetEnvironmentVariable($key,$environment[$key]) }
