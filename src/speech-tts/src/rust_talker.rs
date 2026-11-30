@@ -19,7 +19,7 @@ use crate::{
     observation::{PredictorObservation, TalkerObservation},
     sampling::{self, SampleTopKPParams},
     tokenizer::Tokenizer,
-    weights::Weights,
+    weights::{ProjectionPacking, Weights},
 };
 
 pub(crate) const REFERENCE_TEXT: &str = "The bright morning light warms the quiet courtyard path near the old glass arch in clear weather.";
@@ -97,12 +97,12 @@ fn load_codebook_pair(
         hidden,
         cp_vocab,
     )?;
-    let mut head = weights.projection_repacked_k_quant(
+    let head = weights.projection_repacked(
         &format!("code_pred.lm_head.{codebook}.weight"),
         cp_hidden,
         cp_vocab,
+        ProjectionPacking::KQuantAndQ8,
     )?;
-    head.repack_q8_0_if_aligned();
     Ok((embd, head))
 }
 
@@ -116,63 +116,29 @@ impl Geometry {
         let q = self.heads * self.head_dim;
         let kv = self.kv_heads * self.head_dim;
         let name = format!("{prefix}.blk.{index}");
-        let mut layer = QwenDecoderLayer {
+        let packing = if prefix == "code_pred" {
+            ProjectionPacking::KQuantAndQ8
+        } else {
+            ProjectionPacking::KQuant
+        };
+        let projection = |suffix, input, output| {
+            weights.projection_repacked(&format!("{name}.{suffix}.weight"), input, output, packing)
+        };
+        Ok(QwenDecoderLayer {
             attn_norm_w: weights.tensor_f32(&format!("{name}.attn_norm.weight"), &[self.hidden])?,
-            q_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.attn_q.weight"),
-                self.hidden,
-                q,
-            )?,
-            k_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.attn_k.weight"),
-                self.hidden,
-                kv,
-            )?,
-            v_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.attn_v.weight"),
-                self.hidden,
-                kv,
-            )?,
-            o_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.attn_output.weight"),
-                q,
-                self.hidden,
-            )?,
+            q_proj: projection("attn_q", self.hidden, q)?,
+            k_proj: projection("attn_k", self.hidden, kv)?,
+            v_proj: projection("attn_v", self.hidden, kv)?,
+            o_proj: projection("attn_output", q, self.hidden)?,
             q_norm_w: weights
                 .tensor_f32(&format!("{name}.attn_q_norm.weight"), &[self.head_dim])?,
             k_norm_w: weights
                 .tensor_f32(&format!("{name}.attn_k_norm.weight"), &[self.head_dim])?,
             ffn_norm_w: weights.tensor_f32(&format!("{name}.ffn_norm.weight"), &[self.hidden])?,
-            gate_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.ffn_gate.weight"),
-                self.hidden,
-                self.intermediate,
-            )?,
-            up_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.ffn_up.weight"),
-                self.hidden,
-                self.intermediate,
-            )?,
-            down_proj: weights.projection_repacked_k_quant(
-                &format!("{name}.ffn_down.weight"),
-                self.intermediate,
-                self.hidden,
-            )?,
-        };
-        if prefix == "code_pred" {
-            for proj in [
-                &mut layer.q_proj,
-                &mut layer.k_proj,
-                &mut layer.v_proj,
-                &mut layer.o_proj,
-                &mut layer.gate_proj,
-                &mut layer.up_proj,
-                &mut layer.down_proj,
-            ] {
-                proj.repack_q8_0_if_aligned();
-            }
-        }
-        Ok(layer)
+            gate_proj: projection("ffn_gate", self.hidden, self.intermediate)?,
+            up_proj: projection("ffn_up", self.hidden, self.intermediate)?,
+            down_proj: projection("ffn_down", self.intermediate, self.hidden)?,
+        })
     }
 }
 
@@ -482,18 +448,20 @@ impl Talker {
             if task < tokenizer_offset {
                 Ok(TalkerLoadItem::Tokenizer(Tokenizer::from_weights(weights)?))
             } else if task == text_fc1_task {
-                let mut text_fc1 = weights.projection_repacked_k_quant(
+                let mut text_fc1 = weights.projection_repacked(
                     "talker.text_proj.fc1.weight",
                     text_dim,
                     text_dim,
+                    ProjectionPacking::KQuant,
                 )?;
                 text_fc1.bias = Some(weights.tensor_f32("talker.text_proj.fc1.bias", &[text_dim])?);
                 Ok(TalkerLoadItem::TextFc1(text_fc1))
             } else if task == text_fc2_task {
-                let mut text_fc2 = weights.projection_repacked_k_quant(
+                let mut text_fc2 = weights.projection_repacked(
                     "talker.text_proj.fc2.weight",
                     text_dim,
                     geometry.hidden,
+                    ProjectionPacking::KQuant,
                 )?;
                 text_fc2.bias =
                     Some(weights.tensor_f32("talker.text_proj.fc2.bias", &[geometry.hidden])?);
@@ -505,22 +473,23 @@ impl Talker {
                     geometry.vocab,
                 )?))
             } else if task == head_task {
-                Ok(TalkerLoadItem::Head(weights.projection_repacked_k_quant(
+                Ok(TalkerLoadItem::Head(weights.projection_repacked(
                     "talker.codec_head.weight",
                     geometry.hidden,
                     geometry.vocab,
+                    ProjectionPacking::KQuant,
                 )?))
             } else if task == norms_task {
                 let norm = weights.tensor_f32("talker.output_norm.weight", &[geometry.hidden])?;
                 let mtp_proj = if predictor_geometry.hidden == geometry.hidden {
                     None
                 } else {
-                    let mut projection = weights.projection_repacked_k_quant(
+                    let mut projection = weights.projection_repacked(
                         "code_pred.mtp_proj.weight",
                         geometry.hidden,
                         predictor_geometry.hidden,
+                        ProjectionPacking::KQuantAndQ8,
                     )?;
-                    projection.repack_q8_0_if_aligned();
                     projection.bias = Some(
                         weights
                             .tensor_f32("code_pred.mtp_proj.bias", &[predictor_geometry.hidden])?,
