@@ -18,7 +18,7 @@ use crate::{
     replay::{CacheValues, LayerCache},
     row_workers, threads,
 };
-use fearless_simd::{dispatch, f32x4, prelude::*};
+use fearless_simd::{dispatch, f32x4, mask32x4, prelude::*};
 use std::{
     cell::RefCell,
     io::{self, Read, Seek},
@@ -2725,16 +2725,7 @@ const fn scalar(value: usize) -> f32 {
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn rms_into_simd<S: Simd>(
-    simd: S,
-    input: &[f32],
-    weights: &[f32],
-    epsilon: f32,
-    output: &mut [f32],
-) -> io::Result<()> {
-    if input.is_empty() || output.len() != input.len() || weights.len() != input.len() {
-        return Err(invalid());
-    }
+fn rms_scale_simd<S: Simd>(simd: S, input: &[f32], epsilon: f32) -> io::Result<f32> {
     let (chunks, tail) = input.as_chunks::<4>();
     let mut sum_v = f32x4::splat(simd, 0.0_f32);
     for chunk in chunks {
@@ -2746,14 +2737,33 @@ fn rms_into_simd<S: Simd>(
     for &value in tail {
         squares += value * value;
     }
-    let denom = scalar(input.len());
-    if !squares.is_finite() || !(squares / denom + epsilon).is_finite() {
+    let mean = squares / scalar(input.len()) + epsilon;
+    if !squares.is_finite() || !mean.is_finite() {
         return Err(invalid());
     }
-    let scale = 1.0 / (squares / denom + epsilon).sqrt();
+    Ok(1.0 / mean.sqrt())
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn rms_into_simd<S: Simd>(
+    simd: S,
+    input: &[f32],
+    weights: &[f32],
+    epsilon: f32,
+    output: &mut [f32],
+) -> io::Result<()> {
+    if input.is_empty() || output.len() != input.len() || weights.len() != input.len() {
+        return Err(invalid());
+    }
+    let scale = rms_scale_simd(simd, input, epsilon)?;
     let scale_v = f32x4::splat(simd, scale);
     let inf_v = f32x4::splat(simd, f32::INFINITY);
     let mut all_finite = true;
+    let (chunks, tail) = input.as_chunks::<4>();
     let (dst_chunks, dst_tail) = output.as_chunks_mut::<4>();
     let (w_chunks, w_tail) = weights.as_chunks::<4>();
     for ((dst_chunk, in_chunk), w_chunk) in dst_chunks.iter_mut().zip(chunks).zip(w_chunks) {
@@ -2773,62 +2783,6 @@ fn rms_into_simd<S: Simd>(
         *dst = res;
     }
     if all_finite { Ok(()) } else { Err(invalid()) }
-}
-
-#[expect(
-    clippy::inline_always,
-    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
-)]
-#[inline(always)]
-fn rms_in_place_simd<S: Simd>(
-    simd: S,
-    values: &mut [f32],
-    weights: &[f32],
-    epsilon: f32,
-) -> io::Result<()> {
-    if values.is_empty() || weights.len() != values.len() {
-        return Err(invalid());
-    }
-    let mut sum_v = f32x4::splat(simd, 0.0_f32);
-    {
-        let (chunks, tail) = values.as_chunks::<4>();
-        for chunk in chunks {
-            let x = f32x4::from_slice(simd, chunk);
-            sum_v += x * x;
-        }
-        let lanes: [f32; 4] = sum_v.into();
-        let mut squares = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
-        for &value in tail {
-            squares += value * value;
-        }
-        let denom = scalar(values.len());
-        if !squares.is_finite() || !(squares / denom + epsilon).is_finite() {
-            return Err(invalid());
-        }
-        let scale = 1.0 / (squares / denom + epsilon).sqrt();
-        let scale_v = f32x4::splat(simd, scale);
-        let inf_v = f32x4::splat(simd, f32::INFINITY);
-        let mut all_finite = true;
-        let (val_chunks, val_tail) = values.as_chunks_mut::<4>();
-        let (w_chunks, w_tail) = weights.as_chunks::<4>();
-        for (val_chunk, w_chunk) in val_chunks.iter_mut().zip(w_chunks) {
-            let x = f32x4::from_slice(simd, val_chunk);
-            let w = f32x4::from_slice(simd, w_chunk);
-            let res = (x * scale_v) * w;
-            if !res.abs().simd_lt(inf_v).all_true() {
-                all_finite = false;
-            }
-            res.store_slice(val_chunk);
-        }
-        for (value, &w) in val_tail.iter_mut().zip(w_tail) {
-            let res = (*value * scale) * w;
-            if !res.is_finite() {
-                all_finite = false;
-            }
-            *value = res;
-        }
-        if all_finite { Ok(()) } else { Err(invalid()) }
-    }
 }
 
 fn rms_into(input: &[f32], weights: &[f32], epsilon: f32, output: &mut [f32]) -> io::Result<()> {
@@ -2895,48 +2849,71 @@ fn fill_rope_tables(
     reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
 )]
 #[inline(always)]
-fn rope_head_simd<S: Simd>(
+fn normalize_and_rope_head_simd<S: Simd>(
     simd: S,
-    lo: &mut [f32],
-    hi: &mut [f32],
+    head: &mut [f32],
+    weights: &[f32],
+    epsilon: f32,
     sin: &[f32],
     cos: &[f32],
-) -> bool {
+) -> io::Result<()> {
+    let half = head.len() / 2;
+    if half == 0
+        || head.len() != 2 * half
+        || weights.len() != head.len()
+        || sin.len() != half
+        || cos.len() != half
+    {
+        return Err(invalid());
+    }
+    let scale = rms_scale_simd(simd, head, epsilon)?;
+    let scale_v = f32x4::splat(simd, scale);
     let inf_v = f32x4::splat(simd, f32::INFINITY);
-    let mut all_finite = true;
+    let mut finite_lanes = mask32x4::splat(simd, true);
+    let (lo, hi) = head.split_at_mut(half);
+    let (lo_weights, hi_weights) = weights.split_at(half);
     let (lo_chunks, lo_tail) = lo.as_chunks_mut::<4>();
     let (hi_chunks, hi_tail) = hi.as_chunks_mut::<4>();
+    let (lw_chunks, lw_tail) = lo_weights.as_chunks::<4>();
+    let (hw_chunks, hw_tail) = hi_weights.as_chunks::<4>();
     let (sin_chunks, sin_tail) = sin.as_chunks::<4>();
     let (cos_chunks, cos_tail) = cos.as_chunks::<4>();
-    for (((lc, hc), sc), cc) in lo_chunks
+    for (((lc, hc), (lw, hw)), (sc, cc)) in lo_chunks
         .iter_mut()
         .zip(hi_chunks)
-        .zip(sin_chunks)
-        .zip(cos_chunks)
+        .zip(lw_chunks.iter().zip(hw_chunks))
+        .zip(sin_chunks.iter().zip(cos_chunks))
     {
-        let a = f32x4::from_slice(simd, lc);
-        let b = f32x4::from_slice(simd, hc);
+        // Keep both rounded RMS multiplies before the rotary products.
+        let a = (f32x4::from_slice(simd, lc) * scale_v) * f32x4::from_slice(simd, lw);
+        let b = (f32x4::from_slice(simd, hc) * scale_v) * f32x4::from_slice(simd, hw);
         let s = f32x4::from_slice(simd, sc);
         let c = f32x4::from_slice(simd, cc);
         let r0 = a * c - b * s;
         let r1 = a * s + b * c;
-        if !r0.abs().simd_lt(inf_v).all_true() || !r1.abs().simd_lt(inf_v).all_true() {
-            all_finite = false;
-        }
+        finite_lanes &= a.abs().simd_lt(inf_v)
+            & b.abs().simd_lt(inf_v)
+            & r0.abs().simd_lt(inf_v)
+            & r1.abs().simd_lt(inf_v);
         r0.store_slice(lc);
         r1.store_slice(hc);
     }
-    for (((a_ref, b_ref), &s), &c) in lo_tail.iter_mut().zip(hi_tail).zip(sin_tail).zip(cos_tail) {
-        let (a, b) = (*a_ref, *b_ref);
+    let mut all_finite = finite_lanes.all_true();
+    for (((a_ref, b_ref), (&lw, &hw)), (&s, &c)) in lo_tail
+        .iter_mut()
+        .zip(hi_tail)
+        .zip(lw_tail.iter().zip(hw_tail))
+        .zip(sin_tail.iter().zip(cos_tail))
+    {
+        let a = (*a_ref * scale) * lw;
+        let b = (*b_ref * scale) * hw;
         let r0 = a * c - b * s;
         let r1 = a * s + b * c;
-        if !r0.is_finite() || !r1.is_finite() {
-            all_finite = false;
-        }
+        all_finite &= a.is_finite() && b.is_finite() && r0.is_finite() && r1.is_finite();
         *a_ref = r0;
         *b_ref = r1;
     }
-    all_finite
+    if all_finite { Ok(()) } else { Err(invalid()) }
 }
 
 fn normalize_and_rope_heads(
@@ -2946,15 +2923,10 @@ fn normalize_and_rope_heads(
     cos: &[f32],
     c: Config,
 ) -> io::Result<()> {
-    let half = c.head_dim / 2;
     let level = packed::simd_level();
     dispatch!(level, simd => {
         for head in values.chunks_exact_mut(c.head_dim) {
-            rms_in_place_simd(simd, head, weights, c.epsilon)?;
-            let (lo, hi) = head.split_at_mut(half);
-            if !rope_head_simd(simd, lo, hi, sin, cos) {
-                return Err(invalid());
-            }
+            normalize_and_rope_head_simd(simd, head, weights, c.epsilon, sin, cos)?;
         }
         Ok(())
     })
@@ -2979,11 +2951,7 @@ fn normalize_and_rope_batch(
                 let sin = &rope_sin[pos_idx * half..(pos_idx + 1) * half];
                 let cos = &rope_cos[pos_idx * half..(pos_idx + 1) * half];
                 for head in row.chunks_exact_mut(c.head_dim) {
-                    rms_in_place_simd(simd, head, norm, c.epsilon)?;
-                    let (lo, hi) = head.split_at_mut(half);
-                    if !rope_head_simd(simd, lo, hi, sin, cos) {
-                        return Err(invalid());
-                    }
+                    normalize_and_rope_head_simd(simd, head, norm, c.epsilon, sin, cos)?;
                 }
             }
             Ok(())

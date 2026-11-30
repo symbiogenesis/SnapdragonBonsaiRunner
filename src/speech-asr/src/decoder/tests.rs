@@ -46,6 +46,105 @@ const fn config() -> Config {
 }
 
 #[test]
+fn rust_asr_decoder_fused_qk_normalization_and_rope_preserve_bits() -> io::Result<()> {
+    const ROWS: usize = 3;
+    const HEADS: usize = 2;
+    for head_dim in [2, 6, 8, 10, 128, 254, 256] {
+        let c = Config {
+            head_dim,
+            epsilon: 1.0e-6,
+            ..config()
+        };
+        let half = head_dim / 2;
+        let width = HEADS * head_dim;
+        let mut input: Vec<_> = (0..ROWS * width)
+            .map(|i| match i % 7 {
+                0 => -0.0,
+                1 => 0.0,
+                _ => (super::scalar(i % 17) - 8.0) / 9.0,
+            })
+            .collect();
+        let weights: Vec<_> = (0..head_dim)
+            .map(|i| (super::scalar(i % 15) - 7.0) / 11.0)
+            .collect();
+        let (sin, cos): (Vec<_>, Vec<_>) = (0..ROWS * half)
+            .map(|i| (super::scalar(i / half) * super::scalar(i % half + 1) * 0.13).sin_cos())
+            .unzip();
+        let mut expected = vec![0.0; input.len()];
+        let mut single = input.clone();
+        for (row, (src, want)) in input
+            .chunks_exact(width)
+            .zip(expected.chunks_exact_mut(width))
+            .enumerate()
+        {
+            let sin = &sin[row * half..(row + 1) * half];
+            let cos = &cos[row * half..(row + 1) * half];
+            for (src, want) in src
+                .chunks_exact(head_dim)
+                .zip(want.chunks_exact_mut(head_dim))
+            {
+                super::rms_into(src, &weights, c.epsilon, want)?;
+                let (lo, hi) = want.split_at_mut(half);
+                for (i, (a, b)) in lo.iter_mut().zip(hi).enumerate() {
+                    (*a, *b) = (*a * cos[i] - *b * sin[i], *a * sin[i] + *b * cos[i]);
+                }
+            }
+            super::normalize_and_rope_heads(
+                &mut single[row * width..(row + 1) * width],
+                &weights,
+                sin,
+                cos,
+                c,
+            )?;
+        }
+        super::normalize_and_rope_batch(&mut input, ROWS, width, &weights, &sin, &cos, c)?;
+        for (idx, ((single, batch), expected)) in
+            single.iter().zip(&input).zip(&expected).enumerate()
+        {
+            assert_eq!(
+                single.to_bits(),
+                expected.to_bits(),
+                "head={head_dim}, i={idx}"
+            );
+            assert_eq!(
+                batch.to_bits(),
+                expected.to_bits(),
+                "head={head_dim}, i={idx}"
+            );
+        }
+    }
+
+    let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+    for (values, weights) in [
+        ([f32::MAX, 1.0], [1.0; 2]),
+        ([1.0, 0.0], [f32::MAX, 1.0]),
+        ([1.0; 2], [3.0e38; 2]),
+    ] {
+        for half in [1, 4] {
+            let c = Config {
+                head_dim: 2 * half,
+                epsilon: 1.0e-6,
+                ..config()
+            };
+            let mut values = [vec![values[0]; half], vec![values[1]; half]].concat();
+            let weights = [vec![weights[0]; half], vec![weights[1]; half]].concat();
+            let sin = [sin; 4];
+            let cos = [cos; 4];
+            let error = super::normalize_and_rope_heads(
+                &mut values,
+                &weights,
+                &sin[..half],
+                &cos[..half],
+                c,
+            )
+            .expect_err("nonfinite RMS or rotation must fail");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rust_asr_decoder_f32_q8_signed_projection_answers() -> io::Result<()> {
     assert_eq!(
         projection(&[1.0, -2.0, 3.0, 4.0])?.multiply(&[5.0, 6.0], &mut || false)?,
