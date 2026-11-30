@@ -12,7 +12,7 @@ use crate::window::{
 };
 use std::{
     cell::RefCell, collections::HashMap, mem::ManuallyDrop, ops::Range, path::Path, ptr, rc::Rc,
-    sync::Arc,
+    sync::LazyLock,
 };
 use windows::{
     Win32::{
@@ -200,7 +200,7 @@ pub(super) struct ShapedCluster {
     pub(super) shape: ClusterShape,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct ShapedRun {
     pub(super) clusters: Box<[ShapedCluster]>,
     pub(super) glyphs: Box<[ShapedGlyphItem]>,
@@ -494,7 +494,7 @@ pub(super) struct DirectWriteEngine {
 }
 
 struct ShapedRunCache {
-    entries: HashMap<ShapedRunCacheKey, (u64, Arc<ShapedRun>)>,
+    entries: HashMap<ShapedRunCacheKey, (u64, ShapedRun)>,
     tick: u64,
 }
 
@@ -684,12 +684,13 @@ impl DirectWriteEngine {
         weight: f32,
         opsz: f32,
         synthetic_oblique: bool,
-    ) -> Arc<ShapedRun> {
+    ) -> &ShapedRun {
         if text.is_empty() {
-            return Arc::new(ShapedRun {
-                clusters: Box::new([]),
-                glyphs: Box::new([]),
+            static EMPTY_RUN: LazyLock<ShapedRun> = LazyLock::new(|| ShapedRun {
+                clusters: Box::default(),
+                glyphs: Box::default(),
             });
+            return &EMPTY_RUN;
         }
         let spec = slot.face_spec();
         let effective_weight = if weight > 0.0 {
@@ -718,12 +719,12 @@ impl DirectWriteEngine {
         let tick = self.shaped_cache.tick;
         if let Some((last_tick, run)) = self.shaped_cache.entries.get_mut(&cache_key) {
             *last_tick = tick;
-            return Arc::clone(run);
+            return run;
         }
 
         let primary_id =
             self.resolve_primary_face_id(slot, effective_weight, opsz, synthetic_oblique);
-        let run = Arc::new(self.shape_run_uncached(
+        let run = self.shape_run_uncached(
             slot,
             primary_id,
             text,
@@ -734,7 +735,7 @@ impl DirectWriteEngine {
             } else {
                 16.0
             },
-        ));
+        );
 
         if self.shaped_cache.entries.len() >= MAX_SHAPED_RUN_CACHE {
             let cutoff = self
@@ -750,10 +751,13 @@ impl DirectWriteEngine {
         }
         self.shaped_cache.tick = self.shaped_cache.tick.wrapping_add(1);
         let tick = self.shaped_cache.tick;
-        self.shaped_cache
+        &self
+            .shaped_cache
             .entries
-            .insert(cache_key, (tick, Arc::clone(&run)));
-        run
+            .entry(cache_key)
+            .insert_entry((tick, run))
+            .into_mut()
+            .1
     }
 
     fn shape_run_uncached(
@@ -1522,6 +1526,7 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c.shape, ClusterShape::Glyphs { .. }))
         );
+        let latin_glyphs = latin.glyphs.as_ptr();
         let latin_hit = engine.shape_run(
             FontSlot::Proportional,
             "Hello, typography!",
@@ -1530,7 +1535,7 @@ mod tests {
             20.0,
             false,
         );
-        assert!(Arc::ptr_eq(&latin, &latin_hit));
+        assert_eq!(latin_hit.glyphs.as_ptr(), latin_glyphs);
 
         let code = engine.shape_run(
             FontSlot::CodeBlock,
@@ -1753,6 +1758,19 @@ mod tests {
         let long_run =
             engine.shape_run(FontSlot::Proportional, long_text, 20.0, 400.0, 20.0, false);
         assert!(!long_run.glyphs.is_empty());
+        let raster_glyph = match long_run.clusters.first().map(|cluster| cluster.shape) {
+            Some(ClusterShape::Glyphs {
+                face_id,
+                em_size_px,
+                glyph_start,
+                glyph_end,
+            }) => Some((
+                face_id,
+                quantize_q8(em_size_px),
+                long_run.cluster_glyphs(glyph_start, glyph_end)[0].glyph_id,
+            )),
+            _ => None,
+        };
 
         let cap_utf16 = engine.scratch.utf16.capacity();
         let cap_char = engine.scratch.char_entries.capacity();
@@ -1768,19 +1786,11 @@ mod tests {
         assert_eq!(engine.scratch.glyph_indices.capacity(), cap_glyphs);
         assert_eq!(engine.scratch.advances.capacity(), cap_adv);
 
-        if let Some(ClusterShape::Glyphs {
-            face_id,
-            em_size_px,
-            glyph_start,
-            glyph_end,
-        }) = long_run.clusters.first().map(|c| c.shape)
-        {
-            let glyphs = long_run.cluster_glyphs(glyph_start, glyph_end);
-            let em_q8 = quantize_q8(em_size_px);
+        if let Some((face_id, em_size_q8, glyph_id)) = raster_glyph {
             let _ = engine.rasterize_glyph(GlyphCacheKey {
                 face_id,
-                glyph_id: glyphs[0].glyph_id,
-                em_size_q8: em_q8,
+                glyph_id,
+                em_size_q8,
                 bin: SubpixelBin::Zero,
                 clear_type: true,
             });
@@ -1790,8 +1800,8 @@ mod tests {
 
             let second = engine.rasterize_glyph(GlyphCacheKey {
                 face_id,
-                glyph_id: glyphs[0].glyph_id,
-                em_size_q8: em_q8,
+                glyph_id,
+                em_size_q8,
                 bin: SubpixelBin::Two,
                 clear_type: false,
             });

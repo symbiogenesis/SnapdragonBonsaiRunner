@@ -16,10 +16,67 @@ use eframe::{
 use gpu::{DirectWriteGpuResources, DirectWritePaintCallback, GlyphDrawRequest};
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use std::{
+    borrow::Borrow,
     collections::HashMap,
     ops::Range,
     sync::{Arc, Mutex, Weak},
 };
+
+// Painting consumes each run before requesting the next. Fixture shapers can supply owned runs.
+trait RunShaper {
+    type Run<'a>: Borrow<ShapedRun>
+    where
+        Self: 'a;
+
+    fn shape(
+        &mut self,
+        slot: FontSlot,
+        text: &str,
+        em_size_px: f32,
+        weight: f32,
+        opsz: f32,
+        synthetic_oblique: bool,
+    ) -> Self::Run<'_>;
+}
+
+impl RunShaper for DirectWriteEngine {
+    type Run<'a> = &'a ShapedRun;
+
+    fn shape(
+        &mut self,
+        slot: FontSlot,
+        text: &str,
+        em_size_px: f32,
+        weight: f32,
+        opsz: f32,
+        synthetic_oblique: bool,
+    ) -> Self::Run<'_> {
+        self.shape_run(slot, text, em_size_px, weight, opsz, synthetic_oblique)
+    }
+}
+
+#[cfg(test)]
+impl<F> RunShaper for F
+where
+    F: FnMut(FontSlot, &str, f32, f32, f32, bool) -> ShapedRun,
+{
+    type Run<'a>
+        = ShapedRun
+    where
+        Self: 'a;
+
+    fn shape(
+        &mut self,
+        slot: FontSlot,
+        text: &str,
+        em_size_px: f32,
+        weight: f32,
+        opsz: f32,
+        synthetic_oblique: bool,
+    ) -> Self::Run<'_> {
+        self(slot, text, em_size_px, weight, opsz, synthetic_oblique)
+    }
+}
 
 pub(super) fn emoji_rasterizer() -> epaint::text::GlyphRasterizer {
     emoji::rasterizer()
@@ -321,9 +378,7 @@ impl egui::Plugin for DirectWriteTextPlugin {
                     frame_id,
                     next_batch_id,
                     scratch,
-                    |slot, text, em_size_px, weight, opsz, synthetic_oblique| {
-                        engine.shape_run(slot, text, em_size_px, weight, opsz, synthetic_oblique)
-                    },
+                    &mut *engine,
                 );
             });
         }
@@ -437,7 +492,7 @@ fn process_shape_for_batch(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
     on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
 ) -> Option<(usize, Shape)> {
     match shape {
@@ -451,7 +506,7 @@ fn process_shape_for_batch(
                 font_tex_size,
                 is_high_contrast,
                 scratch,
-                &mut *shape_fn,
+                shaper,
             ) else {
                 // Non-rewritten Shape::Text (e.g. rotated or emoji-only) remains non-Noop;
                 // flush any preceding batch to preserve exact painter's z-order.
@@ -531,7 +586,7 @@ fn process_shape_for_batch(
                 frame_id,
                 next_batch_id,
                 scratch,
-                shape_fn,
+                shaper,
                 on_emit,
             );
             flushed
@@ -554,7 +609,7 @@ fn coalesce_shape_vec(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
     on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
 ) {
     let mut pending: Option<PendingTextBatch> = None;
@@ -571,7 +626,7 @@ fn coalesce_shape_vec(
             frame_id,
             next_batch_id,
             scratch,
-            shape_fn,
+            shaper,
             on_emit,
         );
         if let Some((anchor_idx, flushed_shape)) = flush_slot {
@@ -597,7 +652,7 @@ fn rewrite_and_coalesce_paint_list(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
 ) {
     rewrite_and_coalesce_paint_list_observed(
         paint_list,
@@ -608,7 +663,7 @@ fn rewrite_and_coalesce_paint_list(
         frame_id,
         next_batch_id,
         scratch,
-        shape_fn,
+        shaper,
         |_, _, _| {},
     );
 }
@@ -626,7 +681,7 @@ fn rewrite_and_coalesce_paint_list_observed(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    mut shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
     mut on_emit: impl FnMut(u32, Rect, &[GlyphDrawRequest]),
 ) {
     let count = paint_list.next_idx().0;
@@ -646,7 +701,7 @@ fn rewrite_and_coalesce_paint_list_observed(
                 frame_id,
                 next_batch_id,
                 scratch,
-                &mut shape_fn,
+                shaper,
                 &mut on_emit,
             );
         });
@@ -697,7 +752,7 @@ fn rewrite_text_shape(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> ShapedRun,
 ) -> Option<Shape> {
     let batch_id = *next_batch_id;
     let rewritten = build_rewritten_text(
@@ -744,7 +799,7 @@ fn build_rewritten_text(
     frame_id: u64,
     batch_id: u32,
     scratch: &mut RewriteScratch,
-    shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    mut shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> ShapedRun,
 ) -> Option<RewrittenTextOutput> {
     let parts = build_rewritten_text_into(
         text_shape,
@@ -754,7 +809,7 @@ fn build_rewritten_text(
         font_tex_size,
         is_high_contrast,
         scratch,
-        shape_fn,
+        &mut shape_fn,
     )?;
     Some(RewrittenTextOutput {
         bg_mesh: parts.bg_mesh,
@@ -806,7 +861,7 @@ fn build_rewritten_text_into(
     font_tex_size: [usize; 2],
     is_high_contrast: bool,
     scratch: &mut RewriteScratch,
-    mut shape_fn: impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
 ) -> Option<RewrittenTextParts> {
     let galley = &text_shape.galley;
     if text_shape.angle != 0.0
@@ -896,7 +951,7 @@ fn build_rewritten_text_into(
                 font_set,
                 ppp,
                 buffers,
-                &mut shape_fn,
+                shaper,
             );
             row_slot.insert(computed)
         };
@@ -965,7 +1020,7 @@ fn compute_cached_row_layout(
     font_set: &appearance::LoadedFontSet,
     ppp: f32,
     buffers: &mut RewriteScratchBuffers,
-    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
 ) -> CachedRowLayout {
     buffers.row_section_indices.clear();
     if single_section {
@@ -1046,7 +1101,7 @@ fn compute_cached_row_layout(
             &mut buffers.run_text,
             &mut buffers.byte_to_glyph,
             &mut cached_glyphs,
-            shape_fn,
+            shaper,
         );
         idx = end;
     }
@@ -1082,7 +1137,7 @@ fn process_homogeneous_run(
     run_text: &mut String,
     byte_to_glyph: &mut Vec<(usize, usize)>,
     cached_glyphs: &mut Vec<CachedGlyphPos>,
-    shape_fn: &mut impl FnMut(FontSlot, &str, f32, f32, f32, bool) -> Arc<ShapedRun>,
+    shaper: &mut impl RunShaper,
 ) -> bool {
     let run_count = run_range.len();
     run_text.clear();
@@ -1103,7 +1158,7 @@ fn process_homogeneous_run(
     let opsz = format.font_id.size.clamp(8.0, 36.0);
     let synthetic_oblique = format.italics && !face_is_italic;
 
-    let shaped = shape_fn(
+    let run = shaper.shape(
         slot,
         run_text,
         em_size_px,
@@ -1111,6 +1166,7 @@ fn process_homogeneous_run(
         opsz,
         synthetic_oblique,
     );
+    let shaped: &ShapedRun = run.borrow();
 
     let mut any_retained = false;
     let mut glyph_cursor = 0_usize;
@@ -1517,7 +1573,7 @@ mod tests {
         _weight: f32,
         _opsz: f32,
         _synthetic_oblique: bool,
-    ) -> Arc<ShapedRun> {
+    ) -> ShapedRun {
         let mut clusters = Vec::new();
         let mut glyphs = Vec::new();
         for (byte_start, ch) in text.char_indices() {
@@ -1544,10 +1600,10 @@ mod tests {
                 shape,
             });
         }
-        Arc::new(ShapedRun {
+        ShapedRun {
             clusters: clusters.into_boxed_slice(),
             glyphs: glyphs.into_boxed_slice(),
-        })
+        }
     }
 
     fn layout_test_galley(
@@ -2284,7 +2340,7 @@ mod tests {
             1,
             &mut next_batch_id,
             &mut scratch,
-            fake_shape_clusters,
+            &mut fake_shape_clusters,
             |batch_id, rect, glyphs| {
                 emitted.push((batch_id, rect, glyphs.len()));
             },
