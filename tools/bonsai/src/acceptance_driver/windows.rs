@@ -298,13 +298,7 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
     {
         return Err("Acceptance must use the exact source-bound hosted package.".into());
     }
-    let names = [
-        "native-model-acceptance.exe",
-        "bonsai-tools.exe",
-        "bonsai-ci.exe",
-        "strict-release-analyzers.json",
-        "workflow-contract.json",
-    ];
+    let names = super::PACKAGE_FILES;
     let mut expected = names
         .iter()
         .copied()
@@ -341,7 +335,7 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
     let value: Value = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
     let files = value["Files"]
         .as_array()
-        .filter(|items| items.len() == 5)
+        .filter(|items| items.len() == names.len())
         .ok_or("Hosted acceptance package file inventory differs.")?;
     super::package_identity(
         &value,

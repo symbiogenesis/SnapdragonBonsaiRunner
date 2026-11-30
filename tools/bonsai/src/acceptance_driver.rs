@@ -23,6 +23,14 @@ const REMOVED_CREDENTIALS: &[&str] = &[
 ];
 const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
 const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
+const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+const PACKAGE_FILES: [&str; 5] = [
+    "native-model-acceptance.exe",
+    "bonsai-tools.exe",
+    "bonsai-ci.exe",
+    "strict-release-analyzers.json",
+    "workflow-contract.json",
+];
 
 fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static str> {
     if name != BONSAI25_PROFILE {
@@ -73,7 +81,7 @@ fn package_identity(value: &Value, revision: &str, run: &str, attempt: &str) -> 
         || value["Revision"] != revision
         || value["RunId"] != run
         || value["RunAttempt"] != attempt
-        || value["Toolchain"] != "nightly-2026-11-29-aarch64-pc-windows-msvc"
+        || value["Toolchain"] != TOOLCHAIN
         || value["ModelExecuted"] != false
         || value["CompilerIdentity"]
             .as_str()

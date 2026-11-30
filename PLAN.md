@@ -131,6 +131,21 @@ performance qualification and retain losing outcomes.
    [PrismML llama.cpp #428](https://github.com/PrismML-Eng/llama.cpp/pull/428),
    [llama.cpp draft #33243](https://github.com/ggml-org/llama.cpp/pull/33243).
 
+## Daily-use decision order
+
+1. Review and publish the exact candidate, then obtain the owner-operated C1/L1
+   source verdicts and bind the pinned Prism package under R1.
+2. Prepare A1's standalone PQ2 broker case. Qualify the actual native UI
+   Stop/Retry flow and B25-1 recovery independently before publishing the
+   retirement of the Swift publisher path.
+3. Qualify D1 fresh setup and updates, the DaisyRose composition
+   (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
+4. Use qualified complete-request observations to choose optimization work.
+   Keep conditional candidates under the triggers listed in their owning sections.
+
+The entries below own pending decisions. Their linked contracts own the cases,
+commands and evidence required to close them.
+
 ## Publication and qualification prerequisites
 
 - [ ] **L1 — Qualify the Rust/PowerShell tooling migration.** Have the owner
@@ -145,83 +160,19 @@ performance qualification and retain losing outcomes.
   Include the expanded language guard and native PE closure. Hosted and actual-system
   acceptance remain pending until their owning checks run.
   Public reconstruction and replay retain P1's schema-2 scalar-v2 identity.
-- [ ] **C1 — Qualify current CI source.** Require owner-operated Source checks,
-  Foundation and dependency-audit acceptance for the published startup,
-  staged-index, ASR/UI fixture, workflow-consolidation and dependency corrections,
-  syntax/selector guards, portable and planner compiler-cache recovery, portable
-  environment fixtures and separate hosted/device scheduling. Qualify
-  producer/check overlap, TTS-only routing, complete lane cache-input closure,
-  separate build/check snapshots, coordinator-only fast bootstrap and exact-source
-  Foundation acceptance before release. Verify cache hits and rejection of invalid
-  artifacts. Verify that source builds use the checked ARM64 flags, retain static
-  CRT and reuse receipts for unchanged inputs. Compare cold, unchanged and edited
-  production builds on matching hosted images using [build timing](tools/ci/README.md#hosted-build-timing),
-  including cache transfer and storage costs. Measure ASR build timings with
-  Cargo and keep qualification-only modules out of ordinary service builds.
-  Preserve every selected analyzer, test, reference and integration verdict and
-  keep O3 Release builds non-incremental. Include fresh
-  advisory/yank checks for both Runner lockfiles and the exact distributed Prism
-  lockfile. Replay the pinned SDK archive with the patched tar parser and Unicode
-  16 collision checks. Verify
-  cold/hit/input-change paths, failed-regression recovery and independent push handoffs.
-  Verify per-test timing reports, shared UI font discovery, native process-tree
-  fixtures and concurrent/virtual-time broker controls in their owning lanes.
-  Compare source-selector setup, cache-input mutations, ASR attention and
-  ARM64 quantization references, concurrent TTS convolution, Unicode Find,
-  CPU replay identity controls and LoRA audit fixtures on matching hosted
-  images. Confirm the original selections, case matrices and verdicts.
-  Include first-failure termination and explicit pending selections for local
-  focused checks while preserving hosted ordinary-verdict coverage.
-  Follow the [startup preflight](tools/ci/README.md#action-dependency-pins) before
-  workflow changes and verify supported self-hosted runner versions.
-  Include the [failure audit and latest ten-run follow-up](docs/evidence/ci-failure-audit.md), exact-source
-  Release prerequisite/rerun admission, production-only lanes and same-run tool
-  reuse; unrestricted main-push verdicts with unchanged scoped selection;
-  immutable outgoing-tip push checks; public-input writer/identity handoff; and
-  narrow projection dependency builds. Local focused checks leave hosted gates
-  pending, including the historical linker-child identity that was not retained.
-  Qualify the final snapshot-config regression and complete push adapter, preparation
-  receipt/invalidation, packaged-shell and historical-tip/output-bound controls
-  in owning CI; local focused controls do not establish complete acceptance. Keep
-  helper preparation independent of redirected standard input and supervised in
-  Rust within its declared allowance; explicit preparation retains external
-  supervision. Qualify one-attempt full automatic preparation through an
-  independently provisioned prebuilt maintenance executable when the recovery
-  supervisor is unavailable or invalid: prerequisite/capability admission,
-  archived committed preparation, both receipt checks/invalidation, native
-  timeout and original-ref continuation within the original shared push allowance.
-  Qualify one-attempt automatic checker recovery through
-  the independently source/digest-bound native supervisor: missing/stale/corrupt
-  checker receipts, array-valued receipt-field rejection, unchanged fast path,
-  recovery-helper rejection, nonce-driven corrupted linked-output regeneration,
-  target-specific recompilation with dependency/library reuse, legacy-cache
-  compatibility without directory deletion or cache marking, offline incremental reuse,
-  failed-build receipt invalidation, process-tree teardown
-  and immutable-tip continuation within the original shared push allowance.
-  Qualify trusted candidate-root adapter controls for both cache actions and
-  source selection, including non-HEAD mutations and poisoned candidate fixtures;
-  assertions and support remain bound to committed checking policy. Qualify
-  failed-preparation receipt invalidation. Verify explicit target/output preparation
-  against inherited Cargo target overrides before claiming prepared-helper admission.
-  Include policy-only bootstrap closure, batched script scope/rejection controls
-  and source-language scan newline diagnostics in owning CI acceptance.
-  Qualify parallel formatter root/configuration/failure parity, managed AST
-  traversal and pinned linter archive cache-hit/poisoning controls.
-  Include portable maintenance consumer selection and budget/verdict fixtures,
-  complete pinned public-ABI source intake before downloads, formatter-config
-  and native-boundary Git-attribute push selection, and behavior-focused Clippy
-  policy. Qualify the push guard's WinRT and Win32 Energy Saver readings against
-  Windows Settings on battery and AC, including an unavailable pre-bootstrap
-  checker.
+- [ ] **C1 — Qualify current CI source.** Obtain owner-operated Source checks,
+  Foundation and dependency-audit verdicts against the exact published source.
+  Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
+  for routing, build and check reuse, push admission and publication prerequisites.
+  Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
+  and dependency/input mutation paths with fresh verdicts.
+  Keep the missing historical linker-child identity explicit.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check
   rules, preserve reviewed direct-main promotion without routine pull requests,
   and restrict session administration/check-issuer credentials. Local hooks alone
   cannot enforce remote acceptance; the current repository has no active rules.
   See the [concrete rule/process requirements](docs/evidence/ci-failure-audit.md#process-corrections-and-remaining-limits).
-- [ ] Qualify Runner's checked-tools producer, shared regression runner and
-  native-acceptance caches: cold build, exact hit and relevant-input invalidation,
-  fresh same-run packages, source/digest verification and every selected check.
 - [ ] Complete owning-lane compiler/analyzer and focused regression acceptance
   for centralized UI bounded reads, atomic settings publication and transcript
   insertion and popup shortcut ownership; speech synthesis object-only intake;
@@ -242,27 +193,8 @@ performance qualification and retain losing outcomes.
   process-tree regression still need compiled owning-lane verification, including
   cold Cargo host/target links; the local direct diagnostic compile/self-test and
   Windows process-identity control passed.
-- [ ] Complete owning-lane `source-checks` / `foundation` compiler, analyzer and
-  focused regression acceptance for the August–November 2026 screening controls
-  (`#8`, `#14`, `#45`–`#51` in the
-  [screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger)):
-  broker queue-wait closure/`poll_peek` abandonment and 864-interleaving scheduler
-  simulation, UI `50 ms` TCP
-  connect slices, `error_ui` frame-zero-clone copy action, Markdown prefix-layout
-  retention without in-process UI parsing, incremental `stream.rs` cursor,
-  cooperative `speech-tts` `CancelHook` entrypoints, `sampling.rs` `f64`/finite/greedy-argmax
-  fixes, hardened GGUF validation and scalar-boundary multibyte whitespace tokenization,
-  `bonsai-cpu-policy::context` itemized `SwiftExecutionShape` / `SwiftMemoryBreakdown`
-  and `Rotated4FittedValues` (`16,896` B/tok), and `tools/bonsai` `calibration_metrics`,
-  path-free `fitInputSha256` & omitted receipt paths, top-8 violation caps, single-pass
-  startup path/64-hex redaction, `<= 256`-byte JSON parse errors and `evidence-archive`
-  path guards. Audit `#1` (`ClampedL2`) is closed; pinned runtime/Runner source controls
-  (`#2`–`#7`, `#9`–`#13`, `#15`, `#19`–`#20`, `#22`, `#26`, `#28`, `#30`–`#34`, `#36`)
-  retain their compiled CI, actual-model and X1/X2 device gates below.
-- [ ] Qualify compiler-cache recovery after failed analyzers/tests, immutable
-  exact hits, cancelled/setup-failure skips and nonblocking optional saves.
-  Qualify same-run publication recovery from partial drafts and ambiguous API
-  responses, plus exact completed-release verification without writes; reject
+- [ ] Qualify same-run publication recovery from partial drafts and ambiguous API
+  responses, plus exact completed-release verification without writes. Reject
   changed source, tag, metadata or asset identities.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
   exact Prism crates run, Runner registry pins and exact-source Windows release.
@@ -285,6 +217,10 @@ performance qualification and retain losing outcomes.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
   automatic model/adapter/runtime setup, interruption/resume, corruption repair,
   pause/retry, disk/network/permission failures and independent speech retry.
+  In owning Foundation and clean-device checks, verify packaged GUI launch,
+  developer-console command access and mixed-version startup receipt fallback.
+  Confirm typed model/speech startup parity, malformed-receipt rejection and
+  updater Stop, queued approval and cleanup gating.
   Include the shared deadline through verified cache hits, hashing, recovery,
   publication and cleanup; the follow-up local check stopped before compilation.
   Qualify portable replacement's shared copy/hash/publication deadline and
@@ -316,11 +252,11 @@ performance qualification and retain losing outcomes.
 
 ### Actual-model acceptance
 
-- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, prepare a
+- [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, qualify the
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
-  with pinned runtime and model digests, strict Release analysis and production
-  linking. Prepare an exact-source producer and owner handoff for the bounded
-  `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
+  from Foundation's hosted preparation mode with pinned runtime and model digests,
+  strict Release analysis and production linking. Complete the same-run owner
+  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
   readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
   verified DaisyRose service separately. Qualify the recovery options under
   B25-1 before publishing the removal of the Swift publisher path.
@@ -1703,12 +1639,13 @@ Track remaining qualification, conditional candidates and housekeeping from the
 [screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger).
 Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 
-### CI and device qualification of landed screening controls
+### Qualification of landed screening controls
 
-- [ ] Complete owning hosted Source checks and Foundation verdicts for current
-  Runner and the pinned Prism source. Qualify the landed screening controls
-  under the [promotion criteria](docs/validation.md#promotion-criteria) and
-  keep each scoped device gate below.
+Hosted acceptance belongs to C1 for Runner and R2 for Prism. The
+[focused checks](docs/validation.md#focused-local-checks) enumerate the Runner
+controls for `#8`, `#14` and `#45`–`#51`. The promotion criteria and independent
+actual-model and X1/X2 gates apply in each owning section.
+
 - [ ] Qualify landed controls on actual weights and X1/X2 hardware within
   predeclared 5-to-15-minute AC/battery-logged allowances:
   - [ ] `#8`: Exercise live long-prefill HTTP Stop/disconnect,
