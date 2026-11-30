@@ -24,19 +24,27 @@ use serde_json::{Value, json};
 const FILE_LIMIT: u64 = 67_108_864;
 const EVALUATOR_LIMIT: u64 = 268_435_456;
 const CHECKED_BUILD_LIMIT: u64 = 4 * 1024 * 1024;
-const REVIEWED_COLLECTOR_REVISION: &str = "e065309cde711e9037a23ec30e3f6fa8cb712357";
-const REVIEWED_COLLECTOR: [(&str, &str); 3] = [
+const COLLECTOR_PATHS: [&str; 3] = [
+    "examples/cpu_candidate_check.rs",
+    "examples/cpu_bundle_check/collector.rs",
+    "examples/cpu_bundle_check/candidate_tests.rs",
+];
+const REVIEWED_COLLECTORS: [(&str, [&str; COLLECTOR_PATHS.len()]); 2] = [
     (
-        "examples/cpu_candidate_check.rs",
-        "1da5d162c9c2b11ac10b9d2cefde952622186aee",
+        "e065309cde711e9037a23ec30e3f6fa8cb712357",
+        [
+            "1da5d162c9c2b11ac10b9d2cefde952622186aee",
+            "69437afdfcb7037abc22b7fcecc7a00e63c1f98a",
+            "15a98973c81413e3950538f7d7903899e28d0328",
+        ],
     ),
     (
-        "examples/cpu_bundle_check/collector.rs",
-        "69437afdfcb7037abc22b7fcecc7a00e63c1f98a",
-    ),
-    (
-        "examples/cpu_bundle_check/candidate_tests.rs",
-        "15a98973c81413e3950538f7d7903899e28d0328",
+        "3121b2dd437bc037cdd8dde10d8d67a00622efab",
+        [
+            "6da322f4bf5edcab806b82c0f10868de199b30c4",
+            "a86dc5b8b94e453b4bc02564f33e1b030e61e874",
+            "bab5b4b07327276c88733f0f0be4a5603f5e71e1",
+        ],
     ),
 ];
 
@@ -86,6 +94,7 @@ struct SourceInputs {
     toolchain: String,
     inputs: BTreeMap<String, String>,
     helper_source_sha256: BTreeMap<String, String>,
+    reviewed_collector_revision: &'static str,
 }
 
 fn checked_build(bytes: &[u8]) -> Result<CheckedBuild> {
@@ -194,15 +203,21 @@ fn pinned_channel(root: &Path) -> Result<String> {
     Ok(format!("{channel}-{TARGET}"))
 }
 
+fn reviewed_collector_revision(blobs: &str) -> Result<&'static str> {
+    REVIEWED_COLLECTORS
+        .iter()
+        .find(|(_, expected)| blobs.lines().eq(*expected))
+        .map(|(revision, _)| *revision)
+        .ok_or_else(|| {
+            "Collector sources differ from the reviewed Bonsai 2.5 no-adapter protocol.".into()
+        })
+}
+
 fn source_inputs(root: &Path, revision: &str) -> Result<SourceInputs> {
     clean_source(root, revision)?;
-    let paths = REVIEWED_COLLECTOR.map(|(path, _)| format!("{revision}:{path}"));
-    require(
-        git(root, &["rev-parse", &paths[0], &paths[1], &paths[2]])?
-            .lines()
-            .eq(REVIEWED_COLLECTOR.map(|(_, id)| id)),
-        "Collector sources differ from the reviewed Bonsai 2.5 no-adapter protocol.",
-    )?;
+    let paths = COLLECTOR_PATHS.map(|path| format!("{revision}:{path}"));
+    let blobs = git(root, &["rev-parse", &paths[0], &paths[1], &paths[2]])?;
+    let reviewed_collector_revision = reviewed_collector_revision(&blobs)?;
     let toolchain = pinned_channel(root)?;
     let manifest = source_manifest(root, "Cargo.toml")?;
     let defaults = manifest
@@ -234,6 +249,7 @@ fn source_inputs(root: &Path, revision: &str) -> Result<SourceInputs> {
         toolchain,
         inputs,
         helper_source_sha256,
+        reviewed_collector_revision,
     })
 }
 
@@ -270,7 +286,7 @@ fn plan(value: Value) -> Result<Value> {
         "features": FEATURES,
         "checks": checks,
         "cargo_executed": false,
-        "reviewed_collector_revision": REVIEWED_COLLECTOR_REVISION
+        "reviewed_collector_revision": source.reviewed_collector_revision
     }))
 }
 
@@ -386,6 +402,24 @@ pub(in crate::cpu_evaluation) fn run(value: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_comparison_admits_only_complete_reviewed_collector_identities() -> Result<()> {
+        let [(original_revision, original), (current_revision, current)] = REVIEWED_COLLECTORS;
+        assert_eq!(
+            reviewed_collector_revision(&original.join("\n"))?,
+            original_revision
+        );
+        assert_eq!(
+            reviewed_collector_revision(&current.join("\n"))?,
+            current_revision
+        );
+        assert!(
+            reviewed_collector_revision(&[current[0], original[1], current[2]].join("\n")).is_err()
+        );
+        assert!(reviewed_collector_revision(&current[..2].join("\n")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn source_comparison_preparation_requires_an_explicit_current_workload() -> Result<()> {
