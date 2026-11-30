@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn capacity_projection_charges_affine_metadata_and_rollback_at_equal_occupancy() -> crate::Result<()>
+{
+    let projection =
+        |tokens| run(json!({"operation":"capacity-projection", "occupiedTokens":tokens}));
+    let report = projection(65_536)?;
+    assert_eq!(report["status"], "payload-projection-only");
+    assert_eq!(report["k4v4"]["oneCopyBytes"], 1_107_296_256_u64);
+    assert_eq!(report["k4v3"]["oneCopyBytes"], 973_078_528_u64);
+    let affine = &report["k4AffineV2Head256F32MinStep"];
+    assert_eq!(affine["bytesPerToken"], 13_056);
+    assert_eq!(affine["oneCopyBytes"], 855_638_016_u64);
+    assert_eq!(affine["twoCopyBytes"], 1_711_276_032_u64);
+    assert!(projection(0).is_err());
+    assert!(projection(MODEL_CONTEXT_TOKENS + 1).is_err());
+    Ok(())
+}
+
 fn fixture() -> crate::Result<(Value, Value)> {
     let prompts = [
         "Find the archive key.",

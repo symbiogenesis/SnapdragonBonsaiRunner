@@ -1,5 +1,8 @@
 //! Offline review of practical, selected-device compressed-KV comparisons.
 
+use bonsai_cpu_policy::context::{
+    MODEL_CONTEXT_TOKENS, RSQ4_KV_BYTES_PER_TOKEN, RSQ4K3V_KV_BYTES_PER_TOKEN,
+};
 use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,7 +10,12 @@ use serde_json::{Value, json};
 use crate::identity::{is_lower_hex, sha256};
 
 #[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "operation",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 enum Request {
     Plan {
         declaration: Declaration,
@@ -16,6 +24,36 @@ enum Request {
         declaration: Declaration,
         evidence: Box<Evidence>,
     },
+    CapacityProjection {
+        occupied_tokens: usize,
+    },
+}
+
+fn capacity_projection(occupied_tokens: usize) -> crate::Result<Value> {
+    const HEAD_RECORDS_PER_TOKEN: u64 = 16 * 4;
+    const V3_BYTES_PER_HEAD: u64 = 256 * 3 / 8 + 4;
+    const AFFINE_V2_BYTES_PER_HEAD: u64 = 256 * 2 / 8 + 2 * 4;
+    require(
+        (1..=MODEL_CONTEXT_TOKENS).contains(&occupied_tokens),
+        "Occupied tokens must be within the verified model context.",
+    )?;
+    let tokens = u64::try_from(occupied_tokens).map_err(|error| error.to_string())?;
+    let affine_v2 = RSQ4K3V_KV_BYTES_PER_TOKEN
+        - HEAD_RECORDS_PER_TOKEN * (V3_BYTES_PER_HEAD - AFFINE_V2_BYTES_PER_HEAD);
+    let account = |bytes_per_token| {
+        json!({
+            "bytesPerToken": bytes_per_token,
+            "oneCopyBytes": tokens * bytes_per_token,
+            "twoCopyBytes": 2 * tokens * bytes_per_token,
+        })
+    };
+    Ok(json!({
+        "status": "payload-projection-only",
+        "occupiedTokens": occupied_tokens,
+        "k4v4": account(RSQ4_KV_BYTES_PER_TOKEN),
+        "k4v3": account(RSQ4K3V_KV_BYTES_PER_TOKEN),
+        "k4AffineV2Head256F32MinStep": account(affine_v2),
+    }))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -419,7 +457,7 @@ fn review(declaration: &Declaration, evidence: &Evidence, plan: &Value) -> crate
     )
 }
 
-/// Freeze a practical three-prompt comparison or review its retained complete answers.
+/// Freeze or review a practical three-prompt comparison, or project packed payload bytes.
 ///
 /// This pure command never launches a model or enables a serving profile. The
 /// declaration must precede capture; its digest binds all identities and prompts.
@@ -443,6 +481,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
             let plan = policy(&declaration)?;
             review(&declaration, &evidence, &plan)
         }
+        Request::CapacityProjection { occupied_tokens } => capacity_projection(occupied_tokens),
     }
 }
 

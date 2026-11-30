@@ -183,6 +183,28 @@ other storage above. Increasing context still requires matching runtime,
 tokenizer, broker, capability/readiness and UI limits, supported request bounds
 and an exact-source verified runtime release.
 
+### Affine two-bit value capacity screen
+
+`bonsai-tools kv-promotion` accepts `{"operation":"capacity-projection","occupiedTokens":65536}`
+for offline payload accounting. It evaluates the same occupied tokens using
+K4/V4, K4/V3 and one proposed affine V2 record geometry. The proposed value
+record contains 256 two-bit codes and a binary32 minimum and step, giving 72
+bytes per value head. The 132-byte K4 key is unchanged. Across 16 attention layers
+and four KV heads the projected total is 13,056 bytes per token, including the
+affine metadata. The report includes a single cache and two full cache copies
+for a rollback case. It excludes checkpoint recurrence, tails, page tables,
+decoder scratch and runtime allocations. This geometry is an explicit planning
+assumption. [Upstream affine V2 prior art](https://github.com/PrismML-Eng/llama.cpp/pull/428),
+[upstream CPU/Vulkan draft](https://github.com/ggml-org/llama.cpp/pull/33243).
+
+Screen a codec only after K1, the K4/V3 gate and M3 show that V storage still limits
+usable capacity. Bind the format, range/rounding and transform identity to the
+runtime and checkpoint, then compare K4/V4 and K4/V3 controls at the same occupied
+context on X1 and X2. Measure scale storage, decoder scratch, full checkpoint
+peaks, Job commit, physical headroom and complete-request latency with matched
+power. Require held-out retrieval, instructions and prose, adapter behavior and
+complete-state restore before any profile is offered.
+
 ## Qualification contract
 
 Closed screening item **#1** (`ClampedL2`) retains Prism's `Q8_0` clipping/scale
