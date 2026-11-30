@@ -50,6 +50,62 @@ runtime, K4/V4 default or individual optimizations. The
 [X2 thread screen](#x2-cpu-thread-screen) instead compares publisher `4/4` and
 `6/6` thread budgets. Neither supplies a qualified CPU performance result.
 
+### CPU worker wait comparison
+
+Build two locked, checked native Windows ARM64 arms from the same Prism
+revision. The baseline adds `parallel-rows`. The candidate adds
+`experimental-early-row-park`, which enables `parallel-rows` and reduces the
+background workers' spin bound from 32,768 to 256 before parking. Both use the
+same dispatch generation, task claims, wakeup and shutdown handshakes and
+caller completion wait. Set the same explicit decode and prefill worker counts
+in both. Record the build feature sets and executable digests. Use the ordinary
+`parallel-rows` build for the released profile.
+
+For each family, declare the quiet and contended arms together. Pair each
+condition in both policy orders, with the same prompt, output limit and seed,
+graph, model, backend, KV codec and occupancy, tile and scratch reserve,
+adapter identity and scale, and warm-up and reuse policy. Use the same speech
+input, render/scroll actions, overlap window and contention process profile in
+the contended pairs. Confirm that speech and UI work actually overlaps the
+request, and record frame delays and speech underruns. Run only if the fixed
+work fits within the original aggregate device allowance, including setup,
+intake, both conditions, all power observations, cleanup and retention. Use
+prebuilt source-bound helpers and native Job supervision. Record AC, charge and
+battery saver when available before and after the overall workload and each
+arm. Missing or mismatched power conditions leave the timing unqualified.
+
+- Compare steady decode tokens per second using generation timestamps and
+  report p95 of adjacent generated-token gaps with the sample counts. Record
+  visible text-delivery gaps separately when text chunks contain multiple tokens
+  or token output is buffered. Include TTFT and complete-request wall time.
+- Run Stop at the same declared request phase and token boundary. Measure from
+  delivery of Stop to terminal outcome and to worker quiescence. Verify exact
+  committed checkpoint restoration and fresh continuation, including KV, GDN,
+  full convolution windows and logit bits.
+- Record inference Job user plus kernel CPU time over a fixed warmed idle
+  window. Report the start/end samples and elapsed window. Separate time after
+  the first idle window from dispatch-phase CPU consumption. Keep incomplete,
+  losing and infeasible outcomes with their conditions and cleanup state.
+- Run the worker dispatch/wakeup/parked-shutdown control and Prism's
+  `graph_parallel_rows_preserve_logits_checkpoints_and_recovery` for both
+  build profiles. Retain the model-free results separately from actual-model
+  state, cancellation and latency evidence.
+
+Attribute shared task claims in a separate profiling pass at the same task
+boundaries. Dispatches with at most one initial task per active worker avoid the
+shared claim counter. When dynamic dispatch is used, distinguish successful
+claims of remaining tasks from the terminal failed claim by each participating
+worker. Record claim-loop samples and wait/completion time before considering
+task granularity changes. If profiling identifies projection bandwidth as a
+limiter, run the existing `#24` crossover screen with `PRFM` enabled and
+disabled at identical arithmetic, projection shape and reduction order.
+
+The [current-source bundle evaluator](#current-source-comparison-admission)
+uses fixed collector digests and distinct source revisions. This comparison
+needs an owning capture that binds the two feature sets, generated-token and
+Stop timings, idle CPU and contention observations. Require the complete-state
+and matched-power gates on both families before changing the wait default.
+
 ## External layout and microkernel references
 
 The [packed-kernel source catalog](research-register.md#packed-projections-cpu-kernels-and-compression)
