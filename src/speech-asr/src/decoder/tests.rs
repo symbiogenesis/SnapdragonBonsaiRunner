@@ -130,15 +130,18 @@ fn rust_asr_decoder_fused_qk_normalization_and_rope_preserve_bits() -> io::Resul
             let weights = [vec![weights[0]; half], vec![weights[1]; half]].concat();
             let sin = [sin; 4];
             let cos = [cos; 4];
-            let error = super::normalize_and_rope_heads(
+            let result = super::normalize_and_rope_heads(
                 &mut values,
                 &weights,
                 &sin[..half],
                 &cos[..half],
                 c,
-            )
-            .expect_err("nonfinite RMS or rotation must fail");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            );
+            assert_eq!(
+                result.err().map(|error| error.kind()),
+                Some(io::ErrorKind::InvalidData),
+                "nonfinite RMS or rotation must fail"
+            );
         }
     }
     Ok(())
