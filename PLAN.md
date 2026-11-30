@@ -1299,6 +1299,10 @@ schedule calibration after native daily-use acceptance.
   and the current row. Check native NEON and portable fallback separately,
   including compiled parity and complete-model state. Compare matched X1 and
   X2 short and long requests with the default cache before release and repin.
+- [ ] Qualify Prism's shared packed-KV decode head schedule. Check that scratch
+  sizing and dispatch use the same head groups and order across worker counts,
+  including serial dispatch, and verify exact logits and state with native NEON
+  and the feature-disabled fallback before measuring complete requests.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1411,6 +1415,11 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify Prism's direct Vulkan logits readback (`902007f`): native Release
   analysis/linking, mapped-buffer and request failure controls, full-vocabulary
   bit parity and X1/X2 complete-request timings before release and repin.
+- [ ] Qualify Prism's capability-selected Vulkan pipeline cache on X1-85 and
+  X2-90. Confirm cold initialization and warm reuse on launches with persistent
+  cache storage, including portable integer dot and non-wave64 shader variants.
+  Verify stale and corrupt cache recovery, the explicit kernel-path contract,
+  and matched-power startup through authenticated readiness.
 - [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
   active Bonsai 2.5 profiles. Verify actual placement, admitted weights and
   scratch, complete logits/state, multi-rank adapters, fallback and cleanup.
@@ -1502,6 +1511,9 @@ schedule calibration after native daily-use acceptance.
   sibling reuse and complete metadata reservations; native/fallback controls,
   strict Release analysis/linking, signed execution, full-model state/adapters,
   cancellation/resources and matched complete-request benefit.
+  Include reuse of the admitted resident entries for FFN-chain accounting, with
+  failed preparation leaving evaluation flags and cache-hit counts unchanged on
+  signed v73/v81 paths.
 - [ ] Qualify persistent guarded-bridge session admission through the implemented
   explicit partial placement and whole-request reservation or a separately
   reviewed supported lifetime/fused design. Account for all prompt/output/attempted
