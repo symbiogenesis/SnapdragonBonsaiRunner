@@ -22,6 +22,39 @@ use std::{
 
 use crate::engine::{LinearProjection, WeightQuantization};
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectionPacking {
+    KQuant,
+    KQuantAndQ8,
+}
+
+impl ProjectionPacking {
+    fn repack(
+        self,
+        kind: u32,
+        bytes: &[u8],
+        input: usize,
+        output: usize,
+    ) -> Option<WeightQuantization> {
+        use bonsai_windows_process::quant_kernels;
+
+        if !quant_kernels::Arm64QuantCaps::detect().dotprod {
+            return None;
+        }
+        match kind {
+            8 if matches!(self, Self::KQuantAndQ8) => {
+                quant_kernels::repack_q8_0_8rows(bytes, input, output)
+                    .map(|bytes| WeightQuantization::RepackedQ8_0_8 { bytes })
+            }
+            12 => quant_kernels::repack_q4_k_8rows(bytes, input, output)
+                .map(|bytes| WeightQuantization::RepackedQ4K8 { bytes }),
+            14 => quant_kernels::repack_q6_k_8rows(bytes, input, output)
+                .map(|bytes| WeightQuantization::RepackedQ6K8 { bytes }),
+            _ => None,
+        }
+    }
+}
+
 const MAX_ITEMS: u64 = 131_072;
 const MAX_METADATA_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RETAINED_STRING_BYTES: usize = 64 * 1024 * 1024;
@@ -526,10 +559,17 @@ impl Weights {
         out_dim: usize,
         validate_threads: usize,
     ) -> io::Result<LinearProjection> {
-        if self.mapped.is_some() {
-            return self.projection_mapped(name, in_dim, out_dim, validate_threads);
+        if let Some(mapped) = &self.mapped {
+            return mapped_projection(
+                &self.tensors,
+                mapped,
+                name,
+                in_dim,
+                out_dim,
+                validate_threads,
+                None,
+            );
         }
-        let _ = validate_threads;
         let (ggml_type, bytes) = self.tensor_bytes(name, &[in_dim, out_dim])?;
         LinearProjection::new(
             name,
@@ -540,58 +580,31 @@ impl Weights {
         )
     }
 
-    pub(crate) fn projection_repacked_k_quant(
+    pub(crate) fn projection_repacked(
         &self,
         name: &str,
         in_dim: usize,
         out_dim: usize,
+        packing: ProjectionPacking,
     ) -> io::Result<LinearProjection> {
-        if let Some(mapped) = &self.mapped
-            && bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod
-            && in_dim > 0
-            && out_dim > 0
-            && in_dim.is_multiple_of(256)
-            && out_dim.is_multiple_of(8)
-            && let Some(tensor) = self.tensors.get(name)
-            && matches!(tensor.kind, 12 | 14)
-            && tensor.shape == [in_dim, out_dim]
-        {
-            let start = usize::try_from(tensor.offset).map_err(|_| invalid())?;
-            let end = start.checked_add(tensor.bytes).ok_or_else(invalid)?;
-            let bytes = mapped.as_slice().get(start..end).ok_or_else(invalid)?;
-            let weight = if tensor.kind == 12 {
-                bonsai_windows_process::quant_kernels::repack_q4_k_8rows(bytes, in_dim, out_dim)
-                    .map(|repacked| WeightQuantization::RepackedQ4K8 { bytes: repacked })
-            } else {
-                bonsai_windows_process::quant_kernels::repack_q6_k_8rows(bytes, in_dim, out_dim)
-                    .map(|repacked| WeightQuantization::RepackedQ6K8 { bytes: repacked })
-            };
-            if let Some(weight) = weight {
-                return LinearProjection::new(name, in_dim, out_dim, weight, None);
-            }
+        if let Some(mapped) = &self.mapped {
+            return mapped_projection(
+                &self.tensors,
+                mapped,
+                name,
+                in_dim,
+                out_dim,
+                1,
+                Some(packing),
+            );
         }
         let mut proj = self.projection(name, in_dim, out_dim)?;
-        proj.repack_q4_k_if_aligned();
-        proj.repack_q6_k_if_aligned();
+        if let Some((kind, bytes)) = proj.weight.packed_slice()
+            && let Some(weight) = packing.repack(kind, bytes, in_dim, out_dim)
+        {
+            proj.weight = weight;
+        }
         Ok(proj)
-    }
-
-    pub(crate) fn projection_mapped(
-        &self,
-        name: &str,
-        in_dim: usize,
-        out_dim: usize,
-        validate_threads: usize,
-    ) -> io::Result<LinearProjection> {
-        let mapped = self.mapped.as_ref().ok_or_else(invalid)?;
-        mapped_projection(
-            &self.tensors,
-            mapped,
-            name,
-            in_dim,
-            out_dim,
-            validate_threads,
-        )
     }
 }
 
@@ -619,12 +632,11 @@ impl MappedWeights {
         mapped_tensor_f32(&self.tensors, &self.mapped, name, shape, 1)
     }
 
-    pub(crate) fn projection_mapped(
+    pub(crate) fn projection_repacked(
         &self,
         name: &str,
         in_dim: usize,
         out_dim: usize,
-        validate_threads: usize,
     ) -> io::Result<LinearProjection> {
         mapped_projection(
             &self.tensors,
@@ -632,7 +644,8 @@ impl MappedWeights {
             name,
             in_dim,
             out_dim,
-            validate_threads,
+            1,
+            Some(ProjectionPacking::KQuantAndQ8),
         )
     }
 }
@@ -673,6 +686,7 @@ fn mapped_projection(
     in_dim: usize,
     out_dim: usize,
     validate_threads: usize,
+    packing: Option<ProjectionPacking>,
 ) -> io::Result<LinearProjection> {
     let tensor = tensors.get(name).ok_or_else(invalid)?;
     if tensor.shape != [in_dim, out_dim] {
@@ -681,6 +695,13 @@ fn mapped_projection(
     let start = usize::try_from(tensor.offset).map_err(|_| invalid())?;
     let end = start.checked_add(tensor.bytes).ok_or_else(invalid)?;
     let slice = crate::engine::MappedSlice::new(std::sync::Arc::clone(mapped), start, end)?;
+    // Each repacker validates every scale as it copies the blocks. Only the
+    // original mapped layout needs a separate packed validation pass.
+    if let Some(packing) = packing
+        && let Some(weight) = packing.repack(tensor.kind, slice.as_slice(), in_dim, out_dim)
+    {
+        return LinearProjection::new(name, in_dim, out_dim, weight, None);
+    }
     LinearProjection::new_with_threads(
         name,
         in_dim,
@@ -1157,6 +1178,80 @@ mod tests {
             let loaded = Weights::open(&file.0)?;
             assert!(loaded.projection("weight", width, 1).is_err());
             assert!(loaded.tensor_f32("weight", &[width, 1]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_projection_repack_preserves_bits_and_rejects_invalid_scales() -> io::Result<()> {
+        use bonsai_windows_process::quant_kernels::Arm64QuantCaps;
+
+        let dotprod = Arm64QuantCaps::detect().dotprod;
+        let packing = ProjectionPacking::KQuantAndQ8;
+        for (kind, scale_offset) in [(8, 0), (12, 2), (14, 208)] {
+            let (width, block_bytes) = packed_layout(kind)?;
+            let width_u64 = u64::try_from(width).map_err(|_| invalid())?;
+            let mut block = vec![1; block_bytes];
+            block[scale_offset..scale_offset + 2].copy_from_slice(&0x3c00_u16.to_le_bytes());
+            let aligned = block.repeat(8);
+            let good = fixture(&[("weight", &[width_u64, 8], kind, 0)], &aligned)?;
+            let loaded = Weights::open(&good.0)?;
+            let raw = loaded.projection("weight", width, 8)?;
+            let packed = loaded.projection_repacked("weight", width, 8, packing)?;
+            let retained = loaded.retain_mapped_view().ok_or_else(invalid)?;
+            let retained_packed = retained.projection_repacked("weight", width, 8)?;
+            let input = vec![0.375; width];
+            let expected: Vec<_> = raw
+                .forward_vec(&input, None)?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect();
+            for projection in [packed, retained_packed] {
+                assert_eq!(projection.weight.packed_slice().is_none(), dotprod);
+                let actual: Vec<_> = projection
+                    .forward_vec(&input, None)?
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+            assert!(
+                loaded
+                    .projection_repacked("weight", width, 7, packing)
+                    .is_err()
+            );
+            if kind == 8 {
+                let k_only =
+                    loaded.projection_repacked("weight", width, 8, ProjectionPacking::KQuant)?;
+                assert!(matches!(
+                    k_only.weight,
+                    WeightQuantization::MappedPacked { .. }
+                ));
+            }
+
+            let unaligned = fixture(
+                &[("weight", &[width_u64, 7], kind, 0)],
+                &aligned[..7 * block_bytes],
+            )?;
+            let fallback =
+                Weights::open(&unaligned.0)?.projection_repacked("weight", width, 7, packing)?;
+            assert!(matches!(
+                fallback.weight,
+                WeightQuantization::MappedPacked { .. }
+            ));
+
+            let mut invalid_payload = aligned;
+            let last_scale = 7 * block_bytes + scale_offset;
+            invalid_payload[last_scale..last_scale + 2].copy_from_slice(&0x7c00_u16.to_le_bytes());
+            let malformed = fixture(&[("weight", &[width_u64, 8], kind, 0)], &invalid_payload)?;
+            let malformed = Weights::open(&malformed.0)?;
+            assert!(
+                malformed
+                    .projection_repacked("weight", width, 8, packing)
+                    .is_err()
+            );
+            let retained = malformed.retain_mapped_view().ok_or_else(invalid)?;
+            assert!(retained.projection_repacked("weight", width, 8).is_err());
         }
         Ok(())
     }

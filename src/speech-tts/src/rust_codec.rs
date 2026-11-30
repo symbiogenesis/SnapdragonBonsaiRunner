@@ -30,7 +30,7 @@ use crate::{
         AttentiveStatPool, AudioMelConfig, EcapaSpeakerEncoder, MelSpectrogramExtractor,
         SeRes2NetBlock, SqueezeExcitation, TdnnConv1d,
     },
-    weights::{MappedWeights, Weights, parallel_build},
+    weights::{MappedWeights, ProjectionPacking, Weights, parallel_build},
 };
 
 trait CodecSource: Sync {
@@ -40,8 +40,12 @@ trait CodecSource: Sync {
     fn u32_array_meta(&self, key: &str) -> io::Result<Vec<u32>>;
     fn tensor_shape(&self, name: &str) -> io::Result<&[usize]>;
     fn tensor_f32(&self, name: &str, shape: &[usize]) -> io::Result<Vec<f32>>;
-    fn projection(&self, name: &str, in_dim: usize, out_dim: usize)
-    -> io::Result<LinearProjection>;
+    fn projection_repacked(
+        &self,
+        name: &str,
+        in_dim: usize,
+        out_dim: usize,
+    ) -> io::Result<LinearProjection>;
 }
 
 impl CodecSource for Weights {
@@ -69,13 +73,13 @@ impl CodecSource for Weights {
         Self::tensor_f32(self, name, shape)
     }
 
-    fn projection(
+    fn projection_repacked(
         &self,
         name: &str,
         in_dim: usize,
         out_dim: usize,
     ) -> io::Result<LinearProjection> {
-        Self::projection(self, name, in_dim, out_dim)
+        Self::projection_repacked(self, name, in_dim, out_dim, ProjectionPacking::KQuantAndQ8)
     }
 }
 
@@ -104,13 +108,13 @@ impl CodecSource for MappedWeights {
         Self::tensor_f32_mapped(self, name, shape)
     }
 
-    fn projection(
+    fn projection_repacked(
         &self,
         name: &str,
         in_dim: usize,
         out_dim: usize,
     ) -> io::Result<LinearProjection> {
-        Self::projection_mapped(self, name, in_dim, out_dim, 1)
+        Self::projection_repacked(self, name, in_dim, out_dim)
     }
 }
 
@@ -139,7 +143,7 @@ fn projection<S: CodecSource + ?Sized>(
     input: usize,
     output: usize,
 ) -> io::Result<LinearProjection> {
-    weights.projection(&format!("{name}.weight"), input, output)
+    weights.projection_repacked(&format!("{name}.weight"), input, output)
 }
 
 fn biased_projection<S: CodecSource + ?Sized>(
@@ -241,56 +245,6 @@ struct TransformerLayer {
     up: LinearProjection,
     down: LinearProjection,
     ffn_scale: Vec<f32>,
-}
-
-impl TransformerLayer {
-    fn repack_q4_k_if_aligned(&mut self) {
-        for proj in [
-            &mut self.q,
-            &mut self.k,
-            &mut self.v,
-            &mut self.output,
-            &mut self.up,
-            &mut self.down,
-        ] {
-            proj.repack_q4_k_if_aligned();
-        }
-        if let Some(gate) = &mut self.gate {
-            gate.repack_q4_k_if_aligned();
-        }
-    }
-
-    fn repack_q6_k_if_aligned(&mut self) {
-        for proj in [
-            &mut self.q,
-            &mut self.k,
-            &mut self.v,
-            &mut self.output,
-            &mut self.up,
-            &mut self.down,
-        ] {
-            proj.repack_q6_k_if_aligned();
-        }
-        if let Some(gate) = &mut self.gate {
-            gate.repack_q6_k_if_aligned();
-        }
-    }
-
-    fn repack_q8_0_if_aligned(&mut self) {
-        for proj in [
-            &mut self.q,
-            &mut self.k,
-            &mut self.v,
-            &mut self.output,
-            &mut self.up,
-            &mut self.down,
-        ] {
-            proj.repack_q8_0_if_aligned();
-        }
-        if let Some(gate) = &mut self.gate {
-            gate.repack_q8_0_if_aligned();
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -560,7 +514,7 @@ fn load_transformer_layer<S: CodecSource + ?Sized>(
     decoder: bool,
 ) -> io::Result<TransformerLayer> {
     let name = format!("{prefix}.blk.{index}");
-    let mut layer = TransformerLayer {
+    Ok(TransformerLayer {
         norm: weights.tensor_f32(&format!("{name}.attn_norm.weight"), &[hidden])?,
         norm_bias: if decoder {
             None
@@ -606,11 +560,7 @@ fn load_transformer_layer<S: CodecSource + ?Sized>(
         up: projection(weights, &format!("{name}.ffn_up"), hidden, intermediate)?,
         down: projection(weights, &format!("{name}.ffn_down"), intermediate, hidden)?,
         ffn_scale: weights.tensor_f32(&format!("{name}.ffn_scale"), &[hidden])?,
-    };
-    layer.repack_q4_k_if_aligned();
-    layer.repack_q6_k_if_aligned();
-    layer.repack_q8_0_if_aligned();
-    Ok(layer)
+    })
 }
 
 struct TransformerGeometry {
@@ -691,24 +641,18 @@ impl Transformer {
         if decoder {
             let latent = dimension(weights, &format!("{}.latent_dim", geom.metadata))?;
             let window = dimension(weights, &format!("{}.sliding_window", geom.metadata))?;
-            let mut input_proj = biased_projection(
+            let input_proj = biased_projection(
                 weights,
                 &format!("{}.input_proj", geom.prefix),
                 latent,
                 geom.hidden,
             )?;
-            input_proj.repack_q4_k_if_aligned();
-            input_proj.repack_q6_k_if_aligned();
-            input_proj.repack_q8_0_if_aligned();
-            let mut output_proj = biased_projection(
+            let output_proj = biased_projection(
                 weights,
                 &format!("{}.output_proj", geom.prefix),
                 geom.hidden,
                 latent,
             )?;
-            output_proj.repack_q4_k_if_aligned();
-            output_proj.repack_q6_k_if_aligned();
-            output_proj.repack_q8_0_if_aligned();
             Ok((
                 Some(input_proj),
                 Some(output_proj),
@@ -4072,6 +4016,25 @@ mod tests {
         Ok(())
     }
 
+    fn repack_test_layer(
+        layer: &mut super::TransformerLayer,
+        repack: fn(&mut super::LinearProjection),
+    ) {
+        for projection in [
+            &mut layer.q,
+            &mut layer.k,
+            &mut layer.v,
+            &mut layer.output,
+            &mut layer.up,
+            &mut layer.down,
+        ] {
+            repack(projection);
+        }
+        if let Some(gate) = &mut layer.gate {
+            repack(gate);
+        }
+    }
+
     #[test]
     fn mimi_transformer_repacks_aligned_q4_k_projections_with_parity() -> std::io::Result<()> {
         let make_q4_proj = |name: &str, in_dim: usize, out_dim: usize, seed: usize| {
@@ -4147,7 +4110,10 @@ mod tests {
             down: raw_layer.down.clone(),
             ffn_scale: raw_layer.ffn_scale.clone(),
         };
-        repacked_layer.repack_q4_k_if_aligned();
+        repack_test_layer(
+            &mut repacked_layer,
+            super::LinearProjection::repack_q4_k_if_aligned,
+        );
         if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
             for proj in [
                 &repacked_layer.q,
@@ -4278,7 +4244,10 @@ mod tests {
             down: raw_layer.down.clone(),
             ffn_scale: raw_layer.ffn_scale.clone(),
         };
-        repacked_layer.repack_q6_k_if_aligned();
+        repack_test_layer(
+            &mut repacked_layer,
+            super::LinearProjection::repack_q6_k_if_aligned,
+        );
         if bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod {
             for proj in [
                 &repacked_layer.q,
@@ -4926,7 +4895,7 @@ mod tests {
                     .ok_or_else(super::invalid)?;
                 Ok(vec![0.0_f32; len])
             }
-            fn projection(
+            fn projection_repacked(
                 &self,
                 _name: &str,
                 _in_dim: usize,
