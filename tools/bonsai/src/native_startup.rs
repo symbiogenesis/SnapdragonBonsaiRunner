@@ -40,12 +40,6 @@ fn text<'a>(value: &'a Value, key: &str) -> crate::Result<&'a str> {
         .ok_or_else(|| format!("Missing native startup field: {key}"))
 }
 
-fn bytes(value: &Value) -> crate::Result<u64> {
-    value["bytes"]
-        .as_u64()
-        .ok_or_else(|| "Missing pinned artifact length.".into())
-}
-
 fn external(path: &Path) -> crate::Result<()> {
     validate_external_path(path).map_err(|error| error.to_string())
 }
