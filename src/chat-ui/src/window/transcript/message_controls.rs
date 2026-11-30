@@ -146,7 +146,7 @@ impl Message {
                     .min_size(egui::Vec2::splat(MESSAGE_ACTION_SIZE))
                     .corner_radius(8)
                     .tooltip("Copy message")
-                    .show(ui, || self.body.clone());
+                    .show(ui, || self.body.as_str().to_owned());
                 if self.role == Role::Assistant
                     && self.speaker(
                         ui,

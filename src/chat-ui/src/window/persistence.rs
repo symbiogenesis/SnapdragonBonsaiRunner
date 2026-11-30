@@ -1859,8 +1859,8 @@ mod tests {
         assert!(latest[0].content.as_ref() == large_prompt);
         assert!(latest[1].content.as_ref() == large_response);
         assert!(latest[1].reasoning_content.as_deref() == Some(large_reasoning.as_str()));
-        assert!(restored.transcript.messages[0].body == large_prompt);
-        assert!(restored.transcript.messages[1].body == large_response);
+        assert!(restored.transcript.messages[0].body.as_str() == large_prompt);
+        assert!(restored.transcript.messages[1].body.as_str() == large_response);
         assert!(restored.transcript.messages[1].reasoning() == large_reasoning);
         assert!(!restored.model.is_generating());
         drop(restored);
@@ -2283,7 +2283,10 @@ mod tests {
         assert_eq!(restored.draft_attachments, vec![draft_text]);
         assert_eq!(restored.committed.len(), 2);
         assert_eq!(restored.committed[0].images.as_ref(), wire_images.as_ref());
-        assert_eq!(restored.transcript.messages[0].body, "Analyze these");
+        assert_eq!(
+            restored.transcript.messages[0].body.as_str(),
+            "Analyze these"
+        );
         assert_eq!(restored.transcript.messages[0].attachments, attachments);
         assert_eq!(
             restored.transcript.messages[0].committed_index(&restored.committed),
@@ -2493,7 +2496,7 @@ mod tests {
             .messages
             .last()
             .ok_or_else(|| io::Error::other("missing stitched partial answer"))?;
-        assert_eq!(last.body, "Segment one. Segment two.");
+        assert_eq!(last.body.as_str(), "Segment one. Segment two.");
         assert!(last.interrupted);
         assert!(last.can_continue(&recovered.committed));
         Ok(())

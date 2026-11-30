@@ -239,7 +239,10 @@ fn background_disconnect_cleans_up_the_owner_and_preserves_browsed_content() {
     assert_eq!(state.model, ModelLifecycle::Unavailable);
     assert_eq!(state.input, "Browsing draft 🌱");
     assert!(state.warning);
-    assert_eq!(state.transcript.messages[0].body, "Existing browsed answer");
+    assert_eq!(
+        state.transcript.messages[0].body.as_str(),
+        "Existing browsed answer"
+    );
     state.switch_conversation(owner);
     assert_eq!(state.transcript.messages.len(), 1);
     assert_eq!(state.input, "Owner's next draft");

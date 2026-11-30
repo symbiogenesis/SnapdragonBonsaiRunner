@@ -279,7 +279,9 @@ pub(super) struct Message {
     #[serde(skip)]
     pub(super) id: u64,
     pub(super) role: Role,
-    pub(super) body: String,
+    // Recovery jobs share existing text. Appending detaches only the field
+    // being changed when a snapshot still owns its previous value.
+    pub(super) body: Arc<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<crate::attachment_import::Attachment>,
     #[serde(default)]
@@ -298,7 +300,7 @@ pub(super) struct Message {
     body_revision: u64,
     #[serde(skip)]
     content_epoch: u64,
-    reasoning: String,
+    reasoning: Arc<String>,
     #[serde(skip)]
     pending: bool,
     #[serde(skip)]
@@ -368,7 +370,7 @@ const fn is_false(value: &bool) -> bool {
 #[derive(serde::Serialize)]
 pub(super) struct SerializedMessage {
     role: Role,
-    body: String,
+    body: Arc<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<crate::attachment_import::Attachment>,
     history_index: Option<usize>,
@@ -380,7 +382,7 @@ pub(super) struct SerializedMessage {
     interrupted: bool,
     #[serde(skip_serializing_if = "is_false")]
     token_limit: bool,
-    reasoning: String,
+    reasoning: Arc<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -455,14 +457,14 @@ impl Transcript {
                 .iter()
                 .map(|message| SerializedMessage {
                     role: message.role,
-                    body: message.body.clone(),
+                    body: Arc::clone(&message.body),
                     attachments: message.attachments.clone(),
                     history_index: message.history_index,
                     turn_prefix: message.turn_prefix,
                     retry_prefix: message.retry_prefix,
                     interrupted: message.interrupted,
                     token_limit: message.token_limit,
-                    reasoning: message.reasoning.clone(),
+                    reasoning: Arc::clone(&message.reasoning),
                 })
                 .collect(),
         }
@@ -515,7 +517,7 @@ impl Transcript {
                 Message {
                     id: 0,
                     role: loose.role,
-                    body: loose.body,
+                    body: Arc::new(loose.body),
                     attachments,
                     history_index: loose.history_index,
                     turn_prefix: loose.turn_prefix,
@@ -524,7 +526,7 @@ impl Transcript {
                     token_limit: loose.token_limit,
                     body_revision: 0,
                     content_epoch: 0,
-                    reasoning: loose.reasoning,
+                    reasoning: Arc::new(loose.reasoning),
                     pending: false,
                     show_reasoning: false,
                     cache: None,
@@ -645,7 +647,7 @@ impl Transcript {
         self.messages.push(Message {
             id: self.next_id,
             role,
-            body,
+            body: Arc::new(body),
             attachments,
             history_index: None,
             turn_prefix: None,
@@ -654,7 +656,7 @@ impl Transcript {
             token_limit: false,
             body_revision: 0,
             content_epoch: 0,
-            reasoning: String::new(),
+            reasoning: Arc::default(),
             pending: role == Role::Assistant,
             show_reasoning: false,
             cache: None,
@@ -694,13 +696,11 @@ impl Transcript {
             self.structural_revision = self.structural_revision.wrapping_add(1);
             self.search.replaced(message.id);
             self.text_bytes = self.text_bytes.saturating_sub(message.text_bytes());
-            text.clone_into(&mut message.body);
+            replace_shared_text(&mut message.body, text);
             message.body_revision = message.body_revision.wrapping_add(1);
             message.content_epoch = message.content_epoch.wrapping_add(1);
             message.svg_cursor.reset();
-            reasoning
-                .unwrap_or_default()
-                .clone_into(&mut message.reasoning);
+            replace_shared_text(&mut message.reasoning, reasoning.unwrap_or_default());
             self.text_bytes = self.text_bytes.saturating_add(message.text_bytes());
             message.cache = None;
         }
@@ -712,17 +712,16 @@ impl Transcript {
         if !reasoning {
             self.search.appended();
         }
-        if let Some(message) = self.messages.last_mut()
+        if !text.is_empty()
+            && let Some(message) = self.messages.last_mut()
             && message.role == Role::Assistant
         {
             if reasoning {
-                message.reasoning.push_str(text);
+                append_shared_text(&mut message.reasoning, text);
             } else {
-                message.body.push_str(text);
-                if !text.is_empty() {
-                    self.history_revision = self.history_revision.wrapping_add(1);
-                    message.body_revision = message.body_revision.wrapping_add(1);
-                }
+                append_shared_text(&mut message.body, text);
+                self.history_revision = self.history_revision.wrapping_add(1);
+                message.body_revision = message.body_revision.wrapping_add(1);
             }
             self.text_bytes = self.text_bytes.saturating_add(text.len());
             // Layout keys track answer revisions and reasoning lengths independently.
@@ -991,6 +990,28 @@ impl Transcript {
     }
 }
 
+fn append_shared_text(destination: &mut Arc<String>, suffix: &str) {
+    if let Some(text) = Arc::get_mut(destination) {
+        text.push_str(suffix);
+    } else {
+        // Allocate space for the suffix up front so detaching a live snapshot
+        // copies the existing text once even when the buffer was full.
+        let mut text =
+            String::with_capacity(destination.capacity().max(destination.len() + suffix.len()));
+        text.push_str(destination);
+        text.push_str(suffix);
+        *destination = Arc::new(text);
+    }
+}
+
+fn replace_shared_text(destination: &mut Arc<String>, replacement: &str) {
+    if let Some(text) = Arc::get_mut(destination) {
+        replacement.clone_into(text);
+    } else {
+        *destination = Arc::new(replacement.to_owned());
+    }
+}
+
 // Live trimming preserves the trailing two cards. A full-size draft plus a
 // response bounded by the client body limit can exceed the ordinary text cap.
 const fn saved_text_fits(bytes: usize, messages: usize) -> bool {
@@ -1021,7 +1042,7 @@ pub(super) fn valid_attachments(attachments: &[crate::attachment_import::Attachm
 }
 
 impl Message {
-    const fn text_bytes(&self) -> usize {
+    fn text_bytes(&self) -> usize {
         self.body.len().saturating_add(self.reasoning.len())
     }
 
@@ -2321,6 +2342,39 @@ mod persistence_tests {
     use super::*;
 
     #[test]
+    fn recovery_snapshot_shares_text_and_keeps_queued_revision() -> Result<(), serde_json::Error> {
+        let mut transcript = Transcript::default();
+        transcript.push(Role::User, "Prompt 界".to_owned());
+        transcript.push(Role::Assistant, "Answer 🌱".to_owned());
+        transcript.append("Thinking", true);
+
+        let queued = transcript.serialized_snapshot();
+        for (message, saved) in transcript.messages.iter().zip(&queued.messages) {
+            assert!(Arc::ptr_eq(&message.body, &saved.body));
+            assert!(Arc::ptr_eq(&message.reasoning, &saved.reasoning));
+        }
+        let before = serde_json::to_vec(&transcript)?;
+        transcript.append(" more", false);
+        transcript.append(" more", true);
+        let extended = transcript.serialized_snapshot();
+        assert!(Arc::ptr_eq(
+            &queued.messages[0].body,
+            &extended.messages[0].body
+        ));
+        assert_eq!(extended.messages[1].body.as_str(), "Answer 🌱 more");
+        assert_eq!(extended.messages[1].reasoning.as_str(), "Thinking more");
+
+        transcript.replace_response("Revised answer", Some("Revised thinking"));
+        assert_eq!(extended.messages[1].body.as_str(), "Answer 🌱 more");
+        assert_eq!(extended.messages[1].reasoning.as_str(), "Thinking more");
+        assert_eq!(serde_json::to_vec(&queued)?, before);
+        let restored: Transcript = serde_json::from_slice(&before)?;
+        assert_eq!(restored.messages[1].body.as_str(), "Answer 🌱");
+        assert_eq!(restored.messages[1].reasoning(), "Thinking");
+        Ok(())
+    }
+
+    #[test]
     fn restored_transcript_retains_text_without_layout_or_pending_generation()
     -> Result<(), serde_json::Error> {
         let mut transcript = Transcript::default();
@@ -2330,7 +2384,7 @@ mod persistence_tests {
         let bytes = serde_json::to_vec(&transcript)?;
         let mut restored: Transcript = serde_json::from_slice(&bytes)?;
         assert_eq!(restored.plain_text(), transcript.plain_text());
-        assert_eq!(restored.messages[1].reasoning, "Retained reasoning");
+        assert_eq!(restored.messages[1].reasoning(), "Retained reasoning");
         assert!(!restored.messages[1].pending);
         assert!(
             restored

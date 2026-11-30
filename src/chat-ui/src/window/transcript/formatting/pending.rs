@@ -1090,7 +1090,7 @@ mod tests {
                     "Heading 界\n\nA bold answer 🌱."
                 })
             );
-            assert_eq!(message.body, source);
+            assert_eq!(message.body.as_str(), source);
             assert_eq!(message.markdown.failed(), failed);
             assert!(!chat.state().markdown_preparing(&context));
             if !failed {

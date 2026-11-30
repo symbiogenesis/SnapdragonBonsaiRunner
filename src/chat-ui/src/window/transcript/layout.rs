@@ -699,7 +699,7 @@ mod tests {
         let mut chat = harness();
         settle(&mut chat, 5);
         let message = &mut chat.state_mut().transcript.messages[10];
-        message.body.push_str(" Unicode 界 needle 🌱");
+        std::sync::Arc::make_mut(&mut message.body).push_str(" Unicode 界 needle 🌱");
         message.body_revision += 1;
         chat.state_mut().transcript.search.invalidate();
         chat.state_mut().transcript.open_find_with_query("needle");
@@ -738,7 +738,10 @@ mod tests {
         let mut chat = harness();
         chat.set_size(egui::vec2(640.0, 8000.0));
         settle(&mut chat, 5);
-        let body = chat.state().transcript.messages[10].body.clone();
+        let body = chat.state().transcript.messages[10]
+            .body
+            .as_str()
+            .to_owned();
         let label = chat.get_by_label(&body).rect();
         let start = label.left_top() + egui::vec2(3.0, 8.0);
         let end = label.left_top() + egui::vec2(130.0, 8.0);
@@ -807,10 +810,10 @@ mod tests {
         let mut chat = harness();
         settle(&mut chat, 5);
         let message = &mut chat.state_mut().transcript.messages[10];
-        message.body = format!(
+        message.body = std::sync::Arc::new(format!(
             "{}needle",
             "Long Unicode 界 paragraph with wrapping words.\n".repeat(80)
-        );
+        ));
         message.body_revision += 1;
         chat.state_mut().transcript.search.invalidate();
         chat.state_mut().transcript.open_find_with_query("needle");
