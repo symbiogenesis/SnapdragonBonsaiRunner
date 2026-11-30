@@ -4,7 +4,7 @@ use crate::launch_policy::{ModelArtifact, reference_pins};
 use bonsai_artifacts::{ChunkedFileSpec, RuntimeSpec, VerifiedFile, VerifiedRuntime};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub use bonsai_artifacts::ArtifactError;
@@ -23,8 +23,8 @@ pub(crate) fn default_chunk_workers() -> usize {
     }
 }
 
-/// Verify an artifact against its exact byte length and SHA-256, using parallel
-/// chunked verification when a complete chunk manifest is provided.
+/// Verify an artifact against its exact byte length and SHA-256, checking peer
+/// cancellation in whole-file and manifest-backed hashing.
 pub(crate) fn verify_file_with_optional_chunks(
     path: &Path,
     bytes: u64,
@@ -32,6 +32,7 @@ pub(crate) fn verify_file_with_optional_chunks(
     chunk_bytes: Option<usize>,
     chunk_sha256s: Option<&[String]>,
     workers: usize,
+    cancel: &AtomicBool,
 ) -> Result<VerifiedFile, ArtifactError> {
     match (chunk_bytes, chunk_sha256s) {
         (Some(chunk_bytes), Some(chunk_sha256s)) => {
@@ -42,9 +43,15 @@ pub(crate) fn verify_file_with_optional_chunks(
                 chunk_bytes,
                 chunk_sha256s: chunk_sha256s.to_vec(),
             };
-            VerifiedFile::verify_chunked_with(&spec, workers, &AtomicBool::new(false))
+            VerifiedFile::verify_chunked_with(&spec, workers, cancel)
         }
-        (None, None) => VerifiedFile::verify(path, bytes, sha256),
+        (None, None) => VerifiedFile::verify_with(path, bytes, sha256, || {
+            if cancel.load(Ordering::Acquire) {
+                Err(ArtifactError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }),
         (Some(_), None) | (None, Some(_)) => Err(ArtifactError::Configuration),
     }
 }
@@ -152,6 +159,7 @@ impl VerifiedArtifacts {
         data: &Path,
         variant: bonsai_cpu_policy::NariqVariant,
         workers: usize,
+        cancel: &AtomicBool,
     ) -> Result<Self, ArtifactError> {
         use std::io::Write as _;
         let artifact = bonsai_cpu_policy::nariq_model_artifact(data, variant)
@@ -163,8 +171,12 @@ impl VerifiedArtifacts {
             artifact.chunk_bytes,
             artifact.chunk_sha256s.as_deref(),
             workers,
+            cancel,
         )
         .inspect_err(|error| {
+            if *error == ArtifactError::Cancelled {
+                return;
+            }
             let mut err = std::io::stderr().lock();
             let _ = writeln!(
                 err,
@@ -188,6 +200,7 @@ impl VerifiedArtifacts {
         data: &Path,
         variant: bonsai_cpu_policy::Bonsai25Variant,
         workers: usize,
+        cancel: &AtomicBool,
     ) -> Result<Self, ArtifactError> {
         use std::io::Write as _;
         let artifact = bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
@@ -199,8 +212,12 @@ impl VerifiedArtifacts {
             artifact.chunk_bytes,
             artifact.chunk_sha256s.as_deref(),
             workers,
+            cancel,
         )
         .inspect_err(|error| {
+            if *error == ArtifactError::Cancelled {
+                return;
+            }
             let mut err = std::io::stderr().lock();
             let _ = writeln!(
                 err,
@@ -236,6 +253,7 @@ impl VerifiedArtifacts {
             chunk_bytes,
             chunk_sha256s,
             default_chunk_workers(),
+            &AtomicBool::new(false),
         )
         .inspect_err(|error| {
             // Only fixed classifications enter stderr; paths, file contents
@@ -345,8 +363,14 @@ mod tests {
         // Identity proves the verifier opened the model without first requiring a
         // reference archive or installed runtime tree.
         assert_eq!(
-            VerifiedArtifacts::verify_bonsai25_model(data, variant, 1).err(),
+            VerifiedArtifacts::verify_bonsai25_model(data, variant, 1, &AtomicBool::new(false))
+                .err(),
             Some(ArtifactError::Identity)
+        );
+        assert_eq!(
+            VerifiedArtifacts::verify_bonsai25_model(data, variant, 1, &AtomicBool::new(true))
+                .err(),
+            Some(ArtifactError::Cancelled)
         );
         assert!(!data.join("downloads").exists());
         Ok(())
@@ -455,6 +479,20 @@ mod tests {
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         drop(whole_guard);
 
+        assert_eq!(
+            verify_file_with_optional_chunks(
+                &model_path,
+                bytes_u64,
+                &whole_sha256,
+                Some(chunk_bytes),
+                Some(&chunk_sha256s),
+                default_chunk_workers(),
+                &AtomicBool::new(true),
+            )
+            .err(),
+            Some(ArtifactError::Cancelled)
+        );
+
         // 1-byte corruption in chunk 0, chunk 1, and final tail chunk must fail with Identity.
         let toggle_byte = |offset: usize| -> std::io::Result<()> {
             use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -526,6 +564,7 @@ mod tests {
                 Some(chunk_bytes),
                 None,
                 default_chunk_workers(),
+                &AtomicBool::new(false),
             )
             .err(),
             Some(ArtifactError::Configuration)
@@ -538,6 +577,7 @@ mod tests {
                 None,
                 Some(&chunk_sha256s),
                 default_chunk_workers(),
+                &AtomicBool::new(false),
             )
             .err(),
             Some(ArtifactError::Configuration)

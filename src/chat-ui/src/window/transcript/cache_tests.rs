@@ -30,6 +30,44 @@ fn layout_counts(transcript: &Transcript) -> Vec<usize> {
 }
 
 #[test]
+fn find_offset_segment_boundary_matches_mapped_and_unmapped_blocks() {
+    Harness::builder()
+        .with_context_setup(|context| {
+            crate::window::appearance::configure_fonts(context);
+            context.add_font_provider(crate::window::test_font_provider());
+        })
+        .build_ui(|ui| {
+            let body = ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap("界".to_owned(), egui::FontId::default(), Color32::WHITE)
+            });
+            let text = |source_map| {
+                CachedSegment::Text(TextSegmentCache {
+                    body: Arc::clone(&body),
+                    code_panels: Arc::default(),
+                    source_map,
+                    underline: Vec::new(),
+                    chunk_digest: None,
+                })
+            };
+            let segments = [
+                text(Arc::default()),
+                text(formatting::SourceMap::verbatim(10..13, 3)),
+                CachedSegment::GeneratingImage {
+                    card_size: egui::vec2(160.0, 120.0),
+                },
+                text(formatting::SourceMap::verbatim(20..23, 3)),
+                text(Arc::default()),
+            ];
+            for (offset, first) in [(0, 0), (9, 0), (10, 1), (19, 1), (20, 3), (23, 3)] {
+                assert_eq!(first_offset_segment(&segments, offset), first);
+            }
+            assert_eq!(first_offset_segment(&segments[4..], 23), 0);
+            assert_eq!(first_offset_segment(&[], 0), 0);
+        })
+        .run();
+}
+
+#[test]
 fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Result<()> {
     use crate::window::appearance;
     appearance::prepare_fonts();

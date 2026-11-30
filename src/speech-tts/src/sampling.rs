@@ -40,9 +40,9 @@ pub(super) struct SampleTopKPParams {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct TokenProb {
+struct TokenWeight {
     id: usize,
-    prob: f64,
+    weight: f64,
 }
 
 /// Select the deterministic finite maximum token index (`None` on empty,
@@ -357,7 +357,7 @@ fn msvc_nth_element<T: Copy, F: Fn(T, T) -> bool>(mut slice: &mut [T], mut nth: 
 pub(crate) struct SamplerScratch {
     seen: Vec<u8>,
     top_k: Vec<f32>,
-    top_p: Vec<TokenProb>,
+    distribution: Vec<TokenWeight>,
 }
 
 impl SamplerScratch {
@@ -366,7 +366,7 @@ impl SamplerScratch {
         Self {
             seen: vec![0; vocab],
             top_k: Vec::with_capacity(vocab),
-            top_p: Vec::with_capacity(vocab),
+            distribution: Vec::with_capacity(vocab),
         }
     }
 
@@ -374,12 +374,12 @@ impl SamplerScratch {
     pub(crate) fn clear(&mut self) {
         self.seen.clear();
         self.top_k.clear();
-        self.top_p.clear();
+        self.distribution.clear();
     }
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.seen.is_empty() && self.top_k.is_empty() && self.top_p.is_empty()
+        self.seen.is_empty() && self.top_k.is_empty() && self.distribution.is_empty()
     }
 
     #[cfg(test)]
@@ -426,7 +426,7 @@ fn top_p_mask_with_temperature_into(
     logits: &mut [f32],
     top_p: f32,
     temperature: f32,
-    sorted_buf: &mut Vec<TokenProb>,
+    sorted_buf: &mut Vec<TokenWeight>,
 ) {
     if !(top_p > 0.0 && top_p < 1.0)
         || !(temperature.is_finite() && temperature > 0.0)
@@ -449,32 +449,33 @@ fn top_p_mask_with_temperature_into(
     let max_f64 = f64::from(max_logit);
     let temp_f64 = f64::from(temperature);
     let mut sum_exp = 0.0_f64;
-    for &logit in logits.iter() {
+    sorted_buf.clear();
+    for (id, &logit) in logits.iter().enumerate() {
         if logit == f32::NEG_INFINITY {
             continue;
         }
         let diff = (f64::from(logit) - max_f64) / temp_f64;
-        sum_exp += diff.exp();
+        let weight = diff.exp();
+        sum_exp += weight;
+        // Entries at or above the cutoff have a strictly positive weight.
+        let weight = if diff >= -16.0_f64 { weight } else { 0.0 };
+        sorted_buf.push(TokenWeight { id, weight });
     }
     if !sum_exp.is_finite() || sum_exp <= 0.0 {
         return;
     }
     let inv_sum = 1.0_f64 / sum_exp;
-    sorted_buf.clear();
-    for (id, logit) in logits.iter_mut().enumerate() {
-        if *logit == f32::NEG_INFINITY {
-            continue;
-        }
-        let diff = (f64::from(*logit) - max_f64) / temp_f64;
-        if diff >= -16.0_f64 {
-            let prob = diff.exp() * inv_sum;
-            sorted_buf.push(TokenProb { id, prob });
+    sorted_buf.retain_mut(|candidate| {
+        if candidate.weight > 0.0 {
+            candidate.weight *= inv_sum;
+            true
         } else {
-            *logit = f32::NEG_INFINITY;
+            logits[candidate.id] = f32::NEG_INFINITY;
+            false
         }
-    }
+    });
     if !sorted_buf.is_empty() {
-        msvc_sort(sorted_buf, |a, b| a.prob > b.prob);
+        msvc_sort(sorted_buf, |a, b| a.weight > b.weight);
         let mut cum = 0.0_f64;
         let top_p_f64 = f64::from(top_p);
         for (index, candidate) in sorted_buf.iter().enumerate() {
@@ -484,7 +485,7 @@ fn top_p_mask_with_temperature_into(
             {
                 *slot = f32::NEG_INFINITY;
             }
-            cum += candidate.prob;
+            cum += candidate.weight;
         }
     }
 }
@@ -519,7 +520,7 @@ pub(crate) fn sample_top_k_p_with_scratch(
         history,
         &mut scratch.seen,
         &mut scratch.top_k,
-        &mut scratch.top_p,
+        &mut scratch.distribution,
         dump_u_out,
     )
 }
@@ -554,14 +555,14 @@ pub(super) fn sample_top_k_p(
     dump_u_out: Option<&mut f32>,
 ) -> Option<usize> {
     let mut top_k_buf = Vec::new();
-    let mut top_p_buf = Vec::new();
+    let mut distribution = Vec::new();
     sample_top_k_p_inner(
         logits,
         params,
         history,
         seen,
         &mut top_k_buf,
-        &mut top_p_buf,
+        &mut distribution,
         dump_u_out,
     )
 }
@@ -572,7 +573,7 @@ fn sample_top_k_p_inner(
     history: &[i32],
     seen: &mut [u8],
     top_k_buf: &mut Vec<f32>,
-    top_p_buf: &mut Vec<TokenProb>,
+    distribution: &mut Vec<TokenWeight>,
     dump_u_out: Option<&mut f32>,
 ) -> Option<usize> {
     if logits.is_empty()
@@ -603,7 +604,7 @@ fn sample_top_k_p_inner(
         return Some(choice);
     }
     top_k_mask_with_scratch(logits, params.top_k, top_k_buf);
-    top_p_mask_with_temperature_into(logits, params.top_p, params.temperature, top_p_buf);
+    top_p_mask_with_temperature_into(logits, params.top_p, params.temperature, distribution);
 
     let mut max_val = f32::NEG_INFINITY;
     for &logit in logits.iter() {
@@ -620,14 +621,15 @@ fn sample_top_k_p_inner(
     let max_f64 = f64::from(max_val);
     let temp_f64 = f64::from(params.temperature);
     let mut sum = 0.0_f64;
-    let mut last_valid = None;
-    for (index, &logit) in logits.iter().enumerate() {
+    distribution.clear();
+    for (id, &logit) in logits.iter().enumerate() {
         if logit == f32::NEG_INFINITY {
             continue;
         }
         let prob = ((f64::from(logit) - max_f64) / temp_f64).exp();
         sum += prob;
-        last_valid = Some(index);
+        // The total and the draw use the same sequential prefixes in token order.
+        distribution.push(TokenWeight { id, weight: sum });
     }
     if !sum.is_finite() || sum <= 0.0 {
         return None;
@@ -637,17 +639,11 @@ fn sample_top_k_p_inner(
         *dump = u;
     }
     let r = f64::from(u) * sum;
-    let mut acc = 0.0_f64;
-    for (index, &logit) in logits.iter().enumerate() {
-        if logit == f32::NEG_INFINITY {
-            continue;
-        }
-        acc += ((f64::from(logit) - max_f64) / temp_f64).exp();
-        if acc >= r {
-            return Some(index);
-        }
-    }
-    last_valid
+    let index = distribution.partition_point(|candidate| candidate.weight < r);
+    distribution
+        .get(index)
+        .or(distribution.last())
+        .map(|candidate| candidate.id)
 }
 
 #[cfg(test)]
@@ -657,9 +653,9 @@ mod tests {
         reason = "Exact zero, infinity and integral results describe the pinned sampler contract."
     )]
     use super::{
-        REPETITION_PENALTY_WINDOW, SampleTopKPParams, TokenProb, greedy_argmax, msvc_sort,
-        repetition_penalty, sample_top_k_p, suppress, top_k_mask, top_p_mask,
-        top_p_mask_with_temperature,
+        REPETITION_PENALTY_WINDOW, SampleTopKPParams, SamplerScratch, TokenWeight, greedy_argmax,
+        msvc_sort, repetition_penalty, sample_top_k_p, sample_top_k_p_with_scratch, suppress,
+        top_k_mask, top_p_mask, top_p_mask_with_temperature,
     };
 
     #[test]
@@ -808,15 +804,67 @@ mod tests {
         assert_eq!(tied, [0.0, 0.0, f32::NEG_INFINITY, f32::NEG_INFINITY]);
 
         // Also test >32 elements through the median-of-3/9 partition path.
-        let mut many: Vec<TokenProb> = (0..64)
-            .map(|id| TokenProb {
+        let mut many: Vec<TokenWeight> = (0..64)
+            .map(|id| TokenWeight {
                 id,
-                prob: if id.is_multiple_of(2) { 0.5 } else { 0.25 },
+                weight: if id.is_multiple_of(2) { 0.5 } else { 0.25 },
             })
             .collect();
-        msvc_sort(&mut many, |a, b| a.prob > b.prob);
-        assert!(many[..32].iter().all(|item| item.prob == 0.5));
-        assert!(many[32..].iter().all(|item| item.prob == 0.25));
+        msvc_sort(&mut many, |a, b| a.weight > b.weight);
+        assert!(many[..32].iter().all(|item| item.weight == 0.5));
+        assert!(many[32..].iter().all(|item| item.weight == 0.25));
+    }
+
+    #[test]
+    fn stochastic_sampler_reuses_scratch_and_keeps_cdf_in_token_order() {
+        let mut scratch = SamplerScratch::new(5);
+        let mut params = SampleTopKPParams {
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 1.0_f32.next_down(),
+            repetition_penalty: 1.0,
+            seed: 7,
+            philox_subseq: 0,
+        };
+        let cutoff_prefix = 1.0 + (-16.0_f64).exp();
+
+        for subseq in 0..16 {
+            params.philox_subseq = subseq;
+            let mut logits = [f32::NEG_INFINITY, -0.0, -16.0, 0.0, (-16.0_f32).next_down()];
+            let mut draw = -1.0;
+            let choice = sample_top_k_p_with_scratch(
+                &mut logits,
+                params,
+                &[],
+                &mut scratch,
+                Some(&mut draw),
+            );
+            assert_eq!(
+                logits.map(f32::to_bits),
+                [f32::NEG_INFINITY, -0.0, -16.0, 0.0, f32::NEG_INFINITY].map(f32::to_bits)
+            );
+            let expected_draw = crate::philox::uniform(params.seed, subseq, 0);
+            assert_eq!(draw.to_bits(), expected_draw.to_bits());
+            let target = f64::from(expected_draw) * (cutoff_prefix + 1.0);
+            let expected = if target <= 1.0 {
+                1
+            } else if target <= cutoff_prefix {
+                2
+            } else {
+                3
+            };
+            assert_eq!(choice, Some(expected));
+
+            let mut single = [f32::NEG_INFINITY, 3.0, f32::NEG_INFINITY];
+            let without_top_p = SampleTopKPParams {
+                top_p: 1.0,
+                ..params
+            };
+            assert_eq!(
+                sample_top_k_p_with_scratch(&mut single, without_top_p, &[], &mut scratch, None),
+                Some(1)
+            );
+        }
     }
 
     #[test]

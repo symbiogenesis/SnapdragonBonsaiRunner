@@ -176,6 +176,7 @@ impl LayoutCache {
     }
 
     pub(super) fn text_offset_y(&self, source_offset: usize) -> Option<f32> {
+        let first_segment = first_offset_segment(&self.segments, source_offset);
         let mut y = 0.0_f32;
         for (index, segment) in self.segments.iter().enumerate() {
             if index > 0 {
@@ -183,7 +184,7 @@ impl LayoutCache {
             }
             match segment {
                 CachedSegment::Text(text) => {
-                    if handles_source_offset(&self.segments, index, source_offset) {
+                    if index >= first_segment {
                         let display = text.source_map.offset(source_offset);
                         let characters = text.body.job.text.get(..display)?.chars().count();
                         return Some(
@@ -246,14 +247,20 @@ fn sections_match(a: &[egui::text::LayoutSection], b: &[egui::text::LayoutSectio
         })
 }
 
-fn handles_source_offset(segments: &[CachedSegment], index: usize, source_offset: usize) -> bool {
-    !segments[index + 1..].iter().any(|later| match later {
-        CachedSegment::Text(text) => text
-            .source_map
-            .first_source_start()
-            .is_some_and(|start| start <= source_offset),
-        CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => false,
-    })
+fn first_offset_segment(segments: &[CachedSegment], source_offset: usize) -> usize {
+    // Every text segment from this position onward has no later text segment
+    // whose mapping starts at or before the offset. Unmapped segments do not
+    // set a boundary, but can still receive the existing clamped cursor.
+    segments
+        .iter()
+        .rposition(|segment| match segment {
+            CachedSegment::Text(text) => text
+                .source_map
+                .first_source_start()
+                .is_some_and(|start| start <= source_offset),
+            CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => false,
+        })
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1252,11 +1259,11 @@ impl Message {
                 {
                     self.underline_layouts += 1;
                 }
-                let segment_count = segments.len();
                 let start_index = if underline_was_same { prefix_reused } else { 0 };
-                for index in start_index..segment_count {
-                    let active_here = handles_source_offset(&segments, index, selected.start);
-                    if let CachedSegment::Text(text) = &mut segments[index] {
+                let first_active_segment = first_offset_segment(&segments, selected.start);
+                for (index, segment) in segments.iter_mut().enumerate().skip(start_index) {
+                    let active_here = index >= first_active_segment;
+                    if let CachedSegment::Text(text) = segment {
                         let mapped = text.source_map.range(selected.clone());
                         text.underline = if active_here || !mapped.is_empty() {
                             active_underline(
@@ -1729,12 +1736,14 @@ impl Message {
             if self.body.is_empty() && self.pending {
                 child.label(RichText::new("Responding…").weak().italics());
             } else if !self.body.is_empty() {
+                let target_segment =
+                    target.map(|offset| (first_offset_segment(&cache.segments, offset), offset));
                 for (seg_index, segment) in cache.segments.iter().enumerate() {
                     match segment {
                         CachedSegment::Text(text) => {
-                            let target_here = target.filter(|offset| {
-                                handles_source_offset(&cache.segments, seg_index, *offset)
-                            });
+                            let target_here = target_segment
+                                .filter(|(first, _)| seg_index >= *first)
+                                .map(|(_, offset)| offset);
                             if let Some(rect) = render_text_segment(
                                 &mut child,
                                 text,
