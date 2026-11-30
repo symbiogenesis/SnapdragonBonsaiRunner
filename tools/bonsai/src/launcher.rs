@@ -5,5 +5,5 @@
 mod entry;
 
 fn main() -> std::process::ExitCode {
-    entry::run(true)
+    entry::run(true, None)
 }
