@@ -2,9 +2,58 @@
 
 use super::{
     Block, Config, Encoder, Linear, Norm, Projection, Weights, attention, convolve,
-    convolve_with_threads, numerics, position_add,
+    convolve_with_threads, flatten_convolution_rows, numerics, position_add,
 };
 use std::io;
+
+#[test]
+fn rust_asr_encoder_flatten_convolution_preserves_partial_tiles() {
+    for (chunks, width, height, channels, last_rows) in
+        [(1, 1, 1, 3, 1), (3, 13, 5, 96, 7), (3, 8, 4, 104, 2)]
+    {
+        let flat_dim = channels * height;
+        let retained = (chunks - 1) * width + last_rows;
+        let image: Vec<f32> = (0..chunks * width * flat_dim)
+            .map(|i| {
+                if (i / (height * width)) % chunks == chunks - 1 && i % width >= last_rows {
+                    f32::NAN
+                } else if i.is_multiple_of(11) {
+                    -0.0
+                } else {
+                    f32::from_bits(0x3f80_0000 | u32::try_from(i).unwrap_or_default())
+                }
+            })
+            .collect();
+        let expected: Vec<u32> = (0..retained * flat_dim)
+            .map(|i| {
+                let (row, feature) = (i / flat_dim, i % flat_dim);
+                let (chunk, time) = (row / width, row % width);
+                let (channel, freq) = (feature / height, feature % height);
+                image[((channel * chunks + chunk) * height + freq) * width + time].to_bits()
+            })
+            .collect();
+        for workers in [1, 8] {
+            let mut output = vec![f32::NAN; retained * flat_dim];
+            flatten_convolution_rows(
+                &image,
+                &mut output,
+                chunks,
+                width,
+                height,
+                flat_dim,
+                workers,
+            );
+            assert!(output.iter().all(|value| value.is_finite()));
+            assert_eq!(
+                output
+                    .iter()
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+}
 
 fn zero(input: usize, output: usize) -> io::Result<Linear> {
     Ok(Linear {

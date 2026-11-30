@@ -584,32 +584,23 @@ impl Encoder {
                 height = height.div_ceil(2);
                 channels = c.channels;
             }
-            let chunk_flat_dim = channels * height;
-            if chunk_flat_dim != flat_dim {
+            if channels * height != flat_dim || width != layout.rows_per_chunk {
                 return Err(invalid());
             }
-            for g in 0..g_chunks {
-                let chunk = chunk_start + g;
-                let retained = if chunk + 1 == layout.chunks {
-                    layout.last_chunk_rows
-                } else {
-                    layout.rows_per_chunk
-                };
-                if retained > 0 {
-                    let chunk_flat =
-                        &mut flat_in[row_offset * flat_dim..(row_offset + retained) * flat_dim];
-                    for time in 0..retained {
-                        check_cancellation(cancel)?;
-                        let dst = &mut chunk_flat[time * flat_dim..(time + 1) * flat_dim];
-                        for (cf, slot) in dst.iter_mut().enumerate() {
-                            let ch = cf / height;
-                            let freq = cf % height;
-                            *slot = image_a[((ch * g_chunks + g) * height + freq) * width + time];
-                        }
-                    }
-                    row_offset += retained;
-                }
+            let retained_end = ((chunk_start + g_chunks) * width).min(layout.audio_rows);
+            for _ in row_offset..retained_end {
+                check_cancellation(cancel)?;
             }
+            flatten_convolution_rows(
+                &image_a,
+                &mut flat_in[row_offset * flat_dim..retained_end * flat_dim],
+                g_chunks,
+                width,
+                height,
+                flat_dim,
+                workers,
+            );
+            row_offset = retained_end;
         }
         drop(image_a);
         drop(image_b);
@@ -1164,6 +1155,98 @@ fn transpose_4x4_simd<S: Simd>(simd: S, rows: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     let c2: f32x4<S> = simd.zip_low_u64x2(t1.bitcast(), t3.bitcast()).bitcast();
     let c3: f32x4<S> = simd.zip_high_u64x2(t1.bitcast(), t3.bitcast()).bitcast();
     [c0, c1, c2, c3]
+}
+
+// The convolution emits [channel, chunk, frequency, time]; its output projection
+// consumes [chunk, retained time, channel, frequency]. No padding rows are copied.
+fn flatten_convolution_rows(
+    image: &[f32],
+    output: &mut [f32],
+    chunks: usize,
+    width: usize,
+    height: usize,
+    flat_dim: usize,
+    workers: usize,
+) {
+    let level = packed::simd_level();
+    let plane_len = height * width;
+    let row_tile = 4 * flat_dim;
+    let run = |offset: usize, mut output: &mut [f32]| {
+        let mut row = offset / flat_dim;
+        while !output.is_empty() {
+            let chunk = row / width;
+            let time = row % width;
+            let count = (width - time).min(output.len() / flat_dim);
+            let (chunk_output, remaining) = output.split_at_mut(count * flat_dim);
+            let plane_offset = chunk * plane_len;
+            let planes = image
+                .chunks_exact(chunks * plane_len)
+                .map(|channel| &channel[plane_offset..plane_offset + plane_len]);
+            dispatch!(
+                level,
+                simd => flatten_convolution_chunk_simd(simd, planes, width, height, time, flat_dim, chunk_output)
+            );
+            row += count;
+            output = remaining;
+        }
+    };
+    if output.len() >= 8_192 && output.len() > row_tile && workers > 1 {
+        row_workers::run_aligned(output, workers, row_tile, &run);
+    } else {
+        run(0, output);
+    }
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "fearless_simd dispatch! requires inline(always) to inherit target_feature attributes."
+)]
+#[inline(always)]
+fn flatten_convolution_chunk_simd<'a, S: Simd>(
+    simd: S,
+    planes: impl Iterator<Item = &'a [f32]>,
+    width: usize,
+    height: usize,
+    start_time: usize,
+    flat_dim: usize,
+    output: &mut [f32],
+) {
+    let row_tile = 4 * flat_dim;
+    let time_tiles = output.len() / row_tile;
+    let (full, tail) = output.split_at_mut(time_tiles * row_tile);
+    let freq_tiles = height / 4;
+    for (channel, plane) in planes.enumerate() {
+        let feature = channel * height;
+        for (tile, dst) in full.chunks_exact_mut(row_tile).enumerate() {
+            let time = start_time + tile * 4;
+            for group in 0..freq_tiles {
+                let freq = group * 4;
+                let samples = std::array::from_fn(|lane| {
+                    let base = (freq + lane) * width + time;
+                    f32x4::from_slice(simd, &plane[base..base + 4])
+                });
+                let col = feature + freq;
+                let columns = transpose_4x4_simd(simd, samples);
+                for (value, row) in columns.into_iter().zip(dst.chunks_exact_mut(flat_dim)) {
+                    value.store_slice(&mut row[col..col + 4]);
+                }
+            }
+            for freq in freq_tiles * 4..height {
+                let base = freq * width + time;
+                for (row, &value) in dst.chunks_exact_mut(flat_dim).zip(&plane[base..base + 4]) {
+                    row[feature + freq] = value;
+                }
+            }
+        }
+        for (time, row) in (start_time + time_tiles * 4..).zip(tail.chunks_exact_mut(flat_dim)) {
+            for (dst, freq) in row[feature..feature + height]
+                .iter_mut()
+                .zip(plane.chunks_exact(width))
+            {
+                *dst = freq[time];
+            }
+        }
+    }
 }
 
 #[expect(
