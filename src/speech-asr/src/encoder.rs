@@ -525,7 +525,6 @@ impl Encoder {
         let mut prepared = PreparedBatch::default();
         let mut image_a = Vec::new();
         let mut image_b = Vec::new();
-        let mut flat_out = Vec::new();
         let mut flat_in = Vec::new();
         let flat_dim = c.channels * c.mel_bins.div_ceil(8);
         if layout.audio_rows > 0 {
@@ -569,14 +568,13 @@ impl Encoder {
                 convolve_batch_into_with_threads(
                     convolution,
                     Some(packed_conv),
-                    &image_a,
+                    &mut image_a,
                     g_chunks,
                     width,
                     height,
                     channels,
                     workers,
                     &mut prepared,
-                    &mut flat_out,
                     &mut conv_scratch,
                     &mut image_b,
                     cancel,
@@ -613,6 +611,8 @@ impl Encoder {
                 }
             }
         }
+        drop(image_a);
+        drop(image_b);
         if layout.audio_rows > 0 {
             prepared.prepare_meta(layout.audio_rows, flat_dim);
             self.weights
@@ -634,6 +634,7 @@ impl Encoder {
                 workers,
             )?;
         }
+        drop(flat_in);
 
         let num_rows = layout.audio_rows;
         let window_rows = (8 * layout.rows_per_chunk).max(1);
@@ -715,14 +716,16 @@ impl Encoded {
     }
 }
 
-fn round_chunk_f16(src: &[f32], dst: &mut [f32]) -> io::Result<()> {
-    let mut f16_buf = [0_u16; 1024];
-    for (s, d) in src.chunks(1024).zip(dst.chunks_mut(1024)) {
-        let f16_slice = &mut f16_buf[..s.len()];
-        if !packed::narrow_f32_to_f16_slice(s, f16_slice) {
+const F16_ROUND_CHUNK: usize = 1024;
+
+fn round_f16_in_place(values: &mut [f32]) -> io::Result<()> {
+    let mut f16_buf = [0_u16; F16_ROUND_CHUNK];
+    for chunk in values.chunks_mut(F16_ROUND_CHUNK) {
+        let f16_slice = &mut f16_buf[..chunk.len()];
+        if !packed::narrow_f32_to_f16_slice(chunk, f16_slice) {
             return Err(invalid());
         }
-        packed::widen_f16_slice(f16_slice, d);
+        packed::widen_f16_slice(f16_slice, chunk);
     }
     Ok(())
 }
@@ -1240,19 +1243,18 @@ fn store_16oc_bias_gelu_tile_simd<S: Simd>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Reuses batch im2col, rounded input, and channel-major buffers across multi-chunk encoder stages."
+    reason = "Reuses batch im2col and channel-major buffers across multi-chunk encoder stages."
 )]
 fn convolve_batch_into_with_threads(
     linear: &Linear,
     packed_weights: Option<&PackedConvWeights>,
-    input: &[f32],
+    input: &mut [f32],
     chunk_count: usize,
     width: usize,
     height: usize,
     channels: usize,
     workers: usize,
     prepared: &mut PreparedBatch,
-    rounded_input: &mut Vec<f32>,
     scratch: &mut Vec<f32>,
     output: &mut Vec<f32>,
     cancel: &mut impl FnMut() -> bool,
@@ -1272,16 +1274,16 @@ fn convolve_batch_into_with_threads(
         .checked_mul(chunk_count)
         .and_then(|v| v.checked_mul(hw))
         .ok_or_else(invalid)?;
-    let input_view = input.get(..input_len).ok_or_else(invalid)?;
+    let input_view = input.get_mut(..input_len).ok_or_else(invalid)?;
     if total_patches > 0 && patch_width > 0 {
-        ensure_buffer(rounded_input, input_len)?;
-        let rounded_dst = &mut rounded_input[..input_len];
+        // This image is request-local scratch that the next stage will overwrite.
+        // Keep the checked binary16 boundary without allocating a duplicate image.
         if workers > 1 && input_len >= 4_096 {
-            row_workers::try_run_aligned(rounded_dst, workers, 1024, &|elem_off, dst_slice| {
-                round_chunk_f16(&input_view[elem_off..elem_off + dst_slice.len()], dst_slice)
+            row_workers::try_run_aligned(input_view, workers, F16_ROUND_CHUNK, &|_, slice| {
+                round_f16_in_place(slice)
             })?;
         } else {
-            round_chunk_f16(input_view, rounded_dst)?;
+            round_f16_in_place(input_view)?;
         }
     }
 
@@ -1311,7 +1313,7 @@ fn convolve_batch_into_with_threads(
                 cancel,
             );
         }
-        let rounded = &rounded_input[..input_len];
+        let rounded: &[f32] = input_view;
         let tile_cap = total_patches.min(CONV_TILE_PATCHES);
         let ic_row_stride = ic_panel_total_len(1, patch_width)?;
         ensure_buffer(scratch, tile_cap * ic_row_stride)?;
@@ -1437,9 +1439,8 @@ fn convolve_batch_into_with_threads(
     let mut patches = Vec::new();
     ensure_buffer(&mut patches, total_patches * patch_width)?;
     if total_patches > 0 && patch_width > 0 {
-        let rounded = &rounded_input[..input_len];
         im2col_tile_slice(
-            rounded,
+            input_view,
             chunk_count,
             width,
             height,
@@ -1469,41 +1470,6 @@ fn convolve_batch_into_with_threads(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Test convenience wrapper for single-chunk convolve."
-)]
-fn convolve_into_with_threads(
-    linear: &Linear,
-    input: &[f32],
-    width: usize,
-    height: usize,
-    channels: usize,
-    workers: usize,
-    prepared: &mut PreparedBatch,
-    rounded_input: &mut Vec<f32>,
-    scratch: &mut Vec<f32>,
-    output: &mut Vec<f32>,
-    cancel: &mut impl FnMut() -> bool,
-) -> io::Result<()> {
-    convolve_batch_into_with_threads(
-        linear,
-        None,
-        input,
-        1,
-        width,
-        height,
-        channels,
-        workers,
-        prepared,
-        rounded_input,
-        scratch,
-        output,
-        cancel,
-    )
-}
-
-#[cfg(test)]
 fn convolve(
     linear: &Linear,
     input: &[f32],
@@ -1526,18 +1492,19 @@ fn convolve_with_threads(
     cancel: &mut impl FnMut() -> bool,
 ) -> io::Result<Vec<f32>> {
     let mut prepared = PreparedBatch::default();
-    let mut flat_out = Vec::new();
+    let mut input = input.to_vec();
     let mut scratch = Vec::new();
     let mut output = Vec::new();
-    convolve_into_with_threads(
+    convolve_batch_into_with_threads(
         linear,
-        input,
+        None,
+        &mut input,
+        1,
         width,
         height,
         channels,
         workers,
         &mut prepared,
-        &mut flat_out,
         &mut scratch,
         &mut output,
         cancel,

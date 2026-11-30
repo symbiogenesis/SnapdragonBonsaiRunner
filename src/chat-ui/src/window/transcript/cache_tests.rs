@@ -1082,6 +1082,78 @@ fn incremental_streaming_layout_reuses_completed_chunks_and_preserves_find_offse
 }
 
 #[test]
+fn streaming_body_geometry_reuses_only_retained_segments() -> Result<(), &'static str> {
+    let prefix = "A **settled** paragraph with words that wrap in a narrow viewport. 界 🌱\n\n";
+    let mut transcript = Transcript::default();
+    transcript.start_turn("Prompt".to_owned(), 0);
+    transcript.append(&format!("{}Tail needle 🌱", prefix.repeat(24)), false);
+    let mut chat = harness(transcript);
+    chat.run();
+
+    let check_geometry = |transcript: &Transcript| -> Result<(u32, u32), &'static str> {
+        let message = &transcript.messages[1];
+        let cache = message.cache.as_ref().ok_or("Missing block layout")?;
+        assert!(cache.segments.len() > 2);
+        assert_eq!(cache.segment_ends.len(), cache.segments.len());
+        let mut y = 0.0_f32;
+        for (index, segment) in cache.segments.iter().enumerate() {
+            if index > 0 {
+                y += MESSAGE_CONTENT_GAP;
+            }
+            y += segment.height();
+            assert_eq!(cache.segment_ends[index].to_bits(), y.to_bits());
+        }
+        assert_eq!(cache.body_height().to_bits(), y.to_bits());
+
+        let Some(CachedSegment::Text(tail)) = cache.segments.last() else {
+            return Err("Missing final text block");
+        };
+        let source = message.body.find("needle").ok_or("Missing Find text")?;
+        let display = tail.source_map.offset(source);
+        let character = tail.body.job.text[..display].chars().count();
+        let expected_y = cache.segment_ends[cache.segments.len() - 2]
+            + MESSAGE_CONTENT_GAP
+            + tail
+                .body
+                .pos_from_cursor(egui::text::CCursor::new(character))
+                .center()
+                .y;
+        assert_eq!(
+            cache.text_offset_y(source).map(f32::to_bits),
+            Some(expected_y.to_bits()),
+        );
+        Ok((cache.segment_ends[0].to_bits(), y.to_bits()))
+    };
+
+    let (before_first, before_height) = check_geometry(chat.state())?;
+    chat.state_mut().append(&" more words".repeat(96), false);
+    chat.run();
+    let (after_first, after_height) = check_geometry(chat.state())?;
+    assert_eq!(before_first, after_first);
+    assert!(f32::from_bits(after_height) > f32::from_bits(before_height));
+
+    chat.set_size(egui::vec2(320.0, 640.0));
+    chat.run();
+    let (narrow_first, narrow_height) = check_geometry(chat.state())?;
+    assert!(f32::from_bits(narrow_first) > f32::from_bits(after_first));
+    assert!(f32::from_bits(narrow_height) > f32::from_bits(after_height));
+
+    chat.state_mut().replace_response("Short replacement", None);
+    chat.run();
+    let cache = chat.state().messages[1]
+        .cache
+        .as_ref()
+        .ok_or("Missing replacement layout")?;
+    assert_eq!(cache.segments.len(), 1);
+    assert!(cache.segment_ends.is_empty());
+    assert_eq!(
+        cache.body_height().to_bits(),
+        cache.segments[0].height().max(20.0).to_bits(),
+    );
+    Ok(())
+}
+
+#[test]
 fn streaming_plain_source_retains_completed_blocks_and_recovers_find() -> Result<(), &'static str> {
     let mut transcript = Transcript::default();
     transcript.start_turn("Prompt".to_owned(), 0);

@@ -157,6 +157,9 @@ struct LayoutCache {
     reasoning_bytes: usize,
     reasoning_settled_bytes: usize,
     segments: Vec<CachedSegment>,
+    // Cumulative body heights at block ends, excluding the following gap.
+    // A retained prefix keeps both its galleys and its existing geometry.
+    segment_ends: Vec<f32>,
     prefix_anchor: Option<RetainedPrefix>,
     reasoning: Vec<Arc<egui::Galley>>,
 }
@@ -177,33 +180,53 @@ impl LayoutCache {
 
     pub(super) fn text_offset_y(&self, source_offset: usize) -> Option<f32> {
         let first_segment = first_offset_segment(&self.segments, source_offset);
-        let mut y = 0.0_f32;
-        for (index, segment) in self.segments.iter().enumerate() {
-            if index > 0 {
-                y += MESSAGE_CONTENT_GAP;
-            }
-            match segment {
-                CachedSegment::Text(text) => {
-                    if index >= first_segment {
-                        let display = text.source_map.offset(source_offset);
-                        let characters = text.body.job.text.get(..display)?.chars().count();
-                        return Some(
-                            y + text
-                                .body
-                                .pos_from_cursor(egui::text::CCursor::new(characters))
-                                .center()
-                                .y,
-                        );
-                    }
-                    y += text.body.size().y;
-                }
-                CachedSegment::Image { card_size, .. }
-                | CachedSegment::GeneratingImage { card_size } => {
-                    y += card_size.y;
-                }
-            }
+        let (index, text) = self
+            .segments
+            .iter()
+            .enumerate()
+            .skip(first_segment)
+            .find_map(|(index, segment)| match segment {
+                CachedSegment::Text(text) => Some((index, text)),
+                CachedSegment::Image { .. } | CachedSegment::GeneratingImage { .. } => None,
+            })?;
+        let y = index.checked_sub(1).map_or(0.0, |previous| {
+            self.segment_ends[previous] + MESSAGE_CONTENT_GAP
+        });
+        let display = text.source_map.offset(source_offset);
+        let characters = text.body.job.text.get(..display)?.chars().count();
+        Some(
+            y + text
+                .body
+                .pos_from_cursor(egui::text::CCursor::new(characters))
+                .center()
+                .y,
+        )
+    }
+
+    fn body_height(&self) -> f32 {
+        match self.segments.as_slice() {
+            [] => 20.0,
+            [segment] => segment.height().max(20.0),
+            _ => self.segment_ends.last().copied().unwrap_or_default(),
         }
-        None
+    }
+}
+
+fn update_segment_ends(ends: &mut Vec<f32>, segments: &[CachedSegment], retained: usize) {
+    if segments.len() < 2 {
+        ends.clear();
+        return;
+    }
+    debug_assert!(retained <= segments.len());
+    ends.truncate(retained);
+    ends.reserve(segments.len() - ends.len());
+    let mut y = ends.last().copied().unwrap_or_default();
+    for (index, segment) in segments.iter().enumerate().skip(ends.len()) {
+        if index > 0 {
+            y += MESSAGE_CONTENT_GAP;
+        }
+        y += segment.height();
+        ends.push(y);
     }
 }
 
@@ -1236,6 +1259,7 @@ impl Message {
             .is_some_and(|cache| cache.selected.is_some());
         let (
             previous_segments,
+            mut segment_ends,
             previous_reasoning,
             prev_reasoning_settled_bytes,
             previous_anchor,
@@ -1243,9 +1267,10 @@ impl Message {
         ) = self
             .cache
             .take()
-            .map_or((None, Vec::new(), 0, None, false), |cache| {
+            .map_or((None, Vec::new(), Vec::new(), 0, None, false), |cache| {
                 (
                     Some(cache.segments),
+                    cache.segment_ends,
                     cache.reasoning,
                     cache.reasoning_settled_bytes,
                     cache.prefix_anchor,
@@ -1274,6 +1299,9 @@ impl Message {
                     previous_anchor.filter(|_| can_reuse_galleys && prev_streaming_chunks),
                 )
             };
+        if !body_unchanged {
+            update_segment_ends(&mut segment_ends, &segments, prefix_reused);
+        }
         if !underline_unchanged || !body_unchanged {
             if let Some(selected) = selected {
                 #[cfg(test)]
@@ -1333,6 +1361,7 @@ impl Message {
             reasoning_bytes: self.reasoning.len(),
             reasoning_settled_bytes,
             segments,
+            segment_ends,
             prefix_anchor,
             reasoning,
         })
@@ -1675,19 +1704,8 @@ impl Message {
         let has_body_or_pending = !self.body.is_empty() || self.pending;
         let body_height = if !has_body_or_pending && !self.attachments.is_empty() {
             0.0
-        } else if cache.segments.is_empty() {
-            20.0
-        } else if cache.segments.len() == 1 {
-            cache.segments[0].height().max(20.0)
         } else {
-            let mut sum = 0.0_f32;
-            for (index, segment) in cache.segments.iter().enumerate() {
-                if index > 0 {
-                    sum += MESSAGE_CONTENT_GAP;
-                }
-                sum += segment.height();
-            }
-            sum
+            cache.body_height()
         };
         let attachments_h = attachments_height(cache.width, &self.attachments);
         let content_height = if attachments_h > 0.0 && body_height > 0.0 {

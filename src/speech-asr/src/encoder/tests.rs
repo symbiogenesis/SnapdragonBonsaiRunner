@@ -207,6 +207,38 @@ fn rust_asr_encoder_convolution_half_boundaries_and_finite_overflow() -> io::Res
 }
 
 #[test]
+fn rust_asr_encoder_convolution_rounds_owned_image_in_place() -> io::Result<()> {
+    let cases = [
+        (-0.0_f32, -0.0_f32),
+        (1.0 / 33_554_432.0, 0.0),
+        (-3.0 / 33_554_432.0, -1.0 / 8_388_608.0),
+        (1.0 + 3.0 / 2048.0, 1.0 + 1.0 / 512.0),
+        (65_504.0, 65_504.0),
+    ];
+    let len = super::F16_ROUND_CHUNK + 3;
+    let mut image: Vec<f32> = cases
+        .iter()
+        .map(|&(input, _)| input)
+        .cycle()
+        .take(len)
+        .collect();
+    super::round_f16_in_place(&mut image)?;
+    for (actual, &(_, expected)) in image.iter().zip(cases.iter().cycle()) {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+    for invalid in [65_520.0, f32::NAN] {
+        image[len - 1] = invalid;
+        assert_eq!(
+            super::round_f16_in_place(&mut image)
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn rust_asr_encoder_layer_norm_bias_and_bidirectional_attention() -> io::Result<()> {
     let norm = Norm {
         weight: vec![2.0, 3.0],

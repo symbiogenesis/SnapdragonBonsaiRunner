@@ -216,18 +216,20 @@ where
     O: FnMut(observation::Observation<'_>) -> io::Result<()> + ?Sized,
     S: FnMut(&[f32]) -> io::Result<()> + ?Sized,
 {
+    let sample_rate = codec.sample_rate();
     let chunk = codec
         .decode_stream_cancellable(frames, &mut || (cancel.borrow_mut())())
         .map_err(|error| SynthesisStage::CodecDecode.failure(error))?;
-    *count = sample_count_for_rate(&chunk, *count, codec.sample_rate())
+    let samples = chunk.as_ref();
+    *count = sample_count_for_rate(samples, *count, sample_rate)
         .ok_or_else(|| SynthesisStage::AudioValidation.failure(invalid_audio()))?;
     if let Some(observe) = observe {
         observe.borrow_mut()(observation::Observation::Pcm {
             phase: observation::Phase::Base,
-            samples: &chunk,
+            samples,
         })?;
     }
-    sink(&chunk).map_err(|error| SynthesisStage::AudioOutput.failure(error))
+    sink(samples).map_err(|error| SynthesisStage::AudioOutput.failure(error))
 }
 
 fn talker_observer<'a, O>(
