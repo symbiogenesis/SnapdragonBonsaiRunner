@@ -635,6 +635,9 @@ adoption decisions without displacing native daily-use acceptance.
   independent replay.
   Qualify the prebuilt source-bound replay consumer with actual independent
   packets, matching provider identities and the original owner clock/power scope.
+  After qualification, switch source launches and production release builds to
+  Rust ASR and retire their CMake and Ninja prerequisites. Retain the separate
+  upstream native control for comparisons.
 - [ ] **S3 — Qualify speech & kernel Tier 2 performance, memory, and reliability lifts.**
   Source implementations and unit parity controls have landed across
   `bonsai-windows-process`, `bonsai-audio`, `bonsai-chat`, `bonsai-speech-tts`,

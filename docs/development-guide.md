@@ -675,12 +675,13 @@ working path, not full audio quality, latency or daily-use qualification.
 
 ### Source launch, caches and runtime selection
 
-This section covers contributor tooling. ASR builds require the pinned Rust
-compiler, native MSVC ARM64 C++ tools, a Windows SDK and the C++ CMake tools for
-Windows component, which supplies CMake and Ninja. Setup selects the newest
-Visual Studio or Build Tools installation with both C++ components registered
-and checks its tool files before provisioning LLVM. If no installation matches,
-add both components to the same installation in Visual Studio Installer.
+Source launches build or reuse ASR from the checkout by default. An ASR build
+requires the pinned Rust compiler, native MSVC ARM64 C++ tools, a Windows SDK
+and the C++ CMake tools for Windows component, which supplies CMake and Ninja.
+Setup selects the newest Visual Studio or Build Tools installation with both
+C++ components registered and checks its tool files before provisioning LLVM.
+If discovery finds no match, add both components to the same installation in
+Visual Studio Installer.
 TTS builds through Cargo without GGML, CMake or external native source
 provisioning. These build tools are not required on a machine running the
 portable executable. Pinned LLVM ARM64 compiler archives and all outputs stay
@@ -688,6 +689,34 @@ outside Git; only child compiler settings change. Downloads use the shared nativ
 Rust HTTPS client with Windows Schannel,
 HTTPS-only redirects and resumable verified partials; LLVM extraction uses
 `System32/tar.exe`. Downloads require no separately installed curl executable.
+
+To skip the local ASR build and its CMake and Ninja prerequisites, pass a trusted
+ARM64 speech companion with `Start-Chat.ps1 -AsrPath` or `bonsai-tools chat
+--asr-path`. The launcher still prepares the pinned ASR model and starts the
+companion with its normal process containment.
+
+Use a reviewed hosted ASR build bound to the intended source revision, or
+extract `bonsai-asr.exe` from a Windows ARM64 portable release matching the
+checkout's version. For the release, obtain the executable SHA-256 independently
+from the same publication's `SHA256SUMS.txt`. Run these commands from the
+checkout with `BONSAI_TOOLS_PATH` set to a trusted maintenance executable.
+[Windows releases](releases.md#download-and-open) · [Bundle extraction](chat-packages.md#bundle-a-package-into-one-executable)
+
+```powershell
+$bundle = 'C:\BonsaiDownloads\SnapdragonBonsaiRunner.exe'
+$expectedSha256 = 'REPLACE_WITH_PUBLISHED_EXECUTABLE_SHA256'
+if ((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ine $expectedSha256) {
+    throw 'The portable release checksum differs.'
+}
+$request = @{
+    operation = 'extract'
+    executablePath = $bundle
+    installationDirectory = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai/source-asr-package'
+} | ConvertTo-Json -Compress
+$package = & $env:BONSAI_TOOLS_PATH chat-bundle --json $request | ConvertFrom-Json -AsHashtable
+if ($LASTEXITCODE -ne 0) { throw 'The portable release could not be extracted.' }
+./scripts/Start-Chat.ps1 -AsrPath (Join-Path $package.Directory 'bin/bonsai-asr.exe')
+```
 
 For model-only inspection, `bonsai-tools chat --speech-models-only` returns verified
 artifact paths without building or launching companions. `speech-build` with
