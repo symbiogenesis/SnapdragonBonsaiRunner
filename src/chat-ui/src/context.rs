@@ -277,27 +277,62 @@ impl IncrementalDraftUnits {
     }
 }
 
+// Skip long identical regions in fixed-size comparisons. The bytewise scan
+// only locates the mismatch within one block or short remainder.
+const DIFF_BLOCK_BYTES: usize = 32;
+
+fn equal_prefix_bytes(old: &[u8], new: &[u8]) -> usize {
+    let (old_blocks, _) = old.as_chunks::<DIFF_BLOCK_BYTES>();
+    let (new_blocks, _) = new.as_chunks::<DIFF_BLOCK_BYTES>();
+    let equal_blocks = old_blocks
+        .iter()
+        .zip(new_blocks)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let start = equal_blocks * DIFF_BLOCK_BYTES;
+    let end = (start + DIFF_BLOCK_BYTES).min(old.len());
+    start
+        + old[start..end]
+            .iter()
+            .zip(&new[start..end])
+            .take_while(|(old, new)| old == new)
+            .count()
+}
+
+fn equal_suffix_bytes(old: &[u8], new: &[u8]) -> usize {
+    let (_, old_blocks) = old.as_rchunks::<DIFF_BLOCK_BYTES>();
+    let (_, new_blocks) = new.as_rchunks::<DIFF_BLOCK_BYTES>();
+    let equal_blocks = old_blocks
+        .iter()
+        .rev()
+        .zip(new_blocks.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let bytes = equal_blocks * DIFF_BLOCK_BYTES;
+    let end = old.len() - bytes;
+    let start = end.saturating_sub(DIFF_BLOCK_BYTES);
+    bytes
+        + old[start..end]
+            .iter()
+            .rev()
+            .zip(new[start..end].iter().rev())
+            .take_while(|(old, new)| old == new)
+            .count()
+}
+
 pub(crate) fn utf8_diff_bounds(old: &str, new: &str) -> (usize, usize, usize) {
     let old_bytes = old.as_bytes();
     let new_bytes = new.as_bytes();
-    let mut prefix = old_bytes
-        .iter()
-        .zip(new_bytes.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let shared_len = old_bytes.len().min(new_bytes.len());
+    let mut prefix = equal_prefix_bytes(&old_bytes[..shared_len], &new_bytes[..shared_len]);
     while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
         prefix -= 1;
     }
-    let max_suffix = old_bytes
-        .len()
-        .saturating_sub(prefix)
-        .min(new_bytes.len().saturating_sub(prefix));
-    let mut suffix = old_bytes[old_bytes.len() - max_suffix..]
-        .iter()
-        .rev()
-        .zip(new_bytes[new_bytes.len() - max_suffix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let max_suffix = shared_len - prefix;
+    let mut suffix = equal_suffix_bytes(
+        &old_bytes[old_bytes.len() - max_suffix..],
+        &new_bytes[new_bytes.len() - max_suffix..],
+    );
     while suffix > 0
         && (!old.is_char_boundary(old_bytes.len() - suffix)
             || !new.is_char_boundary(new_bytes.len() - suffix))
@@ -456,6 +491,34 @@ mod tests {
         for sample in samples {
             assert_eq!(tracker.tokens(sample), text_tokens(sample.trim()));
             assert!(tracker.matches(sample));
+        }
+    }
+
+    #[test]
+    fn draft_diff_keeps_utf8_boundaries_across_equal_blocks() {
+        for size in [
+            0,
+            DIFF_BLOCK_BYTES - 1,
+            DIFF_BLOCK_BYTES,
+            DIFF_BLOCK_BYTES * 3 + 1,
+        ] {
+            let prefix = "a".repeat(size);
+            let suffix = "z".repeat(size);
+            // é and ê share their first byte; é and ĩ share their last byte.
+            let old_middle = "é界é";
+            let new_middle = "ê🌱ĩ";
+            let old = format!("{prefix}{old_middle}{suffix}");
+            let new = format!("{prefix}{new_middle}{suffix}");
+            assert_eq!(
+                utf8_diff_bounds(&old, &new),
+                (size, size + old_middle.len(), size + new_middle.len())
+            );
+
+            let empty_middle = format!("{prefix}{suffix}");
+            assert_eq!(
+                utf8_diff_bounds(&empty_middle, &new),
+                (size, size, size + new_middle.len())
+            );
         }
     }
 }

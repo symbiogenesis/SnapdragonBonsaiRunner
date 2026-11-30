@@ -962,7 +962,8 @@ impl TextBuffer for Buffer<'_> {
                 return;
             }
         }
-        text.clone_into(self.text);
+        self.text
+            .replace_range(prefix..old_mid_end, &text[prefix..new_mid_end]);
         self.char_count = new_chars;
     }
 
