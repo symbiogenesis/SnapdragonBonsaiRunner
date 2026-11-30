@@ -126,7 +126,7 @@ try {
                 [Environment]::SetEnvironmentVariable('CARGO_BUILD_FINGERPRINT', 'content')
                 [Environment]::SetEnvironmentVariable('RUSTUP_TOOLCHAIN', [NullString]::Value)
 
-                & $cargoPath --config 'target.aarch64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --locked --release --target aarch64-pc-windows-msvc --manifest-path (Join-Path $repoRoot 'Cargo.toml') --package bonsai-tools --bin bonsai-tools --target-dir $maintenanceTarget
+                & $cargoPath build --locked --release --target aarch64-pc-windows-msvc --manifest-path (Join-Path $repoRoot 'Cargo.toml') --package bonsai-tools --bin bonsai-tools --target-dir $maintenanceTarget
                 $buildExitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
             } finally {
                 if ($pushedLocation) { Pop-Location }

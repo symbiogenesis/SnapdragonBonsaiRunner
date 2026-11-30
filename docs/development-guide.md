@@ -131,6 +131,24 @@ Review the final source and executable digest before redistribution. The
 [Windows release guide](releases.md) describes published checksums, prerequisites
 and the remaining hosted and clean-machine acceptance gates.
 
+## Fast local Rust checks
+
+From your checkout, select the package you edited and reuse its target directory
+across edits. The default development profile enables incremental compilation.
+Use `cargo check` for type and lint feedback and `cargo build` when you need a
+runnable binary.
+
+```powershell
+cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-chat
+cargo check --locked --target aarch64-pc-windows-msvc -p bonsai-speech-asr --no-default-features --features rust-qualification
+```
+
+Substitute `bonsai-broker`, `bonsai-tools` or the package you changed. The ASR
+command checks the Rust qualification engine without starting a CMake build.
+Keep the explicit target, toolchain and feature selection consistent across
+repeat builds. See [CI build timing](../tools/ci/README.md#hosted-build-timing)
+for production build comparisons.
+
 ## Native chat app
 
 Open the [portable executable](releases.md#download-and-open) on serviced Windows
@@ -160,17 +178,18 @@ Build the maintenance executable outside Git once, then launch. The native setup
 worker prepares Swift and its pinned adapter. Rebuild after maintenance-source changes:
 
 ```powershell
-$repo = $PWD.Path
 $target = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai/build/maintenance'
-cargo --config 'target.aarch64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --locked --release --target aarch64-pc-windows-msvc --manifest-path (Join-Path $repo 'Cargo.toml') --package bonsai-tools --bin bonsai-tools --target-dir $target
+cargo build --locked --release --target aarch64-pc-windows-msvc -p bonsai-tools --bin bonsai-tools --target-dir $target
+if ($LASTEXITCODE -ne 0) { throw 'Maintenance build failed.' }
 $env:BONSAI_TOOLS_PATH = Join-Path $target 'aarch64-pc-windows-msvc/release/bonsai-tools.exe'
 $env:PATH = (Split-Path $env:BONSAI_TOOLS_PATH) + [IO.Path]::PathSeparator + $env:PATH
 $data = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai'
 bonsai-tools chat --data-directory $data
 ```
 
-The explicit target keeps application static-CRT flags out of host build scripts
-and procedural macros, including when the host is also Windows ARM64.
+Run the build from the checkout so Cargo loads its Windows ARM64 config. The
+explicit target keeps its static CRT, parallel compiler frontend and `rust-lld`
+settings scoped to application builds, including on a Windows ARM64 host.
 
 The convenience launcher builds or refreshes `bonsai-tools.exe` into
 `%LOCALAPPDATA%\SnapdragonBonsai\build\maintenance` automatically when `-ToolPath`
@@ -435,9 +454,10 @@ accessibility parity remain unqualified. Check layout, streaming selection,
 resizing and keyboard navigation with a marked model-free preview:
 
 ```powershell
-$previewTarget = Join-Path ([IO.Path]::GetTempPath()) ('Bonsai-Preview-' + [guid]::NewGuid().ToString('N'))
-cargo build --locked --release --package bonsai-chat --target-dir $previewTarget
-Start-Process -FilePath (Join-Path $previewTarget 'release/bonsai-chat.exe') -ArgumentList '--preview' -WorkingDirectory ([IO.Path]::GetTempPath())
+$previewTarget = Join-Path $PWD.Path 'target'
+cargo build --locked --target aarch64-pc-windows-msvc -p bonsai-chat --bin bonsai-chat --target-dir $previewTarget
+if ($LASTEXITCODE -ne 0) { throw 'Chat preview build failed.' }
+Start-Process -FilePath (Join-Path $previewTarget 'aarch64-pc-windows-msvc/debug/bonsai-chat.exe') -ArgumentList '--preview' -WorkingDirectory ([IO.Path]::GetTempPath())
 ```
 
 Preview uses the same UI and sample content, without broker, credentials,
