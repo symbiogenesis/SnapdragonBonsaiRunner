@@ -25,6 +25,7 @@ pub const PARALLEL_HASH_DEFAULT_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PARALLEL_HASH_WORKERS: usize = 16;
 const MAPPED_HASH_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAPPED_PREFETCH_WINDOW_BYTES: usize = 16 * 1024 * 1024;
+const MIN_PIPELINED_HASH_BYTES: usize = 4 * MAPPED_PREFETCH_WINDOW_BYTES;
 
 struct MappedView(NonNull<u8>);
 
@@ -136,10 +137,11 @@ fn prefetch_window(window: &[u8]) {
     let _ = unsafe { PrefetchVirtualMemory(process, 1, &raw mut entry, 0) };
 }
 
-fn hash_mapped_windows<E>(
-    bytes: &[u8],
+fn hash_mapped_windows<'a, E>(
+    bytes: &'a [u8],
     checkpoint: &mut impl FnMut() -> Result<(), E>,
     mut map_io_error: impl FnMut(io::Error) -> E,
+    mut prefetch_next: impl FnMut(&'a [u8]),
 ) -> Result<[u8; 32], E> {
     let mut hasher = Sha256::new().map_err(&mut map_io_error)?;
     let mut windows = bytes.chunks(MAPPED_PREFETCH_WINDOW_BYTES).peekable();
@@ -148,16 +150,44 @@ fn hash_mapped_windows<E>(
         prefetch_window(first);
     }
     while let Some(window) = windows.next() {
-        if let Some(&next_window) = windows.peek() {
+        let next = windows.peek().copied();
+        if next.is_some() {
             checkpoint()?;
-            prefetch_window(next_window);
         }
+        prefetch_next(next.unwrap_or_default());
         for chunk in window.chunks(MAPPED_HASH_CHUNK_BYTES) {
             checkpoint()?;
             hasher.update(chunk).map_err(&mut map_io_error)?;
         }
     }
     hasher.finish().map_err(map_io_error)
+}
+
+fn hash_mapped_windows_pipelined<E>(
+    bytes: &[u8],
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    map_io_error: impl FnMut(io::Error) -> E,
+) -> Result<[u8; 32], E> {
+    std::thread::scope(|scope| {
+        let (pending, windows) = std::sync::mpsc::sync_channel::<&[u8]>(0);
+        let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, move || {
+            for window in windows {
+                prefetch_window(window);
+            }
+        }) else {
+            return hash_mapped_windows(bytes, checkpoint, map_io_error, prefetch_window);
+        };
+        let result = hash_mapped_windows(bytes, checkpoint, map_io_error, |next| {
+            // The worker receives a window only after its previous prefetch
+            // returns. An empty final message also waits for that prior call.
+            // Prefetch is best-effort, so a disconnected worker leaves normal
+            // mapped page faults to supply the data.
+            let _ = pending.send(next);
+        });
+        drop(pending);
+        let _ = worker.join();
+        result
+    })
 }
 
 /// Hash an already-mapped immutable byte slice via `PrefetchVirtualMemory` and
@@ -172,12 +202,15 @@ pub fn hash_mapped_bytes<E>(
     checkpoint: &mut impl FnMut() -> Result<(), E>,
     map_io_error: impl FnMut(io::Error) -> E,
 ) -> Result<[u8; 32], E> {
-    hash_mapped_windows(bytes, checkpoint, map_io_error)
+    hash_mapped_windows(bytes, checkpoint, map_io_error, prefetch_window)
 }
 
 /// Hash a read-locked regular file of `expected_bytes` via a read-only section
 /// view, `PrefetchVirtualMemory`, and `4 MiB` chunked CNG updates, invoking
 /// `checkpoint` before mapping and before each prefetch/update step.
+///
+/// Large files use one scoped worker to prefetch the next `16 MiB` window
+/// while the current window is hashed in byte order.
 ///
 /// Returns `Ok(None)` when `expected_bytes < MIN_MAPPED_HASH_BYTES`, the length
 /// mismatches or overflows `usize`, or section/view creation is unsupported so
@@ -190,13 +223,19 @@ pub fn try_hash_locked_file_mapped<E>(
     file: &File,
     expected_bytes: u64,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
-    mut map_io_error: impl FnMut(io::Error) -> E,
+    map_io_error: impl FnMut(io::Error) -> E,
 ) -> Result<Option<[u8; 32]>, E> {
     checkpoint()?;
     let Some(mapping) = ReadOnlyMapping::open(file, expected_bytes) else {
         return Ok(None);
     };
-    hash_mapped_windows(mapping.as_bytes(), checkpoint, &mut map_io_error).map(Some)
+    let bytes = mapping.as_bytes();
+    let digest = if bytes.len() >= MIN_PIPELINED_HASH_BYTES {
+        hash_mapped_windows_pipelined(bytes, checkpoint, map_io_error)
+    } else {
+        hash_mapped_bytes(bytes, checkpoint, map_io_error)
+    }?;
+    Ok(Some(digest))
 }
 
 enum WorkerError {
@@ -248,7 +287,7 @@ fn hash_mapped_chunk(
         }
         return Sha256::digest_bytes(chunk).map_err(WorkerError::Io);
     }
-    hash_mapped_windows(chunk, &mut check_abort, WorkerError::Io)
+    hash_mapped_windows(chunk, &mut check_abort, WorkerError::Io, prefetch_window)
 }
 
 /// Compute fixed-chunk SHA-256 digests for a read-locked regular file via a
@@ -652,7 +691,7 @@ mod tests {
             "SwiftBonsai-mapped-hash-{}-{nonce}.bin",
             std::process::id()
         ));
-        let len = usize::try_from(MIN_MAPPED_HASH_BYTES).map_err(io::Error::other)? + 12_345;
+        let len = MIN_PIPELINED_HASH_BYTES + 12_345;
         let tile: Vec<u8> = (0..65_536_usize.min(len))
             .map(|i| u8::try_from((i.wrapping_mul(31) ^ (i >> 8)) & 0xff).unwrap_or(0))
             .collect();
@@ -661,6 +700,9 @@ mod tests {
             for chunk in payload.chunks_mut(tile.len()) {
                 chunk.copy_from_slice(&tile[..chunk.len()]);
             }
+        }
+        for (index, window) in payload.chunks_mut(MAPPED_PREFETCH_WINDOW_BYTES).enumerate() {
+            window[0] ^= u8::try_from(index).map_err(io::Error::other)?;
         }
         std::fs::write(&path, &payload)?;
 
@@ -700,7 +742,9 @@ mod tests {
             u64::try_from(len).map_err(io::Error::other)?,
             &mut || {
                 cancel_checks += 1;
-                if cancel_checks >= 3 {
+                // The next prefetch has already been handed to the worker
+                // when the first current-window update reaches this checkpoint.
+                if cancel_checks >= 4 {
                     Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
                 } else {
                     Ok(())
@@ -708,7 +752,8 @@ mod tests {
             },
             |e| e,
         );
-        assert!(cancelled.is_err());
+        assert!(cancelled.is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(cancel_checks, 4);
 
         let mapped =
             MappedLockedFile::try_open(&file, u64::try_from(len).map_err(io::Error::other)?)

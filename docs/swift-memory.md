@@ -482,14 +482,17 @@ NPU payloads supplies that guarantee; their separate gates remain in PLAN.
 
 ### Mapping and startup
 
-Runner and the pinned Rust runtime independently hash every model byte through
-Windows CNG while retaining verified read-only handles (`2 × 7.21 GB ≈ 14.4 GB`
-sequential bytes read for `PQ2_0`). Neither pass trusts cached digests or
-timestamps, making `1×` cold NVMe read throughput and `1×` warm multicore
-`SHA256` RAM bandwidth the lossless startup floor. Runner (`bonsai-windows-credentials`
-and `bonsai-artifacts`) uses read-only Windows file mapping (`MIN_MAPPED_HASH_BYTES = 4 MiB`)
-with `16 MiB` `PrefetchVirtualMemory` windows and cancellable `4 MiB` chunked CNG
-SHA-256 verification (retaining buffered fallback for smaller/unmappable inputs).
+Runner's contained native launch hashes every model byte once and passes a
+verified read-only section to the pinned Rust runtime over the authenticated
+broker pipe. A path-only runtime independently verifies the bytes it opens.
+Each launch verifies file contents with retained read-only handles. Runner
+maps files from `4 MiB`, with buffered fallback for smaller or unmappable
+inputs. For files from `64 MiB`, one scoped worker calls `PrefetchVirtualMemory`
+on the next `16 MiB` window while the caller updates a single ordered CNG
+SHA-256 digest for the current window. Hash updates retain the `4 MiB`
+cancellation checkpoints. The verifier joins any in-flight prefetch before
+returning or releasing the mapped view. Cold and unchanged X1 startup benefit
+remains to be measured.
 In `prism-inference` `main` (pending release repin and X1/X2 device qualification),
 `bonsai-gguf` and `bonsai-native-hash` likewise map `>= 4 MiB` GGUF files zero-copy
 (`MappedSlice`) with `16 MiB` `PrefetchVirtualMemory`, `4 MiB` chunked CNG
@@ -503,22 +506,20 @@ prefetches the complete file and cannot unmap fragments. Prefetch populates the
 physical cache, not the process working set. Disabling it would not remove tensor
 storage; no current CLI switch exposes that choice.
 
-Startup, handle-inheritance and `#18` candidates have partial source controls
-across both repositories, while end-to-end launcher/service wiring, release
-repin, hosted CI and measured cold/warm load or memory-commit gates remain
-pending in [PLAN.md](../PLAN.md#memory-loading-and-approximate-cache):
+The startup, handle-inheritance and `#18` work retain hosted CI and measured
+cold/warm load or memory-commit gates in [PLAN.md](../PLAN.md#memory-loading-and-approximate-cache).
 
-- **Single-pass verified-handle / section inheritance and parallel chunked `SHA256`:**
-  Runner and Prism implement core primitives pending end-to-end launcher
-  wiring, repin and CI/device qualification: `bonsai-windows-process`
+- **Single-pass verified-handle / section inheritance and parallel chunked `SHA256`.**
+  The contained launcher path uses `bonsai-windows-process`
   `OwnedProcess::start_sandboxed_broker_pipe_with_sections` (`MAX_INHERITED_SECTIONS = 8`,
   `InheritableReadOnlySection`), `bonsai-broker` `PipeBackend::connect_stdio_with_sections`
   (`KIND_VERIFIED_SECTION = 6`, 52-byte little-endian `VerifiedSectionAttestation`),
-  Prism's `ServerEndpoint::verified_sections` descriptor intake,
-  `bonsai-windows-credentials` `compute_mapped_chunk_digests[_with]` /
+  and Prism's `ServerEndpoint::verified_sections` descriptor intake.
+  Fixed-chunk manifest support uses `bonsai-windows-credentials`
+  `compute_mapped_chunk_digests[_with]` /
   `try_verify_locked_file_chunk_digests_mapped[_with]` (`16 MiB` default chunks,
   up to `16` workers), and `bonsai-artifacts` `VerifiedFile::verify_chunked_with`.
-  Full-byte launch hashing remains mandatory, and lockfile-pinned fixed-chunk
+  The active PQ2 and PTQ1 locks use the whole-file digest. Fixed-chunk
   `SHA256` manifests still require manifest signing and Oryon crypto-core
   qualification.
 - **#16 (aligned staging reuse)** and **#17 (optional Windows unbuffered direct I/O):**
