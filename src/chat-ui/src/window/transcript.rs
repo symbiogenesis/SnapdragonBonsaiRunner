@@ -1466,9 +1466,13 @@ impl Message {
             );
         }
 
+        let previous_markdown = match previous_anchor {
+            Some(RetainedPrefix::Markdown(anchor)) => Some(anchor),
+            _ => None,
+        };
         if streaming_chunks
             && can_reuse_galleys
-            && let Some(RetainedPrefix::Markdown(anchor)) = previous_anchor
+            && let Some(anchor) = previous_markdown.as_ref()
             && let Some((doc, _)) = parsed
             && Arc::ptr_eq(&anchor.doc, doc)
             && previous_segments
@@ -1480,7 +1484,7 @@ impl Message {
                 text_size,
                 ui.visuals(),
                 matches,
-                &anchor,
+                anchor,
                 streaming_visible_prefix,
             )
             && let Some(mut cached) = previous_segments.take()
@@ -1498,13 +1502,13 @@ impl Message {
             );
             return (
                 cached,
-                Some(RetainedPrefix::Markdown(anchor)),
+                previous_markdown.map(RetainedPrefix::Markdown),
                 prefix_reused,
             );
         }
 
         let prevs = previous_segments.as_deref().filter(|_| can_reuse_galleys);
-        let (body_segments, show_generating, anchor) = formatting::layout_document(
+        let layout = formatting::layout_document(
             &self.body,
             self.role == Role::Assistant,
             width,
@@ -1515,18 +1519,33 @@ impl Message {
             streaming_visible_prefix,
             streaming_chunks,
             prevs,
+            previous_markdown,
         );
-        let mut cached = Vec::with_capacity(body_segments.len() + usize::from(show_generating));
+        let retained = layout.retained;
+        let (mut cached, previous_tail) = match previous_segments.filter(|_| can_reuse_galleys) {
+            Some(mut cached) if retained.segments > 0 => {
+                let tail = cached.split_off(retained.segments);
+                (cached, Some(tail))
+            }
+            previous_tail => (
+                Vec::with_capacity(layout.tail.len() + usize::from(layout.generating)),
+                previous_tail,
+            ),
+        };
         self.append_cached_segments(
             ui,
             width,
-            body_segments,
-            show_generating,
-            0,
-            prevs,
+            layout.tail,
+            layout.generating,
+            retained.images,
+            previous_tail.as_deref(),
             &mut cached,
         );
-        (cached, anchor.map(RetainedPrefix::Markdown), 0)
+        (
+            cached,
+            layout.anchor.map(RetainedPrefix::Markdown),
+            retained.segments,
+        )
     }
 
     #[expect(

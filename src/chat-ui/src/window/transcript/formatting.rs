@@ -151,6 +151,30 @@ pub(super) enum BodySegment {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct LayoutPrefix {
+    pub(super) segments: usize,
+    pub(super) images: usize,
+}
+
+pub(super) struct DocumentLayout {
+    pub(super) tail: Vec<BodySegment>,
+    pub(super) generating: bool,
+    pub(super) anchor: Option<PrefixAnchor>,
+    pub(super) retained: LayoutPrefix,
+}
+
+impl DocumentLayout {
+    fn fresh(tail: Vec<BodySegment>, generating: bool) -> Self {
+        Self {
+            tail,
+            generating,
+            anchor: None,
+            retained: LayoutPrefix::default(),
+        }
+    }
+}
+
 fn append_highlighted_slice(
     text: &str,
     base_offset: usize,
@@ -651,7 +675,6 @@ fn parsed_ends_in_code_block(parsed: &wire::TextSegment) -> bool {
 pub(in crate::window::transcript) struct ParsedDocument {
     parts: Vec<Arc<wire::Document>>,
     has_images: bool,
-    segment_count: usize,
 }
 
 impl ParsedDocument {
@@ -660,37 +683,28 @@ impl ParsedDocument {
             .segments
             .iter()
             .any(|segment| matches!(segment, wire::Segment::Image(_)));
-        let segment_count = doc.segments.len();
         Self {
             parts: vec![doc],
             has_images,
-            segment_count,
         }
     }
 
     fn from_parts(settled: &[Arc<wire::Document>], tail: Arc<wire::Document>) -> Self {
         let mut parts = Vec::with_capacity(settled.len() + 1);
         let mut has_images = false;
-        let mut segment_count = 0_usize;
         for doc in settled {
             has_images |= doc
                 .segments
                 .iter()
                 .any(|segment| matches!(segment, wire::Segment::Image(_)));
-            segment_count += doc.segments.len();
             parts.push(Arc::clone(doc));
         }
         has_images |= tail
             .segments
             .iter()
             .any(|segment| matches!(segment, wire::Segment::Image(_)));
-        segment_count += tail.segments.len();
         parts.push(tail);
-        Self {
-            parts,
-            has_images,
-            segment_count,
-        }
+        Self { parts, has_images }
     }
 
     fn segments(&self) -> impl Iterator<Item = &wire::Segment> {
@@ -712,10 +726,6 @@ impl ParsedDocument {
 
     const fn has_images(&self) -> bool {
         self.has_images
-    }
-
-    const fn segment_count(&self) -> usize {
-        self.segment_count
     }
 }
 
@@ -1084,10 +1094,30 @@ pub(super) struct PrefixAnchor {
     pub(super) doc: Arc<ParsedDocument>,
     pub(super) prefix_segments: usize,
     pub(super) prefix_images: usize,
+    // Cumulative widget counts through each immutable, nonfinal parser part.
+    settled_parts: Vec<LayoutPrefix>,
     last_block_display_start: usize,
     last_block_span_cursor: usize,
     last_block_mapping_cursor: usize,
     tail_start: usize,
+}
+
+impl PrefixAnchor {
+    fn retain_shared_parts(mut self, doc: &ParsedDocument, cached_len: usize) -> Vec<LayoutPrefix> {
+        let shared = self
+            .settled_parts
+            .iter()
+            .zip(
+                self.doc
+                    .parts
+                    .iter()
+                    .zip(doc.parts.iter().take(doc.parts.len().saturating_sub(1))),
+            )
+            .take_while(|(end, (old, new))| end.segments <= cached_len && Arc::ptr_eq(old, new))
+            .count();
+        self.settled_parts.truncate(shared);
+        self.settled_parts
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1133,6 +1163,7 @@ impl ParsedCursors {
 }
 
 struct LastBlockAnchor {
+    prefix_blocks: usize,
     display_start: usize,
     span_cursor: usize,
     mapping_cursor: usize,
@@ -1581,6 +1612,7 @@ impl<'a> ChunkRenderer<'a> {
         let mut segments = Vec::with_capacity(blocks.len() + tail_count);
         let mut cursors = ParsedCursors::default();
         let mut anchor = LastBlockAnchor {
+            prefix_blocks: 0,
             display_start: 0,
             span_cursor: 0,
             mapping_cursor: 0,
@@ -1592,6 +1624,7 @@ impl<'a> ChunkRenderer<'a> {
             if is_last_parsed {
                 cursors.advance_parsed_to(self.parsed, chunk_start);
                 anchor = LastBlockAnchor {
+                    prefix_blocks: idx,
                     display_start: chunk_start,
                     span_cursor: cursors.span,
                     mapping_cursor: cursors.mapping,
@@ -1740,7 +1773,8 @@ pub(super) fn layout_document(
     streaming_visible_prefix: Option<usize>,
     streaming_chunks: bool,
     previous_segments: Option<&[super::CachedSegment]>,
-) -> (Vec<BodySegment>, bool, Option<PrefixAnchor>) {
+    previous_anchor: Option<PrefixAnchor>,
+) -> DocumentLayout {
     let style = RenderStyle {
         width,
         text_size,
@@ -1748,13 +1782,9 @@ pub(super) fn layout_document(
     };
     let plain_doc = |text: &str, generating: bool| {
         if streaming_chunks {
-            (
-                plain_chunked(text, 0, style, matches, false),
-                generating,
-                None,
-            )
+            DocumentLayout::fresh(plain_chunked(text, 0, style, matches, false), generating)
         } else {
-            (
+            DocumentLayout::fresh(
                 vec![BodySegment::Text(plain(
                     text,
                     width,
@@ -1763,7 +1793,6 @@ pub(super) fn layout_document(
                     matches,
                 ))],
                 generating,
-                None,
             )
         }
     };
@@ -1782,7 +1811,7 @@ pub(super) fn layout_document(
 
     let Some((doc, prefix_len)) = parsed else {
         if effective_body.is_empty() && generating {
-            return (Vec::new(), true, None);
+            return DocumentLayout::fresh(Vec::new(), true);
         }
         return plain_doc(effective_body, generating);
     };
@@ -1805,12 +1834,33 @@ pub(super) fn layout_document(
     }
 
     let has_images = doc.has_images();
-    let total_segments = doc.segment_count();
     let ends_with_text = matches!(doc.last_segment(), Some(wire::Segment::Text(_)));
-    let mut rendered = Vec::with_capacity(total_segments + 1);
+    // The newly parsed tail can change styling and source mappings. Retain
+    // only parser parts whose exact validated owners precede that tail.
+    let remember_parts = streaming_chunks && matches.is_empty();
+    let mut settled_parts = if remember_parts {
+        previous_anchor
+            .zip(previous_segments)
+            .map_or_else(Vec::new, |(anchor, prevs)| {
+                anchor.retain_shared_parts(doc, prevs.len())
+            })
+    } else {
+        Vec::new()
+    };
+    let retained = settled_parts.last().copied().unwrap_or_default();
+    let previous_segments = previous_segments.map(|prevs| &prevs[retained.segments..]);
+    let remaining_parts = &doc.parts[settled_parts.len()..];
+    let mut rendered = Vec::with_capacity(
+        remaining_parts
+            .iter()
+            .map(|part| part.segments.len())
+            .sum::<usize>()
+            + 1,
+    );
     let mut prefix_segments = 0_usize;
-    let mut prefix_images = 0_usize;
+    let mut prefix_images = retained.images;
     let mut last_anchor = LastBlockAnchor {
+        prefix_blocks: 0,
         display_start: 0,
         span_cursor: 0,
         mapping_cursor: 0,
@@ -1818,10 +1868,20 @@ pub(super) fn layout_document(
     let mut match_cursor = 0_usize;
     let mut prev_cursor = 0_usize;
 
-    for (index, segment) in doc.segments().enumerate() {
+    let segments = remaining_parts
+        .iter()
+        .enumerate()
+        .flat_map(|(index, part)| {
+            let last_part = index + 1 == remaining_parts.len();
+            part.segments
+                .iter()
+                .enumerate()
+                .map(move |(index, segment)| (segment, last_part, index + 1 == part.segments.len()))
+        });
+    for (segment, last_part, last_in_part) in segments {
         match segment {
             wire::Segment::Text(layout) => {
-                let is_last = index + 1 == total_segments;
+                let is_last = last_part && last_in_part;
                 while matches
                     .get(match_cursor)
                     .is_some_and(|found| found.range.end <= tail_start)
@@ -1866,7 +1926,11 @@ pub(super) fn layout_document(
                     };
                     let (chunks, blk_anchor) =
                         renderer.render_chunked(tail.as_ref(), previous_segments, &mut prev_cursor);
-                    let allow_empty = rendered.is_empty() && is_last && !has_images && !generating;
+                    let allow_empty = retained.segments == 0
+                        && rendered.is_empty()
+                        && is_last
+                        && !has_images
+                        && !generating;
                     let chunk_non_empty = |out: &BodySegment| match out {
                         BodySegment::Text(layout) => !layout.job.text.is_empty() || allow_empty,
                         BodySegment::ReusedText(reused) => {
@@ -1875,9 +1939,8 @@ pub(super) fn layout_document(
                         BodySegment::Image { .. } => true,
                     };
                     if append_tail {
-                        let non_empty_chunks =
-                            chunks.iter().filter(|out| chunk_non_empty(out)).count();
-                        prefix_segments = rendered.len() + non_empty_chunks.saturating_sub(1);
+                        prefix_segments =
+                            retained.segments + rendered.len() + blk_anchor.prefix_blocks;
                         last_anchor = blk_anchor;
                     }
                     for out in chunks {
@@ -1914,9 +1977,15 @@ pub(super) fn layout_document(
                 prefix_images += 1;
             }
         }
+        if remember_parts && last_in_part && !last_part {
+            settled_parts.push(LayoutPrefix {
+                segments: retained.segments + rendered.len(),
+                images: prefix_images,
+            });
+        }
     }
     if !ends_with_text {
-        prefix_segments = rendered.len();
+        prefix_segments = retained.segments + rendered.len();
     }
     if !ends_with_text && tail_start < effective_body.len() {
         let tail_text = &effective_body[tail_start..];
@@ -1954,12 +2023,18 @@ pub(super) fn layout_document(
         doc: Arc::clone(doc),
         prefix_segments,
         prefix_images,
+        settled_parts,
         last_block_display_start: last_anchor.display_start,
         last_block_span_cursor: last_anchor.span_cursor,
         last_block_mapping_cursor: last_anchor.mapping_cursor,
         tail_start,
     });
-    (rendered, generating, anchor)
+    DocumentLayout {
+        tail: rendered,
+        generating,
+        anchor,
+        retained,
+    }
 }
 
 pub(super) fn code_panels(galley: &egui::Galley) -> Arc<[egui::Rect]> {
@@ -2038,7 +2113,7 @@ mod streaming_tests {
             },
         ];
         let visuals = egui::Visuals::dark();
-        let (segments, generating, _) = layout_document(
+        let layout = layout_document(
             full,
             true,
             600.0,
@@ -2049,8 +2124,10 @@ mod streaming_tests {
             None,
             true,
             None,
+            None,
         );
-        assert!(!generating);
+        let segments = layout.tail;
+        assert!(!layout.generating);
         assert_eq!(segments.len(), 3);
         let BodySegment::Text(settled_layout) = &segments[1] else {
             return Err("expected settled text layout");
@@ -2073,6 +2150,106 @@ mod streaming_tests {
             Some("needle")
         );
         Ok(())
+    }
+
+    #[test]
+    fn streaming_layout_retains_shared_parser_parts_and_refreshes_the_entire_tail()
+    -> Result<(), &'static str> {
+        use egui_kittest::Harness;
+
+        let completed = "# Heading 界\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\"/></svg>\n```\n\nSettled **bold** block.\n\n";
+        let old_source = format!("{completed}Active tail");
+        let (settled_len, settled) =
+            extract_settled_prefix(&old_source, 0, &decode_doc(&old_source))
+                .ok_or("expected shared settled parser part")?;
+        assert_eq!(settled_len, completed.len());
+        let merged = |suffix: &str| {
+            Arc::new(ParsedDocument::from_parts(
+                std::slice::from_ref(&settled),
+                rebase_document(decode_doc(suffix), settled_len),
+            ))
+        };
+        let old_doc = merged("Active tail");
+        let new_suffix = "Active tail with *emphasis*";
+        let new_doc = merged(new_suffix);
+        let parsed_len = settled_len + new_suffix.len();
+        let new_source = format!("{completed}{new_suffix} buffered 界\n\nSecond\n\nNext 🌱");
+        let width = 600.0;
+        let text_size = 16.0;
+
+        let verify = |ui: &mut egui::Ui| -> Result<(), &'static str> {
+            let old = layout_document(
+                &old_source,
+                true,
+                width,
+                text_size,
+                ui.visuals(),
+                &[],
+                Some((&old_doc, old_source.len())),
+                None,
+                true,
+                None,
+                None,
+            );
+            let mut transcript = super::super::Transcript::default();
+            transcript.push(super::super::Role::Assistant, old_source.clone());
+            let mut cached = Vec::new();
+            transcript.messages[0].append_cached_segments(
+                ui,
+                width,
+                old.tail,
+                old.generating,
+                0,
+                None,
+                &mut cached,
+            );
+            assert_eq!(cached.len(), 4);
+            let new = layout_document(
+                &new_source,
+                true,
+                width,
+                text_size,
+                ui.visuals(),
+                &[],
+                Some((&new_doc, parsed_len)),
+                None,
+                true,
+                Some(&cached),
+                old.anchor,
+            );
+            assert_eq!(new.retained.segments, 3);
+            assert_eq!(new.retained.images, 1);
+            assert_eq!(new.tail.len(), 3);
+            let anchor = new.anchor.ok_or("missing merged streaming anchor")?;
+            assert_eq!(anchor.prefix_segments, 3);
+            let extended = format!("{new_source} continued");
+            let (tail, generating) = layout_document_tail(
+                &extended,
+                width,
+                text_size,
+                ui.visuals(),
+                &[],
+                &anchor,
+                None,
+            )
+            .ok_or("missing appended streaming tail")?;
+            assert!(!generating);
+            assert_eq!(tail.len(), 3);
+            for (segment, text) in tail.iter().zip([
+                "Active tail with emphasis buffered 界",
+                "Second",
+                "Next 🌱 continued",
+            ]) {
+                assert!(matches!(segment, BodySegment::Text(layout) if layout.job.text == text));
+            }
+            Ok(())
+        };
+        let mut result = Err("missing UI frame");
+        Harness::builder()
+            .with_context_setup(crate::window::configure_test_context)
+            .build_ui(|ui| result = verify(ui))
+            .run();
+        result
     }
 
     #[test]
