@@ -3,7 +3,7 @@
 use std::io::Write as _;
 
 use super::{
-    BTreeMap, CHANNEL, OpenOptions, OsString, Path, PathBuf, Value, download, environment, execute,
+    BTreeMap, CHANNEL, OpenOptions, Path, PathBuf, Value, download, environment, execute,
     execute_strict, external, extract_zip, fs, hosted_context, image, json, ordinary, save,
     save_evidence, scratch, stage_output, text, text_arguments,
 };
