@@ -530,7 +530,6 @@ impl Encoder {
         if layout.audio_rows > 0 {
             ensure_buffer(&mut flat_in, layout.audio_rows * flat_dim)?;
         }
-        let mut row_offset = 0;
         let per_chunk_conv_work =
             (c.channels * c.mel_bins.div_ceil(2) * layout.mel_per_chunk.div_ceil(2))
                 .max(9 * c.channels * c.mel_bins.div_ceil(4) * layout.mel_per_chunk.div_ceil(4));
@@ -587,20 +586,29 @@ impl Encoder {
             if channels * height != flat_dim || width != layout.rows_per_chunk {
                 return Err(invalid());
             }
-            let retained_end = ((chunk_start + g_chunks) * width).min(layout.audio_rows);
-            for _ in row_offset..retained_end {
-                check_cancellation(cancel)?;
-            }
+            let last_chunk_rows = if chunk_start + g_chunks == layout.chunks {
+                layout.last_chunk_rows
+            } else {
+                width
+            };
+            let row_start = chunk_start * width;
+            let row_end = row_start + (g_chunks - 1) * width + last_chunk_rows;
+            // The source length is the current batch's output, even when the
+            // scratch allocation retained capacity from an earlier full batch.
+            let image = image_a
+                .get(..g_chunks * width * flat_dim)
+                .ok_or_else(invalid)?;
+            check_cancellation(cancel)?;
             flatten_convolution_rows(
-                &image_a,
-                &mut flat_in[row_offset * flat_dim..retained_end * flat_dim],
+                image,
+                &mut flat_in[row_start * flat_dim..row_end * flat_dim],
                 g_chunks,
                 width,
                 height,
                 flat_dim,
                 workers,
             );
-            row_offset = retained_end;
+            check_cancellation(cancel)?;
         }
         drop(image_a);
         drop(image_b);
