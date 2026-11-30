@@ -206,6 +206,30 @@ benefit retain their separate gates. Runner's pinned release exposes an opt-in b
 path. Later local Prism candidates in `bonsai-adreno-vulkan` await hosted CI,
 physical X1-85 verification, lock promotion and complete-request benefit in PLAN.
 
+### K/V reuse across verifier query rows
+
+Prism's existing `attn_flash_gqa6_prefill_bq4_f16kv` path stages K/V across
+four query rows and splits the six grouped query heads across two workgroups.
+It uses packed F16 K/V and online softmax. A verifier candidate preserving
+current-token F32 K/V and globally normalized binary16 probability rounding
+requires its own control and qualification.
+
+The Prism `attention_verifier_rows_match_causal_rounded_probability_control`
+fixture supplies the `#40` fused and decomposed controls for two through eight
+query rows, six query heads per KV head, and contexts ending near 64 and 512
+positions. Inputs before the final token are binary16-representable. The final
+token has F32 K/V and is visible only to the last query row. Compare each
+output to the independent rounded-probability oracle and check every
+decomposed row's masked positions and probability representation.
+
+After native Vulkan and sampled verification pass their gates, measure K/V
+traffic on the admitted verifier before selecting a shared-tile prototype.
+Fix score/value reduction order, split count, precision and causal boundaries
+between `#40` and the candidate. Record dispatches, transferred bytes, scratch
+and complete-cycle latency with matched power on X1-85 and X2-90 independently.
+Verify exact sampler/RNG continuation, logits and complete restored state on
+each family before serving promotion.
+
 ## Resources, failure and acceptance
 
 Follow [profile eligibility](hardware-capabilities.md#automatic-profile-selection),
