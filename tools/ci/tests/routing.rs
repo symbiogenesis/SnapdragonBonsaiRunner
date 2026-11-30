@@ -425,7 +425,7 @@ fn runner_ci_native_ui_uses_dedicated_lane_without_maintenance() -> TestResult {
 }
 
 #[test]
-fn runner_ci_only_asr_selects_checked_tools_without_unrelated_lanes() -> TestResult {
+fn runner_ci_speech_source_selects_rust_checks_without_tools() -> TestResult {
     let root = workspace_root();
     let config: Value = serde_json::from_slice(&fs::read(root.join(".github/ci/impact.json"))?)?;
     for (package, lane) in [("asr", "speech_asr"), ("tts", "speech_tts")] {
@@ -440,13 +440,13 @@ fn runner_ci_only_asr_selects_checked_tools_without_unrelated_lanes() -> TestRes
         for group in [lane, "speech"] {
             assert!(plan.groups[group], "{package}: {group}");
         }
-        assert_eq!(plan.groups["tools"], package == "asr", "{package}");
         for group in [
             "broker_checks",
             "ui",
             "maintenance",
             "integration",
             "release",
+            "tools",
         ] {
             assert!(!plan.groups[group], "{package}: {group}");
         }
