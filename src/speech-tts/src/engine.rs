@@ -3492,33 +3492,34 @@ impl RopeDivisorCache {
     fn get_or_build(&mut self, head_dim: usize, theta: f32) -> &[f32] {
         let half = head_dim / 2;
         let theta_bits = theta.to_bits();
-        if let Some(cached) = self.slots.iter().flatten().find(|divisors| {
-            divisors.head_dim == head_dim
-                && divisors.theta_bits == theta_bits
-                && divisors.values.len() == half
-        }) {
-            return &cached.values;
-        }
-        let hd_f = usize_to_f32(head_dim);
-        let values: Vec<f32> = (0..half)
-            .map(|i| theta.powf(usize_to_f32(2 * i) / hd_f))
-            .collect();
-        let slot_idx = self
-            .slots
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or_else(|| {
-                let idx = self.next_slot;
-                self.next_slot = (self.next_slot + 1) % self.slots.len();
-                idx
-            });
-        &self.slots[slot_idx]
-            .insert(RopeDivisors {
+        let build = || {
+            let hd_f = usize_to_f32(head_dim);
+            RopeDivisors {
                 head_dim,
                 theta_bits,
-                values,
-            })
-            .values
+                values: (0..half)
+                    .map(|i| theta.powf(usize_to_f32(2 * i) / hd_f))
+                    .collect(),
+            }
+        };
+        // Slots are filled in order and never cleared, so the first vacancy
+        // also ends the search. Lend a hit or fill that vacancy in one pass.
+        for slot in &mut self.slots {
+            match slot {
+                Some(cached)
+                    if cached.head_dim == head_dim
+                        && cached.theta_bits == theta_bits
+                        && cached.values.len() == half =>
+                {
+                    return &cached.values;
+                }
+                Some(_) => {}
+                None => return &slot.insert(build()).values,
+            }
+        }
+        let slot_idx = self.next_slot;
+        self.next_slot = (slot_idx + 1) % self.slots.len();
+        &self.slots[slot_idx].insert(build()).values
     }
 }
 

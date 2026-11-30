@@ -334,10 +334,13 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
                     manifests.push(candidate);
                 }
             }
-            dependents_by_directory
-                .entry(directory.clone())
-                .or_default()
-                .insert(name.clone());
+            let dependents = match dependents_by_directory.get_mut(directory) {
+                Some(dependents) => dependents,
+                None => dependents_by_directory
+                    .entry(directory.clone())
+                    .or_default(),
+            };
+            dependents.insert(name.clone());
         }
         packages.insert(
             name,
