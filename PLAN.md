@@ -53,10 +53,16 @@ adoption decisions without displacing native daily-use acceptance.
   syntax/selector guards, portable and planner compiler-cache recovery, portable
   environment fixtures and separate hosted/device scheduling. Qualify
   producer/check overlap, TTS-only routing, complete lane cache-input closure,
-  separate build/check snapshots, coordinator-only fast bootstrap and Foundation's
-  opt-in incremental Release compilation. Compare cold, unchanged and edited
-  runs on matching hosted images, including cache transfer/storage costs; preserve
-  every selected analyzer, test, reference and integration verdict. Include fresh
+  separate build/check snapshots, coordinator-only fast bootstrap and the
+  exact-source Foundation maintenance CLI handoff to Release ASR. Verify cache-hit,
+  absent or expired artifact fallback and rejection of invalid artifacts. Verify
+  that source builds use the checked ARM64 flags, retain static CRT and reuse
+  receipts for unchanged inputs. Compare cold, unchanged and edited production
+  builds on matching hosted images using [build timing](tools/ci/README.md#hosted-build-timing),
+  including cache transfer and storage costs. Use ASR timings to decide whether
+  to compare Cargo and CMake job limits or gate qualification-only Rust modules.
+  Preserve every selected analyzer, test, reference and integration verdict and
+  keep O3 Release builds non-incremental. Include fresh
   advisory/yank checks for both Runner lockfiles and the exact distributed Prism
   lockfile. Replay the pinned SDK archive with the patched tar parser and Unicode
   16 collision checks. Verify
