@@ -398,6 +398,8 @@ adoption decisions without displacing native daily-use acceptance.
   frame work with matched power.
   Verify the single-pass Find segment lookup across mapped text, unmapped
   text and images, with unchanged underline, anchor and queued-scroll results.
+  Qualify retained plain-source blocks with active Find, including new tail
+  matches, prefix-boundary matches, query changes and cached source coordinates.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -668,11 +670,15 @@ adoption decisions without displacing native daily-use acceptance.
   projection reuse, including exact token keys, boundary-token misses, prompt
   parity and cancellation. Qualify borrowed DAC PCM in 1/2/4/8-frame streaming
   callbacks, complete and overlapping decode, and cancellation before delivery.
+  Verify fused DAC stage activations against separate passes for PCM and streaming
+  state bits, including short chunks and scalar/parallel paths.
   In the Rust ASR qualification graph, verify mapped
   Q8_0 scale checks during layer and tied embedding packing, exact packed and
   decoded rows, truncated strips, malformed scales and raw fallback. Verify
   in-place binary16 convolution input rounding through full chunks, short tails,
-  invalid activations and encoder output parity. Measure X1 first audio, streaming
+  invalid activations and encoder output parity. Verify SIMD transposition from
+  convolution output to projection rows across batch boundaries, partial chunks,
+  scalar fallback and cancellation. Measure X1 first audio, streaming
   supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
   with matched power. Complete compiled CI,
   actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
@@ -1286,8 +1292,10 @@ schedule calibration after native daily-use acceptance.
   Select and independently review two exact revisions with the same reviewed
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
   source-bound Runner helper, then verify the preparation, positive and rejection
-  controls, producer provenance, native resource/cleanup supervision and
-  aggregate/per-arm power. Capture one eligible X1 short-request comparison.
+  controls, including admission of Prism 0.1.43's exact collector files and
+  rejection of mixed file sets. Verify producer provenance, native resource and
+  cleanup supervision, and aggregate/per-arm power. Capture one eligible X1
+  short-request comparison.
   Qualify long prefill and the daily-use adapter condition independently.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
