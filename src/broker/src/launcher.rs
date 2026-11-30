@@ -1904,7 +1904,8 @@ impl LaunchConfig {
             let cpu_prefill = plan.cpu_prefill;
             let cpu_speculation = plan.cpu_speculation;
             let working_set_limit_bytes = plan.working_set_limit_bytes;
-            if let Err(error) = admit(plan.required_available_bytes) {
+            let required_available_bytes = plan.required_available_bytes;
+            if let Err(error) = admit(required_available_bytes) {
                 drop(reservation);
                 if error == LaunchError::Memory && attempt + 1 < max_attempts {
                     continue;
@@ -2074,6 +2075,7 @@ impl LaunchConfig {
                 _native_executable: native_executable,
                 memory_limit_bytes: specification.memory_limit_bytes,
                 working_set_limit_bytes,
+                required_available_bytes,
                 backend_port: if broker_pipe { 0 } else { self.backend_port },
                 storage_budget,
                 worker_root_covered_by_process: true,
@@ -2542,9 +2544,27 @@ pub struct LaunchedService {
     _native_executable: Option<bonsai_artifacts::VerifiedFile>,
     memory_limit_bytes: usize,
     working_set_limit_bytes: usize,
+    required_available_bytes: u64,
     backend_port: u16,
     storage_budget: Option<(u64, usize)>,
     worker_root_covered_by_process: bool,
+}
+
+/// Admission limits and observations for a ready backend before serving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadyBackendMemory {
+    /// Selected Job commit ceiling, including the admitted model components.
+    pub job_commit_limit_bytes: usize,
+    /// Selected root working-set guard limit, including mapped residency.
+    pub root_working_set_limit_bytes: usize,
+    /// Pre-spawn physical admission threshold, including the host reserve.
+    pub required_available_physical_bytes: u64,
+    /// OS Job commit high-water mark through this observation, including descendants.
+    pub peak_job_commit_bytes: Option<usize>,
+    /// Current root commitment and residency, if the native query succeeded.
+    pub root_memory: Option<ProcessMemory>,
+    /// Current system available physical bytes, if the native query succeeded.
+    pub available_physical_bytes: Option<u64>,
 }
 
 impl LaunchedService {
@@ -2556,6 +2576,22 @@ impl LaunchedService {
     /// Actual immutable context shared by runtime, exact admission and UI guidance.
     pub const fn context_tokens(&self) -> usize {
         self.service.context_tokens()
+    }
+
+    /// Capture the ready boundary for comparison with the later serving report.
+    ///
+    /// The OS queries describe distinct scopes and happen sequentially. Job
+    /// peak commitment at teardown still includes the load phase.
+    #[must_use]
+    pub fn ready_backend_memory(&self) -> ReadyBackendMemory {
+        ReadyBackendMemory {
+            job_commit_limit_bytes: self.memory_limit_bytes,
+            root_working_set_limit_bytes: self.working_set_limit_bytes,
+            required_available_physical_bytes: self.required_available_bytes,
+            peak_job_commit_bytes: self.process.peak_job_memory_bytes().ok(),
+            root_memory: self.process.memory_usage().ok(),
+            available_physical_bytes: available_memory_bytes().ok(),
+        }
     }
 
     /// Whether the active supervised backend admits multimodal image context.

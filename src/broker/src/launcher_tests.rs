@@ -34,6 +34,7 @@ fn synthetic_launched_service(
         _native_executable: None,
         memory_limit_bytes: PROBE_MEMORY,
         working_set_limit_bytes: PROBE_MEMORY,
+        required_available_bytes: PHYSICAL_RESERVE,
         backend_port,
         storage_budget,
         worker_root_covered_by_process: false,
@@ -253,6 +254,23 @@ fn owned_ready_backend_stops_with_service() -> io::Result<()> {
         .map_err(|_| io::Error::other("Synthetic service bind failed."))?;
         service.require_backend_process(process.id());
         let launched = synthetic_launched_service(service, process, credentials, port, None);
+        let ready_memory = launched.ready_backend_memory();
+        assert_eq!(ready_memory.job_commit_limit_bytes, PROBE_MEMORY);
+        assert_eq!(ready_memory.root_working_set_limit_bytes, PROBE_MEMORY);
+        assert_eq!(
+            ready_memory.required_available_physical_bytes,
+            PHYSICAL_RESERVE
+        );
+        assert!(
+            ready_memory
+                .peak_job_commit_bytes
+                .is_some_and(|bytes| bytes > 0)
+        );
+        assert!(
+            ready_memory
+                .root_memory
+                .is_some_and(|memory| memory.working_set_bytes > 0)
+        );
         let frontend_port = launched.port();
         let report = launched
             .run(async { Ok(()) })
@@ -268,7 +286,8 @@ fn owned_ready_backend_stops_with_service() -> io::Result<()> {
         assert!(
             resources
                 .os_peak_job_commit_bytes
-                .is_some_and(|bytes| bytes > 0)
+                .zip(ready_memory.peak_job_commit_bytes)
+                .is_some_and(|(final_peak, ready_peak)| final_peak >= ready_peak)
         );
         assert!(
             resources

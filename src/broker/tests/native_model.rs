@@ -254,12 +254,22 @@ async fn start(data: &Path, evidence: &Path, report: &mut Value) -> LaunchedServ
     assert!(!owner.daisyrose_enabled());
     assert!(!owner.residual_projection_enabled());
     assert!(!owner.vision_enabled());
+    let memory = owner.ready_backend_memory();
     let observation = json!({
         "phase": report["phase"],
         "verifiedModelSha256": Bonsai25Variant::Pq2.sha256(),
         "verifiedNativeRowWorkers": BONSAI25_ROW_WORKERS,
         "verifiedPrefillRowWorkers": BONSAI25_ROW_WORKERS,
         "contextTokens": owner.context_tokens(),
+        "memoryAtReadiness": {
+            "jobCommitLimitBytes": memory.job_commit_limit_bytes,
+            "rootWorkingSetLimitBytes": memory.root_working_set_limit_bytes,
+            "requiredAvailablePhysicalBytes": memory.required_available_physical_bytes,
+            "osPeakJobCommitBytesThroughReadiness": memory.peak_job_commit_bytes,
+            "rootPrivateBytes": memory.root_memory.map(|sample| sample.private_bytes),
+            "rootWorkingSetBytes": memory.root_memory.map(|sample| sample.working_set_bytes),
+            "systemAvailablePhysicalBytes": memory.available_physical_bytes,
+        },
     });
     report["authenticatedReadiness"]
         .as_array_mut()

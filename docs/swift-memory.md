@@ -372,6 +372,34 @@ replaying requests. Token capacity does not override the broker's
 [draft and recovery bounds](streaming-resources.md). Increasing transport capacity
 requires coordinated server, tokenizer, message and worker protocols.
 
+### Warm KV headroom measurement
+
+Start after M1/M2 on a source-bound X1 or X2. Pair the broker's admitted context,
+Job commit limit and required physical availability with its authenticated
+readiness snapshot and serving guard observations. The readiness snapshot records
+the startup Job high-water mark, root private and resident bytes and available
+physical RAM. The teardown Job mark includes startup and all descendants. A
+higher teardown mark proves the Job reached a new peak after readiness. Endpoint
+and sampled physical counters can miss transient pressure. Treat missing queries
+as unknown. Keep counters in their own scopes.
+
+For a dedicated packet, freeze the packing, cache, adapter, render template,
+workers, placement and prompt/output limits. Observe the same owner at readiness,
+after fresh prefill, after an exact reuse hit and during divergent recomputation.
+Include Stop at an owned-generation boundary and Retry with a fresh admitted Job.
+Record occupied tokens, complete state/reuse facts and each phase's peak costs,
+available physical memory and cleanup. Apply the aggregate budget and per-arm
+power rules. The lifecycle fixture's short requests supply readiness and serving
+observations for their existing cases. Warm reuse and pressure need their own
+fixed cases.
+
+Only evaluate a reservation/commit candidate if measured margin survives
+divergence, rollback, workspace, checkpoint peaks and the physical reserve. Keep
+the immutable per-launch context and hard ceilings. Compare usable capacity and
+p95 complete-request latency under representative pressure, including commit-path
+faults, Stop and Retry. The Windows ARM64 candidate takes the general approach
+of reserving address space before committing measured capacity. [Upstream extensible KV cache](https://github.com/vllm-project/vllm/pull/56492).
+
 ## Numerical and admission boundaries
 
 PQ2 and PTQ1 use different activation routes. Full-model comparisons must bind
