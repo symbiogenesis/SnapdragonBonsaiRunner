@@ -1,9 +1,30 @@
-//! Shared maintenance commands for the console and graphical entry points.
+//! Application commands shared by the console and graphical entry points.
 
+use serde_json::Value;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-fn initialize_startup(request: &mut serde_json::Value) -> bonsai_tools::Result<()> {
+const APPLICATION_COMMANDS: &[&str] = &[
+    "chat",
+    "installed-chat",
+    "bundled-chat",
+    "chat-launch",
+    "chat-prepare",
+    "chat-package",
+    "chat-bundle",
+    "app-update",
+    "startup-diagnostics",
+];
+
+pub(super) struct ExtraCommands {
+    pub(super) names: &'static [&'static str],
+    pub(super) startup: fn(&str, &Value) -> bool,
+    #[cfg(windows)]
+    pub(super) needs_caller: fn(&str, &Value) -> bool,
+    pub(super) dispatch: fn(&str, Value) -> bonsai_tools::Result<Value>,
+}
+
+fn initialize_startup(request: &mut Value) -> bonsai_tools::Result<()> {
     let object = request.as_object_mut().ok_or("Invalid startup request.")?;
     let parent = match (
         object.remove("parentProcessId"),
@@ -38,31 +59,7 @@ fn initialize_startup(request: &mut serde_json::Value) -> bonsai_tools::Result<(
     };
     bonsai_tools::startup_cancel::initialize(parent)
 }
-
-fn startup_command(command: &str, request: &serde_json::Value) -> bool {
-    matches!(
-        command,
-        "source-build"
-            | "acceptance-driver"
-            | "sandbox-qualification"
-            | "chat-launch"
-            | "chat-prepare"
-            | "hexagon-tools"
-            | "build-tools"
-            | "provision"
-            | "artifact"
-            | "doctor"
-            | "release-package"
-    ) || (command == "speech-build"
-        && matches!(request["operation"].as_str(), Some("models" | "build")))
-        || (command == "speech-evaluation" && request["operation"] == "evaluate")
-        || (command == "cpu-evaluation" && request["operation"] == "bundle-prepare")
-        || (command == "cpu-evaluation" && request["operation"] == "ci-capture")
-        || (command == "chat-package"
-            && matches!(request["operation"].as_str(), Some("launch" | "start")))
-}
-
-fn execute() -> bonsai_tools::Result<serde_json::Value> {
+fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments
         .first()
@@ -89,13 +86,14 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
             &[]
         });
     }
+    let commands = extra.map_or(APPLICATION_COMMANDS, |extra| extra.names);
     if arguments.len() == 1 && arguments[0] == "--version" {
-        return Ok(bonsai_tools::version());
+        return Ok(bonsai_tools::version_with_commands(commands));
     }
     if arguments.len() == 1 && arguments[0] == "--help" {
         return Ok(serde_json::json!({
             "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SnapdragonBonsaiRunner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
-            "Commands": bonsai_tools::COMMANDS,
+            "Commands": commands,
             "Chat": "Native Rust chat selects Bonsai 2.5 PQ2 or PTQ1 using cached artifacts and available memory. Use --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora for explicit CPU recovery. Full release qualification is pending. See tools/bonsai/README.md."
         }));
     }
@@ -103,6 +101,9 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
         .first()
         .and_then(|value| value.to_str())
         .ok_or("Unknown or missing maintenance command; use --help.")?;
+    if extra.is_none() && !APPLICATION_COMMANDS.contains(&command) {
+        return Err("Unknown maintenance command.".into());
+    }
     let mut request = if command == "installed-chat" {
         bonsai_tools::cli::installed_chat(&arguments[1..])?
     } else if command == "chat" {
@@ -117,13 +118,16 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
     } else {
         command
     };
-    let startup = startup_command(command, &request);
+    let startup = matches!(command, "chat-launch" | "chat-prepare")
+        || (command == "chat-package"
+            && matches!(request["operation"].as_str(), Some("launch" | "start")))
+        || extra.is_some_and(|extra| (extra.startup)(command, &request));
     if startup {
         initialize_startup(&mut request)?;
     }
     #[cfg(windows)]
     if !startup
-        && needs_caller(command, &request)
+        && extra.is_some_and(|extra| (extra.needs_caller)(command, &request))
         && request.get("parentProcessId").is_none()
         && request.get("parentCreationTimeFileTime").is_none()
     {
@@ -132,107 +136,30 @@ fn execute() -> bonsai_tools::Result<serde_json::Value> {
         request["parentProcessId"] = id.into();
         request["parentCreationTimeFileTime"] = creation.into();
     }
-    dispatch(command, request)
+    dispatch(command, request, extra)
 }
 
-fn dispatch(command: &str, request: serde_json::Value) -> bonsai_tools::Result<serde_json::Value> {
+fn dispatch(
+    command: &str,
+    request: Value,
+    extra: Option<&ExtraCommands>,
+) -> bonsai_tools::Result<Value> {
     match command {
-        "hexagon-tools" => bonsai_tools::hexagon_tools::run(request),
-        "build-tools" => bonsai_tools::build_tools::run(request),
-        "provision" => bonsai_tools::provision::run(request),
-        "artifact" => bonsai_tools::provision::artifact_run(request),
-        "doctor" => bonsai_tools::doctor::run(request),
-        "credentials" => bonsai_tools::credentials::run(request),
-        "completion" => bonsai_tools::completion::run(request),
-        "host-cpu" => bonsai_tools::host_cpu::run(&request),
-        "host-gpu" => bonsai_tools::host_gpu::run(&request),
-        "host-gpu-query" => bonsai_tools::host_gpu::query(&request),
-        "host-opencl" => bonsai_tools::host_opencl::run(&request),
-        "host-opencl-query" => bonsai_tools::host_opencl::query(&request),
-        "opencl-projection" => bonsai_tools::opencl_projection::run(&request),
-        "opencl-projection-worker" => bonsai_tools::opencl_projection::worker(&request),
-        "cpu-evaluation" => bonsai_tools::cpu_evaluation::run(request),
-        "cpu-check-plan" => bonsai_tools::completion::cpu_check_plan(request),
-        "cpu-check-report" => bonsai_tools::completion::cpu_check_report(request),
-        "cpu-check" => bonsai_tools::cpu_check::run(request),
-        "server-plan" => bonsai_tools::server::plan(request),
-        "server-policy" => bonsai_tools::server::run(request),
-        "runtime-stage" => bonsai_tools::install::run(request),
-        "runtime-verify" => bonsai_tools::runtime::run(request),
-        "memory" if request.as_object().is_some_and(serde_json::Map::is_empty) => {
-            bonsai_tools::completion::available_memory()
-        }
-        "qualification" => bonsai_tools::qualification::run(request),
-        "weight-patch" => bonsai_tools::weight_patch::run(request),
-        "ffn-plan" => bonsai_tools::ffn_plan::run(request),
-        "ffn-surrogate" => bonsai_tools::ffn_surrogate::run(request),
-        "adapter-edit" => bonsai_tools::adapter_edit::run(request),
-        "lora-diff-audit" => bonsai_tools::lora_diff_audit::run(request),
-        "runtime-promotion" => bonsai_tools::runtime_promotion::run(request),
-        "kv-promotion" => bonsai_tools::kv_promotion::run(request),
-        "evidence-archive" => bonsai_tools::evidence_archive::run(request),
-        "speech-models" => bonsai_tools::speech::run(request),
-        "inference-lock" => bonsai_tools::inference_lock::run(request),
-        "inference-capabilities" => bonsai_tools::inference_capabilities::run(request),
-        "speech-build" => bonsai_tools::speech_build::run(request),
-        "speech-evaluation" => bonsai_tools::speech_evaluation::run(request),
-        "source-build" => bonsai_tools::source_build::run(request),
         "chat-launch" => bonsai_tools::chat_launch::run(request),
         "chat-prepare" => bonsai_tools::chat_launch::prepare_run(request),
         "chat-package" => bonsai_tools::chat_package::run(request),
         "chat-bundle" => bonsai_tools::chat_package::bundle::run(request),
         "app-update" => bonsai_tools::app_update::run(request),
-        "gguf" => bonsai_tools::gguf::run(request),
-        "ptq1-capture" => bonsai_tools::ptq1_capture::run(request),
-        "native-qualification" => bonsai_tools::native_qualification::run(request),
-        "ptq1-packing" => bonsai_tools::ptq1_packing::run(request),
-        "chunk-manifest" => bonsai_tools::chunk_manifest::run(request),
-        "host-capabilities" => bonsai_tools::host_capabilities::run(&request),
-        "native-acceptance-budget" => bonsai_tools::native_acceptance_budget::run(request),
-        "hexagon-policy" => bonsai_tools::hexagon_policy::run(request),
-        "pe-closure" => bonsai_tools::pe_closure::run(request),
-        "native-link-verify" => bonsai_tools::native_link::run(request),
-        "native-coff-runtime-observe" => bonsai_tools::native_link::observe_coff_runtime(request),
-        "release-tool" => bonsai_tools::release_tool::run(&request),
-        "native-reference" => bonsai_tools::native_reference::run(&request),
-        "acceptance-driver" => bonsai_tools::acceptance_driver::run(&request),
-        "release-package" => bonsai_tools::release_package::run(request),
-        "ci-report" => bonsai_tools::ci_report::run(request),
-        "sandbox-qualification" => bonsai_tools::sandbox_qualification::run(&request),
         "startup-diagnostics" => bonsai_tools::startup_diagnostics::run(request),
-        _ => Err("Unknown maintenance command.".into()),
+        _ => (extra.ok_or("Unknown maintenance command.")?.dispatch)(command, request),
     }
 }
-
-#[cfg(windows)]
-fn needs_caller(command: &str, request: &serde_json::Value) -> bool {
-    matches!(
-        command,
-        "completion"
-            | "runtime-verify"
-            | "inference-capabilities"
-            | "cpu-check"
-            | "server-plan"
-            | "native-qualification"
-    ) || (command == "cpu-evaluation"
-        && matches!(
-            request["operation"].as_str(),
-            Some("capture" | "bundle-capture")
-        ))
-        || (command == "speech-evaluation" && request["operation"] == "session")
-        || (command == "qualification"
-            && matches!(
-                request["operation"].as_str(),
-                Some("run" | "screen-run" | "capture" | "screen-capture")
-            ))
-}
-
 /// Runs the shared protocol entry with the selected Windows presentation policy.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "Keep the shared binary entry private while satisfying unreachable_pub."
 )]
-pub(super) fn run(graphical_launcher: bool) -> ExitCode {
+pub(super) fn run(graphical_launcher: bool, extra: Option<&ExtraCommands>) -> ExitCode {
     let graphical = cfg!(windows)
         && graphical_launcher
         && std::env::args_os().nth(1).is_none_or(|argument| {
@@ -245,7 +172,7 @@ pub(super) fn run(graphical_launcher: bool) -> ExitCode {
     if graphical_launcher && !graphical {
         bonsai_windows_process::attach_parent_console();
     }
-    match execute() {
+    match execute(extra) {
         Ok(_) if graphical => ExitCode::SUCCESS,
         Ok(value) => {
             let mut output = std::io::stdout().lock();

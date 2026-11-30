@@ -72,13 +72,19 @@ pub const COMMANDS: &[&str] = &[
 /// Returns the native maintenance protocol capabilities without reading a request.
 #[must_use]
 pub fn version() -> serde_json::Value {
+    version_with_commands(COMMANDS)
+}
+
+/// Returns the protocol capabilities exposed by a particular executable.
+#[must_use]
+pub fn version_with_commands(commands: &[&str]) -> serde_json::Value {
     let inference: serde_json::Value =
         serde_json::from_str(include_str!("../../../config/prism-inference.lock.json"))
             .unwrap_or_default();
     serde_json::json!({
         "Name": "bonsai-tools", "Version": env!("CARGO_PKG_VERSION"),
         "ProtocolVersion": 5, "StartupProtocolVersion": 1,
-        "BootstrapProtocolVersion": 1, "ChatLaunchProtocolVersion": 1, "Commands": COMMANDS,
+        "BootstrapProtocolVersion": 1, "ChatLaunchProtocolVersion": 1, "Commands": commands,
         "BundleLauncherProtocol": chat_package::bundle::LAUNCHER_PROTOCOL,
         "CompiledInference": {"Version": inference["version"], "Commit": inference["commit"],
             "Target": inference["target"], "ArchiveSha256": inference["asset"]["sha256"]}

@@ -10,6 +10,38 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 #[test]
+fn packaged_launcher_exposes_application_commands_only() -> Result<(), Box<dyn std::error::Error>> {
+    let launcher = env!("CARGO_BIN_EXE_bonsai-launcher");
+    let output = Command::new(launcher).arg("--version").output()?;
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let version: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(version["Name"], "bonsai-tools");
+    assert_eq!(
+        version["Commands"],
+        json!([
+            "chat",
+            "installed-chat",
+            "bundled-chat",
+            "chat-launch",
+            "chat-prepare",
+            "chat-package",
+            "chat-bundle",
+            "app-update",
+            "startup-diagnostics"
+        ])
+    );
+    let rejected = Command::new(launcher).arg("ffn-plan").output()?;
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(rejected.stderr)?.trim(),
+        "Unknown maintenance command."
+    );
+    Ok(())
+}
+
+#[test]
 fn ffn_plan_dispatches_without_model_or_request_files() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
         .args([

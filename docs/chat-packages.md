@@ -81,8 +81,9 @@ and runtimes remain separate downloads; computation settings are unchanged.
 ZIP deflate compresses new payloads. Inspection/extraction also accept retained
 stored entries, with the same fixed inventory, expanded-byte limits and SHA-256
 checks. Use GUI-subsystem `bonsai-launcher.exe` as `toolPath`, stored as
-`bin/bonsai-tools.exe`, to launch without a terminal. The console build remains
-available for source tooling.
+`bin/bonsai-tools.exe`, to launch without a terminal. The packaged launcher
+exposes chat launch, setup, diagnostics, package/bundle management and updates.
+The console build also provides the contributor and qualification commands.
 
 The Windows launcher embeds the two-leaf application icon at build time. Bundling
 preserves those launcher bytes, so the portable executable carries the same icon

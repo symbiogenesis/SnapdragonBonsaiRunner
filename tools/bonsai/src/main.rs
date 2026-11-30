@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod entry;
+#[path = "entry/maintenance.rs"]
+mod maintenance;
 
 fn main() -> std::process::ExitCode {
-    entry::run(false)
+    entry::run(false, Some(&maintenance::COMMANDS))
 }

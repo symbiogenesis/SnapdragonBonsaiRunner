@@ -3,6 +3,7 @@
     clippy::redundant_pub_crate,
     reason = "Keep the private preparation worker visible only within the native application."
 )]
+use bonsai_cpu_policy::chat_startup::{PreparedOutput, PreparedResponse};
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use std::{
     collections::BTreeMap,
@@ -39,6 +40,7 @@ pub(crate) struct Request {
     pub(crate) canary_configured: bool,
     pub(crate) tts_configured: bool,
     preparation: Preparation,
+    prepared_output: bool,
     pub(crate) portable_update: bool,
 }
 
@@ -59,6 +61,8 @@ struct RequestedStartup {
     speech_models_only: bool,
     #[serde(default)]
     preparation_stage: Option<String>,
+    #[serde(default)]
+    prepared_output: Option<PreparedOutput>,
     #[serde(default)]
     portable_executable: Option<PathBuf>,
 }
@@ -138,6 +142,7 @@ impl Request {
             canary_configured,
             tts_configured,
             preparation,
+            prepared_output: speech.prepared_output == Some(PreparedOutput::AdvertisedV1),
             portable_update,
         })
     }
@@ -173,6 +178,92 @@ fn configuration(output: &str) -> io::Result<crate::client::Config> {
         .map_err(io::Error::other)
 }
 
+fn prepared_choice<T>(
+    value: Option<String>,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> io::Result<Option<T>> {
+    value
+        .as_deref()
+        .map(|text| {
+            parse(text).ok_or_else(|| io::Error::other("Unrecognized native preparation option."))
+        })
+        .transpose()
+}
+
+fn prepared_configuration(output: &str) -> io::Result<crate::client::Config> {
+    use crate::{canary, client, native_speech, tts};
+    use bonsai_cpu_policy::{Bonsai25Variant, NariqVariant};
+
+    let prepared: PreparedResponse = serde_json::from_str(output).map_err(io::Error::other)?;
+    let prepared = prepared.configuration_v1;
+    let canary = prepared.canary.map(|service| canary::Config {
+        port: service.port,
+        key_file: service.key_file,
+        launch: service.owned.map(|owned| native_speech::Launch {
+            executable: owned.executable,
+            model: owned.model,
+            codec: None,
+            voice_model: None,
+            quantization: None,
+            threads: None,
+            evidence: prepared.evidence.clone(),
+        }),
+    });
+    let qwen_tts = prepared.tts.map(|service| tts::Config {
+        port: service.port,
+        key_file: service.key_file,
+        launch: service.owned.map(|owned| native_speech::Launch {
+            executable: owned.executable,
+            model: owned.model,
+            codec: Some(owned.codec),
+            voice_model: Some(owned.voice_model),
+            quantization: Some(owned.quantization),
+            threads: owned.threads,
+            evidence: prepared.evidence.clone(),
+        }),
+    });
+    let config = client::Config {
+        broker: prepared.broker,
+        data: prepared.data,
+        evidence: prepared.evidence,
+        frontend_port: prepared.frontend_port,
+        backend_port: prepared.backend_port,
+        require_broker_pipe: prepared.require_broker_pipe,
+        daisyrose_lora: prepared.daisyrose_lora,
+        no_daisyrose_lora: prepared.no_daisyrose_lora,
+        residual_direction: prepared.residual_direction,
+        no_residual_direction: prepared.no_residual_direction,
+        no_mmproj: prepared.no_mmproj,
+        bonsai25_variant: prepared.bonsai25_variant.map(|variant| match variant {
+            Bonsai25Variant::Pq2 => client::Bonsai25Variant::Pq2,
+            Bonsai25Variant::Ptq1 => client::Bonsai25Variant::Ptq1,
+        }),
+        nariq_variant: prepared.nariq_variant.map(|variant| match variant {
+            NariqVariant::Bpw2_0 => client::NariqVariant::Bpw2_0,
+            NariqVariant::Bpw2_5 => client::NariqVariant::Bpw2_5,
+            NariqVariant::Bpw3_0 => client::NariqVariant::Bpw3_0,
+        }),
+        native_row_workers: prepared.native_row_workers,
+        prompt_reuse: prepared_choice(prepared.prompt_reuse, client::PromptReuse::from_cli)?
+            .unwrap_or_default(),
+        prompt_reuse_checkpoints: prepared.prompt_reuse_checkpoints,
+        prompt_reuse_checkpoint_bytes: prepared.prompt_reuse_checkpoint_bytes,
+        kv_cache: prepared_choice(prepared.kv_cache, client::KvCache::from_cli)?,
+        cpu_prefill_tokens: prepared.cpu_prefill_tokens,
+        cpu_prefill_gdn: prepared_choice(
+            prepared.cpu_prefill_gdn,
+            client::CpuPrefillGdn::from_cli,
+        )?,
+        spec_type: prepared_choice(prepared.spec_type, client::SpeculationType::from_cli)?,
+        draft_max: prepared.draft_max,
+        cpu_family: prepared_choice(prepared.cpu_family, client::CpuFamily::from_cli)?,
+        placement: prepared_choice(prepared.placement, client::Placement::from_cli)?,
+        canary,
+        qwen_tts,
+    };
+    crate::finalize_configuration(config, false, false).map_err(io::Error::other)
+}
+
 fn execute(
     request: &Request,
     stage: &str,
@@ -194,6 +285,12 @@ fn execute(
     }
     if let Some(broker) = broker {
         object.insert("BrokerPath".into(), serde_json::json!(broker));
+    }
+    if request.prepared_output {
+        object.insert(
+            "PreparedOutput".into(),
+            serde_json::to_value(PreparedOutput::SelectedV1).map_err(io::Error::other)?,
+        );
     }
     let path = request.working.join(format!("chat-prepare-{stage}.json"));
     bonsai_windows_credentials::validate_external_path(&path)?;
@@ -230,7 +327,11 @@ fn execute(
     let cleanup = fs::remove_file(path);
     let output = output?;
     cleanup?;
-    let config = configuration(&output)?;
+    let config = if request.prepared_output {
+        prepared_configuration(&output)?
+    } else {
+        configuration(&output)?
+    };
     if config.data != request.data {
         return Err(io::Error::other(
             "Native preparation returned a different data directory.",
@@ -657,6 +758,7 @@ mod tests {
             canary_configured: true,
             tts_configured: true,
             preparation: Preparation::Staged,
+            prepared_output: false,
             portable_update: false,
         };
         let (outgoing, incoming) = mpsc::sync_channel(2);
@@ -710,6 +812,7 @@ mod tests {
             canary_configured: true,
             tts_configured: true,
             preparation: Preparation::Staged,
+            prepared_output: false,
             portable_update: false,
         };
         for (cancelled, staged, speech) in [
@@ -776,6 +879,63 @@ mod tests {
         ));
         fs::create_dir(&directory)?;
         Ok(directory)
+    }
+
+    #[test]
+    fn packaged_preparation_shares_runtime_admission_and_rejects_unknown_fields() -> io::Result<()>
+    {
+        let directory = scratch("typed")?;
+        let broker = directory.join("bonsai-broker.exe");
+        let key = directory.join("canary.key");
+        fs::write(&broker, [])?;
+        fs::write(&key, [])?;
+        let mut value = serde_json::json!({
+            "ConfigurationV1": {
+                "Broker": broker,
+                "Data": directory,
+                "Evidence": directory,
+                "FrontendPort": 5173,
+                "BackendPort": 8081,
+                "RequireBrokerPipe": true,
+                "NoDaisyroseLora": true,
+                "NoResidualDirection": true,
+                "NoMmproj": false,
+                "Bonsai25Variant": "ptq1",
+                "NativeRowWorkers": 8,
+                "PromptReuse": "latest",
+                "PromptReuseCheckpoints": 2,
+                "KvCache": "f16",
+                "Placement": "cpu",
+                "Canary": {"Port": 8766, "KeyFile": key}
+            }
+        });
+        let typed = prepared_configuration(&value.to_string())?;
+        assert_eq!(typed.broker, broker);
+        assert_eq!(typed.data, directory);
+        assert_eq!(
+            typed.bonsai25_variant,
+            Some(crate::client::Bonsai25Variant::Ptq1)
+        );
+        assert_eq!(typed.prompt_reuse_checkpoints, Some(2));
+        assert!(typed.canary.is_some_and(|service| service.launch.is_none()));
+        assert!(configuration(&value.to_string()).is_err());
+        for (field, invalid) in [
+            ("NativeRowWorkers", serde_json::json!(3)),
+            ("PromptReuse", serde_json::json!("disabled")),
+            ("CpuPrefillTokens", serde_json::json!(7)),
+            ("BackendPort", serde_json::json!(5173)),
+            ("Extra", serde_json::json!(true)),
+        ] {
+            let mut candidate = value.clone();
+            candidate["ConfigurationV1"][field] = invalid;
+            assert!(
+                prepared_configuration(&candidate.to_string()).is_err(),
+                "{field}"
+            );
+        }
+        value["ConfigurationV1"]["Canary"]["KeyFile"] = serde_json::json!("missing.key");
+        assert!(prepared_configuration(&value.to_string()).is_err());
+        fs::remove_dir_all(directory)
     }
 
     const NATIVE_PROBE: &str = "startup::tests::native_startup_probe";

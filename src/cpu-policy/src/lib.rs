@@ -22,6 +22,9 @@ pub mod power;
 /// Conservative memory-aware context sizing for owned interactive Swift launches.
 pub mod context;
 
+/// Private prepared chat configuration shared by the native application and launcher.
+pub mod chat_startup;
+
 mod daisyrose;
 pub use daisyrose::{
     DaisyRoseLoraArtifact, DaisyRoseLoraLock, DaisyRoseLoraSource,

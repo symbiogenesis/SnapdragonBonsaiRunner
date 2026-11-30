@@ -578,7 +578,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             options,
         } => {
             let package = installed(&installation_directory)?;
-            crate::chat_launch::run(launch_options(&package, options)?)
+            crate::chat_launch::run_packaged(launch_options(&package, options)?)
         }
         Request::Launch {
             installation_directory,
@@ -592,7 +592,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             &expected_id,
             &expected_manifest_sha256,
             options,
-            crate::chat_launch::run,
+            crate::chat_launch::run_packaged,
         ),
     }
 }

@@ -19,6 +19,7 @@ memchr.workspace = true
 [target.'cfg(windows)'.dependencies]
 base64.workspace = true
 bonsai-audio.workspace = true
+bonsai-cpu-policy.workspace = true
 png.workspace = true
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu_no_default_features"] }
 # Select all supported Windows backends explicitly for eframe's shared renderer.

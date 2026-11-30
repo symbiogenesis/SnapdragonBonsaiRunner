@@ -885,6 +885,36 @@ fn deferred_preparation_never_rebuilds_running_chat_and_keeps_backend_policy() -
 }
 
 #[test]
+fn packaged_preparation_requires_opt_in_and_matches_legacy_model_and_speech() -> crate::Result<()> {
+    for stage in ["model", "speech"] {
+        let mut fixture = fixture("typed-preparation")?;
+        fixture.request["PreparationStage"] = json!(stage);
+        fixture.request["PreparedOutput"] = json!(PreparedOutput::AdvertisedV1);
+        let legacy = prepare_backend(
+            plan(fixture.request.clone())?,
+            &mut Recorder::new(fixture.root.clone()),
+            &fixture.working,
+        )?;
+        assert!(legacy.get("ConfigurationV1").is_none());
+
+        fixture.request["PreparedOutput"] = json!(PreparedOutput::SelectedV1);
+        let typed = prepare_backend(
+            plan(fixture.request)?,
+            &mut Recorder::new(fixture.root.clone()),
+            &fixture.working,
+        )?;
+        assert!(typed.get("Arguments").is_none());
+        let prepared: PreparedResponse =
+            serde_json::from_value(typed).map_err(|error| error.to_string())?;
+        let prepared = prepared.configuration_v1;
+        assert_eq!(legacy["Arguments"], json!(legacy_arguments(&prepared)?));
+        assert_eq!(prepared.canary.is_some(), stage == "speech");
+        assert_eq!(prepared.tts.is_some(), stage == "speech");
+    }
+    Ok(())
+}
+
+#[test]
 fn staged_model_preparation_never_waits_for_owned_or_external_speech() -> crate::Result<()> {
     for external in [false, true] {
         let mut fixture = fixture("staged-model")?;
@@ -1992,7 +2022,8 @@ fn packaged_launch_leaves_cached_daisyrose_selection_to_broker() -> crate::Resul
     .ok_or("Expected a local cached DaisyRose selection.")?;
     assert_eq!(pinned.path, cached);
 
-    let arguments = launch_arguments(&request, None, false, false, &fixture.working)?;
+    let prepared = prepared_configuration(&request, None, false, false, &fixture.working)?;
+    let arguments = legacy_arguments(&prepared.configuration_v1)?;
     assert!(
         arguments
             .array_windows::<2>()
@@ -2021,12 +2052,8 @@ fn nariq_chat_request_validates_conflicts_and_wires_arguments_with_daisyrose() -
     req.daisyrose_lora = Some(daisy);
     req.validate_native_runtime(None)?;
 
-    let mut args = Vec::new();
-    runtime_arguments(&req, &mut args);
-    let rendered: Vec<String> = args
-        .iter()
-        .map(|s| s.to_string_lossy().into_owned())
-        .collect();
+    let prepared = prepared_configuration(&req, None, false, false, &fixture.working)?;
+    let rendered = legacy_arguments(&prepared.configuration_v1)?;
     assert!(rendered.windows(2).any(|w| w == ["--nariq", "2.5bpw"]));
     assert!(rendered.contains(&"--no-mmproj".to_owned()));
     assert!(rendered.iter().any(|a| a == "--daisyrose-lora"));
@@ -2057,12 +2084,8 @@ fn bonsai25_chat_request_allows_mmproj_composite_and_explicit_daisyrose() -> cra
     req.daisyrose_lora = Some(daisy);
     req.validate_native_runtime(None)?;
 
-    let mut args = Vec::new();
-    runtime_arguments(&req, &mut args);
-    let rendered: Vec<String> = args
-        .iter()
-        .map(|s| s.to_string_lossy().into_owned())
-        .collect();
+    let prepared = prepared_configuration(&req, None, false, false, &fixture.working)?;
+    let rendered = legacy_arguments(&prepared.configuration_v1)?;
     assert!(rendered.windows(2).any(|w| w == ["--bonsai-2-5", "ptq1"]));
     assert!(!rendered.contains(&"--use-abliterate-lora".to_owned()));
     assert!(!rendered.contains(&"--no-abliterate-lora".to_owned()));

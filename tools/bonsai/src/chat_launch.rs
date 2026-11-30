@@ -16,6 +16,9 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bonsai_artifacts::validate_external_path;
+use bonsai_cpu_policy::chat_startup::{
+    PreparedChat, PreparedOutput, PreparedResponse, Recognition, Speech, Synthesis,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -298,6 +301,8 @@ struct Request {
     preparation_stage: PreparationStage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     portable_executable: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_output: Option<PreparedOutput>,
 }
 
 fn default_quantization() -> String {
@@ -1264,168 +1269,206 @@ fn argument(arguments: &mut Vec<OsString>, name: &str, value: impl Into<OsString
     arguments.push(value.into());
 }
 
-fn runtime_arguments(request: &Request, arguments: &mut Vec<OsString>) {
-    // The broker discovers its pinned adapter against the selected base.
-    if request.no_daisyrose_lora {
+fn legacy_arguments(prepared: &PreparedChat) -> crate::Result<Vec<String>> {
+    let mut arguments = Vec::with_capacity(36);
+    argument(&mut arguments, "--broker-path", &prepared.broker);
+    argument(&mut arguments, "--data-directory", &prepared.data);
+    argument(&mut arguments, "--evidence-directory", &prepared.evidence);
+    argument(
+        &mut arguments,
+        "--frontend-port",
+        prepared.frontend_port.to_string(),
+    );
+    argument(
+        &mut arguments,
+        "--backend-port",
+        prepared.backend_port.to_string(),
+    );
+    // The broker discovers the adapter and residual direction against the selected base.
+    if prepared.no_daisyrose_lora {
         arguments.push("--no-daisyrose-lora".into());
-    } else if let Some(daisyrose_lora) = &request.daisyrose_lora {
-        argument(arguments, "--daisyrose-lora", daisyrose_lora);
+    } else if let Some(path) = &prepared.daisyrose_lora {
+        argument(&mut arguments, "--daisyrose-lora", path);
     }
-    if request.no_residual_direction {
+    if prepared.no_residual_direction {
         arguments.push("--no-residual-direction".into());
-    } else if let Some(residual_direction) = &request.residual_direction {
-        argument(arguments, "--residual-direction", residual_direction);
+    } else if let Some(path) = &prepared.residual_direction {
+        argument(&mut arguments, "--residual-direction", path);
     }
-    if request.no_mmproj || request.nariq_variant.is_some() {
+    if prepared.no_mmproj {
         arguments.push("--no-mmproj".into());
     }
-    if let Some(variant) = request.nariq_variant {
-        argument(arguments, "--nariq", variant.as_str());
-    } else if let Some(variant) = request.effective_bonsai25_variant() {
-        argument(arguments, "--bonsai-2-5", variant.as_str());
+    if let Some(variant) = prepared.nariq_variant {
+        argument(&mut arguments, "--nariq", variant.as_str());
+    } else if let Some(variant) = prepared.bonsai25_variant {
+        argument(&mut arguments, "--bonsai-2-5", variant.as_str());
     }
     arguments.push("--native-engine".into());
-    if request.require_broker_pipe {
+    if prepared.require_broker_pipe {
         arguments.push("--require-broker-pipe".into());
     }
     argument(
-        arguments,
+        &mut arguments,
         "--native-row-workers",
-        request.native_row_workers().to_string(),
+        prepared.native_row_workers.to_string(),
     );
-    if let Some(family) = request.cpu_family {
-        argument(arguments, "--cpu-family", family.as_str());
-    }
-    if let Some(prompt_reuse) = request.prompt_reuse
-        && prompt_reuse.enabled()
-    {
-        argument(arguments, "--prompt-reuse", prompt_reuse.as_str());
-    }
-    if let Some(checkpoints) = request.prompt_reuse_checkpoints {
-        argument(
-            arguments,
+    for (name, value) in [
+        ("--cpu-family", prepared.cpu_family.clone()),
+        (
+            "--prompt-reuse",
+            prepared
+                .prompt_reuse
+                .clone()
+                .filter(|value| value != "disabled"),
+        ),
+        (
             "--prompt-reuse-checkpoints",
-            checkpoints.to_string(),
-        );
-    }
-    if let Some(bytes) = request.prompt_reuse_checkpoint_bytes {
-        argument(
-            arguments,
+            prepared
+                .prompt_reuse_checkpoints
+                .map(|value| value.to_string()),
+        ),
+        (
             "--prompt-reuse-checkpoint-bytes",
-            bytes.to_string(),
-        );
+            prepared
+                .prompt_reuse_checkpoint_bytes
+                .map(|value| value.to_string()),
+        ),
+        ("--kv-cache", prepared.kv_cache.clone()),
+        (
+            "--cpu-prefill-tokens",
+            prepared.cpu_prefill_tokens.map(|value| value.to_string()),
+        ),
+        ("--cpu-prefill-gdn", prepared.cpu_prefill_gdn.clone()),
+        ("--spec-type", prepared.spec_type.clone()),
+        (
+            "--draft-max",
+            prepared.draft_max.map(|value| value.to_string()),
+        ),
+        ("--placement", prepared.placement.clone()),
+    ] {
+        if let Some(value) = value {
+            argument(&mut arguments, name, value);
+        }
     }
-    if let Some(policy) = request.kv_cache {
-        argument(arguments, "--kv-cache", policy.as_str());
+    if let Some(service) = &prepared.canary {
+        argument(&mut arguments, "--canary-key-file", &service.key_file);
+        argument(&mut arguments, "--canary-port", service.port.to_string());
     }
-    if let Some(tokens) = request.cpu_prefill_tokens {
-        argument(arguments, "--cpu-prefill-tokens", tokens.to_string());
+    if let Some(service) = &prepared.tts {
+        argument(&mut arguments, "--tts-key-file", &service.key_file);
+        argument(&mut arguments, "--tts-port", service.port.to_string());
     }
-    if let Some(gdn) = request.cpu_prefill_gdn {
-        argument(arguments, "--cpu-prefill-gdn", gdn.as_str());
+    if let Some(owned) = prepared
+        .canary
+        .as_ref()
+        .and_then(|service| service.owned.as_ref())
+    {
+        argument(&mut arguments, "--canary-executable", &owned.executable);
+        argument(&mut arguments, "--canary-model", &owned.model);
     }
-    if let Some(spec_type) = request.spec_type {
-        argument(arguments, "--spec-type", spec_type.as_str());
+    if let Some(owned) = prepared
+        .tts
+        .as_ref()
+        .and_then(|service| service.owned.as_ref())
+    {
+        argument(&mut arguments, "--tts-executable", &owned.executable);
+        argument(&mut arguments, "--tts-model", &owned.model);
+        argument(&mut arguments, "--tts-codec", &owned.codec);
+        argument(&mut arguments, "--tts-voice-model", &owned.voice_model);
+        argument(&mut arguments, "--tts-quantization", &owned.quantization);
+        if let Some(threads) = owned.threads {
+            argument(&mut arguments, "--tts-threads", threads.to_string());
+        }
     }
-    if let Some(draft_max) = request.draft_max {
-        argument(arguments, "--draft-max", draft_max.to_string());
-    }
-    if let Some(placement) = request.placement {
-        argument(arguments, "--placement", placement.as_str());
-    }
+    arguments
+        .into_iter()
+        .map(|argument| {
+            argument
+                .into_string()
+                .map_err(|_| "Chat arguments must be Unicode.".to_owned())
+        })
+        .collect()
 }
 
-fn launch_arguments(
+fn prepared_configuration(
     request: &Request,
     models: Option<&Value>,
     own_canary: bool,
     own_tts: bool,
     working: &Path,
-) -> crate::Result<Vec<OsString>> {
+) -> crate::Result<PreparedResponse> {
     let broker = request
         .broker_path
-        .as_ref()
+        .clone()
         .ok_or("Missing chat broker executable.")?;
-    let mut arguments = Vec::with_capacity(36);
-    argument(&mut arguments, "--broker-path", broker);
-    argument(&mut arguments, "--data-directory", &request.data_directory);
-    argument(&mut arguments, "--evidence-directory", working);
-    argument(
-        &mut arguments,
-        "--frontend-port",
-        request.frontend_port.to_string(),
-    );
-    argument(
-        &mut arguments,
-        "--backend-port",
-        request.backend_port.to_string(),
-    );
-    runtime_arguments(request, &mut arguments);
-    if let Some(key) = &request.canary_key_file {
-        argument(&mut arguments, "--canary-key-file", key);
-        argument(
-            &mut arguments,
-            "--canary-port",
-            request.canary_port.to_string(),
-        );
-    }
-    if let Some(key) = &request.tts_key_file {
-        argument(&mut arguments, "--tts-key-file", key);
-        argument(&mut arguments, "--tts-port", request.tts_port.to_string());
-    }
-    if own_canary || own_tts {
+    let canary_owned = if own_canary {
         let models = models.ok_or("Missing owned speech model paths.")?;
-        if own_canary {
-            argument(
-                &mut arguments,
-                "--canary-executable",
-                request
-                    .asr_path
-                    .as_ref()
-                    .ok_or("Missing Qwen3-ASR executable.")?,
-            );
-            argument(
-                &mut arguments,
-                "--canary-model",
-                field(models, "CanaryModelPath")?,
-            );
-        }
-        if own_tts {
-            argument(
-                &mut arguments,
-                "--tts-executable",
-                request.tts_path.as_ref().ok_or("Missing TTS executable.")?,
-            );
-            argument(
-                &mut arguments,
-                "--tts-model",
-                field(models, "TtsModelPath")?,
-            );
-            argument(
-                &mut arguments,
-                "--tts-codec",
-                field(models, "TtsCodecPath")?,
-            );
-            argument(
-                &mut arguments,
-                "--tts-voice-model",
-                field(models, "TtsVoiceModelPath")?,
-            );
-            argument(
-                &mut arguments,
-                "--tts-quantization",
-                &request.tts_quantization,
-            );
-            if request.tts_threads != 0 {
-                argument(
-                    &mut arguments,
-                    "--tts-threads",
-                    request.tts_threads.to_string(),
-                );
-            }
-        }
+        Some(Recognition {
+            executable: request
+                .asr_path
+                .clone()
+                .ok_or("Missing Qwen3-ASR executable.")?,
+            model: path_field(models, "CanaryModelPath")?,
+        })
+    } else {
+        None
+    };
+    let tts_owned = if own_tts {
+        let models = models.ok_or("Missing owned speech model paths.")?;
+        Some(Synthesis {
+            executable: request.tts_path.clone().ok_or("Missing TTS executable.")?,
+            model: path_field(models, "TtsModelPath")?,
+            codec: path_field(models, "TtsCodecPath")?,
+            voice_model: path_field(models, "TtsVoiceModelPath")?,
+            quantization: request.tts_quantization.clone(),
+            threads: (request.tts_threads != 0).then(|| usize::from(request.tts_threads)),
+        })
+    } else {
+        None
+    };
+    if (own_canary && request.canary_key_file.is_none())
+        || (own_tts && request.tts_key_file.is_none())
+    {
+        return Err("Missing owned speech credentials.".into());
     }
-    Ok(arguments)
+    Ok(PreparedResponse {
+        configuration_v1: PreparedChat {
+            broker,
+            data: request.data_directory.clone(),
+            evidence: working.into(),
+            frontend_port: request.frontend_port,
+            backend_port: request.backend_port,
+            require_broker_pipe: request.require_broker_pipe,
+            daisyrose_lora: request.daisyrose_lora.clone(),
+            no_daisyrose_lora: request.no_daisyrose_lora,
+            residual_direction: request.residual_direction.clone(),
+            no_residual_direction: request.no_residual_direction,
+            no_mmproj: request.no_mmproj || request.nariq_variant.is_some(),
+            bonsai25_variant: request.effective_bonsai25_variant(),
+            nariq_variant: request.nariq_variant,
+            native_row_workers: request.native_row_workers(),
+            prompt_reuse: request.prompt_reuse.map(|value| value.as_str().into()),
+            prompt_reuse_checkpoints: request.prompt_reuse_checkpoints,
+            prompt_reuse_checkpoint_bytes: request.prompt_reuse_checkpoint_bytes,
+            kv_cache: request.kv_cache.map(|value| value.as_str().into()),
+            cpu_prefill_tokens: request.cpu_prefill_tokens,
+            cpu_prefill_gdn: request.cpu_prefill_gdn.map(|value| value.as_str().into()),
+            spec_type: request.spec_type.map(|value| value.as_str().into()),
+            draft_max: request.draft_max,
+            cpu_family: request.cpu_family.map(|value| value.as_str().into()),
+            placement: request.placement.map(|value| value.as_str().into()),
+            canary: request.canary_key_file.clone().map(|key_file| Speech {
+                port: request.canary_port,
+                key_file,
+                owned: canary_owned,
+            }),
+            tts: request.tts_key_file.clone().map(|key_file| Speech {
+                port: request.tts_port,
+                key_file,
+                owned: tts_owned,
+            }),
+        },
+    })
 }
 
 fn prepare_backend(
@@ -1523,16 +1566,11 @@ fn prepare_backend(
             *key = Some(operations.create_frontend_key(&parent)?);
         }
     }
-    let arguments = launch_arguments(&request, models.as_ref(), own_canary, own_tts, working)?;
-    let arguments = arguments
-        .into_iter()
-        .map(|argument| {
-            argument
-                .into_string()
-                .map_err(|_| "Chat arguments must be Unicode.".to_owned())
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
-    Ok(json!({"Arguments": arguments}))
+    let prepared = prepared_configuration(&request, models.as_ref(), own_canary, own_tts, working)?;
+    if request.prepared_output == Some(PreparedOutput::SelectedV1) {
+        return serde_json::to_value(prepared).map_err(|error| error.to_string());
+    }
+    Ok(json!({"Arguments": legacy_arguments(&prepared.configuration_v1)?}))
 }
 
 fn launch_pending(
@@ -1687,6 +1725,14 @@ fn working_directory(requested: Option<&Path>) -> crate::Result<PathBuf> {
 /// Rejects unsupported hosts, malformed or conflicting options, unsafe paths,
 /// failed provisioning/builds, and a nonzero chat exit. Evidence remains external.
 pub fn run(value: Value) -> crate::Result<Value> {
+    run_with_preparation(value, false)
+}
+
+pub(crate) fn run_packaged(value: Value) -> crate::Result<Value> {
+    run_with_preparation(value, true)
+}
+
+fn run_with_preparation(value: Value, packaged: bool) -> crate::Result<Value> {
     crate::startup_cancel::checkpoint()?;
     let mut request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     if request.source_built_broker {
@@ -1701,6 +1747,10 @@ pub fn run(value: Value) -> crate::Result<Value> {
     if request.preparation_stage != PreparationStage::All {
         return Err("PreparationStage is reserved for the owned chat preparation worker.".into());
     }
+    if request.prepared_output.is_some() {
+        return Err("PreparedOutput is reserved for the owned chat preparation worker.".into());
+    }
+    request.prepared_output = packaged.then_some(PreparedOutput::AdvertisedV1);
     if !request.speech_models_only && !cfg!(all(windows, target_arch = "aarch64")) {
         return Err("Run chat in the native ARM64 executable on Windows ARM64.".into());
     }
@@ -1761,7 +1811,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     Ok(result)
 }
 
-/// Prepares the backend off the native UI thread and returns its validated arguments.
+/// Prepares the backend off the native UI thread and returns its validated configuration.
 ///
 /// # Errors
 /// Retains the launcher's option, artifact, build, path and credential checks.
