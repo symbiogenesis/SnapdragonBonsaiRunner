@@ -171,6 +171,7 @@ impl GalleyRowIndexCache {
         let key = Arc::as_ptr(galley).addr();
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
+        // Polonius lends a matching row index while allowing pruning and insertion on a miss.
         if let Some((used, weak, starts)) = self.entries.get_mut(&key)
             && weak
                 .upgrade()
@@ -257,6 +258,7 @@ impl GalleyLayoutCache {
     ) -> &mut CachedGalleyLayout {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
+        // Polonius confines the layout loan to a live hit so stale entries can be replaced.
         if let Some(entry) = self.entries.get_mut(&key)
             && entry
                 .galley

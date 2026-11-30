@@ -717,6 +717,7 @@ impl DirectWriteEngine {
         };
         self.shaped_cache.tick = self.shaped_cache.tick.wrapping_add(1);
         let tick = self.shaped_cache.tick;
+        // Polonius lends the run on a hit and lets a miss shape and update the cache.
         if let Some((last_tick, run)) = self.shaped_cache.entries.get_mut(&cache_key) {
             *last_tick = tick;
             return run;
