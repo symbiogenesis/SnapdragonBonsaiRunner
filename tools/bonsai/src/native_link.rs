@@ -36,6 +36,12 @@ struct Request {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CoffRequest {
+    inputs: Vec<Identity>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum InputKind {
     CompiledObject,
@@ -222,6 +228,22 @@ fn extension(name: &str, expected: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|value| value.eq_ignore_ascii_case(expected))
+}
+
+fn coff_runtime_observation(input: &Identity, archive: bool, intake: &mut Intake) -> Result<Value> {
+    let symbols: Vec<_> = coff::inspect(&intake.read(input, FILE_LIMIT)?, archive)?
+        .into_iter()
+        .map(|symbol| {
+            json!({
+                "archiveMemberOffset":symbol.member_offset,
+                "symbol":symbol.symbol, "binding":symbol.binding
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path":input.path, "bytes":input.bytes, "sha256":input.sha256,
+        "knownCppEhSymbols":symbols
+    }))
 }
 
 fn image_name(name: &str) -> bool {
@@ -419,26 +441,12 @@ fn verify_inputs(
         if let Some(observations) = runtime_symbols.as_deref_mut()
             && !observations.contains_key(&key)
         {
-            let symbols = coff::inspect(
-                &intake.read(&input.identity, FILE_LIMIT)?,
+            let observation = coff_runtime_observation(
+                &input.identity,
                 matches!(input.kind, InputKind::Library),
+                intake,
             )?;
-            let symbols: Vec<_> = symbols
-                .into_iter()
-                .map(|symbol| {
-                    json!({
-                        "archiveMemberOffset":symbol.member_offset,
-                        "symbol":symbol.symbol, "binding":symbol.binding
-                    })
-                })
-                .collect();
-            observations.insert(
-                key,
-                json!({
-                    "path":input.identity.path, "bytes":input.identity.bytes,
-                    "sha256":input.identity.sha256, "knownCppEhSymbols":symbols
-                }),
-            );
+            observations.insert(key, observation);
         }
     }
     if inputs != arguments {
@@ -613,6 +621,52 @@ pub fn run(request: Value) -> Result<Value> {
     receipt["manifestSha256"] = request.manifest.sha256.into();
     receipt["checkedBytesIncludingRepeatedInputs"] = intake.total.into();
     Ok(receipt)
+}
+
+/// Observe known C++ exception symbols in exact native ARM64 objects and archives.
+///
+/// This can inspect pinned Rust sysroot archives before a link capture exists.
+/// Observations identify symbol bindings per file or archive member. Link
+/// selection, provider ancestry and runtime absence require separate evidence.
+///
+/// # Errors
+/// Rejects unsupported input types, malformed COFF and changed, repeated or
+/// oversized files.
+pub fn observe_coff_runtime(request: Value) -> Result<Value> {
+    let request: CoffRequest =
+        serde_json::from_value(request).map_err(|error| error.to_string())?;
+    if !(1..=128).contains(&request.inputs.len()) {
+        return Err("COFF runtime observation requires one to 128 inputs.".into());
+    }
+    let mut intake = Intake::default();
+    let mut paths = BTreeSet::new();
+    let mut observations = Vec::with_capacity(request.inputs.len());
+    for input in request.inputs {
+        if !paths.insert(path_key(&input.path)?) {
+            return Err("COFF runtime observation repeats an input.".into());
+        }
+        let name = input
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("COFF runtime observation requires a UTF-8 filename.")?;
+        let archive = ["rlib", "lib", "a"]
+            .iter()
+            .any(|suffix| extension(name, suffix));
+        if !archive && !extension(name, "obj") && !extension(name, "o") {
+            return Err(
+                "COFF runtime observation requires .obj, .o, .lib, .a or .rlib inputs.".into(),
+            );
+        }
+        observations.push(coff_runtime_observation(&input, archive, &mut intake)?);
+    }
+    Ok(json!({
+        "schemaVersion":1, "kind":"native-arm64-coff-runtime-observations",
+        "coffRuntimeSymbolInputs":observations,
+        "checkedBytes":intake.total,
+        "archiveMemberLinkSelectionChecked":false, "providerImplementationLanguageQualified":false,
+        "cppRuntimeAbsenceQualified":false, "nativeRetirementQualified":false
+    }))
 }
 
 #[cfg(all(test, windows))]

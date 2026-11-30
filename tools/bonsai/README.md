@@ -612,6 +612,27 @@ actual-model qualification retain their existing scope. The named `native_link_`
 controls use literal miniature files, with no original compiler execution or
 claim that the fixture source receipt came from that verifier.
 
+### ARM64 COFF runtime symbol observations
+
+`native-coff-runtime-observe` inspects original ARM64 COFF objects and archives
+before an owning linker capture exists. Use it on the exact Rust sysroot
+`libpanic_unwind-*.rlib` and reviewed replacement or runtime inputs:
+
+```powershell
+& $reviewedTools native-coff-runtime-observe --request $observationRequest
+```
+
+The request is `{"inputs":[{"path":"C:\\Evidence\\libpanic_unwind.rlib","bytes":28530,"sha256":"..."}]}`
+with 1–128 distinct paths, actual byte lengths and complete lowercase SHA-256
+digests. Plain `.obj` and `.o` inputs must be COFF objects. `.lib`, `.a` and
+`.rlib` inputs must use the supported ordinary archive format. The command
+checks original file identities, uses the same bounded COFF parser and
+`knownCppEhSymbols` observations as `native-link-verify`, and reports the
+checked byte total. Rust metadata members encoded as ARM64 COFF are inspected
+alongside code-bearing members. Observe selected linked members and provenance
+separately using the owning build. Archive selection, implementation language,
+C++ absence and native retirement qualification remain false.
+
 ### Evidence archive
 
 `evidence-archive` preserves an explicitly reviewed credential-free upload

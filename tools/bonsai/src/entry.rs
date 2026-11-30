@@ -192,6 +192,7 @@ fn dispatch(command: &str, request: serde_json::Value) -> bonsai_tools::Result<s
         "hexagon-policy" => bonsai_tools::hexagon_policy::run(request),
         "pe-closure" => bonsai_tools::pe_closure::run(request),
         "native-link-verify" => bonsai_tools::native_link::run(request),
+        "native-coff-runtime-observe" => bonsai_tools::native_link::observe_coff_runtime(request),
         "release-tool" => bonsai_tools::release_tool::run(&request),
         "native-reference" => bonsai_tools::native_reference::run(&request),
         "acceptance-driver" => bonsai_tools::acceptance_driver::run(&request),
