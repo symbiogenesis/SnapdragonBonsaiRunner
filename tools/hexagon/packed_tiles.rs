@@ -611,12 +611,14 @@ mod tests {
         let mut weights = weights(plan);
         {
             let mut source = TileSource::new(plan, &weights, &[1.0; 256])?;
-            let first = source.next_payload(|| true)?.ok_or(Error::Protocol)?;
+            let first: &[u8] = source.next_payload(|| true)?.ok_or(Error::Protocol)?;
             let pointer = first.as_ptr();
             let length = first.len();
-            let second = source.next_payload(|| true)?.ok_or(Error::Protocol)?;
+            assert_eq!(pointer, source.staging.as_ptr());
+            let second: &[u8] = source.next_payload(|| true)?.ok_or(Error::Protocol)?;
             assert_eq!(second.as_ptr(), pointer);
             assert_eq!(second.len(), length);
+            assert_eq!(second.as_ptr(), source.staging.as_ptr());
             assert!(source.next_payload(|| true)?.is_none());
             assert!(source.staging.is_empty());
         }
