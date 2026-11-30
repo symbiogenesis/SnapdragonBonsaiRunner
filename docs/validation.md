@@ -35,208 +35,52 @@ without proving the machine otherwise idle. [PLAN.md](../PLAN.md) owns pending a
 
 ### Actual-model application acceptance
 
-The current handoff uses the source-bound `bonsai25-pq2-no-adapter-row4`
-case for authenticated startup, Stop, disconnect recovery and cleanup. Qualify
-UI Stop and Retry independently. Before publishing the retirement, also verify
-an explicit Bonsai 2.5 PQ2 CPU recovery launch and the previous portable
-release with its matching runtime and model artifacts. See the
-[daily-use review packet](daily-use-review.md#source-and-acceptance-handoff).
+A1 uses the source-bound `bonsai25-pq2-no-adapter-row4`
+[broker test](../src/broker/tests/native_model.rs). It explicitly selects
+Bonsai 2.5 PQ2 on CPU with four decode and four prefill row workers,
+without DaisyRose, residual projection or vision. It checks authenticated
+readiness, supplied-history streaming, owned Stop, disconnect recovery,
+fresh restart and cleanup. The [daily-use review packet](daily-use-review.md#source-and-acceptance-handoff)
+owns the preparation and owner handoff.
+
+Hosted preparation runs strict Release all-target Clippy and production linking
+for `bonsai-chat`, `bonsai-broker` and `bonsai-tools`, alongside the exact model-free
+fixture inventory and renderer/default/rollback and owner-shutdown controls.
+The source-bound schema-2 package holds `native-model-acceptance.exe`,
+`bonsai-tools.exe`, `bonsai-ci.exe`, `strict-release-analyzers.json`,
+`workflow-contract.json` and `receipt.json`. Package admission checks the same
+run, revision and attempt, bounded exact inventory, file digests and ARM64 PE
+identity. The owner uses prebuilt native executables for the selected workload.
+
+Freeze one original UTC and monotonic clock before checkout and intake, charge
+the larger elapsed cost and apply an inherited shorter allowance. Preserve
+setup, model-case, process-exit and cleanup reserves under the
+[native budget](../tools/bonsai/src/native_acceptance_budget.rs) and
+[owner-device rules](../AGENTS.md#owner-device-execution-budgets). Start with
+five minutes total and predeclare the smallest supported longer allowance only
+when required. Record pending work when the selected workload cannot complete
+within that clock.
+
+Keep the credential-free case and host receipts, including partial outcomes,
+framed terminal responses, native startup/exit observations, aggregate and
+per-owner power, and verified cleanup. Readiness requires the expected model
+and worker-policy identities. Cleanup needs the private model acknowledgment,
+broker exit, verified empty Jobs and connection refusal on the released listener.
+Unknown cleanup blocks another owner. Capture owners and caps are part of the
+scope of the recorded lifecycle verdict.
+
+Qualify native UI Stop/Retry independently. B25-1 covers explicit PQ2 CPU recovery
+and the previous portable release with its matching runtime and model artifacts.
+DaisyRose and PTQ1 retain independent gates for their own profiles.
 
 ### Historical Swift Bonsai 2 application acceptance
 
-The retired main-only `native-runtime-acceptance.yml` workflow for legacy Swift
-Bonsai 2 prepared an exact-source package on hosted ARM64. Device dispatch built
-its own same-run package after the owner reviewed preparation and predeclared a
-feasible workload. Ignored model cases remain excluded from ordinary local and
-Foundation checks.
-
-Preparation required strict Release all-target Clippy and production linking
-for `bonsai-chat`, `bonsai-broker` and `bonsai-tools`. The schema-2 package
-contained `native-model-acceptance.exe`, `bonsai-tools.exe`, `bonsai-ci.exe`,
-`strict-release-analyzers.json`, `workflow-contract.json` and `receipt.json`.
-Use the producing revision and its packaged validator to replay those receipts.
-Renderer/default/rollback and `owner_shutdown_`/`owned_broker_` controls run
-without a model. Native UI Stop/Retry remains an independent device gate.
-
-#### Budget and cleanup
-
-`owner_budget_minutes` selects 5, 10 or 15 minutes. Extended totals require
-`budget_reason` recording fixed work, estimate and why five minutes cannot fit.
-UTC and monotonic clocks start before checkout/intake; charge the larger elapsed
-value, rounded up. An inherited shorter allowance remains binding.
-
-| Bound | Requirement |
-| --- | --- |
-| Rust case allowance | At most 240/540/840 seconds for a 5/10/15-minute job, reduced by setup, verification and inventory. |
-| Process exit | Ten seconds after the Rust allowance; stop at least 30 seconds before the original job deadline for forced cleanup, diagnostics and uploads. |
-| Inherited work allowance | At most 270/570/870 seconds from the original monotonic start, retaining 15 seconds for owner exit and the ten-second process gap. |
-| Adapter request work | Ends 30 seconds before the case deadline, including startup. Drop expired HTTP work before Stop; start none inside the cleanup reserve. |
-| Further lifecycle/boundary request | Requires more than 45 seconds remaining. |
-| Fresh owner | Requires more than 60 seconds remaining, except the rollback tail below. |
-| Optional history/stall work | Requires more than 120 seconds for cleanup and fresh-owner recovery. |
-
-Device intake verifies run/revision, SHA-256 and ARM64 identity, then executes
-prebuilt native helpers without Cargo. All setup, owners, comparisons, power,
-cleanup and retention share the declared allowance. Never retry, renew a clock,
-continue missing steps in another job or divide a larger matrix into profiles.
-
-The UI requires the broker's private model-cleanup acknowledgment, broker exit
-and outer-Job cleanup before Retry: a PSEC model can bypass outer-Job inheritance.
-Only connection refusal confirms listener release; timeout/access/network errors
-leave it unknown. Task errors leave Job emptiness unknown. Stop retains ten
-seconds to abort and await a stuck task within its existing 30-second bound;
-synchronous native verification/teardown cannot be preempted by an async timeout.
-Unknown cleanup blocks another owner and post-cleanup hashing.
-
-#### Profiles
-
-All adapter profiles bind the compiled runtime lock, verified model/adapter,
-scale, sampler, canonical request/message digests and selected worker policy.
-PTQ1 also binds its exact export receipt. Optional history/stall extensions are
-accepted only by `pq2-no-adapter`; other profiles reject them. All require native
-sandbox admission, unchanged resource limits and retained artifact guards.
-
-| `profile` | Fixed workload |
-| --- | --- |
-| `pq2-no-adapter` (default) | Original PQ2: supplied-history streaming, framed context rejection/reuse, owned shutdown, abandonment after content and fresh restart. Core streams use four-token caps with thinking disabled. |
-| `ptq1-adapter` | Current-weight PTQ1, adapter 1.3: one four-token stream and cleanup. Scale-zero two-token and invalid-scale close/reuse checks are optional only while the same cleanup reserve fits. |
-| `pq2-adapter-row4` | Original PQ2, adapter 1.3, four workers: exactly one four-token stream, readiness and cleanup; no extra requests. |
-| `ptq1-adapter-lifecycle` / `ptq1-adapter-lifecycle-row4` | One/four workers: three one-token streams at 1.3, zero, then 1.3 with captured assistant history; invalid-scale connection close precedes the last stream. User messages are `Hi`. |
-| `pq2-adapter-lifecycle-row4` | Four workers: 1.3 with four-token cap, zero with two-token cap, invalid-scale close, then 1.3 with captured assistant history and two-token cap. |
-| `ptq1-adapter-boundaries-row4` | Four `Hi` one-token streams at 1.3, negative zero, 2.0, then 1.3; invalid-scale close and oversized-context rejection precede the final stream. Final bytes, digest, finish reason and one-token usage must reproduce the initial response. |
-| `ptq1-adapter-service-row4` / `pq2-adapter-service-row4` | Four workers: three `Hi` one-token streams at 1.3, negative zero and 2.0; invalid-scale and context rejections; interrupt a scale-1.3 request with a 4,096-token reservation after its first visible prefix. Verify cleanup, then use a fresh authenticated owner/new credentials for an exact initial-response replay and cleanup. |
-| `ptq1-adapter-service-rollback-row4` | Complete PTQ1 service sequence, then a third fresh owner explicitly selects original PQ2, adapter 1.3 and four workers, naturally completes the fixed tree-name request within 32 tokens and cleans up. Verify the original file's complete CNG length/SHA-256 after cleanup. |
-| `pq2-adapter-speed` | Fixed-order one/four-worker fresh-owner PQ2 pair, adapter 1.3, seed 42, same public counting prompt, thinking off, eight-token caps. |
-| `ptq1-pq2-complete-response` / `ptq1-pq2-complete-response-row4` | One/four workers respectively: fresh original-PQ2 owner followed by current-weight PTQ1, both explicitly CPU-only with K4/V4 (`rsq4`) and disabled prefix reuse, adapter 1.3, seed 42 and production sampling. Same tree-name prompt, thinking off, 32-token ceiling; both must stop naturally. |
-
-Captured-history profiles replay the exact initial visible assistant UTF-8 text,
-bound to its digest, source-message identity, terminal reason and usage. Missing
-output or identity keeps the gate pending; fixture text cannot substitute.
-Negative-zero requests preserve scale bits through serialization. Request hashes
-are not server acknowledgments of scale or numerical adapter-effect evidence.
-
-Service profiles retain the interrupted prefix only after a complete SSE record,
-including its blank-line delimiter. Already terminal SSE cannot qualify interruption.
-The first owner must report three completed and three failed operations; the fresh
-owner must reproduce the initial cap-one response with one completed operation and
-no failures. Same-owner prefix equality is informational because sampler draws
-advance; the fresh owner resets the seed.
-
-The combined rollback profile withholds a 75-second PQ2 tail from the PTQ1
-sequence. It rejects before starting at 135 seconds or less; the third startup
-needs more than 75 seconds. Rollback request/startup work ends 45 seconds before
-the final deadline, preserving 30 seconds for cleanup and 15 for full-file
-verification. Hashing checks cancellation between bounded reads and holds file/
-ancestor guards through the final receipt. `serviceIntegration` and
-`originalPq2Rollback` remain separate partial verdicts; complete success also
-requires post-cleanup hashing. Transport/parse failures retain cleanup and power.
-
-| Optional default-profile workload | Contract |
-| --- | --- |
-| `bounded_history` (`BONSAI_NATIVE_EXTENDED`) | Reject 4,500 synthetic forest-note repetitions with a 4,096-token reservation; admit 128 repetitions in assistant history with a four-token cap, then complete another four-token stream in the same owner. Thinking stays off. Repetitions are not tokens. |
-| `stalled_consumer` | Reserve 4,096 tokens, thinking off; read first nonempty content, retain the connection without reading for one second, then Stop. Finish within 30 seconds with empty Job/released listener, one additional failed operation and no completed operation. Require fresh-owner content after Stop and another successful fresh-owner request after abandonment. |
-
-Skipped requested work records `status: pending` and
-`insufficient-cleanup-and-recovery-reserve` where applicable. It leaves
-`allRequestedWorkloadsPassed` and `passed` false even if `lifecyclePassed` is true.
-Short caps and reservations establish neither long-history/full-output behavior
-nor backend activity, socket saturation or cancellation latency at Stop.
-
-#### Receipts and comparison limits
-
-Save credential-free `acceptance.json` before startup and after each completed
-step, cleanup and recovery phase with `passed: false`; set it true only after
-complete success. Missing, skipped, failed or cancelled work stays pending and
-fails after owned cleanup. Preserve partial observations before the next request.
-`requestBudgetExpired: true`, `startup-budget-expired` and `startup-failed` retain
-distinct failures. Incomplete startup phases cannot establish readiness or cleanup.
-
-Successful streams require complete HTTP framing, a supported terminal reason
-and `[DONE]`. Adapter streams require positive reported completion usage within
-their cap; `length` must report exactly the cap. Missing/zero/excessive/inconsistent
-usage remains pending even with visible text. Bytes and SSE events are not tokens.
-Configured workers remain distinct from the effective graph budget independently
-verified at readiness, which observes neither executing threads nor parallel work.
-
-`startupProgress` brackets policy/admission, launch artifact verification,
-credentials/runtime preparation, process creation, authenticated readiness,
-native identity and frontend binding. `launch-artifact-verification` measures
-the broker's elapsed verification of the selected model, runtime and optional
-artifacts, including any overlap. Compare the aggregate phase on matching
-cold or warm launches and use independent attribution for per-artifact costs.
-Missing completion leaves a phase unfinished. Panic or outer termination can
-prevent the final receipt copy. Readiness combines several internal stages and
-cannot locate a kernel hotspot. Durations include observer overhead, and
-synchronous verification is not preemptible.
-
-For the speed pair, `requestTokensPerSecond` is reported completion usage divided
-by monotonic connection-to-framed-response-and-close time, including prefill,
-generation and transport but excluding startup and parsing. Its ratio needs two
-`length` completions at eight tokens, identical visible output and verified cleanup.
-It is application request throughput, not decode TPS or TTFT.
-
-Complete-response pairs require natural stops, positive usage and both cleanups;
-`length` is truncated. Retain exact text/digests, identities, sampler/template,
-startup/request times and original-PQ2 rollback observations before the next arm.
-Fallible response capture retains transport failures and raw-byte identity before
-owned cleanup. Complete-response parsing runs only after confirmed cleanup;
-malformed or truncated responses remain pending with cleanup and power endpoints,
-and cannot admit the next owner. A parsed response with a length stop, missing or
-zero usage, blank content or invalid timing also stops the pair after cleanup;
-its parsed losing outcome remains retained. Failed or timed-out startup retains a
-pending terminal receipt instead of unwinding through the pair.
-Latency/resource ratios require identical bytes and usage, eligible matched power,
-matching released worker-readiness identities and independently verified CPU
-placement/backend, K4/V4 cache and disabled prefix reuse for both arms. These
-explicit source-bound controls are checked by private readiness after successful
-startup. This pair supplies no CPU/FP16 numerical acceptance or full-context/cache
-quality qualification. Historical auto-placement or missing-policy
-captures retain their answers and raw observations but cannot supply this CPU-only
-comparison. Comparing PTQ1 against X2's automatic original-PQ2 NPU placement needs
-a separate declared deployment comparison; this pair does not qualify that tradeoff.
-Compare each positive,
-consistent native accounting domain separately: lifetime Job commit, lifetime
-root residency, sampled serving private commit and sampled serving residency.
-Never add domains; sampled system available memory is context, not model usage.
-Missing telemetry leaves resource comparison pending without discarding answers.
-
-All cases retain aggregate and per-owner power endpoints under the rules above.
-They qualify only their selected sequence. Complete-state/logit parity, loaded-zero
-identity, authoring basis, edited/generated histories, full context/output,
-repeated benefit, quality, comfort, isolation and promotion need independent gates.
-The [promotion evaluator](native-rust-engine.md#default-runtime-promotion) keeps
-those verdicts separate.
-
-Diagnostics collect only `backend.stdout`/`backend.stderr` from at most eight
-immediate protected sessions, at most 64 KiB/log with strict UTF-8. Validate both
-keys, redact across every retained log and recheck before publication; invalid keys
-suppress logs. Record empty and whitespace-only logs in `startup-diagnostics.json`
-without publishing placeholder log files or session headers. Upload only that
-receipt and the selected nonblank fixed sanitized logs after
-regular-file/reparse/credential checks. Unsafe directories remain untouched and
-suppress that artifact. Base acceptance receipts
-remain separate. `host.json` stores fixed startup stage/error/exit markers without
-raw exceptions, arguments or keys; the harness exit is recorded separately.
-
-The source-bound native `acceptance-driver` owns workflow profile/case admission,
-held package identities, direct budget calculation and process-tree supervision
-for runtime acceptance and PTQ1 captures. Fractional preparation and native
-handshake costs can only shorten the original absolute job/owner deadlines;
-there is no PowerShell process-lifetime or deadline-arithmetic bridge. Its five
-credential removals apply only to the test/capture child, preserving the caller's
-Actions environment for retained artifacts. A bounded Job-accounting grace is
-charged to the same deadline before confirming an empty process tree.
-Native driver entry/exit power snapshots supplement each arm's observations;
-pre-bootstrap setup power remains separately observed or explicitly unknown.
-Neither these source changes nor their inert process fixtures qualify a device
-trial, uninterrupted power stability or a performance comparison.
-
-Model-free `native_` acceptance regressions in
-[`tools/bonsai/tests`](../tools/bonsai/tests/) own usage/framing, profile selection,
-deadline/reserve admission, partial receipts, worker identities, response/resource
-comparisons, startup attribution and Stop/recovery controls. Select exact named
-cases under [focused local checks](#focused-local-checks); these fixtures supply
-no actual-model verdict.
+Replay retired Swift PQ2, PTQ1 and Orca receipts with their producing revision
+and packaged validator. The
+[archived validation contract and profile matrix](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/blob/6361f6d4fe16b9d948fc55c2b46127631203956d/docs/validation.md#actual-model-application-acceptance)
+and [archived workflow](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/blob/6361f6d4fe16b9d948fc55c2b46127631203956d/.github/workflows/native-runtime-acceptance.yml)
+provide a reference for that workflow generation. Use each receipt's revision
+for its exact behavior, assets and replay limits.
 
 ### Bounded source request attribution
 

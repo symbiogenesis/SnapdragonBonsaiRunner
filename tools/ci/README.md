@@ -528,6 +528,95 @@ retired `0.1.23`/`0.1.25` comparison and current-source offline admission.
 Native `plan`/`screen-plan` commands inspect LoRA/PTQ1 policy without capture.
 Outstanding model/device/provenance/performance/human gates live in [PLAN.md](../../PLAN.md).
 
+## Current source acceptance contract
+
+[C1 in PLAN.md](../../PLAN.md#publication-and-qualification-prerequisites)
+owns the pending exact-source CI decision. These checks define its acceptance.
+
+Require owner-operated Source checks,
+Foundation and dependency-audit acceptance for the published startup,
+staged-index, ASR/UI fixture, workflow-consolidation and dependency corrections,
+syntax/selector guards, portable and planner compiler-cache recovery, portable
+environment fixtures and separate hosted/device scheduling. Qualify
+producer/check overlap, TTS-only routing, complete lane cache-input closure,
+separate build/check snapshots, coordinator-only fast bootstrap and exact-source
+Foundation acceptance before release. Verify cache hits and rejection of invalid
+artifacts. Verify that source builds use the checked ARM64 flags, retain static
+CRT and reuse receipts for unchanged inputs. Compare cold, unchanged and edited
+production builds on matching hosted images using [build timing](#hosted-build-timing),
+including cache transfer and storage costs. Measure ASR build timings with
+Cargo and keep qualification-only modules out of ordinary service builds.
+Preserve every selected analyzer, test, reference and integration verdict and
+keep O3 Release builds non-incremental. Include fresh
+advisory/yank checks for both Runner lockfiles and the exact distributed Prism
+lockfile. Replay the pinned SDK archive with the patched tar parser and Unicode
+16 collision checks. Verify
+cold/hit/input-change paths, failed-regression recovery and independent push handoffs.
+Verify per-test timing reports, shared UI font discovery, native process-tree
+fixtures and concurrent/virtual-time broker controls in their owning lanes.
+Compare source-selector setup, cache-input mutations, ASR attention and
+ARM64 quantization references, concurrent TTS convolution, Unicode Find,
+CPU replay identity controls and LoRA audit fixtures on matching hosted
+images. Confirm the original selections, case matrices and verdicts.
+
+Include first-failure termination and explicit pending selections for local
+focused checks while preserving hosted ordinary-verdict coverage.
+Follow the [startup preflight](#action-dependency-pins) before
+workflow changes and verify supported self-hosted runner versions.
+Include the [failure audit and latest ten-run follow-up](../../docs/evidence/ci-failure-audit.md), exact-source
+Release prerequisite/rerun admission, production-only lanes and same-run tool
+reuse; unrestricted main-push verdicts with unchanged scoped selection;
+immutable outgoing-tip push checks; public-input writer/identity handoff; and
+narrow projection dependency builds. Local focused checks leave hosted gates
+pending, including the historical linker-child identity that was not retained.
+
+Qualify the final snapshot-config regression and complete push adapter, preparation
+receipt/invalidation, packaged-shell and historical-tip/output-bound controls
+in owning CI; local focused controls do not establish complete acceptance. Keep
+helper preparation independent of redirected standard input and supervised in
+Rust within its declared allowance; explicit preparation retains external
+supervision. Qualify one-attempt full automatic preparation through an
+independently provisioned prebuilt maintenance executable when the recovery
+supervisor is unavailable or invalid: prerequisite/capability admission,
+archived committed preparation, both receipt checks/invalidation, native
+timeout and original-ref continuation within the original shared push allowance.
+
+Qualify one-attempt automatic checker recovery through
+the independently source/digest-bound native supervisor: missing/stale/corrupt
+checker receipts, array-valued receipt-field rejection, unchanged fast path,
+recovery-helper rejection, nonce-driven corrupted linked-output regeneration,
+target-specific recompilation with dependency/library reuse, legacy-cache
+compatibility without directory deletion or cache marking, offline incremental reuse,
+failed-build receipt invalidation, process-tree teardown
+and immutable-tip continuation within the original shared push allowance.
+
+Qualify trusted candidate-root adapter controls for both cache actions and
+source selection, including non-HEAD mutations and poisoned candidate fixtures;
+assertions and support remain bound to committed checking policy. Qualify
+failed-preparation receipt invalidation. Verify explicit target/output preparation
+against inherited Cargo target overrides before claiming prepared-helper admission.
+
+Include policy-only bootstrap closure, batched script scope/rejection controls
+and source-language scan newline diagnostics in owning CI acceptance.
+Qualify parallel formatter root/configuration/failure parity, managed AST
+traversal and pinned linter archive cache-hit/poisoning controls.
+Include portable maintenance consumer selection and budget/verdict fixtures,
+complete pinned public-ABI source intake before downloads, formatter-config
+and native-boundary Git-attribute push selection, and behavior-focused Clippy
+policy. Qualify the push guard's WinRT and Win32 Energy Saver readings against
+Windows Settings on battery and AC, including an unavailable pre-bootstrap
+checker.
+
+Evaluate the checked-tools producer, shared regression runner and native
+acceptance cache on cold builds, exact hits and relevant input changes. Verify
+fresh same-run packages, source and digest admission, and every selected check.
+Verify recovery after failed analyzers or tests, immutable exact hits, skipped
+saves after cancellation or setup failure, and nonblocking optional saves.
+
+Require the owning Source checks and Foundation compiler, analyzer and selected
+regression verdicts for the [screening hardening controls](../../docs/validation.md#focused-local-checks)
+(`#8`, `#14`, `#45`–`#51`).
+
 ## Native acceptance admission
 
 The library and `native-acceptance-guard --json REQUEST` validate libtest
