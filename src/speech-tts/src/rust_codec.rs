@@ -10,6 +10,7 @@
 )]
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     io,
     sync::atomic::{AtomicBool, Ordering},
@@ -3026,34 +3027,17 @@ impl Codec {
     ) -> io::Result<Vec<f32>> {
         self.reset();
         self.decode_stream_cancellable(codes, cancel)
+            .map(Cow::into_owned)
     }
 
-    fn step_codec_batch(
-        &mut self,
+    fn step_codec_batch<'a>(
+        &'a mut self,
         codes: &[[i32; 16]],
         run_audio: bool,
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
-        mut out: Option<&mut Vec<f32>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<&'a [f32]> {
         let count = codes.len();
-        if count == 0 {
-            return Ok(());
-        }
-        // Only Qwen3-TTS `kernel == stride` upsample stages are carry-free across
-        // arbitrary batch boundaries; fall back per-frame if any stage carries overlap.
-        if run_audio
-            && count > 1
-            && self
-                .upsample
-                .iter()
-                .any(|stage| stage.conv.carry_frames() != 0)
-        {
-            for row in codes {
-                self.step_codec_batch(std::slice::from_ref(row), true, cancel, out.as_deref_mut())?;
-            }
-            return Ok(());
-        }
-
+        debug_assert!(count != 0);
         cancel()?;
         if count == 1 {
             self.quantizer
@@ -3109,7 +3093,7 @@ impl Codec {
                 .pos
                 .checked_add(count)
                 .ok_or_else(invalid)?;
-            return Ok(());
+            return Ok(&[]);
         }
 
         let mut frames = count;
@@ -3157,23 +3141,36 @@ impl Codec {
         if samples.len() != expected_samples || !samples.iter().all(|value| value.is_finite()) {
             return Err(invalid());
         }
-        if let Some(output) = out {
-            output.extend_from_slice(samples);
-        }
         self.state.audio.pos = self
             .state
             .audio
             .pos
             .checked_add(count)
             .ok_or_else(invalid)?;
-        Ok(())
+        Ok(samples)
     }
 
-    pub(crate) fn decode_stream_cancellable(
-        &mut self,
+    fn audio_batch_frames(&self) -> usize {
+        // Overlapping upsample stages keep their existing per-frame path.
+        if self
+            .upsample
+            .iter()
+            .any(|stage| stage.conv.carry_frames() != 0)
+        {
+            1
+        } else {
+            // Preserve cancellation checkpoints during complete reference decode.
+            16
+        }
+    }
+
+    // A single decode batch can lend the complete PCM to its caller. Multiple
+    // batches still need one contiguous result before the caller can deliver it.
+    pub(crate) fn decode_stream_cancellable<'a>(
+        &'a mut self,
         codes: &[[i32; 16]],
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
-    ) -> io::Result<Vec<f32>> {
+    ) -> io::Result<Cow<'a, [f32]>> {
         cancel()?;
         if codes.is_empty()
             || codes.len() > 1500
@@ -3184,13 +3181,17 @@ impl Codec {
         {
             return Err(invalid());
         }
-        let mut output = Vec::with_capacity(codes.len() * self.hop());
-        // Bound batch size per DAC call so cooperative cancellation stays responsive
-        // during long reference decodes while streaming chunks run in one batch.
-        for chunk in codes.chunks(16) {
-            self.step_codec_batch(chunk, true, cancel, Some(&mut output))?;
+        let batch_frames = self.audio_batch_frames();
+        if codes.len() <= batch_frames {
+            return self
+                .step_codec_batch(codes, true, cancel)
+                .map(Cow::Borrowed);
         }
-        Ok(output)
+        let mut output = Vec::with_capacity(codes.len() * self.hop());
+        for chunk in codes.chunks(batch_frames) {
+            output.extend_from_slice(self.step_codec_batch(chunk, true, cancel)?);
+        }
+        Ok(Cow::Owned(output))
     }
 
     #[cfg(test)]
@@ -3225,9 +3226,11 @@ impl Codec {
         // before running the final `<= 12` frames through the full audio graph.
         let audio_start = codes.len().saturating_sub(12);
         for chunk in codes[..audio_start].chunks(16) {
-            self.step_codec_batch(chunk, false, cancel, None)?;
+            self.step_codec_batch(chunk, false, cancel)?;
         }
-        self.step_codec_batch(&codes[audio_start..], true, cancel, None)?;
+        for chunk in codes[audio_start..].chunks(self.audio_batch_frames()) {
+            self.step_codec_batch(chunk, true, cancel)?;
+        }
         self.primed = Some((codes.to_vec(), self.state.clone()));
         Ok(())
     }
@@ -3799,16 +3802,17 @@ mod tests {
                 })
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let make_codec = || -> std::io::Result<super::Codec> {
+        let make_codec = |overlap: bool| -> std::io::Result<super::Codec> {
             let upsamples = (0..2)
-                .map(|_| -> std::io::Result<super::Upsample> {
+                .map(|index| -> std::io::Result<super::Upsample> {
+                    let kernel = if overlap && index == 0 { 4 } else { 2 };
                     Ok(super::Upsample {
                         conv: CausalTransConv1d::from_ic_oc_k(
                             2,
                             2,
+                            kernel,
                             2,
-                            2,
-                            &[0.125; 2 * 2 * 2],
+                            &[0.125; 2 * 2 * 4][..2 * 2 * kernel],
                             Some(vec![0.0, -0.01]),
                         )?,
                         block: crate::codec::ConvNeXtBlock {
@@ -3951,28 +3955,27 @@ mod tests {
         let codes: Vec<[i32; 16]> = (0..20_usize)
             .map(|t| std::array::from_fn(|b| i32::try_from((t + b) % 4).unwrap_or(0)))
             .collect();
-        let mut full = make_codec()?;
-        let mut batched = make_codec()?;
-        let mut primed = make_codec()?;
+        let mut full = make_codec(false)?;
+        let mut batched = make_codec(false)?;
+        let mut primed = make_codec(false)?;
         let (per_frame, dyadic) = std::thread::scope(|scope| -> std::io::Result<_> {
             let full_h = scope.spawn(|| -> std::io::Result<Vec<f32>> {
                 let mut out = Vec::new();
                 for row in &codes {
-                    out.extend(
-                        full.decode_stream_cancellable(std::slice::from_ref(row), &mut || Ok(()))?,
-                    );
+                    let pcm =
+                        full.decode_stream_cancellable(std::slice::from_ref(row), &mut || Ok(()))?;
+                    assert!(matches!(pcm, super::Cow::Borrowed(_)));
+                    out.extend_from_slice(&pcm);
                 }
                 Ok(out)
             });
             let batched_h = scope.spawn(|| -> std::io::Result<Vec<f32>> {
                 let mut out = Vec::new();
                 for (start, len) in [(0, 1), (1, 2), (3, 4), (7, 8), (15, 5)] {
-                    out.extend(
-                        batched.decode_stream_cancellable(
-                            &codes[start..start + len],
-                            &mut || Ok(()),
-                        )?,
-                    );
+                    let pcm = batched
+                        .decode_stream_cancellable(&codes[start..start + len], &mut || Ok(()))?;
+                    assert!(matches!(pcm, super::Cow::Borrowed(_)));
+                    out.extend_from_slice(&pcm);
                 }
                 Ok(out)
             });
@@ -3992,6 +3995,50 @@ mod tests {
             dyadic.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             per_frame.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
+
+        let complete = make_codec(false)?.decode_cancellable(&codes, &mut || Ok(()))?;
+        assert!(
+            complete
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(per_frame.iter().map(|v| v.to_bits()))
+        );
+
+        let mut overlap = make_codec(true)?;
+        let mut overlap_per_frame = make_codec(true)?;
+        let mut checks = 0;
+        let first = overlap_per_frame
+            .decode_stream_cancellable(&codes[..1], &mut || {
+                checks += 1;
+                Ok(())
+            })?
+            .into_owned();
+        let first_frame_checks = checks;
+        let second = overlap_per_frame.decode_stream_cancellable(&codes[1..2], &mut || Ok(()))?;
+        let pcm = overlap.decode_stream_cancellable(&codes[..2], &mut || Ok(()))?;
+        assert!(matches!(pcm, super::Cow::Owned(_)));
+        assert!(
+            pcm.iter()
+                .map(|v| v.to_bits())
+                .eq(first.iter().chain(second.iter()).map(|v| v.to_bits()))
+        );
+
+        overlap.reset();
+        checks = 0;
+        let error = overlap
+            .decode_stream_cancellable(&codes[..2], &mut || {
+                checks += 1;
+                if checks > first_frame_checks {
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                } else {
+                    Ok(())
+                }
+            })
+            .err()
+            .ok_or_else(|| std::io::Error::other("overlap decode should cancel"))?;
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(overlap.state.audio.pos, 1);
+
         assert_eq!(primed.state.audio.pos, full.state.audio.pos);
         assert_eq!(primed.state.audio.pre_conv, full.state.audio.pre_conv);
         assert_eq!(primed.state.audio.upsample_dw, full.state.audio.upsample_dw);
