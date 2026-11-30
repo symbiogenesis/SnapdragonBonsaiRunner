@@ -1299,6 +1299,12 @@ schedule calibration after native daily-use acceptance.
   cleanup supervision, and aggregate/per-arm power. Capture an eligible
   short-request comparison independently on each family.
   Qualify long prefill and the daily-use adapter condition independently.
+- [ ] Qualify Prism's retained I8MM activation panels (`05ccb6a`) and grouped
+  provisional GDN decode admission (`439e713`). Cover growing, shrinking and
+  odd prefill tiles, active-prefix identity and scratch bounds, malformed GDN
+  geometry, late-group replay, native ARM64 and feature-disabled arithmetic,
+  strict Release analysis/linking and full-model state/logit parity. Compare
+  matched X2 complete requests for the selected prefill and decode profiles.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1461,6 +1467,10 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify existing full-FFN chains, sibling packets, multi-tile N=1 and
   tile-major reuse independently. Implement true N>1 prefill only with a supported
   signed solver, causal state, bounded VTCM/DMA and measured total-cost benefit.
+- [ ] Qualify Prism's checked-input reuse for resident FFN packets (`1fd73c4`).
+  Verify one- and two-token packet descriptors, pre-import nonfinite rejection,
+  geometry rebinding before writes, residual/LoRA parity and terminal fault
+  handling. Measure matched X2 complete requests with the signed runtime under NPU-5.
 - [ ] Qualify per-layer active-target gating and resident `ffn_down`
   multi-rank side branches on Bonsai 2.5. Verify completed fused packets with
   adapter-free, loaded-zero and configured DaisyRose conditions, including
