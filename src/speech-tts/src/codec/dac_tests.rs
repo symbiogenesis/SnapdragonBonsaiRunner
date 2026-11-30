@@ -173,6 +173,121 @@ fn dac_reference_final_nonlinearity_and_finite_saturation_follow_closed_form() -
     Ok(())
 }
 
+fn separate_activation_decode(
+    decoder: &DacDecoder,
+    input: &[f32],
+    mut frames: usize,
+    state: &mut CodecStreamState,
+    threads: usize,
+) -> io::Result<Vec<f32>> {
+    let mut hidden =
+        decoder
+            .conv_pre
+            .forward_stream_parallel(input, frames, &mut state.dac_pre, threads)?;
+    for (i, block) in decoder.blocks.iter().enumerate() {
+        (hidden, frames) = block.forward_stream_parallel(
+            &hidden,
+            frames,
+            &mut state.dac_carry[i],
+            &mut state.dac_ru[i],
+            threads,
+        )?;
+    }
+    decoder
+        .snake_post
+        .apply_in_place_parallel(&mut hidden, frames, threads)?;
+    let mut audio =
+        decoder
+            .conv_post
+            .forward_stream_parallel(&hidden, frames, &mut state.dac_post, threads)?;
+    for sample in &mut audio {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    Ok(audio)
+}
+
+#[test]
+fn dac_fused_stage_boundaries_preserve_pcm_and_streaming_state() -> io::Result<()> {
+    let convolution = |output, input, kernel, dilation, scale| -> io::Result<CausalConv1d> {
+        CausalConv1d::from_oc_ic_k(
+            output,
+            input,
+            kernel,
+            dilation,
+            1,
+            PadMode::Constant,
+            vec![scale; output * input * kernel],
+            Some(vec![-0.03; output]),
+        )
+    };
+    let block = |input, output, stride, alpha| -> io::Result<DacBlock> {
+        let residual = |dilation| -> io::Result<DacResUnit> {
+            Ok(DacResUnit {
+                act1: SnakeBeta::from_log_params(&vec![-0.12; output], &vec![0.2; output])?,
+                conv1: convolution(output, output, 7, dilation, 0.005)?,
+                act2: SnakeBeta::from_log_params(&vec![0.4; output], &vec![0.1; output])?,
+                conv2: convolution(output, output, 1, 1, -0.02)?,
+            })
+        };
+        let mut alpha_by_channel = vec![alpha; input];
+        alpha_by_channel[1] = 10.5;
+        Ok(DacBlock {
+            snake1: SnakeBeta::from_log_params(&alpha_by_channel, &vec![0.05; input])?,
+            trans_conv: CausalTransConv1d::from_ic_oc_k(
+                input,
+                output,
+                2 * stride,
+                stride,
+                &vec![0.02; input * output * 2 * stride],
+                None,
+            )?,
+            res_units: [residual(1)?, residual(3)?, residual(9)?],
+        })
+    };
+    let decoder = DacDecoder {
+        conv_pre: convolution(33, 1, 7, 1, 0.1)?,
+        blocks: vec![block(33, 19, 2, 0.2)?, block(19, 17, 3, 0.6)?],
+        snake_post: SnakeBeta::from_log_params(&[-0.4; 17], &[0.3; 17])?,
+        conv_post: convolution(1, 17, 7, 1, 0.03)?,
+    };
+    let initial_state = CodecStreamState {
+        dac_pre: vec![0.0; 6],
+        dac_carry: vec![vec![0.0; 2 * 19], vec![0.0; 3 * 17]],
+        dac_ru: [19, 17]
+            .map(|width| [6, 18, 54].map(|history| vec![0.0; width * history]))
+            .to_vec(),
+        dac_post: vec![0.0; 6 * 17],
+        ..CodecStreamState::default()
+    };
+    for threads in [1, 8] {
+        let mut expected_state = initial_state.clone();
+        let mut actual_state = initial_state.clone();
+        for input in [&INPUT[..1], &INPUT[1..3], &INPUT[3..]] {
+            let expected = separate_activation_decode(
+                &decoder,
+                input,
+                input.len(),
+                &mut expected_state,
+                threads,
+            )?;
+            let actual =
+                decoder.forward_stream_parallel(input, input.len(), &mut actual_state, threads)?;
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(actual_state, expected_state);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn dac_reference_nonfinite_final_projection_is_rejected_before_clipping() {
     for gain in [f32::MAX, -f32::MAX, f32::NAN] {
