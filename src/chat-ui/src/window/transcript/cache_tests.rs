@@ -1248,13 +1248,12 @@ fn streaming_plain_source_retains_find_highlights_when_tail_matches_grow()
     let Some(CachedSegment::Text(tail)) = cache.segments.last() else {
         return Err("missing highlighted tail");
     };
-    let highlighted: Vec<_> = tail
-        .body
-        .job
+    let job = &tail.body.job;
+    let highlighted: Vec<_> = job
         .sections
         .iter()
         .filter(|section| section.format.background == cache.highlight_fill)
-        .map(|section| &tail.body.job.text[section.byte_range.clone()])
+        .map(|section| &job.text[section.byte_range.start.0..section.byte_range.end.0])
         .collect();
     assert_eq!(highlighted, ["needle", "needle"]);
 
