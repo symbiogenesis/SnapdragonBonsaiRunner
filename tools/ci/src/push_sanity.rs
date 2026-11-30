@@ -14,8 +14,8 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
     windows::prepare_prism(root, revision)
 }
 
-const USAGE: &str =
-    "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git pre-push updates on stdin)";
+const USAGE: &str = "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git pre-push updates on stdin)\n\
+                     bonsai-ci push-sanity --power-status";
 
 #[derive(Debug, PartialEq, Eq)]
 struct RefUpdate {
@@ -231,6 +231,10 @@ pub(super) fn canonical_path(path: PathBuf) -> Result<PathBuf> {
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
+    #[cfg(windows)]
+    if arguments.len() == 2 && arguments[1] == "--power-status" {
+        return Ok(windows::power_snapshot());
+    }
     let mut cursor = super::ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
     let root = canonical_path(PathBuf::from(cursor.expect_path("--root")?))?;

@@ -113,7 +113,8 @@ adoption decisions without displacing native daily-use acceptance.
   Include portable maintenance consumer selection and budget/verdict fixtures,
   complete pinned public-ABI source intake before downloads, formatter-config
   and native-boundary Git-attribute push selection, and behavior-focused Clippy
-  policy.
+  policy. Qualify push-guard Energy Saver observations against Windows Settings
+  on battery and AC, including an unavailable pre-bootstrap checker.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check
   rules, preserve reviewed direct-main promotion without routine pull requests,

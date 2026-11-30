@@ -981,7 +981,7 @@ pub fn computer_identity() -> io::Result<ComputerIdentity> {
 pub struct PowerStatus {
     /// Whether AC power is connected; `None` preserves Windows' unknown sentinel.
     pub ac_online: Option<bool>,
-    /// Whether Windows currently reports battery saver as enabled.
+    /// The legacy Battery Saver flag. Use [energy_saver_status] for Windows 11 Energy Saver.
     pub battery_saver: bool,
     /// Reported remaining battery percentage; `None` preserves unknown status.
     pub battery_percent: Option<u8>,
@@ -997,6 +997,26 @@ pub struct PowerStatus {
 /// Documented unknown AC and battery-percentage sentinels remain `None`.
 pub fn power_status() -> io::Result<PowerStatus> {
     native::power::query()
+}
+
+/// Current Windows 11 Energy Saver status, independent of the AC power source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnergySaverStatus {
+    /// Energy Saver is off.
+    Off,
+    /// Energy Saver is on in standard mode.
+    Standard,
+    /// Energy Saver is on in high savings mode.
+    HighSavings,
+}
+
+/// Reads the current [Windows Energy Saver setting](https://learn.microsoft.com/windows/win32/power/power-setting-guids#guid_energy_saver_status) without changing it.
+///
+/// # Errors
+/// Returns native registration or cleanup failures, a missing initial
+/// notification within one second, or an unrecognized notification value.
+pub fn energy_saver_status() -> io::Result<EnergySaverStatus> {
+    native::power_policy::energy_saver_status()
 }
 
 /// Checked Windows effective power mode, using notification contract version two.

@@ -1,114 +1,134 @@
 //! Read-only power-policy observations through documented Windows APIs.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use std::{io, ptr};
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::System::Power::{
-    EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2, EffectivePowerModeBalanced as BALANCED,
-    EffectivePowerModeBatterySaver as BATTERY_SAVER,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
+    EffectivePowerModeBalanced as BALANCED, EffectivePowerModeBatterySaver as BATTERY_SAVER,
     EffectivePowerModeBetterBattery as BETTER_BATTERY, EffectivePowerModeGameMode as GAME_MODE,
     EffectivePowerModeHighPerformance as HIGH_PERFORMANCE,
     EffectivePowerModeMaxPerformance as MAX_PERFORMANCE,
-    EffectivePowerModeMixedReality as MIXED_REALITY, PowerGetActiveScheme,
-    PowerRegisterForEffectivePowerModeNotifications,
-    PowerUnregisterFromEffectivePowerModeNotifications,
+    EffectivePowerModeMixedReality as MIXED_REALITY, POWERBROADCAST_SETTING, PowerGetActiveScheme,
+    PowerRegisterForEffectivePowerModeNotifications, PowerSettingRegisterNotification,
+    PowerSettingUnregisterNotification, PowerUnregisterFromEffectivePowerModeNotifications,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 use windows_sys::core::GUID;
 
-use crate::{EffectivePowerMode, PowerPolicy};
+use crate::{EffectivePowerMode, EnergySaverStatus, PowerPolicy};
 
 // Serialize registrations so a missing initial notification cannot reuse a
 // previous query's mode. The callback's only state has process lifetime, even
 // if Windows fails to unregister. Such a failure disables subsequent queries.
-static NOTIFICATIONS: Notifications = Notifications::new();
+static EFFECTIVE_MODE: Notifications<EFFECTIVE_POWER_MODE> = Notifications::new();
+static ENERGY_SAVER: Notifications<u32> = Notifications::new();
 
-struct Notifications {
-    query: Mutex<()>,
-    ready: Mutex<()>,
+struct Notifications<T> {
+    cleanup_failed: Mutex<bool>,
+    ready: Mutex<Observation<T>>,
     notification: Condvar,
-    mode: AtomicI32,
-    cleanup_failed: AtomicBool,
 }
 
-impl Notifications {
+struct Observation<T> {
+    generation: usize,
+    value: Option<T>,
+}
+
+impl<T: Copy> Notifications<T> {
     const fn new() -> Self {
         Self {
-            query: Mutex::new(()),
-            ready: Mutex::new(()),
+            cleanup_failed: Mutex::new(false),
+            ready: Mutex::new(Observation {
+                generation: 0,
+                value: None,
+            }),
             notification: Condvar::new(),
-            mode: AtomicI32::new(-1),
-            cleanup_failed: AtomicBool::new(false),
         }
     }
 
     fn observe<H>(
         &self,
-        register: impl FnOnce() -> io::Result<Option<H>>,
+        register: impl FnOnce(usize) -> io::Result<Option<H>>,
         unregister: impl FnOnce(H) -> io::Result<()>,
         timeout: Duration,
-    ) -> io::Result<EffectivePowerMode> {
-        let _guard = self
-            .query
+    ) -> io::Result<T> {
+        let mut cleanup_failed = self
+            .cleanup_failed
             .lock()
-            .map_err(|_| io::Error::other("power-mode query lock is poisoned"))?;
-        if self.cleanup_failed.load(Ordering::Acquire) {
-            return Err(io::Error::other("power-mode notification cleanup failed"));
+            .map_err(|_| io::Error::other("power notification query lock is poisoned"))?;
+        if *cleanup_failed {
+            return Err(io::Error::other("power notification cleanup failed"));
         }
-        self.mode.store(-1, Ordering::Release);
-        let Some(registration) = register()? else {
-            self.cleanup_failed.store(true, Ordering::Release);
+        let generation = {
+            let mut observation = self
+                .ready
+                .lock()
+                .map_err(|_| io::Error::other("power notification lock is poisoned"))?;
+            observation.generation = observation
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("power notification generation exhausted"))?;
+            observation.value = None;
+            observation.generation
+        };
+        let Some(registration) = register(generation)? else {
+            *cleanup_failed = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "power-mode registration returned no handle",
+                "power notification registration returned no handle",
             ));
         };
         let observed = self.wait_for_notification(timeout);
         if let Err(error) = unregister(registration) {
-            self.cleanup_failed.store(true, Ordering::Release);
+            *cleanup_failed = true;
             return Err(error);
         }
         observed?;
-        mode(self.mode.load(Ordering::Acquire))
+        self.ready
+            .lock()
+            .map_err(|_| io::Error::other("power notification lock is poisoned"))?
+            .value
+            .ok_or_else(|| io::Error::other("power notification has no value"))
     }
 
     fn wait_for_notification(&self, timeout: Duration) -> io::Result<()> {
-        let (guard, _) = self
+        let (observation, _) = self
             .notification
             .wait_timeout_while(
                 self.ready
                     .lock()
-                    .map_err(|_| io::Error::other("power-mode notification lock is poisoned"))?,
+                    .map_err(|_| io::Error::other("power notification lock is poisoned"))?,
                 timeout,
-                |()| self.mode.load(Ordering::Acquire) == -1,
+                |observation| observation.value.is_none(),
             )
-            .map_err(|_| io::Error::other("power-mode notification wait is poisoned"))?;
-        let missing = self.mode.load(Ordering::Acquire) == -1;
-        drop(guard);
-        if missing {
+            .map_err(|_| io::Error::other("power notification wait is poisoned"))?;
+        if observation.value.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "initial power-mode notification did not arrive within its bound",
+                "initial power notification did not arrive within its bound",
             ));
         }
         Ok(())
     }
 
-    fn notify(&self, mode: EFFECTIVE_POWER_MODE) {
-        // Holding the separate readiness lock closes the check/wait race.
-        // The callback never attempts to acquire the serialized query lock.
-        if let Ok(_guard) = self.ready.lock() {
-            self.mode.store(mode, Ordering::Release);
+    fn notify(&self, generation: usize, value: T) {
+        // A late callback from a previous registration cannot replace a new
+        // observation. Callbacks acquire only the readiness lock.
+        if let Ok(mut observation) = self.ready.lock()
+            && observation.generation == generation
+        {
+            observation.value = Some(value);
             self.notification.notify_all();
         }
     }
 }
 
-unsafe extern "system" fn notified(mode: EFFECTIVE_POWER_MODE, _context: *const c_void) {
-    NOTIFICATIONS.notify(mode);
+unsafe extern "system" fn notified(mode: EFFECTIVE_POWER_MODE, context: *const c_void) {
+    EFFECTIVE_MODE.notify(context.addr(), mode);
 }
 
 fn mode(value: EFFECTIVE_POWER_MODE) -> io::Result<EffectivePowerMode> {
@@ -128,10 +148,10 @@ fn mode(value: EFFECTIVE_POWER_MODE) -> io::Result<EffectivePowerMode> {
 }
 
 fn effective_mode() -> io::Result<EffectivePowerMode> {
-    NOTIFICATIONS.observe(register, unregister, Duration::from_secs(1))
+    mode(EFFECTIVE_MODE.observe(register, unregister, Duration::from_secs(1))?)
 }
 
-fn register() -> io::Result<Option<ptr::NonNull<c_void>>> {
+fn register(generation: usize) -> io::Result<Option<ptr::NonNull<c_void>>> {
     let mut registration = ptr::null_mut();
     // SAFETY: The ABI-matching callback touches only process-lifetime synchronized
     // state, never unwinds and dereferences no context. The output handle is
@@ -140,7 +160,7 @@ fn register() -> io::Result<Option<ptr::NonNull<c_void>>> {
         PowerRegisterForEffectivePowerModeNotifications(
             EFFECTIVE_POWER_MODE_V2,
             Some(notified),
-            ptr::null(),
+            ptr::without_provenance(generation),
             &raw mut registration,
         )
     };
@@ -164,6 +184,99 @@ fn unregister(registration: ptr::NonNull<c_void>) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+// The pinned windows-sys version predates this Win11 24H2 setting GUID.
+const GUID_ENERGY_SAVER_STATUS: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
+
+fn energy_saver_mode(value: u32) -> io::Result<EnergySaverStatus> {
+    match value {
+        0 => Ok(EnergySaverStatus::Off),
+        1 => Ok(EnergySaverStatus::Standard),
+        2 => Ok(EnergySaverStatus::HighSavings),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unknown Windows Energy Saver status",
+        )),
+    }
+}
+
+unsafe extern "system" fn energy_saver_notified(
+    context: *const c_void,
+    _kind: u32,
+    setting: *const c_void,
+) -> u32 {
+    if setting.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let header = setting.cast::<POWERBROADCAST_SETTING>();
+    // SAFETY: The notification API supplies a POWERBROADCAST_SETTING header
+    // for this callback. Read only the fixed fields until validating the payload.
+    let (guid, length) = unsafe { ((*header).PowerSetting, (*header).DataLength) };
+    let expected = GUID_ENERGY_SAVER_STATUS;
+    if guid.data1 != expected.data1
+        || guid.data2 != expected.data2
+        || guid.data3 != expected.data3
+        || guid.data4 != expected.data4
+        || length != size_of::<u32>() as u32
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // SAFETY: The validated Windows payload contains a DWORD in the flexible
+    // array. Address it through the original buffer, beyond the binding's u8[1].
+    let value = unsafe {
+        setting
+            .byte_add(offset_of!(POWERBROADCAST_SETTING, Data))
+            .cast::<u32>()
+            .read_unaligned()
+    };
+    ENERGY_SAVER.notify(context.addr(), value);
+    ERROR_SUCCESS
+}
+
+pub(crate) fn energy_saver_status() -> io::Result<EnergySaverStatus> {
+    let value = ENERGY_SAVER.observe(
+        |generation| {
+            let mut parameters = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+                Callback: Some(energy_saver_notified),
+                Context: ptr::without_provenance_mut(generation),
+            });
+            let mut registration = ptr::null_mut();
+            // SAFETY: The callback matches the API and touches only static
+            // state. The subscription parameters stay live through cleanup.
+            let result = unsafe {
+                PowerSettingRegisterNotification(
+                    &GUID_ENERGY_SAVER_STATUS,
+                    DEVICE_NOTIFY_CALLBACK,
+                    ptr::from_mut(parameters.as_mut()).cast(),
+                    &raw mut registration,
+                )
+            };
+            if result != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(result.cast_signed()));
+            }
+            let Some(registration) = ptr::NonNull::new(registration) else {
+                // No handle to unregister. Keep the parameters valid, and
+                // observe() disables subsequent queries for this process.
+                let _ = Box::leak(parameters);
+                return Ok(None);
+            };
+            Ok(Some((registration, parameters)))
+        },
+        |(registration, parameters)| {
+            // SAFETY: This is the exact success handle returned for these
+            // still-live subscription parameters and is unregistered once.
+            let result =
+                unsafe { PowerSettingUnregisterNotification(registration.as_ptr() as isize) };
+            if result != ERROR_SUCCESS {
+                let _ = Box::leak(parameters);
+                return Err(io::Error::from_raw_os_error(result.cast_signed()));
+            }
+            Ok(())
+        },
+        Duration::from_secs(1),
+    )?;
+    energy_saver_mode(value)
 }
 
 fn format_guid(guid: GUID) -> String {
@@ -218,10 +331,9 @@ pub(crate) fn query() -> io::Result<PowerPolicy> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Notifications, format_guid, mode};
-    use crate::EffectivePowerMode;
+    use super::{Notifications, energy_saver_mode, format_guid, mode};
+    use crate::{EffectivePowerMode, EnergySaverStatus};
     use std::io;
-    use std::sync::atomic::Ordering;
     use std::time::Duration;
     use windows_sys::core::GUID;
 
@@ -260,34 +372,50 @@ mod tests {
     }
 
     #[test]
+    fn energy_saver_decodes_enabled_modes_and_rejects_unknowns() -> io::Result<()> {
+        assert_eq!(energy_saver_mode(0)?, EnergySaverStatus::Off);
+        assert_eq!(energy_saver_mode(1)?, EnergySaverStatus::Standard);
+        assert_eq!(energy_saver_mode(2)?, EnergySaverStatus::HighSavings);
+        assert!(energy_saver_mode(3).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn power_policy_notification_lifecycle_rejects_missing_and_failed_observations()
     -> io::Result<()> {
         let state = Notifications::new();
         assert_eq!(
             state.observe(
-                || {
-                    state.mode.store(2, Ordering::Release);
-                    Ok(Some(()))
+                |generation| {
+                    state.notify(generation, 2);
+                    Ok(Some(generation))
                 },
-                |()| {
+                |generation| {
                     // The last callback completed during cleanup is authoritative.
-                    state.mode.store(4, Ordering::Release);
+                    state.notify(generation, 4);
                     Ok(())
                 },
                 Duration::ZERO,
             )?,
-            EffectivePowerMode::MaxPerformance
+            4
         );
-        // Resetting the sentinel prevents a zero-callback query using old data.
+        // A delayed callback cannot supply the value for a new registration.
         assert!(
             state
-                .observe(|| Ok(Some(())), |()| Ok(()), Duration::ZERO)
+                .observe(
+                    |generation| {
+                        state.notify(generation - 1, 4);
+                        Ok(Some(()))
+                    },
+                    |()| Ok(()),
+                    Duration::ZERO,
+                )
                 .is_err()
         );
         assert!(
             state
                 .observe(
-                    || Err::<Option<()>, _>(io::Error::other("registration failure")),
+                    |_| Err::<Option<()>, _>(io::Error::other("registration failure")),
                     |()| unreachable!(),
                     Duration::ZERO
                 )
@@ -296,7 +424,7 @@ mod tests {
         assert!(
             state
                 .observe(
-                    || Ok(Some(())),
+                    |_| Ok(Some(())),
                     |()| Err(io::Error::other("cleanup failure")),
                     Duration::ZERO
                 )
@@ -305,22 +433,22 @@ mod tests {
         assert!(
             state
                 .observe(
-                    || unreachable!("failed cleanup must prevent another registration"),
+                    |_| unreachable!("failed cleanup must prevent another registration"),
                     |()| Ok(()),
                     Duration::ZERO
                 )
                 .is_err()
         );
-        let missing_handle = Notifications::new();
+        let missing_handle = Notifications::<i32>::new();
         assert!(
             missing_handle
-                .observe(|| Ok(None::<()>), |()| unreachable!(), Duration::ZERO)
+                .observe(|_| Ok(None::<()>), |()| unreachable!(), Duration::ZERO)
                 .is_err()
         );
         assert!(
             missing_handle
                 .observe(
-                    || unreachable!("missing handle must prevent another registration"),
+                    |_| unreachable!("missing handle must prevent another registration"),
                     |()| Ok(()),
                     Duration::ZERO,
                 )
@@ -335,14 +463,15 @@ mod tests {
         std::thread::scope(|scope| {
             assert_eq!(
                 state.observe(
-                    || {
-                        scope.spawn(|| state.notify(2));
+                    |generation| {
+                        let state = &state;
+                        scope.spawn(move || state.notify(generation, 2));
                         Ok(Some(()))
                     },
                     |()| Ok(()),
                     Duration::from_secs(1),
                 )?,
-                EffectivePowerMode::Balanced
+                2
             );
             Ok(())
         })

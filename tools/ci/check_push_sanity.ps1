@@ -29,6 +29,29 @@ function Test-PushHelperReceipt([string]$ReceiptPath, [string]$Image, [string]$S
             $receipt.Sha256 -ceq (Get-PushFileSha256 $Image)
     } catch { return $false }
 }
+function Copy-PushVerifiedChecker([string]$Tool, [string]$Copy, [string]$ReceiptPath, [string]$SourceIdentity) {
+    Invoke-PushFileRetry { [IO.File]::Copy($Tool, $Copy, $true) }
+    if (-not (Test-PushHelperReceipt $ReceiptPath $Copy $SourceIdentity)) {
+        throw 'Push blocked: checker copy did not pass receipt verification.'
+    }
+    return $Copy
+}
+function Get-PushPowerSnapshot([string]$Checker) {
+    if ($Checker) {
+        try {
+            $snapshot = & $Checker push-sanity --power-status
+            if ($snapshot) { return $snapshot }
+        }
+        catch { [Console]::Error.WriteLine("Push sanity power probe warning: $($_.Exception.Message)") }
+    }
+    $power = [Windows.Forms.SystemInformation]::PowerStatus
+    $ac = $power.PowerLineStatus
+    $flags = $power.BatteryChargeStatus
+    $charge = if ($flags -eq [Windows.Forms.BatteryChargeStatus]::Unknown -or
+        ($flags -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery)) { 'unknown' }
+    else { '{0}%' -f [math]::Round(100 * $power.BatteryLifePercent) }
+    return "AC=$ac; charge=$charge; flags=$flags; Energy Saver=unknown"
+}
 function Lock-PushSourceCache([string]$Target, [Diagnostics.Stopwatch]$Started) {
     [void][IO.Directory]::CreateDirectory($Target)
     $lockPath = Join-Path $Target '.bonsai-source.lock'
@@ -213,6 +236,8 @@ $savedEnv = [ordered]@{
     CARGO_INCREMENTAL = $env:CARGO_INCREMENTAL
 }
 $scratch = $null
+$scratchTool = $null
+$powerBefore = $null
 $powerBeforePrinted = $false
 $outerPrimaryFailed = $true
 try {
@@ -236,9 +261,7 @@ try {
         }
     }
     Add-Type -AssemblyName System.Windows.Forms, System.IO.Compression.FileSystem
-    $power = [Windows.Forms.SystemInformation]::PowerStatus
-    Write-Host "Push sanity power before: AC=$($power.PowerLineStatus); charge=$($power.BatteryLifePercent); flags=$($power.BatteryChargeStatus); battery saver unknown."
-    $powerBeforePrinted = $true
+    $powerBefore = Get-PushPowerSnapshot
     $target = [IO.Path]::GetFullPath($TargetDirectory)
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('bonsai-push-bootstrap-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($scratch)
@@ -258,6 +281,8 @@ try {
     $recover = -not $Prepare -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId)
     $prepareForPush = $false
     if ($Prepare -or $recover) {
+        Write-Host "Push sanity power before: $powerBefore."
+        $powerBeforePrinted = $true
         [void][IO.Directory]::CreateDirectory($target)
         $recoveryInputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'src/windows-process')
         $recoveryObjects = @($recoveryInputs | ForEach-Object { $objects[[array]::IndexOf($inputs, $_)] })
@@ -305,6 +330,13 @@ try {
     }
     git @archiveArguments
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $policy, $true)
+    $checkerCopy = Join-Path $scratch 'bonsai-ci.exe'
+    if (-not $Prepare -and -not $recover) {
+        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId
+        $powerBefore = Get-PushPowerSnapshot $scratchTool
+        Write-Host "Push sanity power before: $powerBefore."
+        $powerBeforePrinted = $true
+    }
     if ($Prepare -or $recover) {
         if ($prepareForPush) {
             try {
@@ -357,6 +389,9 @@ try {
             }
         }
     }
+    if (-not $scratchTool) {
+        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId
+    }
     if ($Prepare) {
         'Prepared the committed native checker and recovery supervisor; this is not an outgoing-tip validation verdict.'
         $outerPrimaryFailed = $false
@@ -366,8 +401,6 @@ try {
     $env:CARGO_BUILD_FINGERPRINT = 'content'
     $env:CARGO_INCREMENTAL = '1'
     $env:BONSAI_PUSH_CARGO_TARGET_DIR = $target
-    $scratchTool = Join-Path $scratch 'bonsai-ci.exe'
-    Invoke-PushFileRetry { [IO.File]::Copy($tool, $scratchTool, $true) }
     $innerPrimaryFailed = $true
     try {
         $updates | & $scratchTool push-sanity --root $Root --policy-root $policy --bootstrap-milliseconds $started.ElapsedMilliseconds
@@ -386,6 +419,12 @@ try {
     $outerPrimaryFailed = $false
 } finally {
     try {
+        $powerAfter = $null
+        if ($powerBefore) {
+            if (-not $powerBeforePrinted) { Write-Host "Push sanity power before: $powerBefore." }
+            try { $powerAfter = Get-PushPowerSnapshot $scratchTool }
+            catch { [Console]::Error.WriteLine("Push sanity power reporting warning: $($_.Exception.Message)") }
+        }
         if ($scratch) {
             $temporary = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) + [IO.Path]::DirectorySeparatorChar
             $absolute = [IO.Path]::GetFullPath($scratch)
@@ -401,14 +440,9 @@ try {
                 }
             }
         }
-        if ($powerBeforePrinted) {
-            try {
-                $power = [Windows.Forms.SystemInformation]::PowerStatus
-                Write-Host "Push sanity power after: AC=$($power.PowerLineStatus); charge=$($power.BatteryLifePercent); flags=$($power.BatteryChargeStatus); battery saver unknown; aggregate elapsed=$($started.Elapsed)."
-            } catch {
-                if (-not $outerPrimaryFailed) { throw }
-                [Console]::Error.WriteLine("Push sanity power reporting warning: $($_.Exception.Message)")
-            }
+        if ($powerBefore) {
+            if (-not $powerAfter) { $powerAfter = 'AC=unknown; charge=unknown; Energy Saver=unknown' }
+            Write-Host "Push sanity power after: $powerAfter. Aggregate elapsed=$($started.Elapsed)."
         }
     } finally {
         foreach ($pair in $savedEnv.GetEnumerator()) {

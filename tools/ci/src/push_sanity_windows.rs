@@ -1693,6 +1693,27 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
     finalize_with_cleanup(result, PushCheckSession::remove_entry(&work.directory))
 }
 
+pub(super) fn power_snapshot() -> String {
+    use bonsai_windows_process::EnergySaverStatus;
+
+    let power = bonsai_windows_process::power_status().ok();
+    let ac = match power.and_then(|status| status.ac_online) {
+        Some(true) => "Online",
+        Some(false) => "Offline",
+        None => "unknown",
+    };
+    let charge = power
+        .and_then(|status| status.battery_percent)
+        .map_or_else(|| "unknown".into(), |percent| format!("{percent}%"));
+    let saver = match bonsai_windows_process::energy_saver_status() {
+        Ok(EnergySaverStatus::Off) => "off",
+        Ok(EnergySaverStatus::Standard) => "on (standard)",
+        Ok(EnergySaverStatus::HighSavings) => "on (high savings)",
+        Err(_) => "unknown",
+    };
+    format!("AC={ac}; charge={charge}; Energy Saver={saver}")
+}
+
 pub(super) fn check(
     root: &Path,
     policy: &Path,
@@ -1715,7 +1736,7 @@ pub(super) fn check(
     let temporary = super::canonical_path(std::env::temp_dir())?;
     let directory = temporary.join(format!("bonsai-push-sanity-{}-{nonce}", std::process::id()));
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
-    let before = bonsai_windows_process::power_status();
+    let before = power_snapshot();
     let mut work = PushCheckSession {
         directory,
         started,
@@ -1747,13 +1768,6 @@ pub(super) fn check(
             "Push sanity passed for {count} immutable outgoing source tip(s); hosted compilation, tests and release acceptance remain separate."
         ))
     })();
-    let after = bonsai_windows_process::power_status();
-    let mut output = std::io::stderr().lock();
-    let _ = writeln!(
-        output,
-        "Push sanity native-work power before={before:?}; after={after:?}; pre-bootstrap power unknown; elapsed={:?}.",
-        work.started.elapsed()
-    );
     // Only remove this invocation's verified direct child of system temporary storage.
     let cleanup = if work.directory.parent() != Some(temporary.as_path()) {
         Err("Push sanity scratch ownership changed.".into())
@@ -1761,6 +1775,13 @@ pub(super) fn check(
         PushCheckSession::remove_entry(&work.directory)
             .map_err(|error| format!("Push sanity cleanup failed: {error}"))
     };
+    let after = power_snapshot();
+    let mut output = std::io::stderr().lock();
+    let _ = writeln!(
+        output,
+        "Push sanity native-work power before [{before}], after [{after}]. Elapsed {:?}.",
+        work.started.elapsed()
+    );
     finalize_with_cleanup(result, cleanup)
 }
 

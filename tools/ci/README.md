@@ -987,9 +987,14 @@ and verifies the digest before extraction. Corrupt cache entries block the check
 cached executables and cached check verdicts are never used. Snapshot intake and
 native work share the original allowance;
 the native supervisor stops admitting commands at 270 seconds, retaining cleanup
-reserve. Power is observed before bootstrap and after cleanup; unavailable
-battery-saver observations remain unknown. These are correctness checks, with
-no performance-comparison qualification.
+reserve. The wrapper samples power before helper preparation or outgoing checks
+and again before it removes the private checker copy. The checker also samples
+at the start and end of native work. When a verified checker is available, both
+reports read the Windows 11 Energy Saver notification. Standard and high savings
+both report as on, including on AC. Before a cold bootstrap or on a probe
+failure, unavailable Energy Saver status is explicitly unknown. These endpoint
+observations accompany correctness checks. They do not qualify a performance
+comparison.
 
 Set `$env:BONSAI_PUSH_TIMINGS = '1'` before a push to print elapsed times for the
 supervised native commands. Remove it afterward with
