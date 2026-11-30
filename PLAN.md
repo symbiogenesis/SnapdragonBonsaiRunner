@@ -393,7 +393,9 @@ adoption decisions without displacing native daily-use acceptance.
   Markdown formatting, including split CRLF, active Find and parser recovery.
   Qualify retained layouts across Markdown parser revisions with shared settled
   parts, changed tails, image numbering, buffered raw paragraphs and Find or
-  style changes. Measure X1 streaming frame work with matched power.
+  style changes. Verify cached cumulative block heights and Find coordinates
+  across streaming appends, width reflow and replacement. Measure X1 streaming
+  frame work with matched power.
   Verify the single-pass Find segment lookup across mapped text, unmapped
   text and images, with unchanged underline, anchor and queued-scroll results.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
@@ -441,7 +443,9 @@ adoption decisions without displacing native daily-use acceptance.
   Include directly written broker-pipe frame batches for long canonical count
   and generation requests. Verify wire parity, queue bounds, backpressure,
   buffer reuse, flush and reset, including full 64 KiB writes with a shortened
-  fourth frame. Measure transfer to the start of prefill with matched X1 power.
+  fourth frame. Verify directly filled reply packets across split and back-to-back
+  frames, truncated payloads and buffer recycling. Measure transfer to the start
+  of prefill and streamed reply delivery with matched X1 power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -662,11 +666,15 @@ adoption decisions without displacing native daily-use acceptance.
   Qualify the single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
   paths and channel-parallel dispatch. Verify warm Base TTS assistant-role
   projection reuse, including exact token keys, boundary-token misses, prompt
-  parity and cancellation. In the Rust ASR qualification graph, verify mapped
+  parity and cancellation. Qualify borrowed DAC PCM in 1/2/4/8-frame streaming
+  callbacks, complete and overlapping decode, and cancellation before delivery.
+  In the Rust ASR qualification graph, verify mapped
   Q8_0 scale checks during layer and tied embedding packing, exact packed and
-  decoded rows, truncated strips, malformed scales and raw fallback. Measure X1
-  first audio, streaming supply gaps and Rust ASR model intake with matched
-  power. Complete compiled CI,
+  decoded rows, truncated strips, malformed scales and raw fallback. Verify
+  in-place binary16 convolution input rounding through full chunks, short tails,
+  invalid activations and encoder output parity. Measure X1 first audio, streaming
+  supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
+  with matched power. Complete compiled CI,
   actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
   promotion.
 - [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
