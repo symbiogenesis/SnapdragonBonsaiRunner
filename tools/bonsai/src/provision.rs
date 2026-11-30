@@ -1242,24 +1242,6 @@ fn require_runtime_staging_space(parent: &Path, expanded: u64) -> crate::Result<
     Ok(())
 }
 
-#[cfg(windows)]
-fn runtime_archive_expanded_bytes(path: &Path) -> crate::Result<u64> {
-    let file = open_locked_file(path).map_err(|error| error.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
-    if archive.len() > 4096 {
-        return Err("Runtime archive inventory exceeds its staging bound.".into());
-    }
-    let mut expanded = 0_u64;
-    for index in 0..archive.len() {
-        crate::startup_cancel::checkpoint()?;
-        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        expanded = expanded
-            .checked_add(entry.size())
-            .ok_or("Runtime archive expanded length overflowed.")?;
-    }
-    Ok(expanded)
-}
-
 fn repair_inference(
     request: &Request,
     working: &Path,
@@ -1331,139 +1313,6 @@ fn repair_inference(
     Ok(installed)
 }
 
-#[cfg(windows)]
-fn stage_publisher_repair(
-    spec: &bonsai_artifacts::RuntimeSpec,
-    observe: &mut (impl FnMut(RepairActivity, Option<(&Path, u64)>) -> crate::Result<()> + ?Sized),
-) -> crate::Result<bonsai_artifacts::VerifiedRuntime> {
-    let parent = spec
-        .runtime_directory
-        .parent()
-        .ok_or("Publisher runtime repair needs a parent.")?;
-    let mut candidate = spec.clone();
-    // The shared installer requires its declared destination to be absent.
-    // Leave the invalid installation intact while staging against a fresh
-    // sibling identity, then publish to the actual pinned directory below.
-    candidate.runtime_directory = parent.join(format!(
-        ".chat-runtime-candidate-{}",
-        crate::startup_process::unique()
-    ));
-    require_runtime_staging_space(parent, runtime_archive_expanded_bytes(&spec.archive_path)?)?;
-    let staged = crate::install::run(json!({"schemaVersion":1,"runtime":candidate}))?;
-    let staging = Path::new(text(&staged, "StagingDirectory")?);
-    let mut staging_guard = crate::fs_guard::TempDirGuard::new(staging.to_path_buf());
-    let expected = staged["RuntimeFiles"]
-        .as_array()
-        .ok_or("Missing staged runtime inventory.")?
-        .iter()
-        .map(|file| {
-            Path::new(text(file, "Path")?)
-                .strip_prefix(staging)
-                .map(Path::to_owned)
-                .map_err(|error| error.to_string())
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
-    let _previous = publish_repaired_runtime(staging, &spec.runtime_directory, &expected)?;
-    staging_guard.disarm();
-    // A successful rename is not a verification result. Recheck the published
-    // directory against the original locked archive before returning to launch.
-    observe(RepairActivity::VerifyingExisting, None)?;
-    let verified = bonsai_artifacts::VerifiedRuntime::verify_with(spec, || {
-        crate::startup_cancel::checkpoint().map_err(|_| bonsai_artifacts::ArtifactError::Cancelled)
-    })
-    .map_err(|error| format!("The published runtime could not be verified: {error}"))?;
-    cleanup_invalid_runtime_directories(&spec.runtime_directory, &expected)?;
-    Ok(verified)
-}
-
-#[cfg(windows)]
-fn repair_engine(
-    request: &Request,
-    working: &Path,
-    observe: &mut (impl FnMut(RepairActivity, Option<(&Path, u64)>) -> crate::Result<()> + ?Sized),
-) -> crate::Result<Value> {
-    let lock = read_lock(request.lock_path.as_deref(), REFERENCE)?;
-    model_lock(&lock)?;
-    let runtime = &lock["runtime"];
-    let pin = &runtime["asset"];
-    let archive = request
-        .data_directory
-        .join("downloads")
-        .join(text(pin, "filename")?);
-    let destination = request
-        .data_directory
-        .join("runtime")
-        .join(text(runtime, "commit")?);
-    validate_external_path(&destination).map_err(|error| error.to_string())?;
-    let parent = destination
-        .parent()
-        .ok_or("Publisher runtime repair needs a parent.")?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    // Invalid backups share this parent across commits, so cleanup and repair
-    // serialize across all publisher runtime selections.
-    let _guard = crate::startup_cache::lock_file(&parent.join(".chat-runtime-setup.lock"))?;
-    let archive_bytes = pin["bytes"]
-        .as_u64()
-        .ok_or("Missing runtime archive length.")?;
-    crate::startup_download::receive_repair_observed(
-        text(pin, "url")?,
-        &archive,
-        archive_bytes,
-        text(pin, "sha256")?,
-        working,
-        &mut |activity| observe(activity, Some((&archive, archive_bytes))),
-    )?;
-    let spec = bonsai_artifacts::RuntimeSpec {
-        archive_path: archive,
-        runtime_directory: destination.clone(),
-        archive_bytes,
-        archive_sha256: text(pin, "sha256")?.into(),
-    };
-    let existing = if destination.exists() {
-        observe(RepairActivity::VerifyingExisting, None)?;
-        bonsai_artifacts::VerifiedRuntime::verify_with(&spec, || {
-            crate::startup_cancel::checkpoint()
-                .map_err(|_| bonsai_artifacts::ArtifactError::Cancelled)
-        })
-        .ok()
-    } else {
-        None
-    };
-    let verified = if let Some(verified) = existing {
-        let expected = verified
-            .files()
-            .iter()
-            .map(|file| {
-                file.path()
-                    .strip_prefix(&spec.runtime_directory)
-                    .map(Path::to_owned)
-                    .map_err(|error| error.to_string())
-            })
-            .collect::<crate::Result<Vec<_>>>()?;
-        cleanup_invalid_runtime_directories(&spec.runtime_directory, &expected)?;
-        verified
-    } else {
-        crate::startup_cancel::checkpoint()?;
-        observe(RepairActivity::Publishing, None)?;
-        stage_publisher_repair(&spec, observe)?
-    };
-    crate::runtime::probe_verified(
-        &verified,
-        &spec,
-        text(runtime, "commit")?,
-        request.include_help,
-    )
-}
-
-#[cfg(not(windows))]
-fn repair_engine(
-    _request: &Request,
-    _working: &Path,
-    _observe: &mut (impl FnMut(RepairActivity, Option<(&Path, u64)>) -> crate::Result<()> + ?Sized),
-) -> crate::Result<Value> {
-    Err("Publisher runtime setup requires Windows.".into())
-}
-
 /// Automatic chat setup may restore only its selected locked runtime. The public
 /// provisioning API continues to reject changed existing installations.
 #[cfg(all(test, windows))]
@@ -1486,14 +1335,13 @@ pub(crate) fn prepare_chat_runtime_observed(
     {
         return Err("Automatic runtime setup received unsupported provisioning options.".into());
     }
-    let working = working_directory(&request)?;
-    match request.operation {
-        Operation::Inference => repair_inference(&request, &working, observe),
-        Operation::Engine => repair_engine(&request, &working, observe),
-        _ => {
-            Err("Automatic runtime setup requires the selected native or publisher runtime.".into())
-        }
+    if request.operation != Operation::Inference {
+        return Err(
+            "Automatic runtime setup requires the selected native inference runtime.".into(),
+        );
     }
+    let working = working_directory(&request)?;
+    repair_inference(&request, &working, observe)
 }
 
 #[cfg(windows)]
@@ -2181,98 +2029,15 @@ mod tests {
         fs::remove_dir_all(root).map_err(|error| error.to_string())
     }
 
-    #[cfg(windows)]
     #[test]
-    fn publisher_setup_repairs_existing_runtime_through_fresh_verified_staging() -> crate::Result<()>
-    {
-        use sha2::{Digest as _, Sha256};
-        use std::io::Cursor;
-        use zip::{ZipWriter, write::SimpleFileOptions};
-
-        let root = std::env::temp_dir().join(format!(
-            "Bonsai-PublisherRepair-{}",
-            crate::startup_process::unique()
-        ));
-        let destination = root.join("runtime");
-        fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
-        let executable = destination.join("llama-server.exe");
-        fs::write(&executable, b"old incomplete runtime").map_err(|error| error.to_string())?;
-        let mut image = vec![0; 128];
-        image[..2].copy_from_slice(b"MZ");
-        image[60..64].copy_from_slice(&64_u32.to_le_bytes());
-        image[64..70].copy_from_slice(&[b'P', b'E', 0, 0, 0x64, 0xaa]);
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [
-            ("llama-server.exe", image.as_slice()),
-            ("share/LICENSE", b"fixture license".as_slice()),
-        ] {
-            zip.start_file(name, SimpleFileOptions::default())
-                .map_err(|error| error.to_string())?;
-            zip.write_all(bytes).map_err(|error| error.to_string())?;
-        }
-        let bytes = zip
-            .finish()
-            .map_err(|error| error.to_string())?
-            .into_inner();
-        let archive = root.join("runtime.zip");
-        fs::write(&archive, &bytes).map_err(|error| error.to_string())?;
-        let spec = bonsai_artifacts::RuntimeSpec {
-            archive_path: archive,
-            runtime_directory: destination,
-            archive_bytes: u64::try_from(bytes.len()).map_err(|error| error.to_string())?,
-            archive_sha256: crate::identity::hex(&Sha256::digest(&bytes)),
-        };
-        let expanded = u64::try_from(image.len() + b"fixture license".len())
-            .map_err(|error| error.to_string())?;
-        assert_eq!(
-            runtime_archive_expanded_bytes(&spec.archive_path)?,
-            expanded
-        );
+    fn inference_staging_space_includes_reserve_and_rejects_overflow() -> crate::Result<()> {
+        let expanded = 1024;
         assert_eq!(
             runtime_staging_required(expanded)?,
             expanded + 16 * 1024 * 1024
         );
         assert!(runtime_staging_required(u64::MAX).is_err());
-        // Exercise the shared installer's real absent-destination requirement,
-        // so passing the existing final directory to staging regresses this test.
-        assert!(crate::install::run(json!({"schemaVersion":1,"runtime":spec})).is_err());
-        let mut bad_pin = spec.clone();
-        bad_pin.archive_sha256 = "0".repeat(64);
-        assert!(stage_publisher_repair(&bad_pin, &mut |_, _| Ok(())).is_err());
-        assert_eq!(
-            fs::read(&executable).map_err(|error| error.to_string())?,
-            b"old incomplete runtime"
-        );
-        stage_publisher_repair(&spec, &mut |_, _| Ok(()))?;
-        assert!(
-            fs::read_dir(&root)
-                .map_err(|error| error.to_string())?
-                .all(|entry| {
-                    entry.is_ok_and(|entry| {
-                        !entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|name| name.starts_with(".invalid-runtime-"))
-                    })
-                })
-        );
-        assert_eq!(
-            fs::read(&executable).map_err(|error| error.to_string())?,
-            image
-        );
-        assert_eq!(
-            fs::read(spec.runtime_directory.join("share/LICENSE"))
-                .map_err(|error| error.to_string())?,
-            b"fixture license"
-        );
-        assert!(bonsai_artifacts::VerifiedRuntime::verify(&spec).is_ok());
-        fs::write(&executable, b"changed again").map_err(|error| error.to_string())?;
-        stage_publisher_repair(&spec, &mut |_, _| Ok(()))?;
-        assert_eq!(
-            fs::read(&executable).map_err(|error| error.to_string())?,
-            image
-        );
-        fs::remove_dir_all(root).map_err(|error| error.to_string())
+        Ok(())
     }
 
     #[cfg(windows)]

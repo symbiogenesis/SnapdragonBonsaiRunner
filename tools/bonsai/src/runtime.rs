@@ -19,20 +19,6 @@ pub fn run(request: serde_json::Value) -> crate::Result<serde_json::Value> {
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_verified(
-    runtime: &bonsai_artifacts::VerifiedRuntime,
-    spec: &bonsai_artifacts::RuntimeSpec,
-    commit: &str,
-    include_help: bool,
-) -> crate::Result<serde_json::Value> {
-    let (id, creation) = crate::cpu_check::parent_identity(None, None)?;
-    let parent = bonsai_windows_process::ParentProcess::open(id, creation)
-        .map_err(|error| error.to_string())?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    windows::probe_verified(runtime, spec, commit, include_help, &parent, deadline)
-}
-
-#[cfg(windows)]
 pub(crate) fn file_receipt(runtime: &bonsai_artifacts::VerifiedRuntime) -> serde_json::Value {
     serde_json::json!(
         runtime
@@ -120,7 +106,7 @@ mod windows {
         Ok(output.stdout + &output.stderr)
     }
 
-    pub(super) fn probe_verified(
+    fn probe_verified(
         runtime: &VerifiedRuntime,
         spec: &RuntimeSpec,
         commit: &str,
