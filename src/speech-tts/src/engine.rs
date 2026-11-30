@@ -4939,12 +4939,19 @@ fn attend_kv_group_range_f16(
 
 thread_local! {
     static ATTN_SCORES: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-    static ATTN_KV_F32: std::cell::RefCell<(Vec<f32>, Vec<f32>, Vec<f32>)> =
-        const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    // The worker pool also runs a stripe on the caller. Its widened K/V must
+    // remain available while the caller lends out the head-major output.
+    static ATTN_HEAD_OUTPUT: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ATTN_HEAD_F32: std::cell::RefCell<(Vec<f32>, Vec<f32>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
-fn with_attn_scores<R>(needed: usize, action: impl FnOnce(&mut [f32]) -> R) -> R {
-    ATTN_SCORES.with(|cell| {
+fn with_attn_buffer<R>(
+    scratch: &'static std::thread::LocalKey<std::cell::RefCell<Vec<f32>>>,
+    needed: usize,
+    action: impl FnOnce(&mut [f32]) -> R,
+) -> R {
+    scratch.with(|cell| {
         if let Ok(mut buf) = cell.try_borrow_mut() {
             if buf.len() < needed {
                 buf.resize(needed, 0.0_f32);
@@ -4957,41 +4964,10 @@ fn with_attn_scores<R>(needed: usize, action: impl FnOnce(&mut [f32]) -> R) -> R
     })
 }
 
-fn with_attn_kv_f32<R>(
-    kv_len: usize,
-    kvh_out_len: usize,
-    action: impl FnOnce(&mut [f32], &mut [f32], &mut [f32]) -> R,
-) -> R {
-    ATTN_KV_F32.with(|cell| {
-        if let Ok(mut bufs) = cell.try_borrow_mut() {
-            let (k_buf, v_buf, out_buf) = &mut *bufs;
-            if k_buf.len() < kv_len {
-                k_buf.resize(kv_len, 0.0_f32);
-            }
-            if v_buf.len() < kv_len {
-                v_buf.resize(kv_len, 0.0_f32);
-            }
-            if out_buf.len() < kvh_out_len {
-                out_buf.resize(kvh_out_len, 0.0_f32);
-            }
-            action(
-                &mut k_buf[..kv_len],
-                &mut v_buf[..kv_len],
-                &mut out_buf[..kvh_out_len],
-            )
-        } else {
-            let mut k_buf = vec![0.0_f32; kv_len];
-            let mut v_buf = vec![0.0_f32; kv_len];
-            let mut out_buf = vec![0.0_f32; kvh_out_len];
-            action(&mut k_buf, &mut v_buf, &mut out_buf)
-        }
-    })
-}
-
 fn with_attn_head_f32<R>(kv_len: usize, action: impl FnOnce(&mut [f32], &mut [f32]) -> R) -> R {
-    ATTN_KV_F32.with(|cell| {
+    ATTN_HEAD_F32.with(|cell| {
         if let Ok(mut bufs) = cell.try_borrow_mut() {
-            let (k_buf, v_buf, _) = &mut *bufs;
+            let (k_buf, v_buf) = &mut *bufs;
             if k_buf.len() < kv_len {
                 k_buf.resize(kv_len, 0.0_f32);
             }
@@ -5200,7 +5176,7 @@ fn attend_query_f16(
         row_workers::run_aligned(attn_out, workers, group_width, &|elem_off, out_chunk| {
             let kvh_start = elem_off / group_width;
             let kvh_count = out_chunk.len() / group_width;
-            with_attn_scores(needed_scores, |local_scores| {
+            with_attn_buffer(&ATTN_SCORES, needed_scores, |local_scores| {
                 attend_kv_group_range_f16(
                     level,
                     q,
@@ -5287,7 +5263,7 @@ fn attend_batch_f16(
                     active_workers,
                     1,
                     &|_, worker_bands| {
-                        with_attn_scores(max_needed, |scores| {
+                        with_attn_buffer(&ATTN_SCORES, max_needed, |scores| {
                             with_attn_head_f32(kv_len, |k_head, v_head| {
                                 for band in worker_bands {
                                     let kvh = band.col_start() / group_width;
@@ -5319,12 +5295,12 @@ fn attend_batch_f16(
             }
         }
         let kvh_total_len = num_kv_heads * seq_len * group_width;
-        with_attn_kv_f32(0, kvh_total_len, |_, _, kvh_out| {
+        with_attn_buffer(&ATTN_HEAD_OUTPUT, kvh_total_len, |kvh_out| {
             row_workers::run_aligned(kvh_out, workers, group_width, &|elem_off, out_chunk| {
                 let first_group = elem_off / group_width;
                 let groups_here = out_chunk.len() / group_width;
                 let end_group = first_group + groups_here;
-                with_attn_scores(max_needed, |scores| {
+                with_attn_buffer(&ATTN_SCORES, max_needed, |scores| {
                     let mut cur = first_group;
                     while cur < end_group {
                         let kvh = cur / seq_len;
@@ -5398,7 +5374,7 @@ fn attend_batch_f16(
         });
     } else {
         let kv_len = max_seq * head_dim;
-        with_attn_scores(max_needed, |scores| {
+        with_attn_buffer(&ATTN_SCORES, max_needed, |scores| {
             with_attn_head_f32(kv_len, |k_head, v_head| {
                 for kvh in 0..num_kv_heads {
                     widen_kv_head_f16(kv, kv_stride, kvh, head_dim, max_seq, k_head, v_head);
@@ -7229,6 +7205,28 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn attention_prefill_reuses_widened_head_scratch_while_staging_output() {
+        let (keys, values) = super::with_attn_head_f32(16, |keys, values| {
+            keys.fill(1.0);
+            values.fill(-1.0);
+            (keys.as_ptr(), values.as_ptr())
+        });
+
+        super::with_attn_buffer(&super::ATTN_HEAD_OUTPUT, 32, |output| {
+            output.fill(2.0);
+            super::with_attn_head_f32(8, |widened_keys, widened_values| {
+                assert_eq!(widened_keys.as_ptr(), keys);
+                assert_eq!(widened_values.as_ptr(), values);
+                assert_eq!(widened_keys, &[1.0; 8]);
+                assert_eq!(widened_values, &[-1.0; 8]);
+                output[..8].copy_from_slice(widened_values);
+            });
+            assert_eq!(output[..8], [-1.0; 8]);
+            assert_eq!(output[8..], [2.0; 24]);
+        });
     }
 
     #[test]
