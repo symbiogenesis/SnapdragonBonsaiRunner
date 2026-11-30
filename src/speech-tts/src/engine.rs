@@ -3503,7 +3503,8 @@ impl RopeDivisorCache {
             }
         };
         // Slots are filled in order and never cleared, so the first vacancy
-        // also ends the search. Lend a hit or fill that vacancy in one pass.
+        // ends the search. Polonius lets this loop lend a slot on either return
+        // and leaves the array available for replacement after a full miss.
         for slot in &mut self.slots {
             match slot {
                 Some(cached)

@@ -747,6 +747,8 @@ impl Talker {
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<&'a ReferencePromptCache> {
         let needs_text = self.reference_text_rows.is_empty();
+        // Polonius lets the populated branch lend its cache while the empty
+        // branch inserts one into the same slot.
         if let Some(cached) = slot.as_mut() {
             // Finish any fallible projections before updating a partial hit.
             let text_rows = if needs_text && cached.text_rows.is_empty() {

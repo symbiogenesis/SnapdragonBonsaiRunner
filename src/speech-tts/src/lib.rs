@@ -319,6 +319,7 @@ impl<T> VoiceCache<T> {
         profile: &str,
         create: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<&mut T> {
+        // Polonius lets a hit lend the selected voice while a miss drops it.
         if let Some((key, voice)) = self.selected.as_mut()
             && &**key == profile
         {
@@ -339,6 +340,8 @@ impl<T> VoiceCache<T> {
     where
         T: VoiceParts,
     {
+        // Polonius carries the voice borrow only on a hit, leaving the selected
+        // slot available for reuse or replacement on a miss.
         if let Some((key, voice)) = self.selected.as_mut()
             && &**key == profile
         {

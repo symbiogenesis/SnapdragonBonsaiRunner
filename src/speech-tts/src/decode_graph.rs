@@ -49,6 +49,8 @@ impl<T> Cache<T> {
             return None;
         }
         let key = (window_index(padded_tokens, self.windows)?, width);
+        // Polonius carries the resource borrow only on the matching return,
+        // leaving the old resource available to drop before a rebuild.
         if let Some((cached, resource)) = self.current.as_mut()
             && *cached == key
         {
