@@ -59,6 +59,8 @@ fn main() -> io::Result<()> {
         "host-gpu-query" | "host-opencl-query" | "opencl-projection-worker" => {
             report_inspection_mitigations()?
         }
+        #[cfg(all(target_arch = "aarch64", feature = "vulkan"))]
+        "inference-vulkan-access" => report_inference_vulkan_access()?,
         "nested-mitigations" => nested_mitigations()?,
         "sandbox-files" => sandbox_files(&args)?,
         "sandbox-offline-pipes" => offline_probe(&args)?,
@@ -615,6 +617,68 @@ fn report_inspection_mitigations() -> io::Result<()> {
         Err(_) => "spawn=denied\n",
     };
     fs::write("inspection.txt", result)
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "vulkan"))]
+fn report_inference_vulkan_access() -> io::Result<()> {
+    use bonsai_windows_process::{AdrenoFamily, VulkanQueryFailure, vulkan_inventory};
+    use windows_sys::Win32::System::Threading::ProcessSystemCallDisablePolicy;
+
+    let win32k = mitigation_flags(ProcessSystemCallDisablePolicy)?;
+    if win32k & 1 == 0 {
+        return Err(io::Error::other("inference probe requires Win32k denial"));
+    }
+    let observation = match vulkan_inventory() {
+        Ok(inventory) => {
+            let mut adapters = inventory
+                .adapters
+                .iter()
+                .filter_map(|adapter| {
+                    if !adapter.hardware_gpu
+                        || adapter.vendor_id != 0x5143
+                        || adapter.compute_queues.is_empty()
+                    {
+                        return None;
+                    }
+                    let family = AdrenoFamily::from_device_name(&adapter.name)?;
+                    Some(format!(
+                        "{family:?}:{:04x}:{}:{}",
+                        adapter.device_id, adapter.driver_version, adapter.api_version,
+                    ))
+                })
+                .peekable();
+            let status = if adapters.peek().is_some() {
+                "adreno-enumerated"
+            } else {
+                "no-target-adreno-enumerated"
+            };
+            format!(
+                "{status} win32k={win32k} loader_api={} application_api={} adapters={}",
+                inventory.loader_api_version,
+                inventory.application_api_version,
+                adapters.collect::<Vec<_>>().join(","),
+            )
+        }
+        Err(error) => {
+            let failure = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<VulkanQueryFailure>());
+            let count = failure.and_then(|details| details.graphics_adapter_count.as_ref());
+            format!(
+                "query-failed win32k={win32k} stage={} vk_result={:?} loader_api={:?} application_api={:?} graphics_count_stage={} win32_error={:?} ntstatus={:?} graphics_count={:?} os_error={:?}",
+                failure.map_or("native-query", |details| details.stage),
+                failure.and_then(|details| details.vulkan_result),
+                failure.and_then(|details| details.loader_api_version),
+                failure.and_then(|details| details.application_api_version),
+                count.map_or("unknown", |details| details.stage),
+                count.and_then(|details| details.windows_error),
+                count.and_then(|details| details.ntstatus),
+                count.and_then(|details| details.adapter_count),
+                error.raw_os_error(),
+            )
+        }
+    };
+    fs::write("vulkan-instance.txt", observation)
 }
 
 #[allow(
