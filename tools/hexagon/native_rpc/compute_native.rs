@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 mod projection_native;
 #[path = "q8_native.rs"]
 mod q8_native;
+#[path = "queue_abi.rs"]
+mod queue_abi;
+use queue_abi::{
+    QueueBuffer, QueueClose, QueueCreate, QueueExport, QueueRead, QueueWrite, QueueWriteNoBlock,
+};
 
 pub(super) fn q8_projection(
     driver: Driver,
@@ -46,33 +51,6 @@ type Free = unsafe extern "C" fn(*mut c_void);
 type ToFd = unsafe extern "C" fn(*mut c_void) -> i32;
 type Map = unsafe extern "C" fn(i32, i32, *mut c_void, i32, usize, i32) -> i32;
 type Unmap = unsafe extern "C" fn(i32, i32, *mut c_void, usize) -> i32;
-type Callback = Option<unsafe extern "C" fn(*mut c_void, i32, *mut c_void)>;
-type QueueCreate = unsafe extern "C" fn(
-    i32,
-    u32,
-    u32,
-    u32,
-    Callback,
-    Callback,
-    *mut c_void,
-    *mut *mut c_void,
-) -> i32;
-type QueueExport = unsafe extern "C" fn(*mut c_void, *mut u64) -> i32;
-type QueueClose = unsafe extern "C" fn(*mut c_void) -> i32;
-type QueueWrite =
-    unsafe extern "C" fn(*mut c_void, u32, u32, *mut QueueBuffer, u32, *const u8, u32) -> i32;
-type QueueWriteNoBlock =
-    unsafe extern "C" fn(*mut c_void, u32, u32, *mut QueueBuffer, u32, *const u8) -> i32;
-type QueueRead = unsafe extern "C" fn(
-    *mut c_void,
-    *mut u32,
-    u32,
-    *mut u32,
-    *mut QueueBuffer,
-    u32,
-    *mut u32,
-    *mut u8,
-) -> i32;
 
 #[repr(C)]
 struct RemoteBuffer {
@@ -86,23 +64,6 @@ struct RemoteBuffer {
 const _: () = assert!(size_of::<RemoteBuffer>() == 16);
 const _: () = assert!(align_of::<RemoteBuffer>() == 8);
 const _: () = assert!(std::mem::offset_of!(RemoteBuffer, bytes) == 8);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct QueueBuffer {
-    fd: u32,
-    size: u32,
-    offset: u32,
-    flags: u32,
-    pointer: *mut c_void,
-}
-const _: () = assert!(size_of::<QueueBuffer>() == 24);
-const _: () = assert!(align_of::<QueueBuffer>() == 8);
-const _: () = assert!(std::mem::offset_of!(QueueBuffer, fd) == 0);
-const _: () = assert!(std::mem::offset_of!(QueueBuffer, size) == 4);
-const _: () = assert!(std::mem::offset_of!(QueueBuffer, offset) == 8);
-const _: () = assert!(std::mem::offset_of!(QueueBuffer, flags) == 12);
-const _: () = assert!(std::mem::offset_of!(QueueBuffer, pointer) == 16);
 
 #[repr(C)]
 struct ReferenceProcessRequest {

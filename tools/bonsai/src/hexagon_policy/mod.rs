@@ -26,6 +26,7 @@ pub(super) const SOURCE_NAMES: &[&str] = &[
     "compute.rs",
     "dispatch.rs",
     "compute_native.rs",
+    "queue_abi.rs",
     "projection.rs",
     "projection_native.rs",
     "q8.rs",
