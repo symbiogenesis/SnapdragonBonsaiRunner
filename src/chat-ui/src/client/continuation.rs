@@ -2361,7 +2361,9 @@ mod tests {
             system_appendix: Some(system_appendix.into()),
             ..default_options(4096)
         };
-        let context_tokens = 2048;
+        // Leave room for the full 128-message request while making the history
+        // estimate determine the serialized continuation budget.
+        let context_tokens = 5_632;
 
         let mut msg_counts = Vec::new();
         let mut step = 0_usize;
