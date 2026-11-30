@@ -178,6 +178,10 @@ consumes that verdict and builds five production lanes on hosted Windows ARM64,
 without repeating those checks. Both workflows use the same non-incremental
 `[profile.release]` codegen. Packaging and publication reuse the maintenance
 lane's same-run, revision/digest-verified native tools instead of rebuilding them.
+Release ASR can start in parallel using the verified tools artifact from the
+accepted exact-source Foundation run. It uses the packaged-tools cache/build
+path when that artifact is absent or expired. Artifact selection, retrieval and
+integrity errors block the handoff.
 Release retains its own primitive/argument controls, source checks, notices,
 packaging and executable smoke checks. It verifies source-bound receipts and notices,
 assembles the executable, and checks its GUI header, extraction and identities.

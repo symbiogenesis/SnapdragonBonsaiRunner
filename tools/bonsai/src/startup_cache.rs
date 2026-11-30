@@ -791,7 +791,9 @@ fn fingerprint_with(
     let mut digests = BTreeMap::new();
     let mut supported = embedded_inputs_with_digests(repository, &mut files, Some(&mut digests))?;
     let mut hash = Hasher::new()?;
-    hash_length_prefixed_bytes(&mut hash, b"bonsai-rust-startup-v2")?;
+    // Bind the source-build policy as well as its Cargo config and environment.
+    // Older receipts may represent builds that only forwarded static CRT flags.
+    hash_length_prefixed_bytes(&mut hash, b"bonsai-rust-startup-v3")?;
     hash_length_prefixed_bytes(&mut hash, repository_name.as_bytes())?;
     hash_length_prefixed_bytes(&mut hash, identity.as_bytes())?;
     for file in files {

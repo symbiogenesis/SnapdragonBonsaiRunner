@@ -37,6 +37,7 @@ jobs:
     runs-on: windows-11-arm
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      foundation-tools: ${{ steps.prerequisites.outputs.foundation-tools }}
     steps:
       - name: Bind the dispatch to the reviewed main commit
         env:
@@ -51,13 +52,18 @@ jobs:
           fetch-depth: 0
       - uses: $/.github/actions/ci-tool
       - name: Require successful exact-source Foundation and Source checks before release work
+        id: prerequisites
         env:
           GITHUB_TOKEN: ${{ github.token }}
         working-directory: ${{ runner.temp }}
         run: |
+          Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA
+          $result = (& $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA --foundation-tools) | ConvertFrom-Json -AsHashtable
+          if (-not $result.Contains('foundationTools')) { throw 'Missing Foundation tools selection.' }
+          $result.summary
+          "foundation-tools=$(ConvertTo-Json -Compress -InputObject $result.foundationTools)" >> $env:GITHUB_OUTPUT
       - name: Validate release version, source and description before building
         id: release
         working-directory: ${{ runner.temp }}
@@ -112,8 +118,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Reuse the verified Foundation maintenance CLI for ASR
+        if: matrix.lane == 'asr' && fromJSON(needs.validate.outputs.foundation-tools) != null
+        uses: $/.github/actions/use-bonsai-tools
+        with:
+          foundation-run-id: ${{ fromJSON(needs.validate.outputs.foundation-tools).runId }}
+          foundation-artifact-id: ${{ fromJSON(needs.validate.outputs.foundation-tools).artifactId }}
       - uses: $/.github/actions/bonsai-tools
-        if: matrix.lane == 'asr'
+        if: matrix.lane == 'asr' && fromJSON(needs.validate.outputs.foundation-tools) == null
         with:
           github-release: 'true'
       - uses: $/.github/actions/check-rust

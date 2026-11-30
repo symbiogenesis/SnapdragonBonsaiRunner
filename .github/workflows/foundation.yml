@@ -3,6 +3,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_timings:
+        description: Collect build-only Cargo timing reports. Off runs normal Foundation.
+        type: choice
+        options: ['off', cached, cold]
+        default: 'off'
+      timing_lane:
+        description: Hosted Windows ARM64 lane for a build timing run.
+        type: choice
+        options: [asr, asr-rust, tts, core, ui, tools]
+        default: asr
 permissions:
   contents: read
   actions: read
@@ -17,8 +28,29 @@ concurrency:
   group: foundation-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && 'latest' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
+  build-timings:
+    name: Build timings / ${{ inputs.timing_lane }} / ${{ inputs.build_timings }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && (inputs.build_timings == 'cached' || inputs.build_timings == 'cold')
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    env:
+      TIMING_PACKAGES: ${{ toJSON(fromJSON('{"asr":["bonsai-speech-asr"],"asr-rust":["bonsai-speech-asr"],"tts":["bonsai-speech-tts"],"core":["bonsai-broker","bonsai-markdown","bonsai-speech-service"],"ui":["bonsai-chat"],"tools":["bonsai-tools"]}')[inputs.timing_lane]) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/bonsai-tools
+        if: inputs.timing_lane == 'asr'
+      - uses: $/.github/actions/check-rust
+        with:
+          lane: ${{ inputs.timing_lane }}
+          packages: ${{ env.TIMING_PACKAGES }}
+          affected: ${{ env.TIMING_PACKAGES }}
+          profile: ${{ inputs.timing_lane == 'asr-rust' && 'AsrQualification' || 'Foundation' }}
+          build-only: 'true'
+          build-timings: ${{ inputs.build_timings }}
   changes:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -284,7 +316,7 @@ jobs:
           affected: ${{ needs.changes.outputs.packages }}
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
-    if: always() && github.ref == 'refs/heads/main'
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off')
     needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-asr-rust, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10

@@ -688,6 +688,33 @@ failure. Setup/fixture failures, cancellation and immutable exact hits skip save
 Every fixture, Rust regression, impact selection and executable publication still
 runs on cache hits. The cache contains build inputs/outputs, never gate results.
 
+### Hosted build timing
+
+The owner can manually dispatch Foundation with `build_timings` set to `cold`
+or `cached` and choose one `timing_lane`. This runs the selected build phase on
+hosted Windows ARM64 with Release optimization. The ASR lane includes native
+compiler preparation. The `asr-rust` lane uses the Rust qualification features.
+The default `off` retains ordinary Foundation scheduling and acceptance.
+Timing-only runs supply build evidence and are ineligible for release prerequisites.
+
+Use `cold` to bypass the selected lane's Cargo cache. Compiler and tool
+bootstrap caches can still be reused. Use `cached` to observe ordinary lane
+cache behavior. Compare cold, unchanged and edited sources on matching runner
+images with the same compiler, lane, feature selection and build profile.
+Compare cache restore/save and preparation step times separately from Cargo
+wall time. An exact cache hit can produce a report with zero compilation
+units. Check the requested and restored cache keys in `rust-checks.json`.
+The `checks` suffix can supply an unchanged-source snapshot for a `build` key.
+An edited rebuild needs a restored snapshot with different source inputs. For
+ASR, compare the native build-script unit with Rust code generation before
+changing job limits or feature boundaries.
+
+The lane's `broker-checks` artifact includes the timed command receipt and
+Cargo's [HTML build timing reports](https://doc.rust-lang.org/cargo/reference/timings.html).
+Use the reports to identify expensive units and their dependency paths.
+Record image, compiler, checked revision, cache outcome and elapsed times in
+the comparison summary.
+
 ## Action dependency pins
 
 Keep every external action and reusable-workflow `uses:` reference at a full

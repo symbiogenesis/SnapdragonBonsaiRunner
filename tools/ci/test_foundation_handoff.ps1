@@ -52,7 +52,7 @@ $cases=[ordered]@{
  consumers_and_checks_overlap_after_source_bound_cli={
     foreach ($name in @('checked-tools','speech','foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
     foreach ($name in @('tools-package','maintenance','speech-asr-rust','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
-    $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation')); Assert-Ci (Test-CiAcyclic $jobs)
+    $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation','build-timings')); Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: speech`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
  every_package_has_one_owning_lane={
@@ -68,7 +68,13 @@ $cases=[ordered]@{
     $producer=$jobs['tools-package']; Assert-Ci ($producer.IndexOf('uses: $/.github/actions/check-rust') -lt $producer.IndexOf('Stage the source-bound maintenance CLI'))
     foreach ($fragment in @('lane: tools',"build-only: 'true'",'SchemaVersion = 3','Revision = $env:GITHUB_SHA','NumericSha256 = (Get-FileHash','bonsai-reference-numerics.exe','ProbeSha256 = (Get-FileHash','name: bonsai-tools-windows-arm64-${{ github.sha }}')) { Assert-Ci ($producer.Contains($fragment)) $fragment }
     $checks=$jobs['checked-tools']; Assert-Ci ($checks.Contains('uses: $/.github/actions/check-rust')); Assert-Ci (-not $checks.Contains('build-only:')); Assert-Ci ($checks.Contains('uses: $/.github/actions/use-bonsai-tools')); Assert-Ci ($checks -cnotmatch '(?m)^        continue-on-error:')
-    $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml')); Assert-Ci ($consumer.Contains('name: bonsai-tools-windows-arm64-${{ github.sha }}')); Assert-Ci (-not $consumer.Contains('run-id:')); Assert-Ci ($consumer.Contains('$receipt.Revision -cne $env:GITHUB_SHA'))
+    $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml'))
+    $sameRun=@([regex]::Split($consumer,'(?m)^    - ') | Where-Object { $_.StartsWith("name: Download the producer job's source-bound CLI") })
+    Assert-CiEqual $sameRun.Count 1
+    Assert-Ci ($sameRun[0].Contains('name: bonsai-tools-windows-arm64-${{ github.sha }}'))
+    Assert-Ci ($sameRun[0].Contains("if: inputs.foundation-run-id == '' && inputs.foundation-artifact-id == ''"))
+    Assert-Ci ($sameRun[0] -cnotmatch '(?m)^\s+(?:run-id|github-token):')
+    Assert-Ci ($consumer.Contains('$receipt.Revision -cne $env:GITHUB_SHA'))
  }
  router_and_gate_select_producer_and_complete_checks={ Assert-CiEqual $config.workflows.foundation['tools-package'] 'tools'; Assert-CiEqual $config.workflows.foundation['checked-tools'] 'tools'; Assert-CiEqual $config.workflows.foundation.maintenance 'maintenance'; Assert-Ci ('tools' -cnotin $config.groups.maintenance['groups']); Assert-Ci ('bonsai-tools' -cin $config.groups.maintenance.exclude_packages); Assert-Ci ('tools' -cin $config.groups.rust_lanes.groups) }
  speech_lanes_keep_independent_results={
@@ -82,7 +88,16 @@ $cases=[ordered]@{
  }
  only_asr_needs_native_compiler={
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml')); foreach ($fragment in @("if (`$env:RUST_LANE -ceq 'asr')","if: steps.packages.outputs.has-packages == 'true' && inputs.lane == 'asr'","'--full-tests', '--build'")) { Assert-Ci ($action.Contains($fragment)) $fragment }
-    $release=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/release.yml')); Assert-Ci ($release -cmatch 'uses: \$/\.github/actions/bonsai-tools\r?\n\s+if: matrix.lane == ''asr''\r?\n'); Assert-Ci ([IO.File]::ReadAllText((Join-Path $repository 'tools/ci/src/checks/mod.rs')).Contains('--all-targets'))
+    Assert-Ci ([IO.File]::ReadAllText((Join-Path $repository 'tools/ci/src/checks/mod.rs')).Contains('--all-targets'))
+ }
+ release_asr_reuses_only_exact_source_foundation_tools={
+    $release=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/release.yml'))
+    foreach ($fragment in @('release-prerequisites --revision $env:GITHUB_SHA --foundation-tools','foundation-tools: ${{ steps.prerequisites.outputs.foundation-tools }}',"if: matrix.lane == 'asr' && fromJSON(needs.validate.outputs.foundation-tools) != null",'foundation-run-id: ${{ fromJSON(needs.validate.outputs.foundation-tools).runId }}','foundation-artifact-id: ${{ fromJSON(needs.validate.outputs.foundation-tools).artifactId }}')) { Assert-Ci ($release.Contains($fragment)) $fragment }
+    Assert-Ci ($release -cmatch 'uses: \$/\.github/actions/bonsai-tools\r?\n\s+if: matrix.lane == ''asr'' && fromJSON\(needs.validate\.outputs\.foundation-tools\) == null\r?\n')
+    Assert-Ci ($release -cmatch '(?m)^  build:\r?\n    needs: validate\r?$')
+    $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml'))
+    foreach ($fragment in @('artifact-ids: ${{ inputs.foundation-artifact-id }}','run-id: ${{ inputs.foundation-run-id }}','digest-mismatch: error','$receipt.Revision -cne $env:GITHUB_SHA')) { Assert-Ci ($consumer.Contains($fragment)) $fragment }
+    Assert-Ci ($consumer -cnotmatch '(?m)^\s+continue-on-error:')
  }
  planner_reuses_build_but_runs_regressions={
     $planner=$jobs.changes; foreach ($fragment in @('id: compiler','restore-keys:','ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}','~/.cargo/registry/cache',"'rust-toolchain.toml', '.cargo/**'","'tools/bonsai/**'",'cargo +nightly-2026-11-29 test --locked','test_native_ci_cache.ps1','test_tools_cache_inputs.ps1','test_rust_toolchain.ps1')) { Assert-Ci ($planner.Contains($fragment)) $fragment }
@@ -125,6 +140,20 @@ $cases=[ordered]@{
     Assert-Ci (-not $action.Contains("`$env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'"))
     $workflow=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/foundation.yml'))
     Assert-Ci ($workflow -cnotmatch '(?m)^\s+incremental:') 'Foundation must use the production Release codegen profile.'
+ }
+ timing_dispatch_is_separate_from_acceptance_and_cold_cache_reuse={
+    $timing=$jobs['build-timings']
+    foreach ($fragment in @("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", 'runs-on: windows-11-arm', "build-only: 'true'", 'build-timings: ${{ inputs.build_timings }}')) {
+        Assert-Ci ($timing.Contains($fragment)) $fragment
+    }
+    foreach ($job in @($jobs.changes, $jobs.foundation)) {
+        Assert-Ci ($job.Contains("github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"))
+    }
+    Assert-Ci ('build-timings' -cnotin (Get-CiDependencies $jobs.foundation))
+    $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
+    foreach ($fragment in @("inputs.build-timings != 'cold'", 'SwiftBonsai-Broker-Cold-', 'steps.cargo-cache.outputs.cache-matched-key', "'--build-timings'")) {
+        Assert-Ci ($action.Contains($fragment)) $fragment
+    }
  }
 }
 Invoke-CiCases $cases $Case
