@@ -18,7 +18,7 @@ coopmat1 and integer-dot paths. Device execution requires its own evidence.
 | --- | --- |
 | [Rust release lock](../config/prism-inference.lock.json) | CPU inference, separate X2 Hexagon policy, and opt-in `--placement vulkan`/`composite` under the reviewed runtime gate. Adreno acceptance remains open. |
 | [Original Swift assessment lock](../config/swift-assessment.lock.json) | Historical 6.71 GiB PQ2 and its matching `win-cpu-arm64` publisher engine. Replay uses the original revision. |
-| Historical [publisher baseline build](../tools/bonsai/src/build_tools/engine.rs) and [overlay build][overlay] | The CPU recipes disable Vulkan and OpenCL. |
+| Historical [publisher baseline build][publisher-baseline] and [overlay build][overlay] | The CPU recipes disable Vulkan and OpenCL. |
 | Qwen reference [server policy](../tools/bonsai/src/server.rs) | The separate planned CPU reference uses `--gpu-layers 0` and `--device none`, with KV and operation offload disabled. |
 | Rust [Doctor](hardware-capabilities.md#host-inventory) reports GPU identity/driver | Inventory does not establish loader/ICD, API features, kernels or budgets |
 
@@ -316,6 +316,7 @@ resolves Vulkan access or establishes speed/quality. Model/kernel comparisons an
 [prism-vulkan]: https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 [prism-matvec]: https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
 [prism-ptq1]: https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_ptq1_0.comp
+[publisher-baseline]: https://github.com/symbiogenesis/SnapdragonBonsaiRunner/blob/6e77b4be580c6f83f62b864b9f66136cfbb99b23/tools/bonsai/src/build_tools/engine.rs
 [overlay]: https://github.com/symbiogenesis/prism-inference/blob/main/scripts/Build-PrismEngine.ps1
 [lora-pool]: https://github.com/symbiogenesis/prism-inference/blob/main/tools/prism/src/pool.rs
 [ggml-adreno-decomposition]: https://github.com/ggml-org/llama.cpp/commit/e1f7593c32e8dd782fc7addb908d0911260511ae
