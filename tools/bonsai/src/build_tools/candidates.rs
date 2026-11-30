@@ -120,10 +120,6 @@ fn retain_logs(output: &Path, evidence: &Path, receipt: &Value) -> crate::Result
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Speech packaging checks the complete source-build receipt and both immutable service outputs as one transaction."
-)]
 fn speech(
     repository: &Path,
     output: &Path,

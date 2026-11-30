@@ -7,7 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -322,7 +322,7 @@ fn provision_models_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, path::PathBuf};
 
     fn parallel_plan() -> crate::Result<Value> {
         let root = std::env::temp_dir().join(format!("Bonsai-ParallelSpeech-{}", nonce()?));
@@ -466,6 +466,7 @@ mod tests {
         let working = std::env::temp_dir().join(format!("Bonsai-ModelStartupTest-{}", nonce()?));
         external(&working)?;
         fs::create_dir(&working).map_err(|error| error.to_string())?;
+        let mut working = crate::fs_guard::TempDirGuard::new(working);
         let path = working.join("model.gguf");
         fs::write(&path, b"wrong").map_err(|error| error.to_string())?;
         let plan = json!({"CanaryModelPath": path, "Plans": [{"Path": path, "Bytes": 5,
@@ -491,7 +492,6 @@ mod tests {
             fs::read(&path).map_err(|error| error.to_string())?,
             b"right"
         );
-        crate::startup_cache::remove_scratch_directory(&working)?;
-        Ok(())
+        working.cleanup().map_err(|error| error.to_string())
     }
 }
