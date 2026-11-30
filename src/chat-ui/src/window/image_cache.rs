@@ -4,7 +4,7 @@
 use super::egui;
 use crate::markdown_service::{self, Admission, MAX_RASTER_DIMENSION, Service, Status, Ticket};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::{io::Cursor, sync::Arc, time::Duration};
+use std::{borrow::Cow, io::Cursor, sync::Arc, time::Duration};
 
 const MAX_TEXTURES: usize = 24;
 const MAX_PNG_TEXTURES: usize = 32;
@@ -65,12 +65,12 @@ impl std::ops::Deref for PrehashedSvg {
 }
 
 /// Presentation state for a requested SVG texture at a target physical pixel size.
-pub(super) enum RasterSlot {
+pub(super) enum RasterSlot<'a> {
     /// Texture at the quantized target resolution is ready on the GPU.
-    Ready(egui::TextureHandle),
+    Ready(Cow<'a, egui::TextureHandle>),
     /// Rasterization is in progress; carries an optional existing resolution for progressive painting.
     Loading {
-        fallback: Option<egui::TextureHandle>,
+        fallback: Option<Cow<'a, egui::TextureHandle>>,
     },
     /// Offline rasterization could not render this SVG (or the worker failed); show source fallback.
     FallbackSource,
@@ -205,7 +205,7 @@ impl ImageCache {
         ctx: &egui::Context,
         svg: &PrehashedSvg,
         target_points: egui::Vec2,
-    ) -> RasterSlot {
+    ) -> RasterSlot<'_> {
         let pixels_per_point = ctx.pixels_per_point();
         let max_width = quantize_px(target_points.x, pixels_per_point);
         let max_height = quantize_px(target_points.y, pixels_per_point);
@@ -219,14 +219,14 @@ impl ImageCache {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
 
-        if let Some(index) = self
+        if let Some(entry) = self
             .entries
-            .iter()
-            .position(|entry| entry.key == key && entry.svg.same_content(svg))
+            .iter_mut()
+            .find(|entry| entry.key == key && entry.svg.same_content(svg))
         {
-            self.entries[index].last_used = stamp;
-            return match &self.entries[index].state {
-                SlotState::Ready(texture) => RasterSlot::Ready(texture.clone()),
+            entry.last_used = stamp;
+            return match &entry.state {
+                SlotState::Ready(texture) => RasterSlot::Ready(Cow::Borrowed(texture)),
                 SlotState::Pending(_) => RasterSlot::Loading {
                     fallback: self.best_fallback(svg),
                 },
@@ -240,7 +240,6 @@ impl ImageCache {
             return RasterSlot::FallbackSource;
         }
 
-        let fallback = self.best_fallback(svg);
         let max_side = ctx
             .input(|input| u32::try_from(input.max_texture_side).unwrap_or(u32::MAX))
             .max(u32::from(QUANTUM_PX));
@@ -258,9 +257,10 @@ impl ImageCache {
                     Err(_) => SlotState::Failed,
                 };
                 let (bytes, result) = match &state {
-                    SlotState::Ready(texture) => {
-                        (texture_bytes(texture), RasterSlot::Ready(texture.clone()))
-                    }
+                    SlotState::Ready(texture) => (
+                        texture_bytes(texture),
+                        RasterSlot::Ready(Cow::Owned(texture.clone())),
+                    ),
                     _ => (0, RasterSlot::FallbackSource),
                 };
                 self.entries.push(Entry {
@@ -274,7 +274,9 @@ impl ImageCache {
                 return result;
             }
             #[cfg(not(test))]
-            return RasterSlot::Loading { fallback };
+            return RasterSlot::Loading {
+                fallback: self.best_fallback(svg),
+            };
         };
 
         let in_flight = self
@@ -283,7 +285,9 @@ impl ImageCache {
             .filter(|entry| matches!(entry.state, SlotState::Pending(_)))
             .count();
         if in_flight >= MAX_IN_FLIGHT {
-            return RasterSlot::Loading { fallback };
+            return RasterSlot::Loading {
+                fallback: self.best_fallback(svg),
+            };
         }
 
         match service.request_raster(Arc::clone(&svg.svg), request_width, request_height) {
@@ -295,7 +299,6 @@ impl ImageCache {
                     bytes: 0,
                     state: SlotState::Pending(ticket),
                 });
-                RasterSlot::Loading { fallback }
             }
             Admission::InvalidInput => {
                 self.entries.push(Entry {
@@ -306,7 +309,7 @@ impl ImageCache {
                     state: SlotState::Unrenderable,
                 });
                 self.evict_finished();
-                RasterSlot::FallbackSource
+                return RasterSlot::FallbackSource;
             }
             Admission::Unavailable => {
                 self.entries.push(Entry {
@@ -317,13 +320,15 @@ impl ImageCache {
                     state: SlotState::Failed,
                 });
                 self.evict_finished();
-                RasterSlot::FallbackSource
+                return RasterSlot::FallbackSource;
             }
             Admission::Busy => {
                 // Worker queue temporarily full; retry on an upcoming frame.
                 ctx.request_repaint_after(Duration::from_millis(25));
-                RasterSlot::Loading { fallback }
             }
+        }
+        RasterSlot::Loading {
+            fallback: self.best_fallback(svg),
         }
     }
 
@@ -332,7 +337,7 @@ impl ImageCache {
         &mut self,
         ctx: &egui::Context,
         png: &crate::attachment_import::PrehashedPng,
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         self.png_bytes_texture_with_hash(ctx, png.hash(), png)
     }
 
@@ -342,7 +347,7 @@ impl ImageCache {
         &mut self,
         ctx: &egui::Context,
         bytes: &[u8],
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         self.png_bytes_texture_with_hash(ctx, fnv1a64(bytes), bytes)
     }
 
@@ -351,7 +356,7 @@ impl ImageCache {
         ctx: &egui::Context,
         hash: u64,
         bytes: &[u8],
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         let key = PngKey {
             domain: PngDomain::RawBytes,
             hash,
@@ -366,7 +371,7 @@ impl ImageCache {
         &mut self,
         ctx: &egui::Context,
         data_url: &str,
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         self.prehashed_data_url_texture(ctx, data_url, fnv1a64(data_url.as_bytes()))
     }
 
@@ -376,7 +381,7 @@ impl ImageCache {
         ctx: &egui::Context,
         data_url: &str,
         hash: u64,
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         let key = PngKey {
             domain: PngDomain::DataUrl,
             hash,
@@ -393,12 +398,12 @@ impl ImageCache {
         &mut self,
         key: PngKey,
         decode: impl FnOnce() -> Option<egui::TextureHandle>,
-    ) -> Option<egui::TextureHandle> {
+    ) -> Option<Cow<'_, egui::TextureHandle>> {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
         if let Some(entry) = self.png_entries.iter_mut().find(|entry| entry.key == key) {
             entry.last_used = stamp;
-            return entry.texture.clone();
+            return entry.texture.as_ref().map(Cow::Borrowed);
         }
         let texture = decode();
         let bytes = texture.as_ref().map_or(0, texture_bytes);
@@ -409,10 +414,11 @@ impl ImageCache {
             texture: texture.clone(),
         });
         self.evict_excess();
-        texture
+        // Eviction can remove the new entry too. Keep it alive through this paint.
+        texture.map(Cow::Owned)
     }
 
-    fn best_fallback(&self, svg: &PrehashedSvg) -> Option<egui::TextureHandle> {
+    fn best_fallback(&self, svg: &PrehashedSvg) -> Option<Cow<'_, egui::TextureHandle>> {
         let mut best: Option<(u64, &egui::TextureHandle)> = None;
         for entry in &self.entries {
             if entry.svg.same_content(svg)
@@ -424,7 +430,7 @@ impl ImageCache {
                 }
             }
         }
-        best.map(|(_, texture)| texture.clone())
+        best.map(|(_, texture)| Cow::Borrowed(texture))
     }
 
     fn total_texture_bytes(&self) -> usize {
@@ -679,6 +685,7 @@ mod tests {
                     let invalid = PrehashedSvg::from_str("<not-svg>");
                     match cache.get_or_request(ui.ctx(), &valid, egui::vec2(200.0, 120.0)) {
                         RasterSlot::Ready(tex) => {
+                            assert!(matches!(tex, Cow::Borrowed(_)));
                             let [w, h] = tex.size();
                             ui.label(format!("ready:{w}x{h}"));
                         }
@@ -800,12 +807,14 @@ mod tests {
             .with_context_setup(super::super::configure)
             .build_ui_state(
                 move |ui, cache: &mut ImageCache| {
-                    assert_eq!(
-                        cache
-                            .png_bytes_texture(ui.ctx(), &png_bytes)
-                            .map(|tex| tex.size()),
-                        Some([2, 2])
-                    );
+                    let texture_id = cache.png_bytes_texture(ui.ctx(), &png_bytes).map(|tex| {
+                        assert_eq!(tex.size(), [2, 2]);
+                        tex.id()
+                    });
+                    assert!(matches!(
+                        cache.png_bytes_texture(ui.ctx(), &png_bytes),
+                        Some(Cow::Borrowed(tex)) if Some(tex.id()) == texture_id
+                    ));
                     assert_eq!(
                         cache
                             .data_url_texture(ui.ctx(), &data_url)
