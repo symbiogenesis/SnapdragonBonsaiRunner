@@ -14,6 +14,59 @@ fn fixture(name: &str, restricted: bool) -> Package {
 }
 
 #[test]
+fn timing_plans_preserve_production_arguments_and_require_build_only() -> Result<()> {
+    let mut command = ["rust-plan", "--phase", "build"]
+        .map(OsString::from)
+        .to_vec();
+    let package = fixture("all", false);
+    let ordinary = plan(&parse(&command)?, &[&package], PINNED_TOOLCHAIN)?;
+    command.push("--build-timings".into());
+    let timed = plan(&parse(&command)?, &[&package], PINNED_TOOLCHAIN)?;
+    assert_eq!(timed.len(), 1);
+    let (flag, production) = timed[0]
+        .arguments
+        .split_last()
+        .ok_or("No Cargo arguments.")?;
+    assert_eq!(flag, "--timings");
+    assert_eq!(production, ordinary[0].arguments.as_slice());
+    for extra in [&["--phase", "test"][..], &["--github-release"]] {
+        let mut invalid = command.clone();
+        invalid.extend(extra.iter().map(OsString::from));
+        assert!(parse(&invalid).is_err());
+    }
+    assert!(parse(&["rust-plan".into(), "--build-timings".into()]).is_err());
+    Ok(())
+}
+
+#[test]
+fn timing_execution_is_limited_to_the_hosted_manual_foundation_job() {
+    let environment = std::collections::BTreeMap::from([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("RUNNER_OS", "Windows"),
+        ("RUNNER_ARCH", "ARM64"),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        (
+            "GITHUB_WORKFLOW_REF",
+            "symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/foundation.yml@refs/heads/main",
+        ),
+        ("GITHUB_JOB", "build-timings"),
+    ]);
+    assert!(github_build_timings_context(|name| environment[name].into()));
+    for removed in environment.keys() {
+        assert!(!github_build_timings_context(|name| {
+            if &name == removed {
+                String::new()
+            } else {
+                environment[name].into()
+            }
+        }));
+    }
+}
+
+#[test]
 fn restricted_features_remain_separate_and_formatting_has_no_features() -> Result<()> {
     let all = fixture("all", false);
     let restricted = fixture("restricted", true);

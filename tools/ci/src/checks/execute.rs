@@ -1,14 +1,14 @@
 //! Windows Job ownership and retained Cargo check receipts.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bonsai_artifacts::{hash_reader, validate_external_path};
+use bonsai_artifacts::{hash_reader, is_redirect, validate_external_path};
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use serde_json::{Value, json};
 
@@ -321,6 +321,57 @@ fn format_step_summary(report: &Value) -> String {
 
 fn validate_external_output_path(path: &Path) -> Result<()> {
     validate_external_path(path).map_err(|error| error.to_string())
+}
+
+fn retain_cargo_timing(directory: &Path, destination: &Path) -> Result<Option<Value>> {
+    match fs::symlink_metadata(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() && !is_redirect(&metadata) => {}
+        _ => return Err("Cargo timing output is not a regular directory.".into()),
+    }
+    validate_external_output_path(directory)?;
+    let captured = (|| {
+        // Cargo can make cargo-timing.html an alias. Retain the timestamped original.
+        let mut source = None;
+        for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with("cargo-timing-") && name.ends_with(".html"))
+                && source.replace(entry.path()).is_some()
+            {
+                return Err("Cargo wrote more than one timing report.".into());
+            }
+        }
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+        if !metadata.is_file()
+            || is_redirect(&metadata)
+            || !(1..=64 * 1024 * 1024).contains(&metadata.len())
+        {
+            return Err("Cargo timing report is absent, redirected, empty or oversized.".into());
+        }
+        let bytes = match fs::copy(source, destination) {
+            Ok(bytes) if bytes == metadata.len() => bytes,
+            result => {
+                let _ = fs::remove_file(destination);
+                return Err(result.map_or_else(
+                    |error| error.to_string(),
+                    |_| "Cargo timing report changed during capture.".into(),
+                ));
+            }
+        };
+        Ok(Some(
+            json!({"File": destination.file_name().and_then(OsStr::to_str), "Bytes": bytes}),
+        ))
+    })();
+    // This directory was absent before the owned Cargo invocation. Keep reports
+    // out of the compiler cache, including Cargo's additional alias.
+    fs::remove_dir_all(directory).map_err(|error| error.to_string())?;
+    captured
 }
 
 fn validate_separate_output_paths(target: &Path, evidence: &Path) -> Result<()> {
@@ -657,13 +708,21 @@ impl Execution<'_> {
             return Err("Rust compiler identification failed.".into());
         }
         report["CompilerIdentity"] = identity.1.into();
+        let timing_directory = self.target.join("cargo-timings");
         for (index, check) in self.plan.iter().enumerate() {
             let log = self.evidence.join(format!("{}.log", check.name));
-            let started = Instant::now();
             let mut record = json!({"Name": check.name, "Phase": check.phase, "Packages": check.packages,
                 "Executable": cargo, "Arguments": check.arguments, "Log": log,
                 "ExitCode": null, "Passed": false, "ElapsedMilliseconds": null,
                 "TestCase": check.test_case, "TestPassed": null, "Error": null});
+            if self.options.build_timings {
+                validate_external_output_path(&timing_directory)?;
+                match fs::symlink_metadata(&timing_directory) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Err("Cargo timing output must start empty.".into()),
+                }
+            }
+            let started = Instant::now();
             let result = run_command(
                 &self.spec(
                     cargo.clone(),
@@ -698,6 +757,25 @@ impl Execution<'_> {
                 }
             } else if let Err(error) = &result {
                 record["Error"] = error.as_str().into();
+            }
+            if self.options.build_timings {
+                let destination = self
+                    .evidence
+                    .join(format!("{}.cargo-timing.html", check.name));
+                record["CargoTimingReport"] = Value::Null;
+                match retain_cargo_timing(&timing_directory, &destination) {
+                    Ok(Some(captured)) => record["CargoTimingReport"] = captured,
+                    Ok(None) if record["Passed"] == true => {
+                        record["Passed"] = false.into();
+                        record["CargoTimingError"] =
+                            "The successful Cargo command wrote no timing report.".into();
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        record["Passed"] = false.into();
+                        record["CargoTimingError"] = error.into();
+                    }
+                }
             }
             let stop = super::record_check_result(
                 self.owner,
@@ -793,6 +871,14 @@ pub(super) fn run(
         "GitHubReleaseDeadline": options.github_release,
         "WorkspaceSha256": workspace_hash, "LockSha256": lock_hash, "RegistrySha256": registry_hash
     });
+    if options.build_timings {
+        report["CargoTimingCache"] = json!({
+            "Mode": std::env::var("BONSAI_BUILD_TIMING_MODE").ok(),
+            "PrimaryKey": std::env::var("BONSAI_BUILD_TIMING_PRIMARY_KEY").ok().filter(|value| !value.is_empty()),
+            "MatchedKey": std::env::var("BONSAI_BUILD_TIMING_MATCHED_KEY").ok().filter(|value| !value.is_empty()),
+            "Host": std::env::var("BROKER_CACHE_HOST").ok(),
+        });
+    }
     let path = evidence.join("rust-checks.json");
     write_receipt(&path, &report)?;
     let execution = Execution {
@@ -822,6 +908,38 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_capture_retains_one_original_and_cleans_the_cache() -> Result<()> {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let scratch = TempWorkDir::create(
+            std::env::temp_dir().join(format!("Bonsai-CargoTiming-{}-{nonce}", std::process::id())),
+        )?;
+        let reports = scratch.path().join("cargo-timings");
+        let original = reports.join("cargo-timing-fixture.html");
+        let captured = scratch.path().join("build.cargo-timing.html");
+        assert_eq!(retain_cargo_timing(&reports, &captured)?, None);
+        fs::create_dir(&reports).map_err(|error| error.to_string())?;
+        fs::write(&original, "report").map_err(|error| error.to_string())?;
+        fs::write(reports.join("cargo-timing.html"), "alias").map_err(|error| error.to_string())?;
+        assert_eq!(
+            retain_cargo_timing(&reports, &captured)?,
+            Some(json!({"File": "build.cargo-timing.html", "Bytes": 6}))
+        );
+        assert_eq!(
+            fs::read_to_string(&captured).map_err(|error| error.to_string())?,
+            "report"
+        );
+        assert!(!reports.exists());
+        fs::create_dir(&reports).map_err(|error| error.to_string())?;
+        fs::write(&original, b"").map_err(|error| error.to_string())?;
+        assert!(retain_cargo_timing(&reports, &captured).is_err());
+        assert!(!reports.exists());
+        Ok(())
+    }
 
     #[test]
     fn failure_excerpts_preserve_unicode_and_neutralize_workflow_commands() {

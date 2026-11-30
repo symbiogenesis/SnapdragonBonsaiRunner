@@ -19,7 +19,7 @@ pub(super) fn regressions(arguments: &[OsString]) -> Result<String> {
     regressions::run(arguments)
 }
 
-const USAGE: &str = "bonsai-ci rust-select [--root PATH]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native|AsrQualification] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--github-release]";
+const USAGE: &str = "bonsai-ci rust-select [--root PATH]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native|AsrQualification] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
 const PHASES: &[&str] = &["fmt", "clippy", "doc", "test", "build"];
 const NATIVE_TARGET: &str = "aarch64-pc-windows-msvc";
 const TEST_SUFFIX: &[&str] = &[
@@ -67,6 +67,7 @@ struct Options {
     evidence: Option<PathBuf>,
     timeout_seconds: u64,
     github_release: bool,
+    build_timings: bool,
     focused: FocusedTests,
 }
 
@@ -98,6 +99,7 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         evidence: None,
         timeout_seconds: 900,
         github_release: false,
+        build_timings: false,
         focused: FocusedTests::default(),
     };
     let mut extra_phases = Vec::new();
@@ -114,6 +116,7 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
             }
             "--build" => extra_phases.push("build".into()),
             "--github-release" => options.github_release = true,
+            "--build-timings" => options.build_timings = true,
             _ => parse_value(&mut options, option, cursor.next_os()?)?,
         }
     }
@@ -128,6 +131,9 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
     let mut seen = BTreeSet::new();
     options.phases.retain(|phase| seen.insert(phase.clone()));
     validate_focused_tests(&options, full_tests)?;
+    if options.build_timings && (options.phases != ["build"] || options.github_release) {
+        return Err("--build-timings requires a build-only Foundation selection.".into());
+    }
     if !["All", "Broker"].contains(&options.group.as_str())
         || !["Foundation", "Compatibility", "Native", "AsrQualification"]
             .contains(&options.profile.as_str())
@@ -493,6 +499,17 @@ fn plan(options: &Options, packages: &[&Package], toolchain: &str) -> Result<Vec
             batches
         };
         for batch in batches {
+            let mut arguments = arguments(
+                &batch,
+                phase,
+                &options.profile,
+                toolchain,
+                manifest,
+                options.offline,
+            )?;
+            if options.build_timings {
+                arguments.push("--timings".into());
+            }
             plan.push(Check {
                 name: format!(
                     "{}-{phase}",
@@ -504,14 +521,7 @@ fn plan(options: &Options, packages: &[&Package], toolchain: &str) -> Result<Vec
                 ),
                 phase: phase.clone(),
                 packages: batch.iter().map(|package| package.name.clone()).collect(),
-                arguments: arguments(
-                    &batch,
-                    phase,
-                    &options.profile,
-                    toolchain,
-                    manifest,
-                    options.offline,
-                )?,
+                arguments,
                 test_case: None,
             });
         }
@@ -645,16 +655,28 @@ fn suite_allowed(phases: &[String], actions: &str, reference: &str) -> Result<()
     Ok(())
 }
 
-fn github_release_context(value: impl Fn(&str) -> String) -> bool {
-    value("BONSAI_RELEASE_BUILD") == "true"
-        && value("GITHUB_ACTIONS") == "true"
+fn github_native_windows_context(value: &impl Fn(&str) -> String) -> bool {
+    value("GITHUB_ACTIONS") == "true"
         && value("RUNNER_ENVIRONMENT") == "github-hosted"
         && value("RUNNER_OS") == "Windows"
         && value("RUNNER_ARCH") == "ARM64"
         && value("GITHUB_REPOSITORY") == "symbiogenesis/SnapdragonBonsaiRunner"
         && value("GITHUB_REF") == "refs/heads/main"
+}
+
+fn github_release_context(value: impl Fn(&str) -> String) -> bool {
+    github_native_windows_context(&value)
+        && value("BONSAI_RELEASE_BUILD") == "true"
         && value("GITHUB_WORKFLOW_REF")
             == "symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/release.yml@refs/heads/main"
+}
+
+fn github_build_timings_context(value: impl Fn(&str) -> String) -> bool {
+    github_native_windows_context(&value)
+        && value("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        && value("GITHUB_WORKFLOW_REF")
+            == "symbiogenesis/SnapdragonBonsaiRunner/.github/workflows/foundation.yml@refs/heads/main"
+        && value("GITHUB_JOB") == "build-timings"
 }
 
 fn select_lane(
@@ -691,6 +713,14 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         );
     }
     if options.command == "rust-check" {
+        if options.build_timings
+            && !github_build_timings_context(|name| std::env::var(name).unwrap_or_default())
+        {
+            return Err(
+                "Build timing capture requires the hosted Windows ARM64 Foundation timing job."
+                    .into(),
+            );
+        }
         if options.focused.cases.is_empty() {
             suite_allowed(
                 &options.phases,

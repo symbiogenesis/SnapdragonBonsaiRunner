@@ -52,7 +52,7 @@ $cases=[ordered]@{
  consumers_and_checks_overlap_after_source_bound_cli={
     foreach ($name in @('checked-tools','speech','foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
     foreach ($name in @('tools-package','maintenance','speech-asr-rust','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
-    $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation')); Assert-Ci (Test-CiAcyclic $jobs)
+    $expected=@($config.workflows.foundation.Keys)+@('changes'); Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys ($expected+@('foundation','build-timings')); Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: speech`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
  every_package_has_one_owning_lane={
@@ -125,6 +125,20 @@ $cases=[ordered]@{
     Assert-Ci (-not $action.Contains("`$env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'"))
     $workflow=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/foundation.yml'))
     Assert-Ci ($workflow -cnotmatch '(?m)^\s+incremental:') 'Foundation must use the production Release codegen profile.'
+ }
+ timing_dispatch_is_separate_from_acceptance_and_cold_cache_reuse={
+    $timing=$jobs['build-timings']
+    foreach ($fragment in @("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", 'runs-on: windows-11-arm', "build-only: 'true'", 'build-timings: ${{ inputs.build_timings }}')) {
+        Assert-Ci ($timing.Contains($fragment)) $fragment
+    }
+    foreach ($job in @($jobs.changes, $jobs.foundation)) {
+        Assert-Ci ($job.Contains("github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"))
+    }
+    Assert-Ci ('build-timings' -cnotin (Get-CiDependencies $jobs.foundation))
+    $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
+    foreach ($fragment in @("inputs.build-timings != 'cold'", 'SwiftBonsai-Broker-Cold-', 'steps.cargo-cache.outputs.cache-matched-key', "'--build-timings'")) {
+        Assert-Ci ($action.Contains($fragment)) $fragment
+    }
  }
 }
 Invoke-CiCases $cases $Case
