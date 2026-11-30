@@ -523,6 +523,14 @@ impl<'a> MappedSliceLoader<'a> {
     }
 
     pub(super) fn projection(&self, name: &str) -> io::Result<Projection> {
+        self.projection_with_q8(name, Projection::q8_repacked_bytes)
+    }
+
+    fn projection_with_q8(
+        &self,
+        name: &str,
+        admit_q8: impl FnOnce(usize, usize, WeightBytes) -> io::Result<Projection>,
+    ) -> io::Result<Projection> {
         let (input, output, kind) = projection_dims(self.index, name)?;
         let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         let (offset, len) = mapped_tensor_range(tensor, self.mapping.len())?;
@@ -534,7 +542,7 @@ impl<'a> MappedSliceLoader<'a> {
         match kind {
             0 => Projection::f32(input, output, self.vector(name)?),
             1 => Projection::f16_decoded(input, output, self.f16_vector(name)?),
-            8 => Projection::q8_bytes(input, output, mapped_bytes()),
+            8 => admit_q8(input, output, mapped_bytes()),
             12 => Projection::q4_k_bytes(input, output, mapped_bytes()),
             14 => Projection::q6_k_bytes(input, output, mapped_bytes()),
             _ => Err(invalid()),
@@ -628,7 +636,11 @@ pub(super) fn load_mapped(
         }
     }
     let (embedding_res, output_norm_res, blocks_res) = std::thread::scope(|scope| {
-        let embedding_handle = scope.spawn(|| slice_loader.projection("dec.token_embd.weight"));
+        // Keep embedding admission alongside layer intake. Its large repack
+        // uses the row-worker team after the layer workers have joined.
+        let embedding_handle = scope.spawn(|| {
+            slice_loader.projection_with_q8("dec.token_embd.weight", Projection::q8_bytes)
+        });
         let output_norm_handle = scope.spawn(|| slice_loader.vector("dec.output_norm.weight"));
         let blocks_res = load_mapped_blocks(count, cancel, |layer| {
             let mut s = &slice_loader;

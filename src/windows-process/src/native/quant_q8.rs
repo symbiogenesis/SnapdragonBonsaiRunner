@@ -1267,32 +1267,50 @@ fn transpose_4x4_f32(rows: [float32x4_t; 4]) -> [float32x4_t; 4] {
 /// 8-row strips (`272` bytes per 8x32 block: `[d_f16: [u8; 16], qs: [[u8; 32]; 8]]`),
 /// returning `None` if dimensions are misaligned, byte length mismatches, or any `f16` scale is non-finite.
 pub(crate) fn repack_q8_0_8rows(src: &[u8], in_dim: usize, out_dim: usize) -> Option<Vec<u8>> {
+    let blocks = q8_0_repack_blocks(src, in_dim, out_dim)?;
+    // Eight raw Q8_0 blocks have the same size as one repacked block.
+    let mut out = Vec::new();
+    out.try_reserve_exact(src.len()).ok()?;
+    out.resize(src.len(), 0);
+    repack_q8_0_blocks(src, blocks, &mut out).then_some(out)
+}
+
+pub(crate) fn repack_q8_0_8rows_into(
+    src: &[u8],
+    in_dim: usize,
+    out_dim: usize,
+    out: &mut [u8],
+) -> bool {
+    if out.len() != src.len() {
+        return false;
+    }
+    let Some(blocks) = q8_0_repack_blocks(src, in_dim, out_dim) else {
+        return false;
+    };
+    repack_q8_0_blocks(src, blocks, out)
+}
+
+fn q8_0_repack_blocks(src: &[u8], in_dim: usize, out_dim: usize) -> Option<usize> {
     if in_dim == 0 || out_dim == 0 || !in_dim.is_multiple_of(32) || !out_dim.is_multiple_of(8) {
         return None;
     }
     let blocks = in_dim / 32;
     let row_bytes = blocks.checked_mul(Q8_0_BLOCK_BYTES)?;
     let expected_src = out_dim.checked_mul(row_bytes)?;
-    if src.len() != expected_src {
-        return None;
-    }
-    let strips = out_dim / 8;
-    let strip_bytes = blocks.checked_mul(REPACKED_Q8_0_8_BLOCK_BYTES)?;
-    let total_out = strips.checked_mul(strip_bytes)?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total_out).ok()?;
-    out.resize(total_out, 0);
+    (src.len() == expected_src).then_some(blocks)
+}
+
+fn repack_q8_0_blocks(src: &[u8], blocks: usize, out: &mut [u8]) -> bool {
+    let src_blocks = src.as_chunks::<Q8_0_BLOCK_BYTES>().0;
     let (out_blocks, _) = out.as_chunks_mut::<REPACKED_Q8_0_8_BLOCK_BYTES>();
-    for strip_idx in 0..strips {
+    for (strip_idx, strip) in out_blocks.chunks_exact_mut(blocks).enumerate() {
         let base_row = strip_idx * 8;
-        for blk_idx in 0..blocks {
-            let dst = &mut out_blocks[strip_idx * blocks + blk_idx];
+        for (blk_idx, dst) in strip.iter_mut().enumerate() {
             for r in 0..8 {
-                let src_off = ((base_row + r) * blocks + blk_idx) * Q8_0_BLOCK_BYTES;
-                let blk = &src[src_off..src_off + Q8_0_BLOCK_BYTES];
+                let blk = &src_blocks[(base_row + r) * blocks + blk_idx];
                 let scale_bits = u16::from_le_bytes([blk[0], blk[1]]);
                 if (scale_bits & 0x7c00) == 0x7c00 {
-                    return None;
+                    return false;
                 }
                 dst[r * 2] = blk[0];
                 dst[r * 2 + 1] = blk[1];
@@ -1301,7 +1319,7 @@ pub(crate) fn repack_q8_0_8rows(src: &[u8], in_dim: usize, out_dim: usize) -> Op
             }
         }
     }
-    Some(out)
+    true
 }
 
 #[cfg(target_arch = "aarch64")]
