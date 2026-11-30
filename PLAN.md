@@ -236,9 +236,10 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
   bounded parallel artifact preparation, runtime/broker overlap, peer cancellation
   and descendant cleanup. Measure cold and unchanged launches separately, including
-  X1 whole-file SHA-256 with one-window prefetch overlap and speech-build contention.
+  X1 whole-file SHA-256 with one pending prefetch hint and speech-build contention.
   Verify exact large-file digest and short-tail coverage, mapped/buffered fallback,
-  cancellation with prefetch in flight, and same-source matched-power startup cost.
+  cancellation with an in-flight hint and a full hint queue, and matched-power
+  startup cost on the same runtime, model and launch profile.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -418,6 +419,9 @@ adoption decisions without displacing native daily-use acceptance.
   representative warm operations, with the 1% warm-operation target, identical
   inputs, independent correctness and eligible power conditions. Source work/
   allocation controls and removed duplicate probes alone provide no timing verdict.
+  Include batched broker-pipe frames for long canonical count and generation
+  requests. Verify wire parity, queue bounds, backpressure, flush and reset, and
+  measure transfer to the start of prefill with matched X1 power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -631,9 +635,11 @@ adoption decisions without displacing native daily-use acceptance.
   `[oc, k, ic]` zero-spill `4x4` L1-blocked `CausalConv1d`, `0-ULP` phase-blocked
   `CausalTransConv1d` gather GEMM + 3-stage `ConvNeXtBlock`, 4x Estrin `SnakeBeta` +
   parallel copy/residual, `speech-asr` Conv2d stem & lazy `PreparedBatch`, and
-  `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Complete
-  compiled CI, actual-model `fp64`/teacher-forced/WER/listening, and
-  X1/X2 device qualification gates before promotion.
+  `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
+  paired TTS GQA value-row tile with ARM64 and fallback bit parity, including
+  signed zero and uneven tails. Measure X1 first audio and streaming supply
+  gaps with matched power. Complete compiled CI, actual-model
+  `fp64`/teacher-forced/WER/listening and X1/X2 device gates before promotion.
 - [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
