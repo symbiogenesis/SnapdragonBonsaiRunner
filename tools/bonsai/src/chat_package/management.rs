@@ -207,6 +207,22 @@ fn install(root: &Path, source: &Path, digest: &str) -> crate::Result<Value> {
     super::checked(&destination, &selected.manifest_sha256)
 }
 
+pub(super) fn activate_staged_locked(
+    root: &Path,
+    stage: &Stage,
+    verified_package: &Value,
+) -> crate::Result<Value> {
+    activate_locked(root, |_| {
+        let selected = identity(verified_package)?;
+        let destination = root.join("versions").join(&selected.id);
+        external(&destination)?;
+        if !fs::exists(&destination).map_err(|error| error.to_string())? {
+            stage.publish(&destination)?;
+        }
+        super::checked(&destination, &selected.manifest_sha256)
+    })
+}
+
 fn write_selection(root: &Path, selection: &Selection) -> crate::Result<()> {
     let pointer = root.join("active.json");
     external(&pointer)?;
@@ -230,23 +246,11 @@ pub(super) fn activate(root: &Path, source: Option<(&Path, &str)>) -> crate::Res
         std::time::Duration::from_secs(30),
     )
     .map_err(|error| format!("Cannot own package installation: {error}"))?;
-    activate_locked(root, source)
-}
-
-pub(super) fn activate_locked(root: &Path, source: Option<(&Path, &str)>) -> crate::Result<Value> {
-    external(root)?;
-    let pointer = root.join("active.json");
-    external(&pointer)?;
-    let old = if fs::exists(&pointer).map_err(|error| error.to_string())? {
-        Some(super::selection(root)?)
-    } else {
-        None
-    };
-    let package = if let Some((directory, digest)) = source {
-        install(root, directory, digest)?
-    } else {
+    activate_locked(root, |old| {
+        if let Some((directory, digest)) = source {
+            return install(root, directory, digest);
+        }
         let previous = old
-            .as_ref()
             .and_then(|item| item.previous.as_ref())
             .ok_or("No previous package is available for rollback.")?;
         let package = super::checked(
@@ -256,8 +260,23 @@ pub(super) fn activate_locked(root: &Path, source: Option<(&Path, &str)>) -> cra
         if package["Id"] != previous.id {
             return Err("Previous package identity disagrees with its manifest.".into());
         }
-        package
+        Ok(package)
+    })
+}
+
+fn activate_locked(
+    root: &Path,
+    resolve: impl FnOnce(Option<&Selection>) -> crate::Result<Value>,
+) -> crate::Result<Value> {
+    external(root)?;
+    let pointer = root.join("active.json");
+    external(&pointer)?;
+    let old = if fs::exists(&pointer).map_err(|error| error.to_string())? {
+        Some(super::selection(root)?)
+    } else {
+        None
     };
+    let package = resolve(old.as_ref())?;
     let active = identity(&package)?;
     if old
         .as_ref()

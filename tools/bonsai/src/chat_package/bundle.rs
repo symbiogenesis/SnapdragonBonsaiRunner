@@ -114,14 +114,21 @@ fn supports_bundle(file: &mut File) -> crate::Result<bool> {
 
 fn verify_launcher_prefix_with(
     mut archive: ZipArchive<File>,
-    expected_tool: &Path,
+    verified_package: &Value,
 ) -> crate::Result<()> {
+    let launcher = verified_package["Manifest"]["files"]
+        .as_array()
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|entry| entry["name"] == "bin/bonsai-tools.exe")
+        })
+        .ok_or("Missing verified launcher identity.")?;
     let prefix = archive
         .by_index(0)
         .map_err(|error| error.to_string())?
         .header_start();
-    let tool = super::open(expected_tool)?;
-    if prefix != tool.metadata().map_err(|error| error.to_string())?.len() {
+    if launcher["bytes"].as_u64() != Some(prefix) {
         return Err("Bundle launcher length differs.".into());
     }
     let mut image = archive.into_inner();
@@ -133,14 +140,13 @@ fn verify_launcher_prefix_with(
         None,
         &mut crate::startup_cancel::checkpoint,
     )?;
-    if launcher_digest != crate::startup_cache::digest_file(expected_tool)? {
+    if launcher["sha256"] != launcher_digest {
         return Err("Bundle launcher differs from its embedded maintenance executable.".into());
     }
     Ok(())
 }
 
-fn unpack(executable: &Path, directory: &Path) -> crate::Result<Value> {
-    let (mut archive, digest) = archive(executable)?;
+fn unpack(mut archive: ZipArchive<File>, digest: &str, directory: &Path) -> crate::Result<Value> {
     fs::create_dir(directory.join("bin")).map_err(|error| error.to_string())?;
     for index in 0..archive.len() {
         crate::startup_cancel::checkpoint()?;
@@ -157,17 +163,18 @@ fn unpack(executable: &Path, directory: &Path) -> crate::Result<Value> {
         }
         output.sync_all().map_err(|error| error.to_string())?;
     }
-    let package = super::checked(directory, &digest)?;
+    let package = super::checked(directory, digest)?;
     if package["Manifest"]["schemaVersion"] != 2 {
         return Err("Bundling requires a schema-2 package.".into());
     }
-    verify_launcher_prefix_with(archive, &directory.join("bin/bonsai-tools.exe"))?;
+    verify_launcher_prefix_with(archive, &package)?;
     Ok(package)
 }
 
 fn inspect(executable: &Path) -> crate::Result<Value> {
     let stage = Stage::new(&std::env::temp_dir())?;
-    let mut package = unpack(executable, &stage.0)?;
+    let (archive, digest) = archive(executable)?;
+    let mut package = unpack(archive, &digest, &stage.0)?;
     package
         .as_object_mut()
         .ok_or("Invalid package receipt.")?
@@ -241,20 +248,14 @@ fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
     if fs::exists(installation.join("active.json")).map_err(|error| error.to_string())? {
         let mut receipt = super::installed(installation)?;
         if receipt["ManifestSha256"] == digest {
-            let tool = PathBuf::from(receipt["Directory"].as_str().ok_or("Missing directory.")?)
-                .join("bin/bonsai-tools.exe");
-            verify_launcher_prefix_with(archive, &tool)?;
+            verify_launcher_prefix_with(archive, &receipt)?;
             receipt["InstallationDirectory"] = json!(installation);
             return Ok(receipt);
         }
     }
-    drop(archive);
-    let stage = Stage::new(installation)?;
-    let package = unpack(executable, &stage.0)?;
-    let digest = package["ManifestSha256"]
-        .as_str()
-        .ok_or("Missing package digest.")?;
-    let mut receipt = super::management::activate_locked(installation, Some((&stage.0, digest)))?;
+    let stage = Stage::new(&installation.join("versions"))?;
+    let package = unpack(archive, &digest, &stage.0)?;
+    let mut receipt = super::management::activate_staged_locked(installation, &stage, &package)?;
     receipt["InstallationDirectory"] = json!(installation);
     Ok(receipt)
 }
@@ -364,6 +365,21 @@ mod tests {
         ))
     }
 
+    fn assert_no_extraction_stage(installation: &Path) -> crate::Result<()> {
+        for directory in [installation.to_path_buf(), installation.join("versions")] {
+            for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+                assert!(
+                    !entry
+                        .map_err(|error| error.to_string())?
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("package-stage-")
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn zip_bundle_roundtrip_and_cached_tampering() -> crate::Result<()> {
         let (root, directory, digest) = fixture()?;
@@ -375,17 +391,7 @@ mod tests {
         let installation = root.join("new installation");
         let receipt = extract(&executable, &installation)?;
         assert_eq!(extract(&executable, &installation)?, receipt);
-        assert!(
-            !fs::read_dir(&installation)
-                .map_err(|error| error.to_string())?
-                .any(|entry| {
-                    entry.is_ok_and(|item| {
-                        item.file_name()
-                            .to_string_lossy()
-                            .starts_with("package-stage-")
-                    })
-                })
-        );
+        assert_no_extraction_stage(&installation)?;
         // Tampering with the executable's launcher prefix must still be rejected
         // on the already-extracted fast path.
         let mut modified_launcher = fs::read(&executable).map_err(|error| error.to_string())?;
@@ -428,6 +434,30 @@ mod tests {
         assert!(!output.exists());
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    #[test]
+    fn extraction_rejects_a_tampered_unselected_version_without_replacing_it() -> crate::Result<()>
+    {
+        let (root, directory, digest) = fixture()?;
+        let executable = root.join("application.exe");
+        create(&directory, &digest, &executable)?;
+        let installation = root.join("installation");
+        let receipt = extract(&executable, &installation)?;
+        let active = installation.join("active.json");
+        fs::remove_file(&active).map_err(|error| error.to_string())?;
+        let notice =
+            Path::new(receipt["Directory"].as_str().ok_or("Missing directory.")?).join("NOTICE");
+        fs::write(&notice, b"changed").map_err(|error| error.to_string())?;
+
+        assert!(extract(&executable, &installation).is_err());
+        assert_eq!(
+            fs::read(notice).map_err(|error| error.to_string())?,
+            b"changed"
+        );
+        assert!(!active.exists());
+        assert_no_extraction_stage(&installation)?;
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -497,16 +527,7 @@ mod tests {
             Ok((r1, r2))
         })?;
         assert_eq!(r1, r2);
-        let has_stage = fs::read_dir(&installation)
-            .map_err(|e| e.to_string())?
-            .any(|entry| {
-                entry.is_ok_and(|item| {
-                    item.file_name()
-                        .to_string_lossy()
-                        .starts_with("package-stage-")
-                })
-            });
-        assert!(!has_stage);
+        assert_no_extraction_stage(&installation)?;
         crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
     }
 }
