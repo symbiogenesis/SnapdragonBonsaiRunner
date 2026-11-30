@@ -7670,6 +7670,104 @@ pub(crate) fn axpy_f16_pair_f32_finite(
     axpy_f16_pair_f32_dispatch::<true>(w0, w1, v_f16, out0, out1);
 }
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+fn axpy_f16_pair_f32_rows_neon(
+    values: &[u16],
+    stride: usize,
+    scores: [&[f32]; 2],
+    inverse_sums: [f32; 2],
+    out0: &mut [f32],
+    out1: &mut [f32],
+) {
+    const ROW_TILE: usize = 8;
+    let (out0_tiles, _) = out0.as_chunks_mut::<8>();
+    let (out1_tiles, _) = out1.as_chunks_mut::<8>();
+    for (block, (score0, score1)) in scores[0]
+        .chunks(ROW_TILE)
+        .zip(scores[1].chunks(ROW_TILE))
+        .enumerate()
+    {
+        let mut weights = [[0.0; 2]; ROW_TILE];
+        for ((weight, &s0), &s1) in weights.iter_mut().zip(score0).zip(score1) {
+            *weight = [s0 * inverse_sums[0], s1 * inverse_sums[1]];
+        }
+        let rows = &values[block * ROW_TILE * stride..];
+        for (tile, (dst0, dst1)) in out0_tiles.iter_mut().zip(out1_tiles.iter_mut()).enumerate() {
+            let [lo0, hi0] = dst0.as_chunks_mut::<4>().0 else {
+                unreachable!("Eight-channel tile has two vector accumulators.");
+            };
+            let [lo1, hi1] = dst1.as_chunks_mut::<4>().0 else {
+                unreachable!("Eight-channel tile has two vector accumulators.");
+            };
+            let mut acc0_lo = load_f32x4(lo0);
+            let mut acc0_hi = load_f32x4(hi0);
+            let mut acc1_lo = load_f32x4(lo1);
+            let mut acc1_hi = load_f32x4(hi1);
+            let column = tile * 8;
+            // Preserve value-row order independently for each output lane.
+            // Keeping both heads' accumulators live avoids reloading them for
+            // every row, while this small row tile bounds the active footprint.
+            for (row, &[w0, w1]) in rows.chunks(stride).zip(&weights[..score0.len()]) {
+                let bits = &row[column..column + 8].as_chunks::<8>().0[0];
+                let (v_lo, v_hi) = widen_f16x8_neon_ptr::<true>(bits);
+                let w0 = vdupq_n_f32(w0);
+                let w1 = vdupq_n_f32(w1);
+                acc0_lo = vfmaq_f32(acc0_lo, w0, v_lo);
+                acc0_hi = vfmaq_f32(acc0_hi, w0, v_hi);
+                acc1_lo = vfmaq_f32(acc1_lo, w1, v_lo);
+                acc1_hi = vfmaq_f32(acc1_hi, w1, v_hi);
+            }
+            store_f32x4(acc0_lo, lo0);
+            store_f32x4(acc0_hi, hi0);
+            store_f32x4(acc1_lo, lo1);
+            store_f32x4(acc1_hi, hi1);
+        }
+    }
+}
+
+pub(crate) fn axpy_f16_pair_f32_rows_finite(
+    values: &[u16],
+    stride: usize,
+    scores: [&[f32]; 2],
+    inverse_sums: [f32; 2],
+    out0: &mut [f32],
+    out1: &mut [f32],
+) {
+    let width = out0.len();
+    let rows = scores[0].len();
+    if width == 0
+        || rows == 0
+        || out1.len() != width
+        || scores[1].len() != rows
+        || stride < width
+        || (rows - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(width))
+            .is_none_or(|extent| extent > values.len())
+    {
+        return;
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if rows >= 4 && width.is_multiple_of(8) {
+        // SAFETY: Baseline NEON is enabled and the validated extent covers
+        // every score row, including the last row when padding is absent.
+        unsafe { axpy_f16_pair_f32_rows_neon(values, stride, scores, inverse_sums, out0, out1) };
+        return;
+    }
+
+    for ((row, &s0), &s1) in values.chunks(stride).zip(scores[0]).zip(scores[1]) {
+        axpy_f16_pair_f32_finite(
+            s0 * inverse_sums[0],
+            s1 * inverse_sums[1],
+            &row[..width],
+            out0,
+            out1,
+        );
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 fn dot_4x4_f32_fma_neon(q: [&[f32]; 4], k: [&[f32]; 4], divisor: f32) -> [[f32; 4]; 4] {
