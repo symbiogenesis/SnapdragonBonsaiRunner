@@ -34,9 +34,9 @@
     "tensorDimensions": 4
   },
   "pending": [
-    "complete Rust tokenizer encode/decode and independent tokenizer observations",
-    "Rust encoder/decoder inference, complete state/reset and independent numerical controls",
+    "complete independent tokenizer encode/decode observations for the Rust implementation",
+    "independent numerical controls for Rust encoder/decoder inference and complete state/reset",
     "actual-model transcription, microphone integration, listening/quality, cancellation and resources",
-    "owning hosted consumer acceptance before removing native engine or compiler dependencies"
+    "owning hosted Rust consumer build/link acceptance"
   ]
 }

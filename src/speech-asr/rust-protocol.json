@@ -38,13 +38,13 @@
     "transcriptEnvelope": "strip-first-asr_text-separator-preserving-remainder"
   },
   "pending": [
-    "complete source-bound external engine and GGML file inventory before retirement",
+    "complete source-bound external engine and GGML compiled-input capture for independent replay",
     "immutable independent frontend, encoder, decoder and tokenizer controls with complete input/output identities",
-    "Rust GGUF and tokenizer intake for the pinned ASR artifact",
-    "Rust log-mel frontend and CNN/transformer encoder",
-    "Rust causal decoder and complete KV/session reset",
+    "independent validation of Rust GGUF and tokenizer intake on the pinned ASR artifact",
+    "independent validation of the Rust log-mel frontend and CNN/transformer encoder",
+    "independent validation of the Rust causal decoder and complete KV/session reset",
     "independent layerwise and transcript observations on the pinned model",
     "microphone-to-Swift submission, cancellation, lifecycle, quality and resources",
-    "owning hosted consumer builds before removal of transcribe-cpp or native toolchain paths"
+    "owning hosted Rust companion and replay consumer build/link acceptance"
   ]
 }

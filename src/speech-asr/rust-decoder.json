@@ -43,7 +43,6 @@
     "integrated CNN/frontend-to-decoder owning consumer qualification",
     "complete pinned-model independent numerical and transcript observations",
     "optimized quantized arithmetic and complete native/F32/F16 state comparison at declared tolerance",
-    "owning-crate hosted build/link, cancellation, quality, microphone and resource acceptance",
-    "native engine dependency retirement only after all owning gates pass"
+    "owning-crate hosted Rust build/link, cancellation, quality, microphone and resource acceptance"
   ]
 }
