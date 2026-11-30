@@ -389,6 +389,53 @@ fn plain_chunked(
     out
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct SourcePrefix {
+    pub(super) segments: usize,
+    bytes: usize,
+}
+
+pub(super) fn layout_source_tail(
+    body: &str,
+    prefix: SourcePrefix,
+    width: f32,
+    text_size: f32,
+    visuals: &egui::Visuals,
+) -> (Vec<BodySegment>, SourcePrefix) {
+    let style = RenderStyle {
+        width,
+        text_size,
+        visuals,
+    };
+    let tail = &body[prefix.bytes..];
+    let ranges = top_level_block_ranges(tail);
+    let last = ranges.len() - 1;
+    let (start, _) = ranges[last];
+    // A final bare CR can still become part of a blank CRLF line. In that
+    // case the previous block and the gap can change on the next append.
+    let settled = if &tail[start..] == "\r" { 0 } else { last };
+    let next = SourcePrefix {
+        segments: prefix.segments + settled,
+        bytes: prefix.bytes + ranges[settled].0,
+    };
+    let normal = style.body_format();
+    let segments = ranges
+        .into_iter()
+        .map(|(start, end)| {
+            BodySegment::Text(plain_slice(
+                tail,
+                prefix.bytes,
+                start..end,
+                style,
+                normal.clone(),
+                &[],
+                false,
+            ))
+        })
+        .collect();
+    (segments, next)
+}
+
 #[cfg(test)]
 fn parse_layout(body: &str) -> wire::TextSegment {
     let fallback = || wire::TextSegment {

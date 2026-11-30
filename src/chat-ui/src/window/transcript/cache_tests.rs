@@ -1044,6 +1044,64 @@ fn incremental_streaming_layout_reuses_completed_chunks_and_preserves_find_offse
 }
 
 #[test]
+fn streaming_plain_source_retains_completed_blocks_and_recovers_find() -> Result<(), &'static str> {
+    let mut transcript = Transcript::default();
+    transcript.start_turn("Prompt".to_owned(), 0);
+    // The parser refuses oversized source. Empty gap lines keep the rendered
+    // fixture small while exercising the real fallback.
+    let source = format!("Completed 界.\n{}Active 🌱\n\n\r", "\n".repeat(256 * 1024));
+    transcript.append(&source, false);
+    let mut chat = harness(transcript);
+    chat.run();
+
+    // The bare CR initially looks like text. Completing CRLF must let the
+    // active block absorb the changed separator.
+    chat.state_mut().append("\nTail needle", false);
+    chat.run();
+    let first_map = {
+        let cache = chat.state().messages[1]
+            .cache
+            .as_ref()
+            .ok_or("missing cache")?;
+        let first = cache.first_text().ok_or("missing completed paragraph")?;
+        assert_eq!(first.body.job.text, "Completed 界.");
+        let Some(CachedSegment::Text(active)) = cache.segments.get(1) else {
+            return Err("missing active paragraph");
+        };
+        assert_eq!(active.body.job.text, "Active 🌱");
+        Arc::clone(&first.source_map)
+    };
+
+    chat.state_mut().append(" continues", false);
+    chat.run();
+    let cache = chat.state().messages[1]
+        .cache
+        .as_ref()
+        .ok_or("missing cache")?;
+    let first = cache.first_text().ok_or("missing retained paragraph")?;
+    assert!(Arc::ptr_eq(&first_map, &first.source_map));
+    let Some(CachedSegment::Text(tail)) = cache.segments.last() else {
+        return Err("missing plain tail");
+    };
+    assert_eq!(tail.body.job.text, "Tail needle continues");
+
+    chat.state_mut().open_find_with_query("needle");
+    chat.run();
+    let message = &chat.state().messages[1];
+    let cache = message.cache.as_ref().ok_or("missing Find cache")?;
+    let source_offset = message
+        .body
+        .find("needle")
+        .ok_or("missing query in source")?;
+    assert!(cache.text_offset_y(source_offset).is_some());
+    let Some(CachedSegment::Text(tail)) = cache.segments.last() else {
+        return Err("missing highlighted tail");
+    };
+    assert!(!tail.underline.is_empty());
+    Ok(())
+}
+
+#[test]
 fn streaming_reasoning_reuses_settled_paragraph_galleys_and_reflows_on_geometry_change()
 -> Result<(), &'static str> {
     let mut transcript = Transcript::default();

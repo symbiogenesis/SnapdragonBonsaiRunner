@@ -157,8 +157,13 @@ struct LayoutCache {
     reasoning_bytes: usize,
     reasoning_settled_bytes: usize,
     segments: Vec<CachedSegment>,
-    prefix_anchor: Option<formatting::PrefixAnchor>,
+    prefix_anchor: Option<RetainedPrefix>,
     reasoning: Vec<Arc<egui::Galley>>,
+}
+
+enum RetainedPrefix {
+    Markdown(formatting::PrefixAnchor),
+    Source(formatting::SourcePrefix),
 }
 
 impl LayoutCache {
@@ -1197,6 +1202,10 @@ impl Message {
         }
         // Move reusable owners on a partial update. A complete cache hit above
         // does not reconstruct the cache or adjust any galley's Arc count.
+        let had_selection = self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.selected.is_some());
         let (
             previous_segments,
             previous_reasoning,
@@ -1261,7 +1270,7 @@ impl Message {
                         };
                     }
                 }
-            } else {
+            } else if had_selection {
                 for segment in &mut segments {
                     if let CachedSegment::Text(text) = segment {
                         text.underline.clear();
@@ -1383,8 +1392,8 @@ impl Message {
         streaming_chunks: bool,
         can_reuse_galleys: bool,
         mut previous_segments: Option<Vec<CachedSegment>>,
-        previous_anchor: Option<formatting::PrefixAnchor>,
-    ) -> (Vec<CachedSegment>, Option<formatting::PrefixAnchor>, usize) {
+        previous_anchor: Option<RetainedPrefix>,
+    ) -> (Vec<CachedSegment>, Option<RetainedPrefix>, usize) {
         #[cfg(test)]
         self.highlight_range_visits
             .set(self.highlight_range_visits.get() + matches.len());
@@ -1393,8 +1402,45 @@ impl Message {
         let parsed = self.markdown.parsed_for(self.content_epoch, parse_slice);
 
         if streaming_chunks
+            && parsed.is_none()
+            && streaming_visible_prefix.is_none()
+            && matches.is_empty()
+        {
+            // A replacement clears the cache. With the same layout style, the
+            // earlier blocks of this append-only source still own their galleys.
+            let prefix = match previous_anchor {
+                Some(RetainedPrefix::Source(prefix)) => prefix,
+                _ => formatting::SourcePrefix::default(),
+            };
+            let (tail_segments, next_prefix) =
+                formatting::layout_source_tail(&self.body, prefix, width, text_size, ui.visuals());
+            let mut cached = previous_segments
+                .filter(|_| can_reuse_galleys)
+                .unwrap_or_default();
+            let old_tail = if prefix.segments == 0 {
+                std::mem::take(&mut cached)
+            } else {
+                cached.split_off(prefix.segments)
+            };
+            self.append_cached_segments(
+                ui,
+                width,
+                tail_segments,
+                false,
+                0,
+                Some(&old_tail),
+                &mut cached,
+            );
+            return (
+                cached,
+                Some(RetainedPrefix::Source(next_prefix)),
+                prefix.segments,
+            );
+        }
+
+        if streaming_chunks
             && can_reuse_galleys
-            && let Some(anchor) = previous_anchor
+            && let Some(RetainedPrefix::Markdown(anchor)) = previous_anchor
             && let Some((doc, _)) = parsed
             && Arc::ptr_eq(&anchor.doc, doc)
             && previous_segments
@@ -1422,7 +1468,11 @@ impl Message {
                 Some(&old_tail),
                 &mut cached,
             );
-            return (cached, Some(anchor), prefix_reused);
+            return (
+                cached,
+                Some(RetainedPrefix::Markdown(anchor)),
+                prefix_reused,
+            );
         }
 
         let prevs = previous_segments.as_deref().filter(|_| can_reuse_galleys);
@@ -1448,7 +1498,7 @@ impl Message {
             prevs,
             &mut cached,
         );
-        (cached, anchor, 0)
+        (cached, anchor.map(RetainedPrefix::Markdown), 0)
     }
 
     #[expect(

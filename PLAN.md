@@ -370,6 +370,8 @@ adoption decisions without displacing native daily-use acceptance.
   wrapping, saturated results, selection and queued navigation. Qualify bounded
   variable-height reflow and stable reading/Find anchors through width, DPI and
   font changes, including one oversized selectable message and deferred layouts.
+  Exercise retained plain-source blocks during unavailable or size-limited
+  Markdown formatting, including split CRLF, active Find and parser recovery.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
