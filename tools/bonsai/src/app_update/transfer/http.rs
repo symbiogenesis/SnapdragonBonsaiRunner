@@ -12,6 +12,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::https_transfer::{FailureKind, Response, TransportResult};
+
 use super::super::policy::Asset;
 use super::{MAX_METADATA, external};
 
@@ -301,7 +303,7 @@ fn record_failure(
 }
 
 fn response_body(
-    response: &crate::https_transfer::Response,
+    response: &Response,
     cached: Option<&(Cached, Vec<u8>)>,
 ) -> crate::Result<Vec<u8>> {
     if response.status == 304 {
@@ -316,21 +318,6 @@ fn response_body(
 
 fn is_resilient_retry_status(status: u16) -> bool {
     matches!(status, 408 | 500 | 502 | 503 | 504)
-}
-
-fn is_resilient_retry_error(error: &str) -> bool {
-    if crate::https_transfer::is_offline_message(error) {
-        return true;
-    }
-    let lower = error.to_ascii_lowercase();
-    [
-        "connection reset",
-        "connection aborted",
-        "unexpected eof",
-        "ended before content-length",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
 }
 
 fn wait_resilient_backoff(delay: Duration, deadline: Instant) -> crate::Result<bool> {
@@ -356,17 +343,7 @@ fn wait_resilient_backoff(delay: Duration, deadline: Instant) -> crate::Result<b
     }
 }
 
-fn fetch_metadata_once(
-    url: &str,
-    headers: &[(String, String)],
-) -> crate::Result<crate::https_transfer::Response> {
-    crate::https_transfer::metadata(url, headers, Duration::from_secs(10), MAX_METADATA)
-}
-
-fn fetch_metadata_resilient(
-    url: &str,
-    headers: &[(String, String)],
-) -> crate::Result<crate::https_transfer::Response> {
+fn fetch_metadata_resilient(url: &str, headers: &[(String, String)]) -> TransportResult<Response> {
     const RETRIES: usize = 2;
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut last_error = None;
@@ -381,7 +358,7 @@ fn fetch_metadata_resilient(
         let retry = attempt < RETRIES
             && match &result {
                 Ok(response) => is_resilient_retry_status(response.status),
-                Err(error) => is_resilient_retry_error(error),
+                Err(error) => error.is_offline() || error.kind == FailureKind::Truncated,
             };
         if !retry {
             return result;
@@ -442,19 +419,15 @@ pub(in super::super) fn metadata_with_policy(
     let result = if policy.retry_transient && !policy.conditional {
         fetch_metadata_resilient(url, &headers)
     } else {
-        fetch_metadata_once(url, &headers)
+        crate::https_transfer::metadata(url, &headers, Duration::from_secs(10), MAX_METADATA)
     };
     let response = match result {
         Ok(response) => response,
         Err(error) => {
             if crate::startup_cancel::checkpoint().is_ok() {
-                record_failure_best_effort(
-                    &root,
-                    &BTreeMap::new(),
-                    crate::https_transfer::is_offline_message(&error),
-                );
+                record_failure_best_effort(&root, &BTreeMap::new(), error.is_offline());
             }
-            return Err(error);
+            return Err(error.into());
         }
     };
     let body = match response_body(&response, cached.as_ref()) {
@@ -628,7 +601,7 @@ mod tests {
             },
             b"cached catalog".to_vec(),
         );
-        let mut response = crate::https_transfer::Response {
+        let mut response = Response {
             status: 429,
             headers: BTreeMap::from([("retry-after".into(), "7200".into())]),
             body: Vec::new(),
@@ -700,7 +673,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
         assert!(!legacy.offline);
         let server_message = cooldown_error(&legacy);
-        assert!(!crate::https_transfer::is_offline_message(&server_message));
+        assert!(!server_message.starts_with(crate::https_transfer::OFFLINE_PREFIX));
 
         let offline = Cooldown {
             until: 1234,
@@ -708,7 +681,7 @@ mod tests {
             offline: true,
         };
         let offline_message = cooldown_error(&offline);
-        assert!(crate::https_transfer::is_offline_message(&offline_message));
+        assert!(offline_message.starts_with(crate::https_transfer::OFFLINE_PREFIX));
         assert!(!offline_message.contains("Unix time"));
 
         // Manual and mutating probes bypass stale offline cooldowns, while

@@ -15,6 +15,8 @@ use std::{
 
 use bonsai_artifacts::{is_redirect, validate_external_path};
 
+use crate::https_transfer::{FailureKind, TransportResult};
+
 thread_local! {
     static REPAIR_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -143,23 +145,7 @@ pub(crate) fn system_tool(name: &str) -> crate::Result<PathBuf> {
     Ok(path)
 }
 
-fn transfer(
-    uri: &str,
-    partial: &Path,
-    offset: u64,
-    bytes: u64,
-    working: &Path,
-) -> crate::Result<()> {
-    let requested = Instant::now()
-        .checked_add(Duration::from_secs(7_200))
-        .ok_or("Invalid pinned download allowance.")?;
-    let until = REPAIR_DEADLINE.with(|deadline| {
-        deadline
-            .get()
-            .map_or(requested, |outer| outer.min(requested))
-    });
-    transfer_repair_until(uri, partial, offset, bytes, working, until)
-}
+const DEFAULT_DOWNLOAD_ALLOWANCE: Duration = Duration::from_secs(7_200);
 
 /// Downloads a pinned artifact, resuming partial bytes and publishing exclusively.
 pub(crate) fn receive(
@@ -169,7 +155,14 @@ pub(crate) fn receive(
     sha256: &str,
     working: &Path,
 ) -> crate::Result<()> {
-    receive_with(uri, path, bytes, sha256, working, transfer)
+    receive_with_timeout(
+        uri,
+        path,
+        bytes,
+        sha256,
+        working,
+        DEFAULT_DOWNLOAD_ALLOWANCE,
+    )
 }
 
 /// Observable repair phases, emitted only when that work is about to start.
@@ -194,7 +187,16 @@ pub(crate) fn receive_repair_observed(
     working: &Path,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
 ) -> crate::Result<()> {
-    receive_repair_observed_with(uri, path, bytes, sha256, working, transfer, observe)
+    receive_repair_observed_with_timeout(
+        uri,
+        path,
+        bytes,
+        sha256,
+        working,
+        DEFAULT_DOWNLOAD_ALLOWANCE,
+        observe,
+        |_, _| {},
+    )
 }
 
 /// Shares one absolute allowance across cached verification, resume and fresh restart.
@@ -261,60 +263,14 @@ pub(crate) fn receive_repair_observed_with_timeout(
 const MAX_TRANSIENT_DOWNLOAD_RETRIES: usize = 6;
 const MAX_CONSECUTIVE_STALLED_RETRIES: usize = 3;
 
-fn is_transient_download_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("cancelled")
-        || lower.contains("exceeded its aggregate allowance")
-        || lower.contains("not enough free")
-        || lower.contains("disk full")
-        || lower.contains("access is denied")
-        || lower.contains("permission denied")
-        || lower.contains("credential-free")
-        || lower.contains("differs from its locked")
-        || lower.contains("exceeded its locked")
-        || lower.contains("identity content encoding")
-        || lower.contains("duplicate http response header")
-        || lower.contains("invalid ")
-    {
-        return false;
-    }
-    [
-        "timeout:",
-        "timed out",
-        "connection reset",
-        "connection aborted",
-        "connection refused",
-        "connection failed",
-        "host not found",
-        "connect proxy failed",
-        "network unreachable",
-        "host unreachable",
-        "network down",
-        "forcibly closed",
-        "broken pipe",
-        "unexpected eof",
-        "ended before its locked byte length",
-        "could not resolve",
-        "dns",
-        "http 408",
-        "http 429",
-        "http 500",
-        "http 502",
-        "http 503",
-        "http 504",
-        "os error 10050",
-        "os error 10051",
-        "os error 10052",
-        "os error 10053",
-        "os error 10054",
-        "os error 10060",
-        "os error 10064",
-        "os error 10065",
-        "os error 11001",
-        "os error 11002",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+fn is_transient_download_error(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::Offline
+            | FailureKind::Interrupted
+            | FailureKind::Truncated
+            | FailureKind::Status(408 | 429 | 500 | 502 | 503 | 504)
+    )
 }
 
 fn wait_retry_backoff(delay: Duration, until: Instant) -> crate::Result<()> {
@@ -347,7 +303,7 @@ fn transfer_with_retries(
     bytes: u64,
     until: Instant,
     backoff: impl Fn(usize) -> Duration,
-    mut attempt: impl FnMut(&mut File, u64) -> crate::Result<()>,
+    mut attempt: impl FnMut(&mut File, u64) -> TransportResult<()>,
 ) -> crate::Result<()> {
     let mut current_offset = offset;
     let mut total_retries = 0_usize;
@@ -363,12 +319,12 @@ fn transfer_with_retries(
             Ok(()) => return Ok(()),
             Err(error) => {
                 repair_remaining(until)?;
-                if !is_transient_download_error(&error) {
-                    return Err(error);
+                if !is_transient_download_error(error.kind) {
+                    return Err(error.into());
                 }
                 let next_offset = file.metadata().map_err(|err| err.to_string())?.len();
                 if next_offset >= bytes {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 if next_offset > current_offset {
                     consecutive_stalls = 0;
@@ -380,7 +336,7 @@ fn transfer_with_retries(
                 if total_retries > MAX_TRANSIENT_DOWNLOAD_RETRIES
                     || consecutive_stalls > MAX_CONSECUTIVE_STALLED_RETRIES
                 {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 wait_retry_backoff(backoff(consecutive_stalls), until)?;
             }
@@ -551,10 +507,17 @@ fn repair_file_with_creation(path: &Path, create: bool) -> crate::Result<File> {
     Ok(file)
 }
 
-fn repair_partial_offset(path: &Path, bytes: u64) -> crate::Result<u64> {
+fn partial_offset(path: &Path, bytes: u64, policy: PartialPolicy) -> crate::Result<u64> {
     repair_checkpoint()?;
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !is_redirect(&metadata) => {
+            if policy == PartialPolicy::Immutable {
+                return if metadata.len() > bytes {
+                    Err("Partial artifact exceeds its locked length; bytes are retained.".into())
+                } else {
+                    Ok(metadata.len())
+                };
+            }
             let file = repair_file(path)?;
             let length = file.metadata().map_err(|error| error.to_string())?.len();
             if length > bytes {
@@ -567,7 +530,11 @@ fn repair_partial_offset(path: &Path, bytes: u64) -> crate::Result<u64> {
                 Ok(length)
             }
         }
-        Ok(_) => Err("The partial download is not an ordinary file.".into()),
+        Ok(_) => Err(match policy {
+            PartialPolicy::Immutable => "Partial artifact is not an ordinary file.",
+            PartialPolicy::Repair => "The partial download is not an ordinary file.",
+        }
+        .into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(error.to_string()),
     }
@@ -602,55 +569,94 @@ fn require_repair_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result
     Ok(())
 }
 
-fn verified_repair_partial(
-    uri: &str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartialPolicy {
+    Immutable,
+    Repair,
+}
+
+fn verified_partial(
     partial: &Path,
     bytes: u64,
     sha256: &str,
-    working: &Path,
-    mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
+    policy: PartialPolicy,
+    mut transfer: impl FnMut(u64) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
-) -> crate::Result<File> {
-    let mut offset = repair_partial_offset(partial, bytes)?;
-    let mut restart_resumed = offset > 0;
+) -> crate::Result<(File, Option<PathBuf>)> {
+    validate_external_path(partial).map_err(|error| error.to_string())?;
+    let mut offset = partial_offset(partial, bytes, policy)?;
+    let mut can_restart = policy == PartialPolicy::Immutable || offset > 0;
+    let mut quarantined: Option<PathBuf> = None;
     loop {
         repair_checkpoint()?;
         if offset < bytes {
-            // Free space already excludes the old file and any resumed bytes.
-            // Publication renames this file, so no full-size copy is needed.
-            require_repair_disk(partial, bytes, offset)?;
+            if policy == PartialPolicy::Repair {
+                // Publication renames this file, so no full-size copy is needed.
+                require_repair_disk(partial, bytes, offset)?;
+            }
             observe(RepairActivity::Downloading { offset })?;
-            transfer(uri, partial, offset, bytes, working).map_err(|error| {
-                format!(
-                    "Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}"
-                )
-            })?;
+            transfer(offset)?;
         }
         observe(RepairActivity::VerifyingDownloaded)?;
-        let mut completed = repair_file(partial)?;
-        if completed
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .len()
-            == bytes
-            && digest_matches(&mut completed, bytes, sha256)?
-        {
-            return Ok(completed);
+        let mut completed = match policy {
+            PartialPolicy::Repair => repair_file(partial)?,
+            PartialPolicy::Immutable => open_locked_artifact(partial)?,
+        };
+        let can_hash = policy == PartialPolicy::Immutable
+            || completed
+                .metadata()
+                .map_err(|error| error.to_string())?
+                .len()
+                == bytes;
+        if can_hash && digest_matches(&mut completed, bytes, sha256)? {
+            return Ok((completed, quarantined));
         }
-        if !restart_resumed {
+        if let Some(quarantine) = &quarantined {
+            return Err(format!(
+                "Fresh artifact SHA-256 differs from its lock; invalid bytes retained at {} and {}.",
+                partial.display(),
+                quarantine.display()
+            ));
+        }
+        if !can_restart {
             return Err(format!(
                 "The downloaded file failed verification. Your existing file was kept. Check the connection and select Retry setup; downloaded bytes remain at {}.",
                 partial.display()
             ));
         }
-        // Resume can expose an old corrupt prefix. Permit one fresh transfer;
-        // a newly downloaded mismatch is never retried in an endless loop.
+        // A resumed prefix can be corrupt. Only one fresh attempt is allowed.
         repair_checkpoint()?;
-        completed.set_len(0).map_err(|error| error.to_string())?;
-        drop(completed);
+        match policy {
+            PartialPolicy::Repair => completed.set_len(0).map_err(|error| error.to_string())?,
+            PartialPolicy::Immutable => {
+                quarantined = Some(quarantine_partial(partial, completed)?);
+            }
+        }
         offset = 0;
-        restart_resumed = false;
+        can_restart = false;
     }
+}
+
+fn quarantine_partial(partial: &Path, completed: File) -> crate::Result<PathBuf> {
+    let quarantine = partial.with_file_name(format!(
+        ".bonsai-invalid-download-{}",
+        crate::startup_process::unique()
+    ));
+    validate_external_path(partial).map_err(|error| error.to_string())?;
+    validate_external_path(&quarantine).map_err(|error| error.to_string())?;
+    // Link exclusively while the checked read handle still denies writes.
+    // A crash before unlinking only leaves another safe evidence alias.
+    repair_checkpoint()?;
+    fs::hard_link(partial, &quarantine)
+        .map_err(|error| format!("Cannot preserve invalid download bytes: {error}"))?;
+    drop(completed);
+    fs::remove_file(partial).map_err(|error| {
+        format!(
+            "Cannot restart partial download; invalid bytes retained at {}: {error}",
+            quarantine.display()
+        )
+    })?;
+    Ok(quarantine)
 }
 
 fn publish_repair(file: &File, partial: &Path, path: &Path) -> crate::Result<()> {
@@ -715,7 +721,7 @@ fn receive_repair_observed_with(
     bytes: u64,
     sha256: &str,
     working: &Path,
-    transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
+    mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
 ) -> crate::Result<()> {
     let (_parents, _guard, partial) = prepare_receive(
@@ -733,9 +739,20 @@ fn receive_repair_observed_with(
         CachedArtifact::Invalid(file) => Some(file),
         CachedArtifact::Missing => None,
     };
-    validate_external_path(&partial).map_err(|error| error.to_string())?;
-    let completed =
-        verified_repair_partial(uri, &partial, bytes, sha256, working, transfer, observe)?;
+    let (completed, _) = verified_partial(
+        &partial,
+        bytes,
+        sha256,
+        PartialPolicy::Repair,
+        |offset| {
+            transfer(uri, &partial, offset, bytes, working).map_err(|error| {
+                format!(
+                    "Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}"
+                )
+            })
+        },
+        observe,
+    )?;
     observe(RepairActivity::Publishing)?;
     // Windows denies replacing an open read-locked original. The verified new
     // handle and all destination ancestors remain owned during publication.
@@ -780,54 +797,14 @@ fn receive_with(
         verify(path, bytes, sha256)?;
         return remove_redundant_download(&partial);
     }
-    validate_external_path(&partial).map_err(|error| error.to_string())?;
-    let mut offset = match fs::symlink_metadata(&partial) {
-        Ok(metadata) if metadata.is_file() && !is_redirect(&metadata) => metadata.len(),
-        Ok(_) => return Err("Partial artifact is not an ordinary file.".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error.to_string()),
-    };
-    if offset > bytes {
-        return Err("Partial artifact exceeds its locked length; bytes are retained.".into());
-    }
-    let mut quarantined: Option<PathBuf> = None;
-    let completed = loop {
-        repair_checkpoint()?;
-        if offset < bytes {
-            transfer(uri, &partial, offset, bytes, working)?;
-        }
-        let mut completed = open_locked_artifact(&partial)?;
-        if digest_matches(&mut completed, bytes, sha256)? {
-            break completed;
-        }
-        if let Some(quarantined) = &quarantined {
-            return Err(format!(
-                "Fresh artifact SHA-256 differs from its lock; invalid bytes retained at {} and {}.",
-                partial.display(),
-                quarantined.display()
-            ));
-        }
-        let quarantine = partial.with_file_name(format!(
-            ".bonsai-invalid-download-{}",
-            crate::startup_process::unique()
-        ));
-        validate_external_path(&partial).map_err(|error| error.to_string())?;
-        validate_external_path(&quarantine).map_err(|error| error.to_string())?;
-        // Link exclusively while the checked read handle still denies writes.
-        // A crash before unlinking only leaves another safe evidence alias.
-        repair_checkpoint()?;
-        fs::hard_link(&partial, &quarantine)
-            .map_err(|error| format!("Cannot preserve invalid download bytes: {error}"))?;
-        drop(completed);
-        fs::remove_file(&partial).map_err(|error| {
-            format!(
-                "Cannot restart partial download; invalid bytes retained at {}: {error}",
-                quarantine.display()
-            )
-        })?;
-        quarantined = Some(quarantine);
-        offset = 0;
-    };
+    let (completed, quarantined) = verified_partial(
+        &partial,
+        bytes,
+        sha256,
+        PartialPolicy::Immutable,
+        |offset| transfer(uri, &partial, offset, bytes, working),
+        &mut |_| Ok(()),
+    )?;
     repair_checkpoint()?;
     match fs::hard_link(&partial, path) {
         Ok(()) => {}
@@ -1848,28 +1825,24 @@ mod tests {
     #[test]
     fn transient_download_retries_resume_progress_and_stop_on_stalls_or_permanent_errors()
     -> crate::Result<()> {
+        use crate::https_transfer::TransportError;
         use std::io::Write as _;
 
         for transient in [
-            "Native HTTPS request failed: timeout: resolve",
-            "Native HTTPS request failed: timeout: per read",
-            "Native HTTPS request failed: io: connection reset",
-            "No internet connection: Native HTTPS request failed: connection failed",
-            "No internet connection: Native HTTPS request failed: host not found",
-            "Native HTTPS request failed: io: An existing connection was forcibly closed (os error 10054)",
-            "Pinned download ended before its locked byte length.",
-            "Pinned download returned HTTP 503.",
+            FailureKind::Offline,
+            FailureKind::Interrupted,
+            FailureKind::Truncated,
+            FailureKind::Status(429),
+            FailureKind::Status(503),
         ] {
-            assert!(is_transient_download_error(transient), "{transient}");
+            assert!(is_transient_download_error(transient), "{transient:?}");
         }
         for permanent in [
-            "Pinned download returned HTTP 404.",
-            "Native HTTPS operation cancelled.",
-            "Native HTTPS operation exceeded its aggregate allowance.",
-            "Pinned download Content-Length differs from its locked length.",
-            "Not enough free disk space to finish setup.",
+            FailureKind::Status(404),
+            FailureKind::Deadline,
+            FailureKind::Fatal,
         ] {
-            assert!(!is_transient_download_error(permanent), "{permanent}");
+            assert!(!is_transient_download_error(permanent), "{permanent:?}");
         }
 
         let (working, _, partial, _) = recovery_fixture()?;
@@ -1888,7 +1861,7 @@ mod tests {
                 offsets.push(offset);
                 if offset == 0 {
                     file.write_all(b"ri").map_err(|error| error.to_string())?;
-                    Err("Native HTTPS request failed: timeout: per read".into())
+                    Err(TransportError::new(FailureKind::Offline, "Read timed out."))
                 } else {
                     file.write_all(b"ght").map_err(|error| error.to_string())?;
                     Ok(())
@@ -1913,7 +1886,7 @@ mod tests {
             |_| Duration::ZERO,
             |_, _| {
                 attempts += 1;
-                Err("Native HTTPS request failed: timeout: resolve".into())
+                Err(TransportError::new(FailureKind::Offline, "DNS timed out."))
             },
         );
         assert!(stalled.is_err());
@@ -1931,7 +1904,7 @@ mod tests {
             |_| Duration::ZERO,
             |_, _| {
                 permanent_attempts += 1;
-                Err("Pinned download returned HTTP 404.".into())
+                Err(TransportError::new(FailureKind::Status(404), "HTTP 404."))
             },
         );
         assert!(permanent.is_err());
