@@ -397,6 +397,10 @@ adoption decisions without displacing native daily-use acceptance.
   [native candidate contract](docs/ui-architecture.md#candidate-native-improvements).
   Bound retained edit bytes and preserve atomic oversized-edit rejection,
   IME composition, selection/cursor restoration and complete undo/redo recovery.
+- [ ] Qualify block comparisons and changed-span replacement for long-draft
+  editing on X1. Cover equal-block and Unicode boundaries, empty replacements,
+  exact context estimation, oversized-edit rollback and undo/redo. Measure
+  keystroke-to-frame latency with matched power.
 - [ ] Qualify bounded native comparison of alternate replies/drafts using the
   [similar reference](docs/research-register.md#native-application-and-writing-references)
   (`bonsai-chat` `window/branch_diff.rs` now implements `diff_unicode_spans`,
@@ -647,10 +651,13 @@ adoption decisions without displacing native daily-use acceptance.
   signed zero and uneven tails. Qualify reused stochastic weights and
   cumulative draw boundaries against the captured sampler controls. Qualify the
   single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
-  paths and channel-parallel dispatch. In the Rust ASR qualification graph,
-  verify mapped Q8_0 validation during packing, bit-exact tied embedding output,
-  and raw fallback. Measure X1 first audio, streaming supply gaps and Rust ASR
-  model intake with matched power. Complete compiled CI,
+  paths and channel-parallel dispatch. Verify warm Base TTS assistant-role
+  projection reuse, including exact token keys, boundary-token misses, prompt
+  parity and cancellation. In the Rust ASR qualification graph, verify mapped
+  Q8_0 scale checks during layer and tied embedding packing, exact packed and
+  decoded rows, truncated strips, malformed scales and raw fallback. Measure X1
+  first audio, streaming supply gaps and Rust ASR model intake with matched
+  power. Complete compiled CI,
   actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
   promotion.
 - [ ] Retire the remaining Windows queue ABI, ASR, Prism reference and external
@@ -1537,8 +1544,12 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   parallel mapped-chunk digest helpers, `bonsai-artifacts` chunked verification,
   and `"SB2HQ2C1"` `NativeQ2ArenaCache`; post-lock Runner commit `4d24ecff`
   wired optional schema-compatible parallel chunked SHA-256 verification and
-  `bonsai-tools chunk-manifest` without changing locked model digests. Hosted
-  CI, full-byte launch hashing verification across all cold/warm paths, and X1
+  `bonsai-tools chunk-manifest` without changing locked model digests. Resolve
+  Windows path error 3 from the source-bound 0.3.15 helper's first supervised
+  PQ2 generation. The closed workload produced no manifest for PQ2, PTQ1 or
+  the projector. Bind each generated manifest to its existing whole-file
+  identity before enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
+  full-byte launch hashing verification across all cold/warm paths, and X1
   Oryon device qualification remain open under
   [mapping and startup](docs/swift-memory.md#mapping-and-startup).
 - [ ] **#16 — Aligned loading and upload staging reuse.** Process largest tensors
