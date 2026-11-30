@@ -193,12 +193,15 @@ impl Estimate {
 /// included and unadopted effort drafts are excluded. No history text is retained here.
 pub(crate) fn history_tokens(history: &[Message]) -> usize {
     history.iter().fold(0_usize, |total, message| {
-        total
-            .saturating_add(MESSAGE_FRAMING_TOKENS)
-            .saturating_add(text_tokens(&message.content))
-            .saturating_add(message.images.len().saturating_mul(IMAGE_TOKENS))
-            .saturating_add(message.reasoning_content.as_deref().map_or(0, text_tokens))
+        total.saturating_add(message_tokens(message))
     })
+}
+
+pub(crate) fn message_tokens(message: &Message) -> usize {
+    MESSAGE_FRAMING_TOKENS
+        .saturating_add(text_tokens(&message.content))
+        .saturating_add(message.images.len().saturating_mul(IMAGE_TOKENS))
+        .saturating_add(message.reasoning_content.as_deref().map_or(0, text_tokens))
 }
 
 // Eighth-token weights avoid per-character floating point and rounding drift.

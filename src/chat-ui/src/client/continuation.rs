@@ -11,6 +11,7 @@ use super::{
     check_commands, combined_turn_text, generate_with_stream_hooks,
     history_window::is_capacity_rejection, notify, serialize_request_with_options,
 };
+use crate::context::{history_tokens, message_tokens, system_prompt_tokens, text_tokens};
 use bonsai_windows_process::OwnedProcess;
 use std::{
     borrow::Cow,
@@ -702,18 +703,9 @@ fn is_repetition_loop(prior_text: &str, prev_chunk: &str, new_chunk: &str) -> bo
     count_non_overlapping(haystack, needle, 2) >= 2
 }
 
-fn next_chunk_budget(
-    wire_history: &[Message],
-    system_appendix: Option<&str>,
-    context_tokens: usize,
-    base_cap: u32,
-) -> Option<u32> {
-    let sys_tokens = crate::context::system_prompt_tokens()
-        .saturating_add(system_appendix.map_or(0, crate::context::text_tokens));
-    let hist_tokens = crate::context::history_tokens(wire_history);
-    let prompt_est = sys_tokens.saturating_add(hist_tokens);
+fn next_chunk_budget(prompt_estimate: usize, context_tokens: usize, base_cap: u32) -> Option<u32> {
     let available = context_tokens
-        .saturating_sub(prompt_est)
+        .saturating_sub(prompt_estimate)
         .saturating_sub(crate::context::RESERVE_TOKENS)
         .saturating_sub(ESTIMATOR_HEADROOM_TOKENS);
     let available_u32 = u32::try_from(available).unwrap_or(u32::MAX);
@@ -918,6 +910,9 @@ where
 struct ContinuationState<'a> {
     base_wire_history: Vec<Message>,
     wire_history: Vec<Message>,
+    base_history_tokens: usize,
+    wire_history_tokens: usize,
+    system_tokens: usize,
     stitched_text: String,
     stitched_reasoning: String,
     prev_emitted_chunk: String,
@@ -932,8 +927,7 @@ struct ContinuationState<'a> {
 impl<'a> ContinuationState<'a> {
     fn clamped_budget(&self) -> Option<u32> {
         let initial = next_chunk_budget(
-            &self.wire_history,
-            self.options.system_appendix.as_deref(),
+            self.system_tokens.saturating_add(self.wire_history_tokens),
             self.context_tokens,
             self.options.max_completion_tokens,
         )?;
@@ -944,34 +938,29 @@ impl<'a> ContinuationState<'a> {
     }
 
     fn prepare_segment_budget(&mut self, cont_prompt: &str) -> Option<u32> {
-        if self.prompt_reuse.enabled() {
-            if self.wire_history.len().saturating_add(1) > MAX_WIRE_HISTORY_MESSAGES {
-                if self.wire_history.len() <= self.base_wire_history.len().saturating_add(1) {
-                    return None;
-                }
-                self.wire_history = compacted_wire_history(
-                    &self.base_wire_history,
-                    &self.stitched_text,
-                    &self.stitched_reasoning,
-                    cont_prompt,
-                )?;
-            } else {
-                self.wire_history.push(Message {
-                    role: "user",
-                    content: cont_prompt.into(),
-                    reasoning_content: None,
-                    images: Arc::default(),
-                });
-            }
-        } else {
-            self.wire_history = compacted_wire_history(
-                &self.base_wire_history,
-                &self.stitched_text,
-                &self.stitched_reasoning,
-                cont_prompt,
-            )?;
+        if !self.prompt_reuse.enabled() {
+            return self.compact(cont_prompt);
         }
+        if self.wire_history.len().saturating_add(1) > MAX_WIRE_HISTORY_MESSAGES {
+            if self.wire_history.len() <= self.base_wire_history.len().saturating_add(1) {
+                return None;
+            }
+            return self.compact(cont_prompt);
+        }
+        self.push_wire_message(Message {
+            role: "user",
+            content: cont_prompt.into(),
+            reasoning_content: None,
+            images: Arc::default(),
+        });
         self.clamped_budget()
+    }
+
+    fn push_wire_message(&mut self, message: Message) {
+        self.wire_history_tokens = self
+            .wire_history_tokens
+            .saturating_add(message_tokens(&message));
+        self.wire_history.push(message);
     }
 
     fn compact(&mut self, cont_prompt: &str) -> Option<u32> {
@@ -981,6 +970,11 @@ impl<'a> ContinuationState<'a> {
             &self.stitched_reasoning,
             cont_prompt,
         )?;
+        // Compaction replaces just the suffix following the immutable base history.
+        let suffix = &self.wire_history[self.base_wire_history.len()..];
+        self.wire_history_tokens = self
+            .base_history_tokens
+            .saturating_add(history_tokens(suffix));
         self.clamped_budget()
     }
 
@@ -1001,6 +995,7 @@ impl<'a> ContinuationState<'a> {
                 prior_pairs / 2
             };
             drop(self.base_wire_history.drain(..(prior_pairs - keep) * 2));
+            self.base_history_tokens = history_tokens(&self.base_wire_history);
             self.observed_budget_ceiling = None;
             if !self.history_limited {
                 notify(events, Event::HistoryLimited)?;
@@ -1207,17 +1202,23 @@ where
         0
     };
 
-    let wire_history = if prompt_reuse.enabled() {
+    let base_history_tokens = history_tokens(&base_wire_history);
+    let (wire_history, wire_history_tokens) = if prompt_reuse.enabled() {
         let mut history = base_wire_history.clone();
+        let tokens = base_history_tokens.saturating_add(message_tokens(&first_raw));
         history.push(first_raw);
-        history
+        (history, tokens)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
 
     let mut state = ContinuationState {
         base_wire_history,
         wire_history,
+        base_history_tokens,
+        wire_history_tokens,
+        system_tokens: system_prompt_tokens()
+            .saturating_add(options.system_appendix.as_deref().map_or(0, text_tokens)),
         prev_emitted_chunk: stitched_text.clone(),
         stitched_text,
         stitched_reasoning,
@@ -1296,7 +1297,7 @@ where
         }
 
         if prompt_reuse.enabled() {
-            state.wire_history.push(raw_msg);
+            state.push_wire_message(raw_msg);
         }
         state.prev_emitted_chunk = emitted_chunk;
     }
@@ -2352,16 +2353,22 @@ mod tests {
         let mut pending = Vec::with_capacity(123);
         for i in 0..61 {
             pending.push(user_msg(&format!("U{i}")));
-            pending.push(assistant_msg(&format!("A{i}"), None));
+            pending.push(assistant_msg(&format!("A{i}"), Some("雪🌱")));
         }
         pending.push(user_msg("Long final prompt"));
+        let system_appendix = "Persistent instruction 🌱";
+        let options = ResponseOptions {
+            system_appendix: Some(system_appendix.into()),
+            ..default_options(4096)
+        };
+        let context_tokens = 2048;
 
         let mut msg_counts = Vec::new();
         let mut step = 0_usize;
         let (msg, completion) = run_with(
             &pending,
-            &default_options(4096),
-            65_536,
+            &options,
+            context_tokens,
             PromptReuse::Latest,
             &incoming,
             &events,
@@ -2369,7 +2376,28 @@ mod tests {
                 step += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
-                msg_counts.push(json["messages"].as_array().map_or(0, Vec::len));
+                let messages = json["messages"]
+                    .as_array()
+                    .ok_or(Failure::Message("missing continuation messages"))?;
+                msg_counts.push(messages.len());
+                if step > 1 {
+                    let history: Vec<Message> =
+                        serde_json::from_value(serde_json::Value::Array(messages[1..].to_vec()))
+                            .map_err(|_| Failure::Message("invalid continuation history"))?;
+                    let expected = next_chunk_budget(
+                        system_prompt_tokens()
+                            .saturating_add(text_tokens(system_appendix))
+                            .saturating_add(history_tokens(&history)),
+                        context_tokens,
+                        options.max_completion_tokens,
+                    )
+                    .ok_or(Failure::Message("expected a continuation budget"))?;
+                    assert!(expected < options.max_completion_tokens);
+                    assert_eq!(
+                        json["max_completion_tokens"].as_u64(),
+                        Some(u64::from(expected))
+                    );
+                }
                 if step < 4 {
                     let chunk = format!(" Seg{step} unique text.");
                     on_text(Cow::Borrowed(&chunk))?;
@@ -2932,10 +2960,10 @@ mod tests {
     #[test]
     fn continuation_budgets_caps_compaction_retries_and_cancellations() -> Result<()> {
         // 1. next_chunk_budget returns None when headroom < 64 or base_cap < 64 or system_appendix fills context
-        assert_eq!(next_chunk_budget(&[user_msg("hi")], None, 1024, 32), None);
+        assert_eq!(next_chunk_budget(0, 1024, 32), None);
         let big_appendix = "word ".repeat(2000);
         assert_eq!(
-            next_chunk_budget(&[user_msg("hi")], Some(&big_appendix), 1024, 512),
+            next_chunk_budget(text_tokens(&big_appendix), 1024, 512),
             None
         );
 
