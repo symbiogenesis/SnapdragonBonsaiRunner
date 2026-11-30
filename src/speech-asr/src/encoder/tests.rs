@@ -13,7 +13,7 @@ fn rust_asr_encoder_flatten_convolution_preserves_partial_tiles() {
     {
         let flat_dim = channels * height;
         let retained = (chunks - 1) * width + last_rows;
-        let image: Vec<f32> = (0..chunks * width * flat_dim)
+        let image: Vec<f32> = (0_usize..chunks * width * flat_dim)
             .map(|i| {
                 if (i / (height * width)) % chunks == chunks - 1 && i % width >= last_rows {
                     f32::NAN
