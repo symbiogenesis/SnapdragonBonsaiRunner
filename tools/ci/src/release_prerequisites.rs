@@ -285,9 +285,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
 #[cfg(feature = "github-api")]
 fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     let agent = super::github_agent();
-    check_workflows(revision, &mut |route| {
-        fetch(&agent, token, route)
-    })
+    check_workflows(revision, &mut |route| fetch(&agent, token, route))
 }
 
 #[cfg(not(feature = "github-api"))]
@@ -298,7 +296,10 @@ fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     })
 }
 
-fn check_workflows(revision: &str, fetch: &mut impl FnMut(&str) -> Result<Value>) -> Result<String> {
+fn check_workflows(
+    revision: &str,
+    fetch: &mut impl FnMut(&str) -> Result<Value>,
+) -> Result<String> {
     let [foundation, source] = WORKFLOWS;
     let foundation = check_workflow(foundation, revision, fetch)?;
     let source = check_workflow(source, revision, fetch)?;
