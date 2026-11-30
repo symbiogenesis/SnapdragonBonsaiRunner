@@ -89,6 +89,37 @@ Invalid geometry, exhaustion, partial pages, late/failed completion and stale
 publication require fault coverage. Whole-request parity, resources and measured
 benefit remain the acceptance boundary under the existing [validation policy](validation.md).
 
+### Split-and-resume prefill checkpoints
+
+Prism's current prefill splits at an admitted interior checkpoint stop. It
+ingests the leading segment without terminal logits, captures complete state,
+then runs the remaining prompt segment. The dedicated prompt-end checkpoint
+also retains terminal logits. Both snapshots remain provisional until the
+request succeeds. An interior state-only checkpoint is eligible for an
+extending prompt and requires fresh terminal evaluation when the prompt ends
+at the checkpoint.
+
+The local Prism timing candidate brackets `interior-prompt-snapshot` and
+`prompt-end-snapshot` separately from prefill ingestion, final evaluation
+and completion capture. Use successful and failed call counts with the existing
+tile work counters. For each stop, record the uncached interval, configured tile
+width, split tile sizes, skipped captures and cache hits. Compare no-stop and
+split workloads to identify the cost attributable to stops. Collect TTFT and
+whole-request latency through the owning service. Count unique backing storage,
+including immutable shared KV pages once and each private KV tail, full
+convolution window and GDN matrix separately. Conservative checkpoint admission
+charges remain a separate observation.
+
+After prefix reuse and tiled prefill qualify, test export only at useful
+interior stops. At the requested token boundary every recurrent layer must
+supply its own complete GDN state and convolution window, with matching KV
+through that token across all attention layers. Retain state-only interior
+semantics and keep split-and-resume as a fallback. Compare restored state and
+continuation logits with fresh recomputation before screening the candidate
+against the split path for latency and retained bytes. The
+[R3 controls](validation.md#r3-restore-and-cache-hit-controls) cover the baseline
+checkpoint transaction.
+
 ## Packed lookup kernels
 
 ### Exact ternary tables for decode

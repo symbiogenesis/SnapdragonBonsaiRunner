@@ -568,6 +568,29 @@ assertions alongside these shared controls. Reuse retained complete answers for
 rubric preparation and eligible independent review before scheduling new captures;
 historical answers retain their original identities and cannot qualify new source.
 
+#### R3 restore and cache-hit controls
+
+| Path | Independent control |
+| --- | --- |
+| CPU sparse split-and-resume | Prism's `split_prefill_checkpoint_restores_complete_hybrid_state_after_cancelled_reuse` exercises a scalar F16 hybrid graph with three recurrent layers and one attention layer. It switches branches at a real state-only checkpoint, aborts during output, checks the previous committed token history and complete state, then compares retry logits and every KV, GDN and convolution component with a fresh sequential run. |
+| Reasoning edits | Prism's `swift_reasoning_history_reuse_depends_on_rendered_token_ids` uses the verified Swift template and a synthetic tokenizer fixture. A whitespace-only edit that trims to identical input produces identical IDs. A content change in reasoning diverges at the changed token while visible reply text stays fixed. In full-model qualification, require the selected reuse position to lie within the common rendered token prefix, then compare full state and continuation logits with fresh recomputation. |
+| Tool history | The native Swift request accepts user/system/assistant text and assistant reasoning. `swift_native_chat_rejects_structured_tool_history_before_rendering` covers both tool-call fields and tool-role history at native admission. If serving later accepts structured history, add equivalent and divergent tool histories to the rendered-token and full-state comparisons. |
+| Paired restore | The active suffix verifier uses a target checkpoint and token proposals. A paired target/draft implementation must inject draft restore failure after a successful target restore, preserve previous target/draft checkpoint bytes and committed state, and block publication of the partial result. |
+| Adreno and Hexagon | Prism's fake guarded Hexagon queue in `actual_session_reuses_only_correlated_results_and_never_retries_failure` now delays completion before both a valid and a stale reply. It checks that valid completion permits consumption and that failed correlation revokes output and prevents another submission. For each device route, delay the final transfer and cancel or fail before completion. Require checkpoint publication to stop and retain revoked buffers until terminal completion or verified worker exit. Device and signed-route controls have independent acceptance. |
+
+Attribute copy traffic per reuse, fresh start and session switch before
+removing copies. In the current CPU source, a position-zero checkpoint keeps
+metadata and owns no graph-layer payload. An occupied checkpoint shares sealed
+KV pages and copies the KV tail and all recurrent convolution and matrix
+elements. Runtime copies token/media metadata and shares populated logits.
+An already-empty consistent graph reset skips recurrent zeroing. An occupied
+reset clears KV and zeros live recurrent storage. Faulted admission returns
+before a new request snapshot. Record any restore/copy, zero-fill, metadata
+and backing-allocation bytes independently, including when a switch uses reset,
+adapter invalidation or saved-prefix restore. The split capture timing phases
+identify where to attribute this work without interpreting allocation charges
+as copied bytes.
+
 ## Evidence retention
 
 Keep only evidence supporting a current claim, actionable failure or required
