@@ -417,6 +417,28 @@ fn plain_chunked(
 pub(super) struct SourcePrefix {
     pub(super) segments: usize,
     bytes: usize,
+    highlights: Option<super::HighlightKey>,
+}
+
+impl SourcePrefix {
+    fn highlight_key(
+        bytes: usize,
+        matches: &[search::Match],
+        query_revision: u64,
+    ) -> Option<super::HighlightKey> {
+        // A range that starts before the boundary can also highlight its
+        // neighbor across a paragraph break. The Find scanner preserves the
+        // existing ordered ranges on append for an unchanged query.
+        let count = matches.partition_point(|found| found.range.start < bytes);
+        (count != 0).then_some(super::HighlightKey {
+            query_revision,
+            count,
+        })
+    }
+
+    pub(super) fn matches_highlights(self, matches: &[search::Match], query_revision: u64) -> bool {
+        self.highlights == Self::highlight_key(self.bytes, matches, query_revision)
+    }
 }
 
 pub(super) fn layout_source_tail(
@@ -425,6 +447,8 @@ pub(super) fn layout_source_tail(
     width: f32,
     text_size: f32,
     visuals: &egui::Visuals,
+    matches: &[search::Match],
+    query_revision: u64,
 ) -> (Vec<BodySegment>, SourcePrefix) {
     let style = RenderStyle {
         width,
@@ -438,21 +462,30 @@ pub(super) fn layout_source_tail(
     // A final bare CR can still become part of a blank CRLF line. In that
     // case the previous block and the gap can change on the next append.
     let settled = if &tail[start..] == "\r" { 0 } else { last };
+    let next_bytes = prefix.bytes + ranges[settled].0;
     let next = SourcePrefix {
         segments: prefix.segments + settled,
-        bytes: prefix.bytes + ranges[settled].0,
+        bytes: next_bytes,
+        highlights: SourcePrefix::highlight_key(next_bytes, matches, query_revision),
     };
     let normal = style.body_format();
+    let mut match_cursor = matches.partition_point(|found| found.range.end <= prefix.bytes);
     let segments = ranges
         .into_iter()
         .map(|(start, end)| {
+            let block_matches = next_match_slice(
+                matches,
+                &mut match_cursor,
+                prefix.bytes + start,
+                prefix.bytes + end,
+            );
             BodySegment::Text(plain_slice(
                 tail,
                 prefix.bytes,
                 start..end,
                 style,
                 normal.clone(),
-                &[],
+                block_matches,
                 false,
             ))
         })

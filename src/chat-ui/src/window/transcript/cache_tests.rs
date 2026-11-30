@@ -1212,6 +1212,68 @@ fn streaming_plain_source_retains_completed_blocks_and_recovers_find() -> Result
 }
 
 #[test]
+fn streaming_plain_source_retains_find_highlights_when_tail_matches_grow()
+-> Result<(), &'static str> {
+    let mut transcript = Transcript::default();
+    transcript.start_turn("Prompt".to_owned(), 0);
+    // Oversized source takes the plain fallback with a small rendered fixture.
+    let source = format!(
+        "Completed needle anchor 界.\n{}Tail needle 🌱",
+        "\n".repeat(256 * 1024)
+    );
+    transcript.append(&source, false);
+    transcript.open_find_with_query("needle");
+    let mut chat = harness(transcript);
+    chat.run();
+
+    let message = &chat.state().messages[1];
+    let cache = message.cache.as_ref().ok_or("missing initial cache")?;
+    assert_eq!(cache.highlights.count, 2);
+    let first = cache.first_text().ok_or("missing highlighted prefix")?;
+    let first_map = Arc::clone(&first.source_map);
+    let first_galley = Arc::clone(&first.body);
+    assert!(!first.underline.is_empty());
+    let shaped_before = message.shaped_galleys;
+
+    chat.state_mut().append(" with another needle", false);
+    chat.run();
+    let message = &chat.state().messages[1];
+    let cache = message.cache.as_ref().ok_or("missing updated cache")?;
+    assert_eq!(cache.highlights.count, 3);
+    let first = cache.first_text().ok_or("missing retained prefix")?;
+    assert!(Arc::ptr_eq(&first_map, &first.source_map));
+    assert!(Arc::ptr_eq(&first_galley, &first.body));
+    assert!(!first.underline.is_empty());
+    assert_eq!(message.shaped_galleys, shaped_before + 1);
+    let Some(CachedSegment::Text(tail)) = cache.segments.last() else {
+        return Err("missing highlighted tail");
+    };
+    let highlighted: Vec<_> = tail
+        .body
+        .job
+        .sections
+        .iter()
+        .filter(|section| section.format.background == cache.highlight_fill)
+        .map(|section| &tail.body.job.text[section.byte_range.clone()])
+        .collect();
+    assert_eq!(highlighted, ["needle", "needle"]);
+
+    chat.state_mut().sync_find_query("anchor");
+    chat.run();
+    let message = &chat.state().messages[1];
+    let cache = message
+        .cache
+        .as_ref()
+        .ok_or("missing changed query cache")?;
+    let first = cache.first_text().ok_or("missing changed query prefix")?;
+    assert_eq!(cache.highlights.count, 1);
+    assert!(!Arc::ptr_eq(&first_map, &first.source_map));
+    let selected = cache.selected.clone().ok_or("missing active result")?;
+    assert_eq!(&message.body[selected], "anchor");
+    Ok(())
+}
+
+#[test]
 fn streaming_reasoning_reuses_settled_paragraph_galleys_and_reflows_on_geometry_change()
 -> Result<(), &'static str> {
     let mut transcript = Transcript::default();

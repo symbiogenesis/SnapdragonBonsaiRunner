@@ -25,10 +25,13 @@ All paths in the requests are absolute.
 
 1. Send `plan-source-comparison-build` with `sourceRoot` and `sourceRevision`
    for each exact clean Prism checkout. Both arms use the reviewed `--no-adapter`
-   collector and matching collector files. The plan emits the checkout's pinned
-   toolchain, required build inputs and helper source hashes, phase commands and
-   expected controls. Execute the phases before the owner-device allowance on the
-   owning native ARM64 build lane, then independently review the source,
+   collector and matching collector files. The planner accepts the exact
+   collector file sets at Prism `e065309cde711e9037a23ec30e3f6fa8cb712357` and
+   `3121b2dd437bc037cdd8dde10d8d67a00622efab`. Prism 0.1.43 carries the latter.
+   Use one file set for both arms. The plan emits its review revision, the
+   checkout's pinned toolchain, required build inputs and helper source hashes,
+   phase commands and expected controls. Execute the phases on the owning native
+   ARM64 build lane before the owner-device allowance. Independently review the source,
    command results and executable. Seal each arm's receipt with schema version
    1, kind `prism-cpu-source-comparison-checked-build`, the pinned Bonsai 2.5 PQ2
    `model_sha256`, `adapter_sha256: null` and a `build` object in the format

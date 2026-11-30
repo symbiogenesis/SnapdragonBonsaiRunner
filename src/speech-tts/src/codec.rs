@@ -3372,6 +3372,7 @@ impl CausalConv1d {
         )
     }
 
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Reuses caller-owned context scratch and optional skip residual without extra allocations."
@@ -4309,6 +4310,7 @@ impl DacResUnit {
             &mut conv_ext,
             &mut res_buf,
             &mut block_buf,
+            None,
         )?;
         Ok(h)
     }
@@ -4326,6 +4328,7 @@ impl DacResUnit {
         conv_ext: &mut Vec<f32>,
         res_buf: &mut Vec<f32>,
         block_buf: &mut Vec<f32>,
+        output_activation: Option<&SnakeBeta>,
     ) -> io::Result<()> {
         self.conv1.forward_stream_into_with_activations(
             input_and_out,
@@ -4339,13 +4342,15 @@ impl DacResUnit {
             block_buf,
         )?;
         let mut dummy_state = [];
-        self.conv2.forward_stream_into_with_residual(
+        self.conv2.forward_stream_into_with_activations(
             block_buf,
             frames,
             &mut dummy_state,
             threads,
             conv_ext,
             Some(input_and_out),
+            None,
+            output_activation,
             res_buf,
         )?;
         std::mem::swap(input_and_out, res_buf);
@@ -4399,6 +4404,8 @@ impl DacBlock {
             &mut block_buf,
             &mut res_buf,
             &mut out,
+            false,
+            None,
         )?;
         Ok((out, out_frames))
     }
@@ -4418,14 +4425,34 @@ impl DacBlock {
         block_buf: &mut Vec<f32>,
         res_buf: &mut Vec<f32>,
         out: &mut Vec<f32>,
+        input_activated: bool,
+        output_activation: Option<&SnakeBeta>,
     ) -> io::Result<usize> {
-        self.snake1
-            .apply_from_into(input, block_buf, frames, threads)?;
+        let activated = if input_activated {
+            input
+        } else {
+            self.snake1
+                .apply_from_into(input, block_buf, frames, threads)?;
+            block_buf.as_slice()
+        };
         self.trans_conv
-            .forward_stream_into(block_buf, frames, carry, threads, out)?;
+            .forward_stream_into(activated, frames, carry, threads, out)?;
         let out_frames = frames * self.trans_conv.stride;
-        for (ru, st) in self.res_units.iter().zip(ru_states.iter_mut()) {
-            ru.forward_stream_into(out, out_frames, st, threads, conv_ext, res_buf, block_buf)?;
+        for (i, (ru, st)) in self.res_units.iter().zip(ru_states.iter_mut()).enumerate() {
+            ru.forward_stream_into(
+                out,
+                out_frames,
+                st,
+                threads,
+                conv_ext,
+                res_buf,
+                block_buf,
+                if i + 1 == self.res_units.len() {
+                    output_activation
+                } else {
+                    None
+                },
+            )?;
         }
         Ok(out_frames)
     }
@@ -5432,16 +5459,31 @@ impl DacDecoder {
             block_buf,
             audio,
         } = scratch;
-        self.conv_pre.forward_stream_into(
+        // Apply each stage's input activation as the previous convolution
+        // stores its output. For incompatible public configurations, preserve
+        // validation at the consuming stage.
+        let activation_after = |conv: &CausalConv1d, next_block: usize| {
+            let snake = self
+                .blocks
+                .get(next_block)
+                .map_or(&self.snake_post, |block| &block.snake1);
+            (snake.a.len() == conv.out_c && snake.inv_b.len() == conv.out_c).then_some(snake)
+        };
+        let mut activation = activation_after(&self.conv_pre, 0);
+        self.conv_pre.forward_stream_into_with_activations(
             input,
             frames,
             &mut state.dac_pre,
             threads,
             conv_ext,
+            None,
+            None,
+            activation,
             dac_a,
         )?;
         let mut cur_frames = frames;
         for (i, blk) in self.blocks.iter().enumerate() {
+            let next_activation = activation_after(&blk.res_units[2].conv2, i + 1);
             cur_frames = blk.forward_stream_into(
                 dac_a,
                 cur_frames,
@@ -5452,11 +5494,16 @@ impl DacDecoder {
                 block_buf,
                 res_buf,
                 dac_b,
+                activation.is_some(),
+                next_activation,
             )?;
             std::mem::swap(dac_a, dac_b);
+            activation = next_activation;
         }
-        self.snake_post
-            .apply_in_place_parallel(dac_a, cur_frames, threads)?;
+        if activation.is_none() {
+            self.snake_post
+                .apply_in_place_parallel(dac_a, cur_frames, threads)?;
+        }
         self.conv_post.forward_stream_into(
             dac_a,
             cur_frames,
@@ -7606,6 +7653,7 @@ mod tests {
                         &mut ext_ru,
                         &mut res_buf,
                         &mut block_buf,
+                        None,
                     )?;
                     assert_f32_bits_eq(&output, out_ref, "DAC residual output");
                     assert_f32_bits_eq(&st_ru, state_ref, "DAC activated history");
