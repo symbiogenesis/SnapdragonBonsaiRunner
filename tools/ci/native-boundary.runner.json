@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "f091b9eae6aa3461518baca97adb268a2df3f82c",
+  "sourceRevision": "03c6aec30208635c49d4374546515492e4c22c6f",
   "exclusions": [
     {
       "path": ".git",
@@ -171,8 +171,8 @@
     },
     {
       "path": "tools/bonsai/src/build_tools/candidates.rs",
-      "bytes": 15489,
-      "sha256": "ed198c31893ead77ef65daaf0df75cb502c38181f9f11807f0f394fab164749a",
+      "bytes": 15320,
+      "sha256": "8ccc2ea55fb2e43968b7c05541d7cd4707bbd98124baeae0168af675ee1b03da",
       "family": "compiler-provisioning"
     },
     {
@@ -207,8 +207,8 @@
     },
     {
       "path": "tools/bonsai/src/native_startup.rs",
-      "bytes": 17182,
-      "sha256": "54989804290e76cc28bba2d28de1a863812f07302bdcf433cf66597b5f086e2c",
+      "bytes": 17238,
+      "sha256": "339f0f5e789556859da57b72f2f11b8b06acbec6e4aafc2b5ef7bf49e3bd0622",
       "family": "compiler-provisioning"
     },
     {
