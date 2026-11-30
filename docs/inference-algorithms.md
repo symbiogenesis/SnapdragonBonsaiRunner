@@ -312,6 +312,7 @@ committed KV/GDN/convolution state, including rejection at each position, Stop,
 cancellation and checkpoint restoration. Admit adaptive widths only if paired
 X1/X2 evidence shows complete-cycle benefit for the specific workload. Preserve
 losing arms and keep learned proposals under their compatible-weight contract.
+[Upstream verifier-width prior art](https://github.com/vllm-project/vllm/pull/60339).
 
 ### 2026 state-traffic and verification research
 

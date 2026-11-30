@@ -99,6 +99,10 @@ worker. Record claim-loop samples and wait/completion time before considering
 task granularity changes. If profiling identifies projection bandwidth as a
 limiter, run the existing `#24` crossover screen with `PRFM` enabled and
 disabled at identical arithmetic, projection shape and reduction order.
+The upstream designs motivate measuring worker waits and prefetch independently
+for this workload. [Adaptive barriers](https://github.com/alesha-pro/llm.asm/commit/66c4ed50addcb0c090539305ff7f2d3ae48a274c),
+[AArch64 wait and prefetch](https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md),
+[Arm synchronization](https://github.com/vllm-project/vllm-project.github.io/blob/main/_posts/2026-07-29-optimizing-vllm-on-arm-cpus.md#synchronization-at-high-core-counts).
 
 The [current-source bundle evaluator](#current-source-comparison-admission)
 uses fixed collector digests and distinct source revisions. This comparison

@@ -228,7 +228,8 @@ Fix score/value reduction order, split count, precision and causal boundaries
 between `#40` and the candidate. Record dispatches, transferred bytes, scratch
 and complete-cycle latency with matched power on X1-85 and X2-90 independently.
 Verify exact sampler/RNG continuation, logits and complete restored state on
-each family before serving promotion.
+each family before serving promotion. [Upstream tile reuse](https://github.com/ggml-org/llama.cpp/pull/30190),
+[upstream packed projections](https://github.com/ggml-org/llama.cpp/pull/31694).
 
 ## Resources, failure and acceptance
 
