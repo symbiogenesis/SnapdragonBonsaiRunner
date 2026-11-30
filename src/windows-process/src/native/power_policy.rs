@@ -193,7 +193,11 @@ fn unregister(registration: ptr::NonNull<c_void>) -> io::Result<()> {
 
 // WinRT declarations from the Windows SDK's roapi.h, winstring.h and
 // windows.system.power.h. The pinned windows-sys does not project these APIs.
-#[link(name = "api-ms-win-core-winrt-l1-1-0.dll", kind = "raw-dylib")]
+#[link(
+    name = "api-ms-win-core-winrt-l1-1-0.dll",
+    kind = "raw-dylib",
+    modifiers = "+verbatim"
+)]
 unsafe extern "system" {
     fn RoInitialize(init_type: i32) -> HRESULT;
     fn RoUninitialize();
@@ -204,7 +208,11 @@ unsafe extern "system" {
     ) -> HRESULT;
 }
 
-#[link(name = "api-ms-win-core-winrt-string-l1-1-0.dll", kind = "raw-dylib")]
+#[link(
+    name = "api-ms-win-core-winrt-string-l1-1-0.dll",
+    kind = "raw-dylib",
+    modifiers = "+verbatim"
+)]
 unsafe extern "system" {
     fn WindowsCreateString(source: *const u16, length: u32, string: *mut HSTRING) -> HRESULT;
     fn WindowsDeleteString(string: HSTRING) -> HRESULT;
