@@ -39,6 +39,82 @@ pub(crate) struct Response {
     pub(crate) body: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FailureKind {
+    Offline,
+    Deadline,
+    Interrupted,
+    Truncated,
+    Status(u16),
+    Fatal,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct TransportError {
+    pub(crate) kind: FailureKind,
+    message: String,
+}
+
+pub(crate) type TransportResult<T> = Result<T, TransportError>;
+
+impl TransportError {
+    pub(crate) fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn is_offline(&self) -> bool {
+        matches!(self.kind, FailureKind::Offline | FailureKind::Deadline)
+    }
+
+    fn request(error: &ureq::Error) -> Self {
+        Self::new(
+            match error {
+                ureq::Error::Io(error) => Self::read_kind(error),
+                _ if is_network_offline_error(error) => FailureKind::Offline,
+                _ => FailureKind::Fatal,
+            },
+            format_ureq_error(error),
+        )
+    }
+
+    fn read(error: &std::io::Error) -> Self {
+        Self::new(Self::read_kind(error), read_error(error))
+    }
+
+    fn read_kind(error: &std::io::Error) -> FailureKind {
+        if is_network_offline_io(error) {
+            FailureKind::Offline
+        } else if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            FailureKind::Truncated
+        } else if is_transient_io_error(error) {
+            FailureKind::Interrupted
+        } else {
+            FailureKind::Fatal
+        }
+    }
+}
+
+impl From<String> for TransportError {
+    fn from(message: String) -> Self {
+        Self::new(FailureKind::Fatal, message)
+    }
+}
+
+impl From<&str> for TransportError {
+    fn from(message: &str) -> Self {
+        Self::new(FailureKind::Fatal, message)
+    }
+}
+
+impl From<TransportError> for String {
+    fn from(error: TransportError) -> Self {
+        error.message
+    }
+}
+
 pub(crate) fn validate_uri(uri: &str) -> crate::Result<()> {
     validate_target(uri, false)
 }
@@ -163,36 +239,41 @@ impl Drop for RequestGuard {
     }
 }
 
-fn remaining(until: Instant) -> crate::Result<Duration> {
+fn remaining(until: Instant) -> TransportResult<Duration> {
     until
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| "Native HTTPS operation exceeded its aggregate allowance.".into())
+        .ok_or_else(|| {
+            TransportError::new(
+                FailureKind::Deadline,
+                "Native HTTPS operation exceeded its aggregate allowance.",
+            )
+        })
 }
 
-fn active(until: Instant, cancelled: &AtomicBool) -> crate::Result<()> {
+fn active(until: Instant, cancelled: &AtomicBool) -> TransportResult<()> {
     if cancelled.load(Ordering::Acquire) {
         return Err("Native HTTPS operation cancelled.".into());
     }
     remaining(until).map(|_| ())
 }
 
-fn owned<T: Send>(
+fn owned<T: Send, E: Send + From<String> + From<TransportError>>(
     agent: Agent,
     until: Instant,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
-    operation: impl FnOnce(&Agent, &AtomicBool) -> crate::Result<T> + Send,
-) -> crate::Result<T> {
+    operation: impl FnOnce(&Agent, &AtomicBool) -> Result<T, E> + Send,
+) -> Result<T, E> {
     owned_with_abort(agent, until, checkpoint, operation, |_| false)
 }
 
-fn owned_with_abort<T: Send>(
+fn owned_with_abort<T: Send, E: Send + From<String> + From<TransportError>>(
     agent: Agent,
     until: Instant,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
-    operation: impl FnOnce(&Agent, &AtomicBool) -> crate::Result<T> + Send,
+    operation: impl FnOnce(&Agent, &AtomicBool) -> Result<T, E> + Send,
     should_abort: impl FnOnce(&T) -> bool,
-) -> crate::Result<T> {
+) -> Result<T, E> {
     checkpoint()?;
     remaining(until)?;
     let mut guard = RequestGuard { agent, abort: true };
@@ -216,7 +297,10 @@ fn owned_with_abort<T: Send>(
             })
             .map_err(|e| format!("Cannot start HTTPS worker: {e}"))?;
         let observed = loop {
-            if let Err(error) = checkpoint().and_then(|()| remaining(until).map(|_| ())) {
+            if let Err(error) = checkpoint()
+                .map_err(E::from)
+                .and_then(|()| remaining(until).map(|_| ()).map_err(E::from))
+            {
                 cancelled.store(true, Ordering::Release);
                 guard.agent.clone().shutdown();
                 break Err(error);
@@ -226,7 +310,9 @@ fn owned_with_abort<T: Send>(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         };
-        let result = worker.join().map_err(|_| "Native HTTPS worker failed.")?;
+        let result = worker
+            .join()
+            .map_err(|_| "Native HTTPS worker failed.".to_owned())?;
         observed?;
         checkpoint()?;
         remaining(until)?;
@@ -299,11 +385,6 @@ fn is_network_offline_error(error: &ureq::Error) -> bool {
     }
 }
 
-pub(crate) fn is_offline_message(error: &str) -> bool {
-    error.starts_with(OFFLINE_PREFIX)
-        || error == "Native HTTPS operation exceeded its aggregate allowance."
-}
-
 fn read_error(error: &std::io::Error) -> String {
     if is_network_offline_io(error) {
         format!("{OFFLINE_PREFIX} Native HTTPS read failed: {error}")
@@ -326,7 +407,7 @@ fn call_raw(
     headers: &[(String, String)],
     until: Instant,
     redirects: u32,
-) -> crate::Result<Result<http::Response<Body>, ureq::Error>> {
+) -> TransportResult<Result<http::Response<Body>, ureq::Error>> {
     let mut request = agent
         .get(uri)
         .config()
@@ -337,16 +418,6 @@ fn call_raw(
         request = request.header(name, value);
     }
     Ok(request.call())
-}
-
-fn get(
-    agent: &Agent,
-    uri: &str,
-    headers: &[(String, String)],
-    until: Instant,
-    redirects: u32,
-) -> crate::Result<http::Response<Body>> {
-    call_raw(agent, uri, headers, until, redirects)?.map_err(|e| format_ureq_error(&e))
 }
 
 const MAX_HTTP_RETRIES: usize = 4;
@@ -554,6 +625,7 @@ fn content_length(headers: &BTreeMap<String, String>) -> crate::Result<Option<u6
         .transpose()
 }
 
+#[cfg(test)]
 fn metadata_with(
     agent: &Agent,
     uri: &str,
@@ -562,7 +634,7 @@ fn metadata_with(
     maximum: u64,
     cancelled: &AtomicBool,
 ) -> crate::Result<Response> {
-    metadata_with_redirects(agent, uri, headers, until, maximum, cancelled, 3)
+    metadata_with_redirects(agent, uri, headers, until, maximum, cancelled, 3).map_err(String::from)
 }
 
 fn metadata_with_redirects(
@@ -573,82 +645,26 @@ fn metadata_with_redirects(
     maximum: u64,
     cancelled: &AtomicBool,
     redirects: u32,
-) -> crate::Result<Response> {
-    match metadata_attempt(
-        agent, uri, headers, until, maximum, cancelled, redirects, false,
-    )? {
-        RetryOutcome::Done(response) => Ok(response),
-        RetryOutcome::Retry { error, .. } | RetryOutcome::Fatal(error) => Err(error),
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Single metadata attempt shares framing, size-cap and cancellation checks across retried and unretried paths."
-)]
-fn metadata_attempt(
-    agent: &Agent,
-    uri: &str,
-    headers: &[(String, String)],
-    until: Instant,
-    maximum: u64,
-    cancelled: &AtomicBool,
-    redirects: u32,
-    retry_transient_http: bool,
-) -> crate::Result<RetryOutcome<Response>> {
-    let mut response = match call_raw(agent, uri, headers, until, redirects)? {
-        Ok(response) => response,
-        Err(error) => {
-            let message = format_ureq_error(&error);
-            return Ok(if is_transient_ureq_error(&error) {
-                RetryOutcome::Retry {
-                    error: message,
-                    retry_after: None,
-                }
-            } else {
-                RetryOutcome::Fatal(message)
-            });
-        }
-    };
+) -> TransportResult<Response> {
+    let mut response = call_raw(agent, uri, headers, until, redirects)?
+        .map_err(|error| TransportError::request(&error))?;
     active(until, cancelled)?;
     let status = response.status().as_u16();
     let headers = response_headers(&response)?;
-    if retry_transient_http && is_retryable_http_status(status) {
-        let retry_after = headers
-            .get("retry-after")
-            .and_then(|value| parse_retry_after(value));
-        return Ok(RetryOutcome::Retry {
-            error: format!("Native HTTPS request returned HTTP {status}."),
-            retry_after,
-        });
-    }
     let mut body = Vec::new();
     // Preserve Retry-After and rate-limit headers without consuming error bodies.
     if status == 200 {
         let declared = content_length(&headers)?;
         if declared.is_some_and(|n| n > maximum) {
-            return Ok(RetryOutcome::Fatal(
-                "Update metadata exceeds its byte limit.".into(),
-            ));
+            return Err("Update metadata exceeds its byte limit.".into());
         }
         let mut reader = response.body_mut().as_reader();
         let mut buffer = [0; 16 * 1024];
         loop {
             active(until, cancelled)?;
-            let count = match reader.read(&mut buffer) {
-                Ok(count) => count,
-                Err(error) => {
-                    let message = read_error(&error);
-                    return Ok(if is_transient_io_error(&error) {
-                        RetryOutcome::Retry {
-                            error: message,
-                            retry_after: None,
-                        }
-                    } else {
-                        RetryOutcome::Fatal(message)
-                    });
-                }
-            };
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|error| TransportError::read(&error))?;
             active(until, cancelled)?;
             if count == 0 {
                 break;
@@ -657,31 +673,68 @@ fn metadata_attempt(
                 .map_err(|e| e.to_string())?
                 .saturating_add(u64::try_from(count).map_err(|e| e.to_string())?);
             if next > maximum {
-                return Ok(RetryOutcome::Fatal(
-                    "Update metadata exceeds its byte limit.".into(),
-                ));
+                return Err("Update metadata exceeds its byte limit.".into());
             }
             if declared.is_some_and(|expected| next > expected) {
-                return Ok(RetryOutcome::Fatal(
-                    "Update metadata length differs from Content-Length.".into(),
-                ));
+                return Err("Update metadata length differs from Content-Length.".into());
             }
             body.extend_from_slice(&buffer[..count]);
         }
         if let Some(expected) = declared
             && u64::try_from(body.len()).map_err(|e| e.to_string())? != expected
         {
-            return Ok(RetryOutcome::Retry {
-                error: "Update metadata response ended before Content-Length.".into(),
-                retry_after: None,
-            });
+            return Err(TransportError::new(
+                FailureKind::Truncated,
+                "Update metadata response ended before Content-Length.",
+            ));
         }
     }
-    Ok(RetryOutcome::Done(Response {
+    Ok(Response {
         status,
         headers,
         body,
-    }))
+    })
+}
+
+fn metadata_retry_attempt(
+    agent: Agent,
+    uri: &str,
+    headers: &[(String, String)],
+    until: Instant,
+    maximum: u64,
+    redirects: u32,
+    checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
+) -> RetryOutcome<Response> {
+    match owned_with_abort(
+        agent,
+        until,
+        checkpoint,
+        |agent, cancelled| {
+            metadata_with_redirects(agent, uri, headers, until, maximum, cancelled, redirects)
+        },
+        |response| is_retryable_http_status(response.status),
+    ) {
+        Ok(response) if is_retryable_http_status(response.status) => RetryOutcome::Retry {
+            error: format!("Native HTTPS request returned HTTP {}.", response.status),
+            retry_after: response
+                .headers
+                .get("retry-after")
+                .and_then(|value| parse_retry_after(value)),
+        },
+        Ok(response) => RetryOutcome::Done(response),
+        Err(error)
+            if matches!(
+                error.kind,
+                FailureKind::Offline | FailureKind::Interrupted | FailureKind::Truncated
+            ) =>
+        {
+            RetryOutcome::Retry {
+                error: error.into(),
+                retry_after: None,
+            }
+        }
+        Err(error) => RetryOutcome::Fatal(error.into()),
+    }
 }
 
 pub(crate) fn metadata_with_retry(
@@ -693,18 +746,7 @@ pub(crate) fn metadata_with_retry(
 ) -> crate::Result<Response> {
     validate_uri(uri)?;
     run_with_retry(until, checkpoint, |checkpoint| {
-        match owned_with_abort(
-            agent(),
-            until,
-            checkpoint,
-            |agent, cancelled| {
-                metadata_attempt(agent, uri, headers, until, maximum, cancelled, 3, true)
-            },
-            |outcome| matches!(outcome, RetryOutcome::Retry { .. }),
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => RetryOutcome::Fatal(error),
-        }
+        metadata_retry_attempt(agent(), uri, headers, until, maximum, 3, checkpoint)
     })
 }
 
@@ -713,7 +755,7 @@ pub(crate) fn metadata(
     headers: &[(String, String)],
     timeout: Duration,
     maximum: u64,
-) -> crate::Result<Response> {
+) -> TransportResult<Response> {
     validate_uri(uri)?;
     let until = Instant::now()
         .checked_add(timeout)
@@ -722,7 +764,9 @@ pub(crate) fn metadata(
         agent(),
         until,
         &mut crate::startup_cancel::checkpoint,
-        |agent, cancelled| metadata_with(agent, uri, headers, until, maximum, cancelled),
+        |agent, cancelled| {
+            metadata_with_redirects(agent, uri, headers, until, maximum, cancelled, 3)
+        },
     )
 }
 
@@ -742,6 +786,7 @@ pub(crate) fn metadata_no_redirects(
         &mut crate::startup_cancel::checkpoint,
         |agent, cancelled| metadata_with_redirects(agent, uri, &[], until, maximum, cancelled, 0),
     )
+    .map_err(String::from)
 }
 
 fn response_offset(
@@ -749,7 +794,7 @@ fn response_offset(
     headers: &BTreeMap<String, String>,
     offset: u64,
     bytes: u64,
-) -> crate::Result<u64> {
+) -> TransportResult<u64> {
     if headers
         .get("content-encoding")
         .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
@@ -765,7 +810,12 @@ fn response_offset(
             }
             offset
         }
-        _ => return Err(format!("Pinned download returned HTTP {status}.")),
+        _ => {
+            return Err(TransportError::new(
+                FailureKind::Status(status),
+                format!("Pinned download returned HTTP {status}."),
+            ));
+        }
     };
     if content_length(headers)?.is_some_and(|n| n != bytes - start) {
         return Err("Pinned download Content-Length differs from its locked length.".into());
@@ -786,7 +836,7 @@ fn download_with_mode(
     until: Instant,
     cancelled: &AtomicBool,
     mut on_progress: impl FnMut(u64, u64),
-) -> crate::Result<()> {
+) -> TransportResult<()> {
     let (offset, fresh) = mode;
     if bytes == 0 || offset >= bytes || file.metadata().map_err(|e| e.to_string())?.len() != offset
     {
@@ -814,7 +864,8 @@ fn download_with_mode(
         }
         response
     } else {
-        get(agent, uri, &headers, until, 10)?
+        call_raw(agent, uri, &headers, until, 10)?
+            .map_err(|error| TransportError::request(&error))?
     };
     active(until, cancelled)?;
     let headers = response_headers(&response)?;
@@ -831,7 +882,9 @@ fn download_with_mode(
     let mut reader = response.body_mut().as_reader();
     loop {
         active(until, cancelled)?;
-        let count = reader.read(&mut buffer).map_err(|e| read_error(&e))?;
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|error| TransportError::read(&error))?;
         active(until, cancelled)?;
         if count == 0 {
             break;
@@ -848,7 +901,10 @@ fn download_with_mode(
         on_progress(written, bytes);
     }
     if written != bytes {
-        return Err("Pinned download ended before its locked byte length.".into());
+        return Err(TransportError::new(
+            FailureKind::Truncated,
+            "Pinned download ended before its locked byte length.",
+        ));
     }
     file.sync_all().map_err(|e| e.to_string())?;
     active(until, cancelled)
@@ -862,7 +918,7 @@ pub(crate) fn download(
     until: Instant,
     checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
     on_progress: impl FnMut(u64, u64) + Send,
-) -> crate::Result<()> {
+) -> TransportResult<()> {
     validate_uri(uri)?;
     owned(agent(), until, checkpoint, |agent, cancelled| {
         download_with_mode(
@@ -899,6 +955,7 @@ pub(crate) fn download_fresh(
             |_, _| {},
         )
     })
+    .map_err(String::from)
 }
 
 fn range_expected_len(start: u64, end_inclusive: u64, max_bytes: u64) -> crate::Result<u64> {
@@ -1247,12 +1304,13 @@ mod tests {
 
     #[test]
     fn native_https_loopback_resumes_restarts_and_retains_bounded_partials() -> crate::Result<()> {
-        for (response, expected, success, progress_start) in [
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nworld".as_slice(), b"helloworld".as_slice(), true, Some(5)),
-            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n0123456789", b"0123456789", true, Some(0)),
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 4-8/10\r\nConnection: close\r\n\r\nworld", b"hello", false, None),
-            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"", false, Some(0)),
-            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nwo", b"hellowo", false, Some(5)),
+        for (response, expected, failure, progress_start) in [
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nworld".as_slice(), b"helloworld".as_slice(), None, Some(5)),
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nConnection: close\r\n\r\n0123456789", b"0123456789", None, Some(0)),
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 4-8/10\r\nConnection: close\r\n\r\nworld", b"hello", Some(FailureKind::Fatal), None),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nB\r\n01234567890\r\n0\r\n\r\n", b"", Some(FailureKind::Fatal), Some(0)),
+            (b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nConnection: close\r\n\r\nwo", b"hellowo", Some(FailureKind::Truncated), Some(5)),
+            (b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", b"hello", Some(FailureKind::Status(503)), None),
         ] {
             let mut partial = Partial::new(b"hello")?;
             let mut progress = Vec::new();
@@ -1268,12 +1326,12 @@ mod tests {
                     |written, total| progress.push((written, total)),
                 ))
             })?;
-            assert_eq!(result.is_ok(), success, "{result:?}");
+            assert_eq!(result.as_ref().err().map(|error| error.kind), failure, "{result:?}");
             assert!(request.to_ascii_lowercase().contains("range: bytes=5-"));
             assert_eq!(partial.bytes()?, expected);
             assert_eq!(progress.first().copied(), progress_start.map(|start| (start, 10)));
             assert!(progress.windows(2).all(|pair| pair[0].0 < pair[1].0));
-            if success {
+            if result.is_ok() {
                 assert_eq!(progress.last(), Some(&(10, 10)));
             }
         }
@@ -1440,13 +1498,17 @@ mod tests {
     #[test]
     fn native_https_expired_allowance_never_starts_worker() {
         let started = AtomicBool::new(false);
-        let result = owned(new_agent(true), Instant::now(), &mut || Ok(()), |_, _| {
-            started.store(true, Ordering::Release);
-            Ok(())
-        });
+        let result: TransportResult<()> =
+            owned(new_agent(true), Instant::now(), &mut || Ok(()), |_, _| {
+                started.store(true, Ordering::Release);
+                Ok(())
+            });
         assert_eq!(
             result,
-            Err("Native HTTPS operation exceeded its aggregate allowance.".into())
+            Err(TransportError::new(
+                FailureKind::Deadline,
+                "Native HTTPS operation exceeded its aggregate allowance."
+            ))
         );
         assert!(!started.load(Ordering::Acquire));
     }
@@ -1726,19 +1788,14 @@ mod tests {
             "handshake failed"
         )));
 
-        assert!(is_offline_message(
-            "No internet connection: Native HTTPS request failed: host not found"
-        ));
-        assert!(is_offline_message(
-            "Native HTTPS operation exceeded its aggregate allowance."
-        ));
-        assert!(!is_offline_message(
-            "Native HTTPS request failed: tls handshake failed"
-        ));
-        assert!(!is_offline_message("Native HTTPS operation cancelled."));
-        assert!(!is_offline_message(
-            "GitHub update check failed (HTTP 403). Your installed app is unchanged."
-        ));
+        let host_missing = TransportError::request(&ureq::Error::HostNotFound);
+        assert!(host_missing.is_offline());
+        assert!(String::from(host_missing).starts_with(OFFLINE_PREFIX));
+        assert!(remaining(Instant::now()).is_err_and(|error| error.is_offline()));
+        let tls = TransportError::request(&ureq::Error::Tls("handshake failed"));
+        assert!(!tls.is_offline());
+        let cancelled = active(Instant::now(), &AtomicBool::new(true));
+        assert!(cancelled.is_err_and(|error| !error.is_offline()));
     }
 
     fn sequence_server(
@@ -1890,8 +1947,7 @@ mod tests {
             1
         );
 
-        // metadata_attempt retries 429 and truncated 200, succeeds on valid 200,
-        // and rejects oversize & 404 fatally without retrying.
+        // Retry 429 and truncated 200, succeed on valid 200, and reject oversize.
         let (meta_uri, meta_server) = sequence_server(vec![
             b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nab",
@@ -1902,17 +1958,8 @@ mod tests {
             Duration::from_millis(1),
             until,
             &mut || Ok(()),
-            |checkpoint| match owned_with_abort(
-                new_agent(true),
-                until,
-                checkpoint,
-                |agent, cancelled| {
-                    metadata_attempt(agent, &meta_uri, &[], until, 1024, cancelled, 0, true)
-                },
-                |outcome| matches!(outcome, RetryOutcome::Retry { .. }),
-            ) {
-                Ok(outcome) => outcome,
-                Err(error) => RetryOutcome::Fatal(error),
+            |checkpoint| {
+                metadata_retry_attempt(new_agent(true), &meta_uri, &[], until, 1024, 0, checkpoint)
             },
         )?;
         assert_eq!(meta_res.body, b"{\"ok\":1}");
@@ -1932,17 +1979,8 @@ mod tests {
             Duration::from_millis(1),
             until,
             &mut || Ok(()),
-            |checkpoint| match owned_with_abort(
-                new_agent(true),
-                until,
-                checkpoint,
-                |agent, cancelled| {
-                    metadata_attempt(agent, &over_uri, &[], until, 1024, cancelled, 0, true)
-                },
-                |outcome| matches!(outcome, RetryOutcome::Retry { .. }),
-            ) {
-                Ok(outcome) => outcome,
-                Err(error) => RetryOutcome::Fatal(error),
+            |checkpoint| {
+                metadata_retry_attempt(new_agent(true), &over_uri, &[], until, 1024, 0, checkpoint)
             },
         );
         assert!(over_res.is_err());

@@ -15,6 +15,8 @@ use std::{
 
 use bonsai_artifacts::{is_redirect, validate_external_path};
 
+use crate::https_transfer::{FailureKind, TransportResult};
+
 thread_local! {
     static REPAIR_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -261,60 +263,14 @@ pub(crate) fn receive_repair_observed_with_timeout(
 const MAX_TRANSIENT_DOWNLOAD_RETRIES: usize = 6;
 const MAX_CONSECUTIVE_STALLED_RETRIES: usize = 3;
 
-fn is_transient_download_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("cancelled")
-        || lower.contains("exceeded its aggregate allowance")
-        || lower.contains("not enough free")
-        || lower.contains("disk full")
-        || lower.contains("access is denied")
-        || lower.contains("permission denied")
-        || lower.contains("credential-free")
-        || lower.contains("differs from its locked")
-        || lower.contains("exceeded its locked")
-        || lower.contains("identity content encoding")
-        || lower.contains("duplicate http response header")
-        || lower.contains("invalid ")
-    {
-        return false;
-    }
-    [
-        "timeout:",
-        "timed out",
-        "connection reset",
-        "connection aborted",
-        "connection refused",
-        "connection failed",
-        "host not found",
-        "connect proxy failed",
-        "network unreachable",
-        "host unreachable",
-        "network down",
-        "forcibly closed",
-        "broken pipe",
-        "unexpected eof",
-        "ended before its locked byte length",
-        "could not resolve",
-        "dns",
-        "http 408",
-        "http 429",
-        "http 500",
-        "http 502",
-        "http 503",
-        "http 504",
-        "os error 10050",
-        "os error 10051",
-        "os error 10052",
-        "os error 10053",
-        "os error 10054",
-        "os error 10060",
-        "os error 10064",
-        "os error 10065",
-        "os error 11001",
-        "os error 11002",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+fn is_transient_download_error(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::Offline
+            | FailureKind::Interrupted
+            | FailureKind::Truncated
+            | FailureKind::Status(408 | 429 | 500 | 502 | 503 | 504)
+    )
 }
 
 fn wait_retry_backoff(delay: Duration, until: Instant) -> crate::Result<()> {
@@ -347,7 +303,7 @@ fn transfer_with_retries(
     bytes: u64,
     until: Instant,
     backoff: impl Fn(usize) -> Duration,
-    mut attempt: impl FnMut(&mut File, u64) -> crate::Result<()>,
+    mut attempt: impl FnMut(&mut File, u64) -> TransportResult<()>,
 ) -> crate::Result<()> {
     let mut current_offset = offset;
     let mut total_retries = 0_usize;
@@ -363,12 +319,12 @@ fn transfer_with_retries(
             Ok(()) => return Ok(()),
             Err(error) => {
                 repair_remaining(until)?;
-                if !is_transient_download_error(&error) {
-                    return Err(error);
+                if !is_transient_download_error(error.kind) {
+                    return Err(error.into());
                 }
                 let next_offset = file.metadata().map_err(|err| err.to_string())?.len();
                 if next_offset >= bytes {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 if next_offset > current_offset {
                     consecutive_stalls = 0;
@@ -380,7 +336,7 @@ fn transfer_with_retries(
                 if total_retries > MAX_TRANSIENT_DOWNLOAD_RETRIES
                     || consecutive_stalls > MAX_CONSECUTIVE_STALLED_RETRIES
                 {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 wait_retry_backoff(backoff(consecutive_stalls), until)?;
             }
@@ -1869,28 +1825,24 @@ mod tests {
     #[test]
     fn transient_download_retries_resume_progress_and_stop_on_stalls_or_permanent_errors()
     -> crate::Result<()> {
+        use crate::https_transfer::TransportError;
         use std::io::Write as _;
 
         for transient in [
-            "Native HTTPS request failed: timeout: resolve",
-            "Native HTTPS request failed: timeout: per read",
-            "Native HTTPS request failed: io: connection reset",
-            "No internet connection: Native HTTPS request failed: connection failed",
-            "No internet connection: Native HTTPS request failed: host not found",
-            "Native HTTPS request failed: io: An existing connection was forcibly closed (os error 10054)",
-            "Pinned download ended before its locked byte length.",
-            "Pinned download returned HTTP 503.",
+            FailureKind::Offline,
+            FailureKind::Interrupted,
+            FailureKind::Truncated,
+            FailureKind::Status(429),
+            FailureKind::Status(503),
         ] {
-            assert!(is_transient_download_error(transient), "{transient}");
+            assert!(is_transient_download_error(transient), "{transient:?}");
         }
         for permanent in [
-            "Pinned download returned HTTP 404.",
-            "Native HTTPS operation cancelled.",
-            "Native HTTPS operation exceeded its aggregate allowance.",
-            "Pinned download Content-Length differs from its locked length.",
-            "Not enough free disk space to finish setup.",
+            FailureKind::Status(404),
+            FailureKind::Deadline,
+            FailureKind::Fatal,
         ] {
-            assert!(!is_transient_download_error(permanent), "{permanent}");
+            assert!(!is_transient_download_error(permanent), "{permanent:?}");
         }
 
         let (working, _, partial, _) = recovery_fixture()?;
@@ -1909,7 +1861,7 @@ mod tests {
                 offsets.push(offset);
                 if offset == 0 {
                     file.write_all(b"ri").map_err(|error| error.to_string())?;
-                    Err("Native HTTPS request failed: timeout: per read".into())
+                    Err(TransportError::new(FailureKind::Offline, "Read timed out."))
                 } else {
                     file.write_all(b"ght").map_err(|error| error.to_string())?;
                     Ok(())
@@ -1934,7 +1886,7 @@ mod tests {
             |_| Duration::ZERO,
             |_, _| {
                 attempts += 1;
-                Err("Native HTTPS request failed: timeout: resolve".into())
+                Err(TransportError::new(FailureKind::Offline, "DNS timed out."))
             },
         );
         assert!(stalled.is_err());
@@ -1952,7 +1904,7 @@ mod tests {
             |_| Duration::ZERO,
             |_, _| {
                 permanent_attempts += 1;
-                Err("Pinned download returned HTTP 404.".into())
+                Err(TransportError::new(FailureKind::Status(404), "HTTP 404."))
             },
         );
         assert!(permanent.is_err());
