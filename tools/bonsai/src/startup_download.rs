@@ -143,23 +143,7 @@ pub(crate) fn system_tool(name: &str) -> crate::Result<PathBuf> {
     Ok(path)
 }
 
-fn transfer(
-    uri: &str,
-    partial: &Path,
-    offset: u64,
-    bytes: u64,
-    working: &Path,
-) -> crate::Result<()> {
-    let requested = Instant::now()
-        .checked_add(Duration::from_secs(7_200))
-        .ok_or("Invalid pinned download allowance.")?;
-    let until = REPAIR_DEADLINE.with(|deadline| {
-        deadline
-            .get()
-            .map_or(requested, |outer| outer.min(requested))
-    });
-    transfer_repair_until(uri, partial, offset, bytes, working, until)
-}
+const DEFAULT_DOWNLOAD_ALLOWANCE: Duration = Duration::from_secs(7_200);
 
 /// Downloads a pinned artifact, resuming partial bytes and publishing exclusively.
 pub(crate) fn receive(
@@ -169,7 +153,14 @@ pub(crate) fn receive(
     sha256: &str,
     working: &Path,
 ) -> crate::Result<()> {
-    receive_with(uri, path, bytes, sha256, working, transfer)
+    receive_with_timeout(
+        uri,
+        path,
+        bytes,
+        sha256,
+        working,
+        DEFAULT_DOWNLOAD_ALLOWANCE,
+    )
 }
 
 /// Observable repair phases, emitted only when that work is about to start.
@@ -194,7 +185,16 @@ pub(crate) fn receive_repair_observed(
     working: &Path,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
 ) -> crate::Result<()> {
-    receive_repair_observed_with(uri, path, bytes, sha256, working, transfer, observe)
+    receive_repair_observed_with_timeout(
+        uri,
+        path,
+        bytes,
+        sha256,
+        working,
+        DEFAULT_DOWNLOAD_ALLOWANCE,
+        observe,
+        |_, _| {},
+    )
 }
 
 /// Shares one absolute allowance across cached verification, resume and fresh restart.
@@ -551,10 +551,17 @@ fn repair_file_with_creation(path: &Path, create: bool) -> crate::Result<File> {
     Ok(file)
 }
 
-fn repair_partial_offset(path: &Path, bytes: u64) -> crate::Result<u64> {
+fn partial_offset(path: &Path, bytes: u64, policy: PartialPolicy) -> crate::Result<u64> {
     repair_checkpoint()?;
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !is_redirect(&metadata) => {
+            if policy == PartialPolicy::Immutable {
+                return if metadata.len() > bytes {
+                    Err("Partial artifact exceeds its locked length; bytes are retained.".into())
+                } else {
+                    Ok(metadata.len())
+                };
+            }
             let file = repair_file(path)?;
             let length = file.metadata().map_err(|error| error.to_string())?.len();
             if length > bytes {
@@ -567,7 +574,11 @@ fn repair_partial_offset(path: &Path, bytes: u64) -> crate::Result<u64> {
                 Ok(length)
             }
         }
-        Ok(_) => Err("The partial download is not an ordinary file.".into()),
+        Ok(_) => Err(match policy {
+            PartialPolicy::Immutable => "Partial artifact is not an ordinary file.",
+            PartialPolicy::Repair => "The partial download is not an ordinary file.",
+        }
+        .into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(error.to_string()),
     }
@@ -602,55 +613,94 @@ fn require_repair_disk(partial: &Path, bytes: u64, offset: u64) -> crate::Result
     Ok(())
 }
 
-fn verified_repair_partial(
-    uri: &str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartialPolicy {
+    Immutable,
+    Repair,
+}
+
+fn verified_partial(
     partial: &Path,
     bytes: u64,
     sha256: &str,
-    working: &Path,
-    mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
+    policy: PartialPolicy,
+    mut transfer: impl FnMut(u64) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
-) -> crate::Result<File> {
-    let mut offset = repair_partial_offset(partial, bytes)?;
-    let mut restart_resumed = offset > 0;
+) -> crate::Result<(File, Option<PathBuf>)> {
+    validate_external_path(partial).map_err(|error| error.to_string())?;
+    let mut offset = partial_offset(partial, bytes, policy)?;
+    let mut can_restart = policy == PartialPolicy::Immutable || offset > 0;
+    let mut quarantined: Option<PathBuf> = None;
     loop {
         repair_checkpoint()?;
         if offset < bytes {
-            // Free space already excludes the old file and any resumed bytes.
-            // Publication renames this file, so no full-size copy is needed.
-            require_repair_disk(partial, bytes, offset)?;
+            if policy == PartialPolicy::Repair {
+                // Publication renames this file, so no full-size copy is needed.
+                require_repair_disk(partial, bytes, offset)?;
+            }
             observe(RepairActivity::Downloading { offset })?;
-            transfer(uri, partial, offset, bytes, working).map_err(|error| {
-                format!(
-                    "Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}"
-                )
-            })?;
+            transfer(offset)?;
         }
         observe(RepairActivity::VerifyingDownloaded)?;
-        let mut completed = repair_file(partial)?;
-        if completed
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .len()
-            == bytes
-            && digest_matches(&mut completed, bytes, sha256)?
-        {
-            return Ok(completed);
+        let mut completed = match policy {
+            PartialPolicy::Repair => repair_file(partial)?,
+            PartialPolicy::Immutable => open_locked_artifact(partial)?,
+        };
+        let can_hash = policy == PartialPolicy::Immutable
+            || completed
+                .metadata()
+                .map_err(|error| error.to_string())?
+                .len()
+                == bytes;
+        if can_hash && digest_matches(&mut completed, bytes, sha256)? {
+            return Ok((completed, quarantined));
         }
-        if !restart_resumed {
+        if let Some(quarantine) = &quarantined {
+            return Err(format!(
+                "Fresh artifact SHA-256 differs from its lock; invalid bytes retained at {} and {}.",
+                partial.display(),
+                quarantine.display()
+            ));
+        }
+        if !can_restart {
             return Err(format!(
                 "The downloaded file failed verification. Your existing file was kept. Check the connection and select Retry setup; downloaded bytes remain at {}.",
                 partial.display()
             ));
         }
-        // Resume can expose an old corrupt prefix. Permit one fresh transfer;
-        // a newly downloaded mismatch is never retried in an endless loop.
+        // A resumed prefix can be corrupt. Only one fresh attempt is allowed.
         repair_checkpoint()?;
-        completed.set_len(0).map_err(|error| error.to_string())?;
-        drop(completed);
+        match policy {
+            PartialPolicy::Repair => completed.set_len(0).map_err(|error| error.to_string())?,
+            PartialPolicy::Immutable => {
+                quarantined = Some(quarantine_partial(partial, completed)?);
+            }
+        }
         offset = 0;
-        restart_resumed = false;
+        can_restart = false;
     }
+}
+
+fn quarantine_partial(partial: &Path, completed: File) -> crate::Result<PathBuf> {
+    let quarantine = partial.with_file_name(format!(
+        ".bonsai-invalid-download-{}",
+        crate::startup_process::unique()
+    ));
+    validate_external_path(partial).map_err(|error| error.to_string())?;
+    validate_external_path(&quarantine).map_err(|error| error.to_string())?;
+    // Link exclusively while the checked read handle still denies writes.
+    // A crash before unlinking only leaves another safe evidence alias.
+    repair_checkpoint()?;
+    fs::hard_link(partial, &quarantine)
+        .map_err(|error| format!("Cannot preserve invalid download bytes: {error}"))?;
+    drop(completed);
+    fs::remove_file(partial).map_err(|error| {
+        format!(
+            "Cannot restart partial download; invalid bytes retained at {}: {error}",
+            quarantine.display()
+        )
+    })?;
+    Ok(quarantine)
 }
 
 fn publish_repair(file: &File, partial: &Path, path: &Path) -> crate::Result<()> {
@@ -715,7 +765,7 @@ fn receive_repair_observed_with(
     bytes: u64,
     sha256: &str,
     working: &Path,
-    transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
+    mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
 ) -> crate::Result<()> {
     let (_parents, _guard, partial) = prepare_receive(
@@ -733,9 +783,20 @@ fn receive_repair_observed_with(
         CachedArtifact::Invalid(file) => Some(file),
         CachedArtifact::Missing => None,
     };
-    validate_external_path(&partial).map_err(|error| error.to_string())?;
-    let completed =
-        verified_repair_partial(uri, &partial, bytes, sha256, working, transfer, observe)?;
+    let (completed, _) = verified_partial(
+        &partial,
+        bytes,
+        sha256,
+        PartialPolicy::Repair,
+        |offset| {
+            transfer(uri, &partial, offset, bytes, working).map_err(|error| {
+                format!(
+                    "Setup could not finish the download. Check the internet connection, free disk space and folder permissions, then select Retry setup. Partial downloads resume automatically. {error}"
+                )
+            })
+        },
+        observe,
+    )?;
     observe(RepairActivity::Publishing)?;
     // Windows denies replacing an open read-locked original. The verified new
     // handle and all destination ancestors remain owned during publication.
@@ -780,54 +841,14 @@ fn receive_with(
         verify(path, bytes, sha256)?;
         return remove_redundant_download(&partial);
     }
-    validate_external_path(&partial).map_err(|error| error.to_string())?;
-    let mut offset = match fs::symlink_metadata(&partial) {
-        Ok(metadata) if metadata.is_file() && !is_redirect(&metadata) => metadata.len(),
-        Ok(_) => return Err("Partial artifact is not an ordinary file.".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error.to_string()),
-    };
-    if offset > bytes {
-        return Err("Partial artifact exceeds its locked length; bytes are retained.".into());
-    }
-    let mut quarantined: Option<PathBuf> = None;
-    let completed = loop {
-        repair_checkpoint()?;
-        if offset < bytes {
-            transfer(uri, &partial, offset, bytes, working)?;
-        }
-        let mut completed = open_locked_artifact(&partial)?;
-        if digest_matches(&mut completed, bytes, sha256)? {
-            break completed;
-        }
-        if let Some(quarantined) = &quarantined {
-            return Err(format!(
-                "Fresh artifact SHA-256 differs from its lock; invalid bytes retained at {} and {}.",
-                partial.display(),
-                quarantined.display()
-            ));
-        }
-        let quarantine = partial.with_file_name(format!(
-            ".bonsai-invalid-download-{}",
-            crate::startup_process::unique()
-        ));
-        validate_external_path(&partial).map_err(|error| error.to_string())?;
-        validate_external_path(&quarantine).map_err(|error| error.to_string())?;
-        // Link exclusively while the checked read handle still denies writes.
-        // A crash before unlinking only leaves another safe evidence alias.
-        repair_checkpoint()?;
-        fs::hard_link(&partial, &quarantine)
-            .map_err(|error| format!("Cannot preserve invalid download bytes: {error}"))?;
-        drop(completed);
-        fs::remove_file(&partial).map_err(|error| {
-            format!(
-                "Cannot restart partial download; invalid bytes retained at {}: {error}",
-                quarantine.display()
-            )
-        })?;
-        quarantined = Some(quarantine);
-        offset = 0;
-    };
+    let (completed, quarantined) = verified_partial(
+        &partial,
+        bytes,
+        sha256,
+        PartialPolicy::Immutable,
+        |offset| transfer(uri, &partial, offset, bytes, working),
+        &mut |_| Ok(()),
+    )?;
     repair_checkpoint()?;
     match fs::hard_link(&partial, path) {
         Ok(()) => {}
