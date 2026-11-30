@@ -177,6 +177,9 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
   stored/deflated package compatibility, malformed compression and expansion limits.
+  Qualify direct publication of a verified bundle extraction stage, final-path
+  verification, launcher-prefix identity on cache reuse, concurrent extraction
+  and tampered-version rejection. Measure cold bundle launch to first frame on X1.
   Verify no separately installed VC runtime or TTS inference DLL is required.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
   automatic model/adapter/runtime setup, interruption/resume, corruption repair,
@@ -259,7 +262,10 @@ adoption decisions without displacing native daily-use acceptance.
   and exact tokenizer limits, including a current turn that cannot fit by itself.
   Verify Standard, Auto-continue and Extra effort, including bounded continuation
   window reductions, direct answers after incomplete plans, and retained complete
-  drafts after empty reviews. Confirm Stop during admission, preservation of
+  drafts after empty reviews. Verify retained context estimates against a full
+  history scan across continuation appends, compaction and history drops. Include
+  Unicode reasoning, images and system instructions, with matched-power X1
+  request preparation observations. Confirm Stop during admission, preservation of
   the current prompt and active memory, and incomplete or ambiguous disconnects
   without automatic replay. Cover stalled uploads and terminal framing, broker
   exit during prefill, acknowledged reset after stalled client delivery, and
@@ -385,6 +391,9 @@ adoption decisions without displacing native daily-use acceptance.
   font changes, including one oversized selectable message and deferred layouts.
   Exercise retained plain-source blocks during unavailable or size-limited
   Markdown formatting, including split CRLF, active Find and parser recovery.
+  Qualify retained layouts across Markdown parser revisions with shared settled
+  parts, changed tails, image numbering, buffered raw paragraphs and Find or
+  style changes. Measure X1 streaming frame work with matched power.
   Verify the single-pass Find segment lookup across mapped text, unmapped
   text and images, with unchanged underline, anchor and queued-scroll results.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
@@ -647,10 +656,10 @@ adoption decisions without displacing native daily-use acceptance.
   `CausalTransConv1d` gather GEMM + 3-stage `ConvNeXtBlock`, 4x Estrin `SnakeBeta` +
   parallel copy/residual, `speech-asr` Conv2d stem & lazy `PreparedBatch`, and
   `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
-  paired TTS GQA value-row tile with ARM64 and fallback bit parity, including
-  signed zero and uneven tails. Qualify reused stochastic weights and
-  cumulative draw boundaries against the captured sampler controls. Qualify the
-  single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
+  paired TTS GQA key-score and value-row tiles with ARM64 and fallback bit parity,
+  including score maxima, signed zero and uneven tails. Qualify reused stochastic
+  weights and cumulative draw boundaries against the captured sampler controls.
+  Qualify the single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
   paths and channel-parallel dispatch. Verify warm Base TTS assistant-role
   projection reuse, including exact token keys, boundary-token misses, prompt
   parity and cancellation. In the Rust ASR qualification graph, verify mapped
