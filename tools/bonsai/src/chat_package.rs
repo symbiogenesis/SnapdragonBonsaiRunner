@@ -452,10 +452,10 @@ fn checked(directory: &Path, manifest_sha256: &str) -> crate::Result<Value> {
     }))
 }
 
-fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
-    let Value::Object(mut options) = options else {
-        return Err("Installed launch options must be an object.".into());
-    };
+/// Rejects any option outside the installed-package launch allowlist.
+pub(crate) fn check_launch_option_names(
+    options: &serde_json::Map<String, Value>,
+) -> crate::Result<()> {
     for name in options.keys() {
         if !matches!(
             name.as_str(),
@@ -489,6 +489,14 @@ fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
             return Err(format!("Unsupported installed launch option: {name}"));
         }
     }
+    Ok(())
+}
+
+fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
+    let Value::Object(mut options) = options else {
+        return Err("Installed launch options must be an object.".into());
+    };
+    check_launch_option_names(&options)?;
     if options.get("NativeEngine").and_then(Value::as_bool) == Some(false) {
         return Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into());
     }

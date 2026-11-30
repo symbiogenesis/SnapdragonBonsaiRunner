@@ -223,39 +223,7 @@ pub fn installed_chat(arguments: &[OsString]) -> crate::Result<Value> {
         return Err("Installation directory must be expanded and absolute.".into());
     }
     let mut options = chat_options(arguments)?;
-    for key in options.keys() {
-        if !matches!(
-            key.as_str(),
-            "DataDirectory"
-                | "NoSpeechModels"
-                | "NoTts"
-                | "NoDaisyRoseLora"
-                | "NoMmproj"
-                | "NariqVariant"
-                | "Bonsai25Variant"
-                | "NativeEngine"
-                | "RequireBrokerPipe"
-                | "NativeRowWorkers"
-                | "PromptReuse"
-                | "PromptReuseCheckpoints"
-                | "PromptReuseCheckpointBytes"
-                | "KvCache"
-                | "CpuPrefillTokens"
-                | "CpuPrefillGdn"
-                | "SpecType"
-                | "DraftMax"
-                | "CpuFamily"
-                | "Placement"
-                | "TtsQuantization"
-                | "TtsThreads"
-                | "FrontendPort"
-                | "BackendPort"
-                | "CanaryPort"
-                | "TtsPort"
-        ) {
-            return Err(format!("Unsupported installed launch option: {key}"));
-        }
-    }
+    crate::chat_package::check_launch_option_names(&options)?;
     if !options.contains_key("DataDirectory") {
         let data = crate::data_dir::default_data_directory()
             .map_err(|_| "Supply --data-directory or set LOCALAPPDATA.".to_owned())?;
