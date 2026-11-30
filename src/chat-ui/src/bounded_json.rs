@@ -7,13 +7,6 @@
 
 use std::io::{self, Write};
 
-pub(crate) fn to_vec(
-    value: &(impl serde::Serialize + ?Sized),
-    limit: usize,
-) -> Result<Vec<u8>, serde_json::Error> {
-    to_vec_with_capacity(value, limit, 0)
-}
-
 pub(crate) fn to_vec_with_capacity(
     value: &(impl serde::Serialize + ?Sized),
     limit: usize,
@@ -103,17 +96,22 @@ mod tests {
         for text in ["", "Plain text", "雨 🌱", "\0\n\t\\\""] {
             let value = serde_json::json!({"text": text, "values": [true, false, null]});
             let expected = serde_json::to_vec(&value)?;
-            let exact = to_vec(&value, expected.len())?;
-            assert_eq!(exact, expected);
-            assert!(exact.capacity() <= expected.len());
-            assert_eq!(to_vec(&value, expected.len() + 1)?, expected);
-            for limit in [0, expected.len() - 1] {
+            for initial_capacity in [0, expected.len()] {
+                let exact = to_vec_with_capacity(&value, expected.len(), initial_capacity)?;
+                assert_eq!(exact, expected);
+                assert!(exact.capacity() <= expected.len());
                 assert_eq!(
-                    to_vec(&value, limit)
-                        .err()
-                        .and_then(|error| error.io_error_kind()),
-                    Some(io::ErrorKind::FileTooLarge)
+                    to_vec_with_capacity(&value, expected.len() + 1, initial_capacity)?,
+                    expected
                 );
+                for limit in [0, expected.len() - 1] {
+                    assert_eq!(
+                        to_vec_with_capacity(&value, limit, initial_capacity)
+                            .err()
+                            .and_then(|error| error.io_error_kind()),
+                        Some(io::ErrorKind::FileTooLarge)
+                    );
+                }
             }
         }
         Ok(())
@@ -133,7 +131,7 @@ mod tests {
         let visited = AtomicUsize::new(0);
         let values: [_; 100] = std::array::from_fn(|_| Observed(&visited));
         assert_eq!(
-            to_vec(&values.as_slice(), 128)
+            to_vec_with_capacity(&values.as_slice(), 128, 0)
                 .err()
                 .and_then(|error| error.io_error_kind()),
             Some(io::ErrorKind::FileTooLarge)
