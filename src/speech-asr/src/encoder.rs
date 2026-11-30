@@ -469,20 +469,6 @@ impl Encoder {
         })
     }
 
-    /// Compute frontend features and every encoder row for one bounded clip.
-    ///
-    /// # Errors
-    /// Returns frontend validation/cancellation errors or [`Self::encode`] errors.
-    pub fn encode_pcm(
-        &self,
-        frontend: &Frontend,
-        pcm: &[f32],
-        cancel: &mut impl FnMut() -> bool,
-    ) -> io::Result<Encoded> {
-        let mel = frontend.compute_with_threads(pcm, self.threads, &mut *cancel)?;
-        self.encode(&mel, cancel)
-    }
-
     /// Encode a complete bin-major normalized mel matrix from the Rust frontend.
     ///
     /// # Errors
@@ -502,7 +488,7 @@ impl Encoder {
     /// Encode bin-major features under the already admitted model geometry.
     ///
     /// This low-level entry point also admits miniature mathematical controls;
-    /// production callers use [`Self::encode_pcm`] with the matching frontend.
+    /// production callers use [`Self::encode`] with the matching frontend.
     ///
     /// # Errors
     /// Has the same bounded transactional output contract as [`Self::encode`].

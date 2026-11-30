@@ -138,7 +138,7 @@ kernel-three stride-two convolutions, independently padded chunks, channel/frequ
 flattening, per-chunk positional sinusoids, ragged-tail trimming, full bidirectional
 attention, biased layer normalization/GELU FFNs and the decoder-width output head.
 Its GGUF loader rejects different frontend metadata and preserves checkpoint
-window/filterbank tensors. `encode_pcm` consumes the Rust frontend directly.
+window/filterbank tensors. `encode` consumes Rust frontend mel spectrograms directly.
 The `rust_asr_encoder_` controls cover hand-calculated convolution edges, GELU,
 normalization, bidirectional attention, sinusoidal positions and complete chunk-tail
 output, including failure/cancellation replay. The F16-operand/F32-sum convolution,

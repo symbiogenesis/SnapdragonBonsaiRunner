@@ -334,13 +334,6 @@ impl Projection {
     }
 
     /// Admit `Q6_K` super-blocks (`210` bytes per `256` elements).
-    ///
-    /// # Errors
-    /// Rejects misaligned dimensions, incomplete blocks, wrong byte length or nonfinite half scales.
-    pub fn q6_k(input: usize, output: usize, data: Vec<u8>) -> io::Result<Self> {
-        Self::q6_k_bytes(input, output, WeightBytes::Owned(data))
-    }
-
     pub(super) fn q6_k_bytes(input: usize, output: usize, data: WeightBytes) -> io::Result<Self> {
         Self::admit_quant::<210>(
             input,
