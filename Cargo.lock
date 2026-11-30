@@ -552,8 +552,8 @@ dependencies = [
 name = "bonsai-ci"
 version = "0.3.19"
 dependencies = [
- "bonsai-artifacts",
  "bonsai-native-hash",
+ "bonsai-windows-credentials",
  "bonsai-windows-process",
  "hex",
  "serde",

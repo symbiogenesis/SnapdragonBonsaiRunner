@@ -8,12 +8,13 @@ use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bonsai_artifacts::{hash_reader, is_redirect, validate_external_path};
+use bonsai_native_hash::hash_reader;
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use serde_json::{Value, json};
 
 use super::{Check, Options, Package};
 use crate::Result;
+use crate::impact::workspace::is_link;
 
 const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONSOLE_LOG_BYTES: u64 = 12 * 1024;
@@ -319,14 +320,15 @@ fn format_step_summary(report: &Value) -> String {
     out
 }
 
-fn validate_external_output_path(path: &Path) -> Result<()> {
-    validate_external_path(path).map_err(|error| error.to_string())
+pub(super) fn validate_external_output_path(path: &Path) -> Result<()> {
+    bonsai_windows_credentials::validate_external_path_creatable(path)
+        .map_err(|_| "Artifact storage could not be opened safely.".into())
 }
 
 fn retain_cargo_timing(directory: &Path, destination: &Path) -> Result<Option<Value>> {
     match fs::symlink_metadata(directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Ok(metadata) if metadata.is_dir() && !is_redirect(&metadata) => {}
+        Ok(metadata) if metadata.is_dir() && !is_link(&metadata) => {}
         _ => return Err("Cargo timing output is not a regular directory.".into()),
     }
     validate_external_output_path(directory)?;
@@ -349,7 +351,7 @@ fn retain_cargo_timing(directory: &Path, destination: &Path) -> Result<Option<Va
         };
         let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
         if !metadata.is_file()
-            || is_redirect(&metadata)
+            || is_link(&metadata)
             || !(1..=64 * 1024 * 1024).contains(&metadata.len())
         {
             return Err("Cargo timing report is absent, redirected, empty or oversized.".into());
@@ -411,6 +413,7 @@ fn file_sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
     hash_reader(&mut file, length, &mut vec![0; 65536], &mut || Ok(()))
+        .map(hex::encode)
         .map_err(|error| error.to_string())
 }
 

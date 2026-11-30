@@ -302,8 +302,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
         fs,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    bonsai_artifacts::validate_external_path(&request.target_directory)
-        .map_err(|e| e.to_string())?;
+    super::execute::validate_external_output_path(&request.target_directory)?;
     if std::env::consts::ARCH != "aarch64" || !request.root.join("Cargo.toml").is_file() {
         return Err(
             "Native regression execution requires Windows ARM64 and a source workspace.".into(),

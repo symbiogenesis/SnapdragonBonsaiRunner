@@ -39,7 +39,7 @@ github-api = ["dep:ureq"]
 # Windows uses Schannel and system trust through Rust bindings, avoiding a bundled
 # root set or an additional C/assembly compiler for the native ARM64 CI command.
 [target.'cfg(windows)'.dependencies]
-bonsai-artifacts.workspace = true
+bonsai-windows-credentials.workspace = true
 bonsai-windows-process.workspace = true
 ureq = { workspace = true, features = ["native-tls-no-default"], optional = true }
 
