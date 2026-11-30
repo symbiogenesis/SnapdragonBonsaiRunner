@@ -1,8 +1,8 @@
 //! Hosted preparation and one original-budget native sandbox fixture sequence.
 
 use super::{
-    FILES, TOOLCHAIN, Workload, inventory, package_identity, remaining_fit, selected_artifacts,
-    text, vulkan_instance_access,
+    FILES, MXC_SDK_VERSION, TOOLCHAIN, Workload, inventory, package_identity, remaining_fit,
+    selected_artifacts, text, vulkan_instance_access,
 };
 use serde_json::{Value, json};
 use std::{
@@ -174,7 +174,7 @@ fn locked_mxc(repository: &Path, evidence: &Path) -> crate::Result<()> {
         .filter(|package| package["name"] == "mxc-sdk")
         .map(|package| package["version"].clone())
         .collect::<Vec<_>>();
-    if versions.as_slice() != [json!("1.0.1")] {
+    if versions.as_slice() != [json!(MXC_SDK_VERSION)] {
         return Err("Sandbox locked MXC dependency identity differs.".into());
     }
     clean_capture(evidence, "metadata")
@@ -293,7 +293,7 @@ fn prepare(request: &Value) -> crate::Result<Value> {
             let (bytes, hash) = digest(&path)?;
             files.push(json!({"Name":name,"Bytes":bytes,"Sha256":hash}));
         }
-        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":env("GITHUB_SHA")?,"RunId":env("GITHUB_RUN_ID")?,"RunAttempt":env("GITHUB_RUN_ATTEMPT")?,"Toolchain":TOOLCHAIN,"MxcVersion":"1.0.1","Files":files,"Workload":workload.name(),"Cases":workload.cases(),"ModelExecuted":false});
+        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":env("GITHUB_SHA")?,"RunId":env("GITHUB_RUN_ID")?,"RunAttempt":env("GITHUB_RUN_ATTEMPT")?,"Toolchain":TOOLCHAIN,"MxcVersion":MXC_SDK_VERSION,"Files":files,"Workload":workload.name(),"Cases":workload.cases(),"ModelExecuted":false});
         package_identity(
             &receipt,
             &env("GITHUB_SHA")?,

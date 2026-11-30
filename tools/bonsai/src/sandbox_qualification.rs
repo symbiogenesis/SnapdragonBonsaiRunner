@@ -46,6 +46,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+const MXC_SDK_VERSION: &str = "1.1.0";
 // Fixed controls contain different numbers of ten-second native waits. Keep
 // their conservative remaining estimates attached to the original case order.
 const CASE_SECONDS: &[u64] = &[45, 25, 15, 15, 50, 30];
@@ -248,7 +249,7 @@ fn package_identity(
         || receipt["RunAttempt"] != attempt
         || receipt["Toolchain"] != TOOLCHAIN
         || receipt["ModelExecuted"] != false
-        || receipt["MxcVersion"] != "1.0.1"
+        || receipt["MxcVersion"] != MXC_SDK_VERSION
         // Legacy schema-1 packages omit Workload and retain only the original
         // six authority controls. They can never authorize the log workload.
         || Workload::select(receipt.get("Workload"))? != workload
@@ -398,10 +399,11 @@ mod tests {
             .iter()
             .map(|name| json!({"Name":name,"Bytes":1,"Sha256":"b".repeat(64)}))
             .collect::<Vec<_>>();
-        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":"1.0.1","Cases":CASES,"Files":files});
+        let receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":MXC_SDK_VERSION,"Cases":CASES,"Files":files});
         package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::Authority)?;
         for (field, value) in [
             ("RunId", json!("124")),
+            ("MxcVersion", json!("1.0.1")),
             ("Cases", json!([])),
             ("ModelExecuted", json!(0)),
             ("Files", json!([])),
@@ -464,7 +466,7 @@ mod tests {
             .iter()
             .map(|name| json!({"Name":name,"Bytes":1,"Sha256":"b".repeat(64)}))
             .collect::<Vec<_>>();
-        let mut receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":"1.0.1","Workload":"log-capture-v1","Cases":LOG_CASES,"Files":files});
+        let mut receipt = json!({"SchemaVersion":1,"Kind":"native-sandbox-prebuilt-package","Revision":"a".repeat(40),"RunId":"123","RunAttempt":"1","Toolchain":TOOLCHAIN,"ModelExecuted":false,"MxcVersion":MXC_SDK_VERSION,"Workload":"log-capture-v1","Cases":LOG_CASES,"Files":files});
         package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::LogCapture)?;
         assert!(
             package_identity(&receipt, &"a".repeat(40), "123", "1", Workload::Authority).is_err()
