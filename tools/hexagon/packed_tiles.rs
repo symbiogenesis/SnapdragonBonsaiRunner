@@ -4,7 +4,9 @@
 //! A separately reviewed/signed kernel must implement this exact protocol before
 //! native integration. No device buffer or asynchronous ownership is represented.
 
-use super::{Error, PQ2_BYTES, Plan, Q8K_BYTES, finite, half, packed_sum, prepare_q8k, zeroed};
+use super::{
+    Error, PQ2_BYTES, Plan, Q8K_BYTES, aligned, finite, half, packed_sum, prepare_q8k, zeroed,
+};
 
 const HEADER_BYTES: usize = 64;
 const MAGIC: &[u8; 8] = b"PQ2Q8K01";
@@ -22,7 +24,52 @@ pub struct TileWireLedger {
     pub total_payload_transfer_bytes: usize,
 }
 
+/// Incremental storage for a two-slot packed transfer control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaOverlapLedger {
+    /// One aligned VTCM slot containing both weights and prepared activations.
+    pub vtcm_slot_bytes: usize,
+    /// Both live VTCM slots and the single ordered reduction workspace.
+    pub vtcm_bytes: usize,
+    /// Both aligned host payload mappings, including the application headers.
+    pub mapped_staging_bytes: usize,
+}
+
 impl Plan {
+    /// Bound storage for preissuing the complete next tile while computing the current one.
+    ///
+    /// Supply the remaining VTCM and mapping budgets after charging all other
+    /// resources, and the selected route's host mapping granularity in bytes.
+    /// The VTCM layout uses the packed control's 64-byte alignment. This models
+    /// storage for a proposed route and does not admit any signed operation.
+    pub fn dma_overlap_ledger(
+        self,
+        remaining_vtcm_bytes: usize,
+        remaining_mapping_bytes: usize,
+        host_mapping_alignment: usize,
+    ) -> Result<DmaOverlapLedger, Error> {
+        if self.wire_ledger().tile_count < 2 || !host_mapping_alignment.is_power_of_two() {
+            return Err(Error::Extent);
+        }
+        let vtcm_slot_bytes =
+            aligned(self.ledger().cpu_weight_stage_bytes) + aligned(self.tile_q8k * Q8K_BYTES);
+        let vtcm_bytes = 2 * vtcm_slot_bytes + aligned(self.tile_rows * size_of::<f32>());
+        let mapped_staging_bytes = self
+            .wire_ledger()
+            .maximum_payload_bytes
+            .checked_next_multiple_of(host_mapping_alignment)
+            .and_then(|bytes| bytes.checked_mul(2))
+            .ok_or(Error::Capacity)?;
+        if vtcm_bytes > remaining_vtcm_bytes || mapped_staging_bytes > remaining_mapping_bytes {
+            return Err(Error::Capacity);
+        }
+        Ok(DmaOverlapLedger {
+            vtcm_slot_bytes,
+            vtcm_bytes,
+            mapped_staging_bytes,
+        })
+    }
+
     /// Application wire bounds; session, mapping, DMA and RPC costs are additional.
     #[must_use]
     pub fn wire_ledger(self) -> TileWireLedger {
@@ -332,6 +379,35 @@ fn validate_activations(blocks: &[[u8; Q8K_BYTES]]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dma_preissue_requires_two_complete_slots_with_independent_limits() -> Result<(), Error> {
+        let plan = Plan::new(5120, 17408, 32, 4, 18_752)?;
+        let ledger = plan.dma_overlap_ledger(19_968, 24_576, 4096)?;
+        assert_eq!(ledger.vtcm_slot_bytes, 9_920);
+        assert_eq!(ledger.vtcm_bytes, 19_968);
+        assert_eq!(ledger.mapped_staging_bytes, 24_576);
+        for (vtcm, mapped, alignment) in [
+            (19_967, 24_576, 4096),
+            (19_968, 24_575, 4096),
+            (usize::MAX, usize::MAX, 1_usize << (usize::BITS - 1)),
+        ] {
+            assert_eq!(
+                plan.dma_overlap_ledger(vtcm, mapped, alignment),
+                Err(Error::Capacity)
+            );
+        }
+        assert_eq!(
+            plan.dma_overlap_ledger(19_968, 24_576, 3),
+            Err(Error::Extent)
+        );
+        let one_tile = Plan::new(256, 1, 1, 1, 4096)?;
+        assert_eq!(
+            one_tile.dma_overlap_ledger(4096, 8192, 4096),
+            Err(Error::Extent)
+        );
+        Ok(())
+    }
 
     fn weights(plan: Plan) -> Vec<u8> {
         let mut weights = vec![0; plan.ledger().packed_weight_bytes];

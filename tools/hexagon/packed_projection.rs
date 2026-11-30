@@ -14,7 +14,7 @@ const PQ2_BYTES: usize = 34;
 const Q8K_BYTES: usize = 292;
 
 mod packed_tiles;
-pub use packed_tiles::{TileReceiver, TileSource, TileWireLedger};
+pub use packed_tiles::{DmaOverlapLedger, TileReceiver, TileSource, TileWireLedger};
 mod q2_integer;
 pub use q2_integer::{GuardedQ2Inputs, reduce_original_block};
 mod q2_projection;

@@ -163,6 +163,27 @@ The session owner separately authenticates artifact/sign/input identity, kernel
 signature, geometry, mappings and resources. CPU corruption/sequence/cancellation
 controls do not establish device completion or asynchronous buffer ownership.
 
+### DMA overlap preparation
+
+The offline `Plan::dma_overlap_ledger` bounds two complete transfer slots. Each
+VTCM slot reserves aligned packed weights and prepared activations. Reduction
+storage is shared because tiles are still consumed in the original FMA order.
+For the 32-row, four-group control, this requires 19,968 VTCM bytes and 24,576
+mapped host bytes at a 4 KiB mapping granularity. The mapping calculation charges
+both payload headers and rounds each slot separately. The session supplies both
+actual remaining budgets after reserving descriptors, queues, persistent arenas
+and other resources. A one-tile projection has no next transfer to overlap.
+
+Run the signed screen after placement is established. Compare serial transfer
+and next-tile preissue at the same tile geometry, worker count, inputs and
+arithmetic. Fence each read, slot reuse and output publication. Require late
+cancellation/failure to suppress publication and hold in-use storage through
+terminal completion or supervised exit. Record per-arm effective VTCM and mapping,
+DMA wait and complete-request cost, and require adapter and complete-state parity
+under NPU-3 through NPU-5 and `#43`. Use separate numerical screens for W8A8,
+FP16 exception paths and online FWHT. [Upstream DMA pipeline](https://github.com/ggml-org/llama.cpp/pull/32582),
+[upstream transform candidate](https://github.com/ggml-org/llama.cpp/pull/33347).
+
 ## Actual artifact extraction candidate
 
 [`packed_artifact.rs`](packed_artifact.rs) is a narrow Rust export tool using
