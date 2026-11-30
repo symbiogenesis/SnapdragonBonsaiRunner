@@ -1166,6 +1166,22 @@ pub fn dot_f16_pair_f32_finite(q0: &[f32], q1: &[f32], k_f16: &[u16]) -> (f32, f
     crate::native::quant_q8::dot_f16_pair_f32_finite(q0, q1, k_f16)
 }
 
+/// Scores two queries against strided, validated finite binary16 key rows
+/// and returns the maximum score per query. Each row uses the same reduction
+/// as [`dot_f16_pair_f32_finite`] before scaling. The first key row starts at
+/// offset zero and both score slices define the row count. Invalid geometry
+/// leaves scores untouched and returns two negative infinities.
+#[must_use]
+pub fn score_f16_pair_f32_rows_finite(
+    queries: [&[f32]; 2],
+    keys: &[u16],
+    stride: usize,
+    scale: f32,
+    scores: [&mut [f32]; 2],
+) -> [f32; 2] {
+    crate::native::quant_q8::score_f16_pair_f32_rows_finite(queries, keys, stride, scale, scores)
+}
+
 /// Accumulates `out0 += w0 * v` and `out1 += w1 * v` from a shared load-validated finite `binary16`
 /// value vector `v_f16`, skipping per-iteration non-finite lane guards (`0-ULP` vs `axpy_f16_pair_f32`).
 pub fn axpy_f16_pair_f32_finite(
@@ -2957,6 +2973,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn f16_pair_strided_key_tiles_preserve_score_and_maximum_bits() {
+        let half = [
+            0_u16, 0x8000, 1, 0x8001, 0x3555, 0x3c00, 0xbc00, 0x7bff, 0xfbff,
+        ];
+        let scale = 0.083_f32;
+        for width in [1_usize, 7, 8, 13, 64, 128, 129] {
+            let queries = [0.19_f32, -0.37].map(|factor| {
+                (0..width)
+                    .map(|i| {
+                        let col = f32::from(u16::try_from(i).unwrap_or(0));
+                        (col * factor).sin() * factor
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let query_slices = [&queries[0][..], &queries[1][..]];
+            for rows in [1_usize, 2, 3, 4, 9, 33] {
+                let stride = width + 13;
+                let offset = 5;
+                let keys: Vec<_> = (0..offset + (rows - 1) * stride + width)
+                    .map(|i| half[(i * 5 + i / stride) % half.len()])
+                    .collect();
+                let keys = &keys[offset..];
+                let mut scores0 = vec![f32::NAN; rows];
+                let mut scores1 = vec![f32::NAN; rows];
+                let maxima = score_f16_pair_f32_rows_finite(
+                    query_slices,
+                    keys,
+                    stride,
+                    scale,
+                    [&mut scores0, &mut scores1],
+                );
+                let mut expected_maxima = [f32::NEG_INFINITY; 2];
+                for row in 0..rows {
+                    let start = row * stride;
+                    let (d0, d1) = dot_f16_pair_f32_finite(
+                        query_slices[0],
+                        query_slices[1],
+                        &keys[start..start + width],
+                    );
+                    for (head, (actual, expected)) in [scores0[row], scores1[row]]
+                        .into_iter()
+                        .zip([d0 * scale, d1 * scale])
+                        .enumerate()
+                    {
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "head={head} width={width} rows={rows} row={row}"
+                        );
+                        if expected > expected_maxima[head] {
+                            expected_maxima[head] = expected;
+                        }
+                    }
+                }
+                assert_eq!(maxima.map(f32::to_bits), expected_maxima.map(f32::to_bits));
+            }
+        }
+
+        let mut scores0 = [-0.0_f32; 2];
+        let mut scores1 = [0.25_f32; 2];
+        let query = &[1.0_f32; 2];
+        let maxima = score_f16_pair_f32_rows_finite(
+            [query, query],
+            &[0x3c00; 4],
+            3,
+            scale,
+            [&mut scores0, &mut scores1],
+        );
+        assert_eq!(maxima.map(f32::to_bits), [f32::NEG_INFINITY.to_bits(); 2]);
+        assert_eq!(scores0.map(f32::to_bits), [(-0.0_f32).to_bits(); 2]);
+        assert_eq!(scores1.map(f32::to_bits), [0.25_f32.to_bits(); 2]);
     }
 
     #[test]

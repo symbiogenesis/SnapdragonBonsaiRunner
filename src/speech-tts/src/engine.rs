@@ -4822,27 +4822,18 @@ fn attend_kv_group_range_f16(
             let qh_base = kvh * 2;
             let q0 = &q[qh_base * head_dim..(qh_base + 1) * head_dim];
             let q1 = &q[(qh_base + 1) * head_dim..(qh_base + 2) * head_dim];
-            let mut max_0 = f32::NEG_INFINITY;
-            let mut max_1 = f32::NEG_INFINITY;
-            for t in 0..total_seq {
-                let k_bits =
-                    &kv.k[t * kv_stride + kv_head_off..t * kv_stride + kv_head_off + head_dim];
-                let (d0, d1) =
-                    bonsai_windows_process::quant_kernels::dot_f16_pair_f32_finite(q0, q1, k_bits);
-                let s0 = d0 * scale;
-                let s1 = d1 * scale;
-                scores[t] = s0;
-                scores[total_seq + t] = s1;
-                if s0 > max_0 {
-                    max_0 = s0;
-                }
-                if s1 > max_1 {
-                    max_1 = s1;
-                }
-            }
+            let (scores0, scores1) = scores[..2 * total_seq].split_at_mut(total_seq);
+            let [max_0, max_1] =
+                bonsai_windows_process::quant_kernels::score_f16_pair_f32_rows_finite(
+                    [q0, q1],
+                    &kv.k[kv_head_off..],
+                    kv_stride,
+                    scale,
+                    [scores0, scores1],
+                );
             let (inv_0, inv_1) = dispatch!(level, simd => (
-                softmax_row_simd(simd, &mut scores[..total_seq], max_0),
-                softmax_row_simd(simd, &mut scores[total_seq..2 * total_seq], max_1),
+                softmax_row_simd(simd, scores0, max_0),
+                softmax_row_simd(simd, scores1, max_1),
             ));
             let local_qh0 = local_kvh * 2;
             let (out_0, out_1) =
@@ -4850,7 +4841,7 @@ fn attend_kv_group_range_f16(
             bonsai_windows_process::quant_kernels::axpy_f16_pair_f32_rows_finite(
                 &kv.v[kv_head_off..],
                 kv_stride,
-                [&scores[..total_seq], &scores[total_seq..2 * total_seq]],
+                [scores0, scores1],
                 [inv_0, inv_1],
                 out_0,
                 out_1,
