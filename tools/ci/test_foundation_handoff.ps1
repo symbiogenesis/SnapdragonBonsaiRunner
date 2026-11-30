@@ -56,10 +56,22 @@ $cases=[ordered]@{
  }
  missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: checked-tools`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
  every_package_has_one_owning_lane={
-    $registry=[IO.File]::ReadAllText((Join-Path $repository 'config/rust-packages.json')) | ConvertFrom-Json -AsHashtable; $owned=@()
+    $registry=[IO.File]::ReadAllText((Join-Path $repository 'config/rust-packages.json')) | ConvertFrom-Json -AsHashtable
+    $workspaceNames=if ($registry.Contains('Packages')) { $registry.Packages.Name } else {
+        $rootManifest=[IO.File]::ReadAllText((Join-Path $repository 'Cargo.toml'))
+        $members=[regex]::Match($rootManifest,'(?s)\[workspace\].*?\bmembers\s*=\s*\[([^\]]*)\]')
+        Assert-Ci $members.Success 'Missing workspace members'
+        foreach ($member in [regex]::Matches($members.Groups[1].Value,'"([^"]+)"')) {
+            $path=Join-Path $repository ($member.Groups[1].Value + '/Cargo.toml')
+            $package=[regex]::Match([IO.File]::ReadAllText($path),'(?m)^name\s*=\s*"([^"]+)"')
+            Assert-Ci $package.Success "Missing Cargo package name in $path"
+            $package.Groups[1].Value
+        }
+    }
+    $owned=@()
     foreach ($name in @('maintenance','checked-tools')) {
         Assert-Ci ($jobs[$name] -cmatch '(?m)^          packages: ''(\[.*\])''$'); $packages=@(ConvertFrom-Json $Matches[1]); $group=$config.groups[$(if ($name -ceq 'checked-tools') { 'tools' } else { 'maintenance' })]
-        $expected=if ($group.packages.Count -eq 1 -and $group.packages[0] -ceq '*') { @($registry.Packages.Name | Where-Object { $_ -cnotin $group.exclude_packages }) } else { @($group.packages) }
+        $expected=if ($group.packages.Count -eq 1 -and $group.packages[0] -ceq '*') { @($workspaceNames | Where-Object { $_ -cnotin $group.exclude_packages }) } else { @($group.packages) }
         Assert-CiSet $packages $expected; $owned+=$packages
     }
     Assert-CiEqual $owned.Count @($owned | Sort-Object -Unique).Count; Assert-CiSet $owned @('bonsai-artifacts','bonsai-audio','bonsai-cpu-policy','bonsai-windows-process','bonsai-windows-credentials','bonsai-ci','bonsai-tools')

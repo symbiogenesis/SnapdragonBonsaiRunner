@@ -153,12 +153,30 @@ function Invoke-ToolsEnvironmentFixture([object[]]$Scenarios) {
         return ,$result
     } finally { foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) { if (-not $original.ContainsKey($name)) { [Environment]::SetEnvironmentVariable($name,[NullString]::Value) } }; foreach ($name in $original.Keys) { Restore-CacheEnvironment $name $original[$name] }; Remove-CiScratch $scratch }
 }
+# Historical outgoing snapshots still carry and validate the old YAML path lists.
+$laneActionPath=Join-Path $repository '.github/actions/check-rust/action.yml'
+$laneAction=if ([IO.File]::Exists($laneActionPath)) { [IO.File]::ReadAllText($laneActionPath) } else { '' }
+$usesGraphCache=$laneAction.Contains('steps.packages.outputs.lane-input-id')
 $cases=[ordered]@{
  lane_dependency_and_embedded_closures_hashed={
+    if ($usesGraphCache) {
+        $steps=Get-CiActionSteps $laneAction
+        Assert-Ci ($steps["Select this lane's affected registered crates"].Contains('rust-select --root $env:GITHUB_WORKSPACE --cache-inputs'))
+        $restore=$steps["Reuse locked Cargo downloads and this lane's build artifacts"]
+        Assert-Ci ($restore.Contains('steps.packages.outputs.cargo-input-id'))
+        Assert-Ci ($restore.Contains('steps.packages.outputs.lane-input-id'))
+        Assert-Ci (-not $restore.Contains('hashFiles('))
+        return
+    }
     $lanes=@{ui=@('src/chat-ui');core=@('src/broker','src/speech-service');asr=@('src/speech-asr');tts=@('src/speech-tts');tools=@('tools/bonsai');maintenance=@('tools/bonsai','tools/ci','src/audio','src/artifacts','src/cpu-policy','src/windows-process','src/windows-credentials')}
     foreach ($lane in $lanes.Keys) { $files=@(Get-RequiredToolsFiles $repository $lanes[$lane]); Assert-CiEqual @(Get-UncoveredToolsFiles $files @(Get-LaneCachePatterns $lane)) @() }
  }
  lane_audio_and_external_source_omissions_detected={
+    if ($usesGraphCache) {
+        # The compiled lane-cache dependency and missing-input controls own this verdict.
+        Assert-Ci ($laneAction.Contains('steps.packages.outputs.lane-input-id'))
+        return
+    }
     foreach ($lane in @('ui','core','asr','tts','tools','maintenance')) {
         $patterns=@(Get-LaneCachePatterns $lane); $path='src/audio/src/lib.rs'
         Assert-CiEqual @(Get-UncoveredToolsFiles @($path) $patterns) @()

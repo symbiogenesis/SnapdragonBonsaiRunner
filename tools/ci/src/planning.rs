@@ -88,7 +88,7 @@ fn resolve_inputs(
     inputs
 }
 
-fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
+pub(super) fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)

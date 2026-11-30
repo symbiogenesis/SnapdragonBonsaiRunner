@@ -325,8 +325,9 @@ upstream verification remain distinct from offline startup/syntax checks.
 dispatch, skipping root-Markdown/`docs/`-only pushes. Its [Rust planner](../tools/ci/README.md)
 reads [impact routing](../.github/ci/impact.json), selects changed packages plus
 transitive workspace consumers, and requires every selected lane/app group to
-pass. Only planned skips are accepted. The [package registry](../config/rust-packages.json)
-contains application packages, not upstream runtime catalogs.
+pass. Only planned skips are accepted. [Cargo workspace membership](../Cargo.toml)
+defines the package inventory. [Feature overrides](../config/rust-packages.json)
+record exceptions to the default checks.
 
 | Group | Coverage |
 | --- | --- |

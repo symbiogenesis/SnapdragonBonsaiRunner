@@ -589,10 +589,11 @@ legacy TTS targets also stay hosted. Device budgets and admission remain unchang
 ## Native Rust checks
 
 `rust-select` validates `AFFECTED_PACKAGES` and `LANE_PACKAGES` JSON arrays
-against `config/rust-packages.json` and writes their intersection in registry
-order to `BROKER_PACKAGES` in `GITHUB_ENV`. It validates `RUST_LANE` and writes
-`has-packages` to `GITHUB_OUTPUT`. Empty intersections stay empty; unknown
-packages fail before checking anything.
+against the Cargo workspace and writes their intersection to `BROKER_PACKAGES`
+in `GITHUB_ENV`. It validates `RUST_LANE` and writes `has-packages` to
+`GITHUB_OUTPUT`. Empty intersections stay empty and unknown packages fail.
+`config/rust-packages.json` records feature overrides. Historical tips with an
+explicit package registry retain their original validation.
 
 `rust-plan` prints the exact Cargo commands without executing them.
 `rust-check` executes the same plan on Windows using owned Jobs. Both accept
@@ -670,6 +671,11 @@ production input, including audio, speech model locks, the diagnostic
 manifest, launcher icon and notices. Its exact executable and incremental target
 keys share the same source/build-environment identity. Exact executable caches have
 no fallback keys; restored Cargo targets still require fresh build/check commands.
+The shared Rust lanes use `rust-select --cache-inputs` to key compiler
+snapshots on tracked Cargo inputs and the
+lane's transitive workspace dependency files. Shared and external package
+inputs are declared in [impact policy](../../.github/ci/impact.json). One source
+identity serves build and check snapshots, which keep distinct keys.
 The shared Rust lanes restore and save compiler caches separately. A failed
 analyzer or test can retain compiler outputs after owned cleanup, so its repair
 can reuse dependency builds. Cancelled runs and failed cache restores do not
