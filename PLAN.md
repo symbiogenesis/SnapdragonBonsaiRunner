@@ -33,6 +33,104 @@ records candidate sources, overlap and reuse limits. Its references are not
 installed dependencies or qualified improvements; the scoped tasks below own
 adoption decisions without displacing native daily-use acceptance.
 
+## Immediate next steps from upstream research
+
+Start with the CPU wait comparison design and R3 fault fixtures. Prepare the
+other candidates as their prerequisites clear. Existing publication, daily-use
+and backend acceptance gates apply. Use prebuilt source-bound helpers for
+owner-device work. Predeclare the aggregate allowance for setup, all arms,
+power observations, teardown and evidence retention. Record power before and
+after the workload and each comparison arm. Require matched power for
+performance qualification and retain losing outcomes.
+
+1. [ ] **Compare contention-aware CPU worker waits.** Hold worker count, graph,
+   model, cache and adapter fixed. Compare the current spin-then-park policy
+   with an earlier bounded park on X1 and X2, both quiet and under representative
+   speech/UI contention. Measure throughput, p95 token gaps, Stop latency and
+   idle CPU. Verify wakeup, shutdown and complete-state parity before changing the
+   default. Attribute shared task-claim overhead before changing task granularity.
+   If projection bandwidth is limiting, compare current `PRFM` against disabled
+   prefetch with identical arithmetic under `#24`'s existing screen. [CPU kernels](#cpu-kernels),
+   [llm.asm wait policy](https://github.com/alesha-pro/llm.asm/commit/66c4ed50addcb0c090539305ff7f2d3ae48a274c),
+   [AArch64 wait and prefetch results](https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md),
+   [vLLM Arm synchronization](https://github.com/vllm-project/vllm-project.github.io/blob/main/_posts/2026-07-29-optimizing-vllm-on-arm-cpus.md#synchronization-at-high-core-counts).
+2. [ ] **Export exact prefix checkpoints inside prefill tiles.** Attribute the
+   current split-and-resume cost at latest-prefix and sparse checkpoint stops.
+   After the existing reuse and tiled-prefill gates, prototype export where a stop
+   cuts a useful tile. Publish only after every recurrent layer's GDN state, full
+   convolution window and matching KV are complete at the same token boundary.
+   Preserve state-only interior stops and the split path as a fallback. Check
+   restored state and continuation logits against fresh recomputation. Compare
+   prefill/TTFT and retained backing allocation bytes, including convolution
+   window copies, against split-and-resume. [Runtime and correctness](#runtime-and-correctness),
+   [vLLM #60050](https://github.com/vllm-project/vllm/pull/60050),
+   [Ollama #19913](https://github.com/ollama/ollama/pull/19913),
+   [Ollama #19881](https://github.com/ollama/ollama/pull/19881).
+3. [ ] **Add transactional restore and cache-hit regressions under R3.** For
+   paired target/draft restore, fail the draft restore after the target restore
+   succeeds. Require the previous checkpoint bytes and committed state to
+   survive without partial publication. Delay the final Adreno/Hexagon
+   transfer and inject cancellation or failure before completion. Require
+   consuming work to wait and revoked buffers to stay owned until terminal
+   completion or supervised exit. For supported reasoning and tool-history
+   edits, compare actual rendered token IDs before admitting reuse and check
+   reused continuation logits and full KV/GDN/convolution state against fresh
+   computation. Attribute empty-state and closed-state copy traffic on reuse
+   and session switches before removing any copies. [Runtime and correctness](#runtime-and-correctness),
+   [llama.cpp #32828](https://github.com/ggml-org/llama.cpp/pull/32828),
+   [SGLang #44220](https://github.com/sgl-project/sglang/pull/44220),
+   [llm.asm #12](https://github.com/alesha-pro/llm.asm/issues/12),
+   [LiteRT-LM #4406](https://github.com/google-ai-edge/LiteRT-LM/issues/4406).
+4. [ ] **Choose short suffix verifier widths by full-cycle cost.** After
+   fixed-width sampled verification and folded replay pass parity, extend the
+   existing break-even gate with acceptance through each position and measured
+   proposal, verification, replay and flush costs. Compare bounded adaptive
+   widths against fixed widths and serial decode at short and long contexts, on
+   adapter-free creative prose and DaisyRose coding/copying separately. Verify
+   exact sampler/RNG progression, complete state, Stop and checkpoint behavior
+   before enablement. Keep learned-drafter work behind compatible weights and
+   separate qualification. [Speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating),
+   [vLLM #60339](https://github.com/vllm-project/vllm/pull/60339).
+5. [ ] **Overlap Hexagon DMA with unchanged arithmetic.** After supported
+   signed execution and placement are established, screen preissued next-tile
+   transfers within the actual VTCM and mapping limits of the selected X1/X2
+   route. Use bounded staging buffers and explicit completion before consuming
+   a tile, reusing storage or publishing state. Verify complete-state and
+   adapter parity, teardown and whole-request benefit under NPU-3 through NPU-5
+   and `#42`–`#43`. Treat W8A8, hybrid FP16 exception paths and online FWHT as
+   separate numerical candidates with long-context retrieval and continuation
+   gates. [Hexagon NPU](#hexagon-npu),
+   [llama.cpp #32582](https://github.com/ggml-org/llama.cpp/pull/32582),
+   [llama.cpp #33347](https://github.com/ggml-org/llama.cpp/pull/33347).
+6. [ ] **Reuse Adreno K/V tiles across verifier queries.** After the native
+   Vulkan and sampled-verifier gates, prototype sharing a loaded tile across
+   2–8 query rows and up to Bonsai's six query heads per KV head if K/V traffic
+   limits performance. Preserve causal masks, current-token F32 and binary16
+   probability rounding. Control split count and reduction order in comparisons
+   with `#40`, then check sampled parity and complete-cycle latency independently
+   on X1-85 and X2-90. Consider short-block packed projections under `#24` and
+   `#39` only if projection remains a measured cost after the existing paths.
+   [Adreno Vulkan](#adreno-vulkan),
+   [llama.cpp #30190](https://github.com/ggml-org/llama.cpp/pull/30190),
+   [llama.cpp #31694](https://github.com/ggml-org/llama.cpp/pull/31694).
+7. [ ] **Measure usable warm KV headroom after M1/M2.** Compare conservative
+   charges with cold-load and warmed Job commit and physical memory under reuse,
+   divergence, Stop and Retry. Keep hard limits and workspace, checkpoint and
+   rollback margins. If material headroom remains, evaluate address-space
+   reservation with incremental commit within the fixed per-launch context cap.
+   Measure usable capacity and p95 complete-request latency under pressure
+   before changing launch admission. [Native context expansion](#native-context-expansion-roadmap),
+   [vLLM #56492](https://github.com/vllm-project/vllm/pull/56492).
+8. [ ] **Screen K4/V2 for a low-RAM profile.** After K1, K4/V3 and the scoped
+   long-context K4/V4 gates, test affine 2-bit values with the existing K4 keys
+   only if measured V-cache storage still limits useful context. Compare with
+   native K4/V4 and K4/V3 at the same occupied context and charge scales,
+   scratch, checkpoint peaks and total Job commit. Require held-out retrieval,
+   instructions and prose, adapter and complete-state restore, and end-to-end
+   latency on X1/X2. Keep codec identity explicit. [Native context expansion](#native-context-expansion-roadmap),
+   [PrismML llama.cpp #428](https://github.com/PrismML-Eng/llama.cpp/pull/428),
+   [llama.cpp draft #33243](https://github.com/ggml-org/llama.cpp/pull/33243).
+
 ## Publication and qualification prerequisites
 
 - [ ] **L1 — Qualify the Rust/PowerShell tooling migration.** Have the owner
@@ -542,6 +640,7 @@ adoption decisions without displacing native daily-use acceptance.
   speculation and accelerator path to its own independent logits, KV/GDN/conv,
   sampler, restore, adapter and resource assertions under
   [qualification reuse](docs/validation.md#reusing-qualification-controls).
+  Include the [restore, transfer and rendered-token regressions](#immediate-next-steps-from-upstream-research).
 - [ ] Use batch-one attribution to select allocation/copy work. Qualify existing
   reset checkpoints, top-20/finite-logit checks, adapter/attention changes,
   immutable logits and BPE/special parsing under the
@@ -571,10 +670,12 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify the batched verifier and sampled suffix on Bonsai 2.5: per-position
   logits, sampler/RNG progression, checkpoint admission, accepted-prefix
   restoration, EOS/Stop/failure and complete-cycle benefit.
-- [ ] After a useful verifier, screen short suffix chains, then a compatible
-  published Bonsai DFlash2 drafter, then bounded adaptive length. Charge target
-  features, shared embeddings/head, adapters/tokenizers, both models and rejected
-  work under [speculation contracts](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
+- [ ] After a useful verifier, screen short suffix chains and bounded adaptive
+  suffix length under the [immediate steps](#immediate-next-steps-from-upstream-research).
+  Screen a published Bonsai DFlash2 drafter separately when compatible weights
+  are available. Charge target features, shared embeddings/head,
+  adapters/tokenizers, both models and rejected work under
+  [speculation contracts](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
 - [ ] Qualify folded accepted-prefix GDN/conv replay, moving suffix cursor and
   adaptive break-even gating under the
   [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating).
@@ -1786,10 +1887,12 @@ Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
   cold transcoding, streamlined `PQ2` packing, and `4 MiB` buffered fail-closed
   SHA-256 `SB2HQ2C1` arena cache I/O;
   physical NPU device qualification remains open.)
-- [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Gate under an
-  explicit separate numerical profile (HMX FP16 intermediates do not preserve the
-  FP32 GDN contract) with a small-token CPU/HVX fallback and a `T15` Crouzeix
-  numerical-range error certificate (`docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity`)
+- [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
+  arithmetic-preserving DMA overlap first under the
+  [immediate steps](#immediate-next-steps-from-upstream-research). Gate HMX FP16
+  GDN intermediates under a separate numerical profile with a small-token
+  CPU/HVX fallback. Require a `T15` Crouzeix
+  [numerical-range error certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
   for any truncated-Neumann chunkwise approximation.
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
