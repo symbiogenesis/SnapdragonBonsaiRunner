@@ -973,6 +973,7 @@ fn parse_gguf_header(
                 t.name
             ));
         };
+        // Polonius lets a hit lend the pair while a miss reborrows the map to insert.
         let pair = match by_base.get_mut(base) {
             Some(pair) => pair,
             None => by_base.entry(base.to_owned()).or_default(),
