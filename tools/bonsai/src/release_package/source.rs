@@ -239,7 +239,11 @@ fn github(arguments: &Value) -> Result<Value> {
     serde_json::from_str(&invoke("gh.exe", arguments, 180, false, &json!({}))?)
         .map_err(|error| error.to_string())
 }
-fn upstream<'a>(section: &Value, cache: &'a mut BTreeMap<String, String>) -> Result<&'a str> {
+fn upstream<'a>(
+    section: &Value,
+    cache: &'a mut BTreeMap<String, String>,
+    mut github: impl FnMut(&Value) -> Result<Value>,
+) -> Result<&'a str> {
     let identity = crate::release_tool::run(
         &json!({"operation":"notice-provenance","directory":section["directory"],"repository":section["repository"],"packageName":section["packageName"],"packageVersion":section["packageVersion"]}),
     )?;
@@ -317,7 +321,7 @@ pub(super) fn notices(repository: &Path, output: &Path) -> Result<Value> {
         )
         .map_err(|error| error.to_string())?;
         let content = if section["upstreamRequired"] == true {
-            upstream(section, &mut cache)?
+            upstream(section, &mut cache, github)?
         } else {
             section["text"].as_str().ok_or("Missing notice text.")?
         };
@@ -331,6 +335,118 @@ pub(super) fn notices(repository: &Path, output: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest as _, Sha256};
+
+    #[test]
+    fn upstream_notices_bind_exact_endpoints_bytes_rendering_and_cache() -> Result<()> {
+        const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const BLOB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const EGUI_ARCHIVE: &str = "7c0b40402271e8d40cda69f87cf3c2617c2e4382";
+        const EGUI_REVIEWED: &str = "841a328ba2dd8f6996beb7189ebb7fc00e668a2a";
+        const NOTICE: &str =
+            "Copyright Example contributors\nPermission is hereby granted. Unicode-β";
+
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-NoticeFixture-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let record = root.join(".cargo_vcs_info.json");
+        let write_provenance = |revision: &str| {
+            fs::write(&record, json!({"git": {"sha1": revision}}).to_string())
+                .map_err(|error| error.to_string())
+        };
+        write_provenance(COMMIT)?;
+        let tree = json!({"tree": [
+            {"path": "LICENSE-MIT", "type": "blob", "mode": "100644", "sha": BLOB, "size": NOTICE.len()}
+        ]});
+        let blob = json!({
+            "sha": BLOB, "encoding": "base64", "size": NOTICE.len(), "content": STANDARD.encode(NOTICE)
+        });
+        let digest = hex::encode(Sha256::digest(NOTICE));
+        let example_tree = json!(["api", format!("repos/example/library/git/trees/{COMMIT}")]);
+        let example_blob = json!(["api", format!("repos/example/library/git/blobs/{BLOB}")]);
+        let egui_tree = json!(["api", format!("repos/emilk/egui/git/trees/{EGUI_REVIEWED}")]);
+        let egui_archive_tree =
+            json!(["api", format!("repos/emilk/egui/git/trees/{EGUI_ARCHIVE}")]);
+        let egui_blob = json!(["api", format!("repos/emilk/egui/git/blobs/{BLOB}")]);
+        let mut calls = Vec::new();
+        let mut fetch = |arguments: &Value| {
+            calls.push(arguments.clone());
+            if [&example_tree, &egui_tree, &egui_archive_tree].contains(&arguments) {
+                Ok(tree.clone())
+            } else if [&example_blob, &egui_blob].contains(&arguments) {
+                Ok(blob.clone())
+            } else {
+                Err(format!("Unexpected upstream notice request: {arguments}"))
+            }
+        };
+        let mut cache = BTreeMap::new();
+        let mut section =
+            json!({"directory": root, "repository": "https://github.com/example/library"});
+        let expected = format!(
+            "\n--- https://github.com/example/library/blob/{COMMIT}/LICENSE-MIT sha256={digest} ---\n{NOTICE}\n\n"
+        );
+        assert_eq!(upstream(&section, &mut cache, &mut fetch)?, expected);
+        section["repository"] = json!("https://github.com/example/library.git");
+        assert_eq!(upstream(&section, &mut cache, &mut fetch)?, expected);
+        section["repository"] = json!("https://untrusted.example/library");
+        assert_eq!(
+            upstream(&section, &mut cache, &mut fetch).err().as_deref(),
+            Some("Missing notices require reviewed GitHub repository provenance.")
+        );
+        section["repository"] = json!("https://github.com/example/library");
+        let mut changed_blob = blob.clone();
+        changed_blob["sha"] = json!("c".repeat(40));
+        let mut fresh = BTreeMap::new();
+        let rejected = upstream(&section, &mut fresh, |arguments| {
+            if *arguments == example_tree {
+                Ok(tree.clone())
+            } else if *arguments == example_blob {
+                Ok(changed_blob.clone())
+            } else {
+                Err(format!("Unexpected upstream notice request: {arguments}"))
+            }
+        });
+        assert_eq!(
+            rejected.err().as_deref(),
+            Some("Upstream notice identity changed.")
+        );
+        assert!(fresh.is_empty());
+
+        write_provenance(EGUI_ARCHIVE)?;
+        section = json!({
+            "directory": root, "repository": "https://github.com/emilk/egui/tree/main/crates/egui-wgpu",
+            "packageName": "egui-wgpu", "packageVersion": "0.37.0"
+        });
+        let expected = format!(
+            "Archive source commit: {EGUI_ARCHIVE}. Shared license material: reviewed 0.37.0 release commit {EGUI_REVIEWED}.\n\n--- https://github.com/emilk/egui/blob/{EGUI_REVIEWED}/LICENSE-MIT sha256={digest} ---\n{NOTICE}\n\n"
+        );
+        assert_eq!(upstream(&section, &mut cache, &mut fetch)?, expected);
+        section["packageVersion"] = json!("0.36.0");
+        let ordinary = format!(
+            "\n--- https://github.com/emilk/egui/blob/{EGUI_ARCHIVE}/LICENSE-MIT sha256={digest} ---\n{NOTICE}\n\n"
+        );
+        assert_eq!(upstream(&section, &mut cache, &mut fetch)?, ordinary);
+        section["packageVersion"] = json!("0.37.0");
+        section["packageName"] = json!("unreviewed");
+        assert_eq!(upstream(&section, &mut cache, &mut fetch)?, ordinary);
+        assert_eq!(
+            calls,
+            [
+                example_tree,
+                example_blob,
+                egui_tree,
+                egui_blob.clone(),
+                egui_archive_tree,
+                egui_blob
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn source_build_derives_workspace_version_and_preserves_cache_selection_once() -> Result<()> {
         for mode in ["default", "environment", "explicit"] {

@@ -11,7 +11,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 . (Join-Path $PSScriptRoot '../../scripts/release/Release-Common.ps1')
-. (Join-Path $PSScriptRoot '../../scripts/release/Release-Assets.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/release/Release-Publication.ps1')
 $RepositoryRoot = Resolve-ReleasePath $RepositoryRoot
 $AssetDirectory = Resolve-ReleasePath $AssetDirectory
