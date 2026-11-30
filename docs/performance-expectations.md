@@ -47,10 +47,11 @@ work; they are not qualified baselines or performance promises.
   `PQ2_0`) achieves this bound exactly, and Swift's `32.76154%` zero rate falls
   below BITCOS's `37.5%` break-even: `0%` lossless independent-block headroom
   remains past `PTQ1_0`.
-- **Startup byte-verification floor ([Mapping and startup](swift-memory.md#mapping-and-startup)):**
-  Runner forbids trusting cached digests or timestamps without hashing file bytes on
-  launch, setting lossless floors at `1×` cold NVMe sequential throughput and `1×`
-  warm multicore hardware `SHA256` RAM bandwidth.
+- **Startup byte-verification floor.** The broker hashes the locked model bytes.
+  Prism independently hashes the file it opens before loading tensors. The
+  private pipe's section attestation carries startup metadata. Charge elapsed
+  verification for both processes to cold and warm startup observations.
+  See [mapping and startup](swift-memory.md#mapping-and-startup).
 
 ### Serving baseline versus remaining levers
 
@@ -59,7 +60,7 @@ work; they are not qualified baselines or performance promises.
 | **Decode (`tok/s`)** | [Automatic PQ2/PTQ1 selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations), batch-1, eight CPU row workers on X1 and X2 and four when the host family is unknown | Qualifying worker counts, `SDOT` and 16-row tiles (`#23`), `ciot` T2P, fused GDN (`#27`), explicit `PTQ1_0` (`P2`–`P5`), and composite Hexagon `native-q2` with Adreno (`NPU-1`–`NPU-8`) | Tiled verification (`--spec-type suffix` / `--draft-max 1..=8`, `#30`–`#34` `SuffixDrafter`), a compatible learned drafter (`#35`), and `W8` FFN omission |
 | **Uncached `TTFT`** | Desktop uses 16-token CPU prefill with `wy-f32` GDN. Direct broker launches select tiled prefill explicitly. | Qualifying the desktop prefill profile, selecting a tile size using matched X1 complete-request timings, and measuring broker-pipe transfer independently | Signed `N > 1` Hexagon HMX matrix solver with pipelined DMA and chunkwise GDN (`#41`, `#42`), plus long-context `TokenGate` (`W8.3`) |
 | **Multi-turn `TTFT`** | Desktop uses `--prompt-reuse prompt-end-and-latest`. Direct broker launches select reuse explicitly. | Qualifying `--prompt-reuse latest` and sparse checkpoints (`<= 8` slots) across edited and switched branches | Combined prefix checkpoint hit and tiled HMX tail ingestion |
-| **Model preparation** | Runner overlaps `16 MiB` mapped prefetch hints with ordered, cancellable `4 MiB` CNG SHA-256 updates and sends the verified section to Prism over the broker pipe | Qualifying nonblocking prefetch and exact digest continuity, explicit `PTQ1_0` with fewer bytes to verify, digest-bound cached Hexagon arenas (`"SB2HQ2C1"`), and conditional staging/direct I/O (`#16`/`#17`) | Whole-file byte verification sets the startup floor |
+| **Model preparation** | Runner overlaps `16 MiB` mapped prefetch hints with ordered, cancellable `4 MiB` CNG SHA-256 updates. The broker can send verified section descriptors over the pipe, and Prism verifies its own locked file. | Qualifying nonblocking prefetch and exact digest continuity in both verifiers, explicit `PTQ1_0` with fewer bytes to verify, digest-bound cached Hexagon arenas (`"SB2HQ2C1"`), and conditional staging/direct I/O (`#16`/`#17`) | Whole-file byte verification sets the startup floor |
 | **Base RAM & admission** | `calibrated-cow` default admission (`--admission-policy calibrated-cow`, mapped-weight Job-commit credit + split private/working-set Job limits), `0.1.34` `MappedSlice` GGUF + `release_executor_resident_host_weights` | Full M1–M3 Job-commit parity & physical-RAM watchdog calibration, `PTQ1_0` (`-1.173 GiB`) | `W8.2` selective unloading of omitted Hadamard FFN groups (`~590–725 MiB` net after rank-16 recovery factors) |
 | **Context (`tokens / GiB`)** | Dev `K4/V4` (`34,016` B/tok, charging `2×` full KV copies; `~4.0×` denser than `FP16`); `physical_cow_footprint_bytes` telemetry implemented in Runner `main` | Qualifying `K1` for production, `K4/V3` (`29,920` B/tok), and append-only CoW sealed-page KV admission (`live_kv_copies: 2 -> 1 + mutable tail`, up to `~4.1 GiB` physical saving at 256K) | Heterogeneous layer precision (`U3`), calibrated K-mean centering (`#21`), MLA (16 GQA layers) or `TokenGate` (`W8.3`) |
 | **Speech (`TTS` / `ASR`)** | `Q8` CPU baseline (`S3` `SDOT`/`I8MM`, `F16` KV, `MappedFile`, spin-park pool, `1->2->4->8` codec ramp, & `bonsai-audio` BS.1770-4 loudness helper in source) | Qualifying `S1`–`S3` Tier-2 CPU/streaming paths, warm `Voice` retention and Hexagon native `Q8` transport | `Q4` Talker weights and conditional ternary Talker profile |

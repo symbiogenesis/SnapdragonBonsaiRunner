@@ -482,10 +482,10 @@ NPU payloads supplies that guarantee; their separate gates remain in PLAN.
 
 ### Mapping and startup
 
-Runner's contained native launch hashes every model byte once and passes a
-verified read-only section to the pinned Rust runtime over the authenticated
-broker pipe. A path-only runtime independently verifies the bytes it opens.
-Each launch verifies file contents with retained read-only handles. Runner
+Runner's contained native launch hashes every model byte and retains read-only
+handles. The authenticated broker pipe can send metadata for an inherited
+read-only section. The pinned Prism loader opens and independently verifies the
+locked file it uses to load tensors. Runner
 maps files from `4 MiB`, with buffered fallback for smaller or unmappable
 inputs. For files from `64 MiB`, one scoped worker calls `PrefetchVirtualMemory`
 on the next `16 MiB` window while the caller updates a single ordered CNG
@@ -503,10 +503,11 @@ Successful launches still verify the complete model and retain the same handles
 for section inheritance.
 
 In `prism-inference` `main` (pending release repin and X1/X2 device qualification),
-`bonsai-gguf` and `bonsai-native-hash` likewise map `>= 4 MiB` GGUF files zero-copy
-(`MappedSlice`) with `16 MiB` `PrefetchVirtualMemory`, `4 MiB` chunked CNG
-SHA-256, and up to 8-worker parallel tensor payload validation. Hashing, census and export
-use bounded buffers.
+`bonsai-gguf` and `bonsai-native-hash` map `>= 4 MiB` GGUF files zero-copy
+(`MappedSlice`), hash them with ordered `4 MiB` CNG SHA-256 updates and validate tensor
+payloads using up to eight workers. The candidate issues distinct `16 MiB` read-ahead
+hints and offers one pending next window on files from `64 MiB`. Hashing, census
+and export use bounded buffers.
 
 The publisher [loader](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/src/llama-model-loader.cpp)
 can map eligible CPU tensors directly; other buffer types may copy them. Its
@@ -518,7 +519,7 @@ storage; no current CLI switch exposes that choice.
 The startup, handle-inheritance and `#18` work retain hosted CI and measured
 cold/warm load or memory-commit gates in [PLAN.md](../PLAN.md#memory-loading-and-approximate-cache).
 
-- **Single-pass verified-handle / section inheritance and parallel chunked `SHA256`.**
+- **Section inheritance and parallel chunked `SHA256`.**
   The contained launcher path uses `bonsai-windows-process`
   `OwnedProcess::start_sandboxed_broker_pipe_with_sections` (`MAX_INHERITED_SECTIONS = 8`,
   `InheritableReadOnlySection`), `bonsai-broker` `PipeBackend::connect_stdio_with_sections`
