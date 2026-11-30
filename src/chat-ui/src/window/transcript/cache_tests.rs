@@ -38,7 +38,7 @@ fn find_offset_segment_boundary_matches_mapped_and_unmapped_blocks() {
         })
         .build_ui(|ui| {
             let body = ui.fonts_mut(|fonts| {
-                fonts.layout_no_wrap("界".to_owned(), egui::FontId::default(), Color32::WHITE)
+                fonts.layout_no_wrap("界".to_owned(), FontId::default(), Color32::WHITE)
             });
             let text = |source_map| {
                 CachedSegment::Text(TextSegmentCache {

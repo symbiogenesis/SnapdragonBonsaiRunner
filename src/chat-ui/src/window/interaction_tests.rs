@@ -184,8 +184,7 @@ fn streaming_read_aloud_control_is_available_during_generation_and_stops_audio()
         let (session, _commands) = speech::Session::fixture()?;
         chat.state_mut().app.speech = Some(session);
         chat.state_mut().app.speech_output = true;
-        chat.state_mut().app.transcript.messages[1].body =
-            std::sync::Arc::new("Older answer.".into());
+        chat.state_mut().app.transcript.messages[1].body = Arc::new("Older answer.".into());
         // AccessKit focus requests use the previous frame's focusable widgets.
         // Publish the newly enabled checkbox before asking it to take focus.
         chat.run();

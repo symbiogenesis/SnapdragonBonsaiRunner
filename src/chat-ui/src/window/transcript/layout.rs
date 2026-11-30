@@ -630,7 +630,8 @@ mod tests {
         assert!(message.cache.as_ref().is_some_and(|cache| {
             cache.selected.as_ref() == Some(&target.range)
                 && cache.first_text().is_some_and(|text| {
-                    text.body.job.text == message.body && !text.underline.is_empty()
+                    text.body.job.text.as_str() == message.body.as_str()
+                        && !text.underline.is_empty()
                 })
         }));
         let bytes = serde_json::to_value(transcript);
