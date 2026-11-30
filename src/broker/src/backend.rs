@@ -581,13 +581,16 @@ impl<S> BackendBody<S> {
 }
 
 impl<S: AsyncRead + Unpin> BackendBody<S> {
-    // Polonius lets success lend the reader's buffer while disjoint failure
-    // branches tear down its owner through fail().
-    fn poll_available(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+    // Polonius lets success lend the filled reader for inspection and consumption
+    // while failure branches tear it down through fail().
+    fn poll_buffered_reader(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<&mut BufReader<S>>> {
         let Some(reader) = self.reader.as_mut() else {
             return self.fail(io::ErrorKind::InvalidData);
         };
-        let Ok(available) = ready!(Pin::new(reader).poll_fill_buf(cx)) else {
+        let Ok(available) = ready!(Pin::new(&mut *reader).poll_fill_buf(cx)) else {
             return self.fail(io::ErrorKind::Other);
         };
         // A ready read may cross the deadline after the state-machine check.
@@ -597,7 +600,7 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
         if available.is_empty() {
             return self.fail(io::ErrorKind::UnexpectedEof);
         }
-        Poll::Ready(Ok(available))
+        Poll::Ready(Ok(reader))
     }
 
     fn poll_payload(
@@ -629,12 +632,10 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
         } else {
             // Near a framing boundary, copy only its payload prefix and leave
             // the coalesced ending/next chunk buffered.
-            let available = ready!(self.poll_available(cx))?;
+            let reader = ready!(self.poll_buffered_reader(cx))?;
+            let available = reader.buffer();
             let count = available.len().min(remaining).min(output.remaining());
             output.put_slice(&available[..count]);
-            let Some(reader) = self.reader.as_mut() else {
-                return self.fail(io::ErrorKind::InvalidData);
-            };
             Pin::new(reader).consume(count);
             Poll::Ready(Ok(count))
         }
@@ -682,7 +683,9 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
                 _ => {}
             }
             let current_framing = this.framing;
-            let available = ready!(this.poll_available(cx))?;
+            let remaining_metadata = MAX_CHUNK_METADATA_BYTES - this.metadata_bytes;
+            let reader = ready!(this.poll_buffered_reader(cx))?;
+            let available = reader.buffer();
             let step = match current_framing {
                 Framing::Size {
                     value,
@@ -776,14 +779,11 @@ impl<S: AsyncRead + Unpin> BackendBody<S> {
             let Ok((consumed, next_framing)) = step else {
                 return this.fail(io::ErrorKind::InvalidData);
             };
-            let Some(reader) = this.reader.as_mut() else {
-                return this.fail(io::ErrorKind::InvalidData);
-            };
-            this.metadata_bytes += consumed;
-            if this.metadata_bytes > MAX_CHUNK_METADATA_BYTES {
+            if consumed > remaining_metadata {
                 return this.fail(io::ErrorKind::InvalidData);
             }
             Pin::new(reader).consume(consumed);
+            this.metadata_bytes += consumed;
             this.framing = next_framing;
         }
         cx.waker().wake_by_ref();
@@ -832,7 +832,7 @@ impl<S: AsyncRead + Unpin> AsyncBufRead for BackendBody<S> {
         if remaining == 0 {
             return Poll::Ready(Ok(&[]));
         }
-        let available = ready!(this.poll_available(cx))?;
+        let available = ready!(this.poll_buffered_reader(cx))?.buffer();
         Poll::Ready(Ok(&available[..available.len().min(remaining)]))
     }
 
