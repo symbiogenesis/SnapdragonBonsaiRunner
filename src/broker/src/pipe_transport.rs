@@ -2247,7 +2247,8 @@ mod tests {
     fn pooled_read_payload_keeps_frame_bounds_and_truncated_prefix() -> io::Result<()> {
         let pool = BufferPool::new();
         let mut payload = pool.take_raw(MAX_FRAME_PAYLOAD);
-        let mut reader = ScrubBufReader::new(b"first".as_slice().chain(b"-tailnext".as_slice()));
+        let input = Read::chain(b"first".as_slice(), b"-tailnext".as_slice());
+        let mut reader = ScrubBufReader::new(input);
         reader.read_payload(&mut payload, 10)?;
         assert_eq!(payload, b"first-tail");
         pool.recycle(payload);
