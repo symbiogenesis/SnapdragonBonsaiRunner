@@ -522,7 +522,7 @@ fn validate_header_and_pairs(
     max_rank_limit: u16,
     envelope: MultiRankEnvelope,
 ) -> Result<ValidatedAdapterPlan, ArtifactError> {
-    let mut pairs: BTreeMap<String, PairEntry> = BTreeMap::new();
+    let mut pairs: BTreeMap<&str, PairEntry> = BTreeMap::new();
     let mut payload_bytes = 0_u64;
     let mut spans = Vec::with_capacity(parsed.tensors.len());
 
@@ -547,7 +547,7 @@ fn validate_header_and_pairs(
             return Err(ArtifactError::Identity);
         };
         validate_target_name(base_name, envelope)?;
-        let entry = pairs.entry(base_name.to_owned()).or_default();
+        let entry = pairs.entry(base_name).or_default();
         let slot = if is_a { &mut entry.a } else { &mut entry.b };
         if slot.is_some() {
             return Err(ArtifactError::Identity);
