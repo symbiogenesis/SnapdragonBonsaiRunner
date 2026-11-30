@@ -164,6 +164,8 @@ commands and evidence required to close them.
   Foundation and dependency-audit verdicts against the exact published source.
   Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
   for routing, build and check reuse, push admission and publication prerequisites.
+  Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
+  and dependency/input mutation paths with fresh verdicts.
   Keep the missing historical linker-child identity explicit.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check
@@ -215,6 +217,10 @@ commands and evidence required to close them.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
   automatic model/adapter/runtime setup, interruption/resume, corruption repair,
   pause/retry, disk/network/permission failures and independent speech retry.
+  In owning Foundation and clean-device checks, verify packaged GUI launch,
+  developer-console command access and mixed-version startup receipt fallback.
+  Confirm typed model/speech startup parity, malformed-receipt rejection and
+  updater Stop, queued approval and cleanup gating.
   Include the shared deadline through verified cache hits, hashing, recovery,
   publication and cleanup; the follow-up local check stopped before compilation.
   Qualify portable replacement's shared copy/hash/publication deadline and
