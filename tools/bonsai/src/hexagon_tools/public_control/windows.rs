@@ -1,6 +1,16 @@
 //! Native Windows ARM64 public queue ABI and explicit wire-branch compiler controls.
 use super::*;
 #[cfg(windows)]
+const QUEUE_RUST_INPUTS: &[&str] = &[
+    "windows_queue_abi.rs",
+    "windows_queue_abi_mock.rs",
+    "native_rpc/queue_abi.rs",
+];
+#[cfg(windows)]
+fn retained_source_name(path: &str) -> String {
+    format!("{}.txt", path.rsplit('/').next().unwrap_or(path))
+}
+#[cfg(windows)]
 fn arm64(path: &Path) -> Result<()> {
     crate::startup_cache::assert_arm64(path)
 }
@@ -284,11 +294,16 @@ fn inputs(control: &Control, pin: &Value, report: &mut Value) -> Result<PathBuf>
     )?;
     for name in [
         "windows_queue_abi.c",
-        "windows_queue_abi.rs",
         "public_idl_control.rs",
         "public-qaic-wire.expected.json",
-    ] {
-        copy(&control.source(name), &retained.join(format!("{name}.txt")))?;
+    ]
+    .into_iter()
+    .chain(QUEUE_RUST_INPUTS.iter().copied())
+    {
+        copy(
+            &control.source(name),
+            &retained.join(retained_source_name(name)),
+        )?;
     }
     report["inputs"] = json!(entries);
     let local_source_paths = sorted_dir_paths(&retained)?;
@@ -407,6 +422,18 @@ fn queue(
         5,
     )?;
     let observed = wire::parse(&text)?;
+    let identities = QUEUE_RUST_INPUTS
+        .iter()
+        .map(|name| {
+            let retained = identity(
+                &control
+                    .review
+                    .join("inputs")
+                    .join(retained_source_name(name)),
+            )?;
+            pinned(&control.source(name), &retained)
+        })
+        .collect::<Result<Vec<_>>>()?;
     let (rust_executable, rust) = rust(
         control,
         rustc,
@@ -415,6 +442,9 @@ fn queue(
         "windows_queue_abi.rs",
         false,
     )?;
+    for (name, expected) in QUEUE_RUST_INPUTS.iter().zip(identities) {
+        pinned(&control.source(name), &expected)?;
+    }
     queue_observations(&observed, &rust)?;
     report["queueAbi"] = json!({"passed":true,"nativeWindowsConditionals":true,"completeAssertedLayoutsObserved":true,"observed":observed,"rustObserved":rust,"executable":identity(&executable)?,"rustExecutable":identity(&rust_executable)?});
     report["queueAbi"]["negativeControlsRejected"] = negatives(control, compiler, inputs)?;
@@ -447,25 +477,12 @@ fn queue_observations(observed: &Value, rust: &Value) -> Result<()> {
         *observed == queue_expected(),
         "Public native queue/packet ABI differs from independent expectation.",
     )?;
-    let shared = [
-        "schemaVersion",
-        "queueBuffer",
-        "htp",
-        "layouts",
-        "constants",
-        "infiniteTimeout",
-        "bufferHex",
-        "driverLoaded",
-        "deviceExecuted",
-        "profileEligible",
-    ];
+    let mut expected_rust = observed.clone();
+    expected_rust["kind"] = json!("windows-arm64-Rust-queue-abi-control");
     require(
-        rust.as_object()
-            .is_some_and(|object| object.len() == shared.len() + 1)
-            && rust["kind"] == "windows-arm64-Rust-queue-abi-control",
-        "Native Rust queue receipt shape differs.",
-    )?;
-    fields_equal(rust, observed, &shared)
+        *rust == expected_rust,
+        "Native Rust queue ABI and mock observations differ from the C control.",
+    )
 }
 #[cfg(windows)]
 fn start_stop(
@@ -645,20 +662,16 @@ fn negatives(control: &mut Control, compiler: &Path, inputs: &Path) -> Result<Va
 mod tests {
     use super::*;
 
-    fn rust_queue_observation() -> Result<Value> {
+    fn rust_queue_observation() -> Value {
         let mut rust = queue_expected();
-        let fields = rust.as_object_mut().ok_or("Literal queue object absent.")?;
-        for field in ["queueWrites", "mockCalls", "unexpectedCalls", "returnCode"] {
-            fields.remove(field);
-        }
         rust["kind"] = json!("windows-arm64-Rust-queue-abi-control");
-        Ok(rust)
+        rust
     }
 
     #[test]
     fn windows_queue_complete_layout_observation_rejects_mutation_and_omission() -> Result<()> {
         let native = queue_expected();
-        let rust = rust_queue_observation()?;
+        let rust = rust_queue_observation();
         queue_observations(&native, &rust)?;
         // Every retained assertion remains mandatory, including offsets that
         // the old receipt omitted and the union's pointer/address alias.
@@ -686,7 +699,7 @@ mod tests {
     #[test]
     fn windows_queue_complete_constants_and_mock_calls_are_mandatory() -> Result<()> {
         let native = queue_expected();
-        let rust = rust_queue_observation()?;
+        let rust = rust_queue_observation();
         for name in native["constants"]
             .as_object()
             .ok_or("Literal constants absent.")?
@@ -702,6 +715,9 @@ mod tests {
         changed = native.clone();
         changed["queueWrites"]["nonblocking"]["calls"] = json!(0);
         assert!(queue_observations(&changed, &rust).is_err());
+        let mut changed_rust = rust.clone();
+        changed_rust["queueWrites"]["timed"]["timeoutMicroseconds"] = json!(0);
+        assert!(queue_observations(&native, &changed_rust).is_err());
         changed = native;
         changed["schemaVersion"] = json!(1);
         assert!(queue_observations(&changed, &rust).is_err());

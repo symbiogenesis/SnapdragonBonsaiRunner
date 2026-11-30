@@ -71,7 +71,10 @@ historical SDK receipts keep their original source identities.
 
 `windows_queue_abi.ps1` forwards to `hexagon-tools`'s `public-control` request.
 The native Windows ARM64 lane compiles the public queue declarations and negative
-ABI controls, then compares fresh Rust start/stop encoding and its literal test
+ABI controls. It compares every queue observation against a Rust fixture that
+uses the runtime's actual queue type declarations and exercises the same six
+ordered calls, including timed and nonblocking writes. It also compares fresh
+Rust start/stop encoding and its literal test
 against the retained independent Linux C observation. The replay authenticates
 the original provider receipt, complete retained selection, restored original
 control sources, generated/public inputs, notices and both original outputs.

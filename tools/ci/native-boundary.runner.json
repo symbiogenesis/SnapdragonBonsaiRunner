@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "03c6aec30208635c49d4374546515492e4c22c6f",
+  "sourceRevision": "fe5eff983b1a32006241d39a5b6f3959d010220f",
   "exclusions": [
     {
       "path": ".git",
@@ -49,7 +49,7 @@
     {
       "id": "publisher-runtime",
       "obligations": [
-        "Preserve the Qwen reference engine, immutable historical Swift publisher inputs, PTQ1 capture identities and independent numerical/state controls.",
+        "Replace the pinned b11840 Qwen comparison engine while preserving exact-model behavior, the request contract and independent observations. Retain historical Swift publisher inputs, PTQ1 capture identities and original numerical/state replay.",
         "Failed exact-source archive HTTP 404 intake remains closed; no substitution or implicit fallback."
       ],
       "retirementQualified": false
@@ -177,8 +177,8 @@
     },
     {
       "path": "tools/bonsai/src/build_tools/capture.rs",
-      "bytes": 13812,
-      "sha256": "f66d3f68c9381683a8c4badf50c4164ab11d07000d010bd82bd9e0287f8438bc",
+      "bytes": 8756,
+      "sha256": "08334c2873cad5d78d8a1d82cc22cb41e3e09671f2cfd60f61a55e0e8925fe03",
       "family": "compiler-provisioning"
     },
     {
@@ -195,8 +195,8 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_tools/public_control/windows.rs",
-      "bytes": 31194,
-      "sha256": "43f4f076ff515557648afa5d9cfe67edeb7e206a235cab01f04f98fb4ba86395",
+      "bytes": 31743,
+      "sha256": "df7436384ded0ff22b6f4b3d75537bbaa2856a31a3dbcabd8f29cbd9c55a22eb",
       "family": "hexagon-qaic"
     },
     {
@@ -206,6 +206,30 @@
       "family": "hexagon-qaic"
     },
     {
+      "path": "tools/bonsai/src/native_link.rs",
+      "bytes": 26319,
+      "sha256": "6f1eb4dbe190769d3647e6b44800ecb289fd5648eabb0f61e1a4a508c1eec5f7",
+      "family": "msvc-unwind"
+    },
+    {
+      "path": "tools/bonsai/src/native_link/coff/mod.rs",
+      "bytes": 9513,
+      "sha256": "662f0e4f6c8fb393b02d53939b94cb16300afb1d0ba12d6bedb74f4e40ca3619",
+      "family": "msvc-unwind"
+    },
+    {
+      "path": "tools/bonsai/src/native_qualification.rs",
+      "bytes": 10411,
+      "sha256": "68d7cb6fc9bb076b9cb161b7d9bc44568039c2cb3bae71aa7c0245e3ec5ad34c",
+      "family": "publisher-runtime"
+    },
+    {
+      "path": "tools/bonsai/src/native_qualification/windows.rs",
+      "bytes": 29033,
+      "sha256": "3227bd268a2b90b152a978c38c296a5dff33d381912950d2e85e26be6f64a9e5",
+      "family": "publisher-runtime"
+    },
+    {
       "path": "tools/bonsai/src/native_startup.rs",
       "bytes": 17238,
       "sha256": "339f0f5e789556859da57b72f2f11b8b06acbec6e4aafc2b5ef7bf49e3bd0622",
@@ -213,8 +237,8 @@
     },
     {
       "path": "tools/bonsai/src/ptq1_capture.rs",
-      "bytes": 20430,
-      "sha256": "20871ae46ab07bb5687b06e58fecce5b67f3e0acf6b62d482298cdfd76fdca36",
+      "bytes": 21188,
+      "sha256": "b0bbcbfd79909aa88cb2c2de95fca5b475bb6a35365ff66ea32cafaf00df0564",
       "family": "publisher-runtime"
     },
     {
@@ -222,6 +246,18 @@
       "bytes": 4086,
       "sha256": "7d55e5638ac2d7f038f161e103d4d6a0b5b6f9333acf0ba4d2e394f218cc8a80",
       "family": "compiler-provisioning"
+    },
+    {
+      "path": "tools/hexagon/native_rpc/compute_native.rs",
+      "bytes": 32281,
+      "sha256": "0ceccc64c1a97ee8e15fa06fdc551f7b5f5b038582fb29f7347a0542e26e002b",
+      "family": "hexagon-windows-abi"
+    },
+    {
+      "path": "tools/hexagon/native_rpc/queue_abi.rs",
+      "bytes": 1671,
+      "sha256": "aa762601ffdb260928a84368a3b0df9efcaf07734c79a6010a477cd2810118ad",
+      "family": "hexagon-windows-abi"
     },
     {
       "path": "tools/hexagon/public-qaic-wire.expected.json",
@@ -249,9 +285,21 @@
     },
     {
       "path": "tools/hexagon/windows_queue_abi.rs",
-      "bytes": 7361,
-      "sha256": "58021f811f1a080923de0a3ad693722269b87832c2bc0806d0631bebc2533db7",
+      "bytes": 7378,
+      "sha256": "0c7d60964e2ec597df55bbdea4818252eb9fffde70cb487f45077adb6a71357e",
       "family": "hexagon-windows-abi"
+    },
+    {
+      "path": "tools/hexagon/windows_queue_abi_mock.rs",
+      "bytes": 7079,
+      "sha256": "285e8150c1afafc2bb034d069865089bf36964b055b84fd56b77b97cc7ea5264",
+      "family": "hexagon-windows-abi"
+    },
+    {
+      "path": "tools/native-reference/pins.json",
+      "bytes": 708,
+      "sha256": "9643a52f45a3ff3117d6768104a8d4262fb0d4ac217f077a49fe9a99faf774b1",
+      "family": "publisher-runtime"
     }
   ]
 }

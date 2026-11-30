@@ -1,19 +1,16 @@
 //! Standalone native-layout comparison with the separately compiled public C headers.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(warnings)]
 
 use std::io::{self, Write};
 use std::mem::offset_of;
 use std::process::ExitCode;
 
-#[repr(C)]
-struct Buffer {
-    fd: u32,
-    size: u32,
-    offset: u32,
-    flags: u32,
-    address: u64,
-}
+#[path = "native_rpc/queue_abi.rs"]
+mod queue_abi;
+#[allow(unsafe_code)]
+mod windows_queue_abi_mock;
+use queue_abi::{Queue, QueueBuffer};
 
 #[repr(C)]
 struct Tensor {
@@ -92,16 +89,16 @@ fn layout<T>(offsets: &[(&str, usize)]) -> String {
 fn layouts() -> String {
     let observed = [
         ("result", layout::<i32>(&[])),
-        ("queue", layout::<*mut std::ffi::c_void>(&[])),
+        ("queue", layout::<Queue>(&[])),
         (
             "queueBuffer",
-            layout::<Buffer>(&[
-                ("fd", offset_of!(Buffer, fd)),
-                ("size", offset_of!(Buffer, size)),
-                ("offset", offset_of!(Buffer, offset)),
-                ("flags", offset_of!(Buffer, flags)),
-                ("ptr", offset_of!(Buffer, address)),
-                ("address", offset_of!(Buffer, address)),
+            layout::<QueueBuffer>(&[
+                ("fd", offset_of!(QueueBuffer, fd)),
+                ("size", offset_of!(QueueBuffer, size)),
+                ("offset", offset_of!(QueueBuffer, offset)),
+                ("flags", offset_of!(QueueBuffer, flags)),
+                ("ptr", offset_of!(QueueBuffer, pointer)),
+                ("address", offset_of!(QueueBuffer, pointer)),
             ]),
         ),
         (
@@ -184,18 +181,12 @@ fn main() -> ExitCode {
     if std::env::args_os().len() != 1 || !cfg!(all(windows, target_arch = "aarch64")) {
         return ExitCode::FAILURE;
     }
-    let buffer = Buffer {
-        fd: 0xfedc_ba98,
-        size: 0x1020_3040,
-        offset: 0x0102_0304,
-        flags: 4 | 16 | 128,
-        address: 0x8123_4567_89ab_cdef,
-    };
+    let buffer = windows_queue_abi_mock::BUFFER;
     // Encode the declared fields independently; no unsafe object byte reads or copied C output.
     let bytes: Vec<u8> = [buffer.fd, buffer.size, buffer.offset, buffer.flags]
         .into_iter()
         .flat_map(u32::to_le_bytes)
-        .chain(buffer.address.to_le_bytes())
+        .chain(buffer.pointer.addr().to_le_bytes())
         .collect();
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     let output = format!(
@@ -210,15 +201,16 @@ fn main() -> ExitCode {
             "\"reference\":4,\"dereference\":8,\"flushSender\":16,",
             "\"invalidateSender\":32,\"flushRecipient\":64,\"invalidateRecipient\":128,",
             "\"multiplyMatrix\":4,\"float32\":0,\"q2_0\":42,\"ok\":1}},",
+            "{},",
             "\"driverLoaded\":false,\"deviceExecuted\":false,\"profileEligible\":false}}\n"
         ),
-        size_of::<Buffer>(),
-        align_of::<Buffer>(),
-        offset_of!(Buffer, fd),
-        offset_of!(Buffer, size),
-        offset_of!(Buffer, offset),
-        offset_of!(Buffer, flags),
-        offset_of!(Buffer, address),
+        size_of::<QueueBuffer>(),
+        align_of::<QueueBuffer>(),
+        offset_of!(QueueBuffer, fd),
+        offset_of!(QueueBuffer, size),
+        offset_of!(QueueBuffer, offset),
+        offset_of!(QueueBuffer, flags),
+        offset_of!(QueueBuffer, pointer),
         size_of::<Tensor>(),
         size_of::<HtpBuffer>(),
         size_of::<Operation>(),
@@ -228,6 +220,7 @@ fn main() -> ExitCode {
         u32::MAX,
         hex,
         layouts(),
+        windows_queue_abi_mock::observe(),
     );
     match io::stdout().lock().write_all(output.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,

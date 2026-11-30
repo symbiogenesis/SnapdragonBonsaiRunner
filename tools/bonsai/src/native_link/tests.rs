@@ -95,6 +95,49 @@ fn coff_object(defined: bool) -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn native_link_observes_exact_rust_archive_without_a_source_capture() -> TestResult {
+    let scratch = Scratch::new()?;
+    let object = coff_object(false);
+    let mut archive = b"!<arch>\n".to_vec();
+    let mut header = [b' '; 60];
+    header[..12].copy_from_slice(b"panic.o/    ");
+    header[48..51].copy_from_slice(b"101");
+    header[58..].copy_from_slice(b"`\n");
+    archive.extend_from_slice(&header);
+    archive.extend_from_slice(&object);
+    archive.push(b'\n');
+    let artifact = scratch.file("libpanic_unwind.rlib", &archive)?;
+    let request = json!({"inputs":[identity(&artifact)]});
+
+    let receipt = observe_coff_runtime(request.clone())?;
+    assert_eq!(receipt["kind"], "native-arm64-coff-runtime-observations");
+    assert_eq!(receipt["checkedBytes"], archive.len());
+    assert_eq!(
+        receipt["coffRuntimeSymbolInputs"][0]["sha256"],
+        artifact.sha256
+    );
+    assert_eq!(
+        receipt["coffRuntimeSymbolInputs"][0]["knownCppEhSymbols"],
+        json!([{
+            "archiveMemberOffset":8, "symbol":"__CxxFrameHandler3", "binding":"undefined"
+        }])
+    );
+    assert_eq!(receipt["archiveMemberLinkSelectionChecked"], false);
+    assert_eq!(receipt["cppRuntimeAbsenceQualified"], false);
+    assert_eq!(receipt["nativeRetirementQualified"], false);
+
+    assert!(observe_coff_runtime(json!({"inputs":[]})).is_err());
+    assert!(
+        observe_coff_runtime(json!({"inputs":[identity(&artifact), identity(&artifact)]})).is_err()
+    );
+    let disguised = scratch.file("libpanic_unwind.obj", &archive)?;
+    assert!(observe_coff_runtime(json!({"inputs":[identity(&disguised)]})).is_err());
+    fs::write(artifact.path, vec![0; archive.len()])?;
+    assert!(observe_coff_runtime(request).is_err());
+    Ok(())
+}
+
 fn runtime_image() -> Vec<u8> {
     let mut bytes = image();
     put32(&mut bytes, 0x400, 0x1400);

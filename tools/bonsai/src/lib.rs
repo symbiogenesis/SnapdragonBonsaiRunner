@@ -60,6 +60,7 @@ pub const COMMANDS: &[&str] = &[
     "hexagon-policy",
     "pe-closure",
     "native-link-verify",
+    "native-coff-runtime-observe",
     "release-package",
     "release-tool",
     "native-reference",

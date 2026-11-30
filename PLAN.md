@@ -702,9 +702,18 @@ adoption decisions without displacing native daily-use acceptance.
   checked-in C++ retirement locally (`2215167fca93d67a86df7caccee28532c8fcce3b`:
   0 checked-in C/C++ files in Prism and 0 checked-in C++ files across both repos,
   retaining `tools/hexagon/windows_queue_abi.c` in Runner and
-  `tools/prism/upstream/bridge/` Rust GGML adapter in Prism); hosted CI acceptance
-  covering all approved green IDs, all 22,817 ordered backend geometries, native
-  GGML bridge compilation and separate performance work remains open.
+  `tools/prism/upstream/bridge/` Rust GGML adapter in that snapshot). Subsequent
+  Prism commits removed the GGML CMake bridge. Qualify the Rust providers in
+  owning CI with all approved green IDs and all 22,817 ordered backend geometries.
+  Runner's Rust queue control now uses the runtime's queue declarations and
+  exercises the complete ordered call sequence. Retain an owning hosted schema-2
+  Windows C observation and its negative controls before removing the C lane.
+  Runner's live PTQ1 publisher collector is removed. Qualify the hosted Rust
+  checker package and preserve the original numerical archive and replay.
+  Replace the separate `b11840` Qwen comparison runtime for the exact pinned
+  `Qwen3.8-27B-UD-Q3_K_XL.gguf`. Preserve the quantization mix, chat template,
+  sampler and explicit server switches. Capture independent original results
+  before migrating its Foundation and maintenance consumers.
   Retain required replay data and qualify owning hosted builds without a project
   C++ toolchain. Capture original selected compiled/preprocessed/generated inputs
   and the complete schema-3 compilation database for independent native evidence;
@@ -725,6 +734,9 @@ adoption decisions without displacing native daily-use acceptance.
   the embedded C++ exception runtime; a blanket abort profile changes recovery.
   Qualify schema-5 COFF, exact-image PE runtime-symbol, retained ordinal/forwarder
   and recursive dependency-import observations on actual link/package inputs.
+  The standalone COFF observer can inspect digest-bound Rust sysroot archives
+  before linker capture. Qualify the replacement's startup, TLS initialization,
+  exit mapping, panic payload, scoped cleanup and worker recovery in owning builds.
   Keep provider replacement, selected library members, API-set routing and source
   ancestry separate from those observations.
 

@@ -52,7 +52,7 @@ fn checked_in_ptq1_native_control_identity_is_independent_of_rust_runtime_repins
 }
 
 #[test]
-fn plans_keep_one_selected_ptq1_pair_and_the_fixed_row_pair() -> crate::Result<()> {
+fn plans_keep_retained_ptq1_conditions_and_the_fixed_live_row_pair() -> crate::Result<()> {
     for workers in [1, 4] {
         for backend in ["auto", "scalar", "neon"] {
             let result = run(
@@ -60,8 +60,9 @@ fn plans_keep_one_selected_ptq1_pair_and_the_fixed_row_pair() -> crate::Result<(
             )?;
             assert_eq!(result["RustBackend"], backend);
             assert_eq!(result["RustRowWorkers"], workers);
-            assert_eq!(result["NativeSamples"], 1);
-            assert_eq!(result["RustSamples"], 1);
+            assert_eq!(result["Status"], "retained-reference-only");
+            assert_eq!(result["NativeSamples"], 0);
+            assert_eq!(result["RustSamples"], 0);
             assert_eq!(result["SuppliedTokens"], json!([248_045]));
             assert_eq!(result["WorkBudgetSeconds"], 240);
             assert_eq!(result["ModelProcessStarted"], false);
@@ -75,6 +76,30 @@ fn plans_keep_one_selected_ptq1_pair_and_the_fixed_row_pair() -> crate::Result<(
         json!([{"Name":"serial", "RowWorkers":1}, {"Name":"parallel", "RowWorkers":4}])
     );
     assert_eq!(rows["Representation"], "PQ2_0");
+    let admission =
+        json!({"ModelPath":"C:/models/pq2.gguf", "AdapterPath":"C:/adapters/approved.gguf"});
+    let lane = std::path::Path::new("C:/evidence");
+    for workers in [1, 4] {
+        assert_eq!(
+            super::row_sample_arguments(&admission, lane, workers),
+            json!([
+                "--row-workers",
+                workers.to_string(),
+                "--rank-one-adapter",
+                admission["AdapterPath"],
+                "1.3",
+                "forward",
+                admission["ModelPath"],
+                lane,
+                "auto",
+                "248045"
+            ])
+        );
+    }
+    let error = run(json!({"operation":"capture","repositoryDirectory":"missing"}))
+        .err()
+        .ok_or("Live PTQ1 capture was admitted.")?;
+    assert!(error.contains("Live publisher PTQ1 capture is retired"));
     assert_eq!(rows["AppTpsQualified"], false);
     for (field, value) in [
         ("rowWorkers", json!(0)),
@@ -91,8 +116,7 @@ fn plans_keep_one_selected_ptq1_pair_and_the_fixed_row_pair() -> crate::Result<(
 }
 
 #[test]
-fn adapter_conditions_select_one_bound_pair_and_cannot_change_the_row_control() -> crate::Result<()>
-{
+fn retained_adapter_conditions_cannot_change_the_live_row_control() -> crate::Result<()> {
     for condition in ["standard", "loaded-zero", "no-adapter"] {
         let request = json!({"operation":"plan", "repositoryDirectory":repository(), "adapterCondition":condition});
         let report = run(request.clone())?;
@@ -102,57 +126,10 @@ fn adapter_conditions_select_one_bound_pair_and_cannot_change_the_row_control() 
             report["AdapterScale"],
             if condition == "standard" { 1.3 } else { 0.0 }
         );
-        assert_eq!(report["NativeSamples"], 1);
-        assert_eq!(report["RustSamples"], 1);
+        assert_eq!(report["NativeSamples"], 0);
+        assert_eq!(report["RustSamples"], 0);
         assert_eq!(report["WorkBudgetSeconds"], 240);
         assert_eq!(report["DefaultMayChange"], false);
-        let decoded: super::Request =
-            serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
-        let admission =
-            json!({"ModelPath":"C:/models/ptq1.gguf", "AdapterPath":"C:/adapters/approved.gguf"});
-        let runtime = json!({"Runtime":{"runtimeDirectory":"C:/runtime"}});
-        let lane = std::path::Path::new("C:/evidence");
-        let scale = if condition == "standard" { "1.3" } else { "0" };
-        let native = super::sample_arguments(&decoded, &admission, Some(&runtime), lane, 0)?;
-        assert_eq!(
-            native,
-            json!([
-                "capture",
-                "C:/runtime",
-                admission["ModelPath"],
-                lane,
-                if condition == "no-adapter" {
-                    json!("none")
-                } else {
-                    admission["AdapterPath"].clone()
-                },
-                scale
-            ])
-        );
-        assert!(super::sample_arguments(&decoded, &admission, None, lane, 0).is_err());
-        for workers in [1, 4] {
-            let rust = super::sample_arguments(&decoded, &admission, None, lane, workers)?;
-            let mut expected = vec![
-                json!("--use-repacked-ptq1"),
-                json!("--row-workers"),
-                json!(workers.to_string()),
-            ];
-            if condition != "no-adapter" {
-                expected.extend([
-                    json!("--rank-one-adapter"),
-                    admission["AdapterPath"].clone(),
-                    json!(scale),
-                ]);
-            }
-            expected.extend([
-                json!("forward"),
-                admission["ModelPath"].clone(),
-                json!(lane),
-                json!("auto"),
-                json!("248045"),
-            ]);
-            assert_eq!(rust, json!(expected));
-        }
         if condition != "standard" {
             let mut rows = request;
             rows["kind"] = json!("rows");
@@ -308,11 +285,11 @@ fn current_runtime_source_and_bounded_atomic_receipts_fail_closed() -> crate::Re
 #[test]
 fn missing_or_expired_owner_allowances_reject_before_preparation() -> crate::Result<()> {
     for seconds in [0, 241] {
-        let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "workBudgetSeconds":seconds})).err().ok_or("Invalid allowance accepted.")?;
+        let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":seconds})).err().ok_or("Invalid allowance accepted.")?;
         assert!(failure.contains("remaining complete owner-job work allowance"));
     }
-    let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "workBudgetSeconds":240})).err().ok_or("Missing deadline accepted.")?;
+    let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":240})).err().ok_or("Missing deadline accepted.")?;
     assert!(failure.contains("original monotonic owner-job work deadline"));
-    assert!(run(json!({"operation":"capture", "repositoryDirectory": repository(), "workBudgetSeconds":240, "workDeadlineTick":1})).is_err());
+    assert!(run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":240, "workDeadlineTick":1})).is_err());
     Ok(())
 }
