@@ -635,35 +635,34 @@ pub(super) fn load_mapped(
             slice_loader.reserve_tensor(&mut remaining, &(prefix.clone() + suffix))?;
         }
     }
-    let (embedding_res, output_norm_res, blocks_res) = std::thread::scope(|scope| {
-        // Keep embedding admission alongside layer intake. Its large repack
-        // uses the row-worker team after the layer workers have joined.
-        let embedding_handle = scope.spawn(|| {
-            slice_loader.projection_with_q8("dec.token_embd.weight", Projection::q8_bytes)
-        });
+    let (output_norm_res, blocks_res) = std::thread::scope(|scope| {
         let output_norm_handle = scope.spawn(|| slice_loader.vector("dec.output_norm.weight"));
         let blocks_res = load_mapped_blocks(count, cancel, |layer| {
             let mut s = &slice_loader;
             load_decoder_block(&mut s, layer)
-        });
-        let embedding_res = embedding_handle.join().unwrap_or_else(|_| {
-            Err(io::Error::other(
-                "ASR decoder embedding intake thread panicked.",
-            ))
         });
         let output_norm_res = output_norm_handle.join().unwrap_or_else(|_| {
             Err(io::Error::other(
                 "ASR decoder output norm intake thread panicked.",
             ))
         });
-        (embedding_res, output_norm_res, blocks_res)
+        (output_norm_res, blocks_res)
     });
     if cancel() {
         return Err(io::Error::from(io::ErrorKind::Interrupted));
     }
-    let embedding = embedding_res?;
     let output_norm = output_norm_res?;
     let blocks = blocks_res?;
+    // Pack and validate the tied table together. Use the caller's row-worker
+    // team after the layer workers join to keep the two teams from competing.
+    let embedding = slice_loader.projection_with_q8(
+        "dec.token_embd.weight",
+        Projection::q8_parallel_repacked_bytes,
+    );
+    if cancel() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted));
+    }
+    let embedding = embedding?;
     Model::new(config, embedding, blocks, output_norm)
 }
 
