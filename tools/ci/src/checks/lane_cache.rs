@@ -18,20 +18,25 @@ const CARGO_INPUTS: &[&str] = &[
     "clippy.toml",
 ];
 
-pub(super) fn identity(
-    root: &Path,
-    workspace: &Workspace,
-    owned: &[String],
-) -> Result<(String, String)> {
+pub(super) fn read_policy(root: &Path, workspace: &Workspace) -> Result<Config> {
     let config: Config = serde_json::from_slice(
         &fs::read(root.join(".github/ci/impact.json")).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
     impact::validate(&config, workspace)?;
+    Ok(config)
+}
+
+pub(super) fn identity(
+    root: &Path,
+    workspace: &Workspace,
+    config: &Config,
+    owned: &[String],
+) -> Result<(String, String)> {
     let raw = super::super::planning::git(root, &["ls-files", "--full-name", "-z", "--"])?;
     let paths = std::str::from_utf8(&raw).map_err(|error| error.to_string())?;
     let paths: BTreeSet<_> = paths.split_terminator('\0').collect();
-    let (cargo, sources) = select_paths(workspace, &config, owned, &paths)?;
+    let (cargo, sources) = select_paths(workspace, config, owned, &paths)?;
     let mut buffer = vec![0; 65536];
     Ok((
         hash_paths(root, cargo, &mut buffer)?,

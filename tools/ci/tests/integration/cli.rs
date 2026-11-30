@@ -8,6 +8,86 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn rust_lane_policy_preserves_complete_and_affected_selection() -> Result<(), Box<dyn Error>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let select = |lane, scope, affected: Option<&str>| -> std::io::Result<_> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bonsai-ci"));
+        command
+            .args(["rust-select", "--lane-scope", scope, "--root"])
+            .arg(&root)
+            .env("RUST_LANE", lane)
+            .env_remove("GITHUB_OUTPUT")
+            .env_remove("GITHUB_ENV")
+            .env_remove("LANE_PACKAGES")
+            .env_remove("AFFECTED_PACKAGES");
+        if let Some(affected) = affected {
+            command.env("AFFECTED_PACKAGES", affected);
+        }
+        command.output()
+    };
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            "core",
+            &["bonsai-broker", "bonsai-markdown", "bonsai-speech-service"],
+        ),
+        ("ui", &["bonsai-chat"]),
+        ("asr", &["bonsai-speech-asr"]),
+        ("tts", &["bonsai-speech-tts"]),
+        ("tools", &["bonsai-tools"]),
+        (
+            "maintenance",
+            &[
+                "bonsai-artifacts",
+                "bonsai-audio",
+                "bonsai-ci",
+                "bonsai-cpu-policy",
+                "bonsai-windows-credentials",
+                "bonsai-windows-process",
+            ],
+        ),
+    ];
+    for (lane, packages) in cases {
+        for (scope, affected) in [
+            ("complete", None),
+            ("release", None),
+            ("affected", Some("[]")),
+        ] {
+            let output = select(lane, scope, affected)?;
+            assert!(
+                output.status.success(),
+                "{lane}/{scope}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let actual: Vec<String> = serde_json::from_slice(&output.stdout)?;
+            let mut expected = packages.to_vec();
+            match (lane, scope) {
+                ("maintenance", "release") => {
+                    expected.push("bonsai-tools");
+                    expected.sort_unstable();
+                }
+                (_, "affected") => expected.clear(),
+                _ => {}
+            }
+            assert_eq!(actual, expected, "{lane}/{scope}");
+        }
+    }
+    let affected = r#"["bonsai-chat","bonsai-markdown"]"#;
+    let output = select("core", "affected", Some(affected))?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<String>>(&output.stdout)?,
+        ["bonsai-markdown"]
+    );
+    assert!(!select("core", "affected", None)?.status.success());
+    assert!(!select("unknown", "complete", None)?.status.success());
+    Ok(())
+}
+
+#[test]
 fn empty_repository_diff_writes_unselected_actions_outputs() -> Result<(), Box<dyn Error>> {
     let temporary_root = fs::canonicalize(std::env::temp_dir())?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

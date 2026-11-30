@@ -37,9 +37,18 @@ struct Group {
     observes: Vec<String>,
 }
 
+impl Group {
+    fn owns(&self, package: &str) -> bool {
+        !self.exclude_packages.contains(package)
+            && (self.packages.contains("*") || self.packages.contains(package))
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Config {
     groups: BTreeMap<String, Group>,
+    #[serde(default)]
+    matrices: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     shared: Vec<String>,
     #[serde(default)]
@@ -52,6 +61,47 @@ pub(crate) struct Config {
     pub(crate) cache_package_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     package_paths: BTreeMap<String, Vec<String>>,
+}
+
+impl Config {
+    pub(crate) fn lane_packages(
+        &self,
+        workspace: &workspace::Workspace,
+        lane: &str,
+        release: bool,
+    ) -> crate::Result<Vec<String>> {
+        let group = |name: &str| {
+            self.groups
+                .get(name)
+                .ok_or_else(|| format!("Unknown CI group for Rust lane: {name}."))
+        };
+        let owner = match lane {
+            "maintenance" | "tools" => group(lane)?,
+            _ => {
+                let mut owners = ["broker_lanes", "speech_lanes"]
+                    .into_iter()
+                    .filter_map(|matrix| self.matrices.get(matrix)?.get(lane));
+                let (Some(owner), None) = (owners.next(), owners.next()) else {
+                    return Err(format!("Unknown or ambiguous Rust lane: {lane}."));
+                };
+                group(owner)?
+            }
+        };
+        // Release links the maintenance CLI with the other maintenance packages.
+        let release_tools = (release && lane == "maintenance")
+            .then(|| group("tools"))
+            .transpose()?;
+        let packages: Vec<_> = workspace
+            .packages
+            .keys()
+            .filter(|package| owner.owns(package) || release_tools.is_some_and(|g| g.owns(package)))
+            .cloned()
+            .collect();
+        if packages.is_empty() {
+            return Err(format!("Rust lane {lane} owns no workspace packages."));
+        }
+        Ok(packages)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -202,12 +252,7 @@ fn select_groups(
     selected: &mut BTreeMap<String, bool>,
 ) {
     for (name, group) in &config.groups {
-        let all_packages = group.packages.contains("*");
-        let package_selected = affected.iter().copied().any(|package| {
-            !group.exclude_packages.contains(package)
-                && (all_packages || group.packages.contains(package))
-        });
-        if package_selected {
+        if affected.iter().any(|package| group.owns(package)) {
             selected.insert(name.clone(), true);
         }
     }

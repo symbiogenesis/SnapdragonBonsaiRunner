@@ -678,9 +678,13 @@ legacy TTS targets also stay hosted. Device budgets and admission remain unchang
 
 ## Native Rust checks
 
-`rust-select` validates `AFFECTED_PACKAGES` and `LANE_PACKAGES` JSON arrays
-against the Cargo workspace and writes their intersection to `BROKER_PACKAGES`
-in `GITHUB_ENV`. It validates `RUST_LANE` and writes `has-packages` to
+`rust-select` resolves `RUST_LANE` package ownership from the Cargo workspace
+and `.github/ci/impact.json` when called with `--lane-scope`. `affected` intersects
+the complete lane with the planner's `AFFECTED_PACKAGES` JSON array. `complete`
+selects the full lane for build timings. `release` selects the full lane and
+includes the tools group in maintenance for production linking. The explicit
+selector without `--lane-scope` still accepts ownership in `LANE_PACKAGES`.
+The selector writes `BROKER_PACKAGES` to `GITHUB_ENV` and `has-packages` to
 `GITHUB_OUTPUT`. Empty intersections stay empty and unknown packages fail.
 `config/rust-packages.json` records feature overrides. Historical tips with an
 explicit package registry retain their original validation.
