@@ -136,7 +136,9 @@ adoption decisions without displacing native daily-use acceptance.
   operand/range/long-sum controls and invalid sampler distribution rejection;
   and tools bounded intake, selected nonblank startup
   diagnostics, PE probing, release/Hexagon validation, target-family evidence
-  and startup admission, and Qwen-only reference-snapshot selection;
+  and startup admission, component-aware ASR Visual Studio discovery with
+  side-by-side installations and missing-component guidance, and Qwen-only
+  reference-snapshot selection;
   native startup exit/descendant fixtures, transcript reflow/selection/anchors,
   and cancellable HTTPS raw reads with CONNECT tunnel passthrough.
   The Hexagon inventory alias correction and pinned-linker

@@ -676,11 +676,16 @@ working path, not full audio quality, latency or daily-use qualification.
 ### Source launch, caches and runtime selection
 
 This section covers contributor tooling. ASR builds require the pinned Rust
-compiler, Visual Studio 18 ARM64 C++ tools and Windows SDK. TTS builds through
-Cargo without GGML, CMake or external native source provisioning. These build tools
-are not required on a machine running the portable executable. Pinned LLVM
-ARM64 compiler archives and all outputs stay outside Git; only child compiler settings
-change. Downloads use the shared native Rust HTTPS client with Windows Schannel,
+compiler, native MSVC ARM64 C++ tools, a Windows SDK and the C++ CMake tools for
+Windows component, which supplies CMake and Ninja. Setup selects the newest
+Visual Studio or Build Tools installation with both C++ components registered
+and checks its tool files before provisioning LLVM. If no installation matches,
+add both components to the same installation in Visual Studio Installer.
+TTS builds through Cargo without GGML, CMake or external native source
+provisioning. These build tools are not required on a machine running the
+portable executable. Pinned LLVM ARM64 compiler archives and all outputs stay
+outside Git; only child compiler settings change. Downloads use the shared native
+Rust HTTPS client with Windows Schannel,
 HTTPS-only redirects and resumable verified partials; LLVM extraction uses
 `System32/tar.exe`. Downloads require no separately installed curl executable.
 

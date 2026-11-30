@@ -360,37 +360,18 @@ fn host_asr_architecture(target: AsrBuildTarget) -> &'static str {
     target.architecture(observed)
 }
 
-fn environment_for(data: &Path, working: &Path, asr_architecture: &str) -> crate::Result<Value> {
-    crate::startup_cancel::checkpoint()?;
-    require_host()?;
-    external(data)?;
-    external(working)?;
-    fs::create_dir_all(working).map_err(|error| error.to_string())?;
-    let pin = crate::speech_build::build_plan()?;
-    let compiler = install_compiler(data, working, &pin["compiler"])?;
-    let program_files = PathBuf::from(
-        std::env::var_os("ProgramFiles(x86)")
-            .ok_or("Missing Windows x86 Program Files directory.")?,
-    );
-    external(&program_files)?;
-    let vswhere = program_files.join("Microsoft Visual Studio/Installer/vswhere.exe");
-    let visual_studio = PathBuf::from(
-        checked_process(
-            &vswhere,
-            &[
-                "-latest".into(),
-                "-products".into(),
-                "*".into(),
-                "-property".into(),
-                "installationPath".into(),
-            ],
-            working,
-            "visual-studio-discovery",
-            60,
-        )?
-        .trim(),
-    );
-    external(&visual_studio)?;
+fn visual_studio_tools(installation: &str) -> crate::Result<(PathBuf, PathBuf, PathBuf)> {
+    let installation = installation.trim();
+    if installation.is_empty() {
+        return Err(
+            "No Visual Studio installation has both ARM64 C++ build tools and CMake. \
+             In Visual Studio Installer, add MSVC Build Tools for ARM64/ARM64EC (Latest) \
+             and C++ CMake tools for Windows to the same installation, with a Windows SDK."
+                .into(),
+        );
+    }
+    let visual_studio = Path::new(installation);
+    external(visual_studio)?;
     let devcmd = visual_studio.join("Common7/Tools/VsDevCmd.bat");
     let cmake =
         visual_studio.join("Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe");
@@ -398,11 +379,45 @@ fn environment_for(data: &Path, working: &Path, asr_architecture: &str) -> crate
     for path in [&devcmd, &cmake, &ninja] {
         if !path.is_file() {
             return Err(format!(
-                "Visual Studio ARM64 build prerequisite is missing: {}",
+                "Visual Studio ARM64 build prerequisite is missing: {}. \
+                 Repair this installation in Visual Studio Installer.",
                 path.display()
             ));
         }
     }
+    Ok((devcmd, cmake, ninja))
+}
+
+fn environment_for(data: &Path, working: &Path, asr_architecture: &str) -> crate::Result<Value> {
+    crate::startup_cancel::checkpoint()?;
+    require_host()?;
+    external(data)?;
+    external(working)?;
+    fs::create_dir_all(working).map_err(|error| error.to_string())?;
+    let program_files = PathBuf::from(
+        std::env::var_os("ProgramFiles(x86)")
+            .ok_or("Missing Windows x86 Program Files directory.")?,
+    );
+    external(&program_files)?;
+    let vswhere = program_files.join("Microsoft Visual Studio/Installer/vswhere.exe");
+    let installation = checked_process(
+        &vswhere,
+        &[
+            "-latest".into(),
+            "-products".into(),
+            "*".into(),
+            "-requires".into(),
+            "Microsoft.VisualStudio.Component.VC.Tools.ARM64".into(),
+            "Microsoft.VisualStudio.Component.VC.CMake.Project".into(),
+            "-property".into(),
+            "installationPath".into(),
+            "-utf8".into(),
+        ],
+        working,
+        "visual-studio-discovery",
+        60,
+    )?;
+    let (devcmd, cmake, ninja) = visual_studio_tools(&installation)?;
     let command = devcmd
         .to_str()
         .ok_or("Visual Studio path is not Unicode.")?;
@@ -419,6 +434,8 @@ fn environment_for(data: &Path, working: &Path, asr_architecture: &str) -> crate
         "visual-studio-environment",
         60,
     )?;
+    let pin = crate::speech_build::build_plan()?;
+    let compiler = install_compiler(data, working, &pin["compiler"])?;
     let environment = setup_environment(&output, &compiler, &cmake, &ninja, asr_architecture)?;
     Ok(json!({ "Environment": environment,
         "CompilerPath": compiler.join("bin/clang-cl.exe"), "CMakePath": cmake,
@@ -954,6 +971,17 @@ mod tests {
             crate::speech_build::run(json!({"operation": "host", "processorName": "injected"}))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_visual_studio_match_names_the_installer_components() -> crate::Result<()> {
+        let error = visual_studio_tools("\r\n")
+            .err()
+            .ok_or("An empty vswhere result must fail.")?;
+        assert!(error.contains("Visual Studio Installer"));
+        assert!(error.contains("MSVC Build Tools for ARM64/ARM64EC (Latest)"));
+        assert!(error.contains("C++ CMake tools for Windows"));
         Ok(())
     }
 
