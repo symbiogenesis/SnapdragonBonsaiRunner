@@ -1,11 +1,17 @@
 //! Read-only power-policy observations through documented Windows APIs.
 
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::mem::offset_of;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use std::{io, ptr};
 
+use windows::Win32::Foundation::{E_NOINTERFACE, REGDB_E_CLASSNOTREG, RPC_E_CHANGED_MODE};
+use windows::Win32::System::WinRT::{
+    RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize, RoUninitialize,
+};
+use windows::core::{GUID as WinRtGuid, HRESULT, HSTRING, IInspectable_Vtbl, IUnknown, Interface};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V2,
@@ -187,6 +193,84 @@ fn unregister(registration: ptr::NonNull<c_void>) -> io::Result<()> {
     Ok(())
 }
 
+// These are the first two IPowerManagerStatics2 methods in the Windows SDK's
+// windows.system.power.h. The pinned Rust projection does not expose them.
+#[repr(C)]
+struct PowerManagerStatics2Vtable {
+    base: IInspectable_Vtbl,
+    energy_saver_status: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+    is_energy_saver_status_supported: unsafe extern "system" fn(*mut c_void, *mut u8) -> HRESULT,
+}
+
+#[derive(Clone)]
+#[repr(transparent)]
+struct PowerManagerStatics2(IUnknown);
+
+// SAFETY: The IID and leading vtable layout match IPowerManagerStatics2.
+unsafe impl Interface for PowerManagerStatics2 {
+    type Vtable = PowerManagerStatics2Vtable;
+    const IID: WinRtGuid = WinRtGuid::from_u128(0x67a446c3_4f2e_5d56_b2e8_7707c264745b);
+}
+
+// Own one WinRT initialization on the current thread, including S_FALSE.
+struct WinRtApartment(PhantomData<*mut ()>);
+
+impl Drop for WinRtApartment {
+    fn drop(&mut self) {
+        // SAFETY: This thread successfully initialized WinRT for this guard.
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn current_energy_saver() -> io::Result<Option<EnergySaverStatus>> {
+    // SAFETY: Initialize WinRT for the calling thread. The guard outlives the factory.
+    let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => Some(WinRtApartment(PhantomData)),
+        Err(error) if error.code() == RPC_E_CHANGED_MODE => None,
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    let class = HSTRING::from("Windows.System.Power.PowerManager");
+    // SAFETY: This thread has an apartment and the class and interface are from the SDK.
+    let factory: PowerManagerStatics2 = match unsafe { RoGetActivationFactory(&class) } {
+        Ok(factory) => factory,
+        Err(error) if matches!(error.code(), E_NOINTERFACE | REGDB_E_CLASSNOTREG) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    let vtable = factory.vtable();
+    let mut supported = 0_u8;
+    // SAFETY: The live factory has this vtable and the output is a WinRT boolean.
+    unsafe { (vtable.is_energy_saver_status_supported)(factory.as_raw(), &raw mut supported) }
+        .ok()
+        .map_err(io::Error::other)?;
+    if supported == 0 {
+        return Ok(None);
+    }
+    let mut value = 0_i32;
+    // SAFETY: The live factory has this vtable and the output is a 32-bit WinRT enum.
+    unsafe { (vtable.energy_saver_status)(factory.as_raw(), &raw mut value) }
+        .ok()
+        .map_err(io::Error::other)?;
+    energy_saver_status2(value).map(Some)
+}
+
+fn energy_saver_status2(value: i32) -> io::Result<EnergySaverStatus> {
+    // WinRT reserves zero for Unknown. The Win32 notification starts at Off.
+    match value {
+        1 => Ok(EnergySaverStatus::Off),
+        2 => Ok(EnergySaverStatus::Standard),
+        3 => Ok(EnergySaverStatus::HighSavings),
+        0 => Err(io::Error::other(
+            "Windows Energy Saver status is unavailable",
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unknown Windows EnergySaverStatus2 value",
+        )),
+    }
+}
+
 // The pinned windows-sys version predates this Win11 24H2 setting GUID.
 const GUID_ENERGY_SAVER_STATUS: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
 
@@ -237,6 +321,9 @@ unsafe extern "system" fn energy_saver_notified(
 }
 
 pub(crate) fn energy_saver_status() -> io::Result<EnergySaverStatus> {
+    if let Some(status) = current_energy_saver()? {
+        return Ok(status);
+    }
     let value = ENERGY_SAVER.observe(
         |generation| {
             let mut parameters = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
@@ -333,7 +420,7 @@ pub(crate) fn query() -> io::Result<PowerPolicy> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Notifications, energy_saver_mode, format_guid, mode};
+    use super::{Notifications, energy_saver_mode, energy_saver_status2, format_guid, mode};
     use crate::{EffectivePowerMode, EnergySaverStatus};
     use std::io;
     use std::time::Duration;
@@ -379,6 +466,16 @@ mod tests {
         assert_eq!(energy_saver_mode(1)?, EnergySaverStatus::Standard);
         assert_eq!(energy_saver_mode(2)?, EnergySaverStatus::HighSavings);
         assert!(energy_saver_mode(3).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn energy_saver_status2_keeps_unknown_distinct_from_off() -> io::Result<()> {
+        assert!(energy_saver_status2(0).is_err());
+        assert_eq!(energy_saver_status2(1)?, EnergySaverStatus::Off);
+        assert_eq!(energy_saver_status2(2)?, EnergySaverStatus::Standard);
+        assert_eq!(energy_saver_status2(3)?, EnergySaverStatus::HighSavings);
+        assert!(energy_saver_status2(4).is_err());
         Ok(())
     }
 

@@ -1010,7 +1010,10 @@ pub enum EnergySaverStatus {
     HighSavings,
 }
 
-/// Reads the current [Windows Energy Saver setting](https://learn.microsoft.com/windows/win32/power/power-setting-guids#guid_energy_saver_status) without changing it.
+/// Reads the current Windows Energy Saver state without changing it.
+///
+/// Uses [`EnergySaverStatus2`](https://learn.microsoft.com/windows/uwp/api/windows.system.power.powermanager.energysaverstatus2)
+/// when supported and the [Win32 Energy Saver notification](https://learn.microsoft.com/windows/win32/power/power-setting-guids#guid_energy_saver_status) on older Windows builds.
 ///
 /// # Errors
 /// Returns native registration or cleanup failures, a missing initial
