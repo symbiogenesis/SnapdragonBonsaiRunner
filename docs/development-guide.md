@@ -824,8 +824,9 @@ Explicit Vulkan selects the pinned batched graph with FP16 KV and text-only exec
 Its prefill and decode run without the CPU prefill and suffix settings. The
 source and installed chat routes retain native containment and require the
 outstanding Adreno driver and serving checks on both Snapdragon families.
-For an explicit development comparison, add `--placement vulkan` to the
-[direct native broker command](#provision-a-native-prism-backend).
+The [direct native broker command](#provision-a-native-prism-backend) also
+accepts `--placement vulkan` and retains the headless mitigations. Its ICD
+access still needs verification before a device comparison.
 See the [Adreno contract](adreno.md#backend-and-device-boundaries).
 
 The prepared `rsq4k3v` capacity option rejects the current pin. Activation requires
