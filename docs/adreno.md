@@ -39,6 +39,19 @@ collection. Adreno access is recorded per route in `VulkanInstanceAccess`.
 Device creation, batched graph execution and model performance require separate
 qualification on each family.
 
+The current Prism source candidate prepares RoPE axes and inverse frequencies
+once per graph and reuses them for prefill and decode. Position multiplication,
+cosine/sine and conversion to binary32 keep their original arithmetic order.
+Compare cold startup through authenticated readiness as well as complete
+requests. Its private `vulkanTrackedGraphSubmissions` diagnostic counts tracked
+graph batches per request. Utility and drain submissions are outside this
+counter, and a failed batch sequence may leave additional submits uncounted.
+
+The Vulkan pipeline cache resolves below the Prism child's `LOCALAPPDATA`.
+The desktop broker pipe sets that directory to private per-launch scratch.
+Warm cache reuse across process launches requires a route with admitted
+persistent cache storage and independent device acceptance.
+
 [OpenCL access and source coverage](#opencl-access-and-source-audit) remain unqualified.
 X1-85 needs independent evidence from X2 prebuilt-kernel claims. [DirectML][directml]/Windows ML needs faithful
 model/runtime integration rather than a GGUF switch. Conversion/custom DX12 is a separate route
