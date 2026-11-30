@@ -94,7 +94,7 @@ pub(crate) fn build_timeout(ordinary: Duration) -> Duration {
 }
 
 /// Identify only the explicit hosted Windows ARM64 release build context.
-pub(crate) fn github_release_build() -> bool {
+fn github_release_build() -> bool {
     github_release_context(|name| std::env::var(name).unwrap_or_default())
 }
 

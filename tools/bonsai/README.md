@@ -811,8 +811,8 @@ variables. Caller identities are observed natively when omitted for supervised w
 
 `speech-models` validates the compiled native Qwen3-ASR 1.7B and Qwen3-TTS GGUF locks and
 returns the selected download plan and aggregate paths/byte total without
-networking or loading models. `speech-build` also owns native ASR compiler
-preparation, selected daemon builds and explicit model provisioning in Rust.
+networking or loading models. `speech-build` also builds the Rust speech companions
+with Cargo and provisions their pinned model files.
 Provisioning uses the shared native Rust HTTPS client, with Schannel and system
 certificate trust on Windows, for HTTPS-only resumable downloads. It validates
 range responses, streams into exclusively owned bounded partials, verifies exact
@@ -926,28 +926,12 @@ candidate DaisyRose multi-rank GGUF lock supplied via `lockPath` (using
 `verify_multi_rank_lora_gguf`), while rejecting unpinned default calls until a
 qualified adapter lock is promoted.
 
-`speech-build` plans the pinned ASR compiler and prepares speech model files.
-Its `environment` operation selects the ASR compiler/SDK environment; `build`
-selects ASR, Rust TTS or both; `models` downloads and verifies the selected GGUFs.
-TTS-only builds use ordinary Cargo without LLVM, CMake, Qwen/GGML sources or
-native libraries. Bundled use receives prebuilt companions and app-owned model
-setup, without running these contributor commands.
-
-The retired TTS `stage-source` request is rejected before archive or filesystem
-intake. Its Qwen/GGML ZIP extraction, nested source-cache validation and publication
-paths are removed. Original source pins and license notices remain attribution
-data. ASR still uses its pinned registry-package native engine and compiler;
-`validate-names` retains the LLVM compiler archive path checks.
-
-The model-free `speech-build` request `{"operation":"host"}` returns the native
-Windows ARM64 `runner-native-speech-host` report and its full `HostCacheKey`.
-Its versioned SHA-256 identity binds CPU registry name/vendor/identifier, Windows
-kernel version, native target and positive Windows processor-feature flags from
-a bounded query. It excludes power state, parking and thread counts. Missing
-mandatory observations reject. ASR builds partition their Cargo directory and
-receipt by this identity so changing CPU/OS/features repeats native compilation.
-TTS-only builds use the Rust source/compiler identity and perform no native host
-probe. Discovery does not qualify kernels or portable distribution.
+`speech-build` builds ASR, TTS or both with the pinned Rust toolchain. Its
+`build` operation accepts the model selector and an optional Cargo cache root.
+The launcher checks source and executable identities before reusing build
+outputs. The `models` operation downloads and verifies the selected GGUFs.
+Portable releases carry both prebuilt companions and provision models at
+startup.
 
 `cpu-check-plan` combines the shared `bonsai-cpu-policy` plan with a current
 available-memory observation. Its request contains `operation: "plan"`,

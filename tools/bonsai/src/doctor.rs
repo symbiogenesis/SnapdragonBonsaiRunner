@@ -76,7 +76,6 @@ fn find_tool(executable: &str, visual_studio: &[PathBuf]) -> Option<PathBuf> {
     }
     let relative = match executable {
         "git.exe" => "Git/cmd/git.exe",
-        "cmake.exe" => "CMake/bin/cmake.exe",
         _ => "",
     };
     if !relative.is_empty()
@@ -88,20 +87,13 @@ fn find_tool(executable: &str, visual_studio: &[PathBuf]) -> Option<PathBuf> {
         return Some(path);
     }
     for root in visual_studio {
-        if executable == "cmake.exe" {
-            let path =
-                root.join("Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe");
-            if path.is_file() {
-                return Some(path);
-            }
-        }
         if executable == "git.exe" {
             let path = root.join("Common7/IDE/CommonExtensions/Microsoft/TeamFoundation/Team Explorer/Git/cmd/git.exe");
             if path.is_file() {
                 return Some(path);
             }
         }
-        if executable == "cl.exe"
+        if executable == "link.exe"
             && let Ok(versions) = fs::read_dir(root.join("VC/Tools/MSVC"))
         {
             let mut versions: Vec<_> = versions
@@ -117,7 +109,7 @@ fn find_tool(executable: &str, visual_studio: &[PathBuf]) -> Option<PathBuf> {
                     "Hostx64/x64",
                     "Hostx86/x86",
                 ] {
-                    let path = version.join("bin").join(lane).join("cl.exe");
+                    let path = version.join("bin").join(lane).join(executable);
                     if path.is_file() {
                         return Some(path);
                     }
@@ -145,7 +137,7 @@ fn tool(
     let output = if remaining.is_zero() {
         None
     } else {
-        let arguments = if executable == "cl.exe" {
+        let arguments = if executable == "link.exe" {
             Vec::new()
         } else {
             vec!["--version".into()]
@@ -156,13 +148,13 @@ fn tool(
             working,
             &BTreeMap::new(),
             remaining,
-            &working.join(format!("{name}.log")),
+            &working.join(format!("{executable}.log")),
         )
         .ok()
     };
     let version = output
         .as_ref()
-        .filter(|output| output.code == 0 || executable == "cl.exe")
+        .filter(|output| output.code == 0 || executable == "link.exe")
         .and_then(|output| {
             output
                 .stdout
@@ -330,9 +322,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     let visual_studio = visual_studio_roots();
     let tools: Vec<_> = [
         ("Git", "git.exe"),
-        ("CMake", "cmake.exe"),
-        ("MSVC", "cl.exe"),
-        ("Clang", "clang.exe"),
+        ("MSVC linker", "link.exe"),
         ("Rust", "rustc.exe"),
         ("Cargo", "cargo.exe"),
         ("PowerShell", "pwsh.exe"),

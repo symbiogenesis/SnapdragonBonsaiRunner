@@ -71,7 +71,7 @@ fn input_inventory(repository: &Path) -> crate::Result<Value> {
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
-        "config/native-speech.lock.json",
+        ".cargo/config.toml",
         "src/speech-asr/Cargo.toml",
         "src/speech-asr/model.lock.json",
         "src/speech-tts/Cargo.toml",
@@ -137,8 +137,6 @@ fn speech(
     for path in [&working, &data] {
         fs::create_dir(path).map_err(|error| error.to_string())?;
     }
-    let pin_path = repository.join("config/native-speech.lock.json");
-    receipt["NativeDependencyPins"] = read_json(&pin_path)?;
     let inputs = input_inventory(repository)?;
     save(&package.join("source-inputs.json"), &inputs, true)?;
     let overlay = BTreeMap::from([
@@ -153,17 +151,8 @@ fn speech(
             ),
         ),
     ]);
-    let result = crate::native_startup::build_with_environment(
-        repository,
-        &data,
-        &working,
-        "All",
-        false,
-        crate::native_startup::AsrBuildTarget::Portable,
-        &overlay,
-    )?;
-    receipt["NativeBuildHost"] = result["NativeBuildHost"].clone();
-    receipt["AsrCpuArchitecture"] = result["AsrCpuArchitecture"].clone();
+    let result =
+        crate::native_startup::build_with_environment(repository, &data, &working, &overlay)?;
     let asr = PathBuf::from(text(&result, "AsrPath")?);
     let target = asr
         .parent()
@@ -226,7 +215,6 @@ fn speech(
         return Err("Speech source inputs changed during compilation.".into());
     }
     copy(&native_path, &package.join("native-build-receipt.json"))?;
-    copy(&pin_path, &package.join("native-speech.lock.json"))?;
     save(&package.join("native-build-result.json"), &result, true)?;
     receipt["NativeBuildReceipt"] = json!({"IdentitySha256":identity,"Fingerprint":native["fingerprint"],
         "File":candidate_image(&package.join("native-build-receipt.json"))?});
@@ -235,7 +223,6 @@ fn speech(
         "bonsai-speech-tts.exe",
         "native-build-receipt.json",
         "native-build-result.json",
-        "native-speech.lock.json",
         "source-inputs.json",
     ];
     receipt["Files"] = Value::Array(
@@ -287,7 +274,7 @@ pub(super) fn build(repository: &Path, output: &Path, speech_build: bool) -> cra
     };
     github_environment(&format!("{prefix}_PACKAGE"), &package.to_string_lossy())?;
     github_environment(&format!("{prefix}_EVIDENCE"), &evidence.to_string_lossy())?;
-    let mut receipt = json!({"SchemaVersion":1,"Scope":if speech_build {"hosted-native-speech-build-only"} else {"hosted-native-chat-and-broker-build-only"},
+    let mut receipt = json!({"SchemaVersion":1,"Scope":if speech_build {"hosted-rust-speech-build-only"} else {"hosted-native-chat-and-broker-build-only"},
         "Revision":environment.get("GITHUB_SHA"),"GitRef":environment.get("GITHUB_REF"),"Repository":environment.get("GITHUB_REPOSITORY"),
         "RunId":environment.get("GITHUB_RUN_ID"),"RunAttempt":environment.get("GITHUB_RUN_ATTEMPT"),
         "RunUrl":format!("https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/{}",environment.get("GITHUB_RUN_ID").map_or("",String::as_str)),

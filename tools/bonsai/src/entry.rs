@@ -54,10 +54,7 @@ fn startup_command(command: &str, request: &serde_json::Value) -> bool {
             | "doctor"
             | "release-package"
     ) || (command == "speech-build"
-        && matches!(
-            request["operation"].as_str(),
-            Some("models" | "environment" | "build")
-        ))
+        && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")
         || (command == "cpu-evaluation" && request["operation"] == "bundle-prepare")
         || (command == "cpu-evaluation" && request["operation"] == "ci-capture")

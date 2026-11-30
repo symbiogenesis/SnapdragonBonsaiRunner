@@ -1,4 +1,4 @@
-//! Source-bound engine and hosted capture builds, with native process ownership.
+//! Hosted candidate and capture builds with native process ownership.
 
 use std::{
     collections::BTreeMap,
@@ -15,9 +15,6 @@ use serde_json::{Value, json};
 
 mod candidates;
 mod capture;
-mod engine;
-mod headless;
-mod speech_cache;
 
 const CHANNEL: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
 const RECEIPT_LIMIT: usize = 65_536;
@@ -36,11 +33,6 @@ enum Request {
         output_directory: PathBuf,
     },
     #[serde(rename_all = "camelCase")]
-    SpeechEnvironment {
-        data_directory: PathBuf,
-        working_directory: PathBuf,
-    },
-    #[serde(rename_all = "camelCase")]
     Ptq1Capture {
         repository_root: PathBuf,
         output_directory: PathBuf,
@@ -50,28 +42,6 @@ enum Request {
         repository_root: PathBuf,
         output_directory: PathBuf,
     },
-    #[serde(rename_all = "camelCase")]
-    HeadlessPublisher {
-        repository_root: PathBuf,
-        output_directory: PathBuf,
-    },
-    #[serde(rename_all = "camelCase")]
-    Engine {
-        repository_root: PathBuf,
-        data_directory: PathBuf,
-        git_path: PathBuf,
-        cmake_path: PathBuf,
-        #[serde(default = "generator")]
-        generator: String,
-        #[serde(default)]
-        parallel: u8,
-        #[serde(default)]
-        fetch_source: bool,
-    },
-}
-
-fn generator() -> String {
-    "Visual Studio 18 2026".into()
 }
 
 fn environment() -> BTreeMap<String, String> {
@@ -370,7 +340,7 @@ fn save_evidence(
     save(&evidence.join("build-receipt.json"), receipt, false)
 }
 
-/// Builds the fixed source-bound engine or hosted qualification tools without models.
+/// Builds hosted Rust candidates and qualification tools without models.
 ///
 /// # Errors
 /// Rejects unsupported requests, non-hosted capture/candidate builds, unsafe paths,
@@ -389,19 +359,12 @@ pub fn run(request: Value) -> crate::Result<Value> {
         }
         | Request::RowCapture {
             repository_root, ..
-        }
-        | Request::HeadlessPublisher {
-            repository_root, ..
-        }
-        | Request::Engine {
-            repository_root, ..
         } => {
             if crate::source_build::channel(repository_root)? != CHANNEL {
                 return Err("Build tools require the reviewed repository compiler pin.".into());
             }
             let _manifest = input_file(&repository_root.join("Cargo.toml"))?;
         }
-        Request::SpeechEnvironment { .. } => {}
     }
     match request {
         Request::ChatCandidate {
@@ -412,10 +375,6 @@ pub fn run(request: Value) -> crate::Result<Value> {
             repository_root,
             output_directory,
         } => candidates::build(&repository_root, &output_directory, true),
-        Request::SpeechEnvironment {
-            data_directory,
-            working_directory,
-        } => speech_cache::environment(&data_directory, &working_directory),
         Request::Ptq1Capture {
             repository_root,
             output_directory,
@@ -424,27 +383,6 @@ pub fn run(request: Value) -> crate::Result<Value> {
             repository_root,
             output_directory,
         } => capture::build(&repository_root, &output_directory, false),
-        Request::HeadlessPublisher {
-            repository_root,
-            output_directory,
-        } => headless::build(&repository_root, &output_directory),
-        Request::Engine {
-            repository_root,
-            data_directory,
-            git_path,
-            cmake_path,
-            generator,
-            parallel,
-            fetch_source,
-        } => engine::build(
-            &repository_root,
-            &data_directory,
-            &git_path,
-            &cmake_path,
-            &generator,
-            parallel,
-            fetch_source,
-        ),
     }
 }
 

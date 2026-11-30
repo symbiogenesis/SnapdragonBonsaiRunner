@@ -248,7 +248,7 @@ pub(crate) fn cached_build_with_timeout(
             arguments,
             &spec.working_directory,
             environment,
-            timeout,
+            startup_process::build_timeout(timeout),
             log,
         )?;
         if result.code != 0 {
@@ -500,7 +500,7 @@ mod tests {
         assert_eq!(key, cache_key(repository, compiler));
         assert_ne!(key, cache_key(Path::new("C:/another-checkout"), compiler));
         let artifact = Path::new("C:/Users/symbi/AppData/Local/SwiftBonsai2")
-            .join("build/native-speech")
+            .join("build/rust-speech")
             .join(key)
             .join("aarch64-pc-windows-msvc/release/build/bonsai-windows-credentials")
             .join("032c9bd086e4ceb8/out/libbonsai_windows_credentials-032c9bd086e4ceb8.rlib");
