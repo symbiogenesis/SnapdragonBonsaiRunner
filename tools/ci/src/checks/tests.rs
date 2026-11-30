@@ -141,37 +141,33 @@ fn restricted_features_remain_separate_and_formatting_has_no_features() -> Resul
 }
 
 #[test]
-fn asr_qualification_plans_only_the_rust_only_feature_selection() -> Result<()> {
-    let selection = [
-        "rust-plan",
-        "--profile",
-        "AsrQualification",
-        "--package",
-        "bonsai-speech-asr",
-    ];
-    let mut command = selection.map(OsString::from).to_vec();
-    assert!(parse(&command[..3]).is_err());
-    for extra in [
-        ["--package", "bonsai-speech-tts"].as_slice(),
-        &["--github-release"],
-    ] {
-        let mut invalid = command.clone();
-        invalid.extend(extra.iter().map(OsString::from));
-        assert!(parse(&invalid).is_err());
-    }
-
-    command.extend(["--full-tests", "--build"].map(OsString::from));
-    let options = parse(&command)?;
-    let package = fixture("bonsai-speech-asr", false);
-    let checks = plan(&options, &[&package], PINNED_TOOLCHAIN)?;
-    assert_eq!(checks.len(), PHASES.len());
-    for check in checks {
-        assert!(!check.arguments.iter().any(|arg| arg == "--all-features"));
-        let selected = check
-            .arguments
-            .windows(3)
-            .any(|args| args == ["--no-default-features", "--features", "rust-qualification"]);
-        assert_eq!(selected, check.phase != "fmt", "{}", check.phase);
+fn asr_foundation_covers_replay_and_production_selects_the_service() -> Result<()> {
+    let root = crate::command::test_workspace_root();
+    let packages = registry(&root)?;
+    for profile in ["Foundation", "Native"] {
+        let command = [
+            "rust-plan",
+            "--profile",
+            profile,
+            "--package",
+            "bonsai-speech-asr",
+            "--full-tests",
+            "--build",
+        ];
+        let mut options = parse(&command.map(OsString::from))?;
+        options.root.clone_from(&root);
+        let selected = select(&packages, &options.packages, &options.group)?;
+        let checks = plan(&options, &selected, PINNED_TOOLCHAIN)?;
+        assert_eq!(checks.len(), PHASES.len());
+        for check in checks {
+            let all = check.arguments.iter().any(|arg| arg == "--all-features");
+            let service = check
+                .arguments
+                .windows(2)
+                .any(|args| args == ["--features", "rust-service"]);
+            assert_eq!(all, profile == "Foundation" && check.phase != "fmt");
+            assert_eq!(service, profile == "Native" && check.phase != "fmt");
+        }
     }
     Ok(())
 }

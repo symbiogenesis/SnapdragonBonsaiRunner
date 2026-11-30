@@ -12,7 +12,6 @@
     ".github/workflows/source-checks.yml",
     ".github/actions/rust-toolchain/**",
     ".github/actions/check-rust/**",
-    ".github/actions/native-speech/**",
     "config/rust-packages.json",
     ".github/actions/ci-tool/**"
   ],
@@ -70,7 +69,6 @@
       "tools/qwen-tts/model.lock.json",
       "tools/hexagon/diagnostic.manifest",
       "tools/hexagon/public-qaic-wire.expected.json",
-      "config/native-speech.lock.json",
       "config/prism-inference.lock.json"
     ]
   },
@@ -129,8 +127,7 @@
       ],
       "groups": [
         "integration",
-        "release",
-        "speech_asr"
+        "release"
       ],
       "paths": [
         ".github/actions/bonsai-tools/**",
@@ -172,11 +169,9 @@
         "config/hexagon-signed-q2-candidate.lock.json",
         ".github/workflows/hexagon-qualification.yml",
         "config/hexagon-dispatch.lock.json",
-        "config/native-speech.lock.json",
         ".github/workflows/tts-evaluation.yml",
         "tools/qwen-tts/model.lock.json",
         "tools/native-reference/**",
-        "docs/runtime-candidates/headless-ucrt-argv.json",
         "tests/fixtures/**",
         "config/prism-inference.lock.json",
         "config/model.metadata.json"
@@ -197,7 +192,6 @@
     "foundation": {
       "broker": "broker_checks",
       "speech": "speech_asr",
-      "speech-asr-rust": "speech_asr",
       "speech-tts": "speech_tts",
       "maintenance": "maintenance",
       "tools-package": "tools",

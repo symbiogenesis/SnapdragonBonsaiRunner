@@ -541,7 +541,6 @@ fn runner_ci_gate_requires_independent_maintenance_cli_and_speech_results() -> T
         "tools-package",
         "checked-tools",
         "speech",
-        "speech-asr-rust",
         "speech-tts",
     ] {
         for result in ["skipped", "failure", "cancelled"] {

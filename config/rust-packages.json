@@ -46,6 +46,9 @@
       "Group": "Broker",
       "Features": [
         "*"
+      ],
+      "NativeFeatures": [
+        "rust-service"
       ]
     },
     {

@@ -155,11 +155,11 @@ function Invoke-ToolsEnvironmentFixture([object[]]$Scenarios) {
 }
 $cases=[ordered]@{
  lane_dependency_and_embedded_closures_hashed={
-    $lanes=@{ui=@('src/chat-ui');core=@('src/broker','src/speech-service');asr=@('src/speech-asr');'asr-rust'=@('src/speech-asr');tts=@('src/speech-tts');tools=@('tools/bonsai');maintenance=@('tools/bonsai','tools/ci','src/audio','src/artifacts','src/cpu-policy','src/windows-process','src/windows-credentials')}
+    $lanes=@{ui=@('src/chat-ui');core=@('src/broker','src/speech-service');asr=@('src/speech-asr');tts=@('src/speech-tts');tools=@('tools/bonsai');maintenance=@('tools/bonsai','tools/ci','src/audio','src/artifacts','src/cpu-policy','src/windows-process','src/windows-credentials')}
     foreach ($lane in $lanes.Keys) { $files=@(Get-RequiredToolsFiles $repository $lanes[$lane]); Assert-CiEqual @(Get-UncoveredToolsFiles $files @(Get-LaneCachePatterns $lane)) @() }
  }
  lane_audio_and_external_source_omissions_detected={
-    foreach ($lane in @('ui','core','asr','asr-rust','tts','tools','maintenance')) {
+    foreach ($lane in @('ui','core','asr','tts','tools','maintenance')) {
         $patterns=@(Get-LaneCachePatterns $lane); $path='src/audio/src/lib.rs'
         Assert-CiEqual @(Get-UncoveredToolsFiles @($path) $patterns) @()
         $reduced=@($patterns | Where-Object { -not [Management.Automation.WildcardPattern]::new($_).IsMatch($path) })
@@ -172,6 +172,7 @@ $cases=[ordered]@{
     $key=([regex]::Match($action,'(?m)^        key: (.+)$')).Groups[1].Value
     $suffix='${{ inputs.build-only == ''true'' && ''build'' || ''checks'' }}'
     Assert-Ci ($key.EndsWith($suffix,[StringComparison]::Ordinal))
+    Assert-Ci ($key.Contains('${{ inputs.profile }}'))
     $sameSource=$key.Substring(0,$key.Length-$suffix.Length)
     $firstRestore=([regex]::Match($action,'restore-keys: \|\r?\n          (.+)')).Groups[1].Value
     Assert-CiEqual $firstRestore $sameSource

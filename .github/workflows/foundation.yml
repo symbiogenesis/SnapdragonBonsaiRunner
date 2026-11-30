@@ -12,7 +12,7 @@ on:
       timing_lane:
         description: Hosted Windows ARM64 lane for a build timing run.
         type: choice
-        options: [asr, asr-rust, tts, core, ui, tools]
+        options: [asr, tts, core, ui, tools]
         default: asr
 permissions:
   contents: read
@@ -34,19 +34,17 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 40
     env:
-      TIMING_PACKAGES: ${{ toJSON(fromJSON('{"asr":["bonsai-speech-asr"],"asr-rust":["bonsai-speech-asr"],"tts":["bonsai-speech-tts"],"core":["bonsai-broker","bonsai-markdown","bonsai-speech-service"],"ui":["bonsai-chat"],"tools":["bonsai-tools"]}')[inputs.timing_lane]) }}
+      TIMING_PACKAGES: ${{ toJSON(fromJSON('{"asr":["bonsai-speech-asr"],"tts":["bonsai-speech-tts"],"core":["bonsai-broker","bonsai-markdown","bonsai-speech-service"],"ui":["bonsai-chat"],"tools":["bonsai-tools"]}')[inputs.timing_lane]) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/bonsai-tools
-        if: inputs.timing_lane == 'asr'
       - uses: $/.github/actions/check-rust
         with:
           lane: ${{ inputs.timing_lane }}
           packages: ${{ env.TIMING_PACKAGES }}
           affected: ${{ env.TIMING_PACKAGES }}
-          profile: ${{ inputs.timing_lane == 'asr-rust' && 'AsrQualification' || 'Foundation' }}
+          profile: ${{ inputs.timing_lane == 'asr' && 'Native' || 'Foundation' }}
           build-only: 'true'
           build-timings: ${{ inputs.build_timings }}
   changes:
@@ -268,23 +266,6 @@ jobs:
   speech:
     name: speech / asr
     if: needs.changes.outputs.speech == 'true' && contains(fromJSON(needs.changes.outputs.speech_lanes), 'asr')
-    needs: [changes, tools-package]
-    runs-on: windows-11-arm
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Use the current run's source-bound maintenance CLI for source provisioning
-        uses: $/.github/actions/use-bonsai-tools
-      - uses: $/.github/actions/check-rust
-        with:
-          lane: asr
-          packages: '["bonsai-speech-asr"]'
-          affected: ${{ needs.changes.outputs.packages }}
-  speech-asr-rust:
-    name: speech / asr rust qualification
-    if: needs.changes.outputs.speech == 'true' && contains(fromJSON(needs.changes.outputs.speech_lanes), 'asr')
     needs: changes
     runs-on: windows-11-arm
     timeout-minutes: 40
@@ -294,8 +275,7 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/check-rust
         with:
-          lane: asr-rust
-          profile: AsrQualification
+          lane: asr
           packages: '["bonsai-speech-asr"]'
           affected: ${{ needs.changes.outputs.packages }}
   speech-tts:
@@ -317,7 +297,7 @@ jobs:
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
     if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off')
-    needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-asr-rust, speech-tts, foundation-tests, release-integration]
+    needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:

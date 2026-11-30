@@ -1,7 +1,7 @@
 //! Exact-source prerequisites for production-only release builds.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
@@ -9,8 +9,7 @@ use crate::Result;
 
 pub(super) const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 pub(super) const WORKFLOWS: [&str; 2] = ["foundation.yml", "source-checks.yml"];
-const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA [--foundation-tools]";
-const TOOLS_UPLOAD_STEP: &str = "Share the source-bound native Windows ARM64 maintenance CLI";
+const USAGE: &str = "Usage: bonsai-ci release-prerequisites --revision SHA";
 
 #[derive(Deserialize)]
 struct Repository {
@@ -114,36 +113,6 @@ struct Jobs {
     jobs: Vec<Job>,
 }
 
-#[derive(Deserialize)]
-struct ArtifactRun {
-    id: u64,
-    head_sha: String,
-    head_branch: String,
-}
-
-#[derive(Deserialize)]
-struct Artifact {
-    id: u64,
-    name: String,
-    size_in_bytes: u64,
-    expired: bool,
-    digest: Option<String>,
-    workflow_run: Option<ArtifactRun>,
-}
-
-#[derive(Deserialize)]
-struct Artifacts {
-    total_count: usize,
-    artifacts: Vec<Artifact>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FoundationTools {
-    run_id: u64,
-    artifact_id: u64,
-}
-
 #[cfg(feature = "github-api")]
 fn fetch(agent: &ureq::Agent, token: &str, route: &str) -> Result<Value> {
     super::github_get_json(
@@ -220,53 +189,6 @@ fn require_job(jobs: &[Job], name: &str, required_step: &str) -> Result<()> {
     require_job_step(named_job(jobs, name)?, required_step)
 }
 
-fn foundation_tools(
-    run: &Run,
-    jobs: &[Job],
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
-) -> Result<Option<FoundationTools>> {
-    let producer = named_job(jobs, "tools-package")?;
-    if producer.conclusion.as_deref() == Some("skipped") {
-        return Ok(None);
-    }
-    require_job_step(producer, TOOLS_UPLOAD_STEP)?;
-    let name = format!("bonsai-tools-windows-arm64-{}", run.head_sha);
-    let route = format!("actions/runs/{}/artifacts?name={name}&per_page=2", run.id);
-    let response: Artifacts =
-        serde_json::from_value(fetch(&route)?).map_err(|error| error.to_string())?;
-    let artifact = match (response.total_count, response.artifacts.as_slice()) {
-        (0, []) => return Ok(None),
-        (1, [artifact]) => artifact,
-        _ => return Err("Incomplete or duplicate Foundation tools artifact inventory.".into()),
-    };
-    if artifact.id == 0
-        || artifact.name != name
-        || artifact.workflow_run.as_ref().is_some_and(|identity| {
-            identity.id != run.id
-                || identity.head_sha != run.head_sha
-                || identity.head_branch != "main"
-        })
-    {
-        return Err("Foundation tools artifact identity differs from the verified run.".into());
-    }
-    if artifact.expired {
-        return Ok(None);
-    }
-    if artifact.size_in_bytes == 0
-        || !artifact
-            .digest
-            .as_deref()
-            .and_then(|digest| digest.strip_prefix("sha256:"))
-            .is_some_and(|digest| crate::impact::workspace::is_lower_hex(digest, 64))
-    {
-        return Err("Foundation tools artifact size or digest is invalid.".into());
-    }
-    Ok(Some(FoundationTools {
-        run_id: run.id,
-        artifact_id: artifact.id,
-    }))
-}
-
 pub(super) fn main_push_route(workflow: &str, revision: &str) -> String {
     format!(
         "actions/workflows/{workflow}/runs?branch=main&event=push&head_sha={revision}&per_page=1"
@@ -278,15 +200,6 @@ pub(super) fn check_workflow(
     revision: &str,
     fetch: &mut impl FnMut(&str) -> Result<Value>,
 ) -> Result<String> {
-    check_workflow_with_tools(workflow, revision, false, fetch).map(|(summary, _)| summary)
-}
-
-fn check_workflow_with_tools(
-    workflow: &str,
-    revision: &str,
-    select_foundation_tools: bool,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
-) -> Result<(String, Option<FoundationTools>)> {
     let runs_route = main_push_route(workflow, revision);
     let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
     let mut jobs = Vec::new();
@@ -334,18 +247,13 @@ fn check_workflow_with_tools(
                 )?,
                 _ => return Err("Unknown release prerequisite workflow.".into()),
             }
-            let tools = if select_foundation_tools {
-                foundation_tools(&run, &jobs, fetch)?
-            } else {
-                None
-            };
-            // A rerun can start while its previous attempt's jobs or artifacts
-            // are read. Recheck the newest attempt before accepting them.
+            // A rerun can start while its previous attempt's jobs are read.
+            // Recheck the newest attempt before accepting those jobs.
             let current = latest_run(fetch(&runs_route)?, workflow, revision)?;
             if current.id != run.id || current.run_attempt != run.run_attempt {
                 return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
             }
-            return Ok((run.summary(workflow), tools));
+            return Ok(run.summary(workflow));
         }
         if jobs.len() > response.total_count {
             return Err("Inconsistent prerequisite job pagination.".into());
@@ -358,11 +266,6 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     let mut cursor = super::ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
     let revision = cursor.expect_value("--revision")?;
-    let select_foundation_tools = match cursor.next_flag()? {
-        None => false,
-        Some("--foundation-tools") => true,
-        Some(_) => return Err(USAGE.into()),
-    };
     cursor.finish()?;
     if !crate::impact::workspace::is_lower_hex(revision, 40)
         || std::env::var("GITHUB_REPOSITORY").as_deref() != Ok(REPOSITORY)
@@ -376,48 +279,30 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
         .ok()
         .filter(|token| !token.is_empty())
         .ok_or("Release prerequisite lookup requires an Actions read token.")?;
-    check_workflows_with_api(revision, &token, select_foundation_tools)
+    check_workflows_with_api(revision, &token)
 }
 
 #[cfg(feature = "github-api")]
-fn check_workflows_with_api(
-    revision: &str,
-    token: &str,
-    select_foundation_tools: bool,
-) -> Result<String> {
+fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     let agent = super::github_agent();
-    check_workflows(revision, select_foundation_tools, &mut |route| {
+    check_workflows(revision, &mut |route| {
         fetch(&agent, token, route)
     })
 }
 
 #[cfg(not(feature = "github-api"))]
-fn check_workflows_with_api(
-    revision: &str,
-    token: &str,
-    select_foundation_tools: bool,
-) -> Result<String> {
+fn check_workflows_with_api(revision: &str, token: &str) -> Result<String> {
     let _ = token;
-    check_workflows(revision, select_foundation_tools, &mut |_| {
+    check_workflows(revision, &mut |_| {
         Err("GitHub API support is disabled in this check-only configuration.".into())
     })
 }
 
-fn check_workflows(
-    revision: &str,
-    select_foundation_tools: bool,
-    fetch: &mut impl FnMut(&str) -> Result<Value>,
-) -> Result<String> {
+fn check_workflows(revision: &str, fetch: &mut impl FnMut(&str) -> Result<Value>) -> Result<String> {
     let [foundation, source] = WORKFLOWS;
-    let (foundation, tools) =
-        check_workflow_with_tools(foundation, revision, select_foundation_tools, fetch)?;
+    let foundation = check_workflow(foundation, revision, fetch)?;
     let source = check_workflow(source, revision, fetch)?;
-    let summary = format!("{foundation}\n{source}");
-    Ok(if select_foundation_tools {
-        json!({"summary": summary, "foundationTools": tools}).to_string()
-    } else {
-        summary
-    })
+    Ok(format!("{foundation}\n{source}"))
 }
 
 #[cfg(test)]
@@ -445,109 +330,42 @@ mod tests {
             job(2,"foundation","Require every selected Foundation test group")]})
     }
 
-    fn tools_jobs() -> Value {
-        let mut response = jobs();
-        if let Some(entries) = response["jobs"].as_array_mut() {
-            entries.push(job(3, "tools-package", TOOLS_UPLOAD_STEP));
-            response["total_count"] = json!(entries.len());
-        }
-        response
-    }
-
-    fn tools_artifacts() -> Value {
-        json!({"total_count": 1, "artifacts": [{
-            "id": 42, "name": format!("bonsai-tools-windows-arm64-{}", "a".repeat(40)),
-            "size_in_bytes": 32000, "expired": false, "digest": format!("sha256:{}", "b".repeat(64)),
-            "workflow_run": {"id": 1, "head_branch": "main", "head_sha": "a".repeat(40)}
-        }]})
-    }
-
     #[test]
-    fn release_prerequisites_select_only_an_exact_foundation_tools_artifact() -> Result<()> {
+    fn release_prerequisites_require_both_workflows_before_building() -> Result<()> {
         let revision = "a".repeat(40);
         let mut requests = Vec::new();
-        let output = check_workflows(&revision, true, &mut |route| {
+        let output = check_workflows(&revision, &mut |route| {
             requests.push(route.to_owned());
-            Ok(if route.contains("/workflows/") {
-                if route.contains("foundation.yml") {
-                    runs("foundation.yml")
-                } else {
-                    let mut response = runs("source-checks.yml");
-                    response["workflow_runs"][0]["id"] = json!(7);
-                    response
+            if route == main_push_route("foundation.yml", &revision) {
+                return Ok(runs("foundation.yml"));
+            }
+            if route == main_push_route("source-checks.yml", &revision) {
+                let mut response = runs("source-checks.yml");
+                response["workflow_runs"][0]["id"] = json!(7);
+                return Ok(response);
+            }
+            match route {
+                "actions/runs/1/attempts/2/jobs?per_page=100&page=1" => Ok(jobs()),
+                "actions/runs/7/attempts/2/jobs?per_page=100&page=1" => {
+                    let mut gate = job(
+                        4,
+                        "actions-lock",
+                        "Verify every workflow lock and upstream repository identity",
+                    );
+                    gate["run_id"] = json!(7);
+                    Ok(json!({"total_count": 1, "jobs": [gate]}))
                 }
-            } else if route.contains("/artifacts?") {
-                tools_artifacts()
-            } else if route.contains("/runs/7/") {
-                let mut gate = job(
-                    4,
-                    "actions-lock",
-                    "Verify every workflow lock and upstream repository identity",
-                );
-                gate["run_id"] = json!(7);
-                json!({"total_count": 1, "jobs": [gate]})
-            } else {
-                tools_jobs()
-            })
+                _ => Err(format!("Unexpected prerequisite route: {route}")),
+            }
         })?;
-        let result: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
         assert_eq!(
-            result["foundationTools"],
-            json!({"runId": 1, "artifactId": 42})
+            output,
+            "foundation.yml: successful exact-source run 1, attempt 2\n\
+             source-checks.yml: successful exact-source run 7, attempt 2"
         );
-        assert!(result["summary"].as_str().is_some_and(|summary| {
-            summary.contains("foundation.yml") && summary.contains("source-checks.yml")
-        }));
-        assert_eq!(
-            requests[2],
-            format!(
-                "actions/runs/1/artifacts?name=bonsai-tools-windows-arm64-{revision}&per_page=2"
-            )
-        );
-        assert_eq!(requests[0], requests[3]);
-        Ok(())
-    }
-
-    #[test]
-    fn release_prerequisites_allow_only_trusted_foundation_tools_absence() -> Result<()> {
-        let revision = "a".repeat(40);
-        let run = latest_run(runs("foundation.yml"), "foundation.yml", &revision)?;
-        let parse_jobs =
-            |response| serde_json::from_value::<Jobs>(response).map_err(|error| error.to_string());
-        let jobs = parse_jobs(tools_jobs())?.jobs;
-        let mut expired = tools_artifacts();
-        expired["artifacts"][0]["expired"] = json!(true);
-        for response in [json!({"total_count": 0, "artifacts": []}), expired] {
-            assert!(foundation_tools(&run, &jobs, &mut |_| Ok(response.clone()))?.is_none());
-        }
-        let mut skipped = tools_jobs();
-        skipped["jobs"][2]["conclusion"] = json!("skipped");
-        let skipped = parse_jobs(skipped)?.jobs;
-        assert!(
-            foundation_tools(&run, &skipped, &mut |_| Err("unexpected lookup".into()))?.is_none()
-        );
-        let mut absent_upload = tools_jobs();
-        absent_upload["jobs"][2]["steps"] = json!([]);
-        let absent_upload = parse_jobs(absent_upload)?.jobs;
-        assert!(foundation_tools(&run, &absent_upload, &mut |_| Ok(tools_artifacts())).is_err());
-        assert!(foundation_tools(&run, &jobs, &mut |_| Err("API unavailable".into())).is_err());
-        let mut inconsistent = tools_artifacts();
-        inconsistent["total_count"] = json!(2);
-        assert!(foundation_tools(&run, &jobs, &mut |_| Ok(inconsistent.clone())).is_err());
-        for (field, value) in [
-            ("name", json!("another-artifact")),
-            ("id", json!(0)),
-            ("digest", json!(null)),
-            ("expired", json!("true")),
-            (
-                "workflow_run",
-                json!({"id": 7, "head_branch": "main", "head_sha": revision}),
-            ),
-        ] {
-            let mut response = tools_artifacts();
-            response["artifacts"][0][field] = value;
-            assert!(foundation_tools(&run, &jobs, &mut |_| Ok(response.clone())).is_err());
-        }
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[0], requests[2]);
+        assert_eq!(requests[3], requests[5]);
         Ok(())
     }
 

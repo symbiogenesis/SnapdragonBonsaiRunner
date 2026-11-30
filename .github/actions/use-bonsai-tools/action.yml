@@ -1,39 +1,12 @@
 name: Use source-bound Bonsai tools
 description: Download the source-bound Windows ARM64 CLI and verify its revision and digests.
-inputs:
-  foundation-run-id:
-    description: Optional exact-source Foundation run selected by the Release prerequisite gate.
-    required: false
-  foundation-artifact-id:
-    description: Artifact ID selected by the Release prerequisite gate from that Foundation run.
-    required: false
 runs:
   using: composite
   steps:
     - name: Download the producer job's source-bound CLI
-      if: inputs.foundation-run-id == '' && inputs.foundation-artifact-id == ''
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: bonsai-tools-windows-arm64-${{ github.sha }}
-        path: ${{ runner.temp }}/SwiftBonsai-CheckedTools
-    - name: Require both exact Foundation download identifiers
-      if: inputs.foundation-run-id != '' || inputs.foundation-artifact-id != ''
-      shell: pwsh
-      env:
-        FOUNDATION_RUN_ID: ${{ inputs.foundation-run-id }}
-        FOUNDATION_ARTIFACT_ID: ${{ inputs.foundation-artifact-id }}
-      run: |
-        if ($env:FOUNDATION_RUN_ID -cnotmatch '^[1-9][0-9]*$' -or $env:FOUNDATION_ARTIFACT_ID -cnotmatch '^[1-9][0-9]*$') {
-          throw 'Cross-run tool download requires a verified Foundation run and artifact ID.'
-        }
-    - name: Download the selected Foundation artifact
-      if: inputs.foundation-run-id != '' && inputs.foundation-artifact-id != ''
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        artifact-ids: ${{ inputs.foundation-artifact-id }}
-        run-id: ${{ inputs.foundation-run-id }}
-        github-token: ${{ github.token }}
-        digest-mismatch: error
         path: ${{ runner.temp }}/SwiftBonsai-CheckedTools
     - name: Verify and select the source-bound CLI
       shell: pwsh

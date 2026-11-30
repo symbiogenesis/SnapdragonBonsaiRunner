@@ -53,7 +53,6 @@ runs:
       shell: pwsh
       working-directory: ${{ runner.temp }}
       env:
-        RUST_LANE: ${{ inputs.lane }}
         BUILD_TIMINGS: ${{ inputs.build-timings }}
       run: |
         Set-StrictMode -Version Latest
@@ -68,20 +67,6 @@ runs:
         "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
         "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
         $hostKey = "$env:ImageOS-$env:ImageVersion-$([Environment]::OSVersion.Version)"
-        if ($env:RUST_LANE -ceq 'asr') {
-          if (-not $env:BONSAI_TOOLS_PATH) { throw 'Native speech cache selection requires the checked maintenance CLI.' }
-          $nativeHost = & $env:BONSAI_TOOLS_PATH speech-build --json '{"operation":"host"}' | ConvertFrom-Json -AsHashtable
-          if ($nativeHost.SchemaVersion -ne 1 -or $nativeHost.Kind -cne 'runner-native-speech-host' -or
-              $nativeHost.HostCacheKey -cnotmatch '^[a-f0-9]{64}$') { throw 'Native speech host cache identity is unavailable.' }
-          # Cargo objects and CMake's native ISA probes must both miss after a CPU
-          # change; a static-library receipt alone cannot invalidate Cargo output.
-          $hostKey += '-' + $nativeHost.HostCacheKey
-          "NATIVE_SPEECH_HOST_KEY=$($nativeHost.HostCacheKey)" >> $env:GITHUB_ENV
-          $evidence = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-NativePreparation'
-          [void][IO.Directory]::CreateDirectory($evidence)
-          $nativeHost | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'host.json')
-          "NATIVE_SPEECH_EVIDENCE=$evidence" >> $env:GITHUB_ENV
-        }
         "BROKER_CACHE_HOST=$hostKey" >> $env:GITHUB_ENV
     - name: Reuse locked Cargo downloads and this lane's build artifacts
       id: cargo-cache
@@ -97,16 +82,11 @@ runs:
         # cannot save the downstream objects Cargo rebuilt after that edit.
         # Build and full-check snapshots differ so the latter can add test and
         # analyzer outputs after consuming this source's production build.
-        key: broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**', '.github/actions/native-speech/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr-rust' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
+        key: broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-${{ inputs.profile }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
         restore-keys: |
-          broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**', '.github/actions/native-speech/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr-rust' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-
+          broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-${{ inputs.profile }}-
           broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-
           broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-
-    - name: Prepare reusable native speech compiler outputs
-      if: steps.packages.outputs.has-packages == 'true' && inputs.lane == 'asr'
-      uses: $/.github/actions/native-speech
-      with:
-        lane: ${{ inputs.lane }}
     - name: Format, analyze, document, test and build the selected crates
       id: rust-check
       env:

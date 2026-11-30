@@ -30,18 +30,18 @@ jobs. Only deliberately unselected skips are permitted.
 The workflow transfers the planner's tested Linux executable to this gate rather
 than installing Rust and compiling it a second time. The `tools-package` producer
 builds the maintenance CLI and publishes its same-run revision/digest-bound bundle.
-Native ASR, native integration and release integration start after that package is ready,
-alongside `checked-tools`, which still owns the CLI's format, strict Release Clippy,
-documentation, complete tests, production build and independent numerical/PE controls.
-Rust-only ASR qualification, TTS, the six other maintenance crates, broker and UI
-start after planning.
+Native integration and release integration start after that package is ready,
+alongside `checked-tools`. That job owns the CLI's formatting, strict Release
+Clippy, documentation, complete tests, production build and independent
+numerical and PE controls. ASR, TTS, the six other maintenance crates, broker
+and UI start after planning.
 Foundation requires every selected result, including both `tools-package` and
 `checked-tools`; a successful package never substitutes for successful checks.
-Production package checks retain one owning lane. ASR additionally checks its
-explicit qualification feature in a separate cache lane and without native
-compiler provisioning. Its analyzer, doc, test and build phases select
-`--no-default-features --features rust-qualification` for `bonsai-speech-asr`.
-This coverage is model-free and does not grant S2 acceptance.
+Each production package has one owning lane. Foundation's ASR lane uses
+`--all-features` for its analyzer, documentation, test and build phases. This
+covers the Rust service, qualification executable and replay executable.
+Release uses the registered `Native` profile to link the Rust service with
+`rust-service`. S2 still requires separate actual-model and device acceptance.
 
 The build-only producer and complete tools checks use the same external Cargo
 target and build inputs, with separate immutable cache suffixes. Complete checks
@@ -62,9 +62,8 @@ incremental workspace compilation, and `opt-level = 2`, `debug = 0`
 dependencies, letting `build` and `test` share compiled dependencies without O3
 rebuilds or the incremental + O3 SEH unwind bug.
 
-A TTS-only source edit selects its Rust lane without scheduling the maintenance CLI
-producer. ASR still selects that producer for its native source preparation. Changes
-to TTS model lockfiles still rebuild and check the CLI that embeds those identities.
+An ASR- or TTS-only source edit selects its Rust lane. Changes to speech model
+lockfiles also rebuild and check the CLI that embeds those identities.
 
 The Linux planner restores locked downloads and compiler/image-isolated incremental
 outputs after source changes. It still builds the current source and runs its routing
@@ -74,8 +73,7 @@ fan-out, then verifies those prerequisites again before publication. Foundation
 owns formatting, Clippy, documentation and tests. Release's five build-only lanes
 link with the same non-incremental production `[profile.release]` codegen;
 packaging and publication reuse the same-run maintenance tools.
-The TTS lane skips ASR provisioning while still supplying the TTS executable;
-`build (maintenance)` collects third-party notices reusing its freshly built
+`build (maintenance)` collects third-party notices using its freshly built
 `bonsai-tools.exe`. `Foundation`'s `release-integration` verifies
 `Test-ReleasePrimitives.ps1` and the pinned Qwen reference runtime's server plan
 against the same-run CLI bundle. `Release` retains package validation and smoke
@@ -140,12 +138,14 @@ in its portable source-control step.
 
 ## Native source inventory
 
-`native-source-verify` checks the pinned ASR native package before replacement
-work. Supply absolute paths to the repository, extracted registry package and
-original cached `.crate` archive:
+`native-source-verify` checks the historical ASR native package. Set
+`$historicalRepositoryRoot` to an absolute path containing the original
+`Cargo.lock` and `src/speech-asr/native-sources.json` from the reviewed revision
+`3c03a74841f93ae2fd3bfe0e884aacd7328dfdfe` with their original relative paths.
+Supply the preserved external package directory and original `.crate` archive.
 
 ```powershell
-& $reviewedCiTool native-source-verify --root $repositoryRoot --source $transcribeSysSource --archive $transcribeSysArchive
+& $reviewedCiTool native-source-verify --root $historicalRepositoryRoot --source $transcribeSysSource --archive $transcribeSysArchive
 ```
 
 The checked-in `src/speech-asr/native-sources.json` covers every file in the
@@ -159,11 +159,10 @@ unsupported schemas and symbolic links/reparse points reject. Cargo's local
 generator, compiler, driver or model is executed.
 
 The compact JSON receipt identifies the inventory, archive, source revision and
-verified file/byte counts. It qualifies package-file identity only. The selected
-preprocessed/compiled source closure, independent numerical controls, inference
-parity, actual-device behavior and owning hosted builds remain separate retirement
-gates. This command is read-only and does not replace Cargo's build or introduce
-automatic CI dispatch. Its focused model-free controls use the
+verified file/byte counts. Acceptance covers package-file identity. The selected
+preprocessed and compiled source closure, independent numerical controls,
+inference parity, actual-device behavior and owning hosted builds have separate
+acceptance. The archival verifier's focused controls use the
 `native_source_inventory_` filter.
 
 ### Immutable external source archives
@@ -667,7 +666,7 @@ optimization and uses 256 code generation units to reduce cold startup work.
 These overrides are scoped to that build step and bound by its source identity;
 application strict Release profiles and all check/test flags remain unchanged.
 The packaged maintenance-tool cache includes every local dependency and embedded
-production input, including audio, pinned legacy speech locks, the diagnostic
+production input, including audio, speech model locks, the diagnostic
 manifest, launcher icon and notices. Its exact executable and incremental target
 keys share the same source/build-environment identity. Exact executable caches have
 no fallback keys; restored Cargo targets still require fresh build/check commands.
@@ -692,8 +691,8 @@ runs on cache hits. The cache contains build inputs/outputs, never gate results.
 
 The owner can manually dispatch Foundation with `build_timings` set to `cold`
 or `cached` and choose one `timing_lane`. This runs the selected build phase on
-hosted Windows ARM64 with Release optimization. The ASR lane includes native
-compiler preparation. The `asr-rust` lane uses the Rust qualification features.
+hosted Windows ARM64 with Release optimization. The ASR timing lane uses the
+same `rust-service` feature selection as Windows Release.
 The default `off` retains ordinary Foundation scheduling and acceptance.
 Timing-only runs supply build evidence and are ineligible for release prerequisites.
 
@@ -701,13 +700,13 @@ Use `cold` to bypass the selected lane's Cargo cache. Compiler and tool
 bootstrap caches can still be reused. Use `cached` to observe ordinary lane
 cache behavior. Compare cold, unchanged and edited sources on matching runner
 images with the same compiler, lane, feature selection and build profile.
-Compare cache restore/save and preparation step times separately from Cargo
+Compare cache restore/save step times separately from Cargo
 wall time. An exact cache hit can produce a report with zero compilation
 units. Check the requested and restored cache keys in `rust-checks.json`.
-The `checks` suffix can supply an unchanged-source snapshot for a `build` key.
-An edited rebuild needs a restored snapshot with different source inputs. For
-ASR, compare the native build-script unit with Rust code generation before
-changing job limits or feature boundaries.
+The cache key binds the feature profile and separates `checks` from `build`.
+A matching profile's `checks` snapshot can supply unchanged-source outputs
+for a `build` key. An edited rebuild needs a restored snapshot with different
+source inputs.
 
 The lane's `broker-checks` artifact includes the timed command receipt and
 Cargo's [HTML build timing reports](https://doc.rust-lang.org/cargo/reference/timings.html).
