@@ -128,7 +128,7 @@ fn full_find_refresh_reuses_entries_and_prunes_unvisited_saturated_suffix() {
     transcript.search.query = "a".to_owned();
     transcript.search.invalidate();
     transcript.search.refresh(&transcript.messages);
-    transcript.messages[0].body = "a ".repeat(MAX_MATCHES + 1);
+    transcript.messages[0].body = std::sync::Arc::new("a ".repeat(MAX_MATCHES + 1));
     transcript.search.replaced(transcript.messages[0].id);
     transcript.search.refresh(&transcript.messages);
     assert!(transcript.search.limited);

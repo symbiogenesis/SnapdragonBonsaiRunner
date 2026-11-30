@@ -153,7 +153,7 @@ fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Re
         chat.state_mut().open_find_with_query("greeting");
         chat.run();
         let message = &chat.state().messages[0];
-        assert_eq!(message.body, source);
+        assert_eq!(message.body.as_str(), source);
         assert_eq!(
             message
                 .cache
@@ -164,7 +164,7 @@ fn markdown_code_surfaces_reflow_with_unicode_and_preserve_find() -> std::io::Re
         );
         assert_active_underline_matches_glyphs(message);
         chat.run();
-        assert_eq!(chat.state().messages[0].body, source);
+        assert_eq!(chat.state().messages[0].body.as_str(), source);
     }
     Ok(())
 }
@@ -282,7 +282,7 @@ fn reader_size_reflows_styled_text_reasoning_and_find_once() {
     chat.run();
     assert_eq!(layout_counts(chat.state()), vec![2, 2]);
     let message = &chat.state().messages[1];
-    assert_eq!(message.body, body);
+    assert_eq!(message.body.as_str(), body);
     assert_eq!(message.cache_updates, initial_updates + 1);
     assert_eq!(message.underline_layouts, initial_underline + 1);
     assert!(message.height() > initial_height);
@@ -544,7 +544,7 @@ fn markdown_find_maps_unicode_source_and_reuses_display_layout_on_navigation()
     let message = &chat.state().messages[0];
     let cache = message.cache.as_ref().ok_or("Expected rendered layout")?;
     let text = cache.first_text().ok_or("Expected text segment")?;
-    assert_eq!(message.body, source);
+    assert_eq!(message.body.as_str(), source);
     assert!(chat.state().plain_text().contains(source));
     assert!(text.body.job.text.contains("A needle 🌱 and needle 界."));
     assert!(!text.body.job.text.contains("**"));
@@ -895,8 +895,8 @@ fn transcript_accounting_count_eviction_preserves_find_and_recovery()
     assert_byte_accounting(&transcript);
     let restored: Transcript = serde_json::from_slice(&serde_json::to_vec(&transcript)?)?;
     assert_eq!(restored.messages.len(), MAX_MESSAGES);
-    assert_eq!(restored.messages[0].body, "hit");
-    assert_eq!(restored.messages[MAX_MESSAGES - 1].body, "new hit");
+    assert_eq!(restored.messages[0].body.as_str(), "hit");
+    assert_eq!(restored.messages[MAX_MESSAGES - 1].body.as_str(), "new hit");
     assert_byte_accounting(&restored);
     Ok(())
 }

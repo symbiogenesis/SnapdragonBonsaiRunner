@@ -453,6 +453,15 @@ pub fn repack_q8_0_8rows(src: &[u8], in_dim: usize, out_dim: usize) -> Option<Ve
     crate::native::quant_q8::repack_q8_0_8rows(src, in_dim, out_dim)
 }
 
+/// Repacks aligned `Q8_0` rows into an equally sized caller-owned destination.
+///
+/// Returns `false` for invalid dimensions, lengths or non-finite scales. The
+/// destination may be partially written on a scale failure.
+#[must_use]
+pub fn repack_q8_0_8rows_into(src: &[u8], in_dim: usize, out_dim: usize, out: &mut [u8]) -> bool {
+    crate::native::quant_q8::repack_q8_0_8rows_into(src, in_dim, out_dim, out)
+}
+
 /// Computes an 8-row repacked finite-scale `Q8_0` strip dot product (`0-ULP` vs `dot_q8_0_row`).
 #[must_use]
 pub fn dot_repacked_q8_0_8_finite_scales(
@@ -2554,6 +2563,8 @@ mod tests {
             src[5 * row_bytes + Q8_0_BLOCK_BYTES..5 * row_bytes + Q8_0_BLOCK_BYTES + 2]
                 .copy_from_slice(&bad);
             assert!(repack_q8_0_8rows(&src, 64, 8).is_none());
+            let mut dst = vec![0; src.len()];
+            assert!(!repack_q8_0_8rows_into(&src, 64, 8, &mut dst));
         }
 
         // Edge scales (0.0, -0.0, subnormals, max finite) are finite and accepted.
@@ -2578,6 +2589,15 @@ mod tests {
                 repacked.len(),
                 (out_dim / 8) * blocks * REPACKED_Q8_0_8_BLOCK_BYTES
             );
+            let mut dst = vec![0xff; src.len()];
+            assert!(!repack_q8_0_8rows_into(
+                &src,
+                in_dim,
+                out_dim,
+                &mut dst[1..]
+            ));
+            assert!(repack_q8_0_8rows_into(&src, in_dim, out_dim, &mut dst));
+            assert_eq!(dst, repacked);
 
             let act = make_q8_0_act(blocks, 77);
             let strip_bytes = blocks * REPACKED_Q8_0_8_BLOCK_BYTES;

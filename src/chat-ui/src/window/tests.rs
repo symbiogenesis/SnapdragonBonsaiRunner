@@ -1333,7 +1333,10 @@ fn finished_voice_message_submits_once_through_the_normal_prompt_flow() {
     ));
     assert_eq!(state.input, "");
     assert!(state.model.is_generating());
-    assert_eq!(state.transcript.messages[0].body, "Explain bonsai pruning");
+    assert_eq!(
+        state.transcript.messages[0].body.as_str(),
+        "Explain bonsai pruning"
+    );
 }
 
 #[test]
@@ -2067,5 +2070,5 @@ fn submit_compacts_crlf_and_padded_table_consistently_across_wire_and_transcript
         commands.try_recv(),
         Ok(Command::Send { text, .. }) if text == expected
     ));
-    assert_eq!(state.transcript.messages[0].body, expected);
+    assert_eq!(state.transcript.messages[0].body.as_str(), expected);
 }

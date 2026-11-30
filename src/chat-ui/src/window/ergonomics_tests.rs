@@ -408,7 +408,7 @@ fn workspace_halves_side_padding_and_keeps_conversation_scrollbar_at_window_edge
             .iter()
             .filter_map(|message| {
                 let actions_label = format!("Actions for message {}", message.id);
-                let body = chat.query_by_label(&message.body)?;
+                let body = chat.query_by_label(message.body.as_str())?;
                 let actions = chat.query_by_role_and_label(egui::Role::Button, &actions_label)?;
                 Some((body.rect(), actions.rect()))
             })

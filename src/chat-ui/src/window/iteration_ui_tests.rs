@@ -347,7 +347,7 @@ fn token_limit_response_offers_continue_and_retry_buttons_at_minimum_width() {
             .messages
             .iter()
             .rfind(|message| message.role == Role::User)
-            .map(|message| message.body.clone())
+            .map(|message| message.body.as_str().to_owned())
             .unwrap_or_default();
         chat.state_mut()
             .app

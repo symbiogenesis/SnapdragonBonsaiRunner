@@ -181,7 +181,7 @@ impl State {
         };
         match (action, target) {
             (MessageAction::Edit(_), _) if options.edit => {
-                let text = message.body.clone();
+                let text = message.body.as_str().to_owned();
                 let attachments = message.attachments.clone();
                 self.stop_speech();
                 self.help = None;
@@ -206,7 +206,7 @@ impl State {
                 // from their formatted history representation.
                 let (text, attachments) = prompt.map_or_else(
                     || (self.committed[prompt_index].content.to_string(), Vec::new()),
-                    |prompt| (prompt.body.clone(), prompt.attachments.clone()),
+                    |prompt| (prompt.body.as_str().to_owned(), prompt.attachments.clone()),
                 );
                 if self.branch_history(prompt_index, "Regenerated") {
                     self.set_iteration_draft(text, attachments);
@@ -215,9 +215,11 @@ impl State {
             }
             (MessageAction::Branch(_), _) if options.branch => {
                 let (end, prompt, attachments) = match target {
-                    Prompt { prefix } => {
-                        (prefix, message.body.clone(), message.attachments.clone())
-                    }
+                    Prompt { prefix } => (
+                        prefix,
+                        message.body.as_str().to_owned(),
+                        message.attachments.clone(),
+                    ),
                     Answer { index } => (index + 1, String::new(), Vec::new()),
                 };
                 if self.branch_history(end, "Branch") {
@@ -298,7 +300,7 @@ impl State {
             self.message_action(MessageAction::Regenerate(id));
             return;
         }
-        let prompt = message.body.clone();
+        let prompt = message.body.as_str().to_owned();
         let prompt_attachments = message.attachments.clone();
         self.with_temporary_draft(prompt, prompt_attachments, |state| {
             if state.model == ModelLifecycle::Ready && prefix == state.committed.len() {
@@ -485,7 +487,7 @@ impl State {
             } else {
                 "Selected response".to_owned()
             },
-            text: message.body.clone(),
+            text: message.body.as_str().to_owned(),
         };
         let right = BranchDiffSource {
             origin: BranchDiffOrigin::Draft {
@@ -536,7 +538,7 @@ impl State {
                 history_index: message.committed_index(committed),
             },
             title: title.to_owned(),
-            text: message.body.clone(),
+            text: message.body.as_str().to_owned(),
         })
     }
 
@@ -1197,7 +1199,7 @@ mod tests {
         );
         assert!(matches!(commands.try_recv(), Ok(Command::Send { text, .. }) if text == wire_text));
         let regenerated_prompt = &state.transcript.messages[2];
-        assert_eq!(regenerated_prompt.body, "Same question");
+        assert_eq!(regenerated_prompt.body.as_str(), "Same question");
         assert_eq!(regenerated_prompt.attachments.len(), 1);
     }
 
@@ -1265,7 +1267,7 @@ mod tests {
         assert_eq!(state.input, "Unsent source draft 🌱");
         assert_eq!((state.composer_cursor, state.pending_cursor), cursor);
         assert_eq!(state.committed.len(), 4);
-        assert_eq!(state.transcript.messages[4].body, CONTINUE_PROMPT);
+        assert_eq!(state.transcript.messages[4].body.as_str(), CONTINUE_PROMPT);
     }
 
     #[test]
@@ -1520,7 +1522,7 @@ mod tests {
             .messages
             .last()
             .ok_or_else(|| std::io::Error::other("capped answer missing"))?;
-        assert_eq!(capped.body, "Part one. Part two.");
+        assert_eq!(capped.body.as_str(), "Part one. Part two.");
         assert!(capped.token_limit);
         assert!(capped.can_continue(&state.committed));
         assert_eq!(state.input, "Keep my next draft 🌱");
@@ -1553,7 +1555,7 @@ mod tests {
             .messages
             .last()
             .ok_or_else(|| std::io::Error::other("stitched partial answer missing"))?;
-        assert_eq!(stopped_last.body, "First section. Second section.");
+        assert_eq!(stopped_last.body.as_str(), "First section. Second section.");
         assert!(stopped_last.interrupted);
         assert!(stopped_last.can_continue(&state.committed));
         Ok(())

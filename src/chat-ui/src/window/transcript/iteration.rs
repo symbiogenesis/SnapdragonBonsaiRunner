@@ -49,7 +49,7 @@ impl Message {
             Role::Assistant => "assistant",
         };
         if message.role != expected_role
-            || self.reasoning != message.reasoning_content.as_deref().unwrap_or_default()
+            || self.reasoning.as_str() != message.reasoning_content.as_deref().unwrap_or_default()
         {
             return false;
         }
@@ -59,7 +59,7 @@ impl Message {
             expected_text == message.content.as_ref()
                 && expected_images.as_ref() == message.images.as_ref()
         } else {
-            message.images.is_empty() && self.body == message.content.as_ref()
+            message.images.is_empty() && self.body.as_str() == message.content.as_ref()
         }
     }
 
@@ -252,7 +252,7 @@ impl Transcript {
         if answer.role != Role::Assistant
             || answer.history_index.is_some()
             || answer.turn_prefix.is_some()
-            || answer.body != last_answer
+            || answer.body.as_str() != last_answer
         {
             return false;
         }
@@ -326,7 +326,7 @@ impl Transcript {
                         .text_bytes
                         .saturating_sub(message.body.len())
                         .saturating_add(original.body.len());
-                    message.body = original.body.clone();
+                    message.body = std::sync::Arc::clone(&original.body);
                     message.attachments = original.attachments.clone();
                     message.body_revision = message.body_revision.wrapping_add(1);
                     message.cache = None;
@@ -431,7 +431,7 @@ impl Transcript {
                 visible.history_index = Some(index);
                 visible.pending = false;
                 if let Some(reasoning) = &message.reasoning_content {
-                    visible.reasoning = reasoning.to_string();
+                    visible.reasoning = std::sync::Arc::new(reasoning.to_string());
                     transcript.text_bytes = transcript.text_bytes.saturating_add(reasoning.len());
                 }
             }
@@ -680,7 +680,7 @@ mod tests {
                 transcript.committed_index(oldest_retained, &history),
                 Some(0)
             );
-            assert_eq!(transcript.messages[0].body, "Question 1");
+            assert_eq!(transcript.messages[0].body.as_str(), "Question 1");
             let len = transcript.messages.len();
             let prompt = &transcript.messages[len - 2];
             let answer = &transcript.messages[len - 1];

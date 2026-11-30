@@ -3359,12 +3359,13 @@ impl CausalConv1d {
         ext_scratch: &mut Vec<f32>,
         out: &mut Vec<f32>,
     ) -> io::Result<()> {
-        self.forward_stream_into_with_epilogue(
+        self.forward_stream_into_with_activations(
             input,
             frames,
             state,
             threads,
             ext_scratch,
+            None,
             None,
             None,
             out,
@@ -3385,7 +3386,7 @@ impl CausalConv1d {
         residual: Option<&[f32]>,
         out: &mut Vec<f32>,
     ) -> io::Result<()> {
-        self.forward_stream_into_with_epilogue(
+        self.forward_stream_into_with_activations(
             input,
             frames,
             state,
@@ -3393,15 +3394,16 @@ impl CausalConv1d {
             ext_scratch,
             residual,
             None,
+            None,
             out,
         )
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Reuses caller-owned context scratch, optional residual, and optional SnakeBeta epilogue without extra allocations."
+        reason = "Shares streaming geometry checks for causal convolution, residuals and fused activations."
     )]
-    pub(crate) fn forward_stream_into_with_epilogue(
+    fn forward_stream_into_with_activations(
         &self,
         input: &[f32],
         frames: usize,
@@ -3409,6 +3411,7 @@ impl CausalConv1d {
         threads: usize,
         ext_scratch: &mut Vec<f32>,
         residual: Option<&[f32]>,
+        pre_snake: Option<&SnakeBeta>,
         post_snake: Option<&SnakeBeta>,
         out: &mut Vec<f32>,
     ) -> io::Result<()> {
@@ -3428,6 +3431,7 @@ impl CausalConv1d {
             || !self.weights_valid(expected)
             || self.bias.as_ref().is_some_and(|b| b.len() != self.out_c)
             || residual.is_some_and(|r| r.len() != frames * self.out_c)
+            || pre_snake.is_some_and(|s| s.a.len() != self.in_c || s.inv_b.len() != self.in_c)
             || post_snake.is_some_and(|s| s.a.len() != self.out_c || s.inv_b.len() != self.out_c)
         {
             return Err(io::Error::new(
@@ -3443,7 +3447,17 @@ impl CausalConv1d {
             out.truncate(out_len);
         }
 
-        if ctx_frames == 0 {
+        if let Some(snake) = pre_snake {
+            // Activation already needs to write the new frames. Write them into
+            // the causal window after the saved, already activated history, so
+            // the convolution can dispatch once over the entire chunk.
+            ext_scratch.resize(state.len() + input.len(), 0.0);
+            let (history, activated) = ext_scratch.split_at_mut(state.len());
+            history.copy_from_slice(state);
+            snake.apply_from_into_slice(input, activated, frames, threads);
+            state.copy_from_slice(&ext_scratch[input.len()..]);
+            self.compute_frames_slice(ext_scratch, frames, 1, threads, residual, post_snake, out);
+        } else if ctx_frames == 0 {
             self.compute_frames_slice(
                 input,
                 frames,
@@ -4217,17 +4231,18 @@ impl SnakeBeta {
                 "SnakeBeta input shape mismatch.",
             ));
         }
-        let len = src.len();
-        if dst.len() >= len {
-            dst.truncate(len);
-        } else {
-            dst.resize(len, 0.0_f32);
-        }
+        dst.resize(src.len(), 0.0_f32);
+        self.apply_from_into_slice(src, dst, frames, threads);
+        Ok(())
+    }
+
+    fn apply_from_into_slice(&self, src: &[f32], dst: &mut [f32], frames: usize, threads: usize) {
+        let channels = self.a.len();
         if frames == 0 || channels == 0 {
-            return Ok(());
+            return;
         }
         let level = Level::new();
-        let workers = if frames <= 1 || len < 4096 {
+        let workers = if frames <= 1 || src.len() < 4096 {
             1
         } else {
             threads.clamp(1, 18)
@@ -4246,7 +4261,6 @@ impl SnakeBeta {
                 )
             );
         });
-        Ok(())
     }
 }
 
@@ -4313,15 +4327,14 @@ impl DacResUnit {
         res_buf: &mut Vec<f32>,
         block_buf: &mut Vec<f32>,
     ) -> io::Result<()> {
-        self.act1
-            .apply_from_into(input_and_out, res_buf, frames, threads)?;
-        self.conv1.forward_stream_into_with_epilogue(
-            res_buf,
+        self.conv1.forward_stream_into_with_activations(
+            input_and_out,
             frames,
             conv1_state,
             threads,
-            conv_ext,
+            res_buf,
             None,
+            Some(&self.act1),
             Some(&self.act2),
             block_buf,
         )?;
@@ -7487,13 +7500,14 @@ mod tests {
                     )?;
                     snake.apply_in_place_parallel(&mut out_unfused, frames, threads)?;
 
-                    conv.forward_stream_into_with_epilogue(
+                    conv.forward_stream_into_with_activations(
                         &input,
                         frames,
                         &mut st_fused,
                         threads,
                         &mut ext_fused,
                         residual.as_deref(),
+                        None,
                         Some(&snake),
                         &mut out_fused,
                     )?;
@@ -7517,17 +7531,17 @@ mod tests {
         }
 
         // Full multi-chunk DacResUnit parity against manual unfused act1 -> conv1 -> act2 -> conv2 + skip.
-        for (ch, dilation) in [(96_usize, 3_usize), (192, 1)] {
+        for (ch, kernel, dilation) in [(17_usize, 1, 1), (19, 7, 9), (96, 7, 3), (192, 7, 1)] {
             let ru = DacResUnit {
                 act1: SnakeBeta::from_log_params(&vec![0.15; ch], &vec![0.05; ch])?,
                 conv1: CausalConv1d::from_oc_ic_k(
                     ch,
                     ch,
-                    7,
+                    kernel,
                     dilation,
                     1,
                     PadMode::Constant,
-                    values(ch * ch * 7),
+                    values(ch * ch * kernel),
                     Some(values(ch)),
                 )?,
                 act2: SnakeBeta::from_log_params(&vec![-0.12; ch], &vec![0.08; ch])?,
@@ -7543,14 +7557,15 @@ mod tests {
                 )?,
             };
             let ctx = ru.conv1.stream_context_frames();
-            let chunks = [ctx + 9, 4, ctx + 13];
+            let chunks = [ctx + 9, 1, ctx.max(1), ctx + 17];
             let total_frames: usize = chunks.iter().sum();
-            let input = values(total_frames * ch);
+            let mut input = values(total_frames * ch);
+            input[0] = -0.0_f32;
             let init_st = values(ctx * ch);
 
             let mut st_ref = init_st.clone();
             let mut ext_ref = Vec::new();
-            let mut ref_out = Vec::with_capacity(total_frames * ch);
+            let mut expected = Vec::with_capacity(chunks.len());
             let mut off = 0_usize;
             for &cf in &chunks {
                 let x_chunk = &input[off * ch..(off + cf) * ch];
@@ -7571,36 +7586,31 @@ mod tests {
                     Some(x_chunk),
                     &mut h3,
                 )?;
-                ref_out.extend_from_slice(&h3);
+                expected.push((h3, st_ref.clone()));
                 off += cf;
             }
 
             for threads in [1_usize, 16] {
                 let mut st_ru = init_st.clone();
-                let mut out_ru = Vec::with_capacity(total_frames * ch);
+                let mut ext_ru = Vec::new();
+                let mut res_buf = vec![f32::NAN; ctx * ch];
+                let mut block_buf = Vec::new();
                 let mut off_ru = 0_usize;
-                for &cf in &chunks {
-                    let y = ru.forward_stream_parallel(
-                        &input[off_ru * ch..(off_ru + cf) * ch],
+                for (&cf, (out_ref, state_ref)) in chunks.iter().zip(&expected) {
+                    let mut output = input[off_ru * ch..(off_ru + cf) * ch].to_vec();
+                    ru.forward_stream_into(
+                        &mut output,
                         cf,
                         &mut st_ru,
                         threads,
+                        &mut ext_ru,
+                        &mut res_buf,
+                        &mut block_buf,
                     )?;
-                    out_ru.extend_from_slice(&y);
+                    assert_f32_bits_eq(&output, out_ref, "DAC residual output");
+                    assert_f32_bits_eq(&st_ru, state_ref, "DAC activated history");
                     off_ru += cf;
                 }
-                assert_f32_bits_eq(
-                    &out_ru,
-                    &ref_out,
-                    &format!(
-                        "DacResUnit multi-chunk fused parity ch={ch} d={dilation} t={threads}"
-                    ),
-                );
-                assert_f32_bits_eq(
-                    &st_ru,
-                    &st_ref,
-                    &format!("DacResUnit multi-chunk state ch={ch} d={dilation} t={threads}"),
-                );
             }
         }
         Ok(())

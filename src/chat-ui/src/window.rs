@@ -3960,7 +3960,7 @@ pub(super) fn run_preview() -> io::Result<()> {
             .transcript
             .messages
             .last()
-            .map_or(String::new(), |message| message.body.clone());
+            .map_or_else(String::new, |message| message.body.as_str().to_owned());
         state.answer_complete = true;
         state
     })
@@ -4263,7 +4263,10 @@ mod startup_tests {
         assert_eq!(state.model, ModelLifecycle::Preparing);
         assert!(state.setup.error.is_none());
         assert_eq!(state.input, "Keep my setup draft 🌱");
-        assert_eq!(state.transcript.messages[0].body, "Recovered conversation");
+        assert_eq!(
+            state.transcript.messages[0].body.as_str(),
+            "Recovered conversation"
+        );
         assert!(state.enable_thinking && state.output_budget == 1);
         assert!(
             incoming.try_recv().is_err(),

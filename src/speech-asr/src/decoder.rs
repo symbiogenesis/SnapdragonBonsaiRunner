@@ -265,6 +265,32 @@ impl Projection {
         )
     }
 
+    #[cfg(all(windows, feature = "rust-qualification"))]
+    pub(super) fn q8_repacked_bytes(
+        input: usize,
+        output: usize,
+        data: WeightBytes,
+    ) -> io::Result<Self> {
+        use bonsai_windows_process::quant_kernels;
+
+        extent(input, output)?;
+        // Successful repacking checks every scale. Loaders of mapped layers
+        // already run in parallel, so each projection packs on its caller.
+        if quant_kernels::Arm64QuantCaps::detect().dotprod
+            && let Some(repacked) = quant_kernels::repack_q8_0_8rows(data.as_slice(), input, output)
+        {
+            return Ok(Self {
+                input,
+                output,
+                f16_rounded: false,
+                data: Storage::RepackedQ8_0_8(repacked),
+            });
+        }
+        // Keep checking raw storage when packing is unavailable, including
+        // when packing fails on a malformed scale or allocation pressure.
+        Self::q8_bytes(input, output, data)
+    }
+
     /// Admit `Q4_K` super-blocks (`144` bytes per `256` elements).
     ///
     /// # Errors
@@ -469,57 +495,32 @@ impl Projection {
             self.repack_q8_0_if_aligned_unchecked();
             return;
         }
-        let Some(src_strip_bytes) = blocks_per_row.checked_mul(8 * 34) else {
-            return;
-        };
-        let Some(dst_strip_bytes) = blocks_per_row
+        let Some(strip_bytes) = blocks_per_row
             .checked_mul(bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES)
         else {
             return;
         };
-        let Some(total_out) = strips.checked_mul(dst_strip_bytes) else {
-            return;
-        };
+        // Raw and repacked strips have the same byte extent.
         let mut out = Vec::new();
-        if out.try_reserve_exact(total_out).is_err() {
+        if out.try_reserve_exact(src.len()).is_err() {
             return;
         }
-        out.resize(total_out, 0);
+        out.resize(src.len(), 0);
         let ok = AtomicBool::new(true);
-        const SUBCHUNK_STRIPS: usize = 128;
-        row_workers::run_slice_aligned(
-            &mut out,
-            workers,
-            dst_strip_bytes,
-            &|dst_off, dst_chunk| {
-                if !ok.load(Ordering::Acquire) {
-                    return;
-                }
-                let first_strip = dst_off / dst_strip_bytes;
-                let chunk_strips = dst_chunk.len() / dst_strip_bytes;
-                let mut done_strips = 0_usize;
-                while done_strips < chunk_strips {
-                    let take_strips = (chunk_strips - done_strips).min(SUBCHUNK_STRIPS);
-                    let src_start = (first_strip + done_strips) * src_strip_bytes;
-                    let src_end = src_start + take_strips * src_strip_bytes;
-                    let dst_start = done_strips * dst_strip_bytes;
-                    let dst_end = dst_start + take_strips * dst_strip_bytes;
-                    if let Some(chunk_repacked) =
-                        bonsai_windows_process::quant_kernels::repack_q8_0_8rows(
-                            &src[src_start..src_end],
-                            self.input,
-                            take_strips * 8,
-                        )
-                    {
-                        dst_chunk[dst_start..dst_end].copy_from_slice(&chunk_repacked);
-                    } else {
-                        ok.store(false, Ordering::Release);
-                        return;
-                    }
-                    done_strips += take_strips;
-                }
-            },
-        );
+        row_workers::run_slice_aligned(&mut out, workers, strip_bytes, &|dst_off, dst_chunk| {
+            if !ok.load(Ordering::Acquire) {
+                return;
+            }
+            let chunk_strips = dst_chunk.len() / strip_bytes;
+            if !bonsai_windows_process::quant_kernels::repack_q8_0_8rows_into(
+                &src[dst_off..dst_off + dst_chunk.len()],
+                self.input,
+                chunk_strips * 8,
+                dst_chunk,
+            ) {
+                ok.store(false, Ordering::Release);
+            }
+        });
         if ok.load(Ordering::Acquire) {
             self.data = Storage::RepackedQ8_0_8(out);
         }
@@ -3766,6 +3767,30 @@ mod repacked_q8_tests {
         ] {
             assert_eq!(proj.is_repacked_q8_0_8(), has_dotprod);
             assert_eq!(proj.is_raw_q8_0(), !has_dotprod);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn q8_repacking_admits_finite_scales_and_checks_raw_fallback() -> io::Result<()> {
+        for rows in [7, 8] {
+            let input = 64;
+            let raw_projection = make_q8_proj(input, rows, 0x8000)?;
+            let Storage::Q8(raw) = &raw_projection.data else {
+                return Err(invalid());
+            };
+            let bytes = raw.as_slice();
+            let projection =
+                Projection::q8_repacked_bytes(input, rows, WeightBytes::Owned(bytes.to_vec()))?;
+            let repacked = rows == 8
+                && bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect().dotprod;
+            assert_eq!(projection.is_repacked_q8_0_8(), repacked);
+            assert_eq!(projection.is_raw_q8_0(), !repacked);
+
+            let mut bad = bytes.to_vec();
+            let last_scale = bad.len() - 34;
+            bad[last_scale..last_scale + 2].copy_from_slice(&0x7c00_u16.to_le_bytes());
+            assert!(Projection::q8_repacked_bytes(input, rows, WeightBytes::Owned(bad)).is_err());
         }
         Ok(())
     }
