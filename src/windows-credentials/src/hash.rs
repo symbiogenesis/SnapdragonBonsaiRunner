@@ -150,11 +150,10 @@ fn hash_mapped_windows<'a, E>(
         prefetch_window(first);
     }
     while let Some(window) = windows.next() {
-        let next = windows.peek().copied();
-        if next.is_some() {
+        if let Some(&next) = windows.peek() {
             checkpoint()?;
+            prefetch_next(next);
         }
-        prefetch_next(next.unwrap_or_default());
         for chunk in window.chunks(MAPPED_HASH_CHUNK_BYTES) {
             checkpoint()?;
             hasher.update(chunk).map_err(&mut map_io_error)?;
@@ -167,23 +166,28 @@ fn hash_mapped_windows_pipelined<E>(
     bytes: &[u8],
     checkpoint: &mut impl FnMut() -> Result<(), E>,
     map_io_error: impl FnMut(io::Error) -> E,
+    mut prefetch_next_window: impl FnMut(&[u8]) + Send,
 ) -> Result<[u8; 32], E> {
+    let finished = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let (pending, windows) = std::sync::mpsc::sync_channel::<&[u8]>(0);
+        let (pending, windows) = std::sync::mpsc::sync_channel::<&[u8]>(1);
+        let worker_finished = &finished;
         let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, move || {
             for window in windows {
-                prefetch_window(window);
+                if worker_finished.load(Ordering::Acquire) {
+                    break;
+                }
+                prefetch_next_window(window);
             }
         }) else {
             return hash_mapped_windows(bytes, checkpoint, map_io_error, prefetch_window);
         };
         let result = hash_mapped_windows(bytes, checkpoint, map_io_error, |next| {
-            // The worker receives a window only after its previous prefetch
-            // returns. An empty final message also waits for that prior call.
-            // Prefetch is best-effort, so a disconnected worker leaves normal
-            // mapped page faults to supply the data.
-            let _ = pending.send(next);
+            // Keep one pending hint and let normal mapped reads supply the data
+            // if the worker is behind or unavailable.
+            let _ = pending.try_send(next);
         });
+        finished.store(true, Ordering::Release);
         drop(pending);
         let _ = worker.join();
         result
@@ -209,8 +213,9 @@ pub fn hash_mapped_bytes<E>(
 /// view, `PrefetchVirtualMemory`, and `4 MiB` chunked CNG updates, invoking
 /// `checkpoint` before mapping and before each prefetch/update step.
 ///
-/// Large files use one scoped worker to prefetch the next `16 MiB` window
-/// while the current window is hashed in byte order.
+/// Large files offer the next `16 MiB` window to a scoped prefetch worker
+/// without waiting for the worker before hashing the current window in byte
+/// order. The worker is joined before releasing the view.
 ///
 /// Returns `Ok(None)` when `expected_bytes < MIN_MAPPED_HASH_BYTES`, the length
 /// mismatches or overflows `usize`, or section/view creation is unsupported so
@@ -231,7 +236,7 @@ pub fn try_hash_locked_file_mapped<E>(
     };
     let bytes = mapping.as_bytes();
     let digest = if bytes.len() >= MIN_PIPELINED_HASH_BYTES {
-        hash_mapped_windows_pipelined(bytes, checkpoint, map_io_error)
+        hash_mapped_windows_pipelined(bytes, checkpoint, map_io_error, prefetch_window)
     } else {
         hash_mapped_bytes(bytes, checkpoint, map_io_error)
     }?;
@@ -742,8 +747,8 @@ mod tests {
             u64::try_from(len).map_err(io::Error::other)?,
             &mut || {
                 cancel_checks += 1;
-                // The next prefetch has already been handed to the worker
-                // when the first current-window update reaches this checkpoint.
+                // The next prefetch has been offered when the first update
+                // reaches this checkpoint.
                 if cancel_checks >= 4 {
                     Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
                 } else {
@@ -795,6 +800,52 @@ mod tests {
 
         drop(file);
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_hash_reaches_cancellation_while_prefetch_worker_is_busy() -> io::Result<()> {
+        use std::{sync::mpsc, time::Duration};
+
+        let payload = vec![0_u8; 3 * MAPPED_PREFETCH_WINDOW_BYTES + 1];
+        let timeout = Duration::from_secs(5);
+        let (started, wait_for_start) = mpsc::channel();
+        let (cancelled, wait_for_cancellation) = mpsc::channel();
+        let released = AtomicBool::new(false);
+        let worker_released = &released;
+        let mut checks = 0;
+        let mut first_prefetch = true;
+        let result = hash_mapped_windows_pipelined(
+            &payload,
+            &mut || {
+                checks += 1;
+                if checks == 3 {
+                    wait_for_start
+                        .recv_timeout(timeout)
+                        .map_err(io::Error::other)?;
+                }
+                // Reach the third window's first update with one prefetch
+                // still active and another queued. A blocking handoff for
+                // the last window would prevent this checkpoint.
+                if checks == 5 + 2 * MAPPED_PREFETCH_WINDOW_BYTES / MAPPED_HASH_CHUNK_BYTES {
+                    cancelled.send(()).map_err(io::Error::other)?;
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                Ok(())
+            },
+            |error| error,
+            move |_| {
+                if std::mem::take(&mut first_prefetch) {
+                    let _ = started.send(());
+                    worker_released.store(
+                        wait_for_cancellation.recv_timeout(timeout).is_ok(),
+                        Ordering::Release,
+                    );
+                }
+            },
+        );
+        assert!(result.is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
+        assert!(released.load(Ordering::Acquire));
         Ok(())
     }
 }

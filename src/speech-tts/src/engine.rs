@@ -4847,15 +4847,14 @@ fn attend_kv_group_range_f16(
             let local_qh0 = local_kvh * 2;
             let (out_0, out_1) =
                 out_chunk[local_qh0 * head_dim..(local_qh0 + 2) * head_dim].split_at_mut(head_dim);
-            for t in 0..total_seq {
-                let v_bits =
-                    &kv.v[t * kv_stride + kv_head_off..t * kv_stride + kv_head_off + head_dim];
-                let w0 = scores[t] * inv_0;
-                let w1 = scores[total_seq + t] * inv_1;
-                bonsai_windows_process::quant_kernels::axpy_f16_pair_f32_finite(
-                    w0, w1, v_bits, out_0, out_1,
-                );
-            }
+            bonsai_windows_process::quant_kernels::axpy_f16_pair_f32_rows_finite(
+                &kv.v[kv_head_off..],
+                kv_stride,
+                [&scores[..total_seq], &scores[total_seq..2 * total_seq]],
+                [inv_0, inv_1],
+                out_0,
+                out_1,
+            );
         }
         return;
     }

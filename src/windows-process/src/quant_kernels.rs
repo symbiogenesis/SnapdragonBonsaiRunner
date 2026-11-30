@@ -1169,6 +1169,29 @@ pub fn axpy_f16_pair_f32_finite(
     crate::native::quant_q8::axpy_f16_pair_f32_finite(w0, w1, v_f16, out0, out1);
 }
 
+/// Accumulates a pair of query heads against strided, validated finite binary16
+/// value rows. Each score is multiplied by its head's inverse sum and then
+/// applied with the same FMA order as repeated [`axpy_f16_pair_f32_finite`] calls.
+/// The first row starts at offset zero and both output slices define the row
+/// width. An invalid extent leaves both outputs untouched.
+pub fn axpy_f16_pair_f32_rows_finite(
+    values: &[u16],
+    stride: usize,
+    scores: [&[f32]; 2],
+    inverse_sums: [f32; 2],
+    out0: &mut [f32],
+    out1: &mut [f32],
+) {
+    crate::native::quant_q8::axpy_f16_pair_f32_rows_finite(
+        values,
+        stride,
+        scores,
+        inverse_sums,
+        out0,
+        out1,
+    );
+}
+
 /// Computes a 4-query by 4-key scaled dot-product tile `scores[qi][ki] = dot(q[qi], k[ki]) / divisor`
 /// using ARM64 NEON FMA (`0-ULP` vs scalar FMA).
 #[must_use]
@@ -2914,6 +2937,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn f16_pair_strided_value_tiles_preserve_row_order_and_tail_bits() {
+        let half = [
+            0_u16, 0x8000, 1, 0x8001, 0x3555, 0x3c00, 0xbc00, 0x7bff, 0xfbff,
+        ];
+        let inverse_sums = [0.3125, 0.83];
+        for width in [7_usize, 8, 64, 128, 129] {
+            for rows in [1_usize, 3, 4, 7, 8, 9, 17, 65] {
+                let stride = width + 13;
+                let offset = 5;
+                let values: Vec<_> = (0..offset + (rows - 1) * stride + width)
+                    .map(|index| half[(index * 5 + index / stride) % half.len()])
+                    .collect();
+                let scores0: Vec<_> = (0..rows)
+                    .map(|index| f32::from(u8::try_from(index % 17).unwrap_or(0)) * 0.013)
+                    .collect();
+                let scores1: Vec<_> = (0..rows)
+                    .map(|index| f32::from(u8::try_from(index % 13).unwrap_or(0)) * 0.027)
+                    .collect();
+                let mut got0 = vec![-0.0_f32; width];
+                let mut got1 = vec![0.25_f32; width];
+                let mut expected0 = got0.clone();
+                let mut expected1 = got1.clone();
+                for row in 0..rows {
+                    let start = offset + row * stride;
+                    axpy_f16_pair_f32_finite(
+                        scores0[row] * inverse_sums[0],
+                        scores1[row] * inverse_sums[1],
+                        &values[start..start + width],
+                        &mut expected0,
+                        &mut expected1,
+                    );
+                }
+                axpy_f16_pair_f32_rows_finite(
+                    &values[offset..],
+                    stride,
+                    [&scores0, &scores1],
+                    inverse_sums,
+                    &mut got0,
+                    &mut got1,
+                );
+                for (got, expected) in got0
+                    .iter()
+                    .chain(&got1)
+                    .zip(expected0.iter().chain(&expected1))
+                {
+                    assert_eq!(
+                        got.to_bits(),
+                        expected.to_bits(),
+                        "width={width} rows={rows}"
+                    );
+                }
+            }
+        }
+
+        let mut out0 = [-0.0_f32; 2];
+        let mut out1 = [0.25_f32; 2];
+        axpy_f16_pair_f32_rows_finite(
+            &[0x3c00; 4],
+            3,
+            [&[1.0, 1.0], &[1.0, 1.0]],
+            inverse_sums,
+            &mut out0,
+            &mut out1,
+        );
+        assert_eq!(out0.map(f32::to_bits), [(-0.0_f32).to_bits(); 2]);
+        assert_eq!(out1.map(f32::to_bits), [0.25_f32.to_bits(); 2]);
     }
 
     #[test]

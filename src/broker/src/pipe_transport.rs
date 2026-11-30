@@ -38,6 +38,7 @@ const KEY_HEX_BYTES: usize = 64;
 const FRAME_HEADER_BYTES: usize = 9;
 const MAX_FRAME_PAYLOAD: usize = 16_384;
 const PIPE_BUF_CAPACITY: usize = 64 * 1024;
+const MAX_WRITE_FRAMES: usize = PIPE_BUF_CAPACITY / (FRAME_HEADER_BYTES + MAX_FRAME_PAYLOAD);
 const FREE_LIST_CAPACITY: usize = 32;
 const CHANNEL_CAPACITY: usize = 64;
 const MAX_TRACKED_RESETS: usize = 16;
@@ -836,22 +837,40 @@ impl AsyncWrite for PipeStream {
                 state.write_waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            let target = total_len.min(MAX_FRAME_PAYLOAD);
+            // Enqueue one writer buffer's worth of frames per poll. Large
+            // canonical payloads cross the pipe for both counting and
+            // generation, so avoid locking and notifying for every frame.
+            let room = (CHANNEL_CAPACITY - state.queued_data_frames).min(MAX_WRITE_FRAMES);
+            let target = total_len.min(room * MAX_FRAME_PAYLOAD);
             let mut payload = self.pool.take_raw();
-            payload.clear();
-            payload.reserve(target);
             let mut copied = 0_usize;
+            let mut seq = self.pending_data_seq;
             for slice in bufs {
-                if copied >= target {
+                let mut bytes = &slice[..slice.len().min(target - copied)];
+                while !bytes.is_empty() {
+                    let take = bytes.len().min(MAX_FRAME_PAYLOAD - payload.len());
+                    let (prefix, tail) = bytes.split_at(take);
+                    payload.extend_from_slice(prefix);
+                    copied += take;
+                    bytes = tail;
+                    if payload.len() == MAX_FRAME_PAYLOAD {
+                        seq = state.push_frame(
+                            self.stream_id,
+                            KIND_DATA,
+                            std::mem::take(&mut payload),
+                        );
+                        if copied < target {
+                            payload = self.pool.take_raw();
+                        }
+                    }
+                }
+                if copied == target {
                     break;
                 }
-                let take = slice.len().min(target - copied);
-                if take > 0 {
-                    payload.extend_from_slice(&slice[..take]);
-                    copied += take;
-                }
             }
-            let seq = state.push_frame(self.stream_id, KIND_DATA, payload);
+            if !payload.is_empty() {
+                seq = state.push_frame(self.stream_id, KIND_DATA, payload);
+            }
             drop(state);
             self.tx.writer_ready.notify_one();
             (copied, seq)
@@ -1995,6 +2014,40 @@ mod tests {
 
             assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_OPEN, Vec::new()));
             assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_DATA, expected));
+            assert_eq!(p_to_c_r.buffered_bytes(), 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn pipe_stream_vectored_write_batches_full_frames_and_preserves_the_tail() -> io::Result<()> {
+        run_async(async {
+            let (backend, mut p_to_c_r, _c_to_p_w) = ready_memory_backend().await?;
+            let mut stream = backend
+                .connect(Instant::now() + Duration::from_secs(1))
+                .await
+                .map_err(|_| io::Error::other("connect failed"))?;
+            let batch_bytes = MAX_WRITE_FRAMES * MAX_FRAME_PAYLOAD;
+            let payload: Vec<u8> = (0..=250_u8).cycle().take(batch_bytes + 47).collect();
+            let parts = [
+                &payload[..57],
+                &[],
+                &payload[57..MAX_FRAME_PAYLOAD + 23],
+                &payload[MAX_FRAME_PAYLOAD + 23..],
+            ];
+            let mut slices = parts.map(io::IoSlice::new);
+            let mut remaining = slices.as_mut_slice();
+
+            let written = stream.write_vectored(remaining).await?;
+            assert_eq!(written, batch_bytes);
+            io::IoSlice::advance_slices(&mut remaining, written);
+            crate::wire::write_vectored_all(&mut stream, remaining).await?;
+
+            assert_eq!(read_frame(&mut p_to_c_r)?, (1, KIND_OPEN, Vec::new()));
+            for expected in payload.chunks(MAX_FRAME_PAYLOAD) {
+                let (stream_id, kind, data) = read_frame(&mut p_to_c_r)?;
+                assert_eq!((stream_id, kind, data.as_slice()), (1, KIND_DATA, expected));
+            }
             assert_eq!(p_to_c_r.buffered_bytes(), 0);
             Ok(())
         })
