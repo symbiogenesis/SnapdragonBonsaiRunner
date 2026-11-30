@@ -80,6 +80,10 @@ verifies/provisions the selected pinned Rust runtime and hands off text chat.
 Speech artifact preparation, companion builds and fresh speech credentials continue separately
 while Swift loads and serves text chat. A speech preparation failure leaves text
 chat and its drafts/history intact; closing cancels both owned stages.
+Verified package launches use a typed preparation response when the launcher
+advertises it and the UI selects it. Mixed-version launches continue to accept
+the established argument response. Both responses use the same native runtime,
+path and service admission before the UI starts work.
 Each preparation process receives one ten-second cleanup allowance. A failed
 explicit cleanup cannot restart that wait when its process owner is dropped.
 Speech artifact preparation uses at most two concurrent workers, preserves exact

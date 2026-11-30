@@ -529,6 +529,7 @@ version = "0.3.19"
 dependencies = [
  "base64 0.23.1",
  "bonsai-audio",
+ "bonsai-cpu-policy",
  "bonsai-markdown",
  "bonsai-windows-credentials",
  "bonsai-windows-process",

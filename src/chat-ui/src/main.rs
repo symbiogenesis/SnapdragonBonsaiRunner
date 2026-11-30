@@ -478,47 +478,6 @@ fn configuration_for_family(
         None => host_family.default_native_row_workers(),
     });
     let prompt_reuse = prompt_reuse.unwrap_or_default();
-    if (prompt_reuse_checkpoints.is_some() || prompt_reuse_checkpoint_bytes.is_some())
-        && !prompt_reuse.enabled()
-    {
-        return Err("Prompt reuse checkpoints require enabled prompt reuse.");
-    }
-    if cpu_prefill_gdn.is_some() && cpu_prefill_tokens.is_none() {
-        return Err("CPU prefill GDN selection requires --cpu-prefill-tokens.");
-    }
-    // `wy-f32` supports default `rsq4` (`kv_cache == None`) as well as explicit
-    // `f16`, `rsq4`, `rsq4kvf`, and `rsq4k3v`; broker admission validates the pinned release.
-    if draft_max.is_some() && spec_type != Some(client::SpeculationType::Suffix) {
-        return Err("Draft max requires --spec-type suffix.");
-    }
-    if spec_type == Some(client::SpeculationType::Suffix) && cpu_prefill_tokens.is_none() {
-        return Err("Suffix speculation requires --cpu-prefill-tokens.");
-    }
-    if spec_type == Some(client::SpeculationType::Suffix)
-        && cpu_prefill_gdn == Some(client::CpuPrefillGdn::WyF32)
-    {
-        return Err("CPU prefill GDN wy-f32 cannot be combined with suffix speculation.");
-    }
-    if no_daisyrose_lora && daisyrose_lora.is_some() {
-        return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
-    }
-    if no_residual_direction && residual_direction.is_some() {
-        return Err("--no-residual-direction cannot be combined with --residual-direction.");
-    }
-    if nariq_variant.is_some() {
-        if bonsai25_variant.is_some() {
-            return Err("--nariq cannot be combined with --bonsai-2-5.");
-        }
-        if matches!(
-            placement,
-            Some(client::Placement::Vulkan | client::Placement::Composite)
-        ) {
-            return Err("--nariq requires auto or cpu placement.");
-        }
-        no_mmproj = true;
-    } else {
-        bonsai25_variant.get_or_insert(client::Bonsai25Variant::Pq2);
-    }
     let canary_launch = match (canary_executable, canary_model) {
         (None, None) => None,
         (Some(executable), Some(model)) if canary_key_file.is_some() => {
@@ -594,7 +553,85 @@ fn configuration_for_family(
             launch: tts_launch,
         }),
     };
-    validate_configuration(&config, canary_port.is_some(), tts_port.is_some())?;
+    finalize_configuration(config, canary_port.is_some(), tts_port.is_some())
+}
+
+#[cfg(windows)]
+fn finalize_configuration(
+    mut config: client::Config,
+    has_canary_port: bool,
+    has_tts_port: bool,
+) -> Result<client::Config, &'static str> {
+    if !matches!(config.native_row_workers, 1 | 4 | 8 | 12) {
+        return Err("Native row workers must be 1, 4, 8 or 12.");
+    }
+    if config
+        .prompt_reuse_checkpoints
+        .is_some_and(|value| !(1..=8).contains(&value))
+    {
+        return Err("Prompt reuse checkpoints must be between 1 and 8.");
+    }
+    if config.prompt_reuse_checkpoint_bytes == Some(0) {
+        return Err("Prompt reuse checkpoint bytes must be a positive integer.");
+    }
+    if config
+        .cpu_prefill_tokens
+        .is_some_and(|value| !matches!(value, 8 | 16 | 32 | 64))
+    {
+        return Err("CPU prefill tokens must be 8, 16, 32 or 64.");
+    }
+    if config
+        .draft_max
+        .is_some_and(|value| !(1..=8).contains(&value))
+    {
+        return Err("Draft max must be between 1 and 8.");
+    }
+    if (config.prompt_reuse_checkpoints.is_some() || config.prompt_reuse_checkpoint_bytes.is_some())
+        && !config.prompt_reuse.enabled()
+    {
+        return Err("Prompt reuse checkpoints require enabled prompt reuse.");
+    }
+    if config.cpu_prefill_gdn.is_some() && config.cpu_prefill_tokens.is_none() {
+        return Err("CPU prefill GDN selection requires --cpu-prefill-tokens.");
+    }
+    // `wy-f32` supports default `rsq4` (`kv_cache == None`) as well as explicit
+    // `f16`, `rsq4`, `rsq4kvf`, and `rsq4k3v`; broker admission validates the pinned release.
+    if config.draft_max.is_some() && config.spec_type != Some(client::SpeculationType::Suffix) {
+        return Err("Draft max requires --spec-type suffix.");
+    }
+    if config.spec_type == Some(client::SpeculationType::Suffix)
+        && config.cpu_prefill_tokens.is_none()
+    {
+        return Err("Suffix speculation requires --cpu-prefill-tokens.");
+    }
+    if config.spec_type == Some(client::SpeculationType::Suffix)
+        && config.cpu_prefill_gdn == Some(client::CpuPrefillGdn::WyF32)
+    {
+        return Err("CPU prefill GDN wy-f32 cannot be combined with suffix speculation.");
+    }
+    if config.no_daisyrose_lora && config.daisyrose_lora.is_some() {
+        return Err("--no-daisyrose-lora cannot be combined with --daisyrose-lora.");
+    }
+    if config.no_residual_direction && config.residual_direction.is_some() {
+        return Err("--no-residual-direction cannot be combined with --residual-direction.");
+    }
+    if config.nariq_variant.is_some() {
+        if config.bonsai25_variant.is_some() {
+            return Err("--nariq cannot be combined with --bonsai-2-5.");
+        }
+        if matches!(
+            config.placement,
+            Some(client::Placement::Vulkan | client::Placement::Composite)
+        ) {
+            return Err("--nariq requires auto or cpu placement.");
+        }
+        config.no_mmproj = true;
+    } else {
+        config
+            .bonsai25_variant
+            .get_or_insert(client::Bonsai25Variant::Pq2);
+    }
+    validate_configuration(&config, has_canary_port, has_tts_port)?;
     Ok(config)
 }
 
