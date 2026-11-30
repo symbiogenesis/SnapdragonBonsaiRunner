@@ -1,4 +1,4 @@
-//! Native X1 owner capture for the reviewed current-source short workload.
+//! Native Snapdragon owner capture for the reviewed current-source short workload.
 
 use std::{
     fs,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
-use bonsai_cpu_policy::{Bonsai25Variant, hardware::SnapdragonFamily};
+use bonsai_cpu_policy::Bonsai25Variant;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ use super::{
     Arm, MAXIMUM_JOB_MEMORY_BYTES, MINIMUM_ADMISSION_BYTES, Owner, PHYSICAL_RESERVE_BYTES,
     Preparation, Reference, Result, SCHEDULE, arm_receipt, arm_timings, evaluate, json_bytes,
     load_preparation, member, output_identity, owner_identity, power, require,
-    supervision_conditions,
+    require_observed_device, supervision_conditions,
 };
 
 const BUDGET_SECONDS: u64 = 600;
@@ -235,8 +235,8 @@ fn collect(
         super::current_evaluator_path,
     )?;
     require(
-        packet.schema_version == 2 && packet.device_model() == SnapdragonFamily::XElite,
-        "Capture requires a reviewed current Bonsai 2.5 preparation for Snapdragon X Elite.",
+        packet.schema_version == 2,
+        "Capture requires a reviewed current Bonsai 2.5 preparation with an explicit device model.",
     )?;
     let observation = crate::host_cpu::run(&json!({}))?;
     let comparison = super::super::conditions::compare(
@@ -244,13 +244,10 @@ fn collect(
     )?;
     require(
         comparison["Comparable"] == true
-            && power(&observation["power_snapshot"])? == expected_power
-            && observation["host_identity"]["processor_name"]
-                .as_str()
-                .and_then(SnapdragonFamily::from_processor_name)
-                == Some(SnapdragonFamily::XElite),
-        "Capture requires known matching Snapdragon X Elite CPU and power conditions.",
+            && power(&observation["power_snapshot"])? == expected_power,
+        "Capture requires known matching native CPU and power conditions.",
     )?;
+    require_observed_device(&observation, packet.device_model())?;
     let intake = u64::try_from(SCHEDULE.len()).map_err(|error| error.to_string())?
         * ARM_RESERVE_SECONDS
         + RETENTION_RESERVE_SECONDS;

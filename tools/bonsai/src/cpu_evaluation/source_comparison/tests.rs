@@ -408,16 +408,18 @@ fn source_comparison_binds_reviewed_family_to_native_observations() -> Result<()
     assert_eq!(admitted["device_model"], "Snapdragon X Elite");
     assert_eq!(admitted["benefit_gate_qualified"], false);
 
-    let mut fixture = fixture()?;
-    fixture.packet["device_model"] = "Snapdragon X Elite".into();
-    let relabeled = fixture.evaluate();
+    let mut x2 = fixture_on("Snapdragon X2 Elite Extreme - X2E94100", 18, 2)?;
+    let relabeled = x2.evaluate();
     assert!(matches!(relabeled, Err(error) if error.contains("preparation device model")));
-    fixture.packet["device_model"] = "Snapdragon X2 Elite Extreme".into();
-    assert_eq!(fixture.evaluate()?["status"], "admitted");
+    x2.packet["device_model"] = "Snapdragon X2 Elite Extreme".into();
+    let admitted = x2.evaluate()?;
+    assert_eq!(admitted["status"], "admitted");
+    assert_eq!(admitted["device_model"], "Snapdragon X2 Elite Extreme");
+    assert_eq!(admitted["model_sha256"], CURRENT_MODEL);
 
     for invalid in ["Snapdragon X2 Elite".into(), Value::Null] {
-        fixture.packet["device_model"] = invalid;
-        assert!(fixture.evaluate().is_err());
+        x2.packet["device_model"] = invalid;
+        assert!(x2.evaluate().is_err());
     }
 
     let mut other = fixture_on("Snapdragon X2 Elite - X2E-88-100", 18, 1)?;

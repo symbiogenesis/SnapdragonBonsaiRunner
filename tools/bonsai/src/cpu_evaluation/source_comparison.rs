@@ -639,6 +639,16 @@ fn owner_identity(owner: &Owner) -> Result<(bool, bool)> {
     Ok(expected_power)
 }
 
+fn require_observed_device(observation: &Value, device_model: SnapdragonFamily) -> Result<()> {
+    require(
+        observation["host_identity"]["processor_name"]
+            .as_str()
+            .and_then(SnapdragonFamily::from_processor_name)
+            == Some(device_model),
+        "Native processor identity differs from the preparation device model.",
+    )
+}
+
 fn supervision_conditions(
     supervisor: &Value,
     maximum_job_memory_bytes: u64,
@@ -675,13 +685,7 @@ fn supervision_conditions(
                 && power(&observation["power_snapshot"])? == expected_power,
             "Native host/topology/power conditions are unknown or changed.",
         )?;
-        require(
-            observation["host_identity"]["processor_name"]
-                .as_str()
-                .and_then(SnapdragonFamily::from_processor_name)
-                == Some(device_model),
-            "Native processor identity differs from the preparation device model.",
-        )?;
+        require_observed_device(observation, device_model)?;
     }
     Ok(())
 }

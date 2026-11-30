@@ -490,12 +490,13 @@ run models, authenticate a producer, qualify continuous power stability or
 permit a default change. It cannot admit the frozen registry collector's
 schema-1 receipts or establish long-prefill acceptance.
 
-For the current X1 path, `plan-source-comparison-build` emits exact phase
+For current X1 and X2 comparisons, `plan-source-comparison-build` emits exact phase
 commands and source digests, `prepare-source-comparison` verifies independently
 reviewed prebuilt receipts, and `capture-source-comparison` runs the declared
 native ABBA workload against schema-2 preparation with the pinned Bonsai 2.5 PQ2
-model and explicit adapter absence. Prism's `--no-adapter` collector seals that
-condition in schema-3 arm receipts. Select and review two compatible exact
+model, explicit adapter absence and a matching observed Snapdragon family.
+Prism's `--no-adapter` collector seals the adapter condition in schema-3 arm
+receipts. Select and review two compatible exact
 revisions before building either arm. Prepare all helpers before the declared
 device allowance and retain failed/no-go outcomes. Qualify PTQ1, adapters,
 explicit tiled prefill, packed-cache, full state and long prefill independently.

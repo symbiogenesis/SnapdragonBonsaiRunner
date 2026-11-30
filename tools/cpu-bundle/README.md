@@ -14,11 +14,11 @@ state/quality, promotion or a runtime pin.
 
 Prism's separate `cpu_candidate_check` collector describes newer source profiles
 with FP16/K4/V4 and explicit ordinary/8/16/32-token ingestion. Runner's native
-current-source path prepares independently reviewed builds, captures an X1 short
-comparison and replays the retained evidence. Build and hardware qualification
+current-source path prepares independently reviewed builds, captures a short
+comparison on X1 or X2 and replays the retained evidence. Build and hardware qualification
 remain in [PLAN.md](../../PLAN.md#cpu-kernels).
 
-## Current-source X1 preparation and capture
+## Current-source preparation and capture
 
 Use the following operation names with `bonsai-tools cpu-evaluation --request -`.
 All paths in the requests are absolute.
@@ -37,7 +37,8 @@ All paths in the requests are absolute.
    `model_sha256`, `adapter_sha256: null` and a `build` object in the format
    below. Use the observed checks and their exit statuses and passed test names.
 2. Send `prepare-source-comparison` with `runnerRoot`, `runnerRevision`,
-   `deviceModel` (`Snapdragon X Elite`), `profile`, `rustcPath`, `cargoPath`,
+   `deviceModel` (`Snapdragon X Elite` or `Snapdragon X2 Elite Extreme`),
+   `profile`, `rustcPath`, `cargoPath`,
    `outputDirectory` (new), and `baseline` and `candidate` objects with
    `sourceRoot`, `executablePath`, `checkedBuildPath` and `checkedBuildSha256`.
    Resolve the actual native Cargo and rustc binaries with `rustup which
@@ -50,8 +51,9 @@ All paths in the requests are absolute.
    `evidenceDirectory` (new), `modelPath`, `baselineExecutable`,
    `candidateExecutable`, `workloadPredeclared: true`, `estimatedSeconds` and
    `budgetReason`. Run the exact prepared `bonsai-tools` on native Windows ARM64
-   on Snapdragon X Elite, with all inputs already present. Record the fixed
-   work and justification for the dedicated ten-minute allowance before launch.
+   on the same Snapdragon family selected in preparation, with all inputs
+   already present. Record the fixed work and justification for the dedicated
+   ten-minute allowance before launch.
    Capture verifies the installed model, owns the fresh collector processes
    in native Jobs and stops on failed or infeasible work. It seals `owner.json`
    and the required arm proof. Keep any actionable failure evidence and replay

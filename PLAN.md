@@ -1290,14 +1290,14 @@ schedule calibration after native daily-use acceptance.
   only within its reviewed shared-path scope.
 - [ ] Qualify CPU/prefill changes already consumed by the comparison baseline
   without requiring another repin; release newer candidates with exact source locks.
-- [ ] Qualify the [current-source X1 CPU comparison](docs/cpu-kernels.md#current-source-comparison-admission).
+- [ ] Qualify the [current-source X1 and X2 CPU comparisons](docs/cpu-kernels.md#current-source-comparison-admission).
   Select and independently review two exact revisions with the same reviewed
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
   source-bound Runner helper, then verify the preparation, positive and rejection
   controls, including admission of Prism 0.1.43's exact collector files and
   rejection of mixed file sets. Verify producer provenance, native resource and
-  cleanup supervision, and aggregate/per-arm power. Capture one eligible X1
-  short-request comparison.
+  cleanup supervision, and aggregate/per-arm power. Capture an eligible
+  short-request comparison independently on each family.
   Qualify long prefill and the daily-use adapter condition independently.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
