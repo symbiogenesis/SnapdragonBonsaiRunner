@@ -204,6 +204,12 @@ struct ReferencePromptCache {
     codes: Vec<[i32; TOTAL_CODE_GROUPS]>,
     text_rows: Vec<Vec<f32>>,
     codec_rows: Vec<Vec<f32>>,
+    role: Option<RoleProjection>,
+}
+
+struct RoleProjection {
+    ids: [i32; 3],
+    rows: Vec<Vec<f32>>,
 }
 
 struct Prompt {
@@ -771,6 +777,7 @@ impl Talker {
             codes: reference.codes.clone(),
             text_rows,
             codec_rows,
+            role: None,
         }))
     }
 
@@ -851,7 +858,7 @@ impl Talker {
         text: &str,
         instruct: Option<&str>,
         reference: Option<&Reference>,
-        reference_cache: Option<&mut Option<ReferencePromptCache>>,
+        mut reference_cache: Option<&mut Option<ReferencePromptCache>>,
         cancel: &mut (impl FnMut() -> io::Result<()> + ?Sized),
     ) -> io::Result<Prompt> {
         if self.base != reference.is_some() || (self.base && instruct.is_some()) {
@@ -871,7 +878,25 @@ impl Talker {
             }
             rows.extend(self.project_text_batch(&head, cancel)?);
         }
-        rows.extend(self.project_text_batch(&ids[..3], cancel)?);
+        let role_ids = [ids[0], ids[1], ids[2]];
+        let role_start = rows.len();
+        let role = reference_cache
+            .as_deref()
+            .and_then(Option::as_ref)
+            .or(self.reference_cache.as_ref())
+            .and_then(|cache| cache.role.as_ref())
+            .filter(|role| role.ids == role_ids);
+        let role_miss = role.is_none();
+        if let Some(role) = role {
+            // Preserve the cancellation checkpoints of the three-token projection.
+            for _ in role_ids {
+                cancel()?;
+            }
+            rows.extend_from_slice(&role.rows);
+        } else {
+            rows.extend(self.project_text_batch(&role_ids, cancel)?);
+        }
+        let role_end = rows.len();
         for id in [
             self.specials.nothink,
             self.specials.think_bos,
@@ -901,7 +926,13 @@ impl Talker {
         let mut cacheable_rows = 0;
         let trailing = if let Some(reference) = reference {
             let (aligned, ref_text_count) =
-                self.build_reference_icl(reference, body, reference_cache, cancel)?;
+                self.build_reference_icl(reference, body, reference_cache.as_deref_mut(), cancel)?;
+            if role_miss && let Some(cached) = reference_cache.and_then(Option::as_mut) {
+                cached.role = Some(RoleProjection {
+                    ids: role_ids,
+                    rows: rows[role_start..role_end].to_vec(),
+                });
+            }
             cacheable_rows =
                 (rows.len() + ref_text_count.min(aligned.rows.len())).min(MAX_PREFILL_ROWS);
             rows.extend(aligned.rows);
@@ -1356,6 +1387,7 @@ pub(crate) mod tests {
         for (text, id) in [
             ("<|im_start|>", 1),
             ("assistant", 2),
+            ("\ny", 0),
             ("\n", 3),
             ("x", 4),
             ("<|im_end|>", 5),
@@ -2212,6 +2244,68 @@ pub(crate) mod tests {
             row_bits(&cold_changed.trailing)
         );
         assert_eq!(warm_changed.cacheable_rows, cold_changed.cacheable_rows);
+        Ok(())
+    }
+
+    #[test]
+    fn cached_assistant_role_requires_exact_tokens_and_retains_cancellation_polls()
+    -> std::io::Result<()> {
+        let mut talker = prompt_fixture(true)?;
+        let reference = Reference {
+            speaker: vec![6000.0],
+            codes: vec![[1; super::TOTAL_CODE_GROUPS]],
+        };
+        let mut cache = None;
+        let cold =
+            talker.prompt_with_cache("x", None, Some(&reference), Some(&mut cache), &mut || {
+                Ok(())
+            })?;
+        let role = |cache: &Option<super::ReferencePromptCache>| {
+            cache
+                .as_ref()
+                .and_then(|cache| cache.role.as_ref())
+                .map(|role| role.ids)
+        };
+        assert_eq!(role(&cache), Some([1, 2, 3]));
+
+        // Only the assistant header uses this embedding row. Change it after
+        // capture so this test can detect a re-run of the text projections.
+        let WeightQuantization::F32(text_weights) = &mut talker.text_embedding.weight else {
+            return Err(std::io::Error::other("fixture must use F32 text weights"));
+        };
+        text_weights[2] *= 2.0;
+        let mut polls = 0;
+        assert!(matches!(
+            talker.prompt_with_cache("x", None, Some(&reference), Some(&mut cache), &mut || {
+                polls += 1;
+                if polls == 3 {
+                    Err(std::io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted
+        ));
+        assert_eq!(role(&cache), Some([1, 2, 3]));
+        let warm =
+            talker.prompt_with_cache("x", None, Some(&reference), Some(&mut cache), &mut || {
+                Ok(())
+            })?;
+        assert_eq!(warm.rows[1][0].to_bits(), cold.rows[1][0].to_bits());
+
+        // This first body character joins the role newline in the tokenizer.
+        // The different third token forces a fresh three-row projection.
+        let changed = talker.prompt_with_cache(
+            "yx",
+            None,
+            Some(&reference),
+            Some(&mut cache),
+            &mut || Ok(()),
+        )?;
+        assert_eq!(role(&cache), Some([1, 2, 0]));
+        let uncached = talker.prompt("yx", None, Some(&reference), &mut || Ok(()))?;
+        assert_eq!(changed.rows[1][0].to_bits(), uncached.rows[1][0].to_bits());
+        assert_ne!(changed.rows[1][0].to_bits(), cold.rows[1][0].to_bits());
         Ok(())
     }
 
