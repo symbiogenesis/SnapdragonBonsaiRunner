@@ -194,15 +194,28 @@ fn production_batches_preserve_explicit_package_coverage_and_release_policy() ->
             let toolchain = toolchain(&options)?;
             let selected = select(&packages, &[], group)?;
             let plan = plan(&options, &selected, &toolchain)?;
-            assert_eq!(plan.len(), 5);
+            let selected_names: Vec<_> = selected
+                .iter()
+                .map(|package| package.name.clone())
+                .collect();
+            let (asr, other): (Vec<_>, Vec<_>) = selected_names
+                .iter()
+                .cloned()
+                .partition(|name| name == "bonsai-speech-asr");
+            let mut expected_batches = Vec::new();
+            for &phase in PHASES {
+                if profile == "Native" && phase != "fmt" {
+                    expected_batches.extend([(phase, other.as_slice()), (phase, asr.as_slice())]);
+                } else {
+                    expected_batches.push((phase, selected_names.as_slice()));
+                }
+            }
+            let actual_batches: Vec<_> = plan
+                .iter()
+                .map(|check| (check.phase.as_str(), check.packages.as_slice()))
+                .collect();
+            assert_eq!(actual_batches, expected_batches, "{group} {profile}");
             for check in plan {
-                assert_eq!(
-                    check.packages,
-                    selected
-                        .iter()
-                        .map(|package| package.name.clone())
-                        .collect::<Vec<_>>()
-                );
                 assert_eq!(check.arguments[0], format!("+{toolchain}"));
                 assert!(!check.arguments.contains(&"--workspace".into()));
                 assert!(!check.arguments.contains(&"--all".into()));
@@ -213,9 +226,21 @@ fn production_batches_preserve_explicit_package_coverage_and_release_policy() ->
                     .map(|pair| pair[1].clone())
                     .collect::<Vec<_>>();
                 assert_eq!(names, check.packages);
+                let service_only = profile == "Native" && check.packages == ["bonsai-speech-asr"];
+                assert_eq!(
+                    check.arguments.contains(&"--all-features".into()),
+                    check.phase != "fmt" && !service_only
+                );
+                assert_eq!(
+                    check
+                        .arguments
+                        .array_windows::<2>()
+                        .find(|pair| pair[0] == "--features")
+                        .map(|pair| pair[1].as_str()),
+                    service_only.then_some("rust-service")
+                );
                 if check.phase == "fmt" {
                     assert!(check.arguments.contains(&"--check".into()));
-                    assert!(!check.arguments.contains(&"--all-features".into()));
                     assert!(!check.arguments.contains(&"--target".into()));
                     assert!(!check.arguments.contains(&"--config".into()));
                     continue;
@@ -236,7 +261,7 @@ fn production_batches_preserve_explicit_package_coverage_and_release_policy() ->
                         .any(|pair| pair[0] == "--config"
                             && pair[1] == root.join(".cargo/config.toml").to_string_lossy())
                 );
-                for required in ["--locked", "--release", "--offline", "--all-features"] {
+                for required in ["--locked", "--release", "--offline"] {
                     assert!(check.arguments.contains(&required.into()));
                 }
                 if check.phase == "clippy" {
