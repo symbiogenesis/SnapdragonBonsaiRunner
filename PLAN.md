@@ -230,7 +230,9 @@ adoption decisions without displacing native daily-use acceptance.
 - [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
   bounded parallel artifact preparation, runtime/broker overlap, peer cancellation
   and descendant cleanup. Measure cold and unchanged launches separately, including
-  X1 sequential hashing and speech-build contention.
+  X1 whole-file SHA-256 with one-window prefetch overlap and speech-build contention.
+  Verify exact large-file digest and short-tail coverage, mapped/buffered fallback,
+  cancellation with prefetch in flight, and same-source matched-power startup cost.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
