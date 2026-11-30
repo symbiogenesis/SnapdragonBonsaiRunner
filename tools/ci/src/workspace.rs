@@ -8,11 +8,48 @@ use toml::Value;
 pub(crate) struct Package {
     pub(crate) path: PathBuf,
     pub(crate) directory: String,
+    dependencies: Vec<PathBuf>,
 }
 
 pub(crate) struct Workspace {
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) reverse: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Workspace {
+    pub(crate) fn dependency_closure<'a>(
+        &'a self,
+        roots: &[String],
+    ) -> crate::Result<BTreeSet<&'a str>> {
+        let mut pending = Vec::new();
+        for root in roots {
+            let name = self
+                .packages
+                .get_key_value(root)
+                .ok_or_else(|| format!("Unknown compiler cache input package: {root}"))?
+                .0;
+            pending.push(name.as_str());
+        }
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if seen.insert(name) {
+                for path in &self.packages[name].dependencies {
+                    let dependency = self
+                        .packages
+                        .iter()
+                        .find(|(_, member)| &member.path == path)
+                        .ok_or_else(|| {
+                            format!(
+                                "Untracked local compiler cache dependency of {name}: {}",
+                                path.display()
+                            )
+                        })?;
+                    pending.push(dependency.0.as_str());
+                }
+            }
+        }
+        Ok(seen)
+    }
 }
 
 fn manifest(path: &Path) -> crate::Result<Value> {
@@ -289,15 +326,16 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
         let base = path
             .parent()
             .ok_or_else(|| "Manifest has no parent directory".to_owned())?;
-        for directory in dependencies(&data, base, root, settings)? {
-            if directory.starts_with(root) && !excluded(root, &directory, &excludes)? {
+        let dependencies = dependencies(&data, base, root, settings)?;
+        for directory in &dependencies {
+            if directory.starts_with(root) && !excluded(root, directory, &excludes)? {
                 let candidate = directory.join("Cargo.toml");
                 if !manifests.contains(&candidate) {
                     manifests.push(candidate);
                 }
             }
             dependents_by_directory
-                .entry(directory)
+                .entry(directory.clone())
                 .or_default()
                 .insert(name.clone());
         }
@@ -306,6 +344,7 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
             Package {
                 path: base.to_path_buf(),
                 directory: relative(root, base)?,
+                dependencies,
             },
         );
         index += 1;

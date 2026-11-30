@@ -720,24 +720,25 @@ fn extract_quoted_argument(text: &str, needle: &str) -> Vec<String> {
 fn runner_ci_every_embedded_file_selects_its_owning_package() -> TestResult {
     let root = fs::canonicalize(workspace_root())?;
     let config: Value = serde_json::from_slice(&fs::read(root.join(".github/ci/impact.json"))?)?;
-    let registry: Value =
-        serde_json::from_slice(&fs::read(root.join("config/rust-packages.json"))?)?;
-    let packages = registry["Packages"]
+    let workspace: toml::Value = toml::from_str(&fs::read_to_string(root.join("Cargo.toml"))?)?;
+    let members = workspace["workspace"]["members"]
         .as_array()
-        .ok_or("Missing registered packages")?;
-    for pkg in packages {
-        let name = pkg["Name"].as_str().ok_or("Missing package name")?;
-        let manifest_rel = pkg["Manifest"].as_str().ok_or("Missing package manifest")?;
-        let manifest_path = root.join(manifest_rel);
-        let pkg_dir = manifest_path.parent().ok_or("Missing package directory")?;
+        .ok_or("Missing workspace members")?;
+    for directory in members {
+        let pkg_dir = root.join(directory.as_str().ok_or("Missing package directory")?);
+        let manifest_path = pkg_dir.join("Cargo.toml");
+        let manifest_text = fs::read_to_string(&manifest_path)?;
+        let manifest: toml::Value = toml::from_str(&manifest_text)?;
+        let name = manifest["package"]["name"]
+            .as_str()
+            .ok_or("Missing package name")?;
         let pkg_rel = pkg_dir
             .strip_prefix(&root)?
             .to_str()
             .ok_or("Non-UTF-8 package directory")?
             .replace('\\', "/");
         let mut sources = Vec::new();
-        collect_rust_sources(pkg_dir, &mut sources)?;
-        let manifest_text = fs::read_to_string(&manifest_path)?;
+        collect_rust_sources(&pkg_dir, &mut sources)?;
         for line in manifest_text.lines() {
             if let Some(rest) = line.trim().strip_prefix("path = \"")
                 && let Some(rel) = rest.strip_suffix('"')

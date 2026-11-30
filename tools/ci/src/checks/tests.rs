@@ -5,8 +5,6 @@ const PINNED_TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
 fn fixture(name: &str, restricted: bool) -> Package {
     Package {
         name: name.into(),
-        manifest: format!("{name}/Cargo.toml"),
-        group: "Broker".into(),
         features: if restricted { vec![] } else { vec!["*".into()] },
         compatibility_compile_features: restricted.then(|| vec!["native-loader".into()]),
         native_features: restricted.then(|| vec!["*".into()]),

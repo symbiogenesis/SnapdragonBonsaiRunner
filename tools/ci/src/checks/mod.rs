@@ -19,7 +19,9 @@ pub(super) fn regressions(arguments: &[OsString]) -> Result<String> {
     regressions::run(arguments)
 }
 
-const USAGE: &str = "bonsai-ci rust-select [--root PATH]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
+mod lane_cache;
+
+const USAGE: &str = "bonsai-ci rust-select [--root PATH] [--cache-inputs]\n       bonsai-ci rust-plan|rust-check [--root PATH] [--package NAME] [--packages-json JSON] [--group All|Broker] [--profile Foundation|Compatibility|Native] [--phase fmt|clippy|doc|test|build] [--toolchain NAME] [--offline] [--full-tests] [--build] [--test-case NAME --test-kind lib|bin|test --test-target NAME] [--target PATH --evidence PATH --timeout-seconds N] [--build-timings] [--github-release]";
 const PHASES: &[&str] = &["fmt", "clippy", "doc", "test", "build"];
 const NATIVE_TARGET: &str = "aarch64-pc-windows-msvc";
 const TEST_SUFFIX: &[&str] = &[
@@ -37,9 +39,17 @@ struct FocusedTests {
     target: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[derive(Clone)]
 struct Package {
+    name: String,
+    features: Vec<String>,
+    compatibility_compile_features: Option<Vec<String>>,
+    native_features: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct HistoricalPackage {
     name: String,
     manifest: String,
     group: String,
@@ -48,10 +58,26 @@ struct Package {
     native_features: Option<Vec<String>>,
 }
 
+impl From<HistoricalPackage> for Package {
+    fn from(value: HistoricalPackage) -> Self {
+        Self {
+            name: value.name,
+            features: value.features,
+            compatibility_compile_features: value.compatibility_compile_features,
+            native_features: value.native_features,
+        }
+    }
+}
+
 #[derive(Deserialize)]
-#[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct Registry {
-    packages: Vec<Package>,
+#[serde(untagged, rename_all_fields = "PascalCase", deny_unknown_fields)]
+enum Registry {
+    Workspace {
+        native_features: std::collections::BTreeMap<String, Vec<String>>,
+    },
+    Legacy {
+        packages: Vec<HistoricalPackage>,
+    },
 }
 
 struct Options {
@@ -68,6 +94,7 @@ struct Options {
     timeout_seconds: u64,
     github_release: bool,
     build_timings: bool,
+    cache_inputs: bool,
     focused: FocusedTests,
 }
 
@@ -100,12 +127,13 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
         timeout_seconds: 900,
         github_release: false,
         build_timings: false,
+        cache_inputs: false,
         focused: FocusedTests::default(),
     };
     let mut extra_phases = Vec::new();
     let mut full_tests = false;
     while let Some(option) = cursor.next_flag()? {
-        if options.command == "rust-select" && option != "--root" {
+        if options.command == "rust-select" && !matches!(option, "--root" | "--cache-inputs") {
             return Err(USAGE.into());
         }
         match option {
@@ -117,6 +145,7 @@ fn parse(arguments: &[OsString]) -> Result<Options> {
             "--build" => extra_phases.push("build".into()),
             "--github-release" => options.github_release = true,
             "--build-timings" => options.build_timings = true,
+            "--cache-inputs" if options.command == "rust-select" => options.cache_inputs = true,
             _ => parse_value(&mut options, option, cursor.next_os()?)?,
         }
     }
@@ -224,26 +253,64 @@ fn identifier(value: &str) -> bool {
         && value.as_bytes()[0].is_ascii_alphanumeric()
 }
 
-fn read_registry(root: &Path) -> Result<Vec<Package>> {
-    let registry: Registry = serde_json::from_slice(&crate::impact::workspace::read_bounded(
+fn read_registry(
+    root: &Path,
+    workspace: &crate::impact::workspace::Workspace,
+) -> Result<Vec<Package>> {
+    let policy: Registry = serde_json::from_slice(&crate::impact::workspace::read_bounded(
         &root.join("config/rust-packages.json"),
         4 * 1024 * 1024,
         "Rust package registry exceeds its byte bound.",
     )?)
     .map_err(|error| error.to_string())?;
-    let mut names = BTreeSet::new();
-    for package in &registry.packages {
-        if !identifier(&package.name)
-            || !names.insert(&package.name)
-            || package.group != "Broker"
-            || Path::new(&package.manifest).is_absolute()
-            || package
-                .manifest
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-            || package.manifest.contains('\\')
-        {
-            return Err("Invalid Rust package registry.".into());
+    let packages: Vec<Package> = match policy {
+        Registry::Workspace {
+            mut native_features,
+        } => {
+            let packages = workspace
+                .packages
+                .keys()
+                .map(|name| Package {
+                    name: name.clone(),
+                    native_features: native_features.remove(name),
+                    features: vec!["*".into()],
+                    compatibility_compile_features: None,
+                })
+                .collect();
+            if !native_features.is_empty() {
+                return Err("Rust feature policy references an unknown workspace package.".into());
+            }
+            packages
+        }
+        Registry::Legacy { packages } => {
+            // Older immutable tips retain their explicit package registry.
+            let mut seen = BTreeSet::new();
+            for entry in &packages {
+                let name = &entry.name;
+                let member = workspace.packages.get(name).ok_or_else(|| {
+                    format!("Registered package {name} is missing from the workspace.")
+                })?;
+                let manifest = if member.directory == "." {
+                    "Cargo.toml".into()
+                } else {
+                    format!("{}/Cargo.toml", member.directory)
+                };
+                if entry.group != "Broker" || entry.manifest != manifest || !seen.insert(name) {
+                    return Err(format!("Invalid historical Rust registry entry: {name}."));
+                }
+            }
+            if seen.len() != workspace.packages.len() {
+                return Err("Historical Rust registry does not cover the workspace.".into());
+            }
+            packages.into_iter().map(Into::into).collect()
+        }
+    };
+    if packages.is_empty() {
+        return Err("The Rust package registry is empty.".into());
+    }
+    for package in &packages {
+        if !identifier(&package.name) {
+            return Err("Invalid Rust package name.".into());
         }
         for features in [
             &package.features,
@@ -265,80 +332,21 @@ fn read_registry(root: &Path) -> Result<Vec<Package>> {
             }
         }
     }
-    if registry.packages.is_empty() {
-        return Err("The Rust package registry is empty.".into());
-    }
-    Ok(registry.packages)
+    Ok(packages)
 }
 
+#[cfg(test)]
 fn registry(root: &Path) -> Result<Vec<Package>> {
-    let packages = read_registry(root)?;
-    for package in &packages {
-        let manifest: toml::Value = toml::from_str(
-            &fs::read_to_string(root.join(&package.manifest)).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        if manifest
-            .get("package")
-            .and_then(|value| value.get("name"))
-            .and_then(toml::Value::as_str)
-            != Some(package.name.as_str())
-        {
-            return Err("Rust registry package differs from its manifest.".into());
-        }
-    }
-    Ok(packages)
+    let canonical = root.canonicalize().map_err(|error| error.to_string())?;
+    let workspace = crate::impact::workspace::read(&canonical)?;
+    read_registry(&canonical, &workspace)
 }
 
 #[cfg(any(windows, test))]
 pub(crate) fn verify_workspace_registry(root: &Path) -> Result<()> {
     let canonical = root.canonicalize().map_err(|error| error.to_string())?;
-    let packages = read_registry(&canonical)?;
     let workspace = crate::impact::workspace::read(&canonical)?;
-    let mut manifests = BTreeSet::new();
-    let mut registered_names = BTreeSet::new();
-    for package in &packages {
-        if !manifests.insert(package.manifest.as_str()) {
-            return Err(format!(
-                "Duplicate manifest in config/rust-packages.json: {}",
-                package.manifest
-            ));
-        }
-        registered_names.insert(package.name.clone());
-    }
-    let workspace_names: BTreeSet<String> = workspace.packages.keys().cloned().collect();
-    if registered_names != workspace_names {
-        let missing: Vec<_> = workspace_names
-            .difference(&registered_names)
-            .cloned()
-            .collect();
-        let extra: Vec<_> = registered_names
-            .difference(&workspace_names)
-            .cloned()
-            .collect();
-        return Err(format!(
-            "Workspace members mismatch config/rust-packages.json (missing={missing:?}, extra={extra:?})."
-        ));
-    }
-    for package in &packages {
-        let member = workspace.packages.get(&package.name).ok_or_else(|| {
-            format!(
-                "Package {} missing from workspace after set equality check.",
-                package.name
-            )
-        })?;
-        let expected_manifest = if member.directory == "." {
-            "Cargo.toml".to_owned()
-        } else {
-            format!("{}/Cargo.toml", member.directory)
-        };
-        if package.manifest != expected_manifest {
-            return Err(format!(
-                "Package {} manifest {} differs from workspace member {}.",
-                package.name, package.manifest, expected_manifest
-            ));
-        }
-    }
+    read_registry(&canonical, &workspace)?;
     let impact_path = canonical.join(".github/ci/impact.json");
     if impact_path.is_file() {
         let impact_value: serde_json::Value =
@@ -350,17 +358,14 @@ pub(crate) fn verify_workspace_registry(root: &Path) -> Result<()> {
 }
 
 fn select<'a>(packages: &'a [Package], names: &[String], group: &str) -> Result<Vec<&'a Package>> {
-    let selected: Vec<_> = packages
-        .iter()
-        .filter(|package| group == "All" || package.group == group)
-        .collect();
+    // Both supported group names select the same workspace package inventory.
     for name in names {
-        if !selected.iter().any(|package| package.name == *name) {
+        if !packages.iter().any(|package| package.name == *name) {
             return Err(format!("Unknown Rust package in group {group}: {name}"));
         }
     }
-    Ok(selected
-        .into_iter()
+    Ok(packages
+        .iter()
         .filter(|package| names.is_empty() || names.contains(&package.name))
         .collect())
 }
@@ -718,19 +723,32 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
             return Err("rust-check requires --target and --evidence.".into());
         }
     }
-    let packages = registry(&options.root)?;
+    let canonical = options
+        .root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let workspace = crate::impact::workspace::read(&canonical)?;
+    let packages = read_registry(&canonical, &workspace)?;
     if options.command == "rust-select" {
         let list = |name| -> Result<Vec<String>> {
             serde_json::from_str(&std::env::var(name).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())
         };
+        let owned = list("LANE_PACKAGES")?;
         let selected = select_lane(
             &packages,
             &list("AFFECTED_PACKAGES")?,
-            &list("LANE_PACKAGES")?,
+            &owned,
             &std::env::var("RUST_LANE").map_err(|error| error.to_string())?,
         )?;
         let serialized = serde_json::to_string(&selected).map_err(|error| error.to_string())?;
+        if options.cache_inputs && !selected.is_empty() {
+            let (cargo, lane) = lane_cache::identity(&options.root, &workspace, &owned)?;
+            super::append_environment_file(
+                "GITHUB_OUTPUT",
+                &format!("cargo-input-id={cargo}\nlane-input-id={lane}\n"),
+            )?;
+        }
         super::append_environment_file(
             "GITHUB_OUTPUT",
             &format!("has-packages={}\n", !selected.is_empty()),

@@ -21,6 +21,20 @@
     ".gitignore",
     ".rumdl.toml"
   ],
+  "cache_shared_inputs": [
+    "config/**",
+    "tests/fixtures/**",
+    "tools/ci/**",
+    ".github/ci/impact.json",
+    ".github/actions/ci-tool/**",
+    ".github/actions/check-rust/**"
+  ],
+  "cache_package_inputs": {
+    "bonsai-tools": [
+      "tools/canary-asr/**",
+      "tools/qwen-tts/**"
+    ]
+  },
   "package_inputs": {
     "bonsai-cpu-policy": [
       "config/runtime.lock.json",

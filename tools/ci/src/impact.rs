@@ -38,14 +38,18 @@ struct Group {
 }
 
 #[derive(Deserialize)]
-struct Config {
+pub(crate) struct Config {
     groups: BTreeMap<String, Group>,
     #[serde(default)]
     shared: Vec<String>,
     #[serde(default)]
     ignored: Vec<String>,
     #[serde(default)]
-    package_inputs: BTreeMap<String, Vec<String>>,
+    pub(crate) package_inputs: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub(crate) cache_shared_inputs: Vec<String>,
+    #[serde(default)]
+    pub(crate) cache_package_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     package_paths: BTreeMap<String, Vec<String>>,
 }
@@ -129,7 +133,7 @@ fn any_match(path: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pattern| matches(path, pattern))
 }
 
-fn validate(config: &Config, workspace: &workspace::Workspace) -> crate::Result<()> {
+pub(crate) fn validate(config: &Config, workspace: &workspace::Workspace) -> crate::Result<()> {
     for group in config.groups.values() {
         if group
             .packages
@@ -150,6 +154,7 @@ fn validate(config: &Config, workspace: &workspace::Workspace) -> crate::Result<
         .package_inputs
         .keys()
         .chain(config.package_paths.keys())
+        .chain(config.cache_package_inputs.keys())
         .any(|name| !workspace.packages.contains_key(name))
     {
         return Err("CI input map references an unknown workspace package".into());

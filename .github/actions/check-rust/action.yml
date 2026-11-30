@@ -42,7 +42,7 @@ runs:
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        & $env:BONSAI_CI_PATH rust-select --root $env:GITHUB_WORKSPACE
+        & $env:BONSAI_CI_PATH rust-select --root $env:GITHUB_WORKSPACE --cache-inputs
     - name: Reuse the pinned native Rust compiler
       if: steps.packages.outputs.has-packages == 'true'
       uses: $/.github/actions/rust-toolchain
@@ -82,11 +82,12 @@ runs:
         # cannot save the downstream objects Cargo rebuilt after that edit.
         # Build and full-check snapshots differ so the latter can add test and
         # analyzer outputs after consuming this source's production build.
-        key: broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-${{ inputs.profile }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
+        key: broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
         restore-keys: |
-          broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-${{ hashFiles('config/**', 'tests/fixtures/**', 'src/audio/**', 'tools/ci/**', '.github/actions/ci-tool/**', '.github/actions/check-rust/**') }}-${{ inputs.lane == 'ui' && hashFiles('src/chat-ui/**', 'src/markdown/**', 'src/windows-*/**') || inputs.lane == 'core' && hashFiles('src/broker/**', 'src/markdown/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'asr' && hashFiles('src/speech-asr/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || inputs.lane == 'tts' && hashFiles('src/speech-tts/**', 'src/speech-service/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**') || hashFiles('tools/bonsai/**', 'tools/ci/**', 'tools/native-reference/reference_numerics.rs', 'src/artifacts/**', 'src/cpu-policy/**', 'src/windows-*/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model*.lock.json', 'tools/canary-asr/**', 'tools/qwen-tts/**', 'tools/hexagon/diagnostic.manifest', 'src/chat-ui/assets/bonsai.ico', 'LICENSE', 'NOTICE') }}-content-v2-production-${{ inputs.profile }}-
-          broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'rustfmt.toml', 'clippy.toml') }}-
-          broker-v5-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-
+          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-
+          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-
+          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-
+
     - name: Format, analyze, document, test and build the selected crates
       id: rust-check
       env:
