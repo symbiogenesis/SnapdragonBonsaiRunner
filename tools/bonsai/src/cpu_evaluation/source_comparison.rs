@@ -139,6 +139,42 @@ struct Workload {
     adapter_scale_bits: Option<&'static str>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScratchBuffer {
+    len_bytes: u64,
+    capacity_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScratchSnapshot {
+    shared_scores: ScratchBuffer,
+    decode_packed_probabilities: ScratchBuffer,
+    tiled_f16_task_scores: ScratchBuffer,
+    tiled_packed_worker_scores: ScratchBuffer,
+}
+
+impl ScratchSnapshot {
+    fn valid(&self) -> bool {
+        [
+            &self.shared_scores,
+            &self.decode_packed_probabilities,
+            &self.tiled_f16_task_scores,
+            &self.tiled_packed_worker_scores,
+        ]
+        .into_iter()
+        .all(|buffer| buffer.len_bytes <= buffer.capacity_bytes)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttentionScratch {
+    before_request: ScratchSnapshot,
+    after_request: ScratchSnapshot,
+}
+
 impl Preparation {
     fn device_model(&self) -> SnapdragonFamily {
         self.device_model
@@ -597,6 +633,20 @@ fn arm_receipt(receipt: &Value, started: &Value, packet: &Preparation, arm: &Arm
             && receipt["output_sha256"] == crate::identity::sha256(text.as_bytes()),
         "Output bytes or digest differ.",
     )?;
+    require(
+        started.get("attention_scratch").is_none(),
+        "Started collector receipt contains attention scratch endpoints.",
+    )?;
+    if let Some(value) = receipt.get("attention_scratch") {
+        let scratch = AttentionScratch::deserialize(value)
+            .map_err(|_| "Invalid collector attention scratch endpoints.")?;
+        require(
+            workload.receipt_schema == 3
+                && scratch.before_request.valid()
+                && scratch.after_request.valid(),
+            "Invalid collector attention scratch lengths or receipt version.",
+        )?;
+    }
     let load = positive(&receipt["load_milliseconds"])?;
     let prepare = positive(&receipt["preparation_milliseconds"])?;
     let request = positive(&receipt["request_milliseconds"])?;
@@ -700,6 +750,7 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
     let mut process_times = Vec::new();
     let mut owned_times = Vec::new();
     let mut request_times = Vec::new();
+    let mut memory_arms = Vec::new();
     for (index, arm) in owner.arms.iter().enumerate() {
         require(
             arm.id == format!("arm-{}", index + 1)
@@ -763,14 +814,39 @@ fn evaluate(packet: &Preparation, owner: &Owner, owner_root: &Path) -> Result<Va
         process_times.push(process);
         owned_times.push(owned);
         request_times.push(request);
+        memory_arms.push(arm_memory(arm, &receipt, &supervisor));
     }
-    comparison_result(
+    let mut result = comparison_result(
         packet,
         &outputs,
         &process_times,
         &owned_times,
         &request_times,
-    )
+    )?;
+    if memory_arms
+        .iter()
+        .any(|arm| !arm["attention_scratch"].is_null())
+    {
+        result["memory_attribution"] = json!({
+            "arms": memory_arms,
+            "scope": "Attention scratch measures four Vec payloads at request endpoints. Process samples can miss transient peaks. Job commit and working set cover different memory and cannot be added to scratch capacity or used here to lower admission.",
+        });
+    }
+    Ok(result)
+}
+
+fn arm_memory(arm: &Arm, receipt: &Value, supervisor: &Value) -> Value {
+    let process = &supervisor["ProcessMemory"];
+    json!({
+        "id": arm.id,
+        "role": arm.role,
+        "attention_scratch": receipt["attention_scratch"],
+        "peak_job_commit_bytes": supervisor["PeakJobMemoryBytes"].as_u64(),
+        "process_memory_samples": process["Samples"].as_u64(),
+        "sampled_peak_private_bytes": process["SampledPeakPrivateBytes"].as_u64(),
+        "sampled_peak_working_set_bytes": process["SampledPeakWorkingSetBytes"].as_u64(),
+        "lifetime_peak_working_set_bytes": process["LifetimePeakWorkingSetBytes"].as_u64(),
+    })
 }
 
 fn arm_timings(

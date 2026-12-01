@@ -180,6 +180,70 @@ fn source_comparison_replays_current_length_cap_and_requires_native_job_cleanup(
     Ok(())
 }
 
+#[test]
+fn source_comparison_replays_attention_scratch_with_same_arm_memory() -> Result<()> {
+    let mut fixture = fixture_on("Snapdragon(R) X Elite - X1E78100 - Qualcomm Oryon", 12, 2)?;
+    assert!(fixture.evaluate()?.get("memory_attribution").is_none());
+
+    let receipt_name = "arm-0-final.json";
+    let mut receipt = json_bytes(
+        &std::fs::read(fixture.root.join(receipt_name)).map_err(|error| error.to_string())?,
+    )?;
+    let before = json!({
+        "shared_scores": {"len_bytes": 0, "capacity_bytes": 0},
+        "decode_packed_probabilities": {"len_bytes": 4, "capacity_bytes": 16},
+        "tiled_f16_task_scores": {"len_bytes": 0, "capacity_bytes": 0},
+        "tiled_packed_worker_scores": {"len_bytes": 0, "capacity_bytes": 0},
+    });
+    let mut after = before.clone();
+    after["shared_scores"] = json!({"len_bytes": 20, "capacity_bytes": 32});
+    let scratch = json!({"before_request": before, "after_request": after});
+    receipt["attention_scratch"] = scratch.clone();
+    fixture.owner["arms"][0]["receipt"] = save(&fixture.root, receipt_name, &receipt)?;
+
+    let supervision_name = "arm-0-supervision.json";
+    let mut supervision = json_bytes(
+        &std::fs::read(fixture.root.join(supervision_name)).map_err(|error| error.to_string())?,
+    )?;
+    supervision["ProcessMemory"] = json!({
+        "Samples": 3,
+        "SampledPeakPrivateBytes": 101,
+        "SampledPeakWorkingSetBytes": 102,
+        "LifetimePeakWorkingSetBytes": 103,
+    });
+    fixture.owner["arms"][0]["supervision"] = save(&fixture.root, supervision_name, &supervision)?;
+
+    let result = fixture.evaluate()?;
+    let arms = &result["memory_attribution"]["arms"];
+    assert_eq!(arms[0]["id"], "arm-1");
+    assert_eq!(arms[0]["attention_scratch"], scratch);
+    assert_eq!(
+        arms[0]["peak_job_commit_bytes"],
+        supervision["PeakJobMemoryBytes"]
+    );
+    assert_eq!(arms[0]["process_memory_samples"], 3);
+    assert_eq!(arms[0]["sampled_peak_private_bytes"], 101);
+    assert_eq!(arms[0]["sampled_peak_working_set_bytes"], 102);
+    assert_eq!(arms[0]["lifetime_peak_working_set_bytes"], 103);
+    assert!(arms[1]["attention_scratch"].is_null());
+    assert!(arms[1]["sampled_peak_private_bytes"].is_null());
+
+    for invalid in [
+        json!(null),
+        json!({"before_request": before, "after_request": null}),
+        {
+            let mut invalid = scratch.clone();
+            invalid["after_request"]["shared_scores"]["capacity_bytes"] = json!(19);
+            invalid
+        },
+    ] {
+        receipt["attention_scratch"] = invalid;
+        fixture.owner["arms"][0]["receipt"] = save(&fixture.root, receipt_name, &receipt)?;
+        assert!(fixture.evaluate().is_err());
+    }
+    Ok(())
+}
+
 fn fixture_on(
     processor_name: &str,
     logical_processors: u64,

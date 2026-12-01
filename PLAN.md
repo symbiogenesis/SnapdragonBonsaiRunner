@@ -1088,6 +1088,12 @@ derivation and held-out evidence.
 - [ ] If allocation measurements identify avoidable retained workspace or overlap,
   remove it and qualify actual usable savings. Credit PTQ1 resident savings and
   unique-page sharing only when measured, without double-counting physical bytes.
+  Start with the [bounded source-comparison scratch observations](docs/cpu-kernels.md#current-source-comparison-admission)
+  and match buffer capacity to process and Job observations for each arm. If
+  capacity leaves unexplained heap churn, measure scoped allocation growth and
+  peak live heap in the selected phase. Compare a bounded bump arena with typed
+  reuse only if the measured transient allocations share a phase lifetime.
+  Include retained high-water bytes, worker joins, cancellation and rollback.
 - [ ] Qualify packed-attention score reuse across serial heads within
   each worker chunk: exact per-head/state/failure behavior, retained capacities,
   adapters, cancellation and unchanged complete-request performance. The

@@ -605,6 +605,15 @@ revisions before building either arm. Prepare all helpers before the declared
 device allowance and retain failed/no-go outcomes. Qualify PTQ1, adapters,
 explicit tiled prefill, packed-cache, full state and long prefill independently.
 
+When a schema-3 collector records `attention_scratch`, the evaluator reports
+each arm's before/after lengths and retained capacities for shared scores,
+packed decode probabilities, tiled F16 task scores and tiled packed worker scores.
+The same row carries Job peak commit and available supervisor samples of private
+bytes and working set. Older arms can leave scratch unknown. The two snapshots
+measure endpoint Vec payloads and cannot identify transient allocation churn or
+phase peaks. Apply the same source-bound collector across arms and use the
+separate long-context gates before changing scratch or admission policy.
+
 Historical schema-1 preparations bind original Swift-Bonsai-2 PQ2 and Orca at
 1.3 to schema-2 arm receipts. Prism `ccec6dc286cab3fa866237ba93bca67d6ae0d5d2`
 switched the runtime and collector to Bonsai 2.5 PQ2. Prism 0.1.41 includes
