@@ -161,15 +161,15 @@ commands and evidence required to close them.
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
   from Foundation's hosted preparation mode with pinned runtime and model digests,
   strict Release analysis and production linking. Complete the same-run owner
-  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
-  readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
-  verified DaisyRose service separately. Qualify the recovery options under
+  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case.
+  Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
+  model/broker shutdown, descendant teardown, empty Jobs, released listeners and
+  fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
+  and one shared absolute deadline in their owning controls. Verify inherited
+  owner admission against the larger UTC/monotonic elapsed cost, including
+  fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
+  and verified DaisyRose service separately. Qualify the recovery options under
   B25-1 before publishing the removal of the Swift publisher path.
-- [ ] Qualify acknowledged model/broker shutdown, descendant teardown, empty
-  Jobs, released listeners and fresh-owner replay. Include startup timeout,
-  failed-cleanup receipt retention and one shared absolute deadline. Qualify
-  inherited owner admission against the larger UTC/monotonic elapsed cost,
-  including fractional expiry and a shorter inherited allowance.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
