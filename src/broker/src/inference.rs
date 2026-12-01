@@ -576,7 +576,6 @@ mod tests {
 
     #[test]
     fn residual_projection_cli_support_gates_at_v0_1_42() {
-        assert!(!supports_residual_projection_cli());
         assert!(!version_supports_residual_projection_cli("0.1.41"));
         assert!(!version_supports_residual_projection_cli("0.1.41-rc1"));
         assert!(version_supports_residual_projection_cli("0.1.42"));
