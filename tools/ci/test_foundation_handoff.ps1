@@ -2,10 +2,12 @@
 param([string]$Case,[string]$CandidateRoot)
 . (Join-Path $PSScriptRoot 'test_support.ps1')
 $repository=if ($CandidateRoot) { (Resolve-Path -LiteralPath $CandidateRoot).ProviderPath } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
-$jobs=Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/workflows/foundation.yml')))
+$workflow=[IO.File]::ReadAllText((Join-Path $repository '.github/workflows/foundation.yml'))
+$jobs=Get-CiJobBlocks $workflow
 $config=[IO.File]::ReadAllText((Join-Path $repository '.github/ci/impact.json')) | ConvertFrom-Json -AsHashtable
 # The trusted fixture also checks archived outgoing tips predating the hosted package.
 $hasModelAcceptance=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository 'tools/ci/prepare_model_acceptance.ps1') -PathType Leaf)
+$hasDaisyRoseChecker=(-not $CandidateRoot) -or $workflow.Contains('prepare_daisyrose_checker:')
 $toolsPackageScript='tools/ci/maintenance_tools_package.ps1'
 $hasSharedToolsPackage=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository $toolsPackageScript) -PathType Leaf)
 $hasIndependentToolsReferences=(-not $CandidateRoot) -or $config.workflows.foundation.Contains('tools-references')
@@ -64,6 +66,7 @@ $cases=[ordered]@{
     $expected=@($config.workflows.foundation.Keys)+@('changes')
     $allJobs=$expected+@('foundation','build-timings')
     if ($hasModelAcceptance) { $allJobs+=@('model-acceptance-package') }
+    if ($hasDaisyRoseChecker) { $allJobs+=@('daisyrose-checker-package') }
     Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys $allJobs; Assert-Ci (Test-CiAcyclic $jobs)
  }
  missing_producer_and_cycles_fail={
@@ -202,7 +205,13 @@ $cases=[ordered]@{
     foreach ($fragment in @("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", 'runs-on: windows-11-arm', "build-only: 'true'", 'build-timings: ${{ inputs.build_timings }}')) {
         Assert-Ci ($timing.Contains($fragment)) $fragment
     }
-    $gate=if ($hasModelAcceptance) { "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance)" } else { "github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'" }
+    $gate=if ($hasDaisyRoseChecker) {
+        "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker)"
+    } elseif ($hasModelAcceptance) {
+        "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance)"
+    } else {
+        "github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"
+    }
     foreach ($job in @($jobs.changes, $jobs.foundation)) { Assert-Ci ($job.Contains($gate)) }
     Assert-Ci ('build-timings' -cnotin (Get-CiDependencies $jobs.foundation))
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
@@ -223,6 +232,18 @@ $cases=[ordered]@{
     Assert-Ci ($package.IndexOf('tools/ci/prepare_model_acceptance.ps1') -lt $package.IndexOf('uses: actions/upload-artifact@'))
     Assert-Ci ($package -cnotmatch 'self-hosted|continue-on-error')
     Assert-Ci ('model-acceptance-package' -cnotin (Get-CiDependencies $jobs.foundation))
+ }
+ daisyrose_checker_preparation_is_opt_in_and_package_only={
+    if (-not $hasDaisyRoseChecker) { return }
+    Assert-Ci ($workflow -cmatch '(?m)^      prepare_daisyrose_checker:\r?\n        description: [^\r\n]+\r?\n        type: boolean\r?\n        default: false\r?$')
+    $job=$jobs['daisyrose-checker-package']
+    $guard="    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker"
+    Assert-Ci (($job -split '\r?\n') -ccontains $guard)
+    Assert-CiSet (Get-CiDependencies $job) @()
+    foreach ($fragment in @('runs-on: windows-11-arm','uses: $/.github/actions/bonsai-tools','build-tools --json',"operation = 'ptq1-capture'",'name: daisyrose-checker-${{ github.run_id }}-${{ github.run_attempt }}','/DaisyRose-Checker/swift_model_check.exe','/DaisyRose-Checker/capture-tools.json','/build-receipt.json')) {
+        Assert-Ci ($job.Contains($fragment)) $fragment
+    }
+    Assert-Ci ('daisyrose-checker-package' -cnotin (Get-CiDependencies $jobs.foundation))
  }
 }
 if (-not $CandidateRoot) {

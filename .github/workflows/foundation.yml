@@ -18,6 +18,10 @@ on:
         description: Prepare the exact-source Bonsai 2.5 PQ2 lifecycle package on hosted ARM64.
         type: boolean
         default: false
+      prepare_daisyrose_checker:
+        description: Prepare the pinned Prism checker for the DaisyRose CPU controls on hosted ARM64.
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -102,6 +106,50 @@ jobs:
           path: ${{ env.ACCEPTANCE_PACKAGE }}
           if-no-files-found: error
           retention-days: 90
+  daisyrose-checker-package:
+    name: DaisyRose CPU checker package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: nightly-2026-11-29-aarch64-pc-windows-msvc
+      - uses: $/.github/actions/bonsai-tools
+      - name: Build the exact pinned Prism checker
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          DAISYROSE_CHECKER_PACKAGE: ${{ runner.temp }}/DaisyRose-Checker
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & $env:BONSAI_TOOLS_PATH build-tools --json (@{
+            operation = 'ptq1-capture'
+            repositoryRoot = $env:GITHUB_WORKSPACE
+            outputDirectory = $env:DAISYROSE_CHECKER_PACKAGE
+          } | ConvertTo-Json -Compress)
+      - name: Retain the checker and capture-tools receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daisyrose-checker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/DaisyRose-Checker/swift_model_check.exe
+            ${{ runner.temp }}/DaisyRose-Checker/capture-tools.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retain the checker build outcome and receipt digest
+        if: always() && env.BONSAI_PTQ1_BUILD_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daisyrose-checker-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.BONSAI_PTQ1_BUILD_EVIDENCE }}/build-receipt.json
+          if-no-files-found: error
+          retention-days: 90
   build-timings:
     name: Build timings / ${{ inputs.timing_lane }} / ${{ inputs.build_timings }}
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && (inputs.build_timings == 'cached' || inputs.build_timings == 'cold')
@@ -118,7 +166,7 @@ jobs:
           build-only: 'true'
           build-timings: ${{ inputs.build_timings }}
   changes:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance))
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -361,7 +409,7 @@ jobs:
           affected: ${{ needs.changes.outputs.packages }}
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance))
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker))
     needs: [changes, broker, maintenance, tools-package, checked-tools, tools-references, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10

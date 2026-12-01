@@ -8,15 +8,21 @@ workers. Both arms used the same adapter condition (`standard` at 1.3,
 `Status: "retained-reference-only"` and zero scheduled samples. A capture
 request for that selection rejects before source intake or model work.
 
-The active DaisyRose control uses the current Prism checker. In native ARM64
-hosted CI, `build-tools` with
-`operation: "ptq1-capture"` builds `swift_model_check.exe` from the exact Prism
-source tuple in `config/prism-inference.lock.json`. Its `capture-tools.json`
+The active DaisyRose control uses the current Prism checker. The owner can
+dispatch [Foundation](../../.github/workflows/foundation.yml) on `main` with
+`prepare_daisyrose_checker: true` and the other inputs at their defaults. That
+job runs `build-tools` with `operation: "ptq1-capture"` to build
+`swift_model_check.exe` from the exact Prism source tuple in
+`config/prism-inference.lock.json`. Its `capture-tools.json`
 schema 4 binds `RunnerRevision`, `RustSource`, the pinned `RustToolchain`,
 `BuildFeatures` and `CheckerFeatures` both equal to `["parallel-rows"]`,
 `SupportedRowWorkers: [1,4]`, compiler and linker identities, and a single file
-record for the checker. Owner execution verifies the source, receipt, checked
-binary and ARM64 architecture.
+record for the checker. The `daisyrose-checker-<run>-<attempt>` artifact holds
+those two files. Select the Runner revision and `CaptureReceiptSha256` from
+the owning run and its separate `daisyrose-checker-build-<run>-<attempt>`
+receipt. Owner execution verifies the source, receipt, checker and ARM64
+architecture. The packaging job executes no model and supplies no Foundation
+suite or device verdict.
 The prebuilt maintenance tool and original owner clock are mandatory under the
 [device workload rules](../../docs/validation.md).
 The current checker also implements Bonsai 2.5 request timing. The
