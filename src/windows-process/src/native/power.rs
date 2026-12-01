@@ -1,5 +1,7 @@
 //! Current power-status observations, separate from energy measurements.
 
+#![deny(let_underscore_drop)]
+
 use std::io;
 
 use windows_sys::Win32::System::Power::{

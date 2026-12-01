@@ -565,6 +565,7 @@ pub(super) struct NativeProcess {
     private_roots: Vec<PathBuf>,
 }
 
+#[deny(let_underscore_drop)]
 impl NativeProcess {
     pub(super) fn start_with_profile(
         spec: &ProcessSpec,
@@ -1417,6 +1418,7 @@ fn verify_appcontainer_and_folder(process: &OwnedHandle) -> io::Result<Option<Pa
     Ok(Some(PathBuf::from(OsString::from_wide(&units))))
 }
 
+#[deny(let_underscore_drop)]
 fn resume_owned(
     process: &OwnedHandle,
     thread: &OwnedHandle,
@@ -1492,6 +1494,7 @@ fn classify_failed_start_wait(
     }
 }
 
+#[deny(let_underscore_drop)]
 fn terminate_failed_start(
     process: &OwnedHandle,
     job: &OwnedHandle,
@@ -1535,6 +1538,7 @@ fn terminate_failed_start(
     Ok(())
 }
 
+#[deny(let_underscore_drop)]
 impl Drop for NativeProcess {
     fn drop(&mut self) {
         #[cfg(feature = "containment")]
