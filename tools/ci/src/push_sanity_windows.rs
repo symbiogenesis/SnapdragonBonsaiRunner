@@ -789,71 +789,103 @@ impl PushCheckSession {
             }
             Err(error) => return Err(error.to_string()),
         }
-        let mut pending = vec![(source.to_path_buf(), destination.to_path_buf())];
-        while let Some((src_dir, dst_dir)) = pending.pop() {
-            let mut src_entries: BTreeMap<OsString, (PathBuf, bool, u64)> = BTreeMap::new();
-            for entry in fs::read_dir(&src_dir).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                let file_type = entry.file_type().map_err(|error| error.to_string())?;
-                if file_type.is_symlink() {
-                    return Err(format!(
-                        "Push blocked: staged source entry '{}' cannot be a symlink.",
-                        entry.path().display()
-                    ));
-                }
-                let len = if file_type.is_dir() {
-                    0
-                } else if file_type.is_file() {
-                    entry.metadata().map_err(|error| error.to_string())?.len()
-                } else {
-                    return Err(format!(
-                        "Push blocked: unsupported staged source entry '{}'.",
-                        entry.path().display()
-                    ));
-                };
-                src_entries.insert(entry.file_name(), (entry.path(), file_type.is_dir(), len));
-            }
-            let mut kept: BTreeMap<OsString, fs::Metadata> = BTreeMap::new();
-            for entry in fs::read_dir(&dst_dir).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                let name = entry.file_name();
-                let dst_path = entry.path();
-                let dst_meta = entry.metadata().map_err(|error| error.to_string())?;
-                let dst_type = dst_meta.file_type();
-                let matches = src_entries.get(&name).is_some_and(|(_, is_dir, _)| {
-                    !dst_type.is_symlink()
-                        && if *is_dir {
-                            dst_type.is_dir()
-                        } else {
-                            dst_type.is_file()
-                        }
-                });
-                if matches {
-                    kept.insert(name, dst_meta);
-                } else {
-                    Self::remove_entry(&dst_path)?;
+        // Resolve names and prune conflicting root entries before any worker
+        // touches a subtree. Each worker then owns disjoint destinations.
+        let mut subtrees = Vec::new();
+        Self::sync_directory(source, destination, &mut subtrees)?;
+        let workers = subtrees.len().min(4);
+        let subtrees = std::sync::Mutex::new(subtrees.into_iter());
+        let mirror = || -> Result<()> {
+            let mut pending = Vec::new();
+            loop {
+                let next = subtrees.lock().map_err(|error| error.to_string())?.next();
+                let Some(subtree) = next else { return Ok(()) };
+                pending.push(subtree);
+                while let Some((src_dir, dst_dir)) = pending.pop() {
+                    Self::sync_directory(&src_dir, &dst_dir, &mut pending)?;
                 }
             }
-            for (name, (src_path, is_dir, src_len)) in src_entries {
-                let dst_path = dst_dir.join(&name);
-                let kept_meta = kept.get(&name);
-                if is_dir {
-                    if kept_meta.is_none() {
-                        fs::create_dir_all(&dst_path).map_err(|error| error.to_string())?;
-                    }
-                    pending.push((src_path, dst_path));
-                } else {
-                    let unchanged = if let Some(dst_meta) = kept_meta {
-                        Self::files_equal(&dst_path, dst_meta.len(), &src_path, src_len)?
+        };
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (1..workers).map(|_| scope.spawn(&mirror)).collect();
+            let mut result = mirror();
+            for worker in workers {
+                let worker_result = worker
+                    .join()
+                    .unwrap_or_else(|_| Err("Push source mirror worker panicked.".into()));
+                result = result.and(worker_result);
+            }
+            result
+        })
+    }
+
+    fn sync_directory(
+        src_dir: &Path,
+        dst_dir: &Path,
+        pending: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> Result<()> {
+        let mut src_entries: BTreeMap<OsString, (PathBuf, bool, u64)> = BTreeMap::new();
+        for entry in fs::read_dir(src_dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let file_type = entry.file_type().map_err(|error| error.to_string())?;
+            if file_type.is_symlink() {
+                return Err(format!(
+                    "Push blocked: staged source entry '{}' cannot be a symlink.",
+                    entry.path().display()
+                ));
+            }
+            let len = if file_type.is_dir() {
+                0
+            } else if file_type.is_file() {
+                entry.metadata().map_err(|error| error.to_string())?.len()
+            } else {
+                return Err(format!(
+                    "Push blocked: unsupported staged source entry '{}'.",
+                    entry.path().display()
+                ));
+            };
+            src_entries.insert(entry.file_name(), (entry.path(), file_type.is_dir(), len));
+        }
+        let mut kept: BTreeMap<OsString, fs::Metadata> = BTreeMap::new();
+        for entry in fs::read_dir(dst_dir).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name();
+            let dst_path = entry.path();
+            let dst_meta = entry.metadata().map_err(|error| error.to_string())?;
+            let dst_type = dst_meta.file_type();
+            let matches = src_entries.get(&name).is_some_and(|(_, is_dir, _)| {
+                !dst_type.is_symlink()
+                    && if *is_dir {
+                        dst_type.is_dir()
                     } else {
-                        false
-                    };
-                    if !unchanged {
-                        if let Some(dst_meta) = kept_meta {
-                            Self::clear_readonly_metadata(&dst_path, dst_meta)?;
-                        }
-                        fs::copy(&src_path, &dst_path).map_err(|error| error.to_string())?;
+                        dst_type.is_file()
                     }
+            });
+            if matches {
+                kept.insert(name, dst_meta);
+            } else {
+                Self::remove_entry(&dst_path)?;
+            }
+        }
+        for (name, (src_path, is_dir, src_len)) in src_entries {
+            let dst_path = dst_dir.join(&name);
+            let kept_meta = kept.get(&name);
+            if is_dir {
+                if kept_meta.is_none() {
+                    fs::create_dir_all(&dst_path).map_err(|error| error.to_string())?;
+                }
+                pending.push((src_path, dst_path));
+            } else {
+                let unchanged = if let Some(dst_meta) = kept_meta {
+                    Self::files_equal(&dst_path, dst_meta.len(), &src_path, src_len)?
+                } else {
+                    false
+                };
+                if !unchanged {
+                    if let Some(dst_meta) = kept_meta {
+                        Self::clear_readonly_metadata(&dst_path, dst_meta)?;
+                    }
+                    fs::copy(&src_path, &dst_path).map_err(|error| error.to_string())?;
                 }
             }
         }
@@ -2960,8 +2992,11 @@ mod tests {
             let src = scratch.join("src");
             let dst = scratch.join("dst");
             fs::create_dir_all(src.join("nested")).map_err(|error| error.to_string())?;
+            fs::create_dir_all(src.join("other")).map_err(|error| error.to_string())?;
             fs::write(src.join("keep.txt"), b"unchanged").map_err(|error| error.to_string())?;
             fs::write(src.join("nested").join("modify.txt"), b"expected")
+                .map_err(|error| error.to_string())?;
+            fs::write(src.join("other/replace.txt"), b"peer expected")
                 .map_err(|error| error.to_string())?;
             fs::write(src.join("RenameMe.txt"), b"case").map_err(|error| error.to_string())?;
 
@@ -2979,6 +3014,8 @@ mod tests {
             }
 
             fs::write(dst.join("nested").join("modify.txt"), b"corrupted")
+                .map_err(|error| error.to_string())?;
+            fs::write(dst.join("other/replace.txt"), b"peer modified")
                 .map_err(|error| error.to_string())?;
             let mut lock_ro = fs::metadata(dst.join("nested").join("modify.txt"))
                 .map_err(|error| error.to_string())?
@@ -3008,6 +3045,10 @@ mod tests {
             if repaired != b"expected" {
                 return Err("Mutated readonly file was not repaired during sync_tree.".into());
             }
+            assert_eq!(
+                fs::read(dst.join("other/replace.txt")).map_err(|error| error.to_string())?,
+                b"peer expected"
+            );
             if dst.join("extra.txt").exists() || dst.join("extra_dir").exists() {
                 return Err("Extra stale entries were not removed during sync_tree.".into());
             }

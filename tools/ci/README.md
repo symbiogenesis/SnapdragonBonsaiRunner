@@ -1000,7 +1000,9 @@ under `<target>-source` (coordinated via an exclusive `.bonsai-source.lock` file
 so Cargo paths and unchanged-file timestamps and fingerprints remain warm across runs;
 outgoing tip snapshots passed to `push-sanity` synchronize into `<target>-source`
 for the same content-fingerprint and incremental Cargo cache reuse. An empty
-source cache can be checked out directly. A change to any committed
+source cache can be checked out directly. Full Rust source mirrors compare
+disjoint subtrees across up to four threads and preserve timestamps for equal
+files. A change to any committed
 `.gitattributes` invalidates cached checkout identities, even for unchanged
 blobs. The workspace registry and impact config share a parsed workspace graph
 for their early validation.
