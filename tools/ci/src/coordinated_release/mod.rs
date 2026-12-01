@@ -22,7 +22,8 @@ use super::push_sanity::canonical_path;
 const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
-                    --operation NAME [--publish | --refresh-runner-source | --reuse-prism-from OLD_OPERATION]";
+                    --operation NAME [--publish | --publish-prism-only | --refresh-runner-source | \
+                    --reuse-prism-from OLD_OPERATION]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -538,7 +539,12 @@ fn verify_reused_prism(prism: &ReleaseSource<'_>, version: &str) -> Result<()> {
     github::verify_published_prism(prism.root, &commit, version, prism.state_dir)
 }
 
-fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleasePlan) -> Result<()> {
+fn deploy(
+    prism: &ReleaseSource<'_>,
+    runner: &ReleaseSource<'_>,
+    plan: &ReleasePlan,
+    prism_only: bool,
+) -> Result<String> {
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
             if plan.reuse_prism_from.is_some() {
@@ -566,10 +572,20 @@ fn deploy(prism: &ReleaseSource<'_>, runner: &ReleaseSource<'_>, plan: &ReleaseP
         prism.push(&commit)?;
         github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
     }
+    if prism_only {
+        return Ok(format!(
+            "Published and verified Prism crates {}.",
+            plan.prism_version
+        ));
+    }
     // The Runner lockfile resolves the exact new versions from crates.io.
     let commit = runner.prepare(|root| manifests::edit_runner(root, plan))?;
     runner.push(&commit)?;
-    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)
+    github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)?;
+    Ok(format!(
+        "Published Prism crates {} and Runner {}.",
+        plan.prism_version, plan.runner_version
+    ))
 }
 
 pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
@@ -579,7 +595,10 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
     let (action, reuse) = match cursor.next_flag()? {
-        action @ (None | Some("--publish" | "--refresh-runner-source")) => (action, None),
+        action
+        @ (None | Some("--publish" | "--publish-prism-only" | "--refresh-runner-source")) => {
+            (action, None)
+        }
         Some("--reuse-prism-from") => (None, Some(cursor.next_str()?.to_ascii_lowercase())),
         Some(_) => return Err(USAGE.into()),
     };
@@ -592,7 +611,8 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     {
         return Err(USAGE.into());
     }
-    if action == Some("--publish") && !cfg!(all(windows, target_arch = "aarch64")) {
+    let prism_only = action == Some("--publish-prism-only");
+    if (prism_only || action == Some("--publish")) && !cfg!(all(windows, target_arch = "aarch64")) {
         return Err("Coordinated publication requires native Windows ARM64.".into());
     }
     if [
@@ -637,6 +657,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         (None, Some(old)) => inherit_prism_plan(&state_root, old, &runner, runner_head.clone())?,
         (None, None) => manifests::plan(&prism, &runner, prism_head.clone(), runner_head.clone())?,
     };
+    if prism_only && plan.reuse_prism_from.is_some() {
+        return Err("PublishPrismOnly requires an operation with new Prism crates.".into());
+    }
     let prism_operation = plan.reuse_prism_from.as_deref().unwrap_or(&name);
     if plan.reuse_prism_from.is_some()
         && (!is_valid_operation_name(prism_operation)
@@ -705,15 +728,11 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Ok(summary);
     }
     log(&summary)?;
-    deploy(&prism, &runner, &plan).map_err(|error| {
+    deploy(&prism, &runner, &plan, prism_only).map_err(|error| {
         format!(
             "{error}\nResume with the same operation name ({name}) after resolving the failure."
         )
-    })?;
-    Ok(format!(
-        "Published Prism crates {} and Runner {}.",
-        plan.prism_version, plan.runner_version
-    ))
+    })
 }
 
 #[cfg(test)]
