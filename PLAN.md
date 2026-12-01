@@ -523,6 +523,9 @@ commands and evidence required to close them.
 - [ ] Qualify the batched verifier and sampled suffix on Bonsai 2.5: per-position
   logits, sampler/RNG progression, checkpoint admission, accepted-prefix
   restoration, EOS/Stop/failure and complete-cycle benefit.
+  Compare `#30`–`#34` and `#36` against single-token decode on X1/X2 before
+  default enablement. Retain `SpeculativeStats` proposed/verified/accepted
+  histograms, `replay_steps` and `VerificationLimits` stop/cap truncation.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
@@ -533,6 +536,10 @@ commands and evidence required to close them.
   are available. Charge target features, shared embeddings/head,
   adapters/tokenizers, both models and rejected work under
   [speculation contracts](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
+  Consider `#35` embedding/head sharing only for a compatible Bonsai 2.5
+  drafter, with exact target weight, tokenizer, transformed basis, scale,
+  adapter, feature order and mask identities. Require atomic
+  KV/GDN/convolution/sampler rollback and complete-cycle benefit.
 - [ ] Qualify folded accepted-prefix GDN/conv replay, moving suffix cursor and
   adaptive break-even gating under the
   [speculative replay contract](docs/inference-algorithms.md#speculative-suffix-replay-folding-and-adaptive-gating).
@@ -549,10 +556,10 @@ commands and evidence required to close them.
   and require a `T15` Crouzeix numerical-range error certificate
   ([open math conjectures](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity))
   before implementing any truncated-Neumann / multiplication-only GDN inverse approximation.
-  Deferred screening items `#35` (shared drafter embeddings/head) and `#37`
-  (checkpointable delayed recurrent updates / `ReplaySSM`) require explicit
-  weight/feature/mask identity, atomic KV/GDN/convolution/sampler rollback
-  and complete-cycle benefit before integration.
+  Consider `#37` delayed recurrent updates (`ReplaySSM`) only for measured
+  state-copy traffic. Bind ring cursors, pending inputs, materialization
+  boundaries and weight/feature/mask identity to the checkpoint. Require atomic
+  KV/GDN/convolution/sampler rollback and complete-cycle benefit.
 
 ## Complete C++ retirement
 
@@ -1105,11 +1112,13 @@ derivation and held-out evidence.
   admission charges until actual usable savings are measured.
 - [ ] Qualify the default calibrated CoW admission and itemized execution-shape
   ledger (`#14`) for Bonsai 2.5 PQ2/PTQ1 in compiled CI and M1–M3. Compare
-  modeled fixed costs, `rsq4kvf`'s `16,896` B/token, mutable tails, shared
-  pages, rollback state, Job commit and physical memory. Validate per-packing
-  and placement-specific evictable mapped credit only after measured residency
-  and recovery. Keep artifact mapping, verified-section handoff and arena
-  sealing qualification under `#15`–`#18` and `#41`.
+  `SwiftExecutionShape` and `SwiftExecutionMemoryLedger` conservative costs
+  against measured Windows Job-object commit across `8K`–`256K`, including
+  `rsq4kvf`'s `16,896` B/token, mutable tails, shared pages, rollback state and
+  physical memory. Validate per-packing and placement-specific evictable mapped
+  credit only after measured residency and recovery. Keep artifact mapping,
+  verified-section handoff and arena sealing qualification under `#15`–`#18`
+  and `#41`.
 
 ## Bounded calibration and optional precision
 
@@ -1240,9 +1249,9 @@ schedule calibration after native daily-use acceptance.
 
 ## Hardware selection
 
-- [ ] Extend checked hardware inventory and model-free plans with truthful
-  device/driver/kernel, capacity, backend and effective-placement identities
-  under [hardware policy](docs/hardware-capabilities.md).
+- [ ] Extend checked inventory and model-free plans with independently verified
+  SoC/SKU, accelerator runtime/firmware and signed backend readiness under
+  [hardware policy](docs/hardware-capabilities.md).
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before
@@ -1677,26 +1686,11 @@ Track remaining qualification, conditional candidates and housekeeping from the
 [screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger).
 Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 
-### Qualification of landed screening controls
-
 Hosted acceptance belongs to C1 for Runner and R2 for Prism. The
 [focused checks](docs/validation.md#focused-local-checks) enumerate the Runner
-controls for `#8`, `#14` and `#45`–`#51`. The promotion criteria and independent
-actual-model and X1/X2 gates apply in each owning section.
-
-- [ ] Qualify landed controls on actual weights and X1/X2 hardware within
-  predeclared 5-to-15-minute AC/battery-logged allowances:
-  - [ ] `#8`: Exercise live long-prefill HTTP Stop/disconnect,
-    `Worker::settled_within` and `speech-tts` cooperative `CancelHook` cancellation.
-  - [ ] `#14`: Compare `SwiftExecutionShape` and `SwiftExecutionMemoryLedger`
-    conservative commit charges against measured Windows Job-object commit across
-    M1–M3 (`8K`–`256K`).
-  - [ ] `#30`–`#34`, `#36`: Measure complete-cycle suffix speculation
-    (`SpeculativeStats` proposed/verified/accepted histograms, `replay_steps` and
-    `VerificationLimits` stop/cap truncation) against single-token decode before
-    enabling speculation by default.
-  - [ ] `#49`–`#51`: Qualify live `bonsai-chat` streaming Markdown prefix retention,
-    incremental TTS segmentation and `bonsai-tools` calibration/probe receipts.
+controls for `#8`, `#14` and `#45`–`#51`. Each owning section retains its
+independent actual-model and X1/X2 gates within the predeclared power-logged
+allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
 
 ### Conditional screening items deferred pending bottleneck or prerequisite evidence
 
@@ -1710,11 +1704,12 @@ actual-model and X1/X2 gates apply in each owning section.
   parallel mapped-chunk digest helpers, `bonsai-artifacts` chunked verification,
   and `"SB2HQ2C1"` `NativeQ2ArenaCache`; post-lock Runner commit `4d24ecff`
   wired optional schema-compatible parallel chunked SHA-256 verification and
-  `bonsai-tools chunk-manifest` without changing locked model digests. Resolve
-  Windows path error 3 from the source-bound 0.3.15 helper's first supervised
-  PQ2 generation. The closed workload produced no manifest for PQ2, PTQ1 or
-  the projector. Bind each generated manifest to its existing whole-file
-  identity before enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
+  `bonsai-tools chunk-manifest` without changing locked model digests. Before a
+  new approved workload, verify the exact PQ2, PTQ1 and projector input paths,
+  the existing output parent and the supervisor working directory. The prior
+  0.3.15 trial produced no manifests and left the cause of path error 3 unknown.
+  Bind each generated manifest to its existing whole-file identity before
+  enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
   full-byte launch hashing verification across all cold/warm paths, and X1
   Oryon device qualification remain open under
   [mapping and startup](docs/swift-memory.md#mapping-and-startup).
@@ -1785,17 +1780,6 @@ actual-model and X1/X2 gates apply in each owning section.
   `NativeRowPool`, zero-spill 6-head GQA + 2-key decode + 2D prefill, and
   batched `2x4` GDN state dots + fused state-only carry flush, all `0 ULP`);
   device crossover benchmarking remains open.)
-
-#### Speculative decoding extensions
-
-- [ ] **#35 — Shared target embeddings and LM head for learned drafters.** Share
-  transformed embeddings/head with strict tokenizer, basis, scale, adapter and
-  feature-order identity checks only after a compatible Bonsai 2.5 drafter is
-  available under
-  [inference algorithms](docs/inference-algorithms.md#hybrid-cache-reuse-and-speculative-state).
-- [ ] **#37 — Checkpointable delayed recurrent updates (`ReplaySSM`).** Include ring
-  cursors, pending inputs and materialization boundaries in state identity only if
-  measured state-copy traffic justifies `KVBuffer`/`SpecLA`-style delayed recurrence.
 
 #### Adreno Vulkan, Hexagon NPU and power policy
 

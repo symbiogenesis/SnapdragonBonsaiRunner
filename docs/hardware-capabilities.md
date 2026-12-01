@@ -1,11 +1,11 @@
 # Hardware discovery and profile policy
 
-Runner's development default is Rust Prism 0.1.34 CPU inference with the fixed
+Runner's development default uses the Rust Prism CPU runtime in the
+[release lock](../config/prism-inference.lock.json), with the fixed
 [X2 Hexagon policy](hexagon.md) when its signed package and driver are available.
 Discovery supplies host/runtime inventory and checked compatibility/evidence records;
 **automatic ranking and selection of qualified profiles is not connected to serving**.
-The optional model-free probe verifies the runtime against the immutable
-[release lock](../config/prism-inference.lock.json).
+The optional model-free probe verifies the runtime against that lock.
 The [selection contract](#automatic-profile-selection) defines eligibility;
 [PLAN.md](../PLAN.md#hardware-selection) owns outstanding work.
 
@@ -34,7 +34,7 @@ version-probe logs need review before sharing.
 | --- | --- | --- |
 | `operating_system`, `process` | Native OS/current-process architectures, available OS version/build, emulation | Unavailable facts |
 | `cpu.identities` | Registry names/vendors and native CPU-set core/logical counts | Unavailable topology; observations are current-process scoped |
-| `cpu.isa` | Native Windows AdvSimd/dot-product flags | Native eligibility from emulation |
+| `cpu.isa` | Native Windows AdvSimd/dot-product flags in `Capabilities`; extended ISA observations in `NativeCpuObservations` | Native eligibility from emulation |
 | `memory` | SMBIOS installed bytes and OS-usable/available physical bytes | System-wide committed usage; `Memory` separately labels effective process/system commit limits |
 | `gpu` | SetupAPI device/vendor and driver-registry version/date | Driver signatures, API features/device budgets |
 | `npu` | SetupAPI ComputeAccelerator device/vendor and driver-registry version/date | Driver signatures, architecture/firmware/backend readiness |
