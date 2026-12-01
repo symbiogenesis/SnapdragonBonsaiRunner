@@ -1221,7 +1221,12 @@ impl LaunchConfig {
                 default_enabled,
                 explicitly_passed,
             } => {
-                validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
+                if *explicitly_passed {
+                    validate_external_path(&artifact.path)
+                } else {
+                    bonsai_windows_credentials::validate_external_path_creatable(&artifact.path)
+                }
+                .map_err(|_| LaunchError::Path)?;
                 match std::fs::symlink_metadata(&artifact.path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound && !explicitly_passed => {
                         return Ok(None);

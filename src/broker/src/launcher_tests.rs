@@ -179,6 +179,28 @@ fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Resu
 }
 
 #[test]
+fn optional_residual_projection_accepts_missing_storage_and_rejects_unsafe_ancestors()
+-> io::Result<()> {
+    let data = TempDir::new("Bonsai-OptionalResidualDirection")?;
+    let config = native_launch_config(data.path(), &[])?;
+    let artifact = bonsai_cpu_policy::pinned_residual_projection_artifact(data.path())
+        .map_err(io::Error::other)?;
+    let selection = config
+        .resolve_residual_projection_selection_with(Some(artifact), true)
+        .ok_or_else(|| io::Error::other("Expected an automatic residual direction selection."))?;
+    assert!(
+        LaunchConfig::verify_residual_projection_selection(&selection)
+            .is_ok_and(|guard| guard.is_none())
+    );
+    fs::write(data.path().join("directions"), b"not a directory")?;
+    assert_eq!(
+        LaunchConfig::verify_residual_projection_selection(&selection).err(),
+        Some(LaunchError::Path)
+    );
+    Ok(())
+}
+
+#[test]
 fn parallel_launch_artifact_verification_reports_deterministic_error_precedence() -> io::Result<()>
 {
     let data = TempDir::new("Bonsai-ParallelVerifyPrecedence")?;
