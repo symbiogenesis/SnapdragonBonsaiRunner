@@ -453,6 +453,11 @@ commands and evidence required to close them.
 
 ### Durable qualification evidence
 
+- [ ] Before retiring current-checkout historical Swift/Orca and registry CPU
+  scorers, inventory their consumers and rehearse retrieval and replay with the
+  producing revision and exact retained evaluator. Verify a complete real packet
+  and rejection of changed inputs. Preserve the current-source X1/X2 comparison
+  and its independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the

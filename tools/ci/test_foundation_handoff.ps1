@@ -6,6 +6,9 @@ $jobs=Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/wo
 $config=[IO.File]::ReadAllText((Join-Path $repository '.github/ci/impact.json')) | ConvertFrom-Json -AsHashtable
 # The trusted fixture also checks archived outgoing tips predating the hosted package.
 $hasModelAcceptance=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository 'tools/ci/prepare_model_acceptance.ps1') -PathType Leaf)
+$toolsPackageScript='tools/ci/maintenance_tools_package.ps1'
+$hasSharedToolsPackage=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository $toolsPackageScript) -PathType Leaf)
+$receiptRevisionCheck=if ($hasSharedToolsPackage) { 'Revision = $env:GITHUB_SHA' } else { '$receipt.Revision -cne $env:GITHUB_SHA' }
 function Assert-FoundationPlannerGuard([string]$Job) {
     $steps=@([regex]::Split($Job,'(?m)^      - ') | Select-Object -Skip 1)
     Assert-Ci ($steps.Count -ge 3) 'Foundation must reject planner failure before checking out or downloading artifacts.'
@@ -77,14 +80,20 @@ $cases=[ordered]@{
  }
  cli_built_before_publication_and_fully_checked_independently={
     $producer=$jobs['tools-package']; Assert-Ci ($producer.IndexOf('uses: $/.github/actions/check-rust') -lt $producer.IndexOf('Stage the source-bound maintenance CLI'))
-    foreach ($fragment in @('lane: tools',"build-only: 'true'",'SchemaVersion = 3','Revision = $env:GITHUB_SHA','NumericSha256 = (Get-FileHash','bonsai-reference-numerics.exe','ProbeSha256 = (Get-FileHash','name: bonsai-tools-windows-arm64-${{ github.sha }}')) { Assert-Ci ($producer.Contains($fragment)) $fragment }
+    foreach ($fragment in @('lane: tools',"build-only: 'true'",'SchemaVersion = 3','Revision = $env:GITHUB_SHA','name: bonsai-tools-windows-arm64-${{ github.sha }}')) { Assert-Ci ($producer.Contains($fragment)) $fragment }
     $checks=$jobs['checked-tools']; Assert-Ci ($checks.Contains('uses: $/.github/actions/check-rust')); Assert-Ci (-not $checks.Contains('build-only:')); Assert-Ci ($checks.Contains('uses: $/.github/actions/use-bonsai-tools')); Assert-Ci ($checks -cnotmatch '(?m)^        continue-on-error:')
     $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml'))
     $sameRun=@([regex]::Split($consumer,'(?m)^    - ') | Where-Object { $_.StartsWith("name: Download the producer job's source-bound CLI") })
     Assert-CiEqual $sameRun.Count 1
     Assert-Ci ($sameRun[0].Contains('name: bonsai-tools-windows-arm64-${{ github.sha }}'))
     Assert-Ci ($sameRun[0] -cnotmatch '(?m)^\s+(?:run-id|github-token):')
-    Assert-Ci ($consumer.Contains('$receipt.Revision -cne $env:GITHUB_SHA'))
+    Assert-Ci ($consumer.Contains($receiptRevisionCheck))
+    if ($hasSharedToolsPackage) {
+        Assert-Ci ($producer.Contains($toolsPackageScript) -and $producer.Contains('Write-MaintenanceToolsPackage'))
+        Assert-Ci ($consumer.Contains($toolsPackageScript) -and $consumer.Contains('Use-MaintenanceToolsPackage'))
+    } else {
+        foreach ($fragment in @('NumericSha256 = (Get-FileHash','bonsai-reference-numerics.exe','ProbeSha256 = (Get-FileHash')) { Assert-Ci ($producer.Contains($fragment)) $fragment }
+    }
  }
  router_and_gate_select_producer_and_complete_checks={ Assert-CiEqual $config.workflows.foundation['tools-package'] 'tools'; Assert-CiEqual $config.workflows.foundation['checked-tools'] 'tools'; Assert-CiEqual $config.workflows.foundation.maintenance 'maintenance'; Assert-Ci ('tools' -cnotin $config.groups.maintenance['groups']); Assert-Ci ('bonsai-tools' -cin $config.groups.maintenance.exclude_packages); Assert-Ci ('tools' -cin $config.groups.rust_lanes.groups) }
  speech_lanes_keep_independent_results={
@@ -115,7 +124,10 @@ $cases=[ordered]@{
     Assert-Ci ($release -cmatch '(?m)^          & \$env:BONSAI_CI_PATH release-prerequisites --revision \$env:GITHUB_SHA\r?$')
     Assert-CiSet (Get-CiDependencies $releaseJobs.build) @('validate')
     $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml'))
-    Assert-Ci ($consumer.Contains('$receipt.Revision -cne $env:GITHUB_SHA'))
+    Assert-Ci ($consumer.Contains($receiptRevisionCheck))
+    if ($hasSharedToolsPackage) {
+        foreach ($fragment in @($toolsPackageScript,'Write-MaintenanceToolsPackage','SchemaVersion = 3','Revision = $env:GITHUB_SHA')) { Assert-Ci ($releaseJobs.build.Contains($fragment)) $fragment }
+    }
     Assert-Ci ($consumer -cnotmatch '(?m)^\s+(?:continue-on-error|artifact-ids|run-id):')
  }
  planner_reuses_build_but_runs_regressions={
@@ -187,5 +199,35 @@ $cases=[ordered]@{
     Assert-Ci ($package -cnotmatch 'self-hosted|continue-on-error')
     Assert-Ci ('model-acceptance-package' -cnotin (Get-CiDependencies $jobs.foundation))
  }
+}
+if (-not $CandidateRoot) {
+    # The trusted push fixture inspects candidate source as data only.
+    $cases.maintenance_receipts_bind_exact_identity_and_all_images = {
+        . (Join-Path $PSScriptRoot 'maintenance_tools_package.ps1')
+        $scratch = New-CiScratch 'bonsai-maintenance-package-'
+        try {
+            $source = Join-Path $scratch 'source'
+            $package = Join-Path $scratch 'package'
+            $names = @('bonsai-tools.exe', 'bonsai-reference-numerics.exe', 'bonsai-completion-test-probe.exe')
+            foreach ($name in $names) { Write-CiFixture $source $name $name }
+            foreach ($identity in @(
+                @{ SchemaVersion = 3; Revision = 'source-revision' },
+                @{ SchemaVersion = 4; HostId = 'host'; SourceId = 'source'; Toolchain = 'compiler' }
+            )) {
+                Write-MaintenanceToolsPackage $source $package $identity
+                Confirm-MaintenanceToolsReceipt $package $identity 'Wrong receipt'
+                foreach ($field in $identity.Keys) {
+                    $changed = $identity.Clone()
+                    $changed[$field] = 'changed'
+                    Assert-CiReject { Confirm-MaintenanceToolsReceipt $package $changed 'Wrong receipt' }
+                }
+                foreach ($name in $names) {
+                    Write-CiFixture $package $name 'changed'
+                    Assert-CiReject { Confirm-MaintenanceToolsReceipt $package $identity 'Wrong receipt' } 'Wrong receipt'
+                    Write-CiFixture $package $name $name
+                }
+            }
+        } finally { Remove-CiScratch $scratch }
+    }
 }
 Invoke-CiCases $cases $Case

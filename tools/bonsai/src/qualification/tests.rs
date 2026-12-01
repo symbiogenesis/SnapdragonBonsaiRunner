@@ -15,6 +15,17 @@ fn golden() -> Result<Value> {
 }
 
 #[test]
+fn retired_swift_capture_operations_refuse_before_preparation() -> Result<()> {
+    for operation in ["run", "capture", "screen-run", "screen-capture"] {
+        let error = run(json!({"operation": operation}))
+            .err()
+            .ok_or("Retired Swift capture operation was accepted.")?;
+        assert!(error.contains("Original Swift/Orca capture is retired"));
+    }
+    Ok(())
+}
+
+#[test]
 fn x2_qualification_retains_observed_family_and_rejects_mislabeled_evidence() -> Result<()> {
     let fixture = golden()?;
     let accepted = &fixture["scenarios"][0];

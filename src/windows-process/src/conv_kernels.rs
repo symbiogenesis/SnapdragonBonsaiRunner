@@ -2,114 +2,19 @@
 //! multi-frame outer-product `f32` convolution/GEMM kernels with exact `0-ULP` portable
 //! scalar FMA fallbacks.
 
-pub use crate::native::conv_f32::TimeFirstBand;
+pub use crate::native::conv_f32::{
+    TimeFirstBand, conv1d_f32_fma_16oc_strided, conv1d_f32_fma_multi_16oc_strided,
+    gemm_f32_fma_8oc_8f, gemm_f32_fma_16oc, gemm_f32_fma_16oc_frames, gemm_f32_fma_16oc_ic_panels,
+    gemm_f32_fma_16oc_strided, gemm_f32_fma_multi_16oc_strided, ic_panel_stride,
+    ic_panel_total_len, pack_ic_panels, scatter_16oc_time_first, split_phase_time_first_bands,
+    split_time_first_bands,
+};
 
 /// Input-channel tile width (`256`) used by IC-tiled micro-panels.
 pub const IC_PANEL_TILE: usize = crate::native::conv_f32::STRIDED_IC_TILE;
 
 /// Frame micro-panel height (`20`) used by multi-OC-block strided kernels.
 pub const F_PANEL_SIZE: usize = crate::native::conv_f32::STRIDED_F_PANEL;
-
-/// Returns the row stride (in `f32` elements) for an IC-tiled micro-panel of `ic_len` channels,
-/// including 16-float VIPT anti-aliasing padding when `ic_len` is a multiple of 128.
-#[must_use]
-pub const fn ic_panel_stride(ic_len: usize) -> usize {
-    crate::native::conv_f32::ic_panel_stride(ic_len)
-}
-
-/// Returns total `f32` elements required for `[ic_tile][frames][ic_panel_stride(ic_len)]` storage.
-#[must_use]
-pub fn ic_panel_total_len(frames: usize, in_c: usize) -> Option<usize> {
-    crate::native::conv_f32::ic_panel_total_len(frames, in_c)
-}
-
-/// Packs `frames` strided input rows into `[ic_tile][f_local][ic_local]` micro-panels,
-/// zeroing any VIPT alignment padding lanes. Returns `None` on overflow or insufficient buffers.
-#[must_use]
-pub fn pack_ic_panels(
-    src: &[f32],
-    src_frame_stride: usize,
-    in_c: usize,
-    frames: usize,
-    dst: &mut [f32],
-) -> Option<usize> {
-    crate::native::conv_f32::pack_ic_panels(src, src_frame_stride, in_c, frames, dst)
-}
-
-/// Splits a row-major `[frames, out_c]` buffer into disjoint column bands of width `band_width`
-/// (with the trailing band holding `out_c % band_width` if non-zero).
-///
-/// Returns `None` if any dimension is `0` or `out.len() != frames * out_c`.
-pub fn split_time_first_bands(
-    out: &mut [f32],
-    frames: usize,
-    out_c: usize,
-    band_width: usize,
-) -> Option<Vec<TimeFirstBand<'_>>> {
-    crate::native::conv_f32::split_time_first_bands(out, frames, out_c, band_width)
-}
-
-/// Splits a row-major `[total_frames, out_c]` transposed-convolution buffer into disjoint
-/// `(phase, TimeFirstBand)` tiles across `phase in 0..stride` and `band_width`-wide column bands.
-///
-/// Returns `None` if dimensions are invalid or any phase writes past `total_frames`.
-pub fn split_phase_time_first_bands(
-    out: &mut [f32],
-    total_frames: usize,
-    out_c: usize,
-    stride: usize,
-    kernel: usize,
-    frames: usize,
-    band_width: usize,
-) -> Option<Vec<(usize, TimeFirstBand<'_>)>> {
-    crate::native::conv_f32::split_phase_time_first_bands(
-        out,
-        total_frames,
-        out_c,
-        stride,
-        kernel,
-        frames,
-        band_width,
-    )
-}
-
-/// Scatters `acc_tile` (`[f_len, 16]`) directly into disjoint 16-column rows `start_row..start_row + f_len`
-/// of `band`, adding optional `bias[..16]` and optional time-first `residual` (`[frames, residual_stride]`)
-/// in exact `(acc + bias) + residual` order.
-///
-/// No-ops if `acc_tile` is empty, `band.col_len() != 16`, or any slice/bounds check fails.
-pub fn scatter_16oc_time_first(
-    acc_tile: &[[f32; 16]],
-    bias: Option<&[f32]>,
-    residual: Option<&[f32]>,
-    residual_stride: usize,
-    residual_col: usize,
-    start_row: usize,
-    band: &mut TimeFirstBand<'_>,
-) {
-    crate::native::conv_f32::scatter_16oc_time_first(
-        acc_tile,
-        bias,
-        residual,
-        residual_stride,
-        residual_col,
-        start_row,
-        band,
-    );
-}
-
-/// Accumulates `acc[f][oc] += sum_{ic=0..in_c} x_rows[f][ic] * w_ic_16[ic * 16 + oc]`
-/// for `F` frames (`1..=4`) and 16 contiguous output channels in sequential `ic` FMA order.
-///
-/// No-ops if `in_c == 0` or any slice is shorter than required.
-pub fn gemm_f32_fma_16oc<const F: usize>(
-    w_ic_16: &[f32],
-    x_rows: [&[f32]; F],
-    in_c: usize,
-    acc: &mut [[f32; 16]; F],
-) {
-    crate::native::conv_f32::gemm_f32_fma_16oc(w_ic_16, x_rows, in_c, acc);
-}
 
 /// Accumulates a 4-frame by 16-output-channel outer-product tile in sequential `ic` FMA order.
 ///
@@ -120,7 +25,7 @@ pub fn gemm_f32_fma_16oc_4f(
     in_c: usize,
     acc: &mut [[f32; 16]; 4],
 ) {
-    crate::native::conv_f32::gemm_f32_fma_16oc::<4>(w_ic_16, x_rows, in_c, acc);
+    gemm_f32_fma_16oc::<4>(w_ic_16, x_rows, in_c, acc);
 }
 
 /// Accumulates a 3-frame by 16-output-channel outer-product tile in sequential `ic` FMA order.
@@ -132,7 +37,7 @@ pub fn gemm_f32_fma_16oc_3f(
     in_c: usize,
     acc: &mut [[f32; 16]; 3],
 ) {
-    crate::native::conv_f32::gemm_f32_fma_16oc::<3>(w_ic_16, x_rows, in_c, acc);
+    gemm_f32_fma_16oc::<3>(w_ic_16, x_rows, in_c, acc);
 }
 
 /// Accumulates a 2-frame by 16-output-channel outer-product tile in sequential `ic` FMA order.
@@ -144,7 +49,7 @@ pub fn gemm_f32_fma_16oc_2f(
     in_c: usize,
     acc: &mut [[f32; 16]; 2],
 ) {
-    crate::native::conv_f32::gemm_f32_fma_16oc::<2>(w_ic_16, x_rows, in_c, acc);
+    gemm_f32_fma_16oc::<2>(w_ic_16, x_rows, in_c, acc);
 }
 
 /// Accumulates a 1-frame by 16-output-channel outer-product tile in sequential `ic` FMA order.
@@ -156,177 +61,7 @@ pub fn gemm_f32_fma_16oc_1f(
     in_c: usize,
     acc: &mut [[f32; 16]; 1],
 ) {
-    crate::native::conv_f32::gemm_f32_fma_16oc::<1>(w_ic_16, x_rows, in_c, acc);
-}
-
-/// Accumulates an 8-frame by 8-output-channel outer-product tile in sequential `ic` FMA order.
-///
-/// No-ops if `in_c == 0` or any slice is shorter than required.
-pub fn gemm_f32_fma_8oc_8f(
-    w_ic_8: &[f32],
-    x_rows: [&[f32]; 8],
-    in_c: usize,
-    acc: &mut [[f32; 8]; 8],
-) {
-    crate::native::conv_f32::gemm_f32_fma_8oc_8f(w_ic_8, x_rows, in_c, acc);
-}
-
-/// Streams a packed `[in_c, 16]` weight tile across an arbitrary-length tile of frames
-/// (`acc_tile[..x_rows.len()]`) using L1D-resident K-blocking and `8oc x 8f` / `16oc x 1..=4f`
-/// micro-kernels in exact sequential `ic` FMA order.
-///
-/// No-ops if `in_c == 0`, `x_rows` is empty, or any slice is shorter than required.
-pub fn gemm_f32_fma_16oc_frames(
-    w_ic_16: &[f32],
-    x_rows: &[&[f32]],
-    in_c: usize,
-    acc_tile: &mut [[f32; 16]],
-) {
-    crate::native::conv_f32::gemm_f32_fma_16oc_frames(w_ic_16, x_rows, in_c, acc_tile);
-}
-
-/// Streams a packed `[in_c, 16]` weight tile across `frames` rows starting at `x_base`,
-/// spaced by `x_frame_stride` elements per frame, into `acc_tile[..frames]` using single-pass
-/// `16oc x 6f` and `16oc x {4,3,2,1}f` NEON FMA micro-kernels in exact sequential `ic` order.
-///
-/// No-ops if `frames == 0`, `in_c == 0`, or any slice is shorter than required.
-pub fn gemm_f32_fma_16oc_strided(
-    w_ic_16: &[f32],
-    x_base: &[f32],
-    x_frame_stride: usize,
-    in_c: usize,
-    frames: usize,
-    acc_tile: &mut [[f32; 16]],
-) {
-    crate::native::conv_f32::gemm_f32_fma_16oc_strided(
-        w_ic_16,
-        x_base,
-        x_frame_stride,
-        in_c,
-        frames,
-        acc_tile,
-    );
-}
-
-/// Accumulates a strided/dilated 1D convolution tile (`[kernel, in_c, 16]` packed weights) over
-/// `frames` output frames starting at `ext`, keeping accumulators in NEON registers across
-/// `k in 0..kernel` and `ic in 0..in_c` in exact sequential `(k, ic)` FMA order.
-///
-/// No-ops if `frames == 0`, `in_c == 0`, `kernel == 0`, or any slice is shorter than required.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit convolution geometry parameters avoid heap wrappers on the hot path."
-)]
-pub fn conv1d_f32_fma_16oc_strided(
-    w_blk: &[f32],
-    ext: &[f32],
-    in_c: usize,
-    kernel: usize,
-    stride: usize,
-    dilation: usize,
-    frames: usize,
-    acc_tile: &mut [[f32; 16]],
-) {
-    crate::native::conv_f32::conv1d_f32_fma_16oc_strided(
-        w_blk, ext, in_c, kernel, stride, dilation, frames, acc_tile,
-    );
-}
-
-/// Streams `oc_blocks` packed `[in_c, 16]` weight blocks (spaced by `w_blk_stride` elements)
-/// across `frames` strided input rows, packing each `(f_panel = 20, ic_tile = 256)` micro-panel
-/// once and sweeping all `oc_blocks` against that L1D-hot panel.
-///
-/// Accumulates into `acc_blocks[b * acc_blk_stride .. b * acc_blk_stride + frames]` for
-/// `b in 0..oc_blocks` in exact sequential `ic` FMA order. No-ops if any bound check fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit GEMM geometry avoids heap wrappers on the hot path."
-)]
-pub fn gemm_f32_fma_multi_16oc_strided(
-    w_blocks: &[f32],
-    oc_blocks: usize,
-    w_blk_stride: usize,
-    x_base: &[f32],
-    x_frame_stride: usize,
-    in_c: usize,
-    frames: usize,
-    acc_blocks: &mut [[f32; 16]],
-    acc_blk_stride: usize,
-) {
-    crate::native::conv_f32::gemm_f32_fma_multi_16oc_strided(
-        w_blocks,
-        oc_blocks,
-        w_blk_stride,
-        x_base,
-        x_frame_stride,
-        in_c,
-        frames,
-        acc_blocks,
-        acc_blk_stride,
-    );
-}
-
-/// Accumulates a strided/dilated 1D convolution across `oc_blocks` packed `[kernel, in_c, 16]`
-/// weight blocks (spaced by `w_blk_stride` elements), packing each `(f_panel = 20, k, ic_tile = 256)`
-/// micro-panel once and reusing it across all `oc_blocks` in exact sequential `(k, ic)` FMA order.
-///
-/// Accumulates into `acc_blocks[b * acc_blk_stride .. b * acc_blk_stride + frames]` for
-/// `b in 0..oc_blocks`. No-ops if any bound check fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Explicit convolution geometry avoids heap wrappers on the hot path."
-)]
-pub fn conv1d_f32_fma_multi_16oc_strided(
-    w_blocks: &[f32],
-    oc_blocks: usize,
-    w_blk_stride: usize,
-    ext: &[f32],
-    in_c: usize,
-    kernel: usize,
-    stride: usize,
-    dilation: usize,
-    frames: usize,
-    acc_blocks: &mut [[f32; 16]],
-    acc_blk_stride: usize,
-) {
-    crate::native::conv_f32::conv1d_f32_fma_multi_16oc_strided(
-        w_blocks,
-        oc_blocks,
-        w_blk_stride,
-        ext,
-        in_c,
-        kernel,
-        stride,
-        dilation,
-        frames,
-        acc_blocks,
-        acc_blk_stride,
-    );
-}
-
-/// Streams a packed `[in_c, 16]` weight tile directly against pre-packed IC-tiled input panels
-/// (`[ic_tile][f_local][ic_local]`, `panel_frames` rows per IC tile starting at `frame_offset`)
-/// with zero input repacking in exact sequential `ic` FMA order.
-///
-/// No-ops if `frames == 0`, `in_c == 0`, or any slice/bounds check fails.
-pub fn gemm_f32_fma_16oc_ic_panels(
-    w_ic_16: &[f32],
-    panels: &[f32],
-    panel_frames: usize,
-    frame_offset: usize,
-    in_c: usize,
-    frames: usize,
-    acc_tile: &mut [[f32; 16]],
-) {
-    crate::native::conv_f32::gemm_f32_fma_16oc_ic_panels(
-        w_ic_16,
-        panels,
-        panel_frames,
-        frame_offset,
-        in_c,
-        frames,
-        acc_tile,
-    );
+    gemm_f32_fma_16oc::<1>(w_ic_16, x_rows, in_c, acc);
 }
 
 #[cfg(test)]

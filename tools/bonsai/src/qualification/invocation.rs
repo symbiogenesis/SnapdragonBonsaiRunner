@@ -97,15 +97,6 @@ fn arguments(
     arguments_at_scale(controls, model_path, adapter_path, arm, prompt, "1")
 }
 
-pub(super) fn screen_arguments(
-    controls: &Controls,
-    model_path: &str,
-    arm: &str,
-    prompt: &str,
-) -> Result<Vec<String>> {
-    arguments_at_scale(controls, model_path, ADAPTER_FILENAME, arm, prompt, "1.3")
-}
-
 fn arguments_at_scale(
     controls: &Controls,
     model_path: &str,

@@ -224,7 +224,28 @@ $cases=[ordered]@{
     } finally { Remove-CiScratch $scratch }
  }
  native_caches_share_environment_filter={ $filters=@(); foreach ($name in @('bonsai-tools','ci-tool')) { $text=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$name/action.yml")); $filters+=,@($text -split '\r?\n' | Where-Object { $_.Contains('$buildInputs = @(') } | ForEach-Object Trim) }; Assert-CiEqual $filters[0].Count 1; Assert-CiEqual $filters[0] $filters[1] }
- both_cache_layers_bind_same_inputs={ $action=[IO.File]::ReadAllText($actionPath); $exact=(($action -split '    - name: Reuse only the exact packaged CLI',2)[1] -split '    - name:',2)[0]; $incremental=(($action -split '    - name: Reuse Cargo downloads',2)[1] -split '    - uses:',2)[0]; foreach ($block in @($exact,$incremental)) { Assert-Ci ($block.Contains('${{ env.BONSAI_TOOLS_SOURCE_ID }}')); Assert-Ci ($block.Contains('${{ env.BONSAI_TOOLS_CACHE_HOST }}')) }; Assert-Ci (-not $exact.Contains('restore-keys:')); Assert-Ci ($action.Contains('HostId = $env:BONSAI_TOOLS_CACHE_HOST')); Assert-Ci ($action.Contains('$receipt.HostId -cne $env:BONSAI_TOOLS_CACHE_HOST')) }
+ both_cache_layers_bind_same_inputs={
+    $action=[IO.File]::ReadAllText($actionPath)
+    $exact=(($action -split '    - name: Reuse only the exact packaged CLI',2)[1] -split '    - name:',2)[0]
+    $incremental=(($action -split '    - name: Reuse Cargo downloads',2)[1] -split '    - uses:',2)[0]
+    foreach ($block in @($exact,$incremental)) { Assert-Ci ($block.Contains('${{ env.BONSAI_TOOLS_SOURCE_ID }}')); Assert-Ci ($block.Contains('${{ env.BONSAI_TOOLS_CACHE_HOST }}')) }
+    Assert-Ci (-not $exact.Contains('restore-keys:'))
+    $helper='tools/ci/maintenance_tools_package.ps1'
+    if ($CandidateRoot -and -not (Test-Path -LiteralPath (Join-Path $repository $helper) -PathType Leaf)) {
+        Assert-Ci ($action.Contains('HostId = $env:BONSAI_TOOLS_CACHE_HOST'))
+        Assert-Ci ($action.Contains('$receipt.HostId -cne $env:BONSAI_TOOLS_CACHE_HOST'))
+    } else {
+        $steps=Get-CiActionSteps $action
+        foreach ($step in @('Build the packaged CLI after build inputs change','Verify the packaged CLI and select it for script invocations')) {
+            foreach ($fragment in @($helper,'SchemaVersion = 4','HostId = $env:BONSAI_TOOLS_CACHE_HOST','SourceId = $env:BONSAI_TOOLS_SOURCE_ID',"Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'")) {
+                Assert-Ci ($steps[$step].Contains($fragment)) $fragment
+            }
+        }
+        Assert-Ci ($steps['Build the packaged CLI after build inputs change'].Contains('Write-MaintenanceToolsPackage'))
+        Assert-Ci ($steps['Verify the packaged CLI and select it for script invocations'].Contains('Use-MaintenanceToolsPackage'))
+        Assert-CiEqual @(Get-UncoveredToolsFiles @($helper) @(Get-ToolsHashPatterns)).Count 0
+    }
+ }
  compiler_profile_and_cargo_config_changes_invalidate={
     foreach ($variable in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTC_BOOTSTRAP','CARGO_INCREMENTAL','CARGO_BUILD_RUSTFLAGS','CARGO_PROFILE_RELEASE_LTO','CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{$variable='changed'}}); Assert-Ci ($values[0] -cne $values[1]) $variable }
     foreach ($filename in @('config','config.toml')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{};$filename="[build]`njobs = 2`n"},@{environment=@{};$filename="[build]`njobs = 4`n"}); Assert-CiEqual @($values | Sort-Object -Unique).Count 3 }

@@ -276,21 +276,12 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools'
-          [void][IO.Directory]::CreateDirectory($package)
-          $tool = Join-Path $package 'bonsai-tools.exe'
-          $builtTool = if ($env:BONSAI_TOOLS_PATH) { $env:BONSAI_TOOLS_PATH } else { Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release/bonsai-tools.exe' }
-          Copy-Item -LiteralPath $builtTool -Destination $tool
-          Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $builtTool) 'bonsai-reference-numerics.exe') -Destination (Join-Path $package 'bonsai-reference-numerics.exe')
-          $numeric = Join-Path $package 'bonsai-reference-numerics.exe'
-          $probe = Join-Path $package 'bonsai-completion-test-probe.exe'
-          Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $builtTool) 'bonsai-completion-test-probe.exe') -Destination $probe
-          @{
+          $source = if ($env:BONSAI_TOOLS_PATH) { Split-Path -Parent $env:BONSAI_TOOLS_PATH } else { Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release' }
+          . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+          Write-MaintenanceToolsPackage $source $package @{
             SchemaVersion = 3
             Revision = $env:GITHUB_SHA
-            Sha256 = (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant()
-            NumericSha256 = (Get-FileHash -LiteralPath $numeric -Algorithm SHA256).Hash.ToLowerInvariant()
-            ProbeSha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
-          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'receipt.json')
+          }
       - name: Share the source-bound native Windows ARM64 maintenance CLI
         if: needs.changes.outputs.tools == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

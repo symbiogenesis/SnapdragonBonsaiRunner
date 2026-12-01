@@ -2,14 +2,16 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{Seek as _, SeekFrom},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use crate::{
     Result, bounded_input,
-    cpu_evaluation::bundle::{messages, prepare::git},
+    cpu_evaluation::comparison_messages,
     fs_guard::TempDirGuard,
     identity::{Hasher, hash_reader_checked, is_lower_hex, sha256},
 };
@@ -108,6 +110,51 @@ fn checked_build(bytes: &[u8]) -> Result<CheckedBuild> {
         "Checked build must bind the Bonsai 2.5 workload without an adapter.",
     )?;
     Ok(witness)
+}
+
+fn git(root: &Path, arguments: &[&str]) -> Result<String> {
+    let mut args = vec![
+        OsString::from("-c"),
+        format!(
+            "safe.directory={}",
+            root.to_string_lossy().replace('\\', "/")
+        )
+        .into(),
+        "-C".into(),
+        root.to_string_lossy().into_owned().into(),
+    ];
+    args.extend(arguments.iter().copied().map(OsString::from));
+    let working = std::env::temp_dir();
+    let scratch = working.join(format!("cpu-command-{}", crate::startup_process::unique()));
+    fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+    let scratch = TempDirGuard::new(scratch);
+    let executable = OsStr::new(if cfg!(windows) { "git.exe" } else { "git" });
+    let output = crate::startup_process::run_strict(
+        executable,
+        &args,
+        &working,
+        &BTreeMap::new(),
+        Duration::from_secs(3600),
+        &scratch.join("command.log"),
+    )?;
+    if output.code != 0 {
+        let tail = |stream: &str| {
+            let start = stream
+                .char_indices()
+                .rev()
+                .nth(5999)
+                .map_or(0, |(index, _)| index);
+            stream[start..].to_owned()
+        };
+        return Err(format!(
+            "Preparation command failed ({}): {} {}",
+            output.code,
+            tail(&output.stdout),
+            tail(&output.stderr),
+        )
+        .into());
+    }
+    Ok(output.stdout.trim().into())
 }
 
 fn clean_source(root: &Path, revision: &str) -> Result<()> {
@@ -345,7 +392,7 @@ fn prepare(value: Value) -> Result<Value> {
     let evaluator = std::env::current_exe().map_err(|error| error.to_string())?;
     let (_, evaluator_sha256) = file_hash(&evaluator, EVALUATOR_LIMIT, true)?;
 
-    let messages = bounded_input::pretty_json_bytes(&messages())?;
+    let messages = bounded_input::pretty_json_bytes(&comparison_messages())?;
     let messages_sha256 = sha256(&messages);
     super::digest(&messages_sha256)?;
     let packet = json!({

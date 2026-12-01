@@ -259,8 +259,9 @@ bind captures to the compiled process policy and contract hash; mismatches rejec
 
 ### Capture on the target device
 
-The original hosted capture workflow is retired. Its native planning command
-loads no model. The historical default was original Swift PQ2. Its exact PTQ1
+The original hosted capture workflow is retired. Current tooling retains the
+model-free planning command and rejects the capture operations. The historical
+default was original Swift PQ2. Its exact PTQ1
 repack was a separate fixed comparison with different activation quantization.
 
 Inspect the plan locally without model loading or benchmarking:

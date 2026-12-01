@@ -25,7 +25,6 @@ fn startup_command(command: &str, request: &Value) -> bool {
     ) || (command == "speech-build"
         && matches!(request["operation"].as_str(), Some("models" | "build")))
         || (command == "speech-evaluation" && request["operation"] == "evaluate")
-        || (command == "cpu-evaluation" && request["operation"] == "bundle-prepare")
         || (command == "cpu-evaluation" && request["operation"] == "ci-capture")
 }
 
@@ -39,17 +38,8 @@ fn needs_caller(command: &str, request: &Value) -> bool {
             | "cpu-check"
             | "server-plan"
             | "native-qualification"
-    ) || (command == "cpu-evaluation"
-        && matches!(
-            request["operation"].as_str(),
-            Some("capture" | "bundle-capture")
-        ))
+    ) || (command == "cpu-evaluation" && request["operation"] == "capture")
         || (command == "speech-evaluation" && request["operation"] == "session")
-        || (command == "qualification"
-            && matches!(
-                request["operation"].as_str(),
-                Some("run" | "screen-run" | "capture" | "screen-capture")
-            ))
 }
 
 fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {

@@ -37,18 +37,12 @@ fn write_json(path: &Path, value: &Value) -> crate::Result<()> {
 }
 
 fn ci_guard(hosted: bool) -> crate::Result<()> {
-    for (key, wanted) in [
-        ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
-        ("GITHUB_REF", "refs/heads/main"),
-        ("RUNNER_OS", "Windows"),
-        ("RUNNER_ARCH", "ARM64"),
-    ] {
-        if env(key)? != wanted {
-            return Err(
-                "Sandbox qualification requires its exact main-only Windows ARM64 lane.".into(),
-            );
-        }
+    if !crate::ci_context::is_main_arm64(|key| std::env::var(key).ok())
+        || env("RUNNER_OS")? != "Windows"
+    {
+        return Err(
+            "Sandbox qualification requires its exact main-only Windows ARM64 lane.".into(),
+        );
     }
     if std::env::consts::ARCH != "aarch64"
         || (hosted && env("RUNNER_ENVIRONMENT")? != "github-hosted")

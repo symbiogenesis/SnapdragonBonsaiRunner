@@ -172,6 +172,7 @@ fn select_checks(paths: &[String]) -> Selection {
                 "config/rust-packages.json",
                 ".github/actions/check-rust/action.yml",
                 ".github/actions/use-bonsai-tools/action.yml",
+                "tools/ci/maintenance_tools_package.ps1",
                 "tools/ci/src/checks/mod.rs",
                 "tools/ci/test_foundation_handoff.ps1",
                 "tools/ci/test_support.ps1",
