@@ -6,6 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(windows, test))]
+mod format;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 mod windows;
 
