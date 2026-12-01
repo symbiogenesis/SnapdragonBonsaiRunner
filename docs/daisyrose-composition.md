@@ -615,8 +615,10 @@ Predeclare a single 900-second aggregate ceiling for that fixed workload. The
 for generation, with 78 seconds for intake, startup, prefill, transport and
 sealing and 30 seconds for cleanup and retention. Admit the run only after a
 source-bound prebuilt capture helper can enforce that window from intake through
-teardown and report resource use, power and cleanup. Supply `serverSha256` and
-`candidateAdapterSha256` from the locks. Record the helper, base, adapter and
+teardown and report resource use, power and cleanup. Supply `serverSha256`,
+`modelSha256`, `candidateAdapterSha256`, and the original owner clock fields
+(`ownerStartedTick`, `ownerStartedUtc`, `ownerClockFrequency`) from the locks
+and predeclared start. Record `helperIdentity`, `modelIdentity`, adapter and
 runtime hashes, aggregate and per-arm AC, charge and battery saver, and process
 and Job peaks for the absent and loaded servers. Incomplete or length-capped
 scored answers leave this screen unqualified. Report the short-answer profile

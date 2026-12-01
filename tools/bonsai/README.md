@@ -189,12 +189,15 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
   exact input evidence, completed review, key and updated evidence bytes.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
-  optional lowercase `serverSha256`, `modelPath`, `candidateAdapterPath`,
+  optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
+  `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,
   `baseModel` defaulting to `bonsai-2.5-pq2`,
   `orcaAdapterPath` for a legacy server with an explicit `baseModel`,
   `selectedScale`, `scaleGrid`, `candidateMaxRank`, `candidateTargetCount`,
   `rowWorkers`, `kvCache`, `contextTokens`, `cpuPrefillTokens`, `placement`,
-  `timeBudgetSeconds` in `30..=900`, `responsesOutputPath`, optional
+  `timeBudgetSeconds` in `30..=900`, optional original owner clock triplet
+  `ownerStartedTick`, `ownerStartedUtc`, `ownerClockFrequency` with optional
+  `workDeadlineTick`, `responsesOutputPath`, optional
   `supplementEvidencePath` / `supplementResponsesPath` to extend a partial
   capture under matching contract/adapter headers without re-running completed
   arms, `trainingPromptSha256s`, `zeroScaleControls`, `thinkingOnPrompts`,
@@ -206,12 +209,15 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `GetSystemPowerStatus` snapshots (`armPowerObservations`), detects repetition
   loops, and writes `DrG2Evidence` (`outputPath`) and optional blinded
   responses (`responsesOutputPath`). The native capture deadline starts before
-  input intake and server launch, with up to 30 seconds reserved for shutdown
-  and retention. The receipt records the server digest, whether it matched
-  `serverSha256`, power before intake and after cleanup, and separate absent
-  and loaded server memory counters. Loaded-server lifetime peaks include both
-  adapter scales. Use `serverSha256` from the authenticated runtime package
-  for a source-bound run.
+  input intake and server launch (or from the supplied original owner clock,
+  charging the larger of monotonic and UTC elapsed time), with up to 30 seconds
+  reserved for shutdown and retention. The receipt records `helperIdentity`,
+  `modelIdentity`, `serverIdentity` (including whether it matched
+  `serverSha256`), `ownerClock` when supplied, power before intake and after
+  cleanup, and separate absent and loaded server memory counters. Loaded-server
+  lifetime peaks include both adapter scales. Use `serverSha256`,
+  `modelSha256`, and `candidateAdapterSha256` from the authenticated runtime and
+  artifact locks for a source-bound run.
 
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply

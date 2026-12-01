@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf};
 use super::{
-    CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig, Request,
-    bounded_utf8_preview, capture_against_endpoints_inner, compiled_orca_adapter_sha256,
-    effective_time_budget_seconds, load_supplement_inputs,
+    CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig,
+    OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
+    compiled_orca_adapter_sha256, effective_time_budget_seconds, load_supplement_inputs,
     server_arguments::build_server_arguments,
 };
 
@@ -191,6 +191,41 @@ fn unexpected_server_exit_error(label: &str, code: u32, stderr_path: &Path) -> S
     }
 }
 
+fn verify_helper(
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<(u64, String)> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Resolve capture helper executable: {error}"))?;
+    validate_regular_external_file(&exe, "captureHelper")?;
+    let bytes = fs::metadata(&exe)
+        .map_err(|error| format!("Inspect capture helper: {error}"))?
+        .len();
+    let mut file = bonsai_artifacts::open_locked_file(&exe)
+        .map_err(|error| format!("Open capture helper: {error}"))?;
+    let (_, sha256) =
+        crate::identity::hash_reader_checked(&mut file, Some(bytes), None, &mut checkpoint)?;
+    Ok((bytes, sha256))
+}
+
+fn verify_model(
+    config: &DrG2CaptureConfig,
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<(u64, String, VerifiedFile)> {
+    let profile = config.base_model.unwrap_or_default();
+    let expected_sha256 = match &config.model_sha256 {
+        Some(expected) => expected.clone(),
+        None => profile.base_model_sha256()?,
+    };
+    let bytes = fs::metadata(&config.model_path)
+        .map_err(|error| format!("Inspect capture model: {error}"))?
+        .len();
+    let verified = VerifiedFile::verify_with(&config.model_path, bytes, &expected_sha256, || {
+        checkpoint().map_err(|_| ArtifactError::Cancelled)
+    })
+    .map_err(|error| format!("Verify capture model: {error}"))?;
+    Ok((bytes, expected_sha256, verified))
+}
+
 fn verify_server(
     config: &DrG2CaptureConfig,
     mut checkpoint: impl FnMut() -> crate::Result<()>,
@@ -254,10 +289,41 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
             .checked_add(Duration::from_secs(seconds))
             .ok_or("DR-G2 capture deadline overflow.")
     };
-    let owner_deadline = deadline_after(budget_seconds)?;
-    let shutdown_deadline =
+    let owner_clock = OwnerClockBudget::from_config(config, budget_seconds)?;
+    let mut owner_deadline = deadline_after(budget_seconds)?;
+    let mut shutdown_deadline =
         deadline_after(budget_seconds - OWNER_RETENTION_RESERVE_SECONDS.min(reserve / 3))?;
-    let inference_deadline = deadline_after(budget_seconds - reserve)?;
+    let mut inference_deadline = deadline_after(budget_seconds - reserve)?;
+    if let Some(clock) = &owner_clock {
+        let (now_tick, now_freq) = bonsai_windows_process::monotonic_ticks()
+            .map_err(|error| format!("Read monotonic clock: {error}"))?;
+        if now_freq != clock.frequency() {
+            return Err(
+                "Original DR-G2 owner clock frequency differs from host monotonic clock.".into(),
+            );
+        }
+        let now_utc =
+            crate::native_acceptance_budget::utc_ticks(&bonsai_windows_process::utc_now())?;
+        let remaining = clock.observe(now_tick, now_utc, reserve)?;
+        let capture_now = Instant::now();
+        owner_deadline = owner_deadline.min(
+            capture_now
+                .checked_add(remaining)
+                .ok_or("DR-G2 capture owner deadline overflow.")?,
+        );
+        let shutdown_reserve =
+            Duration::from_secs(OWNER_RETENTION_RESERVE_SECONDS.min(reserve / 3));
+        shutdown_deadline = shutdown_deadline.min(
+            capture_now
+                .checked_add(remaining.saturating_sub(shutdown_reserve))
+                .ok_or("DR-G2 capture shutdown deadline overflow.")?,
+        );
+        inference_deadline = inference_deadline.min(
+            capture_now
+                .checked_add(remaining.saturating_sub(Duration::from_secs(reserve)))
+                .ok_or("DR-G2 capture inference deadline overflow.")?,
+        );
+    }
     let owner_power_before = crate::host_cpu::power_snapshot();
     let checkpoint = || -> crate::Result<()> {
         crate::startup_cancel::checkpoint()?;
@@ -269,7 +335,9 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
 
     let _awake_guard = SystemAwakeGuard::acquire()
         .map_err(|error| format!("Failed to acquire Windows idle-sleep inhibition: {error}"))?;
+    let (helper_bytes, helper_sha256) = verify_helper(checkpoint)?;
     let candidate = verify_capture_inputs(config)?;
+    let (model_bytes, model_sha256, _model_guard) = verify_model(config, checkpoint)?;
     let (server_bytes, server_sha256, _server_guard) = verify_server(config, checkpoint)?;
     let supplement = load_supplement_inputs(config, &candidate.metadata)?;
     checkpoint()?;
@@ -403,18 +471,44 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     let cred_dir_exists_after = cred_dir_a.exists() || cred_dir_b.exists() || scratch_path.exists();
     let owner_power_after = crate::host_cpu::power_snapshot();
     let owner_finished = Instant::now();
+    let owner_clock_expired = if let Some(clock) = &owner_clock {
+        match (
+            bonsai_windows_process::monotonic_ticks(),
+            crate::native_acceptance_budget::utc_ticks(&bonsai_windows_process::utc_now()),
+        ) {
+            (Ok((end_tick, end_freq)), Ok(end_utc)) if end_freq == clock.frequency() => {
+                clock.observe(end_tick, end_utc, 0).is_err()
+            }
+            _ => true,
+        }
+    } else {
+        false
+    };
+    let owner_deadline_exceeded = owner_finished >= owner_deadline || owner_clock_expired;
     receipt["ownerElapsedMilliseconds"] = json!(
         u64::try_from(owner_finished.duration_since(owner_started).as_millis()).unwrap_or(u64::MAX)
     );
-    receipt["ownerDeadlineExceeded"] = json!(owner_finished >= owner_deadline);
-    if owner_finished >= owner_deadline {
+    receipt["ownerDeadlineExceeded"] = json!(owner_deadline_exceeded);
+    if owner_deadline_exceeded {
         receipt["status"] = json!("owner-deadline-exceeded");
         receipt["completed"] = json!(false);
         receipt["budgetExceeded"] = json!(true);
     }
+    if let Some(clock) = &owner_clock {
+        receipt["ownerClock"] = clock.receipt_json();
+    }
     receipt["cleanupReserveSeconds"] = json!(reserve);
     receipt["ownerPowerBefore"] = owner_power_before;
     receipt["ownerPowerAfter"] = owner_power_after;
+    receipt["helperIdentity"] = json!({
+        "bytes": helper_bytes,
+        "sha256": helper_sha256,
+    });
+    receipt["modelIdentity"] = json!({
+        "bytes": model_bytes,
+        "sha256": model_sha256,
+        "matchedExpectedSha256": true,
+    });
     receipt["serverIdentity"] = json!({
         "bytes": server_bytes,
         "sha256": server_sha256,

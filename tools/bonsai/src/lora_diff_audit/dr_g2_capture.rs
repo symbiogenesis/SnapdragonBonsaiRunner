@@ -1,5 +1,6 @@
 //! Pure-Rust sleep-inhibited `dr-g2-capture` runner against local `prism-inference-server` instances.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -28,6 +29,8 @@ use windows::run_capture;
 const MIN_TIME_BUDGET_SECONDS: u64 = 30;
 const MAX_TIME_BUDGET_SECONDS: u64 = 900;
 const CLEANUP_RESERVE_SECONDS: u64 = 30;
+const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
+const MAX_OWNER_CLOCK_FREQUENCY: u64 = 1_000_000_000_000;
 const SERVER_READY_POLL_MS: u64 = 100;
 const HTTP_POLL_SLICE_MS: u64 = 250;
 const MAX_HTTP_HEAD_BYTES: usize = 16 * 1024;
@@ -73,6 +76,8 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) server_sha256: Option<String>,
     pub(super) model_path: PathBuf,
     #[serde(default)]
+    pub(super) model_sha256: Option<String>,
+    #[serde(default)]
     pub(super) orca_adapter_path: Option<PathBuf>,
     pub(super) candidate_adapter_path: PathBuf,
     #[serde(default)]
@@ -105,6 +110,14 @@ pub(super) struct DrG2CaptureConfig {
     #[serde(default)]
     pub(super) time_budget_seconds: Option<u64>,
     #[serde(default)]
+    pub(super) owner_started_tick: Option<u64>,
+    #[serde(default)]
+    pub(super) owner_started_utc: Option<String>,
+    #[serde(default)]
+    pub(super) owner_clock_frequency: Option<u64>,
+    #[serde(default)]
+    pub(super) work_deadline_tick: Option<u64>,
+    #[serde(default)]
     pub(super) responses_output_path: Option<PathBuf>,
     #[serde(default)]
     pub(super) supplement_evidence_path: Option<PathBuf>,
@@ -125,6 +138,124 @@ struct CandidateAdapterMeta {
     sha256: String,
     max_rank: Option<u16>,
     target_count: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct OwnerClockBudget {
+    started_tick: u64,
+    started_utc_raw: String,
+    started_utc: u64,
+    frequency: u64,
+    inherited_deadline_tick: Option<u64>,
+    deadline_tick: u64,
+    effective_deadline: Cell<u64>,
+}
+
+impl OwnerClockBudget {
+    pub(super) fn from_config(
+        config: &DrG2CaptureConfig,
+        budget_seconds: u64,
+    ) -> crate::Result<Option<Self>> {
+        match (
+            config.owner_started_tick,
+            &config.owner_started_utc,
+            config.owner_clock_frequency,
+        ) {
+            (None, None, None) => {
+                if config.work_deadline_tick.is_some() {
+                    return Err(
+                        "captureConfig.workDeadlineTick requires ownerStartedTick, ownerStartedUtc, and ownerClockFrequency."
+                            .into(),
+                    );
+                }
+                Ok(None)
+            }
+            (Some(started_tick), Some(started_utc_raw), Some(frequency)) => {
+                if !(1..=MAX_OWNER_CLOCK_FREQUENCY).contains(&frequency) {
+                    return Err(
+                        "captureConfig.ownerClockFrequency must be in 1..=1_000_000_000_000."
+                            .into(),
+                    );
+                }
+                let started_utc = crate::native_acceptance_budget::utc_ticks(started_utc_raw)?;
+                let span = budget_seconds
+                    .checked_mul(frequency)
+                    .ok_or("captureConfig owner deadline overflowed.")?;
+                let unclipped = started_tick
+                    .checked_add(span)
+                    .ok_or("captureConfig owner deadline overflowed.")?;
+                let deadline_tick = unclipped.min(config.work_deadline_tick.unwrap_or(u64::MAX));
+                if deadline_tick <= started_tick {
+                    return Err("captureConfig owner allowance is already expired.".into());
+                }
+                Ok(Some(Self {
+                    started_tick,
+                    started_utc_raw: started_utc_raw.clone(),
+                    started_utc,
+                    frequency,
+                    inherited_deadline_tick: config.work_deadline_tick,
+                    deadline_tick,
+                    effective_deadline: Cell::new(deadline_tick),
+                }))
+            }
+            _ => Err(
+                "captureConfig ownerStartedTick, ownerStartedUtc, and ownerClockFrequency must all be supplied together."
+                    .into(),
+            ),
+        }
+    }
+
+    pub(super) const fn frequency(&self) -> u64 {
+        self.frequency
+    }
+
+    pub(super) fn observe(
+        &self,
+        now_tick: u64,
+        now_utc_ticks: u64,
+        reserve_seconds: u64,
+    ) -> crate::Result<Duration> {
+        let monotonic_elapsed = now_tick
+            .checked_sub(self.started_tick)
+            .ok_or("captureConfig.ownerStartedTick is in the future.")?;
+        let wall_elapsed = now_utc_ticks
+            .checked_sub(self.started_utc)
+            .ok_or("captureConfig.ownerStartedUtc is in the future.")?;
+        let wall_elapsed_ticks =
+            (u128::from(wall_elapsed) * u128::from(self.frequency)).div_ceil(UTC_TICKS_PER_SECOND);
+        let charged = u128::from(monotonic_elapsed).max(wall_elapsed_ticks);
+        let allowance = u128::from(self.deadline_tick - self.started_tick);
+        let remaining_ticks =
+            u64::try_from(allowance.saturating_sub(charged)).map_err(|e| e.to_string())?;
+        let deadline = self
+            .effective_deadline
+            .get()
+            .min(now_tick.saturating_add(remaining_ticks));
+        self.effective_deadline.set(deadline);
+        let available_ticks = deadline.saturating_sub(now_tick);
+        let reserve_ticks = u128::from(reserve_seconds) * u128::from(self.frequency);
+        if u128::from(available_ticks) <= reserve_ticks {
+            return Err(
+                "Original DR-G2 owner allowance cannot fit the remaining fixed work.".into(),
+            );
+        }
+        let secs = available_ticks / self.frequency;
+        let rem = available_ticks % self.frequency;
+        let nanos = u32::try_from((u128::from(rem) * 1_000_000_000) / u128::from(self.frequency))
+            .map_err(|e| e.to_string())?;
+        Ok(Duration::new(secs, nanos))
+    }
+
+    pub(super) fn receipt_json(&self) -> Value {
+        json!({
+            "startedTick": self.started_tick,
+            "startedUtc": self.started_utc_raw,
+            "clockFrequency": self.frequency,
+            "inheritedDeadlineTick": self.inherited_deadline_tick,
+            "deadlineTick": self.deadline_tick,
+            "effectiveDeadlineTick": self.effective_deadline.get(),
+        })
+    }
 }
 
 struct CaptureEndpoint<'a> {
@@ -236,13 +367,20 @@ pub(super) fn validate_capture_request(
     config: &DrG2CaptureConfig,
     output_path: &Path,
 ) -> crate::Result<()> {
-    let _budget = effective_time_budget_seconds(request, config)?;
+    let budget = effective_time_budget_seconds(request, config)?;
     if config
         .server_sha256
         .as_ref()
         .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
     {
         return Err("captureConfig.serverSha256 must be a lowercase SHA-256 digest.".into());
+    }
+    if config
+        .model_sha256
+        .as_ref()
+        .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err("captureConfig.modelSha256 must be a lowercase SHA-256 digest.".into());
     }
     if config
         .candidate_adapter_sha256
@@ -253,6 +391,7 @@ pub(super) fn validate_capture_request(
             "captureConfig.candidateAdapterSha256 must be a lowercase SHA-256 digest.".into(),
         );
     }
+    let _owner_clock = OwnerClockBudget::from_config(config, budget)?;
     let scale_grid = resolve_scale_grid(config.scale_grid.as_ref())?;
     if !config.selected_scale.is_finite()
         || config.selected_scale <= 0.0
@@ -281,6 +420,14 @@ pub(super) fn validate_capture_request(
         );
     }
     let profile = config.base_model.unwrap_or_default();
+    let expected_model_sha256 = profile.base_model_sha256()?;
+    if let Some(model_sha256) = &config.model_sha256
+        && model_sha256 != &expected_model_sha256
+    {
+        return Err(format!(
+            "captureConfig.modelSha256 ({model_sha256}) disagrees with selected baseModel lock ({expected_model_sha256})."
+        ));
+    }
     if profile.is_nariq() {
         if config.orca_adapter_path.is_some() {
             return Err(
@@ -540,8 +687,15 @@ fn resolve_capture_contract(
     candidate_meta: &CandidateAdapterMeta,
 ) -> crate::Result<ResolvedCaptureContract> {
     let profile = config.base_model.unwrap_or_default();
-    let has_orca_adapter = config.orca_adapter_path.is_some();
     let base_model_sha256 = profile.base_model_sha256()?;
+    if let Some(model_sha256) = &config.model_sha256
+        && model_sha256 != &base_model_sha256
+    {
+        return Err(format!(
+            "captureConfig.modelSha256 ({model_sha256}) disagrees with selected baseModel lock ({base_model_sha256})."
+        ));
+    }
+    let has_orca_adapter = config.orca_adapter_path.is_some();
     let orca_adapter_sha256 = if has_orca_adapter {
         Some(compiled_orca_adapter_sha256()?)
     } else {
@@ -2335,7 +2489,7 @@ mod tests {
 
     use super::{
         CandidateAdapterMeta, CapturePromptInput, CaptureZeroControlInput, ChatRequestControls,
-        DrG2CaptureConfig, build_chat_completion_payload, detect_repetition_loop,
+        DrG2CaptureConfig, OwnerClockBudget, build_chat_completion_payload, detect_repetition_loop,
         resolve_capture_contract, run_capture_against_endpoints, validate_capture_request,
     };
     use crate::bounded_input::ScratchDir;
@@ -2374,6 +2528,7 @@ mod tests {
             server_path: PathBuf::from(r"C:\Dummy\prism-inference-server.exe"),
             server_sha256: None,
             model_path: PathBuf::from(r"C:\Dummy\model.gguf"),
+            model_sha256: None,
             orca_adapter_path: Some(PathBuf::from(r"C:\Dummy\orca.gguf")),
             candidate_adapter_path: PathBuf::from(r"C:\Dummy\daisyrose.gguf"),
             candidate_adapter_sha256: None,
@@ -2391,6 +2546,10 @@ mod tests {
             reasoning_effort: None,
             reasoning_budget: None,
             time_budget_seconds: Some(60),
+            owner_started_tick: None,
+            owner_started_utc: None,
+            owner_clock_frequency: None,
+            work_deadline_tick: None,
             responses_output_path: responses_out,
             supplement_evidence_path: None,
             supplement_responses_path: None,
@@ -3654,6 +3813,116 @@ mod tests {
         .err()
         .ok_or("Expected tampered prior response SHA-256 mismatch error.")?;
         assert!(tampered_err.contains("SHA-256 mismatch"));
+        Ok(())
+    }
+
+    #[test]
+    fn dr_g2_capture_validates_model_sha256_and_owner_clock_budget() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-CaptureClock")?;
+        let out_path = scratch.join("evidence.json");
+        let mut cfg = base_capture_config(None);
+        cfg.base_model = Some(BaseModelProfile::Bonsai25Pq2);
+        cfg.orca_adapter_path = None;
+        cfg.selected_scale = 1.0;
+
+        // Malformed modelSha256 rejects.
+        cfg.model_sha256 = Some("AB".repeat(32));
+        let err = validate_capture_request(
+            &dummy_request_with_config(cfg.clone(), out_path.clone()),
+            &cfg,
+            &out_path,
+        )
+        .err()
+        .ok_or("Expected malformed modelSha256 rejection.")?;
+        assert!(err.contains("captureConfig.modelSha256"));
+
+        // Mismatched modelSha256 against selected baseModel lock rejects.
+        cfg.model_sha256 = Some("11".repeat(32));
+        let err = validate_capture_request(
+            &dummy_request_with_config(cfg.clone(), out_path.clone()),
+            &cfg,
+            &out_path,
+        )
+        .err()
+        .ok_or("Expected mismatched modelSha256 rejection.")?;
+        assert!(err.contains("disagrees with selected baseModel lock"));
+
+        // Exact locked modelSha256 passes.
+        cfg.model_sha256 = Some(BaseModelProfile::Bonsai25Pq2.base_model_sha256()?);
+        validate_capture_request(
+            &dummy_request_with_config(cfg.clone(), out_path.clone()),
+            &cfg,
+            &out_path,
+        )?;
+
+        // Partial owner clock fields or standalone workDeadlineTick reject.
+        cfg.work_deadline_tick = Some(500);
+        assert!(
+            validate_capture_request(
+                &dummy_request_with_config(cfg.clone(), out_path.clone()),
+                &cfg,
+                &out_path
+            )
+            .is_err()
+        );
+        cfg.work_deadline_tick = None;
+        cfg.owner_started_tick = Some(100_000);
+        assert!(
+            validate_capture_request(
+                &dummy_request_with_config(cfg.clone(), out_path.clone()),
+                &cfg,
+                &out_path
+            )
+            .is_err()
+        );
+
+        // Complete valid owner clock + workDeadlineTick capping.
+        cfg.owner_started_utc = Some("2026-12-01T00:00:00.0000000Z".to_owned());
+        cfg.owner_clock_frequency = Some(1_000);
+        cfg.time_budget_seconds = Some(900);
+        cfg.work_deadline_tick = Some(400_000);
+        validate_capture_request(
+            &dummy_request_with_config(cfg.clone(), out_path),
+            &cfg,
+            &scratch.join("ev2.json"),
+        )?;
+
+        let clock =
+            OwnerClockBudget::from_config(&cfg, 900)?.ok_or("Expected OwnerClockBudget.")?;
+        assert_eq!(clock.receipt_json()["deadlineTick"], 400_000);
+
+        // Future monotonic/UTC ticks reject.
+        let now_utc = crate::native_acceptance_budget::utc_ticks("2026-12-01T00:00:10.0000000Z")?;
+        assert!(clock.observe(99_999, now_utc, 0).is_err());
+        assert!(
+            clock
+                .observe(
+                    100_000,
+                    crate::native_acceptance_budget::utc_ticks("2026-11-30T23:59:59.0000000Z")?,
+                    0
+                )
+                .is_err()
+        );
+
+        // 50s wall elapsed vs 10s monotonic elapsed charges 50s (cannot extend clock later).
+        let rem = clock.observe(
+            110_000,
+            crate::native_acceptance_budget::utc_ticks("2026-12-01T00:00:50.0000000Z")?,
+            30,
+        )?;
+        assert_eq!(rem, Duration::from_secs(250));
+        assert_eq!(clock.receipt_json()["effectiveDeadlineTick"], 360_000);
+
+        // Later check with smaller wall elapsed still respects tightened effectiveDeadlineTick.
+        let rem2 = clock.observe(
+            115_000,
+            crate::native_acceptance_budget::utc_ticks("2026-12-01T00:00:20.0000000Z")?,
+            30,
+        )?;
+        assert_eq!(rem2, Duration::from_secs(245));
+
+        // Exhausted reserve rejects.
+        assert!(clock.observe(330_000, now_utc, 30).is_err());
         Ok(())
     }
 }
