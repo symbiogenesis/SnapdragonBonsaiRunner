@@ -472,6 +472,7 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         "AdapterPath": selected.path,
         "Repository": selected.repository,
         "Revision": selected.revision,
+        "Bytes": selected.bytes,
         "Sha256": selected.sha256,
         "BaseModelSha256": selected.base_model_sha256,
         "Envelope": selected.envelope,
@@ -2587,6 +2588,7 @@ mod tests {
         });
         let pq2_receipt = run(pq2_request.clone())?;
         assert_eq!(pq2_receipt["BaseModelSha256"], pq2_sha256);
+        assert_eq!(pq2_receipt["Bytes"], gguf_bytes.len());
         assert_eq!(pq2_receipt["Sha256"], sha);
         let mut cached_request = pq2_request.clone();
         cached_request["verifyOnly"] = json!(false);
