@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/hexagon-qualification.yml
       - .github/actions/**
+      - tools/ci/maintenance_tools_package.ps1
       - tools/ci/test_hexagon_handoff.ps1
       - Cargo.toml
       - Cargo.lock
@@ -155,19 +156,11 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-HexagonPolicy'
-          [void][IO.Directory]::CreateDirectory($package)
-          $tool = Join-Path $package 'bonsai-tools.exe'
-          $numeric = Join-Path $package 'bonsai-reference-numerics.exe'
-          $probe = Join-Path $package 'bonsai-completion-test-probe.exe'
-          Copy-Item -LiteralPath $env:BONSAI_TOOLS_PATH -Destination $tool
-          Copy-Item -LiteralPath $env:BONSAI_REFERENCE_NUMERIC_TOOL -Destination (Join-Path $package 'bonsai-reference-numerics.exe')
-          Copy-Item -LiteralPath $env:BONSAI_COMPLETION_PROBE_PATH -Destination $probe
-          @{
-            SchemaVersion = 3; Revision = $env:GITHUB_SHA
-            Sha256 = (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant()
-            NumericSha256 = (Get-FileHash -LiteralPath $numeric -Algorithm SHA256).Hash.ToLowerInvariant()
-            ProbeSha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
-          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'receipt.json')
+          . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+          Write-MaintenanceToolsPackage $env:BONSAI_TOOLS_PACKAGE $package @{
+            SchemaVersion = 3
+            Revision = $env:GITHUB_SHA
+          }
       - name: Share the checked policy executable for bounded same-run intake
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

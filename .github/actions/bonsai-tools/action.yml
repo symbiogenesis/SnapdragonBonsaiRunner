@@ -80,24 +80,16 @@ runs:
         $PSNativeCommandUseErrorActionPreference = $true
         $deadlineArguments = @(if ($env:GITHUB_RELEASE_BUILD -ceq 'true') { '--github-release' })
         & $env:BONSAI_CI_PATH rust-check --root $env:GITHUB_WORKSPACE --package bonsai-tools --phase build --target $env:BONSAI_TOOLS_TARGET --evidence $env:BONSAI_TOOLS_BUILD_EVIDENCE @deadlineArguments
-        $builtTool = Join-Path $env:BONSAI_TOOLS_TARGET 'aarch64-pc-windows-msvc/release/bonsai-tools.exe'
+        $source = Join-Path $env:BONSAI_TOOLS_TARGET 'aarch64-pc-windows-msvc/release'
+        $builtTool = Join-Path $source 'bonsai-tools.exe'
         if (-not [IO.File]::Exists($builtTool)) { throw 'Packaged maintenance CLI build output is missing.' }
-        [void][IO.Directory]::CreateDirectory($env:BONSAI_TOOLS_PACKAGE)
-        $tool = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-tools.exe'
-        Copy-Item -LiteralPath $builtTool -Destination $tool
-        Copy-Item -LiteralPath (Join-Path $env:BONSAI_TOOLS_TARGET 'aarch64-pc-windows-msvc/release/bonsai-reference-numerics.exe') -Destination (Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-reference-numerics.exe')
-        $numeric = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-reference-numerics.exe'
-        $probe = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-completion-test-probe.exe'
-        Copy-Item -LiteralPath (Join-Path $env:BONSAI_TOOLS_TARGET 'aarch64-pc-windows-msvc/release/bonsai-completion-test-probe.exe') -Destination $probe
-        @{
+        . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+        Write-MaintenanceToolsPackage $source $env:BONSAI_TOOLS_PACKAGE @{
           SchemaVersion = 4
           HostId = $env:BONSAI_TOOLS_CACHE_HOST
           SourceId = $env:BONSAI_TOOLS_SOURCE_ID
           Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
-          Sha256 = (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant()
-          NumericSha256 = (Get-FileHash -LiteralPath $numeric -Algorithm SHA256).Hash.ToLowerInvariant()
-          ProbeSha256 = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
-        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:BONSAI_TOOLS_PACKAGE 'receipt.json')
+        }
     - name: Verify the packaged CLI and select it for script invocations
       shell: pwsh
       working-directory: ${{ runner.temp }}
@@ -107,22 +99,13 @@ runs:
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        $tool = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-tools.exe'
-        $numeric = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-reference-numerics.exe'
-        $probe = Join-Path $env:BONSAI_TOOLS_PACKAGE 'bonsai-completion-test-probe.exe'
-        $receipt = Get-Content -LiteralPath (Join-Path $env:BONSAI_TOOLS_PACKAGE 'receipt.json') -Raw | ConvertFrom-Json
-        if ($receipt.SchemaVersion -ne 4 -or $receipt.HostId -cne $env:BONSAI_TOOLS_CACHE_HOST -or
-            $receipt.SourceId -cne $env:BONSAI_TOOLS_SOURCE_ID -or
-            $receipt.Toolchain -cne 'nightly-2026-11-29-aarch64-pc-windows-msvc' -or
-            $receipt.Sha256 -cne (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant() -or
-            $receipt.NumericSha256 -cne (Get-FileHash -LiteralPath $numeric -Algorithm SHA256).Hash.ToLowerInvariant() -or
-            $receipt.ProbeSha256 -cne (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Packaged CLI digest or build identity differs.' }
-        & $tool artifact --json (@{ operation = 'arm64'; path = $tool } | ConvertTo-Json -Compress) | Out-Null
-        & $tool artifact --json (@{ operation = 'arm64'; path = $probe } | ConvertTo-Json -Compress) | Out-Null
-        & $tool artifact --json (@{ operation = 'arm64'; path = $numeric } | ConvertTo-Json -Compress) | Out-Null
-        "BONSAI_TOOLS_PATH=$tool" >> $env:GITHUB_ENV
-        "BONSAI_COMPLETION_PROBE_PATH=$probe" >> $env:GITHUB_ENV
-        "BONSAI_REFERENCE_NUMERIC_TOOL=$numeric" >> $env:GITHUB_ENV
+        . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+        Use-MaintenanceToolsPackage $env:BONSAI_TOOLS_PACKAGE @{
+          SchemaVersion = 4
+          HostId = $env:BONSAI_TOOLS_CACHE_HOST
+          SourceId = $env:BONSAI_TOOLS_SOURCE_ID
+          Toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
+        } 'Packaged CLI digest or build identity differs.'
         "Exact packaged CLI cache hit: $env:EXECUTABLE_CACHE_HIT; correctness checks still run in every lane." >> $env:GITHUB_STEP_SUMMARY
     - name: Retain packaged CLI build evidence
       if: always() && steps.executable-cache.outputs.cache-hit != 'true' && env.BONSAI_TOOLS_BUILD_EVIDENCE != ''

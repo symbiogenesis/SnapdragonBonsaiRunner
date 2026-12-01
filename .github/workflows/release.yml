@@ -143,17 +143,12 @@ jobs:
             # Keep the actual maintenance CLI separate from the shipped launcher.
             # Packaging/publication consume this source-bound same-run build.
             $package = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools'
-            [void][IO.Directory]::CreateDirectory($package)
-            foreach ($name in @('bonsai-tools.exe', 'bonsai-reference-numerics.exe', 'bonsai-completion-test-probe.exe')) {
-              Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "aarch64-pc-windows-msvc/release/$name") -Destination (Join-Path $package $name)
-            }
-            @{
+            $source = Join-Path $env:CARGO_TARGET_DIR 'aarch64-pc-windows-msvc/release'
+            . (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/maintenance_tools_package.ps1')
+            Write-MaintenanceToolsPackage $source $package @{
               SchemaVersion = 3
               Revision = $env:GITHUB_SHA
-              Sha256 = (Get-FileHash -LiteralPath (Join-Path $package 'bonsai-tools.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-              NumericSha256 = (Get-FileHash -LiteralPath (Join-Path $package 'bonsai-reference-numerics.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-              ProbeSha256 = (Get-FileHash -LiteralPath (Join-Path $package 'bonsai-completion-test-probe.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'receipt.json') -Encoding utf8NoBOM
+            }
             $env:BONSAI_TOOLS_PATH = Join-Path $package 'bonsai-tools.exe'
             & (Join-Path $env:GITHUB_WORKSPACE '.github/release/Collect-Notices.ps1') -RepositoryRoot $env:GITHUB_WORKSPACE -OutputPath (Join-Path $directory 'THIRD-PARTY-NOTICES.txt')
           }
