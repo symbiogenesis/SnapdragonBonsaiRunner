@@ -98,7 +98,11 @@ fn select_checks(paths: &[String]) -> Selection {
         }),
         powershell: owned
             .iter()
-            .filter(|path| extension(path, "ps1") || extension(path, "psm1"))
+            .filter(|path| {
+                ["ps1", "psm1", "psd1"]
+                    .into_iter()
+                    .any(|ext| extension(path, ext))
+            })
             .map(|path| (*path).clone())
             .collect(),
         markdown: owned
@@ -337,14 +341,22 @@ mod tests {
                 ..Selection::default()
             }
         );
-        let paths = ["scripts/file with spaces.ps1", "src/audio/src/lib.rs"].map(String::from);
+        let paths = [
+            "scripts/file with spaces.ps1",
+            "scripts/module.psd1",
+            "src/audio/src/lib.rs",
+        ]
+        .map(String::from);
         let plan = select_checks(&paths);
         assert!(plan.rust);
         assert!(plan.cache_closures);
         assert!(plan.native_boundary);
         assert!(!plan.workflows);
         assert!(plan.markdown.is_empty());
-        assert_eq!(plan.powershell, ["scripts/file with spaces.ps1"]);
+        assert_eq!(
+            plan.powershell,
+            ["scripts/file with spaces.ps1", "scripts/module.psd1"]
+        );
     }
 
     #[test]

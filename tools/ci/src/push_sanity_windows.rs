@@ -1287,6 +1287,25 @@ impl PushCheckSession {
     }
 
     #[cfg(not(test))]
+    fn cargo_stage(
+        &mut self,
+        source: &Path,
+        stage: &str,
+        arguments: &[OsString],
+        environment: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        self.command(source, "cargo.exe", arguments, environment.clone())?;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Push sanity {stage} passed in {:.2?} (aggregate {:.2?}).",
+            started.elapsed(),
+            self.started.elapsed()
+        );
+        Ok(())
+    }
+
+    #[cfg(not(test))]
     fn cargo_checks(&mut self, source: &Path, paths: &[String], plan: &Selection) -> Result<()> {
         if !source.join("config/rust-packages.json").is_file()
             || !source.join(".github/ci/impact.json").is_file()
@@ -1360,48 +1379,14 @@ impl PushCheckSession {
                 target_dir.as_os_str().into(),
             ]
         };
+        let test_cargo_args = || {
+            let mut args = base_cargo_args("test", "aarch64-pc-windows-msvc");
+            // These local regressions need assertions and exit statuses, but no PDBs.
+            args.extend(["--config".into(), "profile.test.debug=0".into()]);
+            args
+        };
 
         let result = (|| -> Result<()> {
-            if affected.contains("bonsai-ci") || plan.workspace_registry {
-                let mut test_args = base_cargo_args("test", "aarch64-pc-windows-msvc");
-                test_args.extend([
-                    "-p".into(),
-                    "bonsai-ci".into(),
-                    "--lib".into(),
-                    "--test".into(),
-                    "routing".into(),
-                    "--".into(),
-                    "--skip".into(),
-                    "push_sanity_".into(),
-                ]);
-                self.command(source, "cargo.exe", &test_args, cargo_env.clone())?;
-            }
-
-            let run_hexagon = plan.hexagon_locks
-                || (affected.contains("bonsai-tools")
-                    && paths.iter().any(|path| path.contains("hexagon")));
-            let run_release = affected.contains("bonsai-tools")
-                && paths.iter().any(|path| {
-                    path == "tools/bonsai/src/release_package.rs"
-                        || path.starts_with("scripts/release/")
-                });
-            if run_hexagon || run_release {
-                let mut tools_args = base_cargo_args("test", "aarch64-pc-windows-msvc");
-                tools_args.extend([
-                    "-p".into(),
-                    "bonsai-tools".into(),
-                    "--lib".into(),
-                    "--".into(),
-                ]);
-                if run_hexagon {
-                    tools_args.push("hexagon_tools::public_control".into());
-                }
-                if run_release {
-                    tools_args.push("release_package".into());
-                }
-                self.command(source, "cargo.exe", &tools_args, cargo_env.clone())?;
-            }
-
             // Always check the complete standard Windows workspace set when any
             // standard package is affected so Cargo resolves one invariant
             // unified feature graph and never thrashes cached dependency units.
@@ -1421,7 +1406,7 @@ impl PushCheckSession {
                     args.push(package.into());
                 }
                 args.extend(["--".into(), "-D".into(), "warnings".into()]);
-                self.command(source, "cargo.exe", &args, cargo_env.clone())?;
+                self.cargo_stage(source, "Windows workspace Clippy", &args, &cargo_env)?;
             }
 
             if affected.contains("bonsai-speech-asr") {
@@ -1437,7 +1422,7 @@ impl PushCheckSession {
                     "-D".into(),
                     "warnings".into(),
                 ]);
-                self.command(source, "cargo.exe", &args, cargo_env.clone())?;
+                self.cargo_stage(source, "Windows ASR Clippy", &args, &cargo_env)?;
             }
 
             const PORTABLE_LINUX_CRATES: [&str; 6] = [
@@ -1492,7 +1477,7 @@ impl PushCheckSession {
                         args.push(package.into());
                     }
                     args.extend(["--".into(), "-D".into(), "warnings".into()]);
-                    self.command(source, "cargo.exe", &args, cargo_env.clone())?;
+                    self.cargo_stage(source, "Linux portable Clippy", &args, &cargo_env)?;
                 }
                 if linux_ci_affected {
                     let mut args = base_cargo_args("clippy", "aarch64-unknown-linux-gnu");
@@ -1505,8 +1490,54 @@ impl PushCheckSession {
                         "-D".into(),
                         "warnings".into(),
                     ]);
-                    self.command(source, "cargo.exe", &args, cargo_env)?;
+                    self.cargo_stage(source, "Linux CI Clippy", &args, &cargo_env)?;
                 }
+            }
+
+            // Check analyzers before paying to link and run the selected tests.
+            if affected.contains("bonsai-ci") || plan.workspace_registry {
+                let mut test_args = test_cargo_args();
+                test_args.extend([
+                    "-p".into(),
+                    "bonsai-ci".into(),
+                    "--lib".into(),
+                    "--test".into(),
+                    "routing".into(),
+                    "--".into(),
+                    "--skip".into(),
+                    "push_sanity_".into(),
+                ]);
+                self.cargo_stage(source, "CI Rust regression tests", &test_args, &cargo_env)?;
+            }
+
+            let run_hexagon = plan.hexagon_locks
+                || (affected.contains("bonsai-tools")
+                    && paths.iter().any(|path| path.contains("hexagon")));
+            let run_release = affected.contains("bonsai-tools")
+                && paths.iter().any(|path| {
+                    path == "tools/bonsai/src/release_package.rs"
+                        || path.starts_with("scripts/release/")
+                });
+            if run_hexagon || run_release {
+                let mut tools_args = test_cargo_args();
+                tools_args.extend([
+                    "-p".into(),
+                    "bonsai-tools".into(),
+                    "--lib".into(),
+                    "--".into(),
+                ]);
+                if run_hexagon {
+                    tools_args.push("hexagon_tools::public_control".into());
+                }
+                if run_release {
+                    tools_args.push("release_package".into());
+                }
+                self.cargo_stage(
+                    source,
+                    "native tools regression tests",
+                    &tools_args,
+                    &cargo_env,
+                )?;
             }
 
             Ok(())

@@ -974,16 +974,20 @@ or nested formatter configurations retain the original ordered single session.
 Every worker must pass before candidate adapter bodies can execute; all workers
 share the original process/output bounds and cleanup reserve.
 
-The screen checks owned-language policy, parses changed PowerShell without
-executing it, checks workspace Rust formatting when Rust/build inputs or root/nested
-`rustfmt.toml` / `.rustfmt.toml` configurations change,
-and validates workflow startup plus Actions syntax when YAML/action inputs
+The screen checks owned-language policy, parses changed PowerShell scripts,
+modules and data files without executing them, and checks workspace Rust formatting
+when Rust/build inputs or root/nested `rustfmt.toml` / `.rustfmt.toml` files change.
+It also validates workflow startup and Actions syntax when YAML or action inputs
 change. Named cache-environment, cache-closure, CI orchestration, toolchain and
 source-routing controls exercise the selected candidate workflows and actions.
 Affected Rust packages (including embedded lock/asset inputs) also run Windows
 ARM64 Clippy across all targets (`--all-features` on standard crates and
 `rust-qualification` on `bonsai-speech-asr`) plus `aarch64-unknown-linux-gnu`
 Clippy across all targets on portable crates and `bonsai-ci` (`--no-default-features`).
+Clippy runs before the selected Rust regressions link test executables. The local
+test commands omit PDB generation and retain the repository's remaining test
+profile settings. The guard reports stage and cumulative Cargo times as each
+stage passes, under the same aggregate deadline.
 Trusted assertions and support come from committed checking policy; adapter
 inputs come from each immutable outgoing snapshot, including non-HEAD/historical
 tips. Candidate fixture scripts cannot replace those assertions. Basic
