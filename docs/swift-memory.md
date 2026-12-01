@@ -538,8 +538,9 @@ payloads using up to eight workers. The candidate issues distinct `16 MiB` read-
 hints and offers one pending next window on files from `64 MiB`. Hashing, census
 and export use bounded buffers.
 
-Prism's hosted Windows ARM64 model-free checks cover the sparse GGUF fixture
-`stream_index_reads_sparse_gguf_across_four_gib`. It checks known tensor bytes
+Prism's `16d0e3ce` is in the pinned v0.1.47 source and adds the model-free
+`stream_index_reads_sparse_gguf_across_four_gib` fixture. R2 owns its hosted
+Windows ARM64 verdict. It checks known tensor bytes
 that straddle and start above `2^32` through mapped and buffered reads, plus
 rejection after truncation. The fixture exercises only the populated payload
 ranges. Contained production launch retains whole-file verification, and `#18`

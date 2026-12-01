@@ -165,7 +165,7 @@ commands and evidence required to close them.
   owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and verified DaisyRose service separately. Qualify the recovery options under
-  B25-1 before publishing the removal of the Swift publisher path.
+  B25-1.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
@@ -183,10 +183,6 @@ commands and evidence required to close them.
   startup cost on the same runtime, model and launch profile.
   Exercise peer-triggered model hash cancellation for runtime, adapter and
   projector rejection, including the reported peer failure and worker joins.
-- [ ] Run Prism's [sparse GGUF offset control](docs/swift-memory.md#mapping-and-startup)
-  in hosted native Windows ARM64 CI. Verify tensor offsets crossing and above
-  4 GiB, mapped and buffered payload parity, and rejection of a truncated payload.
-  Carry the control forward to selective tensor-range mapping in `#18`.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -200,9 +196,6 @@ commands and evidence required to close them.
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
   preserving the composer and modal shortcut ownership. Include the `#49`
   copy-on-activation control in owning compiled checks and actual-model use.
-- [ ] Qualify pre-reply failure recovery with actual complex prompts: distinguish
-  canonical request-size/schema rejections from counter/generation stage failures,
-  preserve drafts/history and require confirmed cleanup before model retry.
 - [ ] Qualify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance)
   on X1/X2. Cover whole-turn request windows across count, image, encoded-byte
   and exact tokenizer limits, including a current turn that cannot fit by itself.
@@ -211,9 +204,16 @@ commands and evidence required to close them.
   drafts after empty reviews. Verify retained context estimates against a full
   history scan across continuation appends, compaction and history drops. Include
   Unicode reasoning, images and system instructions, with matched-power X1
-  request preparation observations. Confirm Stop during admission, preservation of
-  the current prompt and active memory, and incomplete or ambiguous disconnects
-  without automatic replay. Cover stalled uploads and terminal framing, broker
+  request preparation observations. Use actual complex prompts to distinguish
+  canonical request-size/schema rejections from counter/generation stage failures.
+  Preserve drafts/history and require confirmed cleanup before model retry.
+  Qualify the pinned Prism ordinary-request deadline correction with long-prefill
+  completion, stage/cause diagnostics, explicit diagnostic deadlines, Stop and
+  cancellation, and bounded intake/writes. Measure the supplied modest critique
+  prompt before selecting prefill optimizations and keep its private text out of
+  evidence. Confirm Stop during admission, preservation of the current prompt
+  and active memory, and incomplete or ambiguous disconnects without automatic
+  replay. Cover stalled uploads and terminal framing, broker
   exit during prefill, acknowledged reset after stalled client delivery, and
   full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
   queue ownership while browsing, and branch bindings across rolling count and
@@ -227,10 +227,6 @@ commands and evidence required to close them.
   Before raising serialized request limits, coordinate Prism server/message/
   tokenizer/worker limits with Runner request/recovery bounds and qualify
   Unicode and escaped byte limits alongside exact token limits.
-- [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
-  long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
-  Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt
-  before selecting prefill optimizations; keep its private text out of evidence.
 - [ ] Qualify compact message headers, thinking expansion, speech/iteration
   controls and native Markdown responses: headings, nested emphasis/lists/quotes,
   code, task lists and text-column tables; Unicode selection, original-source
@@ -394,11 +390,11 @@ commands and evidence required to close them.
   buffer reuse, flush and reset, including full 64 KiB writes with a shortened
   fourth frame. Verify directly filled reply packets across split and back-to-back
   frames, truncated payloads and buffer recycling. Measure transfer to the start
-  of prefill and streamed reply delivery with matched X1 power.
-- [ ] Qualify Prism's direct large private request intake (`13fbb30`) for
-  count, generation and warm requests. Verify fragmented and coalesced bodies,
-  declared lengths, truncation, trailing bytes, deadlines and exact canonical
-  parity over the broker pipe. Measure long-request intake on X2 with matched power.
+  of prefill and streamed reply delivery with matched X1 power. Independently
+  qualify Prism's direct large private request intake (`13fbb30`) for count,
+  generation and warm requests. Verify fragmented and coalesced bodies, declared
+  lengths, truncation, trailing bytes, deadlines and exact canonical parity over
+  the broker pipe. Measure long-request intake on X2 with matched power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -414,7 +410,8 @@ commands and evidence required to close them.
   without weaker fallback remain open.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
-  contained readers and preserve their narrower rights. Compare Codex's
+  contained readers and preserve their narrower rights. Exercise successful
+  sibling publication while host guards are retained. Compare Codex's
   [no-reparse handle controls](docs/research-register.md#reliability-and-distribution-references)
   as an independent review source for staging/ancestor mutation races.
 - [ ] Qualify parent-drained stdout/stderr's hard 16 MiB per-stream cap,
@@ -452,7 +449,8 @@ commands and evidence required to close them.
 ### Durable qualification evidence
 
 - [ ] Before retiring current-checkout historical Swift/Orca and registry CPU
-  scorers, inventory their consumers and rehearse retrieval and replay with the
+  scorers, rehearse retrieval and replay for the
+  [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
   producing revision and exact retained evaluator. Verify a complete real packet
   and rejection of changed inputs. Preserve the current-source X1/X2 comparison
   and its independent replay controls.

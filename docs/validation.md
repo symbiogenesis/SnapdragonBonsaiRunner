@@ -707,6 +707,24 @@ and source reviews may remain in Git history with exact revisions and replay lim
 Never silently edit sealed archives, historical results or closed trials; revised
 archives need a new selection and integrity record.
 
+### Historical scorer replay
+
+The original Swift/Orca and registry CPU capture paths are retired. Their
+documented offline consumers still need their producing revision, the exact
+retained evaluator and its digest, and the original input files.
+
+| Retained consumer | Inputs and invocation |
+| --- | --- |
+| Swift/Orca paired qualification | The `qualification` operation `file-score` reads the captured evidence and independent review for `standard-scale-one` or `app-scale-1.3`. Preserve the exact profile and its contract digest. [Paired qualification](swift-lora.md#standard-profile-qualification) |
+| Original Swift PTQ1 prefix screen | The `qualification` operation `screen-file-score` reads the captured screen evidence and its optional review. Preserve the fixed fourteen-process schedule and original resource/power observations. [Decision screen](swift-memory.md#bounded-decision-screen-interface) |
+| Original Swift runtime promotion | The `runtime-promotion` operation `file-score` reads the original evidence manifest with the recorded Runner revision, row-worker count, representation and applicable service harness revision. [Promotion scoring](native-rust-engine.md#default-runtime-promotion) |
+| Registry CPU comparison | The `cpu-evaluation` operation `bundle-evaluate` reads the preparation and owner packets. Retain the bound evaluator and exact files from their inventories so the original hashes and ABBA samples can be verified. [Registry replay](../tools/cpu-bundle/README.md#historical-registry-bundle-replay) |
+
+Before removing current-checkout scorers, use the retained evaluator to replay a
+complete real packet from durable storage without the original runner. Confirm
+rejection of changed inputs. Preserve current-source X1/X2 preparation, capture
+and independent replay under the [CPU comparison contract](cpu-kernels.md#current-source-comparison-admission).
+
 ## Promotion criteria
 
 Native Bonsai 2.5 is the owner-directed development default. A1, B25-1 and
