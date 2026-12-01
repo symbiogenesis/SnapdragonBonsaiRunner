@@ -637,6 +637,10 @@ commands and evidence required to close them.
   decode and causal prefill, including exact rounding, tails, nonfinite rejection
   and rollback. Qualify TTS prefill's caller-side widened K/V scratch reuse while
   staging worker output, including retained memory and complete-clip latency.
+  Include paired key and value loads during two-head prefill (`caebb542`).
+  Verify exact dot, softmax and value bits against independent head execution
+  through short tails, causal prefixes and serial and parallel dispatch. Measure
+  complete-clip and first-audio latency on matched X1 and X2 profiles.
   In the Rust ASR qualification graph, verify mapped
   Q8_0 scale checks during layer and tied embedding packing, exact packed and
   decoded rows, truncated strips, malformed scales and raw fallback. Verify
@@ -1298,6 +1302,10 @@ schedule calibration after native daily-use acceptance.
   the scalar fallback and bounded NEON stack on native ARM64. Compare cold-prompt
   latency with the default K4/V4 cache and FP16 decode separately on matched X2
   requests. Production linking and complete-model parity remain required.
+  Include the native store-time WY state check (`1cb0326`). Check late nonfinite
+  values, vector and scalar tails, preserved state-before-output rejection and
+  the feature-disabled path. Attribute the removed matrix read with matched
+  complete requests and review the native mask's register and stack cost.
 - [ ] Qualify Prism's grouped K4/V4 decode scale reuse (`74531b4`, `d0871c2`).
   Verify exact F32 weighting and accumulation, zero-scale rows, late-window
   rejection without publication and 64-row block tails across sealed pages
@@ -1435,6 +1443,10 @@ schedule calibration after native daily-use acceptance.
   cache storage, including portable integer dot and non-wave64 shader variants.
   Verify stale and corrupt cache recovery, the explicit kernel-path contract,
   and matched-power startup through authenticated readiness.
+- [ ] Qualify packed Vulkan upload scale validation during coalesced repacking
+  (`0abf67b`). Verify PQ2, PTQ1 and Q8_0 layouts, padded and partial row tiles,
+  late rejection before upload and private scratch reuse through both graph
+  and composite paths. Compare matched X1-85 and X2-90 startup through readiness.
 - [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
   active Bonsai 2.5 profiles. Verify actual placement, admitted weights and
   scratch, complete logits/state, multi-rank adapters, fallback and cleanup.
@@ -1531,6 +1543,10 @@ schedule calibration after native daily-use acceptance.
   signed v73/v81 paths. Verify single resident-index resolution (`be3a020`)
   per group or chain member, exact selected names after host-weight release
   and unchanged queue and cache counters on rejected bindings.
+  Include the single-projection path (`2c65407`) with released host weights,
+  nonresident fallback, and unchanged geometry and allowlist rejections.
+  Verify the one-pass paired FFN output copy (`0f5038b`) under native correlation,
+  late nonfinite rejection, both-output poisoning, deadline and queue hygiene.
 - [ ] Qualify persistent guarded-bridge session admission through the implemented
   explicit partial placement and whole-request reservation or a separately
   reviewed supported lifetime/fused design. Account for all prompt/output/attempted
