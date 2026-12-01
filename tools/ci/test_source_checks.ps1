@@ -180,10 +180,41 @@ $cases = [ordered]@{
     pull_request_uses_merge_base = {
         Assert-SourceSelection (Invoke-SourceSelection pull_request refs/pull/1/merge docs diverged) $false $true $false
     }
+    powershell_parser_checks_tracked_source_and_push_selections = {
+        $fixture = New-CiScratch 'bonsai-powershell-syntax-'
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & git -C $fixture init --quiet
+            Assert-CiEqual $LASTEXITCODE 0
+            Write-CiFixture $fixture 'valid script.ps1' 'throw "This script must be parsed without running"'
+            Write-CiFixture $fixture 'untracked.ps1' 'function {'
+            & git -C $fixture add -- 'valid script.ps1'
+            Assert-CiEqual $LASTEXITCODE 0
+            $parser = Join-Path $repository 'tools/ci/check_powershell_syntax.ps1'
+            $powershell = (Get-Process -Id $PID).Path
+            & $powershell -NoLogo -NoProfile -File $parser -Root $fixture | Out-Null
+            Assert-CiEqual $LASTEXITCODE 0
+
+            $badPath = 'nested/bad module.PSM1'
+            $pathList = Join-Path $fixture 'paths.json'
+            Write-CiFixture $fixture $badPath 'function {'
+            Write-CiFixture $fixture 'paths.json' '["valid script.ps1"]'
+            & git -C $fixture add -- $badPath
+            Assert-CiEqual $LASTEXITCODE 0
+            $diagnostics = & $powershell -NoLogo -NoProfile -File $parser -Root $fixture 2>&1
+            Assert-CiEqual $LASTEXITCODE 1
+            Assert-Ci (($diagnostics -join "`n").Contains("${badPath}:1:")) 'Tracked module syntax diagnostics must report its Git path and line.'
+            & $powershell -NoLogo -NoProfile -File $parser -Root $fixture -PathsFile $pathList | Out-Null
+            Assert-CiEqual $LASTEXITCODE 0
+        } finally {
+            Remove-CiScratch $fixture
+        }
+    }
     handoff_preserves_incremental_push_coverage = {
         $jobs = Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml')))
         Assert-CiSet $jobs.Keys @('actions-lock', 'portable', 'markdown', 'audit')
         $preflight = $jobs['actions-lock']
+        Assert-Ci ($preflight.Contains('"pwsh -NoProfile -File tools/ci/check_powershell_syntax.ps1"')) 'Hosted preflight must reject syntax errors in tracked PowerShell source.'
         Assert-Ci ($preflight.Contains("github.event_name == 'pull_request' && 'latest' || github.run_id")) 'Incremental push preflights must keep independent handoffs.'
         Assert-Ci ($preflight.Contains("cancel-in-progress: `${{ github.event_name == 'pull_request' }}")) 'Only cumulative PR preflights may supersede each other.'
         Assert-Ci ($preflight.Contains('fetch-depth: 0'))

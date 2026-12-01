@@ -656,12 +656,14 @@ Markdown checks run `rumdl check --no-cache .` to catch structural defects
 (broken links, fragments, nested/unclosed code fences and encoding errors)
 without enforcing stylistic wrapping, spacing or table alignment preferences.
 
-Source checks share one checkout for selection, language/startup guards, workflow
-syntax and action-lock verification. A failed preflight fails every eligible
-downstream check before its checkout. Only pull-request runs supersede one another:
-their source range is cumulative. Push, weekly and manual runs use independent
-groups, so incremental push coverage survives a later unrelated push and an older
-preflight cannot cancel a newer result after finishing out of order.
+Source checks share one checkout for selection, language/startup guards, tracked
+PowerShell syntax, workflow syntax and action-lock verification. The PowerShell
+check parses tracked `.ps1`, `.psm1` and `.psd1` files without running them. A
+failed preflight fails every eligible downstream check before its checkout. Only
+pull-request runs supersede one another because their source range is cumulative.
+Push, weekly and manual runs use independent groups, so incremental push coverage
+survives a later unrelated push and an older preflight cannot cancel a newer result
+after finishing out of order.
 
 The portable screen restores compiler outputs isolated by image, compiler and
 locked inputs, with Cargo content freshness enabled. Every selected check still

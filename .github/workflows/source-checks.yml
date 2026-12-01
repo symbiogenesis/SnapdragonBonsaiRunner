@@ -52,6 +52,7 @@ jobs:
           scripts=(
             "pwsh -NoProfile -File tools/ci/test_source_checks.ps1"
             "pwsh -NoProfile -File tools/ci/check_owned_languages.ps1"
+            "pwsh -NoProfile -File tools/ci/check_powershell_syntax.ps1"
             "pwsh -NoProfile -File tools/ci/test_owned_languages.ps1"
             "pwsh -NoProfile -File tools/ci/check_workflow_startup.ps1"
             "pwsh -NoLogo -NoProfile -File tools/ci/check_workflow_syntax.ps1 -CheckFixtures"
