@@ -5,6 +5,28 @@ work and links to the acceptance contracts.
 
 ## 2026-11-30
 
+- The second fan-out reduced the open checklist from 246 to 229. It closed two
+  CPU layout review entries covering ciot T2P, rten-gemm and KleidiAI and
+  consolidated 15 overlapping entries. Revisit the layouts only for an
+  attributed projection bottleneck. [CPU layout contract](cpu-kernels.md#external-layout-and-microkernel-references)
+- Verified the sparse GGUF fixture, the standalone Vulkan parity control and
+  the Bonsai 2.5 PQ2/PTQ1 request-timing producer at the pinned Prism source.
+  Retired the duplicate setup steps, mapped the independent R3 fixtures and
+  recorded the historical scorer consumers. Windows sparse-file qualification,
+  Vulkan device parity, the active timing handoff and real-packet replay remain
+  open. [Prism conformance](prism-upstream-tests.md) ·
+  [Adreno parity](adreno.md#opencl-access-and-source-audit) ·
+  [Validation](validation.md)
+- Added a native artifact regression for sibling publication while host guards
+  are retained, with exact DELETE sharing denial and workspace cleanup. Clarified
+  the OpenCL graphics-probe contract. The compiled artifact regression, native
+  AppContainer integration and OpenCL device evidence remain open.
+  [Isolation](../PLAN.md#isolation-transport-and-recovery) ·
+  [OpenCL pilot](adreno-pilot.md)
+- Assigned the remaining publication recovery, long-chat and large-request intake
+  controls to their owning gates. The context, LUT, accelerator, behavioral
+  correction and conditional loading/cache items retain their independent cases
+  and activation criteria. [Remaining work](../PLAN.md)
 - Removed 18 open checklist entries. The broker lifecycle now has one owner in
   A1, Find/sidebar and attachment cases live with their application gates,
   and Prism Foundation cache and scheduling acceptance lives in R2. The
