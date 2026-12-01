@@ -14,6 +14,11 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
     windows::prepare_prism(root, revision)
 }
 
+#[cfg(windows)]
+pub(super) fn check_prism_release(root: &Path, cache: &Path) -> Result<String> {
+    windows::check_prism_release(root, cache)
+}
+
 const USAGE: &str = "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git pre-push updates on stdin)\n\
                      bonsai-ci push-sanity --power-status";
 

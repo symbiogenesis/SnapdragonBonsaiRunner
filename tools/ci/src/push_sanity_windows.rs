@@ -1693,6 +1693,102 @@ pub(super) fn prepare_prism(root: &Path, revision: &str) -> Result<String> {
     finalize_with_cleanup(result, PushCheckSession::remove_entry(&work.directory))
 }
 
+pub(super) fn check_prism_release(root: &Path, cache: &Path) -> Result<String> {
+    // Fetch and Clippy share one allowance, with five seconds reserved for Job teardown.
+    const WORK_LIMIT: Duration = Duration::from_secs(175);
+    const TARGET: &str = "aarch64-pc-windows-msvc";
+    if !cfg!(target_arch = "aarch64") || !root.is_absolute() || !cache.is_absolute() {
+        return Err(
+            "Prism release analysis requires native Windows ARM64 and absolute paths.".into(),
+        );
+    }
+    let cache_text = cache.to_str().ok_or("Prism release cache must be UTF-8.")?;
+    let started = Instant::now();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let temporary = super::canonical_path(std::env::temp_dir())?;
+    let directory = temporary.join(format!(
+        "bonsai-prism-release-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    let before = power_snapshot();
+    let mut work = PushCheckSession {
+        directory,
+        started,
+        sequence: 0,
+        pruned_target_cache: false,
+    };
+    let result = (|| {
+        let toolchain = super::super::push_format::toolchain(root)?;
+        let toolchain_arg = format!("+{toolchain}");
+        let fetch = [
+            toolchain_arg.as_str(),
+            "fetch",
+            "--locked",
+            "--target",
+            TARGET,
+        ]
+        .map(OsString::from);
+        let environment = BTreeMap::from([
+            ("RUSTUP_AUTO_INSTALL".into(), "0".into()),
+            ("CARGO_NET_OFFLINE".into(), "false".into()),
+        ]);
+        work.bounded_command(root, "cargo.exe", &fetch, environment, WORK_LIMIT)?;
+
+        let clippy = [
+            toolchain_arg.as_str(),
+            "clippy",
+            "--locked",
+            "--offline",
+            "--release",
+            "--target",
+            TARGET,
+            "--target-dir",
+            cache_text,
+            "-p",
+            "prism-inference",
+            "-p",
+            "prism-inference-server",
+            "-p",
+            "bonsai-hexagon-native",
+            "-p",
+            "bonsai-hexagon-runtime",
+            "--all-targets",
+            "--features",
+            "prism-inference/parallel-rows,prism-inference-server/parallel-rows",
+            "--",
+            "-D",
+            "warnings",
+        ]
+        .map(OsString::from);
+        let environment = BTreeMap::from([
+            ("RUSTUP_AUTO_INSTALL".into(), "0".into()),
+            ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
+            ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
+            ("CARGO_BUILD_BUILD_DIR".into(), cache_text.into()),
+            ("CARGO_INCREMENTAL".into(), "0".into()),
+            // This wins over inherited RUSTFLAGS and matches the bundle's static CRT target.
+            (
+                "CARGO_ENCODED_RUSTFLAGS".into(),
+                "-Ctarget-feature=+crt-static".into(),
+            ),
+        ]);
+        work.bounded_command(root, "cargo.exe", &clippy, environment, WORK_LIMIT)?;
+        Ok("Prism bundle Release Clippy passed for the staged source.".into())
+    })();
+    let cleanup = PushCheckSession::remove_entry(&work.directory);
+    let after = power_snapshot();
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "Prism release analysis power before [{before}], after [{after}]. Elapsed {:?}.",
+        work.started.elapsed()
+    );
+    finalize_with_cleanup(result, cleanup)
+}
+
 pub(super) fn power_snapshot() -> String {
     use bonsai_windows_process::EnergySaverStatus;
 
