@@ -264,6 +264,13 @@ mod tests {
         assert_eq!(request["options"]["NoMmproj"], true);
         assert_eq!(request["options"]["NoDaisyRoseLora"], true);
         assert_eq!(request["options"]["NoSpeechModels"], true);
+        let adapter = root.join("user data/adapters/daisyrose.gguf");
+        let mut explicit = prefix.clone();
+        explicit.extend(["--daisyrose-lora".into(), adapter.clone().into_os_string()]);
+        assert_eq!(
+            installed_chat(&explicit)?["options"]["DaisyRoseLora"],
+            serde_json::json!(adapter)
+        );
         assert_eq!(
             chat_options(&["--no-residual-direction".into()])?["NoResidualDirection"],
             true

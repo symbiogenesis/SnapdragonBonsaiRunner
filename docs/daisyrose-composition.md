@@ -152,6 +152,11 @@ shrinkage**:
      `thinkingTokens`, `hit4096Truncation`, `detect_repetition_loop`
      (`loopDetected`), `DrG2Evidence` (`outputPath`), and optional
      `responsesOutputPath`.
+     Each scored text pair records whether both arms returned a final answer
+     and stopped. A length limit, missing answer or unconfirmed stop makes the
+     capture incomplete and fails scoring. The deliberately bounded zero-scale
+     identity control remains a digest comparison. Verified archival evidence
+     can be replayed with its original schema-1 fields.
    - **Blinded owner review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
      `dr-g2-blind-packet` (`blindConfig`: `responsesPath`, `blindKeyPath`,
      optional `blindSalt`) hashes `dr-g2-blind-v1` + `contractSha256` +
@@ -622,23 +627,29 @@ and its limits independently of the historical timing and quality results.
 Use the reviewed Windows ARM64 release candidate, its pinned Prism bundle,
 explicit PQ2 and a fresh external data directory on each target family. Record
 the package, model, adapter and runtime hashes and effective startup options.
+Start the portable executable with `bundled-chat`, `--data-directory PATH` and
+`--bonsai-2-5 pq2`. For a checked-directory installation, use `installed-chat`
+with the same model and data options.
 Check clean-install standalone PQ2, local verified attachment at scale `1.0`,
-loaded `0.0`, and the disabled path. Use the conversation's DaisyRose scale
-control and the launcher's `--no-daisyrose-lora` option for these cases. Check
-that an absent or corrupt local-only adapter permits standalone PQ2 and an
-explicitly requested corrupt adapter fails. Repair the local bytes and verify
-the new owner attaches the exact adapter.
+loaded `0.0`, and the disabled path. Seed the locked copy at
+`PATH/adapters/<adapter-sha256>/daisyrose-npu-r16-drw1.gguf`. Use the
+conversation's DaisyRose scale control for the loaded cases and
+`--no-daisyrose-lora` for the disabled path. With a damaged copy in the
+qualification data directory, check that automatic attachment permits standalone
+PQ2 and launching with `--daisyrose-lora ADAPTER_PATH` fails. Restore the locked
+bytes and verify the new owner reports the exact adapter digest and rank.
 Use [the portable package contract](chat-packages.md) for package identity and
 lifecycle. Collect independent, matched-power X1/X2 complete-request throughput,
 memory and quality under the [owner device rules](../AGENTS.md#owner-device-execution-budgets).
 
 When an approved immutable HTTPS source is available, exercise its candidate
 lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.
-Verify the exact PQ2 base digest, downloaded bytes and adapter digest in the
-receipt. Check a cache hit, an interrupted partial and an equal-length corrupt
-cache entry. The old file must survive until a hash-verified replacement can
-publish. Qualify clean first-run setup and Retry on the reviewed candidate before
-enabling default download in the compiled lock.
+Supply `dataDirectory` and the expanded absolute candidate `lockPath`. Verify
+`BaseModelSha256`, `Bytes` and `Sha256` in the receipt against the PQ2 base and
+candidate adapter locks. Check a cache hit, an interrupted partial and an
+equal-length corrupt cache entry. The old file must survive until a hash-verified
+replacement can publish. Qualify clean first-run setup and Retry on the reviewed
+candidate before enabling default download in the compiled lock.
 
 ### Pure-Rust candidate intake, `DR-G2` screen, and lock generation
 

@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::readiness::{
-    BaseModelProfile, BlindResponseEntry, DrG2Evidence, MAX_DR_G2_RESPONSES_BYTES, ThinkingOffArm,
-    ThinkingOffPromptPair, ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl,
-    build_dr_g2_contract, compiled_orca_adapter_sha256, hash_contract,
-    read_dr_g2_evidence_with_sha256, resolve_scale_grid, validate_evidence_header,
+    BaseModelProfile, BlindResponseEntry, DrG2Evidence, MAX_DR_G2_RESPONSES_BYTES,
+    ScoredAnswerCompletion, ScoredAnswerStatus, ThinkingOffArm, ThinkingOffPromptPair,
+    ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl, build_dr_g2_contract,
+    compiled_orca_adapter_sha256, hash_contract, read_dr_g2_evidence_with_sha256,
+    resolve_scale_grid, validate_evidence_header,
 };
 use super::{Operation, Request, validate_output_path};
 
@@ -141,6 +142,7 @@ struct ChatCompletionOutcome {
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     finish_reason: Option<String>,
+    answer_status: ScoredAnswerStatus,
     wall_milliseconds: u64,
 }
 
@@ -1593,6 +1595,12 @@ fn run_chat_completion(
     let prompt_tokens = resp["usage"]["prompt_tokens"].as_u64();
     let completion_tokens = resp["usage"]["completion_tokens"].as_u64();
     let finish_reason = choice["finish_reason"].as_str().map(str::to_owned);
+    let answer_status = match finish_reason.as_deref() {
+        Some("length") => ScoredAnswerStatus::LengthLimited,
+        Some("stop") if answer_for_tokens.trim().is_empty() => ScoredAnswerStatus::MissingAnswer,
+        Some("stop") => ScoredAnswerStatus::Complete,
+        _ => ScoredAnswerStatus::UnconfirmedTermination,
+    };
     let hit4096_truncation = (max_completion_tokens >= DEFAULT_MAX_COMPLETION_TOKENS
         && finish_reason.as_deref() == Some("length"))
         || completion_tokens.is_some_and(|t| t >= u64::from(DEFAULT_MAX_COMPLETION_TOKENS));
@@ -1607,6 +1615,7 @@ fn run_chat_completion(
         prompt_tokens,
         completion_tokens,
         finish_reason,
+        answer_status,
         wall_milliseconds,
     })
 }
@@ -1963,6 +1972,10 @@ fn capture_against_endpoints_inner(
             prompt_id: prompt.prompt_id.clone(),
             prompt_sha256: crate::identity::sha256(prompt.prompt_text.as_bytes()),
             category: prompt.category.clone(),
+            answer_completion: Some(ScoredAnswerCompletion {
+                baseline: baseline.answer_status,
+                candidate: candidate.answer_status,
+            }),
             baseline: ThinkingOnArm {
                 scale: 0.0,
                 response_sha256: baseline.response_sha256,
@@ -2116,6 +2129,10 @@ fn capture_against_endpoints_inner(
             prompt_id: prompt.prompt_id.clone(),
             prompt_sha256: crate::identity::sha256(prompt.prompt_text.as_bytes()),
             category: prompt.category.clone(),
+            answer_completion: Some(ScoredAnswerCompletion {
+                baseline: baseline.answer_status,
+                candidate: candidate.answer_status,
+            }),
             baseline: ThinkingOffArm {
                 scale: 0.0,
                 response_sha256: baseline.response_sha256,
@@ -2175,14 +2192,21 @@ fn capture_against_endpoints_inner(
         None
     };
 
-    let completed = !budget_exceeded && skipped_prompts.is_empty();
+    let incomplete_scored_answers = evidence.incomplete_scored_answers();
+    let status = if budget_exceeded || !skipped_prompts.is_empty() {
+        "budget-exceeded-incomplete"
+    } else if incomplete_scored_answers.is_empty() {
+        "capture-completed"
+    } else {
+        "scored-answers-incomplete"
+    };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-capture",
-        "status": if completed { "capture-completed" } else { "budget-exceeded-incomplete" },
-        "completed": completed,
+        "status": status,
+        "completed": status == "capture-completed",
         "budgetExceeded": budget_exceeded,
         "elapsedMilliseconds": elapsed_ms,
         "timeBudgetSeconds": budget_seconds,
@@ -2199,6 +2223,7 @@ fn capture_against_endpoints_inner(
         "completedThinkingOn": evidence.thinking_on_prompts.len(),
         "completedThinkingOff": evidence.thinking_off_prompts.len(),
         "skippedPrompts": skipped_prompts,
+        "incompleteScoredAnswers": incomplete_scored_answers,
         "zeroScaleMismatches": zero_scale_mismatches,
         "powerBefore": power_before,
         "powerAfter": power_after,
@@ -2873,19 +2898,22 @@ mod tests {
                     0.0
                 };
                 let is_zero = daisy_scale.abs() <= 1e-12;
-                let (reasoning, content, finish_reason, comp_tokens) = if is_zero {
+                let capped_identity = prompt == "Bounded identity control.";
+                let (reasoning, content, finish_reason, comp_tokens) = if capped_identity {
+                    ("", "Exact bounded control.".to_owned(), "length", 8_u64)
+                } else if is_zero {
                     (
                         if thinking { "Think step." } else { "" },
                         "Baseline answer 391.".to_owned(),
                         "stop",
                         60_u64,
                     )
-                } else if prompt.contains("binary search") {
+                } else if prompt.contains("Force completion limit") {
                     (
                         "Check binary search bounds carefully.",
                         "fn search() {}\n".to_owned(),
                         "length",
-                        4096_u64,
+                        req_val["max_completion_tokens"].as_u64().unwrap_or(4096),
                     )
                 } else if prompt.contains("pigeonhole") {
                     (
@@ -2948,7 +2976,12 @@ mod tests {
 
         let evidence_out = scratch.join("dr-g2-evidence.json");
         let responses_out = scratch.join("dr-g2-responses.json");
-        let cfg = base_capture_config(Some(responses_out.clone()));
+        let mut cfg = base_capture_config(Some(responses_out.clone()));
+        cfg.zero_scale_controls[0].prompt_text = "Bounded identity control.".into();
+        cfg.zero_scale_controls[0].max_completion_tokens = Some(8);
+        cfg.thinking_on_prompts[0].prompt_text = "Force completion limit for coding.".into();
+        cfg.thinking_off_prompts[0].prompt_text = "Force completion limit for prose.".into();
+        cfg.thinking_off_prompts[0].max_completion_tokens = Some(112);
         let req = dummy_request_with_config(cfg, evidence_out.clone());
         let cand_sha = "cd".repeat(32);
 
@@ -2969,8 +3002,16 @@ mod tests {
         let _ = mock_b.join.join();
 
         let receipt = receipt?;
-        assert_eq!(receipt["completed"], true);
+        assert_eq!(receipt["status"], "scored-answers-incomplete");
+        assert_eq!(receipt["completed"], false);
         assert_eq!(receipt["budgetExceeded"], false);
+        assert_eq!(
+            receipt["incompleteScoredAnswers"],
+            json!([
+                "Scored prompt 'code-001' candidate arm reached the completion limit.",
+                "Scored prompt 'creative-001' candidate arm reached the completion limit.",
+            ])
+        );
         assert_eq!(receipt["sleepInhibitionActive"], cfg!(windows));
         assert_eq!(receipt["reasoningEffort"], "xhigh");
         assert_eq!(receipt["reasoningBudget"], Value::Null);
@@ -3010,6 +3051,10 @@ mod tests {
         assert_eq!(
             evidence["thinkingOnPrompts"][1]["candidate"]["loopDetected"],
             true
+        );
+        assert_eq!(
+            evidence["thinkingOffPrompts"][0]["answerCompletion"]["candidate"],
+            "length-limited"
         );
 
         // Pipe directly into dr-g2-blind-packet -> dr-g2-apply-reviews.
@@ -3057,8 +3102,19 @@ mod tests {
             }
         }))?;
         assert_eq!(applied["status"], "reviews-applied");
-        // Candidate had a 4096 truncation and loop, so DR-G2 must fail fail-closed.
         assert_eq!(applied["drG2Passed"], false);
+        let score = super::super::run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-score",
+            "evidencePath": applied_out,
+        }))?;
+        assert!(
+            score["failures"]
+                .as_array()
+                .is_some_and(|failures| failures.contains(&json!(
+                    "Scored prompt 'creative-001' candidate arm reached the completion limit."
+                )))
+        );
         Ok(())
     }
 

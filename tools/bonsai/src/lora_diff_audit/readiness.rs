@@ -140,6 +140,24 @@ pub(super) struct ThinkingOnPromptPair {
     pub(super) category: String,
     pub(super) baseline: ThinkingOnArm,
     pub(super) candidate: ThinkingOnArm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) answer_completion: Option<ScoredAnswerCompletion>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ScoredAnswerStatus {
+    Complete,
+    LengthLimited,
+    MissingAnswer,
+    UnconfirmedTermination,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScoredAnswerCompletion {
+    pub(super) baseline: ScoredAnswerStatus,
+    pub(super) candidate: ScoredAnswerStatus,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -161,6 +179,8 @@ pub(super) struct ThinkingOffPromptPair {
     pub(super) category: String,
     pub(super) baseline: ThinkingOffArm,
     pub(super) candidate: ThinkingOffArm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) answer_completion: Option<ScoredAnswerCompletion>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -222,6 +242,36 @@ pub(super) struct DrG2Evidence {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) multimodal_prompts: Vec<MultimodalPromptPair>,
     pub(super) zero_scale_controls: Vec<ZeroScaleControl>,
+}
+
+impl DrG2Evidence {
+    pub(super) fn incomplete_scored_answers(&self) -> Vec<String> {
+        self.thinking_on_prompts
+            .iter()
+            .map(|pair| (&pair.prompt_id, pair.answer_completion))
+            .chain(
+                self.thinking_off_prompts
+                    .iter()
+                    .map(|pair| (&pair.prompt_id, pair.answer_completion)),
+            )
+            .filter_map(|(id, completion)| completion.map(|pair| (id, pair)))
+            .flat_map(|(id, pair)| {
+                [
+                    (id, "baseline", pair.baseline),
+                    (id, "candidate", pair.candidate),
+                ]
+            })
+            .filter_map(|(id, arm, status)| {
+                let reason = match status {
+                    ScoredAnswerStatus::Complete => return None,
+                    ScoredAnswerStatus::LengthLimited => "reached the completion limit",
+                    ScoredAnswerStatus::MissingAnswer => "provided no final answer",
+                    ScoredAnswerStatus::UnconfirmedTermination => "lacked a confirmed stop",
+                };
+                Some(format!("Scored prompt '{id}' {arm} arm {reason}."))
+            })
+            .collect()
+    }
 }
 
 #[expect(
@@ -1344,7 +1394,7 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
     let base_mean = thinking_on_base_sum / on_count;
     let cand_mean = thinking_on_cand_sum / on_count;
 
-    let mut failures = Vec::new();
+    let mut failures = evidence.incomplete_scored_answers();
     let mut category_json = serde_json::Map::new();
     let mut category_regression = false;
     for (&category, &(cat_base_sum, cat_cand_sum, cat_count)) in &cat_totals {

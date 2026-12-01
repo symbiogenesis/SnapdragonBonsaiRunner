@@ -166,15 +166,18 @@ unverified incoming distributions.
 ```
 
 `start` verifies the active manifest/inventory, derives fixed executable paths and
-launches the app. Options cannot override paths or request builds. `launch` accepts
+launches the app. Options cannot override executable paths or request builds. `launch` accepts
 an explicitly bound `expectedDirectory`, `expectedId` and `expectedManifestSha256`.
 Models/runtime/adapter/speech preparation runs inside the window.
 
-The adapter is enabled by default; opt out explicitly with `NoAbliterateLora: true`.
+Explicit PQ2 can attach the local DaisyRose adapter after the broker verifies
+it against the compiled lock. Set `NoDaisyRoseLora: true` to disable it or
+`DaisyRoseLora` to an expanded absolute adapter path to require verification of
+that file. The corresponding CLI flags are `--no-daisyrose-lora` and
+`--daisyrose-lora PATH`. The options are mutually exclusive.
 `NoSpeechModels: true` skips automatic speech preparation; `NoTts: true` skips
-output speech. `NoAbliterateLora`,
-`UseRepackedPtq1`, `NativeEngine`, `NativeRowWorkers`, `PromptReuse`, `KvCache`,
-`GraphicsBackend`, `TtsQuantization`, `TtsThreads`, `FrontendPort`, `BackendPort`,
+output speech. `NativeEngine`, `NativeRowWorkers`, `PromptReuse`, `KvCache`,
+`TtsQuantization`, `TtsThreads`, `FrontendPort`, `BackendPort`,
 `CanaryPort` and `TtsPort` remain explicit settings with the native launcher's
 existing validation. Native Rust owns the per-user launch guard, artifact/speech
 preparation, credentials, Jobs and retry policy. Progress, Pause setup and Retry
