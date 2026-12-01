@@ -6,20 +6,20 @@ use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, ERROR_SEM_TIMEOUT,
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, S_FALSE, S_OK, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CONTEXT, CONTEXT_FULL_ARM64, CREATE_PROCESS_DEBUG_EVENT, CancelCallback, ContinueDebugEvent,
-    DEBUG_EVENT, EXCEPTION_DEBUG_EVENT, EXCEPTION_POINTERS, EXCEPTION_RECORD,
-    EXIT_PROCESS_DEBUG_EVENT, GetThreadContext, IoFinishCallback, IoStartCallback,
-    IoWriteAllCallback, LOAD_DLL_DEBUG_EVENT, MINIDUMP_CALLBACK_INFORMATION,
-    MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_CALLBACK_OUTPUT_0_1,
-    MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal, MiniDumpWriteDump, RaiseException,
-    WaitForDebugEvent,
+    CONTEXT, CONTEXT_FULL_ARM64, CREATE_PROCESS_DEBUG_EVENT, CancelCallback as CANCEL_CALLBACK,
+    ContinueDebugEvent, DEBUG_EVENT, EXCEPTION_DEBUG_EVENT, EXCEPTION_POINTERS, EXCEPTION_RECORD,
+    EXIT_PROCESS_DEBUG_EVENT, GetThreadContext, IoFinishCallback as IO_FINISH_CALLBACK,
+    IoStartCallback as IO_START_CALLBACK, IoWriteAllCallback as IO_WRITE_ALL_CALLBACK,
+    LOAD_DLL_DEBUG_EVENT, MINIDUMP_CALLBACK_INFORMATION, MINIDUMP_CALLBACK_INPUT,
+    MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_CALLBACK_OUTPUT_0_1, MINIDUMP_EXCEPTION_INFORMATION,
+    MiniDumpNormal, MiniDumpWriteDump, RaiseException, WaitForDebugEvent,
 };
 use windows_sys::Win32::System::Threading::{
     DEBUG_ONLY_THIS_PROCESS, OpenThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{NativeProcess, check_win32_bool, owned};
 
-pub(super) const CREATION_FLAGS: u32 = DEBUG_ONLY_THIS_PROCESS;
+pub(crate) const CREATION_FLAGS: u32 = DEBUG_ONLY_THIS_PROCESS;
 
 /// Exit and optional fault information for the exact debugged root.
 #[derive(Debug)]
@@ -62,7 +62,7 @@ pub fn raise_debug_fixture_exception() {
     }
 }
 
-pub(super) fn capture(
+pub(crate) fn capture(
     process: &NativeProcess,
     path: &Path,
     deadline: Instant,
@@ -185,14 +185,14 @@ unsafe extern "system" fn dump_callback(
         unsafe { (&mut *parameter.cast::<DumpOutput>(), &*input, &mut *output) };
     let expired = Instant::now() >= state.deadline;
     match i32::try_from(input.CallbackType).unwrap_or(-1) {
-        CancelCallback => {
+        CANCEL_CALLBACK => {
             output.Anonymous.Anonymous2 = MINIDUMP_CALLBACK_OUTPUT_0_1 {
                 CheckCancel: 1,
                 Cancel: i32::from(expired),
             };
         }
-        IoStartCallback if !expired => output.Anonymous.Status = S_FALSE,
-        IoWriteAllCallback if !expired => {
+        IO_START_CALLBACK if !expired => output.Anonymous.Status = S_FALSE,
+        IO_WRITE_ALL_CALLBACK if !expired => {
             // SAFETY: DbgHelp selected the Io member for this callback only.
             let data = unsafe { input.Anonymous.Io };
             let size = u64::from(data.BufferBytes);
@@ -222,11 +222,11 @@ unsafe extern "system" fn dump_callback(
             }
             output.Anonymous.Status = S_OK;
         }
-        IoFinishCallback if !expired => {
+        IO_FINISH_CALLBACK if !expired => {
             state.finished = true;
             output.Anonymous.Status = S_OK;
         }
-        IoStartCallback | IoWriteAllCallback | IoFinishCallback => return 0,
+        IO_START_CALLBACK | IO_WRITE_ALL_CALLBACK | IO_FINISH_CALLBACK => return 0,
         _ => {}
     }
     1
