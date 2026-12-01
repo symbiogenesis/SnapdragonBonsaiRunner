@@ -26,6 +26,8 @@ use std::time::Duration;
 )]
 mod native;
 
+#[cfg(all(feature = "crash-dump", target_arch = "aarch64"))]
+pub use native::debugger::{DebuggedToolExit, ToolAccessViolation, raise_debug_fixture_exception};
 pub use native::etw::{broker_trace_enabled, broker_trace_marker, with_broker_trace};
 
 #[cfg(feature = "quant-kernels")]
@@ -1604,7 +1606,7 @@ impl OwnedProcess {
     /// Rejects invalid paths, malformed arguments or environment entries, protected
     /// system/profile overrides, existing evidence files, or native launch failures.
     pub fn start_tool(spec: &ToolProcessSpec) -> io::Result<Self> {
-        Self::start_tool_inner(spec, native::ToolPriority::Inherited, None)
+        Self::start_tool_inner(spec, native::ToolPriority::Inherited, None, 0)
     }
 
     /// Owns a background startup tool tree at below-normal CPU priority.
@@ -1619,7 +1621,7 @@ impl OwnedProcess {
     /// Returns the same validation and launch failures as [`Self::start_tool`],
     /// including failure to establish the required Job priority limit.
     pub fn start_background_tool(spec: &ToolProcessSpec) -> io::Result<Self> {
-        Self::start_tool_inner(spec, native::ToolPriority::Background, None)
+        Self::start_tool_inner(spec, native::ToolPriority::Background, None, 0)
     }
 
     /// Starts a tool with explicit child-only environment removals.
@@ -1630,13 +1632,51 @@ impl OwnedProcess {
     /// # Errors
     /// Rejects invalid removals and every path, Job or creation failure from `start_tool`.
     pub fn start_tool_with_removed(spec: &ToolProcessSpec, removed: &[String]) -> io::Result<Self> {
-        Self::start_tool_inner(spec, native::ToolPriority::Inherited, Some(removed))
+        Self::start_tool_inner(spec, native::ToolPriority::Inherited, Some(removed), 0)
+    }
+
+    /// Runs a new Job-owned tool as the only debugged process.
+    ///
+    /// Captures a small user-mode dump on an unhandled access violation.
+    /// The caller must run this method in a separately supervised process.
+    /// The outer supervisor enforces the deadline even if a Windows dump call
+    /// blocks. This operation cannot attach to an existing process.
+    ///
+    /// # Errors
+    /// Reports failed launch, debug events, deadline and cleanup errors.
+    #[cfg(all(feature = "crash-dump", target_arch = "aarch64"))]
+    pub fn run_tool_with_crash_dump(
+        spec: &ToolProcessSpec,
+        destination: &Path,
+        deadline: std::time::Instant,
+        max_dump_bytes: u64,
+    ) -> io::Result<DebuggedToolExit> {
+        validate_path(destination)?;
+        if max_dump_bytes == 0 || deadline <= std::time::Instant::now() {
+            return Err(invalid(
+                "debugged tool requires a positive dump bound and active deadline",
+            ));
+        }
+        let process = Self::start_tool_inner(
+            spec,
+            native::ToolPriority::Inherited,
+            None,
+            native::debugger::CREATION_FLAGS,
+        )?;
+        let result = native::debugger::capture(&process.0, destination, deadline, max_dump_bytes);
+        process.stop(
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .min(Duration::from_secs(5)),
+        )?;
+        result
     }
 
     fn start_tool_inner(
         spec: &ToolProcessSpec,
         priority: native::ToolPriority,
         removed: Option<&[String]>,
+        extra_creation_flags: u32,
     ) -> io::Result<Self> {
         for path in [
             &spec.executable,
@@ -1657,7 +1697,14 @@ impl OwnedProcess {
             )?),
             None => native::tool_environment(&spec.environment)?,
         };
-        native::NativeProcess::start_tool(spec, command, environment.as_deref(), priority).map(Self)
+        native::NativeProcess::start_tool(
+            spec,
+            command,
+            environment.as_deref(),
+            priority,
+            extra_creation_flags,
+        )
+        .map(Self)
     }
 
     /// Creates evidence files, atomically assigns a suspended root, then resumes.

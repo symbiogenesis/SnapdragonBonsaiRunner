@@ -100,6 +100,8 @@ pub(super) mod containment;
 #[cfg(feature = "quant-kernels")]
 pub(super) mod conv_f32;
 pub(super) mod cpu;
+#[cfg(all(feature = "crash-dump", target_arch = "aarch64"))]
+pub(super) mod debugger;
 pub(super) mod devices;
 mod environment;
 pub(super) mod etw;
@@ -292,6 +294,7 @@ struct LaunchSpec<'a> {
     stderr: &'a Path,
     limits: Option<(usize, u32)>,
     priority_class: Option<u32>,
+    extra_creation_flags: u32,
     mitigation_profile: MitigationProfile,
 }
 
@@ -304,6 +307,7 @@ impl<'a> LaunchSpec<'a> {
             stderr: &spec.stderr,
             limits: Some((spec.memory_limit_bytes, spec.active_process_limit)),
             priority_class: None,
+            extra_creation_flags: 0,
             mitigation_profile,
         }
     }
@@ -742,6 +746,7 @@ impl NativeProcess {
         command: Vec<u16>,
         environment: Option<&[u16]>,
         priority: ToolPriority,
+        extra_creation_flags: u32,
     ) -> io::Result<Self> {
         Self::launch(
             &LaunchSpec {
@@ -754,6 +759,7 @@ impl NativeProcess {
                     ToolPriority::Inherited => None,
                     ToolPriority::Background => Some(BELOW_NORMAL_PRIORITY_CLASS),
                 },
+                extra_creation_flags,
                 mitigation_profile: MitigationProfile::Tool,
             },
             command,
@@ -841,7 +847,8 @@ impl NativeProcess {
                 CREATE_SUSPENDED
                     | EXTENDED_STARTUPINFO_PRESENT
                     | CREATE_NO_WINDOW
-                    | CREATE_UNICODE_ENVIRONMENT,
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | spec.extra_creation_flags,
                 environment.map_or(null(), |block| block.as_ptr().cast()),
                 directory.as_ptr(),
                 &raw const startup.StartupInfo,

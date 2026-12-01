@@ -412,6 +412,10 @@ fn native_operation(arguments: &[OsString]) -> Option<Result<String>> {
         "native-source-verify" => Some(native_source_inventory::run(arguments)),
         "native-acceptance-guard" => Some(native_acceptance_guard::run(arguments)),
         "native-regressions" => Some(checks::regressions(arguments)),
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        "hosted-ui-debug-worker" | "hosted-ui-debug-probe" => {
+            Some(checks::execute::run_ui_crash_worker(arguments))
+        }
         _ => None,
     }
 }
