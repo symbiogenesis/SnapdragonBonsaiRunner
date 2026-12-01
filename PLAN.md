@@ -1127,8 +1127,9 @@ schedule calibration after native daily-use acceptance.
   or a changed sampler. Freeze candidates before held-out review and use the
   owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
   outcomes and source-bound useful-answer latency/resources.
-- [ ] **U5 — Validate evaluation machinery independently of candidates.** For
-  additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
+- [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
+  the current paired creative scorer's compiled capture and denominator controls.
+  For additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
   truncated, reasoning-only and infrastructure-failure controls. Report fixed
   planned/completed/scored denominators and missing outcomes, and distinguish
   model failures, incomplete outputs and invalid infrastructure. For every
@@ -1656,6 +1657,7 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   new approved workload, verify the exact PQ2, PTQ1 and projector input paths,
   the existing output parent and the supervisor working directory. The prior
   0.3.15 trial produced no manifests and left the cause of path error 3 unknown.
+  Qualify the focused input/output path regression in the owning compiled lane.
   Bind each generated manifest to its existing whole-file identity before
   enabling the parallel path in the Bonsai 2.5 lock. Hosted CI,
   full-byte launch hashing verification across all cold/warm paths, and X1

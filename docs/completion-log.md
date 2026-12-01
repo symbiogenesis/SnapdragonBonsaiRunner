@@ -5,6 +5,39 @@ work and links to the acceptance contracts.
 
 ## 2026-11-30
 
+- Removed 18 open checklist entries. The broker lifecycle now has one owner in
+  A1, Find/sidebar and attachment cases live with their application gates,
+  and Prism Foundation cache and scheduling acceptance lives in R2. The
+  screening cases for cancellation, memory, speculation, streaming and receipts
+  remain with their owning qualifications. The same runtime items now own
+  conditional drafter sharing and delayed recurrent state.
+  [Remaining work](../PLAN.md)
+- Closed the draft undo design review. Inverse operations replaced full
+  snapshots, reducing the UTF-8 undo payload ceiling from 32 MiB to 1 MiB and
+  capping history at 64 groups. The existing 864-interleaving broker scheduler
+  control and integration cases covered the scoped Shuttle dependency review.
+  X1 editing, compiled scheduler and live cancellation acceptance remain open.
+  [Native editing](ui-architecture.md#candidate-native-improvements) ·
+  [Focused controls](validation.md#focused-local-checks)
+- Verified that the tagged v0.3.23 Runner source and the current checkout share
+  the same Prism 0.1.47 bundle lock. The historical linker-child identity is
+  recorded as unknown. The pinned Prism tree has no tracked C, C++ or CMake
+  implementation files. Runner's Rust queue binding and removal of the live
+  PTQ1 publisher collector are complete in source. Distributed package, hosted
+  ABI/geometry and independent numerical replay checks remain open.
+  [Distribution](releases.md) · [C++ retirement](cpp-retirement.md)
+- Retired the satisfied residual-projection release prerequisite and landed FFN
+  compaction source milestone. Consolidated exact-codec research and deferred
+  Prism API work under the existing contracts. The Gradient TTT low-return
+  decision remains in the screening record.
+  [Prism conformance](prism-upstream-tests.md) ·
+  [Screening research](research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
+- Added planned, completed, scored and missing counts to the paired creative
+  scorer, with malformed and incomplete capture controls. Chunk-manifest
+  diagnostics now name the input or output stage. The historical path error
+  remains undiagnosed and the selected Rust tests still need compiled verdicts.
+  [Creative review](daily-use-review.md) ·
+  [Mapping and startup](swift-memory.md#mapping-and-startup)
 - Retired the original Swift publisher's X2 thread screen, exact-candidate model
   smoke and UCRT release path. The candidate build and runner commands were
   retired, and native Bonsai 2.5 and prior verified releases own recovery. The
