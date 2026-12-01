@@ -207,10 +207,9 @@ separate profile. The source changes below retain the
 [cross-generation gates](#cross-generation-cpu-promotion), and surveyed screening source
 controls (`#22`, `#26`, `#28` alongside the preparation, attention and GDN candidates
 below) remain gated on compiled strict Release checks, fallback controls and matched X1/X2
-complete-request CI receipts. Deferred CPU kernel candidates (`#23`–`#25`, `#27`, `#29`)
-remain outside the active implementation queue until baseline attribution establishes an
-actionable hotspot and each path closes its exact arithmetic, tail/scale and benefit
-requirements. The `0.1.34` binary delivery (incorporating `0.1.31`/`0.1.32`) includes its source-bound helper
+complete-request CI receipts. The `#23` and `#24` performance screens require an
+attributed bottleneck and their own exact arithmetic, tail/scale and benefit
+controls. The `0.1.34` binary delivery (incorporating `0.1.31`/`0.1.32`) includes its source-bound helper
 implementations; it does not establish model parity, benefit or profile promotion. Changed
 helper registry APIs still require publication before dependent registry crates; binary
 delivery does not establish that separate publication.
@@ -233,6 +232,11 @@ Foundation acceptance and complete X1/X2 device qualification):
   once per KV head across all `G` query heads in both decode (`6:1` for Swift's
   24 query / 4 KV heads) and tiled prefill while preserving exact binary32/binary64
   rounding and reduction order.
+- **Consumer-layout attention probabilities (`#29`).** The implementation
+  emits binary16 probabilities in `[token][head]` order and uses KV-group-aligned
+  head and tile scheduling to balance tails. The owning
+  compiled and X1/X2 attention controls must verify the same FP16 boundary,
+  reduction order, parity and whole-request throughput.
 - **CPU kernels and scheduler updates included in pinned `0.1.34` (`75e1a69`, `f2efd9c`, `af6274d`, and Wave 5 NEON kernels; awaiting paired CI/device qualification):**
   - `75e1a69` (`NativeRowPool`): cache-line padded atomics, `SPIN_ITERATIONS = 32_768`,
     and Dekker sleep/wake skipping hot-path mutex/condvar syscalls.
@@ -249,6 +253,21 @@ Foundation acceptance and complete X1/X2 device qualification):
     `1,469.09 ms` (`10.21 tok/s`, `15` evals), total `5,010.70 ms`.
 
 ## CPU preparation candidates
+
+### Recurrent preparation and fused convolution
+
+The recurrent sibling source audit (`#25`, Prism `a308b7c`) found ordinary
+decode grouping QKV, gate, beta and alpha. State-only decode groups QKV, beta and
+alpha. Tiled prefill pairs QKV with gate and beta with alpha through `TileReuse`.
+Evaluate any newly identified consumer under the existing exact-input, basis,
+width and quantizer requirements.
+
+Prism `bf63af8` implements `#27` in pinned tiled prefill. The joined BF16
+alpha/beta preparation retains its arithmetic boundary. The fused causal
+three-tap convolution, SiLU and `ClampedL2` Q/K normalization retain exact
+unfused controls, including width and token tails and rejection of invalid
+results. The owning CPU acceptance still requires compiled fallback and
+production controls, actual-model parity and physical X1 measurements.
 
 ### Joined BF16 recurrent projections and four-bit KV lookup
 
