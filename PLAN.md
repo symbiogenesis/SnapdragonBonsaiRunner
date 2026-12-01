@@ -69,12 +69,14 @@ commands and evidence required to close them.
   and dependency/input mutation paths with fresh verdicts.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
-- [ ] Establish remote enforcement of basic sanity before updating `main`.
-  Stage a trusted exact-commit candidate check before activating required-check
-  rules, preserve reviewed direct-main promotion without routine pull requests,
-  and restrict session administration/check-issuer credentials. Local hooks alone
-  cannot enforce remote acceptance; the current repository has no active rules.
-  See the [concrete rule/process requirements](docs/evidence/ci-failure-audit.md#process-corrections-and-remaining-limits).
+- [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
+  the reviewed workflow and issuer, provision the isolated check App, and
+  prove a blocked and an allowed fast-forward before requiring the App's check.
+  Include actual Linux target/feature and Rustdoc mutations, Markdown inbound
+  links, the three-lock audit, Hexagon input routing, hosted Windows cold and
+  in-job toolchain reuse, native UI crash evidence and ASR worker controls.
+  Verify stale attempts and bases refuse promotion and the release reservation
+  survives an interruption. [Candidate admission](tools/ci/README.md#admit-a-candidate-before-updating-main)
 - [ ] Complete owning-lane compiler/analyzer and focused regression acceptance
   for centralized UI bounded reads, atomic settings publication and transcript
   insertion and popup shortcut ownership; speech synthesis object-only intake;

@@ -5,6 +5,14 @@ work and links to the acceptance contracts.
 
 ## 2026-11-30
 
+- Implemented the candidate check, fresh three-lock audit and promotion
+  reservation from the 100-run CI audit. The hook screens the immutable tip
+  for structural Markdown and reports local Linux coverage. Platform
+  boundaries, ASR worker containment, bounded hosted UI crash capture,
+  source-derived Hexagon reports and pinned Windows toolchain setup are in
+  source. The owner-operated candidate verdict, required GitHub App rule and
+  owning hosted checks remain open. [Candidate admission](../tools/ci/README.md#admit-a-candidate-before-updating-main) ·
+  [CI audit](evidence/ci-failure-audit.md#prevention-design)
 - The second fan-out reduced the open checklist from 246 to 229. It closed two
   CPU layout review entries covering ciot T2P, rten-gemm and KleidiAI and
   consolidated 15 overlapping entries. Revisit the layouts only for an

@@ -615,6 +615,50 @@ Require the owning Source checks and Foundation compiler, analyzer and selected
 regression verdicts for the [screening hardening controls](../../docs/validation.md#focused-local-checks)
 (`#8`, `#14`, `#45`–`#51`).
 
+## Admit a candidate before updating main
+
+Review and integrate the candidate locally first. Record the advertised
+remote main as the base and stage the exact candidate SHA under
+`refs/heads/candidates/<sha>`. The tracked hook checks staged refs without
+contacting hosted CI. With the candidate workflow already on trusted
+remote main, the owner dispatches it at that main ref.
+
+```powershell
+gh workflow run candidate-sanity.yml --ref main -f base=$base -f candidate=$candidate
+```
+
+The run checks out the trusted workflow base and the exact candidate
+separately. The reviewed impact policy selects portable Cargo compilation,
+Windows Rustdoc, full-tree Markdown and device-free Hexagon ledgers. The
+three-lock dependency audit always runs on the candidate. The verdict
+requires every selected job to succeed and verifies each deliberate skip.
+
+From a separately controlled, reviewed checker build, run the attester with
+an installation token for the dedicated GitHub App already present in
+`BONSAI_CANDIDATE_APP_TOKEN`. Give the App repository metadata, Actions read
+and Checks write access. Keep that token outside candidate jobs and their
+runner environments. The attester checks the completed run attempt, its
+authenticated GitHub job results and the current remote base, then posts
+`Runner candidate sanity` on the candidate. The audit must be at most one
+hour old at issuance and promotion.
+
+```powershell
+bonsai-ci candidate-attest --base $base --candidate $candidate --run-id $runId --app-id $appId
+git config --local bonsai.promotionCheckAppId $appId
+bonsai-ci promote-main --root . --base $base --candidate $candidate
+```
+
+First qualify a blocked and an accepted fast-forward on a controlled branch.
+Then enable a main-only ruleset requiring `Runner candidate sanity` from the
+expected App, with force updates and deletion disabled and no bypass of the
+required check. Restrict main writers separately to the owner-controlled
+publisher and apply the check rule to that publisher too. Use the same
+coordinator checkout for ordinary promotion and coordinated release. The
+local reservation is shared across its linked worktrees. The remote writer
+restriction is what gives that reservation authority across other clones.
+Exact main-push Foundation and Source checks still qualify a release.
+[GitHub ruleset options](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+
 ## Native acceptance admission
 
 The library and `native-acceptance-guard --json REQUEST` validate libtest
@@ -977,6 +1021,10 @@ share the original process/output bounds and cleanup reserve.
 The screen checks owned-language policy, parses changed PowerShell scripts,
 modules and data files without executing them, and checks workspace Rust formatting
 when Rust/build inputs or root/nested `rustfmt.toml` / `.rustfmt.toml` files change.
+Markdown edits, linter-policy edits and deleted paths select a full-tree
+Markdown check on the same immutable snapshot when rumdl 0.3.2 is available.
+The hook reports deferred full-tree coverage when the pinned tool is absent.
+The hosted candidate owns that verdict on every selected Markdown change.
 It also validates workflow startup and Actions syntax when YAML or action inputs
 change. Named cache-environment, cache-closure, CI orchestration, toolchain and
 source-routing controls exercise the selected candidate workflows and actions.
@@ -984,6 +1032,8 @@ Affected Rust packages (including embedded lock/asset inputs) also run Windows
 ARM64 Clippy across all targets (`--all-features` on standard crates and
 `rust-qualification` on `bonsai-speech-asr`) plus `aarch64-unknown-linux-gnu`
 Clippy across all targets on portable crates and `bonsai-ci` (`--no-default-features`).
+The hook reports local Linux coverage or a missing cross target. The hosted
+candidate compiles the actual planner and CPU-bundle contexts on Linux ARM64.
 Clippy runs before the selected Rust regressions link test executables. The local
 test commands omit PDB generation and retain the repository's remaining test
 profile settings. The guard reports stage and cumulative Cargo times as each

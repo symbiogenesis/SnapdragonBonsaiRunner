@@ -176,6 +176,20 @@ run. Follow the same recovery after a tracked push guard rejection that requires
 a source correction. With the reviewed source on `main`, preview a new Runner
 patch and reuse the published Prism crates from the previous operation.
 
+The coordinator records a durable main reservation for the prepared operation
+before promoting Runner. When candidate admission is configured, it stages
+the exact release SHA and reports when an owner-operated candidate verdict is
+needed. Obtain that verdict and resume the same named operation. Ordinary main
+promotion uses the same coordinator lock and waits for publication
+verification to clear the reservation. Other candidate refs can still be
+staged. [Candidate admission](../tools/ci/README.md#admit-a-candidate-before-updating-main)
+
+For an explicitly abandoned operation, use `-AbandonReservation` with its
+original name. The coordinator checks the prepared identity and the recorded
+or discoverable release run and refuses an active or unconfirmed dispatch.
+The command clears the reservation and preserves the original release state,
+tag and hosted run for recovery.
+
 ```powershell
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation runner-recovery -ReusePrismFrom release-2026-11
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation runner-recovery -Publish
