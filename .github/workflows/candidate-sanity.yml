@@ -1,0 +1,259 @@
+name: Candidate sanity
+run-name: Candidate sanity ${{ inputs.candidate }} from ${{ inputs.base }}
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Exact reviewed main commit containing this workflow
+        type: string
+        required: true
+      candidate:
+        description: Exact descendant commit already staged in this repository
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    name: Candidate plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      portable: ${{ steps.route.outputs.portable }}
+      rustdoc: ${{ steps.route.outputs.rustdoc }}
+      markdown: ${{ steps.route.outputs.markdown }}
+      hexagon: ${{ steps.route.outputs.hexagon }}
+      packages: ${{ steps.route.outputs.packages }}
+      linux: ${{ steps.route.outputs.linux }}
+      windows: ${{ steps.route.outputs.windows }}
+    steps:
+      - name: Require an exact same-repository main dispatch
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ inputs.base }}
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'symbiogenesis/SnapdragonBonsaiRunner' -or
+              $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_SHA -cne $env:BASE_SHA) {
+            throw 'Dispatch the candidate check on the exact reviewed main commit.'
+          }
+          if ($env:BASE_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or
+              $env:CANDIDATE_SHA -cnotmatch '\A[a-f0-9]{40}\z' -or
+              $env:BASE_SHA -ceq $env:CANDIDATE_SHA) {
+            throw 'Use distinct exact lowercase Git commit IDs for the base and candidate.'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
+          components: ''
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind and route the exact candidate
+        id: route
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          BASE_SHA: ${{ inputs.base }}
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Candidate-Policy
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml'
+          & cargo +nightly-2026-11-29 run --locked --manifest-path $manifest --package bonsai-ci -- candidate-plan --root $source --policy-root $env:GITHUB_WORKSPACE --base $env:BASE_SHA --candidate $env:CANDIDATE_SHA
+      - name: Check candidate workflow startup and syntax with reviewed policy
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & pwsh -NoLogo -NoProfile -File ./tools/ci/check_workflow_startup.ps1 -Root ./candidate
+          & pwsh -NoLogo -NoProfile -File ./tools/ci/check_workflow_syntax.ps1 -Root ./candidate
+  candidate-audit:
+    name: Candidate dependency audit
+    needs: plan
+    uses: $/.github/workflows/source-checks.yml
+    with:
+      audit-candidate: ${{ inputs.candidate }}
+      candidate-markdown: ${{ needs.plan.outputs.markdown == 'true' }}
+  portable:
+    name: Candidate Linux planner coverage
+    needs: plan
+    if: needs.plan.outputs.portable == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: ${{ needs.plan.outputs.linux }}
+          components: ''
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - name: Compile the actual Linux planner library and test contexts
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+          CANDIDATE_TOOLCHAIN: ${{ needs.plan.outputs.linux }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Candidate-Linux
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          $head = (& git -C $source rev-parse HEAD | Out-String).Trim()
+          if ($head -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
+          & cargo "+$env:CANDIDATE_TOOLCHAIN" test --locked --manifest-path (Join-Path $source 'Cargo.toml') --package bonsai-ci
+          $cpuBundle = Join-Path $env:GITHUB_WORKSPACE 'tools/cpu-bundle/test_cpu_bundle.ps1'
+          & pwsh -NoLogo -NoProfile -File $cpuBundle -Root $source -Toolchain $env:CANDIDATE_TOOLCHAIN -CompileOnly
+      - name: Check the candidate orchestration fixtures
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          $fixtures = @('test_foundation_handoff', 'test_device_concurrency', 'test_native_ci_cache', 'test_tools_cache_inputs', 'test_rust_toolchain')
+          foreach ($fixture in $fixtures) {
+            & pwsh -NoLogo -NoProfile -File (Join-Path $source "tools/ci/$fixture.ps1")
+          }
+  rustdoc:
+    name: Candidate Windows Rustdoc
+    needs: plan
+    if: needs.plan.outputs.rustdoc == 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: ${{ needs.plan.outputs.windows }}
+          components: ''
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - name: Document the affected crates in their Foundation feature contexts
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+          CANDIDATE_TOOLCHAIN: ${{ needs.plan.outputs.windows }}
+          CANDIDATE_PACKAGES: ${{ needs.plan.outputs.packages }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Candidate-Policy
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          if ((git -C $source rev-parse HEAD) -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
+          $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Candidate-Windows'
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml'
+          $bootstrap = @("+$env:CANDIDATE_TOOLCHAIN", 'run', '--locked', '--manifest-path', $manifest, '--package', 'bonsai-ci', '--')
+          $common = @('rust-check', '--root', $source, '--toolchain', $env:CANDIDATE_TOOLCHAIN, '--phase', 'doc', '--target', $target, '--timeout-seconds', '900')
+          $packages = @(ConvertFrom-Json -InputObject $env:CANDIDATE_PACKAGES)
+          if (!$packages.Count) { throw 'Selected Rustdoc without affected packages.' }
+          $standard = @($packages | Where-Object { $_ -cne 'bonsai-speech-asr' })
+          if ($standard.Count) {
+            & cargo @bootstrap @common --profile Foundation --packages-json (ConvertTo-Json -InputObject $standard -Compress) --evidence (Join-Path $env:RUNNER_TEMP 'Candidate-Rustdoc')
+          }
+          if ('bonsai-speech-asr' -cin $packages) {
+            & cargo @bootstrap @common --profile Native --package bonsai-speech-asr --evidence (Join-Path $env:RUNNER_TEMP 'Candidate-Rustdoc-ASR')
+          }
+  hexagon:
+    name: Candidate Hexagon ledgers
+    needs: plan
+    if: needs.plan.outputs.hexagon == 'true'
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+        with:
+          toolchain: ${{ needs.plan.outputs.windows }}
+          components: ''
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify traffic, operation-budget and resident ledgers in order
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+          CANDIDATE_TOOLCHAIN: ${{ needs.plan.outputs.windows }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          if ((git -C $source rev-parse HEAD) -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
+          $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Candidate-Hexagon'
+          & cargo "+$env:CANDIDATE_TOOLCHAIN" build --locked --release --target aarch64-pc-windows-msvc --target-dir $target --manifest-path (Join-Path $source 'Cargo.toml') --config (Join-Path $source '.cargo/config.toml') --package bonsai-tools --bin bonsai-tools
+          $env:BONSAI_TOOLS_PATH = Join-Path $target 'aarch64-pc-windows-msvc/release/bonsai-tools.exe'
+          & (Join-Path $source 'tools/hexagon/verify_operation_ledgers.ps1')
+  verdict:
+    name: Candidate verdict
+    if: always()
+    needs: [plan, candidate-audit, portable, rustdoc, hexagon]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected candidate check
+        shell: pwsh
+        env:
+          PLAN: ${{ needs.plan.result }}
+          AUDIT: ${{ needs.candidate-audit.result }}
+          PORTABLE_SELECTED: ${{ needs.plan.outputs.portable }}
+          PORTABLE: ${{ needs.portable.result }}
+          RUSTDOC_SELECTED: ${{ needs.plan.outputs.rustdoc }}
+          RUSTDOC: ${{ needs.rustdoc.result }}
+          HEXAGON_SELECTED: ${{ needs.plan.outputs.hexagon }}
+          HEXAGON: ${{ needs.hexagon.result }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ($env:PLAN -cne 'success' -or $env:AUDIT -cne 'success') {
+            throw "Candidate plan ($env:PLAN) and dependency audit ($env:AUDIT) must both succeed."
+          }
+          $verdicts = [ordered]@{
+            'Linux planner coverage' = "${env:PORTABLE_SELECTED}:${env:PORTABLE}"
+            'Windows Rustdoc' = "${env:RUSTDOC_SELECTED}:${env:RUSTDOC}"
+            'Hexagon ledgers' = "${env:HEXAGON_SELECTED}:${env:HEXAGON}"
+          }
+          foreach ($entry in $verdicts.GetEnumerator()) {
+            if ($entry.Value -cnotin @('true:success', 'false:skipped')) {
+              throw "$($entry.Key) selection and result disagree ($($entry.Value))."
+            }
+          }

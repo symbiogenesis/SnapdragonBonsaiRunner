@@ -25,10 +25,14 @@ fn require_checkout(root: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
-fn markdown_changed(plan: &impact::Plan) -> bool {
+fn markdown_changed(plan: &impact::Plan, present: impl Fn(&str) -> bool) -> bool {
     plan.full
         || plan.paths.iter().any(|path| {
-            path.eq_ignore_ascii_case(".rumdl.toml")
+            !present(path)
+                || matches!(
+                    Path::new(path).file_name().and_then(|name| name.to_str()),
+                    Some(".rumdl.toml" | ".gitignore" | ".markdownlintignore")
+                )
                 || path.as_str() == ".github/workflows/source-checks.yml"
                 || Path::new(path).extension().is_some_and(|extension| {
                     extension.eq_ignore_ascii_case("md")
@@ -68,7 +72,7 @@ pub(super) fn plan(arguments: &[OsString]) -> Result<String> {
     };
     let portable = group("candidate_portable")?;
     let hexagon = group("candidate_hexagon")?;
-    let markdown = markdown_changed(&selected);
+    let markdown = markdown_changed(&selected, |path| root.join(path).exists());
     let rustdoc = !selected.packages.is_empty();
     let packages = serde_json::to_string(&selected.packages).map_err(|error| error.to_string())?;
     let channel = impact::workspace::pinned_toolchain_channel(root)?;
@@ -99,11 +103,12 @@ mod tests {
         };
         for path in ["README.md", "docs/example.MARKDOWN", ".rumdl.toml"] {
             plan.paths = vec![path.into()];
-            assert!(markdown_changed(&plan), "{path}");
+            assert!(markdown_changed(&plan, |_| true), "{path}");
         }
         plan.paths = vec!["src/broker/src/lib.rs".into()];
-        assert!(!markdown_changed(&plan));
+        assert!(!markdown_changed(&plan, |_| true));
+        assert!(markdown_changed(&plan, |_| false));
         plan.full = true;
-        assert!(markdown_changed(&plan));
+        assert!(markdown_changed(&plan, |_| true));
     }
 }

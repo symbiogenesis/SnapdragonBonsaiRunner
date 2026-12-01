@@ -8,6 +8,8 @@ $changes = [ordered]@{
     baseline = @('initial.txt')
     empty = @()
     docs = @('docs/guide.md')
+    deleted_asset = @()
+    markdown_policy = @('.rumdl.toml', 'docs/.gitignore')
     source = @('src/broker/request.rs')
     workflow = @('.github/workflows/source-checks.yml')
     root_lock = @('Cargo.lock')
@@ -38,6 +40,7 @@ function Get-SourceTemplate {
             [void]$history.Append("commit refs/heads/$name`nmark :$mark`n")
             [void]$history.Append("committer Fixture <fixture@example.invalid> 1700000000 +0000`ndata 6`nchange`n")
             if ($mark -gt 1) { [void]$history.Append("from :1`n") }
+            if ($name -ceq 'deleted_asset') { [void]$history.Append("D initial.txt`n") }
             foreach ($path in $changes[$name]) {
                 [void]$history.Append("M 100644 inline $path`ndata 7`nchanged`n")
             }
@@ -84,10 +87,10 @@ function Import-SourceFixtureHistory([string]$Repository, [string]$Commands) {
     } finally { $process.Dispose() }
 }
 
-function Invoke-SourceSelection([string]$Event, [string]$Ref, [string]$Change = 'empty', [string]$Range = 'valid') {
+function Invoke-SourceSelection([string]$Event, [string]$Ref, [string]$Change = 'empty', [string]$Range = 'valid', [string]$AuditCandidate, [switch]$CandidateMarkdown) {
     $template = Get-SourceTemplate
     $scratch = New-CiScratch 'bonsai-source-selection-'
-    $names = @('EVENT_NAME', 'EVENT_REF', 'BASE_SHA', 'HEAD_SHA', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
+    $names = @('EVENT_NAME', 'EVENT_REF', 'BASE_SHA', 'HEAD_SHA', 'AUDIT_CANDIDATE', 'CANDIDATE_MARKDOWN', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
     $original = @{}; foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
     Push-Location $template.Repo
     try {
@@ -101,6 +104,8 @@ function Invoke-SourceSelection([string]$Event, [string]$Ref, [string]$Change = 
             $base = $template.Commits.base_only
         }
         $env:EVENT_NAME = $Event; $env:EVENT_REF = $Ref; $env:BASE_SHA = $base; $env:HEAD_SHA = $head
+        $env:AUDIT_CANDIDATE = $AuditCandidate
+        $env:CANDIDATE_MARKDOWN = $CandidateMarkdown.IsPresent.ToString().ToLowerInvariant()
         $env:GITHUB_OUTPUT = Join-Path $scratch 'output'; $env:GITHUB_STEP_SUMMARY = Join-Path $scratch 'summary'
         & $selector
         $summary = [IO.File]::ReadAllText($env:GITHUB_STEP_SUMMARY)
@@ -127,6 +132,15 @@ $cases = [ordered]@{
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main manifest_and_docs) $false $true $true
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main toolchain) $false $false $true
     }
+    full_tree_markdown_covers_removed_link_targets_and_policy = {
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main deleted_asset) $false $true $false
+        Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main markdown_policy) $false $true $false
+    }
+    candidate_runs_fresh_audit_and_optional_markdown = {
+        $candidate = 'a' * 40
+        Assert-SourceSelection (Invoke-SourceSelection workflow_dispatch refs/heads/main -AuditCandidate $candidate) $false $false $true
+        Assert-SourceSelection (Invoke-SourceSelection workflow_dispatch refs/heads/main -AuditCandidate $candidate -CandidateMarkdown) $false $true $true
+    }
     event_eligibility = {
         Assert-SourceSelection (Invoke-SourceSelection schedule refs/heads/main) $false $false $true
         Assert-SourceSelection (Invoke-SourceSelection workflow_dispatch refs/heads/main) $true $true $true
@@ -152,7 +166,7 @@ $cases = [ordered]@{
         $workflow = [IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml'))
 
         $audit = (Get-CiJobBlocks $workflow)['audit']
-        $commands = [regex]::Matches($audit, 'audit --file "\$GITHUB_WORKSPACE/([^\"]+)" --deny yanked')
+        $commands = [regex]::Matches($audit, 'audit --file "\$AUDIT_ROOT/([^\"]+)" --deny yanked')
         Assert-CiSet @($commands | ForEach-Object { $_.Groups[1].Value }) @('Cargo.lock', 'tools/hexagon/sdk-reader/Cargo.lock')
         Assert-Ci ($audit.Contains('        id: workspace-audit')) 'The first audit must expose its outcome.'
         Assert-Ci ($audit.Contains("        if: `${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}")) 'The independent audit must run after either workspace-audit result.'

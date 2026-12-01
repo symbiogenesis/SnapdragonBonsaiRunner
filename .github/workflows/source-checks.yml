@@ -7,6 +7,16 @@ on:
   schedule:
     - cron: '17 8 * * 1'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      audit-candidate:
+        description: Exact candidate commit for the reusable dependency audit
+        type: string
+        required: true
+      candidate-markdown:
+        description: Run full-tree Markdown checks for the candidate
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -40,6 +50,8 @@ jobs:
           EVENT_REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          AUDIT_CANDIDATE: ${{ inputs.audit-candidate }}
+          CANDIDATE_MARKDOWN: ${{ inputs.candidate-markdown }}
         run: |
           & ./tools/ci/select_source_checks.ps1
       - name: Check offline source, language, and workflow guards in parallel
@@ -86,13 +98,37 @@ jobs:
           echo 'aee61c993da36a5f09be2c77e6e4a1a22542a1b30ded4996bf8301c15dcf2b39  '"$RUNNER_TEMP/gh-actions-lock" | sha256sum --check --strict
           chmod 700 "$RUNNER_TEMP/gh-actions-lock"
       - name: Verify every workflow lock and upstream repository identity
+        if: inputs.audit-candidate == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: '"$RUNNER_TEMP/gh-actions-lock" --verify'
+      - name: Check out the candidate workflow pins as data
+        if: inputs.audit-candidate != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.audit-candidate }}
+          path: target/candidate-policy
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Verify every candidate workflow lock and upstream repository identity
+        if: inputs.audit-candidate != ''
+        working-directory: target/candidate-policy
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_REVISION: ${{ inputs.audit-candidate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse --verify HEAD) -cne $env:CANDIDATE_REVISION) {
+            throw 'Workflow pins checkout differs from the requested candidate.'
+          }
+          & (Join-Path $env:RUNNER_TEMP 'gh-actions-lock') --verify
   portable:
     needs: actions-lock
     if: >-
       always() && !cancelled()
+      && inputs.audit-candidate == ''
       && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
       && (needs.actions-lock.result != 'success' || needs.actions-lock.outputs.portable == 'true')
     concurrency:
@@ -242,7 +278,8 @@ jobs:
     needs: actions-lock
     if: >-
       always() && !cancelled()
-      && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+      && (inputs.candidate-markdown == true || (inputs.audit-candidate == ''
+          && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')))
       && (needs.actions-lock.result != 'success' || needs.actions-lock.outputs.markdown == 'true')
     concurrency:
       group: markdown-standards-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.run_id }}
@@ -262,6 +299,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.audit-candidate || '' }}
+      - name: Verify the candidate Markdown checkout
+        if: inputs.audit-candidate != ''
+        shell: pwsh
+        env:
+          CANDIDATE_REVISION: ${{ inputs.audit-candidate }}
+        run: |
+          if ((git rev-parse --verify HEAD) -cne $env:CANDIDATE_REVISION) {
+            throw 'Markdown checkout differs from the requested candidate.'
+          }
       - name: Reuse the pinned rumdl linter
         id: rumdl-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -291,13 +338,15 @@ jobs:
     needs: actions-lock
     if: >-
       always() && !cancelled() && github.ref == 'refs/heads/main'
-      && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && (inputs.audit-candidate != '' || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
       && (needs.actions-lock.result != 'success' || needs.actions-lock.outputs.audit == 'true')
     concurrency:
       group: dependency-audit-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'latest' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    env:
+      AUDIT_ROOT: ${{ inputs.audit-candidate != '' && format('{0}/target/audit-candidate', github.workspace) || github.workspace }}
     steps:
       - name: Reject an unsuccessful source-check preflight
         if: needs.actions-lock.result != 'success'
@@ -308,6 +357,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check out candidate dependency inputs without running their code
+        if: inputs.audit-candidate != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.audit-candidate }}
+          path: target/audit-candidate
+          persist-credentials: false
+          sparse-checkout: |
+            /Cargo.lock
+            /tools/hexagon/sdk-reader/Cargo.lock
+            /config/prism-inference.lock.json
+          sparse-checkout-cone-mode: false
+      - name: Verify the candidate dependency checkout
+        if: inputs.audit-candidate != ''
+        shell: pwsh
+        env:
+          CANDIDATE_REVISION: ${{ inputs.audit-candidate }}
+        run: |
+          $head = git -C $env:AUDIT_ROOT rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:CANDIDATE_REVISION) {
+            throw 'Dependency audit checkout differs from the requested candidate.'
+          }
+          foreach ($path in @('Cargo.lock', 'tools/hexagon/sdk-reader/Cargo.lock', 'config/prism-inference.lock.json')) {
+            $item = Get-Item -LiteralPath (Join-Path $env:AUDIT_ROOT $path) -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              throw "Expected an ordinary candidate dependency file at $path."
+            }
+          }
       - uses: $/.github/actions/rust-toolchain
         id: compiler
         with:
@@ -329,18 +406,18 @@ jobs:
         # Do not cache the advisory database or suppress off-target notices.
         # Known vulnerabilities and yanked packages fail; maintenance notices
         # remain visible for every platform represented by the lockfile.
-        run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$GITHUB_WORKSPACE/Cargo.lock" --deny yanked'
+        run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/Cargo.lock" --deny yanked'
       - name: Check the independent SDK reader lockfile against fresh advisories
         # A failed workspace audit must not conceal the independent lockfile's result.
         if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
         working-directory: ${{ runner.temp }}
-        run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$GITHUB_WORKSPACE/tools/hexagon/sdk-reader/Cargo.lock" --deny yanked'
+        run: '"$RUNNER_TEMP/cargo-audit/bin/cargo-audit" audit --file "$AUDIT_ROOT/tools/hexagon/sdk-reader/Cargo.lock" --deny yanked'
       - name: Select the source commit of the distributed Prism bundle
         id: prism-source
         if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}
         shell: pwsh
         run: |
-          $pin = Get-Content -LiteralPath config/prism-inference.lock.json -Raw | ConvertFrom-Json
+          $pin = Get-Content -LiteralPath (Join-Path $env:AUDIT_ROOT 'config/prism-inference.lock.json') -Raw | ConvertFrom-Json
           $repository = 'https://github.com/symbiogenesis/prism-inference'
           $revision = $pin.Source.Commit
           if ($revision -isnot [string] -or $revision -cnotmatch '^[0-9a-f]{40}$' -or $revision -cmatch '^0+$' `

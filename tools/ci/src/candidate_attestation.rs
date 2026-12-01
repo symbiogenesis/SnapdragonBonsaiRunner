@@ -131,12 +131,16 @@ fn verified_receipt<'a>(
     for (job, step) in [
         ("Candidate plan", "Bind and route the exact candidate"),
         (
+            "Candidate plan",
+            "Check candidate workflow startup and syntax with reviewed policy",
+        ),
+        (
             "Candidate verdict",
             "Require every selected candidate check",
         ),
         (
             SOURCE,
-            "Verify every workflow lock and upstream repository identity",
+            "Verify every candidate workflow lock and upstream repository identity",
         ),
         (AUDIT, "Verify the candidate dependency checkout"),
         (
@@ -445,9 +449,12 @@ mod tests {
                             audit["steps"][5]["conclusion"] = json!("skipped");
                         }
                         return Ok(json!({"total_count": 4, "jobs": [
-                            job(1, "Candidate plan", &["Bind and route the exact candidate"]),
+                            job(1, "Candidate plan", &[
+                                "Bind and route the exact candidate",
+                                "Check candidate workflow startup and syntax with reviewed policy",
+                            ]),
                             job(2, "Candidate verdict", &["Require every selected candidate check"]),
-                            job(3, SOURCE, &["Verify every workflow lock and upstream repository identity"]),
+                            job(3, SOURCE, &["Verify every candidate workflow lock and upstream repository identity"]),
                             audit
                         ]}));
                     }

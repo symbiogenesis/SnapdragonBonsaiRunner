@@ -183,9 +183,7 @@
         "tools/bonsai/tests/fixtures/hexagon-*.json",
         "config/hexagon-*.json",
         "docs/evidence/hexagon-swift-operation-ledger.json",
-        "docs/evidence/hexagon-k-tiling-and-reduction-audit.json",
-        "docs/evidence/hexagon-swift-traffic-ledger.json",
-        "docs/evidence/hexagon-resident-host-24000-ledger.json"
+        "docs/evidence/hexagon-k-tiling-and-reduction-audit.json"
       ]
     },
     "release": {
