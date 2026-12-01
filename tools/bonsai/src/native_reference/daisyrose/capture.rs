@@ -1,10 +1,13 @@
 //! Source-bound owner capture for the active PQ2 DaisyRose CPU control.
 
 use std::{
+    cell::Cell,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+
+use crate::native_acceptance_budget::utc_ticks;
 
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
 use bonsai_cpu_policy::{hardware::SnapdragonFamily, power};
@@ -17,6 +20,7 @@ use super::{
 };
 
 const BUDGET_SECONDS: u64 = 300;
+const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
 const ARM_EXECUTION_SECONDS: u64 = 55;
 const ARM_SUPERVISION_SECONDS: u64 = 68;
 const ARM_RESERVE_SECONDS: u64 = 70;
@@ -39,29 +43,51 @@ struct Request {
     row_workers: u8,
     workload_predeclared: bool,
     estimated_seconds: u64,
+    owner_started_tick: u64,
+    owner_started_utc: String,
+    owner_clock_frequency: u64,
+    owner_work_seconds: u64,
+    work_deadline_tick: Option<u64>,
 }
 
 struct Clock {
     frequency: u64,
     started: u64,
+    started_utc: u64,
     deadline: u64,
+    effective_deadline: Cell<u64>,
 }
 
 impl Clock {
-    fn start() -> crate::Result<Self> {
-        let (started, frequency) =
-            bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
+    fn from_owner(request: &Request) -> crate::Result<Self> {
+        let clock = Self::from_request(request)?;
+        clock.reserve(0)?;
+        Ok(clock)
+    }
+
+    fn from_request(request: &Request) -> crate::Result<Self> {
+        let frequency = request.owner_clock_frequency;
         require(
-            (1..=1_000_000_000_000).contains(&frequency),
-            "Invalid native clock frequency.",
+            (1..=1_000_000_000_000).contains(&frequency)
+                && (1..=900).contains(&request.owner_work_seconds),
+            "DaisyRose capture requires the original native clock frequency and owner allowance.",
         )?;
+        let started = request.owner_started_tick;
+        let started_utc = utc_ticks(&request.owner_started_utc)?;
         let deadline = started
-            .checked_add(BUDGET_SECONDS * frequency)
-            .ok_or("DaisyRose capture deadline overflowed.")?;
+            .checked_add(request.owner_work_seconds.min(BUDGET_SECONDS) * frequency)
+            .ok_or("DaisyRose capture deadline overflowed.")?
+            .min(request.work_deadline_tick.unwrap_or(u64::MAX));
+        require(
+            deadline > started && request.estimated_seconds <= (deadline - started) / frequency,
+            "The predeclared estimate must fit the original DaisyRose allowance.",
+        )?;
         Ok(Self {
             frequency,
             started,
+            started_utc,
             deadline,
+            effective_deadline: Cell::new(deadline),
         })
     }
 
@@ -69,12 +95,35 @@ impl Clock {
         let (now, frequency) =
             bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
         require(
-            frequency == self.frequency
-                && now >= self.started
-                && self.deadline.saturating_sub(now) > seconds * self.frequency,
-            "Original DaisyRose allowance cannot fit the remaining fixed work.",
+            frequency == self.frequency,
+            "The original DaisyRose native clock frequency differs.",
         )?;
+        self.observe(now, utc_ticks(&bonsai_windows_process::utc_now())?, seconds)?;
         Ok(now)
+    }
+
+    fn observe(&self, now: u64, now_utc: u64, reserve: u64) -> crate::Result<()> {
+        let monotonic_elapsed = now
+            .checked_sub(self.started)
+            .ok_or("The original DaisyRose monotonic start is in the future.")?;
+        let wall_elapsed = now_utc
+            .checked_sub(self.started_utc)
+            .ok_or("The original DaisyRose UTC start is in the future.")?;
+        let wall_elapsed =
+            (u128::from(wall_elapsed) * u128::from(self.frequency)).div_ceil(UTC_TICKS_PER_SECOND);
+        let charged = u128::from(monotonic_elapsed).max(wall_elapsed);
+        let allowance = u128::from(self.deadline - self.started);
+        let remaining =
+            u64::try_from(allowance.saturating_sub(charged)).map_err(|error| error.to_string())?;
+        let deadline = self
+            .effective_deadline
+            .get()
+            .min(now.saturating_add(remaining));
+        self.effective_deadline.set(deadline);
+        require(
+            deadline.saturating_sub(now) > reserve * self.frequency,
+            "Original DaisyRose allowance cannot fit the remaining fixed work.",
+        )
     }
 
     fn verify(&self, path: &Path, bytes: u64, hash: &str) -> crate::Result<VerifiedFile> {
@@ -141,7 +190,7 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
             && is_lower_hex(&request.capture_tools_sha256, 64),
         "Select the predeclared native DaisyRose CPU capture and reviewed checker producer.",
     )?;
-    let clock = Clock::start()?;
+    let clock = Clock::from_owner(&request)?;
     let before = crate::host_cpu::power_snapshot();
     let root = &request.evidence_directory;
     let setup = bonsai_artifacts::validate_external_path(root)
@@ -156,8 +205,10 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
     let output = root.join("owner.json");
     let mut report = json!({
         "schemaVersion": 1, "status": "running", "fixedWork": FIXED_WORK,
-        "budgetSeconds": BUDGET_SECONDS, "estimatedSeconds": request.estimated_seconds,
-        "clockFrequency": clock.frequency, "startedTick": clock.started, "deadlineTick": clock.deadline,
+        "maximumBudgetSeconds": BUDGET_SECONDS, "estimatedSeconds": request.estimated_seconds,
+        "ownerWorkSeconds": request.owner_work_seconds, "inheritedDeadlineTick": request.work_deadline_tick,
+        "clockFrequency": clock.frequency, "startedTick": clock.started,
+        "startedUtc": request.owner_started_utc, "deadlineTick": clock.deadline,
         "captureRunnerRevision": request.capture_runner_revision, "captureToolsSha256": request.capture_tools_sha256,
         "backend": request.backend, "rowWorkers": request.row_workers, "token": TOKEN, "kvCache": "f16",
         "powerBefore": before, "powerAfter": power::unknown_snapshot(), "arms": [],
@@ -169,6 +220,7 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         .and_then(|()| capture(&request, &clock, &mut report))
         .and_then(|()| clock.reserve(2).map(|_| ()));
     report["powerAfter"] = crate::host_cpu::power_snapshot();
+    report["effectiveDeadlineTick"] = json!(clock.effective_deadline.get());
     report["powerConditions"] =
         power::compare_endpoints(&report["powerBefore"], &report["powerAfter"]);
     report["armPowerConditions"] = power::compare_samples(
@@ -291,6 +343,7 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
             &request.evidence_directory.join("owner.json"),
             report,
         )?;
+        clock.reserve(remaining * ARM_RESERVE_SECONDS + RETENTION_RESERVE_SECONDS)?;
         let result = crate::completion::run_before_tick(
             json!({
                 "schemaVersion": 1, "executable": executable, "arguments": arguments,
@@ -368,4 +421,53 @@ fn retain_capture(path: &Path) -> crate::Result<Option<usize>> {
         fs::remove_file(path).map_err(|error| error.to_string())?;
     }
     Ok(Some(bytes.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daisyrose_owner_clock_caps_and_charges_original_deadlines() -> crate::Result<()> {
+        let mut request: Request = serde_json::from_value(json!({
+            "operation": "daisyrose-cpu-capture", "evidenceDirectory": "evidence",
+            "captureTools": "tools", "captureToolsSha256": "hash", "captureRunnerRevision": "revision",
+            "modelPath": "model", "adapterPath": "adapter", "backend": "neon", "rowWorkers": 4,
+            "workloadPredeclared": true, "estimatedSeconds": 275,
+            "ownerStartedTick": 100, "ownerStartedUtc": "2026-11-30T18:30:00.0000000Z",
+            "ownerClockFrequency": 1000, "ownerWorkSeconds": 900,
+        })).map_err(|error| error.to_string())?;
+        assert_eq!(Clock::from_request(&request)?.deadline, 300_100);
+
+        request.owner_work_seconds = 290;
+        assert_eq!(Clock::from_request(&request)?.deadline, 290_100);
+        request.work_deadline_tick = Some(280_100);
+        let clock = Clock::from_request(&request)?;
+        assert_eq!(clock.deadline, 280_100);
+
+        // Five seconds of wall time and one second of monotonic time consume
+        // five seconds. A later adjustment cannot extend that deadline.
+        clock.observe(1_100, clock.started_utc + 50_000_000, 274)?;
+        assert_eq!(clock.effective_deadline.get(), 276_100);
+        clock.observe(2_100, clock.started_utc + 20_000_000, 273)?;
+        assert_eq!(clock.effective_deadline.get(), 276_100);
+
+        let clock = Clock::from_request(&request)?;
+        clock.observe(2_100, clock.started_utc + 10_000_000, 277)?;
+        assert_eq!(clock.effective_deadline.get(), 280_100);
+
+        let clock = Clock::from_request(&request)?;
+        assert!(clock.observe(99, clock.started_utc, 0).is_err());
+        assert!(clock.observe(100, clock.started_utc - 1, 0).is_err());
+        assert!(
+            clock
+                .observe(100, clock.started_utc + 2_799_999_999, 0)
+                .is_err()
+        );
+        assert!(clock.observe(100, clock.started_utc, 0).is_err());
+
+        request.work_deadline_tick = Some(275_099);
+        assert!(Clock::from_request(&request).is_err());
+        Ok(())
+    }
 }
