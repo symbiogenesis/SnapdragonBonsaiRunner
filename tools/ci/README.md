@@ -566,7 +566,7 @@ Release prerequisite/rerun admission, production-only lanes and same-run tool
 reuse; unrestricted main-push verdicts with unchanged scoped selection;
 immutable outgoing-tip push checks; public-input writer/identity handoff; and
 narrow projection dependency builds. Local focused checks leave hosted gates
-pending, including the historical linker-child identity that was not retained.
+pending. The audit records the historical linker-child identity as unknown.
 
 Qualify the final snapshot-config regression and complete push adapter, preparation
 receipt/invalidation, packaged-shell and historical-tip/output-bound controls

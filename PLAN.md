@@ -70,7 +70,6 @@ commands and evidence required to close them.
   and dependency/input mutation paths with fresh verdicts.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
-  Keep the missing historical linker-child identity explicit.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check
   rules, preserve reviewed direct-main promotion without routine pull requests,
@@ -105,12 +104,9 @@ commands and evidence required to close them.
   exact Prism crates run, Runner registry pins and exact-source Windows release.
   Exercise resumption after a partial crates.io upload and an existing release
   run without creating replacement publications.
-- [ ] Qualify Prism's Foundation scheduling and source-package/Hexagon caches
-  on matching hosted images, preserving complete correctness, mutation, packaging
-  and independent ABI/SDK obligations.
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  Bind the exact [runtime lock](config/prism-inference.lock.json) and
-  [distributed package](docs/releases.md) to the Runner source.
+  Verify that the [distributed Runner package](docs/releases.md) uses the
+  exact [runtime lock](config/prism-inference.lock.json) from its Runner source.
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
@@ -474,6 +470,9 @@ commands and evidence required to close them.
 - [ ] **R2 — Qualify settled Prism source.** Complete pinned-compiler Foundation
   checks for all 12 crates: strict Release Clippy/rustdoc, tests, builds and
   public-reference intake/lifetime controls under [Prism conformance](docs/prism-upstream-tests.md).
+  Verify Foundation scheduling and source-package/Hexagon caches on matching
+  hosted images, preserving complete correctness, input mutation, packaging
+  and independent ABI/SDK obligations.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
