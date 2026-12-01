@@ -152,6 +152,11 @@ shrinkage**:
      `thinkingTokens`, `hit4096Truncation`, `detect_repetition_loop`
      (`loopDetected`), `DrG2Evidence` (`outputPath`), and optional
      `responsesOutputPath`.
+     Each scored text pair records whether both arms returned a final answer
+     and stopped. A length limit, missing answer or unconfirmed stop makes the
+     capture incomplete and fails scoring. The deliberately bounded zero-scale
+     identity control remains a digest comparison. Verified archival evidence
+     can be replayed with its original schema-1 fields.
    - **Blinded owner review (`dr-g2-blind-packet` / `dr-g2-apply-reviews`):**
      `dr-g2-blind-packet` (`blindConfig`: `responsesPath`, `blindKeyPath`,
      optional `blindSalt`) hashes `dr-g2-blind-v1` + `contractSha256` +
