@@ -313,7 +313,7 @@ fn configuration_for_family(
             Some("--cpu-family") if cpu_family.is_none() => {
                 cpu_family = Some(next_str(
                     &mut args,
-                    client::CpuFamily::from_cli,
+                    CpuFamily::from_cli,
                     "CPU family must be x1 or x2.",
                 )?);
             }
