@@ -17,6 +17,10 @@ use super::super::release_prerequisites::{
 use super::{capture, read_optional, write_state};
 use crate::Result;
 
+#[path = "runtime_pin.rs"]
+mod runtime_pin;
+pub(super) use runtime_pin::{runtime_source_revision, verify_prism_runtime};
+
 const PRISM_REPOSITORY: &str = "symbiogenesis/prism-inference";
 const EVENT: &str = "workflow_dispatch";
 const READBACK_ATTEMPTS: usize = 12;
@@ -63,13 +67,7 @@ impl DispatchResponse {
 
 impl Workflow<'_> {
     fn api<T: DeserializeOwned>(&self, route: &str) -> Result<T> {
-        let endpoint = format!("repos/{}/{route}", self.repository);
-        let output = capture(
-            self.root,
-            "gh",
-            &["api", "--hostname", "github.com", &endpoint],
-        )?;
-        serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))
+        api(self.root, self.repository, route)
     }
 
     fn require_main(&self) -> Result<()> {
@@ -255,6 +253,12 @@ impl Workflow<'_> {
     }
 }
 
+fn api<T: DeserializeOwned>(root: &Path, repository: &str, route: &str) -> Result<T> {
+    let endpoint = format!("repos/{repository}/{route}");
+    let output = capture(root, "gh", &["api", "--hostname", "github.com", &endpoint])?;
+    serde_json::from_str(&output).map_err(|error| format!("GitHub {route}: {error}"))
+}
+
 fn http_status(error: &str) -> Option<u16> {
     let (_, status) = error
         .lines()
@@ -307,28 +311,12 @@ struct Asset<'a> {
 
 impl Release<'_> {
     fn require_tag(&self) -> Result<()> {
-        let reference: Value = self.workflow.api(&format!("git/ref/tags/{}", self.tag))?;
-        if reference["ref"] != format!("refs/tags/{}", self.tag) {
-            return Err("GitHub returned a different Runner tag.".into());
-        }
-        let mut object = reference["object"].clone();
-        for _ in 0..8 {
-            match (object["type"].as_str(), object["sha"].as_str()) {
-                (Some("commit"), Some(sha)) if sha == self.workflow.revision => return Ok(()),
-                (Some("tag"), Some(sha)) if is_lower_hex(sha, 40) => {
-                    let annotated: Value = self.workflow.api(&format!("git/tags/{sha}"))?;
-                    if annotated["sha"] != sha {
-                        break;
-                    }
-                    object = annotated["object"].clone();
-                }
-                _ => break,
-            }
-        }
-        Err(format!(
-            "Runner tag {} does not identify {}.",
-            self.tag, self.workflow.revision
-        ))
+        require_release_tag(
+            self.workflow.root,
+            self.workflow.repository,
+            &self.tag,
+            self.workflow.revision,
+        )
     }
 
     fn wait_for_prerequisites(&self) -> Result<()> {
@@ -587,6 +575,30 @@ impl Release<'_> {
         self.require_tag()?;
         self.verify_published(&release, Some(id))
     }
+}
+
+fn require_release_tag(root: &Path, repository: &str, tag: &str, revision: &str) -> Result<()> {
+    let reference: Value = api(root, repository, &format!("git/ref/tags/{tag}"))?;
+    if reference["ref"] != format!("refs/tags/{tag}") {
+        return Err(format!("GitHub returned a different {repository} tag."));
+    }
+    let mut object = reference["object"].clone();
+    for _ in 0..8 {
+        match (object["type"].as_str(), object["sha"].as_str()) {
+            (Some("commit"), Some(sha)) if sha == revision => return Ok(()),
+            (Some("tag"), Some(sha)) if is_lower_hex(sha, 40) => {
+                let annotated: Value = api(root, repository, &format!("git/tags/{sha}"))?;
+                if annotated["sha"] != sha {
+                    break;
+                }
+                object = annotated["object"].clone();
+            }
+            _ => break,
+        }
+    }
+    Err(format!(
+        "{repository} tag {tag} does not identify {revision}."
+    ))
 }
 
 fn is_lower_hex(text: &str, length: usize) -> bool {
