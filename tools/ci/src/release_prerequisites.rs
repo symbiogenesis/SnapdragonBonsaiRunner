@@ -19,7 +19,7 @@ struct Repository {
 #[derive(Deserialize)]
 pub(super) struct Run {
     pub(super) id: u64,
-    run_attempt: u64,
+    pub(super) run_attempt: u64,
     path: String,
     head_sha: String,
     head_branch: String,
@@ -96,7 +96,7 @@ struct Step {
 }
 
 #[derive(Deserialize)]
-struct Job {
+pub(super) struct Job {
     id: u64,
     run_id: u64,
     run_attempt: u64,
@@ -104,6 +104,7 @@ struct Job {
     name: String,
     status: String,
     conclusion: Option<String>,
+    pub(super) completed_at: Option<String>,
     steps: Vec<Step>,
 }
 
@@ -155,7 +156,7 @@ fn latest_run(value: Value, workflow: &str, revision: &str) -> Result<Run> {
     Ok(run)
 }
 
-fn named_job<'a>(jobs: &'a [Job], name: &str) -> Result<&'a Job> {
+pub(super) fn named_job<'a>(jobs: &'a [Job], name: &str) -> Result<&'a Job> {
     let mut matches = jobs.iter().filter(|job| job.name == name);
     match (matches.next(), matches.next()) {
         (Some(job), None) => Ok(job),
@@ -185,7 +186,7 @@ fn require_job_step(job: &Job, required_step: &str) -> Result<()> {
     Ok(())
 }
 
-fn require_job(jobs: &[Job], name: &str, required_step: &str) -> Result<()> {
+pub(super) fn require_job(jobs: &[Job], name: &str, required_step: &str) -> Result<()> {
     require_job_step(named_job(jobs, name)?, required_step)
 }
 
@@ -195,13 +196,11 @@ pub(super) fn main_push_route(workflow: &str, revision: &str) -> String {
     )
 }
 
-pub(super) fn check_workflow(
-    workflow: &str,
+pub(super) fn read_attempt_jobs(
+    run: &Run,
     revision: &str,
     fetch: &mut impl FnMut(&str) -> Result<Value>,
-) -> Result<String> {
-    let runs_route = main_push_route(workflow, revision);
-    let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
+) -> Result<Vec<Job>> {
     let mut jobs = Vec::new();
     let mut identities = BTreeSet::new();
     for page in 1..=10 {
@@ -231,35 +230,45 @@ pub(super) fn check_workflow(
             jobs.push(job);
         }
         if jobs.len() == response.total_count {
-            match workflow {
-                "foundation.yml" => {
-                    require_job(&jobs, "changes", "Select affected crates and app groups")?;
-                    require_job(
-                        &jobs,
-                        "foundation",
-                        "Require every selected Foundation test group",
-                    )?;
-                }
-                "source-checks.yml" => require_job(
-                    &jobs,
-                    "actions-lock",
-                    "Verify every workflow lock and upstream repository identity",
-                )?,
-                _ => return Err("Unknown release prerequisite workflow.".into()),
-            }
-            // A rerun can start while its previous attempt's jobs are read.
-            // Recheck the newest attempt before accepting those jobs.
-            let current = latest_run(fetch(&runs_route)?, workflow, revision)?;
-            if current.id != run.id || current.run_attempt != run.run_attempt {
-                return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
-            }
-            return Ok(run.summary(workflow));
+            return Ok(jobs);
         }
         if jobs.len() > response.total_count {
             return Err("Inconsistent prerequisite job pagination.".into());
         }
     }
     Err("Prerequisite job inventory exceeds supported pagination.".into())
+}
+
+pub(super) fn check_workflow(
+    workflow: &str,
+    revision: &str,
+    fetch: &mut impl FnMut(&str) -> Result<Value>,
+) -> Result<String> {
+    let runs_route = main_push_route(workflow, revision);
+    let run = latest_run(fetch(&runs_route)?, workflow, revision)?;
+    let jobs = read_attempt_jobs(&run, revision, fetch)?;
+    match workflow {
+        "foundation.yml" => {
+            require_job(&jobs, "changes", "Select affected crates and app groups")?;
+            require_job(
+                &jobs,
+                "foundation",
+                "Require every selected Foundation test group",
+            )?;
+        }
+        "source-checks.yml" => require_job(
+            &jobs,
+            "actions-lock",
+            "Verify every workflow lock and upstream repository identity",
+        )?,
+        _ => return Err("Unknown release prerequisite workflow.".into()),
+    }
+    // A rerun can start while its previous attempt's jobs are read.
+    let current = latest_run(fetch(&runs_route)?, workflow, revision)?;
+    if current.id != run.id || current.run_attempt != run.run_attempt {
+        return Err("Prerequisite attempt changed during validation; Release must be started after checks settle.".into());
+    }
+    Ok(run.summary(workflow))
 }
 
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
