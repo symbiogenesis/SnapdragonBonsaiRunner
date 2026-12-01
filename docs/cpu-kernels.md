@@ -4,8 +4,8 @@ Baseline NEON supports PQ2, odd-group PQ2 and PTQ1 with scalar reference/fallbac
 The target profiles are native Windows ARM64 on Snapdragon X Elite (X1) and
 Snapdragon X2 Elite Extreme (X2). Portable/scalar and feature-disabled controls
 run on native ARM64 as part of target-profile acceptance.
-This guide owns arithmetic, dispatch, qualification and the
-[X2 thread screen](#x2-cpu-thread-screen). Synthetic parity qualifies neither
+This guide owns arithmetic, dispatch and qualification, and records the
+[historical X2 thread screen](#x2-cpu-thread-screen). Synthetic parity qualifies neither
 whole-model parity nor device speedup. Runner's active
 [release lock](../config/prism-inference.lock.json) pins Prism 0.1.34 at
 `c64c9648f85ac4c99ff8d57f709871b31e785370`; later source candidates retain separate identities. The fixed CPU
@@ -47,8 +47,9 @@ and complete device-profile changes retain their own qualification gates.
 The [native CPU bundle lane](../tools/cpu-bundle/README.md) fixes Prism 0.1.23
 versus 0.1.25, FP16 KV, adapter 1.3 and four workers. It does not qualify the active
 runtime, K4/V4 default or individual optimizations. The
-[X2 thread screen](#x2-cpu-thread-screen) instead compares publisher `4/4` and
-`6/6` thread budgets. Neither supplies a qualified CPU performance result.
+[historical X2 thread screen](#x2-cpu-thread-screen) compared publisher `4/4` and
+`6/6` thread budgets. Current CPU performance uses
+[source-bound comparisons](#current-source-comparison-admission).
 
 ### CPU worker wait comparison
 
@@ -976,17 +977,19 @@ mixed-device contention are part of a profile's declared scope.
 
 ## X2 CPU thread screen
 
-The screen targets native Windows ARM64 on X2 Elite Extreme. Capture current
-CPU/kernel/features, topology, driver and power identities for each workload;
-stored inventory snapshots do not establish current conditions or kernel eligibility.
-Native ISA semantics live in [capability contracts](hardware-capabilities.md).
+This historical protocol records the original publisher screen on native
+Windows ARM64 X2 Elite Extreme. Its executable capture and workflow examples
+refer to the producing revision. Current native Bonsai CPU acceptance follows
+the [current-source comparison contract](#current-source-comparison-admission).
+The model-free planner is still available. Native ISA semantics live in
+[capability contracts](hardware-capabilities.md).
 
 The retired manual `x2-cpu-evaluation.yml` workflow prepared exact maintenance
-tools on hosted ARM64 CI. Its default `run_device: false` performs no owner-device execution.
-The optional device job requires settled `main`, a native ARM64 owner runner with the single-run
-label `x2-cpu-<run_id>` and the shared model-capture concurrency group. Register that runner as
-ephemeral only for the reviewed run; a persistent generic runner could accept old queued jobs.
-Performance execution remains [CI-only](validation.md).
+tools on hosted ARM64 CI. Its default `run_device: false` performed no owner-device
+execution. The optional device job required settled `main`, an ephemeral native
+ARM64 owner runner with the single-run label `x2-cpu-<run_id>` and the shared
+model-capture concurrency group. Performance execution remains
+[CI-only](validation.md).
 
 ### Controls and cost
 
