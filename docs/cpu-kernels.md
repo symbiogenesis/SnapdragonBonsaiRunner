@@ -4,8 +4,8 @@ Baseline NEON supports PQ2, odd-group PQ2 and PTQ1 with scalar reference/fallbac
 The target profiles are native Windows ARM64 on Snapdragon X Elite (X1) and
 Snapdragon X2 Elite Extreme (X2). Portable/scalar and feature-disabled controls
 run on native ARM64 as part of target-profile acceptance.
-This guide owns arithmetic, dispatch, qualification and the
-[X2 thread screen](#x2-cpu-thread-screen). Synthetic parity qualifies neither
+This guide owns arithmetic, dispatch and qualification, and records the
+[historical X2 thread screen](#x2-cpu-thread-screen). Synthetic parity qualifies neither
 whole-model parity nor device speedup. Runner's active
 [release lock](../config/prism-inference.lock.json) pins Prism 0.1.34 at
 `c64c9648f85ac4c99ff8d57f709871b31e785370`; later source candidates retain separate identities. The fixed CPU
@@ -47,8 +47,9 @@ and complete device-profile changes retain their own qualification gates.
 The [native CPU bundle lane](../tools/cpu-bundle/README.md) fixes Prism 0.1.23
 versus 0.1.25, FP16 KV, adapter 1.3 and four workers. It does not qualify the active
 runtime, K4/V4 default or individual optimizations. The
-[X2 thread screen](#x2-cpu-thread-screen) instead compares publisher `4/4` and
-`6/6` thread budgets. Neither supplies a qualified CPU performance result.
+[historical X2 thread screen](#x2-cpu-thread-screen) compared publisher `4/4` and
+`6/6` thread budgets. Current CPU performance uses
+[source-bound comparisons](#current-source-comparison-admission).
 
 ### CPU worker wait comparison
 
@@ -207,10 +208,9 @@ separate profile. The source changes below retain the
 [cross-generation gates](#cross-generation-cpu-promotion), and surveyed screening source
 controls (`#22`, `#26`, `#28` alongside the preparation, attention and GDN candidates
 below) remain gated on compiled strict Release checks, fallback controls and matched X1/X2
-complete-request CI receipts. Deferred CPU kernel candidates (`#23`–`#25`, `#27`, `#29`)
-remain outside the active implementation queue until baseline attribution establishes an
-actionable hotspot and each path closes its exact arithmetic, tail/scale and benefit
-requirements. The `0.1.34` binary delivery (incorporating `0.1.31`/`0.1.32`) includes its source-bound helper
+complete-request CI receipts. The `#23` and `#24` performance screens require an
+attributed bottleneck and their own exact arithmetic, tail/scale and benefit
+controls. The `0.1.34` binary delivery (incorporating `0.1.31`/`0.1.32`) includes its source-bound helper
 implementations; it does not establish model parity, benefit or profile promotion. Changed
 helper registry APIs still require publication before dependent registry crates; binary
 delivery does not establish that separate publication.
@@ -233,6 +233,11 @@ Foundation acceptance and complete X1/X2 device qualification):
   once per KV head across all `G` query heads in both decode (`6:1` for Swift's
   24 query / 4 KV heads) and tiled prefill while preserving exact binary32/binary64
   rounding and reduction order.
+- **Consumer-layout attention probabilities (`#29`).** The implementation
+  emits binary16 probabilities in `[token][head]` order and uses KV-group-aligned
+  head and tile scheduling to balance tails. The owning
+  compiled and X1/X2 attention controls must verify the same FP16 boundary,
+  reduction order, parity and whole-request throughput.
 - **CPU kernels and scheduler updates included in pinned `0.1.34` (`75e1a69`, `f2efd9c`, `af6274d`, and Wave 5 NEON kernels; awaiting paired CI/device qualification):**
   - `75e1a69` (`NativeRowPool`): cache-line padded atomics, `SPIN_ITERATIONS = 32_768`,
     and Dekker sleep/wake skipping hot-path mutex/condvar syscalls.
@@ -249,6 +254,21 @@ Foundation acceptance and complete X1/X2 device qualification):
     `1,469.09 ms` (`10.21 tok/s`, `15` evals), total `5,010.70 ms`.
 
 ## CPU preparation candidates
+
+### Recurrent preparation and fused convolution
+
+The recurrent sibling source audit (`#25`, Prism `a308b7c`) found ordinary
+decode grouping QKV, gate, beta and alpha. State-only decode groups QKV, beta and
+alpha. Tiled prefill pairs QKV with gate and beta with alpha through `TileReuse`.
+Evaluate any newly identified consumer under the existing exact-input, basis,
+width and quantizer requirements.
+
+Prism `bf63af8` implements `#27` in pinned tiled prefill. The joined BF16
+alpha/beta preparation retains its arithmetic boundary. The fused causal
+three-tap convolution, SiLU and `ClampedL2` Q/K normalization retain exact
+unfused controls, including width and token tails and rejection of invalid
+results. The owning CPU acceptance still requires compiled fallback and
+production controls, actual-model parity and physical X1 measurements.
 
 ### Joined BF16 recurrent projections and four-bit KV lookup
 
@@ -986,17 +1006,19 @@ mixed-device contention are part of a profile's declared scope.
 
 ## X2 CPU thread screen
 
-The screen targets native Windows ARM64 on X2 Elite Extreme. Capture current
-CPU/kernel/features, topology, driver and power identities for each workload;
-stored inventory snapshots do not establish current conditions or kernel eligibility.
-Native ISA semantics live in [capability contracts](hardware-capabilities.md).
+This historical protocol records the original publisher screen on native
+Windows ARM64 X2 Elite Extreme. Its executable capture and workflow examples
+refer to the producing revision. Current native Bonsai CPU acceptance follows
+the [current-source comparison contract](#current-source-comparison-admission).
+The model-free planner is still available. Native ISA semantics live in
+[capability contracts](hardware-capabilities.md).
 
 The retired manual `x2-cpu-evaluation.yml` workflow prepared exact maintenance
-tools on hosted ARM64 CI. Its default `run_device: false` performs no owner-device execution.
-The optional device job requires settled `main`, a native ARM64 owner runner with the single-run
-label `x2-cpu-<run_id>` and the shared model-capture concurrency group. Register that runner as
-ephemeral only for the reviewed run; a persistent generic runner could accept old queued jobs.
-Performance execution remains [CI-only](validation.md).
+tools on hosted ARM64 CI. Its default `run_device: false` performed no owner-device
+execution. The optional device job required settled `main`, an ephemeral native
+ARM64 owner runner with the single-run label `x2-cpu-<run_id>` and the shared
+model-capture concurrency group. Performance execution remains
+[CI-only](validation.md).
 
 ### Controls and cost
 
