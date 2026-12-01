@@ -160,3 +160,367 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
     fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     result
 }
+
+fn push_gguf_str(buf: &mut Vec<u8>, text: &str) -> crate::Result<()> {
+    let len = u64::try_from(text.len()).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
+fn push_gguf_kv_header(buf: &mut Vec<u8>, key: &str, kind: u32) -> crate::Result<()> {
+    push_gguf_str(buf, key)?;
+    buf.extend_from_slice(&kind.to_le_bytes());
+    Ok(())
+}
+
+fn build_synthetic_base_gguf(bad_sign: bool, inverse_on_target: bool) -> crate::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    let targets = [
+        ("blk.3.ffn_down.weight", [16_u64, 8]),
+        ("blk.3.attn_q.weight", [8, 12]),
+        ("blk.3.attn_k.weight", [8, 4]),
+        ("blk.3.attn_v.weight", [8, 4]),
+        ("blk.3.attn_output.weight", [8, 8]),
+        ("token_embd.weight", [8, 16]),
+    ];
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3_u32.to_le_bytes());
+    buf.extend_from_slice(
+        &u64::try_from(targets.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    );
+    buf.extend_from_slice(&11_u64.to_le_bytes());
+
+    // 1. general.architecture
+    push_gguf_kv_header(&mut buf, "general.architecture", 8)?;
+    push_gguf_str(&mut buf, "qwen35")?;
+    // 2. Large tokenizer array (> 65_536) to prove streaming skip works without allocation.
+    push_gguf_kv_header(&mut buf, "tokenizer.ggml.tokens", 9)?;
+    buf.extend_from_slice(&8_u32.to_le_bytes());
+    buf.extend_from_slice(&70_000_u64.to_le_bytes());
+    for _ in 0..70_000 {
+        push_gguf_str(&mut buf, "x")?;
+    }
+    // 3..11 prism.hadamard.*
+    push_gguf_kv_header(&mut buf, "prism.hadamard.version", 4)?;
+    buf.extend_from_slice(&1_u32.to_le_bytes());
+    push_gguf_kv_header(&mut buf, "prism.hadamard.block_size", 4)?;
+    buf.extend_from_slice(&4_u32.to_le_bytes());
+    push_gguf_kv_header(&mut buf, "prism.hadamard.transform", 8)?;
+    push_gguf_str(&mut buf, "normalized-sylvester-walsh-hadamard")?;
+    push_gguf_kv_header(&mut buf, "prism.hadamard.axis", 8)?;
+    push_gguf_str(&mut buf, "input-last-dimension")?;
+    push_gguf_kv_header(&mut buf, "prism.hadamard.sign_mode", 8)?;
+    push_gguf_str(&mut buf, "explicit")?;
+    push_gguf_kv_header(&mut buf, "prism.hadamard.sign_widths", 9)?;
+    buf.extend_from_slice(&4_u32.to_le_bytes());
+    buf.extend_from_slice(&2_u64.to_le_bytes());
+    buf.extend_from_slice(&8_u32.to_le_bytes());
+    buf.extend_from_slice(&16_u32.to_le_bytes());
+    push_gguf_kv_header(&mut buf, "prism.hadamard.sign_values", 9)?;
+    buf.extend_from_slice(&1_u32.to_le_bytes());
+    buf.extend_from_slice(&24_u64.to_le_bytes());
+    for i in 0..24 {
+        let sign: i8 = if bad_sign && i == 3 {
+            0
+        } else if i % 2 == 0 {
+            1
+        } else {
+            -1
+        };
+        buf.push(sign.to_le_bytes()[0]);
+    }
+    push_gguf_kv_header(&mut buf, "prism.hadamard.weight_names", 9)?;
+    buf.extend_from_slice(&8_u32.to_le_bytes());
+    buf.extend_from_slice(&5_u64.to_le_bytes());
+    for (name, _) in &targets[..5] {
+        push_gguf_str(&mut buf, name)?;
+    }
+    push_gguf_kv_header(&mut buf, "prism.hadamard.inverse_weight_names", 9)?;
+    buf.extend_from_slice(&8_u32.to_le_bytes());
+    buf.extend_from_slice(&1_u64.to_le_bytes());
+    push_gguf_str(
+        &mut buf,
+        if inverse_on_target {
+            "blk.3.attn_output.weight"
+        } else {
+            "token_embd.weight"
+        },
+    )?;
+
+    for (idx, (name, dims)) in targets.iter().enumerate() {
+        push_gguf_str(&mut buf, name)?;
+        buf.extend_from_slice(&2_u32.to_le_bytes());
+        buf.extend_from_slice(&dims[0].to_le_bytes());
+        buf.extend_from_slice(&dims[1].to_le_bytes());
+        buf.extend_from_slice(&0_u32.to_le_bytes());
+        let off = u64::try_from(idx * 32).map_err(|e| e.to_string())?;
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+    let aligned = buf
+        .len()
+        .checked_next_multiple_of(32)
+        .ok_or("Alignment overflow")?;
+    buf.resize(aligned + 256, 0);
+    Ok(buf)
+}
+
+fn build_synthetic_adapter_gguf(wrong_dim: bool, extra_ssm: bool) -> crate::Result<Vec<u8>> {
+    let mut specs = vec![
+        ("blk.3.ffn_down.weight", 16_usize, 8_usize),
+        ("blk.3.attn_q.weight", 8, 12),
+        ("blk.3.attn_k.weight", 8, 4),
+        ("blk.3.attn_v.weight", 8, 4),
+        ("blk.3.attn_output.weight", 8, 8),
+    ];
+    if extra_ssm {
+        specs.push(("blk.0.ssm_out.weight", 8, 8));
+    }
+    let rank = 2_usize;
+    let mut tensors = Vec::new();
+    for (idx, (name, in_f, out_f)) in specs.iter().enumerate() {
+        let a_in = if wrong_dim && idx == 0 {
+            in_f + 1
+        } else {
+            *in_f
+        };
+        let mut a_bytes = Vec::with_capacity(rank * *in_f * 2);
+        for elem in 0..(rank * *in_f) {
+            let bits: u16 = match elem % 3 {
+                0 => 0x3c00, // 1.0
+                1 => 0xb800, // -0.5
+                _ => 0x3400, // 0.25
+            };
+            a_bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+        let mut b_bytes = Vec::with_capacity(*out_f * rank * 2);
+        for elem in 0..(*out_f * rank) {
+            let bits: u16 = if elem % 2 == 0 { 0x3800 } else { 0xbc00 };
+            b_bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+        tensors.push((format!("{name}.lora_a"), [a_in, rank], a_bytes));
+        tensors.push((format!("{name}.lora_b"), [rank, *out_f], b_bytes));
+    }
+
+    let mut header = Vec::new();
+    header.extend_from_slice(b"GGUF");
+    header.extend_from_slice(&3_u32.to_le_bytes());
+    header.extend_from_slice(
+        &u64::try_from(tensors.len())
+            .map_err(|e| e.to_string())?
+            .to_le_bytes(),
+    );
+    header.extend_from_slice(&7_u64.to_le_bytes());
+
+    push_gguf_kv_header(&mut header, "general.architecture", 8)?;
+    push_gguf_str(&mut header, "qwen35")?;
+    push_gguf_kv_header(&mut header, "general.type", 8)?;
+    push_gguf_str(&mut header, "adapter")?;
+    push_gguf_kv_header(&mut header, "adapter.type", 8)?;
+    push_gguf_str(&mut header, "lora")?;
+    push_gguf_kv_header(&mut header, "adapter.lora.alpha", 6)?;
+    header.extend_from_slice(&16.0_f32.to_le_bytes());
+    push_gguf_kv_header(&mut header, "adapter.lora_alpha", 6)?;
+    header.extend_from_slice(&16.0_f32.to_le_bytes());
+    push_gguf_kv_header(&mut header, "general.alignment", 4)?;
+    header.extend_from_slice(&32_u32.to_le_bytes());
+    push_gguf_kv_header(&mut header, "bonsai.composition.method", 8)?;
+    push_gguf_str(&mut header, "test-spectral-v1")?;
+
+    let mut offset = 0_usize;
+    for (name, dims, payload) in &tensors {
+        push_gguf_str(&mut header, name)?;
+        header.extend_from_slice(&2_u32.to_le_bytes());
+        header.extend_from_slice(
+            &u64::try_from(dims[0])
+                .map_err(|e| e.to_string())?
+                .to_le_bytes(),
+        );
+        header.extend_from_slice(
+            &u64::try_from(dims[1])
+                .map_err(|e| e.to_string())?
+                .to_le_bytes(),
+        );
+        header.extend_from_slice(&1_u32.to_le_bytes()); // F16
+        header.extend_from_slice(
+            &u64::try_from(offset)
+                .map_err(|e| e.to_string())?
+                .to_le_bytes(),
+        );
+        offset += payload
+            .len()
+            .checked_next_multiple_of(32)
+            .ok_or("Alignment overflow")?;
+    }
+    let header_len = header
+        .len()
+        .checked_next_multiple_of(32)
+        .ok_or("Header alignment overflow")?;
+    header.resize(header_len, 0);
+    for (_, _, payload) in &tensors {
+        header.extend_from_slice(payload);
+        let padded = header
+            .len()
+            .checked_next_multiple_of(32)
+            .ok_or("Payload alignment overflow")?;
+        header.resize(padded, 0);
+    }
+    Ok(header)
+}
+
+#[test]
+fn daisyrose_writer_basis_verifies_hadamard_signs_and_rejects_violations() -> crate::Result<()> {
+    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-DaisyRoseBasis")?;
+    let base_bytes = build_synthetic_base_gguf(false, false)?;
+    let adapter_bytes = build_synthetic_adapter_gguf(false, false)?;
+    let base_path = scratch.join("base.gguf");
+    let adapter_path = scratch.join("adapter.gguf");
+    write(&base_path, &base_bytes)?;
+    write(&adapter_path, &adapter_bytes)?;
+
+    let lock = super::basis::LockSpec {
+        model_bytes: u64::try_from(base_bytes.len()).map_err(|e| e.to_string())?,
+        model_sha256: sha256(&base_bytes),
+        adapter_bytes: u64::try_from(adapter_bytes.len()).map_err(|e| e.to_string())?,
+        adapter_sha256: sha256(&adapter_bytes),
+        adapter_max_rank: 2,
+        configured_scale: 1.0,
+        configured_scale_bits: "3f800000".to_owned(),
+        targets: vec![
+            super::basis::TargetExpectation {
+                name: "blk.3.ffn_down.weight".into(),
+                family: "ffn_down",
+                in_features: 16,
+                out_features: 8,
+            },
+            super::basis::TargetExpectation {
+                name: "blk.3.attn_q.weight".into(),
+                family: "attn_q",
+                in_features: 8,
+                out_features: 12,
+            },
+            super::basis::TargetExpectation {
+                name: "blk.3.attn_k.weight".into(),
+                family: "attn_k",
+                in_features: 8,
+                out_features: 4,
+            },
+            super::basis::TargetExpectation {
+                name: "blk.3.attn_v.weight".into(),
+                family: "attn_v",
+                in_features: 8,
+                out_features: 4,
+            },
+            super::basis::TargetExpectation {
+                name: "blk.3.attn_output.weight".into(),
+                family: "attn_output",
+                in_features: 8,
+                out_features: 8,
+            },
+        ],
+    };
+
+    let report = super::basis::verify_with_contract(&base_path, &adapter_path, &lock)?;
+    assert_eq!(report["status"], "passed-static-writer-basis-check");
+    assert_eq!(report["staticBasisAndLineageVerified"], true);
+    assert_eq!(report["writerBasisQualified"], false);
+    assert_eq!(report["livePrismRuntimeParityQualified"], false);
+    assert_eq!(report["donorTensorProvenanceVerified"], false);
+    assert_eq!(report["defaultMayChange"], false);
+    assert_eq!(report["adapterLineage"]["method"], "test-spectral-v1");
+    let families = report["families"]
+        .as_array()
+        .ok_or("Expected families array")?;
+    assert_eq!(families.len(), 5);
+    for fam in families {
+        assert_eq!(fam["passed"], true);
+        assert_eq!(fam["zeroScaleBitExact"], true);
+        assert_eq!(fam["hadamardInputFoldedCount"], 1);
+        assert!(
+            fam["maxBasisRoundtripError"]
+                .as_f64()
+                .is_some_and(|e| e < 1e-12)
+        );
+    }
+
+    // Bad sign value in base GGUF must fail.
+    let bad_sign_bytes = build_synthetic_base_gguf(true, false)?;
+    let bad_sign_path = scratch.join("bad-sign.gguf");
+    write(&bad_sign_path, &bad_sign_bytes)?;
+    let mut bad_lock = super::basis::LockSpec {
+        model_bytes: u64::try_from(bad_sign_bytes.len()).map_err(|e| e.to_string())?,
+        model_sha256: sha256(&bad_sign_bytes),
+        adapter_bytes: lock.adapter_bytes,
+        adapter_sha256: lock.adapter_sha256.clone(),
+        adapter_max_rank: lock.adapter_max_rank,
+        configured_scale: lock.configured_scale,
+        configured_scale_bits: lock.configured_scale_bits.clone(),
+        targets: vec![super::basis::TargetExpectation {
+            name: "blk.3.ffn_down.weight".into(),
+            family: "ffn_down",
+            in_features: 16,
+            out_features: 8,
+        }],
+    };
+    assert!(super::basis::verify_with_contract(&bad_sign_path, &adapter_path, &bad_lock).is_err());
+
+    // Inverse Hadamard output on a target must fail.
+    let inv_bytes = build_synthetic_base_gguf(false, true)?;
+    let inv_path = scratch.join("inv.gguf");
+    write(&inv_path, &inv_bytes)?;
+    bad_lock.model_bytes = u64::try_from(inv_bytes.len()).map_err(|e| e.to_string())?;
+    bad_lock.model_sha256 = sha256(&inv_bytes);
+    bad_lock.targets = vec![super::basis::TargetExpectation {
+        name: "blk.3.attn_output.weight".into(),
+        family: "attn_output",
+        in_features: 8,
+        out_features: 8,
+    }];
+    assert!(super::basis::verify_with_contract(&inv_path, &adapter_path, &bad_lock).is_err());
+
+    // Wrong adapter dimension must fail.
+    let bad_dim_adapter = build_synthetic_adapter_gguf(true, false)?;
+    let bad_dim_path = scratch.join("bad-dim.gguf");
+    write(&bad_dim_path, &bad_dim_adapter)?;
+    let bad_dim_lock = super::basis::LockSpec {
+        model_bytes: lock.model_bytes,
+        model_sha256: lock.model_sha256.clone(),
+        adapter_bytes: u64::try_from(bad_dim_adapter.len()).map_err(|e| e.to_string())?,
+        adapter_sha256: sha256(&bad_dim_adapter),
+        adapter_max_rank: 2,
+        configured_scale: 1.0,
+        configured_scale_bits: "3f800000".to_owned(),
+        targets: vec![super::basis::TargetExpectation {
+            name: "blk.3.ffn_down.weight".into(),
+            family: "ffn_down",
+            in_features: 16,
+            out_features: 8,
+        }],
+    };
+    assert!(super::basis::verify_with_contract(&base_path, &bad_dim_path, &bad_dim_lock).is_err());
+
+    // Extra forbidden ssm_out tensor in adapter must fail.
+    let ssm_adapter = build_synthetic_adapter_gguf(false, true)?;
+    let ssm_path = scratch.join("ssm-adapter.gguf");
+    write(&ssm_path, &ssm_adapter)?;
+    let ssm_lock = super::basis::LockSpec {
+        model_bytes: lock.model_bytes,
+        model_sha256: lock.model_sha256.clone(),
+        adapter_bytes: u64::try_from(ssm_adapter.len()).map_err(|e| e.to_string())?,
+        adapter_sha256: sha256(&ssm_adapter),
+        adapter_max_rank: 2,
+        configured_scale: 1.0,
+        configured_scale_bits: "3f800000".to_owned(),
+        targets: vec![super::basis::TargetExpectation {
+            name: "blk.3.ffn_down.weight".into(),
+            family: "ffn_down",
+            in_features: 16,
+            out_features: 8,
+        }],
+    };
+    assert!(super::basis::verify_with_contract(&base_path, &ssm_path, &ssm_lock).is_err());
+
+    Ok(())
+}

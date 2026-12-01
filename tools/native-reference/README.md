@@ -186,6 +186,17 @@ inverse output transforms, record the boundary at which Prism consumes the
 LoRA input and adds its output. The one-token replay can show a nonzero
 behavioral effect. It leaves independent writer-basis qualification false.
 
+`bonsai-tools native-reference --request ABSOLUTE_JSON_PATH` accepts
+`operation: "daisyrose-writer-basis"` with absolute `modelPath` and `adapterPath`
+(and optional fresh `output`) to verify the locked PQ2 base and DaisyRose GGUF
+digests, parse the base model's `prism.hadamard.*` contract and 128 target
+shapes, extract `bonsai.composition.*` lineage, verify zero-scale identity and
+finiteness across all five NPU-friendly families on deterministic probes, and
+check Hadamard/sign input-basis orthogonality without executing inference. It
+leaves `writerBasisQualified`, `livePrismRuntimeParityQualified`, and
+`donorTensorProvenanceVerified` false pending live Prism runtime and donor
+controls.
+
 ## Public authoring reconstruction
 
 The [public reference contract](../../docs/adapter-public-reference.md) owns the

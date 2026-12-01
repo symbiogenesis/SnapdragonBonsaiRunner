@@ -7,8 +7,13 @@ use serde_json::{Value, json};
 use super::{decode, directory, integer, inventory, native, path, read, read_match, require, text};
 use crate::identity::{is_lower_hex, sha256};
 
+mod basis;
 #[cfg(windows)]
 pub(in crate::native_reference) mod capture;
+
+pub(super) fn writer_basis(request: &Value) -> crate::Result<Value> {
+    basis::verify(request)
+}
 
 const TOKEN: u64 = 248_045;
 const VOCABULARY: u64 = 248_320;

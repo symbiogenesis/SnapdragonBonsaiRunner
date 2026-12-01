@@ -341,6 +341,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         .transpose()?;
     let report = match text(request, "operation")? {
         "daisyrose-compare" => daisyrose::compare(request)?,
+        "daisyrose-writer-basis" => daisyrose::writer_basis(request)?,
         "native-compare" => native::compare(request)?,
         "row-compare" => row::compare(request)?,
         "native-components" => native::components(
