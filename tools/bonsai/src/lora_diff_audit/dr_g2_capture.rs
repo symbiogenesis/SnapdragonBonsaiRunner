@@ -75,6 +75,8 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) orca_adapter_path: Option<PathBuf>,
     pub(super) candidate_adapter_path: PathBuf,
     #[serde(default)]
+    pub(super) candidate_adapter_sha256: Option<String>,
+    #[serde(default)]
     pub(super) base_model: Option<BaseModelProfile>,
     pub(super) selected_scale: f64,
     #[serde(default)]
@@ -239,6 +241,15 @@ pub(super) fn validate_capture_request(
         .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
     {
         return Err("captureConfig.serverSha256 must be a lowercase SHA-256 digest.".into());
+    }
+    if config
+        .candidate_adapter_sha256
+        .as_ref()
+        .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err(
+            "captureConfig.candidateAdapterSha256 must be a lowercase SHA-256 digest.".into(),
+        );
     }
     let scale_grid = resolve_scale_grid(config.scale_grid.as_ref())?;
     if !config.selected_scale.is_finite()
@@ -2340,6 +2351,7 @@ mod tests {
             model_path: PathBuf::from(r"C:\Dummy\model.gguf"),
             orca_adapter_path: Some(PathBuf::from(r"C:\Dummy\orca.gguf")),
             candidate_adapter_path: PathBuf::from(r"C:\Dummy\daisyrose.gguf"),
+            candidate_adapter_sha256: None,
             base_model: Some(BaseModelProfile::SwiftPq2),
             selected_scale: 0.5,
             scale_grid: Some(vec![0.0, 0.25, 0.5, 1.0]),
@@ -2427,6 +2439,13 @@ mod tests {
         assert!(error.contains("captureConfig.serverSha256"));
 
         config.server_sha256 = Some("ab".repeat(32));
+        config.candidate_adapter_sha256 = Some("bad".into());
+        let request = dummy_request_with_config(config.clone(), out_path.clone());
+        let error = validate_capture_request(&request, &config, &out_path)
+            .expect_err("capture must reject a malformed adapter digest");
+        assert!(error.contains("captureConfig.candidateAdapterSha256"));
+
+        config.candidate_adapter_sha256 = Some("cd".repeat(32));
         let request = dummy_request_with_config(config.clone(), out_path.clone());
         validate_capture_request(&request, &config, &out_path)?;
         let candidate = CandidateAdapterMeta {

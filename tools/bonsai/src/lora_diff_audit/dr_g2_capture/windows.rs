@@ -69,7 +69,7 @@ fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCa
     let verification = verify_lora_gguf(
         &config.candidate_adapter_path,
         &VerifyPolicy {
-            expected_sha256: None,
+            expected_sha256: config.candidate_adapter_sha256.clone(),
             expected_envelope: None,
             require_npu_friendly: false,
             require_no_grouped_ssm: true,

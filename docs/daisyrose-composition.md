@@ -610,11 +610,12 @@ Predeclare a single 900-second aggregate ceiling for that fixed workload. The
 for generation, with 78 seconds for intake, startup, prefill, transport and
 sealing and 30 seconds for cleanup and retention. Admit the run only after a
 source-bound prebuilt capture helper can enforce that window from intake through
-teardown and report resource use, power and cleanup. Record the helper, base,
-adapter and runtime hashes, aggregate and per-arm AC, charge and battery saver,
-and per-arm process memory. Incomplete or length-capped scored answers leave this
-screen unqualified. Report the short-answer profile and its limits independently
-of the historical timing and quality results.
+teardown and report resource use, power and cleanup. Supply `serverSha256` and
+`candidateAdapterSha256` from the locks. Record the helper, base, adapter and
+runtime hashes, aggregate and per-arm AC, charge and battery saver, and process
+and Job peaks for the absent and loaded servers. Incomplete or length-capped
+scored answers leave this screen unqualified. Report the short-answer profile
+and its limits independently of the historical timing and quality results.
 
 ### Packaged DR-C2 qualification
 
@@ -624,9 +625,9 @@ the package, model, adapter and runtime hashes and effective startup options.
 Check clean-install standalone PQ2, local verified attachment at scale `1.0`,
 loaded `0.0`, and the disabled path. Use the conversation's DaisyRose scale
 control and the launcher's `--no-daisyrose-lora` option for these cases. Check
-that an absent or corrupt local-only
-adapter permits standalone PQ2 and an explicitly requested corrupt adapter
-fails. Repair the local bytes and verify the new owner attaches the exact adapter.
+that an absent or corrupt local-only adapter permits standalone PQ2 and an
+explicitly requested corrupt adapter fails. Repair the local bytes and verify
+the new owner attaches the exact adapter.
 Use [the portable package contract](chat-packages.md) for package identity and
 lifecycle. Collect independent, matched-power X1/X2 complete-request throughput,
 memory and quality under the [owner device rules](../AGENTS.md#owner-device-execution-budgets).
