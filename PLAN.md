@@ -1015,20 +1015,18 @@ derivation and held-out evidence.
 
 - [ ] **M1 — Qualify memory-selected context.** Test paired context/memory child
   arguments, unknown/insufficient/changing RAM, prelaunch admission, Job pressure
-  teardown, Retry and UI capacity reporting under the
-  [memory contract](docs/swift-memory.md#memory-selected-serving-context).
+  teardown and Retry. Verify exact-release runtime/tokenizer identity,
+  capability/readiness, UI capacity and untrimmed prompt/reply/template admission
+  under the [memory contract](docs/swift-memory.md#memory-selected-serving-context).
 - [ ] **M2 — Qualify cache-aware accounting and staged 64K/128K windows.** Cover
   selected-cache process/state/checkpoint bounds, native sequential scratch,
   two-cache rollback, full-state restore, adapters, cancellation, quality,
-  resources and complete-request latency.
+  resources and complete-request latency. Preflight the feasibility of each
+  staged or larger-window capture before selecting it.
 - [ ] **M3 — Qualify the scoped 262,144-token K4/V4 profile.** Test complete
   checkpoints, edited/divergent/reused histories, adapter changes, Stop/Retry,
   resource peaks, ingestion latency and held-out long-range quality. Keep generic
   allocation and FP16 bounds separate.
-- [ ] Synchronize runtime/tokenizer, broker admission, capability/readiness and
-  UI reporting through exact-source releases; count prompt, reply and template
-  reserve without silent trimming. Preflight workload feasibility before selecting
-  larger-window captures.
 - [ ] Deliver K4/V3 only after a compatible reviewed release opens its separate
   exact-source gate; qualify held-out retrieval, instructions and creative
   continuation at the selected capacities, including adapter effects.
