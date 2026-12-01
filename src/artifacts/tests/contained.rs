@@ -65,7 +65,9 @@ fn host_verification_denies_nested_ancestor_rename_and_delete_until_drop() -> io
     for ancestor in [&models, &revision] {
         assert!(fs::rename(ancestor, ancestor.with_extension("moved")).is_err());
         assert_eq!(
-            delete_access(ancestor).unwrap_err().raw_os_error(),
+            delete_access(ancestor)
+                .err()
+                .and_then(|error| error.raw_os_error()),
             Some(ERROR_SHARING_VIOLATION)
         );
     }
