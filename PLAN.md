@@ -592,45 +592,12 @@ commands and evidence required to close them.
   packets, matching provider identities and the original owner clock/power scope.
   Keep `ProductionQualified: false` until this acceptance is complete.
 - [ ] **S3 — Qualify speech & kernel Tier 2 performance, memory, and reliability lifts.**
-  Source implementations and unit parity controls have landed across
-  `bonsai-windows-process`, `bonsai-audio`, `bonsai-chat`, `bonsai-speech-tts`,
-  `bonsai-speech-asr`, and sibling `prism-inference` (updating `ARITHMETIC_IDENTITY`
-  while keeping `#![forbid(unsafe_code)]` on `speech-tts`/`speech-asr` crate roots
-  by isolating `unsafe` intrinsics and Win32 FFI inside `bonsai-windows-process`),
-  covering: checked ARM64 `DOTPROD`/`I8MM` kernels (`Q8_0 × Q8_0`, `Q4_K × Q8_K`,
-  `Q6_K × Q8_K`, 8-row `Q4_K` load-time repack, and direct 8-lane `kquants::dot`);
-  verified-handle read-only GGUF `MapViewOfFile` + `PrefetchVirtualMemory`, on-demand
-  `codec_embd` row lookup, and lazy Mimi encoder loading; spin-then-park
-  `AtomicUsize` `RowWorkerPool`, adjacent `gate+up`/`QKV` fusion, batched Talker
-  prefill, and `u16` F16 KV storage; `speech-tts` vectorized/parallel `SnakeBeta`,
-  dyadic `1 -> 2 -> 4 -> 8` streaming codec ramp, pre-permuted `CausalTransConv1d`,
-  tail-12 priming + `CodecWorkspace`, ring-buffer `TransformerState`, warm `Voice`
-  retention, and 1024-pt real FFT / GEMM `TdnnConv1d` / decomposed `AttentiveStatPool`;
-  and `speech-asr` / `audio` `f32x4` minimax `erf` GELU, radix-2/5 400-pt FFT,
-  `Q4_K`/`Q6_K` decoder intake, windowed `cu_seqlens` + 8s `LiveCapture` prefill,
-  short-clip language hints, repetition trimming, and sub-band adaptive VAD.
-  Runner commit `5bf8cbe0` additionally landed `[k, ic, oc]` pre-permuted
-  `CausalTransConv1d` with 4-frame reuse, `4x4`-tiled `CausalConv1d`, and
-  `f32x4` Padé `tanh` GELU in `bonsai-speech-tts`, plus parallel
-  `quantize_batch_activations` and zero-allocation 4-row `Q4_K`/`Q6_K` SIMD
-  kernels in `bonsai-speech-asr`, followed by Runner commit `eebb25ba` adding
-  `PredictorWorkspace` scratch reuse across `CodePredictor` frames and parallel
-  `f32x4` minimax-exp `attend_query_f16` in `bonsai-speech-tts`, plus parallel
-  GQA KV-head-grouped `0-ULP` `attend_into` in `bonsai-speech-asr`, and
-  Runner commits `9450ac9c`/`ea2489ae`/`7cde4855`/`d1b76fa4` (`bonsai-speech-tts`
-  Talker/CodePredictor/Mimi 8-row `Q4_K` repacks, SIMD `swiglu_in_place`,
-  batched QKV/Gate+Up fusion + parallel RMSNorm/attention, and SIMD/parallel
-  Mimi pre-transformer) plus `cbfd8765`/`6c78adc4`/`267d4b00`/`87128152`
-  (`bonsai-speech-asr` 8-row repacked `Q4_K`, unified `row_workers` batch
-  quantization, parallel SIMD 4x4 `scatter_rows_to_batch`, and SIMD encoder
-  LayerNorm/bias/residual/tiled attention), plus Wave 5 Runner commits
-  `6bdb6b22`/`4b5cd1fa`/`6e3e4660`/`63b970a3`/`fe1ebae2`/`de57117e` (ARM64 8-row
-  `SDOT` and `8x8`/`8x4`/`8x2` `I8MM` `Q8_0` kernels in `bonsai-windows-process`,
-  `[oc, k, ic]` zero-spill `4x4` L1-blocked `CausalConv1d`, `0-ULP` phase-blocked
-  `CausalTransConv1d` gather GEMM + 3-stage `ConvNeXtBlock`, 4x Estrin `SnakeBeta` +
-  parallel copy/residual, `speech-asr` Conv2d stem & lazy `PreparedBatch`, and
-  `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
-  paired TTS GQA key-score and value-row tiles with ARM64 and fallback bit parity,
+  Cover the [speech kernel and mapping controls](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification),
+  including exact and disabled-feature projection paths, verified model mapping,
+  worker and workspace reuse, packed KV, fused and tiled speech graphs, TTS
+  streaming codec and speaker conditioning, and ASR frontend, encoder and live
+  transcription behavior. Qualify paired TTS GQA key-score and value-row tiles
+  with ARM64 and fallback bit parity,
   including score maxima, signed zero and uneven tails. Qualify reused stochastic
   weights and cumulative draw boundaries against the captured sampler controls.
   Qualify the single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
@@ -663,18 +630,11 @@ commands and evidence required to close them.
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
   codec/ABI, state and fallback obligations with independent controls, then remove
-  compiler/provisioning/build paths. Prism has completed its **12 -> 0**
-  checked-in C++ retirement locally (`2215167fca93d67a86df7caccee28532c8fcce3b`:
-  0 checked-in C/C++ files in Prism and 0 checked-in C++ files across both repos,
-  retaining `tools/hexagon/windows_queue_abi.c` in Runner and
-  `tools/prism/upstream/bridge/` Rust GGML adapter in that snapshot). Subsequent
-  Prism commits removed the GGML CMake bridge. Qualify the Rust providers in
+  compiler/provisioning/build paths. Qualify the Prism Rust providers in
   owning CI with all approved green IDs and all 22,817 ordered backend geometries.
-  Runner's Rust queue control now uses the runtime's queue declarations and
-  exercises the complete ordered call sequence. Retain an owning hosted schema-2
-  Windows C observation and its negative controls before removing the C lane.
-  Runner's live PTQ1 publisher collector is removed. Qualify the hosted Rust
-  checker package and preserve the original numerical archive and replay.
+  For the Windows queue ABI, retain an owning hosted schema-2 C observation
+  and its negative controls before removing the C lane. Qualify the hosted Rust
+  PTQ1 checker package and preserve the original numerical archive and replay.
   Replace the separate `b11840` Qwen comparison runtime for the exact pinned
   `Qwen3.8-27B-UD-Q3_K_XL.gguf`. Preserve the quantization mix, chat template,
   sampler and explicit server switches. Capture independent original results
@@ -690,17 +650,15 @@ commands and evidence required to close them.
   Do not rewrite shell command strings or historical relative-output databases
   into admitted evidence.
   For independent native-reference replay, inventory the restored original
-  publisher archive after fresh exact-byte intake in owning CI. Preserve the
-  failed historical `prism-engine` HTTP 404 outcome and original pin under the
-  [evidence retention policy](docs/validation.md#evidence-retention).
+  publisher archive after fresh exact-byte intake in owning CI, preserving the
+  [historical intake record](docs/evidence/native-source-archives/summary.json).
 - [ ] Replace the [MSVC startup/panic runtime boundary](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
   with a qualified Rust provider while preserving preparation-peer recovery,
   worker draining and scoped cleanup. Static CRT linkage alone does not retire
   the embedded C++ exception runtime; a blanket abort profile changes recovery.
   Qualify schema-5 COFF, exact-image PE runtime-symbol, retained ordinal/forwarder
   and recursive dependency-import observations on actual link/package inputs.
-  The standalone COFF observer can inspect digest-bound Rust sysroot archives
-  before linker capture. Qualify the replacement's startup, TLS initialization,
+  Qualify the replacement's startup, TLS initialization,
   exit mapping, panic payload, scoped cleanup and worker recovery in owning builds.
   Keep provider replacement, selected library members, API-set routing and source
   ancestry separate from those observations.
