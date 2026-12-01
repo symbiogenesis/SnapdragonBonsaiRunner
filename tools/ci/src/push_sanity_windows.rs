@@ -1741,6 +1741,8 @@ pub(super) fn check_prism_release(root: &Path, cache: &Path) -> Result<String> {
         let clippy = [
             toolchain_arg.as_str(),
             "clippy",
+            "--quiet",
+            "--keep-going",
             "--locked",
             "--offline",
             "--release",
