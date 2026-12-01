@@ -152,11 +152,9 @@ larger-of-UTC/monotonic inherited-owner budget admission. The separate native
 it preserves the original six-case authority workload. These are source changes,
 not passing compiled, distribution, isolation or actual-model verdicts.
 
-The sandbox workflow input/plumbing remains uncommitted in
-`target/next-steps-20261114/isolation/.github/workflows/sandbox-qualification.yml`,
-branch `work/next-isolation-20261114`. Its mandatory startup/syntax preflight did
-not run, so it was not integrated. The native request API is implemented; the new
-workflow input must not be treated as available on current main.
+The sandbox workflow input/plumbing was still uncommitted when this workload
+stopped. The mandatory startup/syntax preflight did not run, leaving the workflow
+input unavailable at the reviewed revision.
 
 A dedicated local workload began at `2026-11-14T20:32:30.7640240Z` with a
 660-second aggregate allowance, a conservative 600-second estimate, and sixty

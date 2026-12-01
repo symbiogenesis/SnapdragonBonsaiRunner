@@ -1,8 +1,9 @@
 # Runtime source candidates
 
-The headless-startup patch, manifest and immutable receipt preserve the original
-candidate and its replay inputs. Runtime changes require a reviewed upstream
-release and a separate Runner lock update.
+The headless-startup patch, manifest and immutable receipt preserve the retired
+Swift Bonsai 2 publisher candidate and its replay inputs. Current native
+serving and prior verified release recovery use the
+[native runtime selection contract](../development-guide.md#runtime-selection).
 
 ## Headless UCRT argv candidate
 
@@ -36,11 +37,11 @@ extension-point and unsafe-image denial, a one-process 512 MiB Job, ten-second
 process deadline, 64 KiB output bounds and artifact handles held through teardown.
 Version/argument success supplies no inference or power verdict.
 
-The owning runtime must review/integrate/build a CPU release and qualify model loading,
-Unicode paths, continuation/state, adapters and cancellation under production
-containment before a Runner lock update and settled-main X2 CI preflight/thread screen.
-The retained checks are model-free and establish no speed, memory, energy or promotion
-verdict. Benchmarks and full suites remain CI-only.
+The historical promotion proposal required upstream integration, a CPU release
+and exact-binary model qualification before a Runner lock update. It closed when
+Runner retired publisher serving and the original startup tool. The retained
+checks cover model-free startup only. They establish no inference, speed,
+memory, energy or promotion verdict.
 
 ### Historical hosted headless comparator
 
@@ -70,11 +71,8 @@ through a one-process 512 MiB Job, ten-second deadline and 64 KiB output bounds.
 The fixture required effective Win32k, extension-point and unsafe-image denial.
 The preparation child ran these probes with Actions credentials removed.
 
-The resulting artifact is a source-bound candidate for review, not an installed
-runtime or a model speed result. A passed hosted preparation still needs a
-separately authorized owner-device trial within the existing five-minute total
-budget and the independent numerical, adapter, resource and quality gates before
-any release or lock update.
+The resulting artifact is a source-bound historical candidate. The hosted
+preparation evidence covers only the listed version/help and argument probes.
 
 ### Historical bounded X2 model-free startup
 
@@ -102,9 +100,8 @@ one-process 512 MiB Job and 64 KiB per-stream output bounds. Budget exhaustion o
 failed probe stops the remaining probes and retains their pending status. No downloads,
 local builds, production bundle replacement, model inference or benchmark runs occur.
 Charge this capture together with all other owner-device work against the same
-five-minute total. A pass establishes only these exact model-free startup invocations;
-model loading, Unicode model paths, numerics, adapters, cancellation, release integration
-and the settled-main thread screen remain separate gates.
+five-minute total. A pass establishes only these exact historical model-free
+startup invocations.
 
 ### Historical X2 candidate model smoke
 

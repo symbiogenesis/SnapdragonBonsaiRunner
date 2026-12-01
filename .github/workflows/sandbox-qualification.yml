@@ -8,9 +8,9 @@ on:
         options: [hosted-arm64, snapdragon]
         default: hosted-arm64
       workload:
-        description: Select sandbox authority checks or Snapdragon Vulkan access
+        description: Select one fixed model-free sandbox workload
         type: choice
-        options: [authority-v1, vulkan-serving-access-v1]
+        options: [authority-v1, inference-authority-v1, log-capture-v1, vulkan-serving-access-v1]
         default: authority-v1
 permissions:
   contents: read
@@ -112,12 +112,24 @@ jobs:
           $ErrorActionPreference = 'Stop'
           "BONSAI_SANDBOX_JOB_STARTED_TICK=$([Diagnostics.Stopwatch]::GetTimestamp())" >> $env:GITHUB_ENV
           "BONSAI_SANDBOX_JOB_STARTED_UTC=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_ENV
-          $workload = if ($env:SANDBOX_WORKLOAD -ceq 'vulkan-serving-access-v1') {
-            @('Fixed workload: two model-free Vulkan instance observations under direct headless and offline broker-pipe inference policies.',
-              'Conservative estimate: 125 seconds total (65 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
-          } else {
-            @('Fixed workload: six model-free native sandbox controls from this run''s prebuilt package.',
-              'Conservative estimate: 240 seconds total (180 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
+          $workload = switch -CaseSensitive ($env:SANDBOX_WORKLOAD) {
+            'authority-v1' {
+              @('Fixed workload: six model-free native sandbox controls from this run''s prebuilt package.',
+                'Conservative estimate: 240 seconds total (180 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
+            }
+            'inference-authority-v1' {
+              @('Fixed workload: three model-free offline broker-pipe controls for inference authority, private storage and abrupt owner exit.',
+                'Conservative estimate: 180 seconds total (120 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
+            }
+            'log-capture-v1' {
+              @('Fixed workload: three model-free capture controls for stdout flood, stderr flood and normal-exit tail draining/file release.',
+                'Conservative estimate: 150 seconds total (90 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
+            }
+            'vulkan-serving-access-v1' {
+              @('Fixed workload: two model-free Vulkan instance observations under direct headless and offline broker-pipe inference policies.',
+                'Conservative estimate: 125 seconds total (65 fixed case work plus 60 for intake, inventories, power, teardown and evidence).')
+            }
+            default { throw 'Unknown sandbox qualification workload.' }
           }
           $workload + @('Original aggregate maximum: 300 seconds; no compiler or model runs in this job.',
             'AC status before native bootstrap is unknown; native entry/exit and every selected case retain separate observations.') |

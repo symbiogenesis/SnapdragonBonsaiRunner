@@ -296,8 +296,8 @@ and worker teardown after abrupt owner death. Verified section-handle inheritanc
 `PipeBackend::connect_stdio_with_sections`, launcher `--verified-sections`, and
 Prism's `ServerEndpoint::verified_sections`) and Hexagon runtime AppContainer
 read-only grants are wired end-to-end on the `0.1.34` pin (`BROKER_PIPE_RELEASE`).
-The separate isolated
-`inference-authority-v1` `sandbox-qualification` workload targets three
+Select `inference-authority-v1` in the
+[sandbox qualification workflow](../.github/workflows/sandbox-qualification.yml) for three
 model-free broker-pipe PSEC controls (`180` estimated seconds: offline authority
 and egress denial, `64 MiB`/`1_024`-entry private storage ceiling across
 scratch and AppContainer temp, and abrupt owner termination); its CI acceptance,

@@ -405,9 +405,7 @@ mixed-phase CPU tiled prefill with resident Hexagon decode handoff
 `supports_tile_tokens() == false`), bounded sparse multi-branch prefix caching
 (`BranchCheckpoints` `1..=8` via `--prompt-reuse prompt-end-and-latest`,
 `--prompt-reuse-checkpoints` and `--prompt-reuse-checkpoint-bytes`, paired with
-`MAX_REUSABLE_BRANCH_CHECKPOINTS = 8` in `bonsai-cpu-policy`), and `#38` below.
-Two speculative/recurrent screening leads remain unimplemented in source, while `#38`
-has source controls pending repin and model parity qualification:
+`MAX_REUSABLE_BRANCH_CHECKPOINTS = 8` in `bonsai-cpu-policy`).
 
 - **#35 (shared drafter embeddings/head)**: extends the DFlash2 / trained-drafter gate
   above by requiring exact tokenizer, transformed basis, scale/adapter and weight identity
@@ -415,11 +413,12 @@ has source controls pending repin and model parity qualification:
 - **#37 (checkpointable delayed recurrent updates / `ReplaySSM`)**: extends the
   `KVBuffer` / `TreeWY` / `SpecLA` boundary above with mandatory factor/window buffer charges,
   bounded-error forward reconstruction, cancellation cleanup and matched batch-one benefit.
-- **#38 (transactional grammar speculation)**: `GrammarConstrainedSampler` and
+- **#38 (transactional grammar speculation).** `GrammarConstrainedSampler` and
   `GrammarState` (`is_accepting`, `accept_candidate`, `filter_candidates`) with
-  atomic KV/GDN/convolution/grammar/sampler rollback are implemented in `prism-inference`
-  source (pending repin, hosted CI and model parity qualification) so rejected or
-  cancelled steps roll back both graph state and grammar cursor.
+  atomic KV/GDN/convolution/grammar/sampler rollback are in the pinned Prism
+  source. The batched verifier acceptance requires hosted CI and actual-model
+  parity for rejection masks, rejected or cancelled steps and restoration
+  of complete graph state, grammar cursor and sampler state.
 
 ### Certified sparse attention is a separate approximation
 

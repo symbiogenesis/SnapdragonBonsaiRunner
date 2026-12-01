@@ -2,7 +2,8 @@
 
 [Application controls and development](development-guide.md) covers use and local
 builds. [Windows distribution](releases.md) covers the portable format, setup,
-updates and publication. [PLAN.md](../PLAN.md) is the single backlog.
+updates and publication. [PLAN.md](../PLAN.md) is the single backlog. The
+[completion log](completion-log.md) records outcomes of removed entries.
 
 ## Application contracts
 

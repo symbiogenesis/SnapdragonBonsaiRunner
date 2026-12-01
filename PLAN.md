@@ -1,8 +1,8 @@
 # Snapdragon Bonsai Runner TODO
 
 This is the single backlog. [Technical docs](docs/README.md) own behavior,
-contracts, commands and required evidence. Delete completed items and their
-completion notes instead of marking them done or applying strikethrough.
+contracts, commands and required evidence. Remove completed items and record
+their outcomes in the [completion log](docs/completion-log.md).
 
 Target native Windows ARM64 on **Snapdragon X Elite** (X1) and
 **Snapdragon X2 Elite Extreme** (X2). Every hardware, kernel and deferred research
@@ -92,7 +92,8 @@ commands and evidence required to close them.
   side-by-side installations and missing-component guidance, and Qwen-only
   reference-snapshot selection;
   native startup exit/descendant fixtures, transcript reflow/selection/anchors,
-  and cancellable HTTPS raw reads with CONNECT tunnel passthrough.
+  cancellable HTTPS raw reads with CONNECT tunnel passthrough and independent
+  direct `memchr` transport scans.
   The Hexagon inventory alias correction and pinned-linker
   process-tree regression still need compiled owning-lane verification, including
   cold Cargo host/target links; the local direct diagnostic compile/self-test and
@@ -186,10 +187,6 @@ commands and evidence required to close them.
   startup cost on the same runtime, model and launch profile.
   Exercise peer-triggered model hash cancellation for runtime, adapter and
   projector rejection, including the reported peer failure and worker joins.
-- [ ] Qualify Prism's mapped model read-ahead candidate (`f488939`). Verify
-  distinct 16 MiB hints, the one-pending-window bound, exact ordered 4 MiB hash
-  checkpoints, short tails, cancellation, join and buffered fallback. Attribute
-  Runner and Prism verification separately in matched X2 cold and warm launches.
 - [ ] Run Prism's [sparse GGUF offset control](docs/swift-memory.md#mapping-and-startup)
   in hosted native Windows ARM64 CI. Verify tensor offsets crossing and above
   4 GiB, mapped and buffered payload parity, and rejection of a truncated payload.
@@ -200,6 +197,9 @@ commands and evidence required to close them.
   [reference-guided controls](docs/validation.md#candidate-reference-guided-controls)
   with process-bound Windows UI Automation checks and representative cosmic-text
   multilingual edit cases; retain manual Narrator, IME and bidirectional review.
+  Complete final-source native UI analysis and named ergonomics, appearance,
+  profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
+  Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
 - [ ] Qualify shared error selection, full-message Copy error, details/startup
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
   preserving the composer and modal shortcut ownership.
@@ -224,8 +224,12 @@ commands and evidence required to close them.
   saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
   large interrupted multimodal turns, background snapshot encoding and
   save-limit feedback through the normal UI. Verify that shared transcript text
-  preserves the queued snapshot through append and replacement. Measure X1
+  preserves the queued snapshot through append and replacement. Cover source
+  insertion and complete rejected or interrupted draft restoration. Measure X1
   frame latency during large-workspace saves and retention during streaming.
+  Before raising serialized request limits, coordinate Prism server/message/
+  tokenizer/worker limits with Runner request/recovery bounds and qualify
+  Unicode and escaped byte limits alongside exact token limits.
 - [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
   long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
   Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt
@@ -271,9 +275,6 @@ commands and evidence required to close them.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
-- [ ] Complete final-source native UI analysis and named ergonomics, appearance,
-  profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
-  Optional capture recipes live in [validation](docs/validation.md#focused-local-checks).
 - [ ] Qualify Find/sidebar query synchronization, Unicode/long/title-only results,
   Clear/Close, focus and preserved local Find edits/navigation across live changes.
 - [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
@@ -316,9 +317,9 @@ commands and evidence required to close them.
 - [ ] Qualify persistent sequential Media Foundation decoding, one-segment
   lookahead, exact EOF/tail coverage, pause-aware cuts, failure/cancellation/flush
   cleanup and transcript-viewer behavior. Measure total import latency and
-  boundary-word accuracy before making benefit claims.
-- [ ] Run the named pause-boundary, segment-conservation, sequential-decoder and
-  sequential-stream controls and final native analysis on the settled source.
+  boundary-word accuracy before making benefit claims. Run the named pause-boundary,
+  segment-conservation, sequential-decoder and sequential-stream controls and
+  final native analysis on the settled source.
 - [ ] Qualify speech after X1/X2 data-directory moves, CPU-feature or Windows
   changes, retaining pinned-model loading/tokenization/sampling, workspace/lease,
   listening and lifecycle gates.
@@ -361,8 +362,8 @@ commands and evidence required to close them.
   IME composition, selection/cursor restoration and complete undo/redo recovery.
 - [ ] Qualify block comparisons and changed-span replacement for long-draft
   editing on X1. Cover equal-block and Unicode boundaries, empty replacements,
-  exact context estimation, oversized-edit rollback and undo/redo. Measure
-  keystroke-to-frame latency with matched power.
+  exact context estimation, whole-edit rejection, oversized-edit rollback and
+  undo/redo. Measure keystroke-to-frame latency with matched power.
 - [ ] Qualify bounded native comparison of alternate replies/drafts using the
   [similar reference](docs/research-register.md#native-application-and-writing-references)
   (`bonsai-chat` `window/branch_diff.rs` now implements `diff_unicode_spans`,
@@ -423,9 +424,7 @@ commands and evidence required to close them.
   read/write/panic failure, complete tail retention and shared-deadline cleanup.
   Qualify the separate source-bound `log-capture-v1` workload for stdout/stderr
   flood and normal-exit tail/file release, preserving the original six-case
-  authority workload and each original deadline. Finish its workflow input/plumbing
-  integration after mandatory startup/syntax preflight; the stopped local bootstrap
-  ran none of those checks. Independently bound scratch and
+  authority workload and each original deadline. Independently bound scratch and
   PSEC-private temp storage; qualify exhaustion, diagnostic/credential retention
   and owner-loss cleanup.
 - [ ] Qualify the [broker contract](docs/broker-policy.md): authentication, numeric
@@ -524,6 +523,9 @@ commands and evidence required to close them.
 - [ ] Qualify the batched verifier and sampled suffix on Bonsai 2.5: per-position
   logits, sampler/RNG progression, checkpoint admission, accepted-prefix
   restoration, EOS/Stop/failure and complete-cycle benefit.
+  Include transactional grammar speculation (`#38`) in owning hosted CI and
+  actual-model parity. Bind grammar cursor and rejection-sampling masks to
+  atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
 - [ ] After fixed-width sampled and folded replay parity, compare short suffix
   chains and bounded adaptive widths under the
   [full-cycle screen](docs/inference-algorithms.md#full-cycle-verifier-width-screen).
@@ -547,10 +549,10 @@ commands and evidence required to close them.
   and require a `T15` Crouzeix numerical-range error certificate
   ([open math conjectures](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity))
   before implementing any truncated-Neumann / multiplication-only GDN inverse approximation.
-  Deferred screening items `#35` (shared drafter embeddings/head), `#37` (checkpointable
-  delayed recurrent updates / `ReplaySSM`) and `#38` (transactional grammar speculation)
-  likewise require explicit weight/feature/mask identity, atomic KV/GDN/convolution/sampler
-  rollback and complete-cycle benefit before integration.
+  Deferred screening items `#35` (shared drafter embeddings/head) and `#37`
+  (checkpointable delayed recurrent updates / `ReplaySSM`) require explicit
+  weight/feature/mask identity, atomic KV/GDN/convolution/sampler rollback
+  and complete-cycle benefit before integration.
 
 ## Complete C++ retirement
 
@@ -1101,11 +1103,6 @@ derivation and held-out evidence.
   [native allocation candidate](docs/swift-memory.md#native-allocation-candidates)
   projects 20 MiB less scratch at 262,144 tokens/four workers; retain conservative
   admission charges until actual usable savings are measured.
-- [ ] Qualify native long drafts, whole-edit rejection, undo/redo, recovery,
-  source insertion and complete rejected/interrupted-draft restoration. Before
-  raising serialized request limits, coordinate Prism server/message/tokenizer/
-  worker limits with Runner request/recovery bounds and qualify Unicode/escaped
-  byte limits as well as exact token limits.
 - [ ] Qualify the default calibrated CoW admission and itemized execution-shape
   ledger (`#14`) for Bonsai 2.5 PQ2/PTQ1 in compiled CI and M1–M3. Compare
   modeled fixed costs, `rsq4kvf`'s `16,896` B/token, mutable tails, shared
@@ -1246,11 +1243,6 @@ schedule calibration after native daily-use acceptance.
 - [ ] Extend checked hardware inventory and model-free plans with truthful
   device/driver/kernel, capacity, backend and effective-placement identities
   under [hardware policy](docs/hardware-capabilities.md).
-- [ ] Qualify the bounded X2 thread screen and exact-candidate model smoke.
-- [ ] Diagnose legacy headless startup; integrate/release the UCRT candidate
-  upstream, qualify exact binaries with Unicode model paths, thinking,
-  continuation, adapters and cancellation, then repin under the
-  [candidate contract](docs/runtime-candidates/README.md).
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before
@@ -1273,7 +1265,7 @@ supplies sources for these experiments. The daily-use decision order and each
 backend's existing acceptance sequence govern when to run them.
 
 - [ ] Qualify native broker ETW attribution under the
-  [request timing contract](docs/validation.md#bounded-source-request-attribution).
+  [broker trace contract](docs/validation.md#windows-broker-trace-attribution).
   Validate startup, first delivery, terminal framing, Stop, error and teardown
   markers. Correlate WPR/WPA CPU ready/wait, file I/O and faults. Enumerate
   supported PMU sources before using WPR or Arm WindowsPerf counters. Evaluate
@@ -1292,11 +1284,11 @@ backend's existing acceptance sequence govern when to run them.
   kernel gates. Gate hosted Rust PGO, AdvSIMD `expf` and background thread
   QoS on a measured hotspot or contention case.
 - [ ] Use cold-launch attribution to compare Runner/Prism mapped read-ahead
-  and ordered digest costs separately. Apply `#16`–`#18` only to an observed
-  storage bottleneck and preserve exact independent digest verification.
-  Quantify Vulkan pipeline misses under current per-launch scratch before
-  admitting a persistent cache tied to the driver and pipeline artifacts.
-  Qualcomm's D3D12 Advanced Shader Delivery is a reference for this decision.
+  and ordered digest costs separately in matched X2 cold and warm launches.
+  For Prism `f488939`, verify distinct 16 MiB hints, the one-pending-window
+  bound, exact ordered 4 MiB hash checkpoints, short tails, cancellation,
+  joins and buffered fallback. Apply `#16`–`#18` only to an observed storage
+  bottleneck and preserve exact independent digest verification.
 - [ ] Qualify the expanded Vulkan and OpenCL discovery with actual X1/X2
   driver identities. Under [Adreno](docs/adreno.md#performance-experiments-and-driver-controls)
   and `#39`–`#40`,
@@ -1308,6 +1300,9 @@ backend's existing acceptance sequence govern when to run them.
   or Qualcomm recordable queues for dispatch overhead and on-chip memory
   for bounded hot scratch. Bind driver/compiler, cache lifetime and replay
   dependencies, and use a stock supported OpenCL model as a separate control.
+  Quantify Vulkan pipeline misses under current per-launch scratch before
+  admitting a persistent cache tied to the driver and pipeline artifacts.
+  Qualcomm's D3D12 Advanced Shader Delivery is a reference for this decision.
 - [ ] Qualify the [GenieX v0.12.0 signed control](docs/hexagon.md#signed-geniex-access-control)
   independently on X1 and X2 with one pinned stock GGUF and CPU/NPU/hybrid
   arms. Verify the catalog, Windows runtime, driver and effective placement,
@@ -1357,8 +1352,8 @@ backend's existing acceptance sequence govern when to run them.
   under [CPU acceptance](docs/cpu-kernels.md#numerical-and-resource-acceptance).
   Preserve matching helper/runtime source identities; apply [cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
   only within its reviewed shared-path scope.
-- [ ] Qualify CPU/prefill changes already consumed by the comparison baseline
-  without requiring another repin; release newer candidates with exact source locks.
+  Qualify changes already present in the comparison baseline at its existing
+  pin. Bind newer release candidates to their exact source locks.
 - [ ] Qualify the [current-source X1 and X2 CPU comparisons](docs/cpu-kernels.md#current-source-comparison-admission).
   Select and independently review two exact revisions with the same reviewed
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
@@ -1366,8 +1361,10 @@ backend's existing acceptance sequence govern when to run them.
   controls, including admission of Prism 0.1.43's exact collector files and
   rejection of mixed file sets. Verify producer provenance, native resource and
   cleanup supervision, and aggregate/per-arm power. Capture an eligible
-  short-request comparison independently on each family.
-  Qualify long prefill and the daily-use adapter condition independently.
+  short-request comparison independently on each family, then record the
+  promotion or hold decision. Update README measurements only after a freshly
+  declared, source-bound capture with aggregate and per-arm power and cleanup
+  observations. Qualify long prefill and daily-use adapters independently.
 - [ ] Qualify Prism's retained I8MM activation panels (`05ccb6a`) and grouped
   provisional GDN decode admission (`439e713`). Cover growing, shrinking and
   odd prefill tiles, active-prefix identity and scratch bounds, malformed GDN
@@ -1398,7 +1395,9 @@ backend's existing acceptance sequence govern when to run them.
   Cover reused scratch when tiles grow and when sort keys tie, then compare
   complete requests with the same explicit tile size, workers and KV codec.
   Include the desktop's 16-token prefill path and separate FP16 and packed KV
-  controls.
+  controls. Qualify Runner hosted CI and X1/X2 parity and throughput for
+  `#29`'s consumer-layout `[token][head]` FP16 probabilities and KV-group-aligned
+  head and tile tail balancing. Preserve the FP16 boundary and reduction order.
 - [ ] Qualify [scan-owned values and joined prompt projections](docs/cpu-kernels.md#scan-owned-packed-values-and-joined-prompt-projections).
 - [ ] Qualify [joined BF16 recurrent projections and four-bit KV lookup](docs/cpu-kernels.md#joined-bf16-recurrent-projections-and-four-bit-kv-lookup):
   native ARM64 strict Release analysis, exact arithmetic/failure and disabled-feature
@@ -1461,6 +1460,8 @@ backend's existing acceptance sequence govern when to run them.
   complete-request CPU benefit. Keep singleton exact-prefill convolution separate
   from ordinary decode. Preserve matching helper/runtime source identities
   and a verified rollback while qualifying the selected execution path.
+  Include exact parity and physical X1 timing for `#27`'s fused causal 3-tap
+  convolution, SiLU and ClampedL2 Q/K normalization with joined BF16 alpha/beta.
 - [ ] Qualify [grouped dispatch, half widening and exact LUT execution](docs/cpu-kernels.md#grouped-dispatch-hardware-half-widening-and-exact-lut-execution).
 - [ ] Qualify [complete-row SDOT, fixed attention lanes and bounded GDN phases](docs/cpu-kernels.md#complete-row-sdot-fixed-attention-lanes-and-bounded-gdn-phases).
 - [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
@@ -1469,13 +1470,9 @@ backend's existing acceptance sequence govern when to run them.
 - [ ] Qualify explicit opt-in exact LUT integration. Extend cross-token LUT
   consumers only when attribution identifies useful work; include preparation,
   scratch, scalar/NEON identity and complete-request cost.
-- [ ] Bound selected CPU screens to at most four NEON layouts on three shapes
-  and at most two exact LUT candidates before choosing further integration.
 - [ ] Extend selected cross-token and tiled-prefill consumers only after the
   runtime correctness and current-source CPU comparisons identify a gap.
   Preserve transformed bases, causal state, bounded scratch and rollback.
-- [ ] Use signed constant floor division only inside a measured parent hotspot
-  with unchanged rounding/rejection and charged setup/dispatch costs.
 - [ ] After the selected CPU candidate's acceptance, review
   [ciot T2P weight repacking](docs/cpu-kernels.md#external-layout-and-microkernel-references)
   for a demonstrated projection bottleneck. Resolve reuse permission before
@@ -1488,12 +1485,6 @@ backend's existing acceptance sequence govern when to run them.
   for focused Rust reuse/ports. Retain checked DOTPROD/I8MM dispatch, baseline
   fallback, bounded storage and independent arithmetic/state controls; source
   availability and upstream microbenchmarks supply no device benefit verdict.
-- [ ] Capture a matched complete-request pair and record promotion or hold;
-  update README measurements only after a freshly declared, source-bound capture
-  with aggregate/per-arm power and cleanup observations. Surveyed source controls `#22`,
-  `#26` and `#28` retain the owning compiled CI and X1/X2 device gates above; deferred CPU
-  kernel candidates `#23`–`#25`, `#27` and `#29` stay gated behind baseline bottleneck
-  attribution and per-kernel numerical/tail/resource acceptance.
 
 ## Adreno Vulkan
 
@@ -1794,27 +1785,6 @@ actual-model and X1/X2 gates apply in each owning section.
   `NativeRowPool`, zero-spill 6-head GQA + 2-key decode + 2D prefill, and
   batched `2x4` GDN state dots + fused state-only carry flush, all `0 ULP`);
   device crossover benchmarking remains open.)
-- [ ] **#25 — Remaining shared activation-preparation consumers.** Extend shared
-  transform-and-quantize preparation to remaining recurrent sibling projections
-  sharing identical input, basis, width and quantizer. (Recurrent sibling audit on
-  `..\prism-inference` `a308b7c` confirmed decode `recurrent_attention` /
-  `recurrent_attention_state_only` already group `[&layer.qkv, &layer.gate,
-  &layer.beta, &layer.alpha]` via `Transforms::project_group_into_with_executor`
-  and tiled prefill already shares `TileReuse` across `[&layer.qkv, &layer.gate]`
-  and `[&layer.beta, &layer.alpha]`; device/profile audit of any new consumers
-  remains open.)
-- [ ] **#27 — Fused GDN `conv1d + SiLU + ClampedL2` pass.** Evaluate fusing causal
-  3-tap convolution, `SiLU` and `ClampedL2` Q/K normalization alongside joined BF16
-  alpha/beta to cut intermediate traversals while preserving exact `ClampedL2`
-  numerics. Implemented in source in Prism (`bonsai-neon-dot` / graph kernels;
-  physical X1 hardware measurements and parity qualification remain open).
-- [ ] **#29 — Consumer-layout attention probabilities and tail balancing.** Emit FP16
-  attention probabilities directly in consumer layout (`[token][head]`) and
-  split oversized final head/token tasks via KV-group-aligned balanced
-  `partition_heads` and `TileTask` partitioning without changing the FP16
-  boundary or reduction order (pinned in Prism `0.1.34`, pending Runner hosted
-  CI and X1/X2 parity/throughput qualification) under
-  [CPU kernels](docs/cpu-kernels.md#cross-generation-cpu-promotion).
 
 #### Speculative decoding extensions
 
@@ -1826,11 +1796,6 @@ actual-model and X1/X2 gates apply in each owning section.
 - [ ] **#37 — Checkpointable delayed recurrent updates (`ReplaySSM`).** Include ring
   cursors, pending inputs and materialization boundaries in state identity only if
   measured state-copy traffic justifies `KVBuffer`/`SpecLA`-style delayed recurrence.
-- [ ] **#38 — Transactional grammar speculation.** Bind grammar state advancement and
-  rejection-sampling masks into the atomic KV/GDN/convolution/sampler rollback
-  transaction (`GrammarConstrainedSampler` and `GrammarState` `is_accepting`,
-  `accept_candidate`, and `filter_candidates` with atomic rollback integration
-  are pinned in Prism `0.1.34`, pending Runner hosted CI and model parity qualification).
 
 #### Adreno Vulkan, Hexagon NPU and power policy
 
@@ -1921,12 +1886,6 @@ actual-model and X1/X2 gates apply in each owning section.
   behavior, rollback/freeze rejection and recovery before changing release
   publication or the installed updater. Current checksums remain within GitHub's
   trust boundary; this research does not establish signing or authenticity.
-- [ ] **Closed 2026 foundational-proof research boundary.** Keep the October–November 2026
-  Anthropic, OpenAI and Google Cogentic proof releases (RH/GRH, Navier–Stokes,
-  `VP != VNP`, `ETH`, `omega = 9/4`, sub-`n log n` FFT, `3SUM`/`APSP`, factoring/games
-  recorded in [open math conjectures](docs/open-math-conjectures.md)) closed for
-  inference-engine implementation unless a finite-size, numerically stable,
-  low-constant construction fits the active graph and matched-power acceptance gates.
 
 ## Future Qwen MoE migration
 
@@ -1976,13 +1935,6 @@ actual-model and X1/X2 gates apply in each owning section.
 - [ ] Reopen wgpu backend removal or archive splitting only for demonstrated
   need and support/device/fallback/build-size acceptance under the
   [dependency audit](docs/dependency-audit.md).
-- [ ] Integrate candidate speech SIMD projections, parallel projections and
-  four-frame streaming into serving before model
-  qualification (source support implemented for `bonsai-speech-tts` and
-  `bonsai-speech-asr` `--threads` / X1 cluster-aware budgets, bit-exact non-FMA
-  SIMD kernels, 4-frame frontend and batched causal prefill/encoder; model and
-  device qualification remain open); qualify direct `memchr` transport scans
-  independently.
 
 ## Optional agents
 
