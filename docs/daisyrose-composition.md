@@ -194,7 +194,7 @@ outside this adapter's target envelope.
 
 Each PTQ1 or NariQ screen needs its own compatible adapter and base identity.
 Hexagon FFN, Adreno Vulkan, Composite placement and vision each have their own
-acceptance gates. See [model selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations).
+acceptance gates. See [model selection](model-selection.md#default-native-model-representations).
 
 ### Stage 3 (`DR-W1`): Direct weight editing remediation (zero retraining, pure Rust)
 
@@ -371,7 +371,7 @@ baseline and the locked DaisyRose candidate at scale `1.0`. Measure the
 loaded-zero (`0.0`) control separately. Bind new captures to the exact Runner
 revision, Prism release and server digest, base and adapter digests, settings,
 held-out prompts, power, resources and cleanup. Use the pending gates in
-[PLAN](../PLAN.md#daisyrose-27b-and-bonsai-25-composition).
+[PLAN](../PLAN.md#daisyrose-adapter-composition).
 
 1. **DaisyRose capability gain**: Measurable Thinking-ON gain on held-out
    coding, reasoning and instruction-following prompts over the baseline.

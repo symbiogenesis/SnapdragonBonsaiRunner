@@ -1,7 +1,7 @@
 # Inference defaults and quality evidence
 
 Chat uses the verified template and the [pinned Rust Prism runtime](../config/prism-inference.lock.json)
-with thinking off by default. [Bonsai 2.5 selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+with thinking off by default. [Bonsai 2.5 selection](model-selection.md#default-native-model-representations)
 picks PQ2 or PTQ1 by cached weights and memory. The matching PQ2 base can attach
 verified local DaisyRose at scale `1.0`. Chat uses eight CPU row workers on X1 and
 X2, and four when the host family is unknown. Automatic placement attempts

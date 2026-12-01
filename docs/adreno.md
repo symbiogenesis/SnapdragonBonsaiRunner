@@ -10,7 +10,7 @@ admission, state transitions and promotion for both Vulkan and OpenCL.
 ## Backend and device boundaries
 
 The historical publisher C++ Vulkan backend supplies source references for
-independent Rust GPU work. Current [Bonsai 2.5 PQ2 and PTQ1](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+independent Rust GPU work. Current [Bonsai 2.5 PQ2 and PTQ1](model-selection.md#default-native-model-representations)
 qualify separately. The [backend audit][prism-audit] identifies packed scalar,
 coopmat1 and integer-dot paths. Device execution requires its own evidence.
 

@@ -7,7 +7,7 @@ bulk calibration + Gavish–Donoho (2017) optimal-shrinkage spectral audit on th
 returned **`verdict: "saturated-high-rank-tail"` (`anyTailSaturated: true`)**,
 closing standalone zero-shot BF16 weight-transfer export (`DR-A2`) as **no-go**
 and confirming **Track B Dual-Anchor On-Policy Distillation (`DR-B1`)** as the
-primary composition path in [PLAN.md](../../PLAN.md#daisyrose-27b-and-bonsai-25-composition).
+primary composition path in [PLAN.md](../../PLAN.md#daisyrose-adapter-composition).
 
 ## Findings and Interpretation
 
