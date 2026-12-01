@@ -586,11 +586,14 @@ async fn daisyrose_service(
     power::begin(report);
     report["phase"] = json!("initial-owner-startup");
     save_acceptance_report(evidence, report);
-    let staged = DaisyRoseLoraArtifact::pinned_for_base_sha256(data, Bonsai25Variant::Pq2.sha256())
-        .unwrap()
-        .expect("Stage the exact pinned DaisyRose adapter before selecting this workload.");
+    let staged =
+        DaisyRoseLoraArtifact::pinned_for_base_sha256(data, Bonsai25Variant::Pq2.sha256()).unwrap();
     assert!(
-        staged.path.is_file(),
+        staged.is_some(),
+        "Stage the exact pinned DaisyRose adapter before selecting this workload."
+    );
+    assert!(
+        staged.is_some_and(|artifact| artifact.path.is_file()),
         "The pinned DaisyRose adapter is missing."
     );
     let owner = start(data, evidence, report, Some(lock)).await;
