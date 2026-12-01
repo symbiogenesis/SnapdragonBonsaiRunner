@@ -1255,6 +1255,66 @@ schedule calibration after native daily-use acceptance.
 - [ ] Qualify X1/X2 automatic operation, clean installation, pressure, upgrades
   and rollback independently; CPU fallback must retain its own acceptance.
 
+### Snapdragon performance survey implementation
+
+The [November survey](docs/research-register.md#november-2026-snapdragon-x-elite-and-x2-elite-extreme-performance-survey)
+supplies sources for these experiments. The daily-use decision order and each
+backend's existing acceptance sequence govern when to run them.
+
+- [ ] Qualify native broker ETW attribution under the
+  [request timing contract](docs/validation.md#bounded-source-request-attribution).
+  Validate startup, first delivery, terminal framing, Stop, error and teardown
+  markers. Correlate WPR/WPA CPU ready/wait, file I/O and faults. Enumerate
+  supported PMU sources before using WPR or Arm WindowsPerf counters. Evaluate
+  Snapdragon Profiler and the separate Qualcomm Device Cloud HTP workflow on
+  matching target and driver identities. Use AC and saver transition observations
+  where exposed alongside required endpoint snapshots. Keep timing arms
+  unprofiled and energy claims tied to independently valid telemetry.
+- [ ] Qualify the added Windows SVE/SVE2/SVE I8MM/SME/SME2 observations and
+  matched-worker X2 placement plan. Bind the plan to a measured worker
+  placement, with defaults on the control arm, phase-specific latency and
+  speech/UI contention. Use native cache relationships if CPU sets report
+  a flat LLC. Use the [CPU experiment contract](docs/cpu-kernels.md#snapdragon-cpu-performance-experiments)
+  for existing SVE versus NEON, the exact SME/ZA probe and any resulting packed
+  tile. Apply LLVM Oryon-1 and `llvm-mca` to diagnosed issue pressure. Evaluate
+  Ripple, KleidiAI, XNNPACK and BitNet layouts under the existing packed
+  kernel gates. Gate hosted Rust PGO, AdvSIMD `expf` and background thread
+  QoS on a measured hotspot or contention case.
+- [ ] Use cold-launch attribution to compare Runner/Prism mapped read-ahead
+  and ordered digest costs separately. Apply `#16`–`#18` only to an observed
+  storage bottleneck and preserve exact independent digest verification.
+  Quantify Vulkan pipeline misses under current per-launch scratch before
+  admitting a persistent cache tied to the driver and pipeline artifacts.
+  Qualcomm's D3D12 Advanced Shader Delivery is a reference for this decision.
+- [ ] Qualify the expanded Vulkan and OpenCL discovery with actual X1/X2
+  driver identities. Under [Adreno](docs/adreno.md#performance-experiments-and-driver-controls)
+  and `#39`–`#40`,
+  attribute time with Vulkan timestamps, GPUView and host waits, and add the
+  upstream RMSNorm/RoPE and divergent subgroup numerical controls. Screen
+  direct and in-register packed cooperative loads, short verifier tiles,
+  fused/decomposed attention, or coalesced payload/scale layouts only where
+  the corresponding bottleneck is observed. Evaluate OpenCL command buffers
+  or Qualcomm recordable queues for dispatch overhead and on-chip memory
+  for bounded hot scratch. Bind driver/compiler, cache lifetime and replay
+  dependencies, and use a stock supported OpenCL model as a separate control.
+- [ ] Qualify the [GenieX v0.12.0 signed control](docs/hexagon.md#signed-geniex-access-control)
+  independently on X1 and X2 with one pinned stock GGUF and CPU/NPU/hybrid
+  arms. Verify the catalog, Windows runtime, driver and effective placement,
+  and charge input padding, repacking and initialization. Use the
+  [Hexagon contract](docs/hexagon.md) for QAIRT/MCDM queue attribution,
+  HMX/HVX and MixFold low-bit studies, resident packed DMA work (`#41`–`#43`),
+  and matched sustained/burst policy (`#44`). Gate numerical changes and
+  any update of the existing signed production candidate independently.
+- [ ] Screen QNN EP and Windows ML with one faithful prepared speech or
+  retrieval graph, including CPU fallback detection, cached/cold preparation,
+  host/HTP timeline, competing chat and quality. Use AI Hub profile evidence
+  for external controls and verify WinML X2 provider acquisition separately
+  from direct QAIRT. Require fidelity and resource admission before using
+  QNN block quantization, LoRAv3 or Windows speech alternatives. Investigate
+  DX CGC and Vulkan compiled QNN data graphs once real Windows adapter and
+  operator capability is established. See [Hexagon](docs/hexagon.md#prepared-graphs-and-kernel-experiments)
+  and [Adreno](docs/adreno.md#performance-experiments-and-driver-controls).
+
 ## CPU kernels
 
 - [ ] Run the [CPU worker wait comparison](docs/cpu-kernels.md#cpu-worker-wait-comparison)
