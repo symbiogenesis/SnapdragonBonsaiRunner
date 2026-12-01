@@ -87,10 +87,12 @@ mod windows {
 
     fn validate_input_file(path: &Path) -> crate::Result<()> {
         if !path.is_absolute() {
-            return Err("Artifact path must be expanded and absolute.".into());
+            return Err("Chunk manifest input artifact path must be expanded and absolute.".into());
         }
-        validate_external_path(path).map_err(|error| error.to_string())?;
-        validate_read_path(path).map_err(|error| error.to_string())
+        validate_external_path(path)
+            .map_err(|error| format!("Chunk manifest input artifact path: {error}"))?;
+        validate_read_path(path)
+            .map_err(|error| format!("Chunk manifest input artifact path: {error}"))
     }
 
     fn whole_file_sha256_cng(file: &mut File, expected_bytes: u64) -> crate::Result<String> {
@@ -203,19 +205,26 @@ mod windows {
         let workers = resolve_workers(workers)?;
         if let Some(out) = output_path {
             if !out.is_absolute() {
-                return Err("Output path must be expanded and absolute.".into());
+                return Err("Chunk manifest output path must be expanded and absolute.".into());
             }
-            validate_external_path(out).map_err(|error| error.to_string())?;
-            if fs::exists(out).map_err(|error| error.to_string())? {
+            validate_external_path(out)
+                .map_err(|error| format!("Chunk manifest output path: {error}"))?;
+            if fs::exists(out).map_err(|error| format!("Chunk manifest output path: {error}"))? {
                 return Err("Use a new candidate chunk-manifest output file.".into());
             }
             if out.parent().is_none_or(|parent| !parent.is_dir()) {
-                return Err("Output parent directory must already exist.".into());
+                return Err(
+                    "Chunk manifest output path requires an existing parent directory.".into(),
+                );
             }
         }
 
-        let mut file = open_locked_file(path).map_err(|error| error.to_string())?;
-        let bytes = file.metadata().map_err(|error| error.to_string())?.len();
+        let mut file = open_locked_file(path)
+            .map_err(|error| format!("Open chunk manifest input artifact: {error}"))?;
+        let bytes = file
+            .metadata()
+            .map_err(|error| format!("Read chunk manifest input artifact length: {error}"))?
+            .len();
         if bytes == 0 {
             return Err("Artifact must be non-empty.".into());
         }
@@ -237,7 +246,8 @@ mod windows {
             "chunkSha256s": chunk_sha256s,
         });
         if let Some(out) = output_path {
-            crate::bounded_input::write_pretty_json_new(out, &manifest)?;
+            crate::bounded_input::write_pretty_json_new(out, &manifest)
+                .map_err(|error| format!("Publish chunk manifest output: {error}"))?;
         }
 
         let mut response = json!({
@@ -287,7 +297,7 @@ mod windows {
         };
         let cancel = AtomicBool::new(false);
         let guard = VerifiedFile::verify_chunked_with(&spec, workers, &cancel)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("Verify chunk manifest input artifact: {error}"))?;
         let mut locked_handle = guard
             .file()
             .ok_or("Verified file guard did not retain a file handle.")?
@@ -372,6 +382,27 @@ mod tests {
             data[..4].copy_from_slice(b"GGUF");
         }
         data
+    }
+
+    #[test]
+    fn missing_chunk_manifest_paths_identify_input_and_output() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-ChunkManifestPaths")?;
+        let missing = scratch.join("absent").join("file.gguf");
+        let input_error = run(json!({"operation": "generate", "path": missing}))
+            .err()
+            .ok_or("missing input was accepted")?;
+        assert!(input_error.starts_with("Chunk manifest input artifact path"));
+
+        let artifact = scratch.join("file.gguf");
+        fs::write(&artifact, b"GGUF").map_err(|error| error.to_string())?;
+        let output_error = run(json!({
+            "operation": "generate", "path": artifact, "outputPath": missing,
+        }))
+        .err()
+        .ok_or("missing output parent was accepted")?;
+        assert!(output_error.starts_with("Chunk manifest output path"));
+        assert!(!missing.exists());
+        Ok(())
     }
 
     #[test]
