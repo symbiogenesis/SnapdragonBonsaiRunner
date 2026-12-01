@@ -495,7 +495,9 @@ commands and evidence required to close them.
   grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
   with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
   and adapter. Verify scratch/admission, complete state, cancellation, fallback
-  and whole-request benefit on X1/X2.
+  and whole-request benefit on X1/X2. Extend tiled consumers only when runtime
+  correctness and current-source CPU comparisons establish a gap. Preserve
+  transformed bases, causal state, bounded scratch and rollback.
 - [ ] Qualify six-head/paired-token score/value reuse. Extend score/value or
   online-softmax work only if selected-context attention is a measured bottleneck.
   (Prism commit `9dca673` additionally added zero-spill 2-pass `dot_pair_six_neon` /
@@ -1419,16 +1421,14 @@ backend's existing acceptance sequence govern when to run them.
   Include exact parity and physical X1 timing for `#27`'s fused causal 3-tap
   convolution, SiLU and ClampedL2 Q/K normalization with joined BF16 alpha/beta.
 - [ ] Qualify [grouped dispatch, half widening and exact LUT execution](docs/cpu-kernels.md#grouped-dispatch-hardware-half-widening-and-exact-lut-execution).
+  For the explicit opt-in executor, compare preparation, retained scratch,
+  scalar/NEON identity and complete-request cost. Extend cross-token LUT
+  consumers only when runtime correctness and current-source CPU comparisons
+  attribute useful work. Preserve transformed bases, causal state and rollback.
 - [ ] Qualify [complete-row SDOT, fixed attention lanes and bounded GDN phases](docs/cpu-kernels.md#complete-row-sdot-fixed-attention-lanes-and-bounded-gdn-phases).
 - [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
 - [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
   scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
-- [ ] Qualify explicit opt-in exact LUT integration. Extend cross-token LUT
-  consumers only when attribution identifies useful work; include preparation,
-  scratch, scalar/NEON identity and complete-request cost.
-- [ ] Extend selected cross-token and tiled-prefill consumers only after the
-  runtime correctness and current-source CPU comparisons identify a gap.
-  Preserve transformed bases, causal state, bounded scratch and rollback.
 - [ ] After the selected CPU candidate's acceptance, review
   [ciot T2P weight repacking](docs/cpu-kernels.md#external-layout-and-microkernel-references)
   for a demonstrated projection bottleneck. Resolve reuse permission before
