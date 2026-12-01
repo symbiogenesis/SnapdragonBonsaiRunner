@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +41,19 @@ struct OutgoingTip {
 const PUSH_CACHE_INCREMENTAL_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 #[cfg(not(test))]
 const PUSH_CACHE_HARD_LIMIT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const COMMAND_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
+
+fn command_output_tail(path: &Path) -> Option<String> {
+    const TAIL_BYTES: u64 = 4096;
+    let mut file = fs::File::open(path).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let tail = text.trim();
+    (!tail.is_empty()).then(|| tail.to_owned())
+}
 
 struct PushCheckSession {
     directory: PathBuf,
@@ -92,7 +106,10 @@ impl PushCheckSession {
         budget: Duration,
     ) -> Result<Vec<u8>> {
         if self.started.elapsed() >= budget {
-            return Err("Push sanity aggregate allowance exhausted; push blocked.".into());
+            return Err(format!(
+                "Push blocked before starting {program} {arguments:?}: aggregate work deadline {budget:.2?} exhausted after {:.2?}.",
+                self.started.elapsed()
+            ));
         }
         let command_started = Instant::now();
         if program == "pwsh.exe" {
@@ -123,13 +140,15 @@ impl PushCheckSession {
                 ),
             )
             .map_err(|error| error.to_string())?;
-            return self.bounded_command(
-                root,
-                "cmd.exe",
-                &["/d".into(), "/c".into(), batch.into_os_string()],
-                environment,
-                budget,
-            );
+            return self
+                .bounded_command(
+                    root,
+                    "cmd.exe",
+                    &["/d".into(), "/c".into(), batch.into_os_string()],
+                    environment,
+                    budget,
+                )
+                .map_err(|error| format!("PowerShell command {arguments:?}: {error}"));
         }
         let search = std::env::var_os("PATH").unwrap_or_default();
         let executable = std::env::split_paths(&search)
@@ -146,6 +165,29 @@ impl PushCheckSession {
         self.sequence += 1;
         let stdout = self.directory.join(format!("{name}.stdout"));
         let stderr = self.directory.join(format!("{name}.stderr"));
+        let streams = [("stdout", &stdout), ("stderr", &stderr)];
+        let output_over_limit = || {
+            streams.iter().find_map(|&(name, path)| {
+                fs::metadata(path)
+                    .is_ok_and(|metadata| metadata.len() > COMMAND_OUTPUT_LIMIT)
+                    .then_some(name)
+            })
+        };
+        let failure = |reason: &str| {
+            format!(
+                "Push blocked: {program} {arguments:?} {reason} after {:.2?} (aggregate {:.2?}).",
+                command_started.elapsed(),
+                self.started.elapsed()
+            )
+        };
+        let with_output = |mut message: String| {
+            for (name, path) in streams {
+                if let Some(tail) = command_output_tail(path) {
+                    let _ = write!(message, "\n[{name} tail]\n{tail}");
+                }
+            }
+            message
+        };
         let child = OwnedProcess::start_tool(&ToolProcessSpec {
             executable,
             arguments: arguments.into(),
@@ -166,29 +208,30 @@ impl PushCheckSession {
             {
                 break code;
             }
-            if self.started.elapsed() >= budget
-                || [&stdout, &stderr].into_iter().any(|path| {
-                    fs::metadata(path).is_ok_and(|metadata| metadata.len() > 4 * 1024 * 1024)
+            let stop_reason = if self.started.elapsed() >= budget {
+                Some(format!("reached the {budget:.2?} aggregate work deadline"))
+            } else {
+                output_over_limit().map(|name| {
+                    format!("exceeded the {COMMAND_OUTPUT_LIMIT}-byte {name} output limit")
                 })
-            {
+            };
+            if let Some(reason) = stop_reason {
+                let error = failure(&reason);
                 child
                     .stop(Duration::from_secs(5))
-                    .map_err(|error| error.to_string())?;
-                return Err(
-                    "Push sanity exceeded its aggregate allowance or output bound; push blocked."
-                        .into(),
-                );
+                    .map_err(|cleanup| format!("{error}\nCommand cleanup failed: {cleanup}"))?;
+                drop(child);
+                return Err(with_output(error));
             }
         };
         child
             .stop(Duration::from_secs(5))
             .map_err(|error| error.to_string())?;
         drop(child);
-        if [&stdout, &stderr]
-            .into_iter()
-            .any(|path| fs::metadata(path).is_ok_and(|metadata| metadata.len() > 4 * 1024 * 1024))
-        {
-            return Err("Push command output exceeded its final byte bound; push blocked.".into());
+        if let Some(name) = output_over_limit() {
+            return Err(with_output(failure(&format!(
+                "exceeded the final {COMMAND_OUTPUT_LIMIT}-byte {name} output limit"
+            ))));
         }
         let output = fs::read(&stdout).map_err(|error| error.to_string())?;
         if std::env::var("BONSAI_PUSH_TIMINGS").as_deref() == Ok("1") {
@@ -1886,6 +1929,22 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_sanity_failure_output_tail_only_retains_bounded_nonblank_bytes() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("BonsaiPushOutputTail")?;
+        let path = scratch.path().join("command.stderr");
+        assert!(command_output_tail(&path).is_none());
+        fs::write(&path, "\r\n").map_err(|error| error.to_string())?;
+        assert!(command_output_tail(&path).is_none());
+        let output = format!("old output\n{}\nfinal error\n", "x".repeat(4096));
+        fs::write(&path, output).map_err(|error| error.to_string())?;
+        let tail = command_output_tail(&path).ok_or("Missing bounded failure output tail.")?;
+        assert!(!tail.contains("old output"));
+        assert!(tail.ends_with("final error"));
+        assert!(tail.len() <= 4096);
+        Ok(())
+    }
 
     #[derive(serde::Deserialize)]
     struct PreparationOutcome {
