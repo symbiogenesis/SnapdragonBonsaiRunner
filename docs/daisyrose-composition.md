@@ -222,12 +222,28 @@ shared index `77042094...`, `merged_chunks = "8"` (`rademacher-null-gavish-donoh
 edit parent `8820b56a...`, and `edit_method = "algebraic-multi-rank-edit-v1"`.
 Qualification limits remain open as reported: `writerBasisQualified: false`,
 `livePrismRuntimeParityQualified: false` on pinned Prism `0.1.47` (`147f101`) —
-a synthetic 5-family Hadamard writer-basis parity test
-(`multi_rank_writer_basis_uses_unrotated_activations_across_all_five_npu_friendly_families`)
-landed on `..\prism-inference` `main` at `2fed2d6` ahead of `0.1.47` —
-`donorTensorProvenanceVerified: false`, `defaultMayChange: false`, and
-owner-operated `foundation.yml` `prepare_daisyrose_checker: true` ->
-`daisyrose-cpu-capture` remain pending.
+synthetic 5-family Hadamard writer-basis and 4-layer graph parity/rollback tests
+(`multi_rank_writer_basis_uses_unrotated_activations_across_all_five_npu_friendly_families`
+at `2fed2d6` and
+`five_family_hadamard_four_layer_graph_preserves_zero_state_identity_and_rollback`
+at `71141ef`) landed on `..\prism-inference` `main` ahead of `0.1.47` —
+`defaultMayChange: false`, and owner-operated `foundation.yml`
+`prepare_daisyrose_checker: true` -> `daisyrose-cpu-capture` remain pending.
+
+A follow-up AC real-artifact run with `"donorProvenance": {"kind": "pinned-daisyrose", "timeBudgetSeconds": 120}`
+(Runner `36560b2a`, prebuilt `bonsai-tools.exe` `14,912,512` bytes, SHA-256
+`d0f8382f625110caa2d0d096c10dc1cdc6db6b0b6002985268c8ce820b233e62`, `16.334 s`
+within the predeclared `120 s` estimate / `300 s` ceiling, AC online `99%`,
+`batterySaverOn: false` before and after; continuous mid-run power stability
+unproven) returned `status: "passed-static-writer-basis-check"` with
+`staticBasisAndLineageVerified: true` and `donorTensorProvenanceVerified: true`:
+it verified both `model.safetensors.index.json` digests (`77042094...`) and
+all `128/128` NPU-friendly BF16 transposed `[out_features, in_features]`
+descriptors across `16` donor and `16` base shard headers (`261,176` transferred
+bytes each, zero weight payloads downloaded; `editParentVerified: false` because
+`editParentPath` was not supplied). `writerBasisQualified`,
+`livePrismRuntimeParityQualified`, and `defaultMayChange` remain `false`
+pending live Prism runtime and `daisyrose-cpu-capture` acceptance.
 
 Each PTQ1 or NariQ screen needs its own compatible adapter and base identity.
 Hexagon FFN, Adreno Vulkan, Composite placement and vision each have their own
