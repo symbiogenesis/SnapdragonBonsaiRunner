@@ -1,5 +1,5 @@
-name: Cache an exact Rust toolchain
-description: Restore only one pinned toolchain directory and verify its compiler and components.
+name: Set up an exact Rust toolchain
+description: Install and verify the pinned compiler and components, with hosted non-Windows archive reuse.
 inputs:
   toolchain:
     description: Fully qualified dated channel or release, including the host triple.
@@ -21,7 +21,7 @@ outputs:
     description: SHA256 of the verified rustc verbose identity.
     value: ${{ steps.verify.outputs.compiler-identity }}
   cache-hit:
-    description: Whether the exact toolchain was reused from cache or an earlier verified installation in this job.
+    description: Whether the exact toolchain was reused from an archive or an earlier verified installation in this job.
     value: ${{ steps.paths.outputs.reuse-verified == 'true' && 'true' || steps.install.outputs.cache-hit }}
 runs:
   using: composite
@@ -50,19 +50,16 @@ runs:
         }
         $hostedWindows = $IsWindows -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
         if ($hostedWindows) {
-          # Actions cache archives files relative to the checkout. Keep rustup
-          # off the separate system drive on hosted Windows images.
+          # Use a job-local installation populated directly by rustup.
           $env:RUSTUP_HOME = Join-Path $env:RUNNER_TEMP 'bonsai-rustup'
         }
         $rustupHome = (rustup show home | Out-String).Trim()
         if (-not [IO.Path]::IsPathFullyQualified($rustupHome) -or $rustupHome -match '%[^%]+%' -or $rustupHome -match '[\r\n]') { throw 'Expected an expanded absolute rustup home.' }
         $toolchainPath = Join-Path (Join-Path $rustupHome 'toolchains') $env:PINNED_TOOLCHAIN
-        $cacheCompatible = $true
         if ($hostedWindows) {
-          $cacheCompatible = -not [IO.Path]::IsPathRooted([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $toolchainPath))
           "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
         }
-        if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and (-not $env:ImageOS -or -not $env:ImageVersion)) { throw 'Runner image identity is required for toolchain cache isolation.' }
+        if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and (-not $env:ImageOS -or -not $env:ImageVersion)) { throw 'Runner image identity is required for hosted build cache isolation.' }
         $imageIdentity = "$env:ImageOS-$env:ImageVersion-$([Environment]::OSVersion.Version)"
         $componentKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($components -join ',')))).ToLowerInvariant()
         $imageKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($imageIdentity))).ToLowerInvariant()
@@ -73,23 +70,21 @@ runs:
         $reuseKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($reuseIdentity))).ToLowerInvariant()
         "reuse-key=$reuseKey" >> $env:GITHUB_OUTPUT
         "reuse-verified=$($env:BONSAI_RUST_TOOLCHAIN_VERIFIED_KEY -ceq $reuseKey)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
-        "cache-compatible=$cacheCompatible".ToLowerInvariant() >> $env:GITHUB_OUTPUT
         "toolchain-path=$toolchainPath" >> $env:GITHUB_OUTPUT
         "image-identity=$imageIdentity" >> $env:GITHUB_OUTPUT
         "component-key=$componentKey" >> $env:GITHUB_OUTPUT
         "image-key=$imageKey" >> $env:GITHUB_OUTPUT
         "components=$($components -join ',')" >> $env:GITHUB_OUTPUT
         "host=$hostTriple" >> $env:GITHUB_OUTPUT
-    - name: Reuse only the exact toolchain directory
+    - name: Restore the exact toolchain on hosted non-Windows runners
       id: cache
-      # Owner-managed runners retain their installation between jobs already.
-      if: runner.environment == 'github-hosted' && steps.paths.outputs.cache-compatible == 'true' && steps.paths.outputs.reuse-verified != 'true'
+      if: runner.environment == 'github-hosted' && runner.os != 'Windows' && steps.paths.outputs.reuse-verified != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # Never retain rustup settings, Cargo home, credentials or proxy binaries.
         path: ${{ steps.paths.outputs.toolchain-path }}
         key: rust-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image-key }}-${{ inputs.toolchain }}-${{ steps.paths.outputs.component-key }}
-    - name: Install the pinned compiler on a cache miss
+    - name: Install the pinned compiler when required
       id: install
       if: steps.paths.outputs.reuse-verified != 'true'
       shell: pwsh
@@ -103,9 +98,8 @@ runs:
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        if ($env:RESTORED_CACHE -ceq 'true') {
-          $compiler = if ($IsWindows) { 'bin/rustc.exe' } else { 'bin/rustc' }
-          if (Test-Path -LiteralPath (Join-Path $env:TOOLCHAIN_PATH $compiler) -PathType Leaf) {
+        if (-not $IsWindows -and $env:RESTORED_CACHE -ceq 'true') {
+          if (Test-Path -LiteralPath (Join-Path $env:TOOLCHAIN_PATH 'bin/rustc') -PathType Leaf) {
             'cache-hit=true' >> $env:GITHUB_OUTPUT
             return
           }
@@ -131,7 +125,7 @@ runs:
         $PSNativeCommandUseErrorActionPreference = $true
         # rustup run does not implicitly install a missing toolchain.
         $identity = @(rustup run $env:PINNED_TOOLCHAIN rustc -vV)
-        if ($identity -cnotcontains "host: $env:EXPECTED_HOST") { throw 'Restored Rust compiler has an unexpected host.' }
+        if ($identity -cnotcontains "host: $env:EXPECTED_HOST") { throw 'Pinned Rust compiler has an unexpected host.' }
         $sysroot = (rustup run $env:PINNED_TOOLCHAIN rustc --print sysroot | Out-String).Trim()
         if ([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($sysroot)) -cne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($env:TOOLCHAIN_PATH))) { throw 'Rust compiler resolved outside the exact toolchain directory.' }
         $installed = @(rustup component list --toolchain $env:PINNED_TOOLCHAIN --installed --quiet)
