@@ -570,8 +570,20 @@ cold/warm load or memory-commit gates in [PLAN.md](../PLAN.md#memory-loading-and
   qualification.
 - **#16 (aligned staging reuse)** and **#17 (optional Windows unbuffered direct I/O):**
   Bounded largest-first upload staging and sector-aligned `FILE_FLAG_NO_BUFFERING`
-  with CNG digest continuity and buffered fallback remain deferred unless cold
-  NVMe double-buffering becomes a demonstrated bottleneck.
+  remain deferred unless cold NVMe double-buffering becomes a demonstrated
+  bottleneck. In a [Windows broker trace](validation.md#windows-broker-trace-attribution),
+  use the native broker's `model-verification` bracket to isolate the model check
+  within concurrent artifact verification. Correlate each verifier's own interval
+  with file I/O, physical disk reads, hard faults, thread waits and sampled CNG
+  stacks. Retain the cold/warm cache evidence and missing observations. Startup
+  wall time and prefetch hints alone cannot attribute storage stalls. Use separate
+  untraced matched-power arms for the performance decision.
+
+  For a qualifying direct-I/O comparison, use the device's transfer, offset and
+  buffer alignment requirements. Preserve the verified file identity, logical
+  offsets, ordered whole-file CNG digest, short tails, cancellation and buffered
+  fallback. Compare launch through authenticated readiness, including tensor
+  loading, because verification I/O can change the cache the loader sees.
 - **#18 (owned tensor-range mapping, Job-commit credit and host/NPU deduplication):**
   `bonsai-hexagon-runtime` implements `"SB2HQ2C1"` `NativeQ2ArenaCache`
   (`bonsai_native_hash`-verified) and Prism implements

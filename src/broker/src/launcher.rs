@@ -1294,14 +1294,16 @@ impl LaunchConfig {
         cancel_model: &AtomicBool,
     ) -> Result<VerifiedArtifacts, LaunchError> {
         if self.uses_native_engine() {
-            let artifacts = if let Some(variant) = self.nariq_variant() {
+            let mut model_trace = crate::trace::TraceScope::new("model-verification");
+            let verified = if let Some(variant) = self.nariq_variant() {
                 VerifiedArtifacts::verify_nariq_model(&self.data, variant, workers, cancel_model)
             } else if let Some(variant) = self.bonsai25_variant() {
                 VerifiedArtifacts::verify_bonsai25_model(&self.data, variant, workers, cancel_model)
             } else {
                 Err(ArtifactError::Configuration)
-            }
-            .map_err(|error| match error {
+            };
+            model_trace.finish(verified.is_ok());
+            let artifacts = verified.map_err(|error| match error {
                 ArtifactError::Cancelled => LaunchError::Cancelled,
                 _ => LaunchError::Artifacts,
             })?;

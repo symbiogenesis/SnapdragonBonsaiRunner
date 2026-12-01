@@ -1730,10 +1730,12 @@ actual-model and X1/X2 gates apply in each owning section.
   first, reuse bounded aligned staging and shrink excess capacity once accelerator
   upload or cold-load staging demonstrates a measured bottleneck under the
   [memory contract](docs/swift-memory.md).
-- [ ] **#17 — Optional Windows unbuffered direct I/O.** Prototype an aligned
-  `FILE_FLAG_NO_BUFFERING` handle with logical seek semantics, CNG digest continuity
-  and explicit buffered fallback only if cold model loading is I/O-bound and beats
-  the existing mapped path.
+- [ ] **#17 — Optional Windows unbuffered direct I/O.** Attribute physical
+  storage wait and ordered CNG work in each verifier using the
+  [cold-loading controls](docs/swift-memory.md#mapping-and-startup). If cold
+  storage is the bottleneck, compare device-aligned `FILE_FLAG_NO_BUFFERING`
+  against mapped verification. Require an end-to-end cold-loading win and
+  exact digest parity with logical seek semantics and buffered fallback.
 - [ ] **#18 — Owned tensor-range mapping, Job-commit credit and host/NPU
   deduplication.** Whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
   tensor views and `Qwen35::release_executor_resident_host_weights` /
