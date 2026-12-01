@@ -249,6 +249,7 @@ pub(super) fn plan(
         runner_version,
         crates,
         runner_sha2: plan_runner_sha2(runner, &prism_metadata)?,
+        requires_prism_runtime: false,
         reuse_prism_from: None,
     };
     // Validate both sets of edits before the operation can change either repository.

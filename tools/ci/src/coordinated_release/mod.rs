@@ -2,6 +2,7 @@
 
 mod github;
 mod manifests;
+mod registry_audit;
 mod runner_source;
 
 use std::ffi::OsString;
@@ -14,7 +15,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-use crate::impact::workspace::is_lower_hex;
+use crate::impact::workspace::{is_lower_hex, read_bounded};
 
 use super::ArgCursor;
 use super::push_sanity::canonical_path;
@@ -36,6 +37,8 @@ struct ReleasePlan {
     crates: Vec<CrateVersionChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runner_sha2: Option<RunnerSha2Change>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    requires_prism_runtime: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse_prism_from: Option<String>,
 }
@@ -320,7 +323,11 @@ impl ReleaseSource<'_> {
         self.check_remote(&self.remote_refs()?, commit.as_deref())
     }
 
-    fn prepare(&self, edit: impl FnOnce(&Path) -> Result<Vec<String>>) -> Result<String> {
+    fn prepare(
+        &self,
+        edit: impl FnOnce(&Path) -> Result<Vec<String>>,
+        audit: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<String> {
         let scratch = self.state_dir.join(format!("{}-worktree", self.kind));
         let scratch_path = scratch
             .to_str()
@@ -354,6 +361,7 @@ impl ReleaseSource<'_> {
         let prepared = (|| {
             let mut files = edit(&scratch)?;
             run(&scratch, "cargo", &["update", "--workspace"])?;
+            audit(&scratch)?;
             files.push("Cargo.lock".into());
             let mut stage = vec!["add", "--"];
             stage.extend(files.iter().map(String::as_str));
@@ -364,6 +372,7 @@ impl ReleaseSource<'_> {
                 run(&scratch, "git", &["add", "--", &inventory])?;
             }
             run(&scratch, "git", &["diff", "--cached", "--check"])?;
+            self.check_main(&revision(self.root, "HEAD")?)?;
             let message = format!("Prepare {} {}", self.kind, self.tag);
             run(&scratch, "git", &["commit", "-m", &message])?;
             require_clean_checkout(&scratch)?;
@@ -520,6 +529,7 @@ fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
         || original.prism_version != plan.prism_version
         || original.crates != plan.crates
         || original.runner_sha2 != plan.runner_sha2
+        || original.requires_prism_runtime != plan.requires_prism_runtime
     {
         return Err("Inherited Prism identities differ from the original release plan.".into());
     }
@@ -537,6 +547,36 @@ fn verify_reused_prism(prism: &ReleaseSource<'_>, version: &str) -> Result<()> {
     prism.check_local_tag(Some(&commit))?;
     prism.check_remote(&remote, Some(&commit))?;
     github::verify_published_prism(prism.root, &commit, version, prism.state_dir)
+}
+
+fn read_input(root: &Path, name: &str) -> Result<String> {
+    let path = root.join(name);
+    read_bounded(&path, 2 * 1024 * 1024, "Release lockfile exceeds 2 MiB.")
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn audit_runner_locks(root: &Path, prism: &Path) -> Result<()> {
+    let runner_lock = read_input(root, "Cargo.lock")?;
+    let sdk_lock = read_input(root, "tools/hexagon/sdk-reader/Cargo.lock")?;
+    let revision = github::runtime_source_revision(root)?;
+    let prism_lock = git(prism, &["show", &format!("{revision}:Cargo.lock")]).or_else(|_| {
+        capture(
+            prism,
+            "gh",
+            &[
+                "api",
+                "--header",
+                "Accept: application/vnd.github.raw+json",
+                &format!("repos/{PRISM}/contents/Cargo.lock?ref={revision}"),
+            ],
+        )
+    })?;
+    registry_audit::verify(&[
+        ("Runner Cargo.lock", &runner_lock),
+        ("Hexagon SDK reader Cargo.lock", &sdk_lock),
+        ("Pinned Prism runtime Cargo.lock", &prism_lock),
+    ])
 }
 
 fn deploy(
@@ -568,18 +608,45 @@ fn deploy(
         auth
     })?;
     if plan.reuse_prism_from.is_none() {
-        let commit = prism.prepare(|root| manifests::edit_prism(root, plan))?;
+        let commit = prism.prepare(
+            |root| manifests::edit_prism(root, plan),
+            |root| {
+                let lock = read_input(root, "Cargo.lock")?;
+                registry_audit::verify(&[("Prism Cargo.lock", &lock)])
+            },
+        )?;
         prism.push(&commit)?;
         github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
     }
     if prism_only {
         return Ok(format!(
-            "Published and verified Prism crates {}.",
+            "Published and verified Prism crates {}. The Runner stage requires the matching published Prism runtime.",
             plan.prism_version
         ));
     }
+    if runner.recorded_commit()?.is_none() {
+        let current = validate_checkout(runner.root, RUNNER)?;
+        if current != runner.base_commit {
+            return Err("Runner main advanced while publishing Prism. Review the new source with -RefreshRunnerSource before preparing Runner.".into());
+        }
+        if plan.requires_prism_runtime {
+            let revision = prism
+                .recorded_commit()?
+                .ok_or("Missing prepared Prism source.")?;
+            github::verify_prism_runtime(
+                prism.root,
+                runner.root,
+                runner.base_commit,
+                &plan.prism_version,
+                &revision,
+            )?;
+        }
+    }
     // The Runner lockfile resolves the exact new versions from crates.io.
-    let commit = runner.prepare(|root| manifests::edit_runner(root, plan))?;
+    let commit = runner.prepare(
+        |root| manifests::edit_runner(root, plan),
+        |root| audit_runner_locks(root, prism.root),
+    )?;
     runner.push(&commit)?;
     github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)?;
     Ok(format!(
@@ -717,11 +784,17 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     runner.check_main(&runner_head)?;
     // A prepared operation already passed the Prism stage. Keep its recorded
     // source and let the push hook or existing publication verification resume it.
-    if runner.recorded_commit()?.is_none() {
+    let runner_prepared = runner.recorded_commit()?.is_some();
+    if prism_only && runner_prepared {
+        return Err("PublishPrismOnly requires an operation before Runner preparation.".into());
+    }
+    if !runner_prepared {
         runner_source::verify_inventory(runner.root, runner.base_commit, &name)?;
     }
+    let record_runtime_stage = prism_only && !plan.requires_prism_runtime;
+    plan.requires_prism_runtime |= prism_only;
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
-    if !existing {
+    if !existing || record_runtime_stage {
         write_state(&plan_file, summary.as_bytes())?;
     }
     if action.is_none() {
@@ -729,8 +802,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     }
     log(&summary)?;
     deploy(&prism, &runner, &plan, prism_only).map_err(|error| {
+        let action = if prism_only { "-PublishPrismOnly" } else { "-Publish" };
         format!(
-            "{error}\nResume with the same operation name ({name}) after resolving the failure."
+            "{error}\nResume with {action} and the same operation name ({name}) after resolving the failure."
         )
     })
 }
@@ -757,11 +831,13 @@ mod tests {
             original
         );
         plan.reuse_prism_from = Some("original".into());
+        plan.requires_prism_runtime = true;
         plan.runner_version = "0.3.15".into();
         let renewed = serde_json::to_value(&plan).map_err(|error| error.to_string())?;
         assert_eq!(renewed["prism_version"], original["prism_version"]);
         assert_eq!(renewed["prism_base"], original["prism_base"]);
         assert_eq!(renewed["reuse_prism_from"], "original");
+        assert_eq!(renewed["requires_prism_runtime"], true);
         assert_eq!(renewed["runner_version"], "0.3.15");
         Ok(())
     }
