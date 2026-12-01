@@ -676,12 +676,18 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         }
         runner.check_local_tag(None)?;
         manifests::verify_runner_source(runner.root, &plan)?;
+        runner_source::verify_inventory(runner.root, &runner_head, &name)?;
         plan.runner_base_commit = runner_head;
         let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
         write_state(&plan_file, summary.as_bytes())?;
         return Ok(summary);
     }
     runner.check_main(&runner_head)?;
+    // A prepared operation already passed the Prism stage. Keep its recorded
+    // source and let the push hook or existing publication verification resume it.
+    if runner.recorded_commit()?.is_none() {
+        runner_source::verify_inventory(runner.root, runner.base_commit, &name)?;
+    }
     let summary = serde_json::to_string_pretty(&plan).map_err(|error| error.to_string())?;
     if !existing {
         write_state(&plan_file, summary.as_bytes())?;

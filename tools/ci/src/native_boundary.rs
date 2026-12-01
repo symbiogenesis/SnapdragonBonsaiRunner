@@ -293,7 +293,6 @@ pub(super) fn refresh_runner_cargo_edges(
     Ok(RUNNER_MANIFEST)
 }
 
-#[cfg(any(windows, test))]
 pub(crate) fn verify_in_tree(root: &Path) -> Result<()> {
     let path = root.join(RUNNER_MANIFEST);
     plain_ancestors(&path)?;

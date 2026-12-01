@@ -1,13 +1,57 @@
-//! Refresh staged Cargo identities consumed by Runner's immutable push check.
+//! Check the release's Runner source and refresh its staged Cargo identities.
 
 use std::{path::Path, process::Command};
 
 use bonsai_native_hash::hash_bytes;
 
+use super::super::native_boundary;
 use crate::Result;
+use crate::impact::workspace::ScratchDir;
+
+pub(super) fn verify_inventory(root: &Path, commit: &str, operation: &str) -> Result<()> {
+    let verify = || {
+        let scratch = ScratchDir::new("Bonsai-ReleaseBoundary")?;
+        let index = scratch.path().join("index");
+        let source = scratch.path().join("source");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root)
+                .env("GIT_INDEX_FILE", &index)
+                .args(args)
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err(format!(
+                    "git {} failed ({}): {}",
+                    args.join(" "),
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            Ok(())
+        };
+        git(&["read-tree", commit])?;
+        // Match the push guard's checkout bytes without using the live tree or index.
+        git(&[
+            &format!("--attr-source={commit}"),
+            "checkout-index",
+            &format!("--prefix={}/", source.display()),
+            "--all",
+            "--ignore-skip-worktree-bits",
+        ])?;
+        native_boundary::verify_in_tree(&source)
+    };
+    verify().map_err(|error| {
+        format!(
+            "Runner source {commit} failed the native boundary check for operation {operation}: {error}\n\
+             Review tools/ci/native-boundary.runner.json against Runner main and commit the correction. \
+             Preview a new operation, or use -RefreshRunnerSource on this operation if Prism publication has already started."
+        )
+    })
+}
 
 pub(super) fn update_inventory(root: &Path, parent: &str, paths: &[String]) -> Result<String> {
-    super::super::native_boundary::refresh_runner_cargo_edges(root, parent, paths, |path| {
+    native_boundary::refresh_runner_cargo_edges(root, parent, paths, |path| {
         // The push guard hashes a git checkout-index snapshot. Read the staged
         // object through the same checkout filters, including line endings.
         let output = Command::new("git")
@@ -27,4 +71,75 @@ pub(super) fn update_inventory(root: &Path, parent: &str, paths: &[String]) -> R
         Ok((bytes, hex::encode(digest)))
     })
     .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn preflight_checks_committed_filtered_edges_before_release()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let repo = ScratchDir::new("Bonsai-ReleaseBoundaryTest")?;
+        let root = repo.path();
+        let git = |args: &[&str]| super::super::git(root, args);
+        let commit = || -> Result<String> {
+            git(&["add", "--all"])?;
+            git(&[
+                "-c",
+                "user.name=Release boundary test",
+                "-c",
+                "user.email=release@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "Release boundary input",
+            ])?;
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init"])?;
+        let expected = b"reviewed build edge\r\n";
+        let hash = hash_bytes(expected).map_err(|error| error.to_string())?;
+        let exclusions = [".git", ".worktrees", "target", "third_party"]
+            .map(|path| json!({"path": path, "reason": "outside owned source"}));
+        let manifest = json!({
+            "schemaVersion": 1,
+            "kind": "checked-in-native-retirement-boundary",
+            "repository": "runner",
+            "sourceRevision": "a".repeat(40),
+            "exclusions": exclusions,
+            "families": [{
+                "id": "build",
+                "obligations": ["Preserve the reviewed build edge."],
+                "retirementQualified": false,
+            }],
+            "files": [],
+            "edges": [{
+                "path": "workflow.yml",
+                "bytes": expected.len(),
+                "sha256": hex::encode(hash),
+                "family": "build",
+            }]
+        });
+        fs::create_dir_all(root.join("tools/ci"))?;
+        fs::write(
+            root.join("tools/ci/native-boundary.runner.json"),
+            serde_json::to_vec(&manifest)?,
+        )?;
+        fs::write(root.join(".gitattributes"), b"workflow.yml text eol=crlf\n")?;
+        let workflow = root.join("workflow.yml");
+        fs::write(&workflow, expected)?;
+        let reviewed = commit()?;
+        fs::write(&workflow, b"unreviewed build edge\r\n")?;
+        let stale = commit()?;
+        verify_inventory(root, &reviewed, "test-release")?;
+        fs::write(workflow, expected)?;
+        let error = verify_inventory(root, &stale, "test-release")
+            .expect_err("the stale committed edge must not use working-tree bytes");
+        assert!(error.contains("Native boundary identity changed: workflow.yml"));
+        assert!(error.contains("test-release"));
+        Ok(())
+    }
 }
