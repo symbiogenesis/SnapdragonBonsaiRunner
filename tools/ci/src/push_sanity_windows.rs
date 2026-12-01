@@ -521,6 +521,13 @@ impl PushCheckSession {
         paths: &[String],
     ) -> Result<()> {
         let plan = select_checks(paths);
+        if plan.native_boundary
+            && (source.join(RUNNER_MANIFEST).exists()
+                || paths.iter().any(|path| path == RUNNER_MANIFEST))
+            && let Some(patch) = inspect_push_tip(source, commit)?
+        {
+            self.refresh_native_boundary(root, commit, &patch)?;
+        }
         if !plan.markdown.is_empty() {
             super::super::push_markdown::check(source, &plan.markdown)?;
         }
@@ -537,13 +544,6 @@ impl PushCheckSession {
                 }))
         {
             super::super::checks::verify_workspace_registry(source)?;
-        }
-        if plan.native_boundary
-            && (source.join(RUNNER_MANIFEST).exists()
-                || paths.iter().any(|path| path == RUNNER_MANIFEST))
-            && let Some(patch) = inspect_push_tip(source, commit)?
-        {
-            self.refresh_native_boundary(root, commit, &patch)?;
         }
         if plan.hexagon_locks {
             verify_hexagon_locks(source, paths)?;
