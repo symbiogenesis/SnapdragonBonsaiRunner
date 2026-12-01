@@ -484,7 +484,6 @@ pub(crate) fn is_dated_nightly_channel(channel: &str) -> bool {
         })
 }
 
-#[cfg(windows)]
 pub(crate) fn pinned_toolchain_channel(root: &Path) -> crate::Result<String> {
     let bytes = read_bounded(
         &root.join("rust-toolchain.toml"),
@@ -608,7 +607,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
     #[test]
     fn pinned_toolchain_channel_reads_dated_nightly_channel() -> crate::Result<()> {
         let scratch = ScratchDir::new("Bonsai-ToolchainChannel")?;
