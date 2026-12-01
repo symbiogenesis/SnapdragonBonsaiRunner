@@ -24,14 +24,16 @@ half scales, original Q8_K scales and per-128 ordered FMA remain on CPU. Its
 2,785,280-byte integer readback is charged explicitly; this primitive establishes
 no complete-request speed benefit.
 
-The wrapper uses the unchanged headless worker mitigations, a one-process 1 GiB
-Job, ten seconds of child work and ten seconds for cleanup. Cold driver/kernel
-compilation can exhaust this fixed bound; there is no automatic retry. Explicit
-device buffers total 26,465,280 bytes. Native driver/compiler allocations remain
-unknown and are not covered by Job commit or reported capacity. Blocking readback
-and a terminal queue fence precede host-storage release. Unknown terminal ownership
-retains the library and all buffers until supervised exit. Seven native release
-results and outer Job cleanup remain distinct observations.
+The wrapper uses the allowlisted graphics-probe policy, a one-process 1 GiB
+Job, ten seconds of child work and ten seconds for cleanup. The probe permits
+Win32k calls for WDDM ICD access while retaining the Job, image-load, extension
+point and environment restrictions. Cold driver/kernel compilation can exhaust
+this fixed bound and stops the attempt. Explicit device buffers total 26,465,280
+bytes. Native driver/compiler allocations remain unknown and are outside Job
+commit and reported capacity. Blocking readback and a terminal queue fence
+precede host-storage release. Unknown terminal ownership retains the library and
+all buffers until supervised exit. Seven native release results and outer Job
+cleanup remain distinct observations.
 
 The selected output inventory is `request.json`, `receipt.json`, raw
 `device-dots.i32le` for independent replay, and `projection.f32le` only after complete

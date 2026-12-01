@@ -39,7 +39,7 @@ collection. Adreno access is recorded per route in `VulkanInstanceAccess`.
 Device creation, batched graph execution and model performance require separate
 qualification on each family.
 
-The current Prism source candidate prepares RoPE axes and inverse frequencies
+The pinned Prism source prepares RoPE axes and inverse frequencies
 once per graph and reuses them for prefill and decode. Position multiplication,
 cosine/sine and conversion to binary32 keep their original arithmetic order.
 Compare cold startup through authenticated readiness as well as complete
@@ -426,16 +426,24 @@ These are source-level placements, executors, and kernel sources, not physical
 X1/X2 Adreno hardware parity or qualified application serving admission.
 
 The opt-in [standalone original-PQ2 OpenCL pilot](adreno-pilot.md) implements one
-real Swift FFN-gate shape with exact per-128 integer dots and CPU ordered-FMA
-reduction, an independent scalar control and unchanged-policy child supervision.
-It has not established device execution or a qualified backend.
+Swift FFN-gate shape with exact per-128 integer dots and CPU ordered-FMA
+reduction, an independent scalar control and a supervised graphics-probe Job.
+The CLI selects the fixed X2-90 block-dot kernel. The parameterized Windows
+library exposes X1-85 and X2-90 family selection with separate kernel variants.
+Each selected device path still needs exact-source execution and parity.
 
-The [Prism pilot contract](../PLAN.md#adreno-vulkan) requires one real Swift packed-projection shape
-against scalar CPU arithmetic and proven unchanged-policy worker access before execution. New
-kernels require reviewed builds, arithmetic/device and partial-placement transfer/state/fallback
-evidence; changed formats and whole-model expansion are outside this screen. Neither query result
-resolves Vulkan access or establishes speed/quality. Model/kernel comparisons and full suites remain
-[CI-only](validation.md).
+The [Prism runtime lock](../config/prism-inference.lock.json) pins the independent
+Vulkan source and ARM64 release artifacts at 0.1.47. That source contains the
+historical Vulkan pilot (`3fafc84`) and the
+`pq2_q8k_exact_zero_ulp_parity_sdot_and_portable` control in
+`tools/adreno-vulkan/tests/adreno_live.rs`. The control uses a synthetic PQ2
+matrix at the Swift FFN-gate geometry (`5120 × 17408`) and exercises scalar CPU
+comparison on both shader paths. The standalone OpenCL pilot retains its own
+raw matrix, activation, kernel and device identities. The pinned Vulkan
+control still needs unchanged-policy worker access and exact-source physical
+device parity. New kernels require reviewed builds and arithmetic, placement,
+transfer, state and fallback evidence. Follow the
+[validation policy](validation.md) for model/kernel comparisons and full suites.
 
 [prism-audit]: https://github.com/PrismML-Eng/Bonsai-demo/blob/main/BACKEND-SUPPORT.md
 [directml]: https://learn.microsoft.com/en-us/windows/ai/directml/dml

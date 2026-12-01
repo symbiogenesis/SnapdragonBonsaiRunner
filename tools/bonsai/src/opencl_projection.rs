@@ -99,8 +99,8 @@ fn base() -> Value {
 /// Run the fixed original-PQ2 projection in a deadline-owned native ARM64 child.
 ///
 /// Requires exact raw input, kernel and device/driver identities and a new
-/// absolute output directory. The child inherits the unchanged headless worker
-/// mitigations, a 1 GiB one-process Job and the existing ten-second work bound.
+/// absolute output directory. The child uses the allowlisted graphics-probe
+/// policy, a 1 GiB one-process Job and the existing ten-second work bound.
 /// Cold compiler startup can exhaust this bound and is never retried with weaker
 /// policy. This command does not load a model or qualify an application profile.
 ///

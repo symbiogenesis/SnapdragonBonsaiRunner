@@ -1452,14 +1452,14 @@ backend's existing acceptance sequence govern when to run them.
   workflow and verify ICD access, mitigation and teardown under both desktop
   PSEC and direct headless launch policies on each family before model loading.
   Retain losing outcomes.
-- [ ] Qualify Prism's X1-85-specific GQA-3 decode, dual-wave Hadamard and 16-token
-  GEMM path (`5b8da0a`) and the shared X1/X2 batched graph improvements on a
-  reviewed exact-source candidate. Compare submission counts, arithmetic,
-  placement, prefill and complete-request latency independently for each family
-  before release and repin.
-- [ ] Qualify Prism's direct Vulkan logits readback (`902007f`): native Release
-  analysis/linking, mapped-buffer and request failure controls, full-vocabulary
-  bit parity and X1/X2 complete-request timings before release and repin.
+- [ ] Qualify the pinned Prism X1-85 GQA-3 decode, dual-wave Hadamard and 16-token
+  GEMM path (`5b8da0a`) and shared X1/X2 batched graph improvements. Compare
+  submission counts, arithmetic, placement, prefill and complete-request
+  latency independently for each family before serving promotion.
+- [ ] Qualify the pinned Prism direct Vulkan logits readback (`902007f`): native
+  Release analysis/linking, mapped-buffer and request failure controls,
+  full-vocabulary bit parity and X1/X2 complete-request timings before serving
+  promotion.
 - [ ] Qualify Prism's model-bound Vulkan RoPE preparation (`a0abac6`) on X1-85 and X2-90.
   Check bit parity across tile widths and positions, full-model logits/state
   and cancellation, then compare complete-request prefill and decode timings on
@@ -1475,29 +1475,22 @@ backend's existing acceptance sequence govern when to run them.
   late rejection before upload and private scratch reuse through both graph
   and composite paths. Compare matched X1-85 and X2-90 startup through readiness.
 - [ ] Qualify explicit Vulkan/composite placement on the pinned runtime and
-  active Bonsai 2.5 profiles. Verify actual placement, admitted weights and
-  scratch, complete logits/state, multi-rank adapters, fallback and cleanup.
+  active Bonsai 2.5 profiles. Bind operation support, effective placement,
+  fallback and transfer ledgers to selected graph shapes. Qualify PQ2 and PTQ1
+  independently with adapter-free and approved multi-rank LoRA arms. Verify
+  admitted weights and scratch, complete logits/state, lifecycle and cleanup.
   Compare whole-layer/graph batching with matched CPU and qualified Hexagon
   serving under TDR, pressure and cancellation controls on X1-85 and X2-90.
+  Attribute startup, preparation, transfers, synchronization and complete requests.
   Retain the [historical synchronous per-projection X2 loss](docs/adreno.md)
   as a design limit. Compare bounded fused and
   [decomposed attention](docs/adreno.md#decomposed-attention-candidate) only
   after attributing complete-request cost.
 - [ ] Qualify the opt-in native ARM64 OpenCL original-PQ2/Q8_K projection
-  pilot under unchanged mitigations, including owning hosted analysis/linking,
+  pilot under the fixed graphics-probe policy, including owning hosted analysis/linking,
   exact input/kernel/device identities, every-block scalar replay and terminal
-  cleanup. Prepare a separately locked Vulkan candidate under the
-  [Adreno contract](docs/adreno.md); neither path admits GPU serving yet.
-  Implemented in source: `AdrenoFamily::{X1_85, X2_90}` and
-  `OpenClKernelKind::{BlockDots, Gemv4Row, Gemv8Row, Prefill4Col, FwhtLocal1024}`
-  via `opencl_pq2_kernel_source_for` and `opencl_pq2_projection_with_kernel` in
-  `src/windows-process/src/native/opencl/projection.rs` (awaiting physical X1
-  hardware parity and GPU serving qualification).
-- [ ] Bind operation support, effective placement, fallback and transfer ledgers
-  to selected graph shapes. Qualify PQ2/PTQ1 and no-/approved-LoRA independently,
-  including full-state lifecycle and resources.
-- [ ] Compare matched CPU, GPU offload and qualified Hexagon paths with complete
-  startup, preparation, transfers, synchronization and request attribution.
+  cleanup. Qualify X1-85 through its separately selected kernel and device path.
+  See the [Adreno source and device contract](docs/adreno.md#opencl-access-and-source-audit).
 - [ ] Optimize measured bottlenecks only, including packed kernels, reusable
   weights, cache/lifetime accounting and bounded scratch.
   After Vulkan and sampled-verifier parity, screen
@@ -1517,8 +1510,6 @@ backend's existing acceptance sequence govern when to run them.
   import. Verify primary append-after-warm flushes and independent shape identity,
   native ARM64 strict Release analysis, owning compiled controls and signed-device
   coherency/lifecycle acceptance before device-profile promotion.
-- [ ] Close applicable [signed-runtime/SDK/Windows ABI prerequisites](docs/hexagon-source-audit.md)
-  and independent raw-byte replay before expanding a selected device workload.
 - [ ] Qualify the implemented six-arena/168-projection `native-q2` placement:
   exact selected tensors, adapter/full-state parity, arena admission, load costs,
   fallback, persistent lifecycle and complete-request benefit under [Hexagon policy](docs/hexagon.md).
@@ -1584,8 +1575,10 @@ backend's existing acceptance sequence govern when to run them.
 
 - [ ] **NPU-1 — Prepare the qualification packet.** Freeze Runner/Prism/compiler/
   executable, Bonsai 2.5 PQ2/adapter, X1 or X2 SKU, driver/runtime/catalog and
-  DSP identities. Close prerequisites and retain independent raw inputs,
-  outputs, hashes, oracles, cleanup codes and driver-owner lifetime policy.
+  DSP identities. Before expanding a selected workload, close applicable
+  [signed-runtime/SDK/Windows ABI prerequisites](docs/hexagon-source-audit.md)
+  and independent raw-byte replay. Retain raw inputs, outputs, hashes, oracles,
+  cleanup codes and driver-owner lifetime policy.
 - [ ] **NPU-2 — Qualify arithmetic and adapters.** Compare every offloaded result,
   final logits and complete state with the same-artifact CPU oracle for varied
   prompts, shapes and generated history with the selected CPU worker and backend

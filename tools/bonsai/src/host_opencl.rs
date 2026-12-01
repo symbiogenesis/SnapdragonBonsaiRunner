@@ -1,4 +1,4 @@
-//! Read-only `OpenCL` feasibility observations in an unchanged headless worker Job.
+//! Read-only `OpenCL` feasibility observations in an owned graphics-probe Job.
 
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ fn unknown() -> Value {
 
 /// Query installed `OpenCL` GPU capabilities in a bounded native ARM64 child.
 ///
-/// Uses an unchanged headless worker policy, 512 MiB one-process Job, ten-second
+/// Uses the graphics-probe policy, a 512 MiB one-process Job, ten-second
 /// deadline and 1 MiB output cap. Creates no contexts, queues, programs, kernels
 /// or device allocations. An unavailable implementation stays explicitly unknown.
 ///
