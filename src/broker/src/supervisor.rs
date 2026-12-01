@@ -17,6 +17,7 @@ use crate::{
         send_rate_rejection,
     },
     service::BurstBudget,
+    trace::{TraceId, TraceScope},
     transport::CONNECT_TIMEOUT,
 };
 use std::{future::poll_fn, pin::pin, task::Poll};
@@ -124,19 +125,39 @@ async fn serve_chat_inner<C>(
 where
     C: AsyncRead + AsyncWrite + Unpin,
 {
+    let mut trace = TraceScope::new("request");
+    let result = serve_chat_traced(client, policy, backend, deadline, budget, trace.id()).await;
+    trace.finish(result.is_ok());
+    result
+}
+
+async fn serve_chat_traced<C>(
+    client: C,
+    policy: &RequestPolicy,
+    backend: &impl BackendConnector,
+    deadline: RequestDeadline,
+    budget: Option<&BurstBudget>,
+    trace: TraceId,
+) -> Result<(), ServeError>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+{
     deadline.ensure(ServeError::Deadline)?;
     // AcceptedChat::serve wraps the complete serve_chat_with_budget future—including
     // receive_admitted—in service.gate.closed(), and receive_admitted reads client so
     // peer disconnect yields ReceiveError::Incomplete without blocking.
     let Some(received) = receive_admitted(client, policy, deadline, budget).await? else {
+        trace.mark("request-intake", "rate-rejected");
         return Ok(());
     };
+    trace.mark("request-intake", "admitted");
     let (client, pending) = received.into_parts();
     let (mut input, output) = split(client);
     let mut surplus = [0u8; 1];
     let mut abandoned = pin!(input.read(&mut surplus));
     let mut pipeline = Box::pin(async move {
         let count_started = Instant::now();
+        trace.mark("token-count", "start");
         let counted = async {
             let counter = backend
                 .connect(deadline.limit(Instant::now() + CONNECT_TIMEOUT))
@@ -145,8 +166,12 @@ where
         }
         .await;
         let chat = match counted {
-            Ok(chat) => chat,
+            Ok(chat) => {
+                trace.mark("token-count", "complete");
+                chat
+            }
             Err(error) => {
+                trace.mark("token-count", "failed");
                 let reply = if error == BackendError::Admission(Rejection::ContextLimit) {
                     ErrorReply::ContextLimit
                 } else {
@@ -161,6 +186,7 @@ where
         };
         let streaming = chat.streams_response();
         let generation_started = Instant::now();
+        trace.mark("generation-exchange", "start");
         let generated = async {
             let generation = backend
                 .connect(deadline.limit(Instant::now() + CONNECT_TIMEOUT))
@@ -169,8 +195,12 @@ where
         }
         .await;
         let response = match generated {
-            Ok(response) => response,
+            Ok(response) => {
+                trace.mark("generation-exchange", "headers");
+                response
+            }
             Err(error) => {
+                trace.mark("generation-exchange", "failed");
                 note_backend_failure("generation", error, generation_started);
                 send_error_reply(output, ErrorReply::BackendGenerationFailed, deadline)
                     .await
@@ -178,9 +208,12 @@ where
                 return Err(ServeError::Backend(error));
             }
         };
-        send_buffered_chat_response_mode(output, response, streaming, deadline)
-            .await
-            .map_err(ServeError::Response)
+        let forwarded =
+            send_buffered_chat_response_mode(output, response, streaming, deadline, trace).await;
+        if forwarded.is_ok() {
+            trace.mark("response-framing", "complete");
+        }
+        forwarded.map_err(ServeError::Response)
     });
     let mut timer = pin!(deadline.wait());
     let result = poll_fn(|cx| {

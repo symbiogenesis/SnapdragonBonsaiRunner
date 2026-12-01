@@ -33,6 +33,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod service;
 pub mod supervisor;
+mod trace;
 pub mod transport;
 mod wire;
 

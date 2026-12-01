@@ -26,6 +26,8 @@ use std::time::Duration;
 )]
 mod native;
 
+pub use native::etw::{broker_trace_enabled, broker_trace_marker, with_broker_trace};
+
 #[cfg(feature = "quant-kernels")]
 pub mod conv_kernels;
 #[cfg(feature = "quant-kernels")]

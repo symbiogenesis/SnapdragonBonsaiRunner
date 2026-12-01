@@ -1,5 +1,6 @@
 //! Fixed broker startup brackets without model, path or credential values.
 
+use crate::trace::TraceScope;
 use serde::Serialize;
 use std::time::Instant;
 
@@ -21,6 +22,20 @@ pub enum StartupPhase {
     NativeIdentity,
     /// Frontend binding and attachment of the verified backend policy.
     FrontendBinding,
+}
+
+impl StartupPhase {
+    const fn trace_label(self) -> &'static str {
+        match self {
+            Self::PolicyAndAdmission => "policy-and-admission",
+            Self::LaunchArtifactVerification => "launch-artifact-verification",
+            Self::CredentialsAndRuntime => "credentials-and-runtime",
+            Self::ProcessCreation => "process-creation",
+            Self::AuthenticatedReadiness => "authenticated-readiness",
+            Self::NativeIdentity => "native-identity",
+            Self::FrontendBinding => "frontend-binding",
+        }
+    }
 }
 
 /// One fixed startup observation suitable for credential-free qualification receipts.
@@ -47,6 +62,7 @@ pub(super) struct StartupTimer<F> {
     phase_started: Instant,
     phase: Option<StartupPhase>,
     observe: F,
+    trace: TraceScope,
 }
 
 impl<F: FnMut(StartupProgress)> StartupTimer<F> {
@@ -57,6 +73,7 @@ impl<F: FnMut(StartupProgress)> StartupTimer<F> {
             phase_started: started,
             phase: None,
             observe,
+            trace: TraceScope::new("startup"),
         }
     }
 
@@ -65,6 +82,7 @@ impl<F: FnMut(StartupProgress)> StartupTimer<F> {
         self.complete_at(now);
         self.phase = Some(phase);
         self.phase_started = now;
+        self.trace.id().mark(phase.trace_label(), "start");
         (self.observe)(StartupProgress {
             phase,
             completed: false,
@@ -77,9 +95,15 @@ impl<F: FnMut(StartupProgress)> StartupTimer<F> {
         self.complete_at(Instant::now());
     }
 
+    pub(super) fn finish_startup(&mut self) {
+        self.finish();
+        self.trace.finish(true);
+    }
+
     fn complete_at(&mut self, now: Instant) {
         if let Some(phase) = self.phase.take() {
             let phase_milliseconds = now.duration_since(self.phase_started).as_secs_f64() * 1000.0;
+            self.trace.id().mark(phase.trace_label(), "complete");
             (self.observe)(StartupProgress {
                 phase,
                 completed: true,
@@ -128,7 +152,7 @@ mod tests {
             timer.phase(StartupPhase::LaunchArtifactVerification);
             timer.finish();
             timer.phase(StartupPhase::FrontendBinding);
-            timer.finish();
+            timer.finish_startup();
         }
         assert_eq!(finished.len(), 4);
         assert!(finished[1].completed);

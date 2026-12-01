@@ -121,6 +121,62 @@ kernel, complete-answer quality, service-TPS or default-promotion claim. Actual
 device attribution remains pending until this explicit workload is captured and
 independently reviewed; it cannot continue a previous numerical matrix.
 
+### Windows broker trace attribution
+
+The native broker publishes the `SnapdragonBonsaiRunner.Broker` TraceLogging
+provider. An ETW recording opts in. Its `BrokerMarker` events carry a
+process-local operation number, fixed stage and edge names, and a bounded
+response group index. Use the process ID and operation number together in
+Windows Performance Analyzer (WPA). Marker payloads omit paths, prompts,
+responses and credentials.
+
+Predeclare a fixed benign request and the aggregate time and power observations
+under the [owner-device rules](../AGENTS.md#owner-device-execution-budgets),
+including WPR setup, application launch, request, teardown and trace stop. Use
+the selected source-bound prebuilt broker and the matching
+[WPR profile](../tools/bonsai/runner-broker.wprp). From an elevated PowerShell
+session at the repository root, start the recording before launching the
+broker. Stop it after the selected workload and cleanup.
+
+```powershell
+wpr.exe -start GeneralProfile -start "tools/bonsai/runner-broker.wprp!RunnerBroker"
+# Run the predeclared request and stop the owned broker.
+wpr.exe -stop "$env:TEMP\bonsai-broker-trace.etl" "Bonsai request attribution"
+```
+
+Omit `-start GeneralProfile` for marker-only attribution. For a narrower
+system trace, use `wpr.exe -profiles` to check for the relevant built-in
+profiles and combine the broker profile with selected `-start CPU`,
+`-start DiskIO`, `-start FileIO`, or `-start Power` arguments. Use
+`wpr.exe -pmcsources` to enumerate hardware counters before relying on any
+particular PMU event. If this recording cannot finish within its allowance,
+stop the selected workload and end its recording within the same clock.
+`wpr.exe -cancel` discards a recording started for this workload when no raw
+trace needs retention. [WPR command reference](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/wpr-command-line-options)
+
+In WPA, filter **System Activity > Generic Events** by provider. Align the
+startup verification and readiness brackets and `owned-process-stop` with
+CPU Usage (Precise) for thread waits, CPU Usage (Sampled) for sampled stacks,
+and Hard Faults, Disk Usage and File I/O where captured. Compare process
+or thread IDs and timestamps across views. For a request, `token-count` brackets
+exact-count admission, `generation-exchange` starts the private exchange
+and marks backend headers, and `response-payload` marks the first available
+payload plus the first 128 successfully forwarded groups. A group is an
+HTTP payload span. It can contain multiple SSE events or part of an event and
+carries no inference-token count. Use the
+[source request timing](#bounded-source-request-attribution) for internal phase
+attribution. Check lost-event counts before interpreting gaps. An open
+bracket or an interrupted/failed marker supplies incomplete evidence. If a
+power view or event exposes an AC/battery transition, align it with the
+request markers and record it. Keep missing transition visibility unknown
+and retain the required aggregate and per-arm power observations. Matched
+endpoints cannot establish uninterrupted stability or energy use.
+[Viewing TraceLogging in WPA](https://learn.microsoft.com/en-us/windows/win32/tracelogging/tracelogging-record-and-display-tracelogging-events)
+
+System providers can record unrelated local process and file data. Apply
+[evidence retention](#evidence-retention) before copying or uploading raw
+traces. Use separate, untraced arms for a matched-power performance decision.
+
 ### First-run setup and portable update regressions
 
 The normal Foundation crate checks collect the model-free tests below. They must

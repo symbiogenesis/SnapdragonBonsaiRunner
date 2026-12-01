@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="SnapdragonBonsaiRunner">
+  <Profiles>
+    <EventCollector Id="BrokerCollector" Name="SnapdragonBonsaiRunner.Broker">
+      <BufferSize Value="64" />
+      <Buffers Value="8" />
+    </EventCollector>
+    <EventProvider Id="BrokerProvider" Name="1b122668-e911-4d08-8b98-39e682ff9642" Level="4">
+      <Keywords>
+        <Keyword Value="0x1" />
+      </Keywords>
+    </EventProvider>
+    <Profile Id="RunnerBroker.Verbose.Memory" Name="RunnerBroker"
+             Description="Bonsai broker startup, request, response and teardown markers"
+             LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors>
+        <EventCollectorId Value="BrokerCollector">
+          <EventProviders>
+            <EventProviderId Value="BrokerProvider" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

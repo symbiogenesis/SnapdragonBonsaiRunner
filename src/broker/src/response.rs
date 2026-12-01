@@ -5,7 +5,12 @@
 //! truncated Content-Length/chunked bodies as errors, never clean EOF. Raw socket
 //! readers are unsuitable. No upstream headers are forwarded to the client.
 
-use crate::{AdmittedChat, Object, deadline::RequestDeadline, singleton};
+use crate::{
+    AdmittedChat, Object,
+    deadline::RequestDeadline,
+    singleton,
+    trace::{DeliveryTrace, TraceId},
+};
 use http::{Response, StatusCode};
 use serde::de::IgnoredAny;
 use std::{fmt::NumBuffer, future::poll_fn, io::IoSlice, pin::Pin, task::Poll, time::Duration};
@@ -203,10 +208,11 @@ where
     supervisor_deadline.ensure(ResponseError::Deadline)?;
     validate_metadata(&backend, streaming)?;
     let mut body = backend.into_body();
+    let mut trace = DeliveryTrace::default();
     if streaming {
-        write_sse_response(&mut client, &mut body, supervisor_deadline).await
+        write_sse_response(&mut client, &mut body, supervisor_deadline, &mut trace).await
     } else {
-        write_json_response(&mut client, &mut body, supervisor_deadline).await
+        write_json_response(&mut client, &mut body, supervisor_deadline, &mut trace).await
     }
 }
 
@@ -218,18 +224,20 @@ pub(crate) async fn send_buffered_chat_response_mode<W, R>(
     mut body: R,
     streaming: bool,
     supervisor_deadline: RequestDeadline,
+    trace: TraceId,
 ) -> Result<(), ResponseError>
 where
     W: AsyncWrite + Unpin,
     R: AsyncBufRead + Unpin,
 {
     supervisor_deadline.ensure(ResponseError::Deadline)?;
+    let mut trace = DeliveryTrace::new(trace);
     if streaming && client.is_write_vectored() {
-        write_buffered_sse_response(&mut client, &mut body, supervisor_deadline).await
+        write_buffered_sse_response(&mut client, &mut body, supervisor_deadline, &mut trace).await
     } else if streaming {
-        write_sse_response(&mut client, &mut body, supervisor_deadline).await
+        write_sse_response(&mut client, &mut body, supervisor_deadline, &mut trace).await
     } else {
-        write_json_response(&mut client, &mut body, supervisor_deadline).await
+        write_json_response(&mut client, &mut body, supervisor_deadline, &mut trace).await
     }
 }
 
@@ -240,6 +248,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     sent: &mut usize,
     pending_head: &mut Option<&[u8]>,
     deadline: RequestDeadline,
+    trace: &mut DeliveryTrace,
 ) -> Result<bool, ResponseError> {
     // Send the last admitted bytes before probing at the cap. Reading the
     // surplus byte in the same group could discard an otherwise usable prefix.
@@ -257,6 +266,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     if count > remaining {
         return Err(ResponseError::BodyLimit);
     }
+    trace.ready();
     let chunk = sse_frame(buffer, count);
     if let Some(head) = pending_head.take() {
         write_vectored_group(
@@ -269,6 +279,7 @@ async fn forward_sse_chunk<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     } else {
         write_group(client, &[chunk], deadline, false).await?;
     }
+    trace.delivered();
     *sent += count;
     match status {
         SseReadStatus::Open => Ok(true),
@@ -281,6 +292,7 @@ async fn write_sse_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     client: &mut W,
     body: &mut R,
     supervisor_deadline: RequestDeadline,
+    trace: &mut DeliveryTrace,
 ) -> Result<(), ResponseError> {
     write_group(client, &[SSE_HEAD.as_bytes()], supervisor_deadline, false).await?;
     // Read into the final wire frame: no per-chunk String allocation or
@@ -295,6 +307,7 @@ async fn write_sse_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
         &mut sent,
         &mut no_head,
         supervisor_deadline,
+        trace,
     )
     .await?
     {}
@@ -330,6 +343,7 @@ async fn write_buffered_sse_response<W: AsyncWrite + Unpin, R: AsyncBufRead + Un
     client: &mut W,
     body: &mut R,
     deadline: RequestDeadline,
+    trace: &mut DeliveryTrace,
 ) -> Result<(), ResponseError> {
     // When initial SSE payload bytes are already buffered, defer `SSE_HEAD` so
     // response headers + initial chunk flush in one vectored write instead of two.
@@ -381,6 +395,7 @@ async fn write_buffered_sse_response<W: AsyncWrite + Unpin, R: AsyncBufRead + Un
         {
             // A full ready span needs neither a payload copy nor a staging
             // read. Vectored output retains one socket write on the common path.
+            trace.ready();
             let mut prefix = [0; CHUNK_PREFIX_BYTES];
             let prefix = chunk_prefix(&mut prefix, RESPONSE_BUFFER_BYTES);
             if let Some(head) = pending_head.take() {
@@ -409,6 +424,7 @@ async fn write_buffered_sse_response<W: AsyncWrite + Unpin, R: AsyncBufRead + Un
                 )
                 .await?;
             }
+            trace.delivered();
             body.consume(RESPONSE_BUFFER_BYTES);
             sent += RESPONSE_BUFFER_BYTES;
             continue;
@@ -422,6 +438,7 @@ async fn write_buffered_sse_response<W: AsyncWrite + Unpin, R: AsyncBufRead + Un
             &mut sent,
             &mut pending_head,
             deadline,
+            trace,
         )
         .await?
         {
@@ -523,6 +540,7 @@ async fn write_json_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     client: &mut W,
     body: &mut R,
     supervisor_deadline: RequestDeadline,
+    trace: &mut DeliveryTrace,
 ) -> Result<(), ResponseError> {
     const OK_HEAD: &str = concat!(
         "HTTP/1.1 200 OK\r\n",
@@ -530,6 +548,7 @@ async fn write_json_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
         "Content-Type: application/json\r\nContent-Length: "
     );
     let bytes = collect_json(body, supervisor_deadline).await?;
+    trace.ready();
     let mut digits = NumBuffer::new();
     let length = bytes.len().format_into(&mut digits).as_bytes();
     write_vectored_group(
@@ -543,7 +562,9 @@ async fn write_json_response<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
         supervisor_deadline,
         true,
     )
-    .await
+    .await?;
+    trace.delivered();
+    Ok(())
 }
 
 fn validate_metadata<R>(backend: &Response<R>, streaming: bool) -> Result<(), ResponseError> {

@@ -37,6 +37,13 @@ fn main() -> ExitCode {
         };
     }
     let args: Vec<_> = args.collect();
+    #[cfg(windows)]
+    return bonsai_windows_process::with_broker_trace(|| run_broker(args));
+    #[cfg(not(windows))]
+    run_broker(args)
+}
+
+fn run_broker(args: Vec<OsString>) -> ExitCode {
     if args
         .iter()
         .any(|argument| argument == "--launch-development")

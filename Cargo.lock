@@ -718,6 +718,7 @@ dependencies = [
  "flatbuffers",
  "hex",
  "mxc-sdk",
+ "tracelogging",
  "windows-sys 0.61.2",
 ]
 

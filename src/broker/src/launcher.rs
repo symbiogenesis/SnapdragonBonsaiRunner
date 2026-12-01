@@ -2078,7 +2078,7 @@ impl LaunchConfig {
                     cognitive_controls,
                 )
                 .await?;
-            startup_timing.finish();
+            startup_timing.finish_startup();
             return Ok(LaunchedService {
                 process,
                 service,
@@ -2755,9 +2755,10 @@ impl LaunchedService {
             .memory_usage()
             .ok()
             .map(|memory| memory.peak_working_set_bytes);
-        self.process
-            .stop(STOP_TIMEOUT)
-            .map_err(|_| LaunchError::Stop)?;
+        let mut trace = crate::trace::TraceScope::new("owned-process-stop");
+        let stopped = self.process.stop(STOP_TIMEOUT);
+        trace.finish(stopped.is_ok());
+        stopped.map_err(|_| LaunchError::Stop)?;
         if let Some(error) = failure.get() {
             return Err(error);
         }

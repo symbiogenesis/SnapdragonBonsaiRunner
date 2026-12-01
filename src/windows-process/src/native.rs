@@ -102,6 +102,7 @@ pub(super) mod conv_f32;
 pub(super) mod cpu;
 pub(super) mod devices;
 mod environment;
+pub(super) mod etw;
 pub(super) mod host;
 pub(super) mod instance;
 pub(super) mod isa;
