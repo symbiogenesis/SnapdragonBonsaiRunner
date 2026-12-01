@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "5d3e0d31548836558c8d1b33983f632192841797",
+  "sourceRevision": "f4ce4a03d40a4a678ab5df0e2452cfe418ea3199",
   "exclusions": [
     {
       "path": ".git",
@@ -87,26 +87,26 @@
     },
     {
       "path": ".github/actions/check-rust/action.yml",
-      "bytes": 7996,
-      "sha256": "e72ea5f7e5ced9f883df904c1cca949c596a9911eb854caf19f7d832a7dc9543",
+      "bytes": 8024,
+      "sha256": "adb95ba77c207eb4a8a238679943dd51cd24875818f10c6171a57945218f1a32",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 26268,
-      "sha256": "5f46c144eda41efc42ba89dee69130956438859c821f20987f3ba5f6b3fa1a4b",
+      "bytes": 24598,
+      "sha256": "bb43fc0f4e6093c09abf3617a3f0d32a62ca88f924445c49a3f04b634d2e134d",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/hexagon-qualification.yml",
-      "bytes": 30643,
-      "sha256": "0840facf27a2d96a59670a736563dd91648318ad752f489ac3cf3a0386190068",
+      "bytes": 29911,
+      "sha256": "620789fc1702824fe087e71d86d1e56cd6d9aabe79292a9b2dd91e79948e457b",
       "family": "hexagon-windows-abi"
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 13022,
-      "sha256": "e24f72654ae70d145bf529717bc7b5d0f5efe59684954ee85497a3b49e148461",
+      "bytes": 11894,
+      "sha256": "bd18ba2afc03bfeb246993e92a5fde923911cef570196b9f155fb715c13f6f07",
       "family": "compiler-provisioning"
     },
     {
