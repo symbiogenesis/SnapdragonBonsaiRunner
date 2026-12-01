@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use super::{decode, directory, integer, inventory, native, path, read, read_match, require, text};
 use crate::identity::{is_lower_hex, sha256};
 
+#[cfg(windows)]
+pub(in crate::native_reference) mod capture;
+
 const TOKEN: u64 = 248_045;
 const VOCABULARY: u64 = 248_320;
 const LOGITS: &str = "logits-0.f32le";
@@ -44,6 +47,14 @@ fn checker(receipt: &Value, runtime: &Value, revision: &str, workers: u8) -> cra
         })
         .cloned()
         .ok_or_else(|| "Missing DaisyRose checker image".into())
+}
+
+fn configured_scale(adapter: &Value) -> crate::Result<f32> {
+    let tenths = u16::try_from(integer(adapter, "defaultScaleTenths")?)
+        .ok()
+        .filter(|scale| (1..=20).contains(scale))
+        .ok_or("Invalid configured DaisyRose scale")?;
+    Ok(f32::from(tenths) / 10.0)
 }
 
 struct Arm {
@@ -164,6 +175,7 @@ fn state_comparisons(
     baseline: &Path,
     zero: &Path,
     layout: &[(String, u64)],
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<Vec<Value>> {
     let expected = std::iter::once(LOGITS.to_owned())
         .chain(layout.iter().map(|(name, _)| name.clone()))
@@ -177,6 +189,7 @@ fn state_comparisons(
     layout
         .iter()
         .map(|(name, elements)| {
+            checkpoint()?;
             let size = elements * 4;
             let left = read_match(&baseline.join(name), size, Some(size), None)?;
             let right = read_match(&zero.join(name), size, Some(size), None)?;
@@ -199,10 +212,15 @@ fn state_comparisons(
 }
 
 pub(super) fn compare(request: &Value) -> crate::Result<Value> {
-    compare_with_layout(request, &state_layout())
+    compare_with_layout(request, &state_layout(), || Ok(()))
 }
 
-fn compare_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
+fn compare_with_layout(
+    request: &Value,
+    layout: &[(String, u64)],
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<Value> {
+    checkpoint()?;
     let model_lock = decode(include_bytes!(
         "../../../../config/bonsai-2-5-27b.lock.json"
     ))?;
@@ -233,11 +251,7 @@ fn compare_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Resu
     let tools = decode(&read_match(&tools_path, 65_536, None, Some(tools_sha))?)?;
     let workers = u8::try_from(contract.workers).map_err(|error| error.to_string())?;
     let image = checker(&tools, &runtime, revision, workers)?;
-    let scale_tenths = u16::try_from(integer(&adapter, "defaultScaleTenths")?)
-        .ok()
-        .filter(|scale| (1..=20).contains(scale))
-        .ok_or("Invalid configured DaisyRose scale")?;
-    let scale = f32::from(scale_tenths) / 10.0;
+    let scale = configured_scale(&adapter)?;
     let configured_bits = format!("{:08x}", scale.to_bits());
     let baseline_path = path(request, "absent")?;
     let zero_path = path(request, "loadedZero")?;
@@ -252,7 +266,8 @@ fn compare_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Resu
         zero.adapter_execution_identity == configured.adapter_execution_identity,
         "DaisyRose loaded-zero and configured graph factor identities differ",
     )?;
-    let state = state_comparisons(&baseline_path, &zero_path, layout)?;
+    let state = state_comparisons(&baseline_path, &zero_path, layout, &mut checkpoint)?;
+    checkpoint()?;
     let zero_exact =
         baseline.logits == zero.logits && state.iter().all(|part| part["byteExact"] == true);
     let configured_changed = numerical_change(&baseline.logits, &configured.logits);

@@ -313,6 +313,11 @@ fn compare_bytes(
     )
 }
 
+#[cfg(windows)]
+pub(super) fn capture_daisyrose(request: Value) -> crate::Result<Value> {
+    daisyrose::capture::run(request)
+}
+
 /// Execute a model-free bounded reference operation.
 ///
 /// # Errors

@@ -267,6 +267,14 @@ fn remaining_seconds(
 /// Rejects stale pins, invalid options, untrusted bundles, missing owner clocks,
 /// exhausted budgets, failed owned processes and incomplete comparisons.
 pub fn run(value: Value) -> crate::Result<Value> {
+    if value["operation"] == "daisyrose-cpu-capture" {
+        #[cfg(windows)]
+        return crate::native_reference::capture_daisyrose(value);
+        #[cfg(not(windows))]
+        return Err(
+            "DaisyRose CPU capture requires native Windows ARM64 on a target Snapdragon.".into(),
+        );
+    }
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
     if !["auto", "scalar", "neon"].contains(&request.rust_backend.as_str())
         || !matches!(request.row_workers, 1 | 4)
