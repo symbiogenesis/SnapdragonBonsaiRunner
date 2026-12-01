@@ -168,24 +168,20 @@ legacy/profile rejection, reviewed family binding, helper/positive-control bindi
 power/resource/deadline/cleanup failures, path escape, duplicate JSON and changed
 raw proof bytes.
 
-## Hosted preparation and offline replay
+## Historical registry bundle replay
 
-[`cpu_bundle.ps1`](cpu_bundle.ps1) forwards to the native Rust
-[`cpu_evaluation::bundle`](../bonsai/src/cpu_evaluation/bundle.rs) policy.
-Rust verifies registry archives, locked dependency subsets and positive controls,
-prepares the collectors, and scores complete owner receipts. Preparation requires published Runner/Prism sources;
-it performs no push and refuses local preparation before Cargo/model execution.
-
-- `-Operation prepare -BaselineRoot ABSOLUTE_PATH -ToolingRoot ABSOLUTE_PATH
-  -CandidateRegistryVersion 0.1.25 -RunnerRevision EXACT_SHA -Output NEW_ABSOLUTE_PATH`
-- `-Operation evaluate -Preparation ABSOLUTE_JSON -Owner ABSOLUTE_JSON`
+Use the exact producing revision to inspect the retired registry preparation and
+owner capture. Its [archived workflow](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/blob/6361f6d4fe16b9d948fc55c2b46127631203956d/.github/workflows/cpu-bundle-comparison.yml)
+records the command and workload. Current `bonsai-tools` rejects those producer
+operations and retains [`bundle-evaluate`](../bonsai/src/cpu_evaluation/bundle.rs)
+and its offline fixtures. The current-source comparison uses the protocol above.
 
 Historical schema-2 packets retain their original `preparation.json`,
 `messages.json` and `evaluator.ps1`, including their original evaluator hash and
 PowerShell language identity. Those bytes and owner receipts stay unchanged;
 their original script remains the exact historical replay implementation.
 
-New schema-2 packets retain those three files plus `native-evaluator.exe`.
+Native-evaluator schema-2 packets retain those three files plus `native-evaluator.exe`.
 The explicit `native_evaluator` object fixes `format: bonsai-tools-cpu-bundle-v1`,
 `language: Rust`, the exact relative `path`, `bytes`, lowercase `sha256` and
 `source_revision`. Its revision must match both orchestrator source declarations.
@@ -203,8 +199,8 @@ Replay can call the exact retained native executable directly with
 or invoke the retained entry point:
 `pwsh -NoLogo -NoProfile -File evaluator.ps1 -Operation evaluate
 -Preparation ABSOLUTE_PREPARATION_JSON -Owner ABSOLUTE_OWNER_JSON`.
-The bounded Rust tar reader compares extracted Cargo files with approved
-archive bytes without extracting archive paths. Admission validates the complete
+The archived preparation's bounded Rust tar reader compares extracted Cargo files
+with approved archive bytes without extracting archive paths. Admission validates the complete
 ABBA set, source/artifact identities, outputs, original deadline, host/power,
 resources and cleanup. Hosted preparation and device acceptance remain separate.
 
@@ -214,48 +210,7 @@ The full inventory belongs to the owning workflow. This entry invokes named
 Rust fixtures; `-Test` selects an exact documented Rust test name and rejects
 unknown selectors. No fixture loads models or opens a device.
 
-## Owner-device workload
-
-`run_device: false` prepares only. Device capture declares **one fixed ten-minute
-workload**, estimated at five to eight minutes: four ABBA arms, each reserving a
-60-second collector deadline, 90-second completion allowance, 95-second outer
-helper, ten seconds for conditions and five for metadata. Four 110-second
-reservations plus sixty seconds for bootstrap/intake and one hundred seconds for
-cleanup/evaluation/upload fit the 600-second ceiling.
-
-Bootstrap, checkout, tool/artifact intake, hashing, per-arm power observations,
-all arms, cleanup and upload share that original deadline under
-[AGENTS.md](../../AGENTS.md#owner-device-execution-budgets). Refuse work that no
-longer fits; never retry, resume or shrink the fixed input/32-token reservation.
-
-Before starting the ephemeral runner, create the deadline and native power receipt
-on the same physical machine using an already checked native helper for the
-selected Runner source, PowerShell 7.6+ and the actual dispatched run. The helper,
-its schema-3 `receipt.json`, and `bonsai-reference-numerics.exe` must be present
-outside a Git checkout before starting the allowance; this adapter never builds:
-
-```powershell
-$runId = '<actual-dispatched-run-id>'
-$runnerRevision = '<exact-published-Runner-main-SHA>'
-$ownerReceipt = Join-Path $env:TEMP ('cpu-bundle-owner-' + $runId + '.json')
-$env:BONSAI_TOOLS_PATH = '<absolute-checked-tools-path>'
-./scripts/Invoke-CpuBundleComparison.ps1 -CreateOwnerStartReceipt `
-    -RunId $runId -RunnerCommit $runnerRevision `
-    -CandidateCommit 99bab71270b1e6a6fb6d47eec2e34b8097cdcd4c `
-    -StartReceipt $ownerReceipt
-$env:CPU_BUNDLE_OWNER_START_RECEIPT = $ownerReceipt
-```
-
-Carry both `CPU_BUNDLE_OWNER_START_RECEIPT` and `BONSAI_TOOLS_PATH` into
-owner-managed bootstrap. The first step now delegates original-budget admission
-to that prebuilt native helper before checkout or same-run artifact intake.
-Register an ephemeral runner
-with only `cpu-bundle-<run-id>`; missing/foreign receipts reject capture. The
-script does not register runners or create credentials.
-
-Each collector uses the checked completion supervisor and an owned Windows Job,
-with separate collector JSON/supervisor streams and tokens removed from the
-process tree. Verified cleanup is required before the next arm. Retain only named
-replay inputs and useful nonempty failure diagnostics. The owning job separately
-checks the original deadline and final power after upload; local artifacts do not
-prove that gate passed. The owner controls dispatch, execution and CI verdicts.
+Historical owner receipts retain the original ten-minute deadline, aggregate and
+per-arm power, and verified Job cleanup between arms. The archived job checked its
+deadline and final power after upload. A local replay verifies the retained packet
+within its documented scope.

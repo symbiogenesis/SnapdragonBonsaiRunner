@@ -3,11 +3,154 @@
 use super::*;
 use std::io::Write as _;
 
+fn test_summary(text: &str, names: &[&str]) -> Result<Value> {
+    let summaries = text
+        .lines()
+        .filter(|line| line.starts_with("test result:"))
+        .collect::<Vec<_>>();
+    require(
+        summaries.len() == 1 && !names.is_empty(),
+        "Require one complete positive libtest summary.",
+    )?;
+    let summary = summaries[0];
+    let prefix = format!(
+        "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; ",
+        names.len()
+    );
+    let tail = summary
+        .strip_prefix(&prefix)
+        .ok_or("Libtest summary failed or control count differs.")?;
+    let (filtered, elapsed) = tail
+        .split_once(" filtered out; finished in ")
+        .ok_or("Malformed libtest summary.")?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let seconds = elapsed
+        .strip_suffix('s')
+        .ok_or("Missing libtest duration unit.")?;
+    let valid_seconds = seconds.split_once('.').map_or_else(
+        || digits(seconds),
+        |(whole, fraction)| digits(whole) && digits(fraction),
+    );
+    require(
+        digits(filtered) && valid_seconds,
+        "Malformed libtest summary.",
+    )?;
+    let executed = text
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("test ")
+                .and_then(|line| line.strip_suffix(" ... ok"))
+        })
+        .collect::<BTreeSet<_>>();
+    let expected = names.iter().copied().collect::<BTreeSet<_>>();
+    require(
+        executed == expected
+            && text
+                .lines()
+                .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+                .count()
+                == names.len(),
+        "Libtest named inventory differs.",
+    )?;
+    Ok(
+        json!({"passed":names.len(),"failed":0,"ignored":0,"measured":0,"names":executed,"summary":summary}),
+    )
+}
+fn lock_packages(path: &Path) -> Result<Vec<Value>> {
+    let text = String::from_utf8(bytes(path, 16_777_216)?).map_err(|e| e.to_string())?;
+    let mut packages = Vec::new();
+    let mut current = None;
+    for line in text.lines() {
+        if line == "[[package]]" {
+            if let Some(package) = current.take() {
+                packages.push(package);
+            }
+            current = Some(json!({}));
+        } else if let Some(package) = &mut current {
+            for key in ["name", "version", "source", "checksum"] {
+                if let Some(value) = line.strip_prefix(&format!("{key} = ")) {
+                    let value: Value = serde_json::from_str(value).map_err(|e| e.to_string())?;
+                    require(
+                        value.is_string() && package.get(key).is_none(),
+                        "Unsupported or duplicate lock identity.",
+                    )?;
+                    package[key] = value;
+                } else if line
+                    .strip_prefix(key)
+                    .is_some_and(|tail| tail.trim_start().starts_with('='))
+                {
+                    return Err("Unsupported lock identity syntax.".into());
+                }
+            }
+        }
+    }
+    if let Some(package) = current {
+        packages.push(package);
+    }
+    for package in &packages {
+        require(
+            package["name"].is_string() && package["version"].is_string(),
+            "Incomplete lock package.",
+        )?;
+    }
+    Ok(packages)
+}
+fn lock_subset(driver: &Path, source: &Path, registry: bool) -> Result<()> {
+    let sources = lock_packages(source)?;
+    for item in lock_packages(driver)? {
+        if item["name"] == "prism-cpu-bundle-driver" {
+            continue;
+        }
+        if registry
+            && let Some((_, version, hash)) =
+                PACKAGES.iter().find(|item_pin| item["name"] == item_pin.0)
+        {
+            subset(
+                &item,
+                &json!({"version":version,"checksum":hash,"source":"registry+https://github.com/rust-lang/crates.io-index"}),
+            )?;
+            if sources.iter().any(|source| {
+                source["name"] == item["name"]
+                    && source["version"] == item["version"]
+                    && source["source"].is_null()
+            }) {
+                continue;
+            }
+        }
+        require(
+            sources.iter().any(|source| {
+                ["name", "version", "source", "checksum"]
+                    .iter()
+                    .all(|key| source[key] == item[key])
+            }),
+            "Collector resolved dependency outside source lock.",
+        )?;
+    }
+    Ok(())
+}
+
 fn save(path: &Path, value: &Value) -> Result<()> {
     fs::create_dir_all(path.parent().ok_or("Missing fixture directory.")?)
         .map_err(|e| e.to_string())?;
     fs::write(path, serde_json::to_vec(value).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
+}
+
+#[test]
+fn retired_capture_operations_refuse_before_accessing_inputs() -> Result<()> {
+    for operation in [
+        "bundle-prepare",
+        "bundle-owner-start",
+        "bundle-owner-admit",
+        "bundle-owner-finalize",
+        "bundle-capture",
+    ] {
+        let error = run(&json!({"operation":operation}))
+            .err()
+            .ok_or("Retired registry CPU bundle command was accepted.")?;
+        assert!(error.contains("registry CPU bundle capture is retired"));
+    }
+    Ok(())
 }
 
 struct Fixture {
@@ -30,7 +173,7 @@ impl Fixture {
             crate::startup_process::unique()
         ));
         fs::create_dir_all(root.join("packet")).map_err(|e| e.to_string())?;
-        save(&root.join("packet/messages.json"), &messages())?;
+        save(&root.join("packet/messages.json"), &comparison_messages())?;
         fs::write(
             root.join("packet/evaluator.ps1"),
             "# retained schema-2 evaluator identity\n",
@@ -118,7 +261,7 @@ fn summary() -> Result<()> {
     let text = format!(
         "test {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s"
     );
-    prepare::test_summary(&text, &[name])?;
+    test_summary(&text, &[name])?;
     for invalid in [
         text.replace("1 passed", "0 passed"),
         text.replace(name, "tests::wrong"),
@@ -127,7 +270,7 @@ fn summary() -> Result<()> {
         text.replace("0.01s", "1e2s"),
     ] {
         require(
-            prepare::test_summary(&invalid, &[name]).is_err(),
+            test_summary(&invalid, &[name]).is_err(),
             "Invalid libtest inventory admitted.",
         )?;
     }
@@ -220,7 +363,7 @@ fn lock() -> Result<()> {
     )
     .map_err(|e| e.to_string())?;
     require(
-        prepare::lock_subset(&driver, &source, false).is_err(),
+        lock_subset(&driver, &source, false).is_err(),
         "Unlocked dependency admitted.",
     )?;
     fs::write(
@@ -228,7 +371,7 @@ fn lock() -> Result<()> {
         "[[package]]\nname = \"example\"\nversion = \"1.0.0\"\n",
     )
     .map_err(|e| e.to_string())?;
-    prepare::lock_subset(&driver, &source, false)
+    lock_subset(&driver, &source, false)
 }
 
 fn registry_fixture(fixture: &Fixture, member: &str) -> Result<(PathBuf, PathBuf)> {

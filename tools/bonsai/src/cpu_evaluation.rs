@@ -12,6 +12,10 @@ mod conditions;
 mod owner_ci;
 mod source_comparison;
 
+fn comparison_messages() -> Value {
+    json!([{"role":"user","content":"Count from 1 to 10. Answer with only the numbers."}])
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {

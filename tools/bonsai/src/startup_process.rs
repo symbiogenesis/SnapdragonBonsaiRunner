@@ -413,6 +413,7 @@ pub(crate) fn run_strict_with_checkpoint(
     )
 }
 
+#[cfg(windows)]
 pub(crate) fn run_strict_with_removed(
     executable: &OsStr,
     args: &[OsString],

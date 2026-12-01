@@ -862,7 +862,7 @@ fn load_preparation(
     let messages_path = member(root, &packet.messages.path)?;
     let messages = read(&messages_path, &packet.messages.sha256, 65_536)?;
     require(
-        json_bytes(&messages)? == super::bundle::messages(),
+        json_bytes(&messages)? == super::comparison_messages(),
         "Public comparison workload changed.",
     )?;
     let messages_bytes = u64::try_from(messages.len()).map_err(|error| error.to_string())?;

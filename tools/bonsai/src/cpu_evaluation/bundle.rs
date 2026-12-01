@@ -8,10 +8,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use super::comparison_messages;
+
+#[cfg(test)]
 mod archive;
-#[cfg(windows)]
-mod owner;
-pub(super) mod prepare;
 #[cfg(test)]
 mod tests;
 
@@ -126,10 +126,6 @@ fn subset(value: &Value, expected: &Value) -> Result<()> {
 pub(super) fn profile() -> Value {
     json!({"adapter_scale_bits":"3fa66666","row_workers":4,"backend_requested":"ExperimentalNeon","execution_device":"cpu","execution_basis":"direct-session-without-projection-executor","backend_statistics":null,"kv_cache":"f16","prompt_reuse":"disabled","seed":42,"thinking_enabled":false,"maximum_prompt_tokens":128})
 }
-pub(super) fn messages() -> Value {
-    json!([{"role":"user","content":"Count from 1 to 10. Answer with only the numbers."}])
-}
-
 fn reject_redirects(path: &Path) -> Result<()> {
     require(path.is_absolute(), "Evidence path must be absolute.")?;
     for (depth, ancestor) in path.ancestors().enumerate() {
@@ -334,7 +330,7 @@ fn validate_preparation(packet: &Value, path: &Path) -> Result<()> {
     )?;
     matches(
         &json_bytes(&bytes(&messages_path, 4_194_304)?)?,
-        &messages(),
+        &comparison_messages(),
     )?;
     matches(
         &json!(digest(&root.join("evaluator.ps1"))?),
@@ -729,36 +725,11 @@ fn evaluate(packet: &Value, owner: &Value, path: &Path) -> Result<Value> {
 
 pub(super) fn run(request: &Value) -> Result<Value> {
     let allowed: &[&str] = match request["operation"].as_str() {
-        Some("bundle-prepare") => &[
-            "operation",
-            "baselineRoot",
-            "toolingRoot",
-            "candidateRegistryVersion",
-            "runnerRevision",
-            "output",
-            "runnerRoot",
-        ],
         Some("bundle-evaluate") => &["operation", "preparationPath", "ownerPath"],
-        Some("bundle-owner-start") => &[
-            "operation",
-            "startReceipt",
-            "runId",
-            "runnerCommit",
-            "candidateCommit",
-        ],
-        Some("bundle-owner-admit") => &["operation", "startReceipt", "candidateCommit"],
-        Some("bundle-owner-finalize") => &["operation", "startReceipt"],
-        Some("bundle-capture") => &[
-            "operation",
-            "startReceipt",
-            "candidateCommit",
-            "packetDirectory",
-            "expectedPacketSha256",
-            "toolingCommit",
-            "evidenceDirectory",
-            "parentProcessId",
-            "parentCreationTimeFileTime",
-        ],
+        Some(
+            "bundle-prepare" | "bundle-owner-start" | "bundle-owner-admit"
+            | "bundle-owner-finalize" | "bundle-capture",
+        ) => return Err("The registry CPU bundle capture is retired. Use the producing revision to inspect its preparation and capture, or bundle-evaluate for offline replay.".into()),
         _ => return Err("Unknown CPU bundle operation.".into()),
     };
     require(
@@ -767,37 +738,15 @@ pub(super) fn run(request: &Value) -> Result<Value> {
             .all(|key| allowed.contains(&key.as_str())),
         "Unknown CPU bundle request field.",
     )?;
-    match request["operation"].as_str() {
-        Some("bundle-prepare") => prepare::run(request),
-        Some(
-            "bundle-owner-start"
-            | "bundle-owner-admit"
-            | "bundle-owner-finalize"
-            | "bundle-capture",
-        ) => {
-            #[cfg(windows)]
-            {
-                owner::run(request)
-            }
-            #[cfg(not(windows))]
-            {
-                Err("CPU bundle capture requires native Windows ARM64.".into())
-            }
-        }
-        Some("bundle-evaluate") => {
-            let preparation = PathBuf::from(
-                request["preparationPath"]
-                    .as_str()
-                    .ok_or("Missing preparation path.")?,
-            );
-            let owner_path =
-                PathBuf::from(request["ownerPath"].as_str().ok_or("Missing owner path.")?);
-            let packet = read(&preparation)?;
-            validate_preparation(&packet, &preparation)?;
-            let owner = read(&owner_path)?;
-            matches(&owner["preparation_sha256"], &json!(digest(&preparation)?))?;
-            evaluate(&packet, &owner, &owner_path)
-        }
-        _ => Err("Unknown CPU bundle operation.".into()),
-    }
+    let preparation = PathBuf::from(
+        request["preparationPath"]
+            .as_str()
+            .ok_or("Missing preparation path.")?,
+    );
+    let owner_path = PathBuf::from(request["ownerPath"].as_str().ok_or("Missing owner path.")?);
+    let packet = read(&preparation)?;
+    validate_preparation(&packet, &preparation)?;
+    let owner = read(&owner_path)?;
+    matches(&owner["preparation_sha256"], &json!(digest(&preparation)?))?;
+    evaluate(&packet, &owner, &owner_path)
 }
