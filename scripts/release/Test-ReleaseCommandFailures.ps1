@@ -5,5 +5,5 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
-& cargo test --locked --manifest-path (Join-Path $PSScriptRoot '../../Cargo.toml') -p bonsai-tools --features test-probe --test release_process release_command_
+& cargo test --locked --manifest-path (Join-Path $PSScriptRoot '../../Cargo.toml') -p bonsai-tools --features test-probe --test native release_process::release_command_
 if ($LASTEXITCODE -ne 0) { throw 'Native release command controls failed.' }

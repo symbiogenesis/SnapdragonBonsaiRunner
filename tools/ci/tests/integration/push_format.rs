@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,7 @@ fn invoke(
     arguments: Vec<OsString>,
     environment: BTreeMap<String, String>,
 ) -> Result<(u32, String)> {
+    const MAX_OUTPUT: u64 = 1024 * 1024;
     let serial = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let stdout = root.join(format!("{serial}.stdout"));
     let stderr = root.join(format!("{serial}.stderr"));
@@ -35,38 +37,61 @@ fn invoke(
         stderr: stderr.clone(),
         environment,
     })?;
-    let start = Instant::now();
-    let result = loop {
-        if let Some(code) = process.try_wait()? {
-            break Ok(code);
-        }
-        if start.elapsed() >= Duration::from_secs(15)
-            || fs::metadata(&stdout)?
+    let started = Instant::now();
+    let result = (|| -> Result<_> {
+        // The child shares read access to its redirected streams. Measure the
+        // open files so a path lookup cannot race closure of the writer handles.
+        let stdout = File::open(&stdout)?;
+        let stderr = File::open(&stderr)?;
+        loop {
+            if stdout
+                .metadata()?
                 .len()
-                .saturating_add(fs::metadata(&stderr)?.len())
-                > 1024 * 1024
-        {
-            break Err("Formatter fixture exceeded its work/output allowance.");
+                .saturating_add(stderr.metadata()?.len())
+                > MAX_OUTPUT
+                || started.elapsed() >= Duration::from_secs(15)
+            {
+                return Err("Formatter fixture exceeded its work/output allowance.".into());
+            }
+            let step = if started.elapsed() < Duration::from_millis(25) {
+                Duration::from_millis(1)
+            } else if started.elapsed() < Duration::from_millis(250) {
+                Duration::from_millis(5)
+            } else {
+                Duration::from_millis(10)
+            };
+            if let Some(code) = process.wait_for_exit(step)? {
+                return Ok((code, stdout, stderr));
+            }
         }
-        let step = if start.elapsed() < Duration::from_millis(25) {
-            Duration::from_millis(1)
-        } else if start.elapsed() < Duration::from_millis(250) {
-            Duration::from_millis(5)
-        } else {
-            Duration::from_millis(10)
-        };
-        std::thread::sleep(step);
-    };
+    })();
     process.stop(Duration::from_secs(5))?;
-    let code = result?;
-    let output = format!(
-        "{}{}",
-        fs::read_to_string(&stdout)?,
-        fs::read_to_string(&stderr)?
-    );
-    fs::remove_file(stdout)?;
-    fs::remove_file(stderr)?;
+    let (code, stdout, stderr) = result?;
+    let mut output = String::new();
+    stdout.take(MAX_OUTPUT + 1).read_to_string(&mut output)?;
+    stderr
+        .take((MAX_OUTPUT + 1).saturating_sub(output.len() as u64))
+        .read_to_string(&mut output)?;
+    if output.len() as u64 > MAX_OUTPUT {
+        return Err("Formatter fixture exceeded its output allowance.".into());
+    }
     Ok((code, output))
+}
+
+fn remove_fixture(root: &Path) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let started = Instant::now();
+    loop {
+        match fs::remove_dir_all(root) {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    && started.elapsed() < Duration::from_millis(250) =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn write(root: &Path, relative: &str, text: &str) -> Result<()> {
@@ -105,10 +130,13 @@ fn write_fixture_workspace(dir: &Path, pin: &str) -> Result<()> {
         write(
             dir,
             &format!("{package}/src/lib.rs"),
-            &format!("pub fn {package}() {{}}\n"),
+            &if package == "app" {
+                "mod child;\n".to_owned()
+            } else {
+                format!("pub fn {package}() {{}}\n")
+            },
         )?;
     }
-    write(dir, "app/src/lib.rs", "mod child;\n")?;
     write(dir, "app/src/child.rs", "pub fn child() {}\n")?;
     Ok(())
 }
@@ -143,7 +171,8 @@ fn push_format_preserves_cargo_path_dependencies_configs_and_child_rejection() -
                 "rustfmt".into(),
             ],
             BTreeMap::new(),
-        )?;
+        )
+        .map_err(|error| format!("Rustfmt discovery failed: {error}"))?;
         assert_eq!(code, 0, "{image}");
         let adapter = PathBuf::from(env!("CARGO_BIN_EXE_bonsai-ci"));
         let environment = BTreeMap::from([
@@ -259,6 +288,11 @@ fn push_format_preserves_cargo_path_dependencies_configs_and_child_rejection() -
     if root.parent() != Some(temporary.as_path()) {
         return Err("Formatter fixture cleanup escaped temporary storage.".into());
     }
-    fs::remove_dir_all(&root)?;
-    result
+    match (result, remove_fixture(&root)) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(cleanup)) => Err(format!("Fixture cleanup failed: {cleanup}").into()),
+        (Err(error), Err(cleanup)) => {
+            Err(format!("{error}; fixture cleanup failed: {cleanup}").into())
+        }
+    }
 }

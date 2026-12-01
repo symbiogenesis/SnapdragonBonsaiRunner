@@ -41,7 +41,7 @@
     },
     {
       "path": "tools/hexagon/native_rpc/projection.rs",
-      "sha256": "47961bc49770699ec7c1bf69285b2461ae20d016363d1e33f94b3e1509414d45"
+      "sha256": "ccb0a58ec04ac34234ee586ddb2dce1796a6b4a7e4b20024bdf1a7a3f688ab66"
     },
     {
       "path": "docs/evidence/hexagon-swift-operation-ledger.json",
