@@ -668,6 +668,21 @@ pub(super) fn verify_published_runner(
     Ok(true)
 }
 
+pub(super) fn require_idle_runner(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
+    let release = runner_release(root, revision, version, state)?;
+    if let Some(run) = release.workflow.prior_run()?
+        && !run.is_completed()
+    {
+        return Err(format!("Runner release run {} is still active.", run.id));
+    }
+    Ok(())
+}
+
 pub(super) fn release_runner(
     root: &Path,
     revision: &str,

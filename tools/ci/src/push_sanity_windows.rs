@@ -431,6 +431,12 @@ impl PushCheckSession {
         if !plan.markdown.is_empty() {
             super::super::push_markdown::check(source, &plan.markdown)?;
         }
+        if !plan.markdown.is_empty()
+            || plan.markdown_policy
+            || paths.iter().any(|path| !source.join(path).exists())
+        {
+            self.markdown_check(source)?;
+        }
         if plan.workspace_registry
             && (source.join("config/rust-packages.json").exists()
                 || paths.iter().any(|path| {
@@ -501,6 +507,37 @@ impl PushCheckSession {
         self.script_calls(root, source, &calls)?;
         #[cfg(not(test))]
         self.cargo_checks(source, paths, &plan)?;
+        Ok(())
+    }
+
+    fn markdown_check(&mut self, source: &Path) -> Result<()> {
+        const PIN: &str = "rumdl 0.3.2";
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        let available = std::env::split_paths(&search)
+            .filter(|directory| directory.is_absolute())
+            .any(|directory| directory.join("rumdl.exe").is_file());
+        let configured = source.join(".rumdl.toml").is_file();
+        if available && configured {
+            let version =
+                self.command(source, "rumdl.exe", &["--version".into()], BTreeMap::new())?;
+            if std::str::from_utf8(&version).is_ok_and(|text| text.trim() == PIN) {
+                self.command(
+                    source,
+                    "rumdl.exe",
+                    &["check".into(), "--no-cache".into(), ".".into()],
+                    BTreeMap::new(),
+                )?;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Markdown: passed full-tree {PIN}."
+                );
+                return Ok(());
+            }
+        }
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Markdown: full-tree {PIN} and its policy must be checked in hosted candidate validation."
+        );
         Ok(())
     }
 
@@ -1492,6 +1529,15 @@ impl PushCheckSession {
                     ]);
                     self.cargo_stage(source, "Linux CI Clippy", &args, &cargo_env)?;
                 }
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Linux coverage: portable cross target={linux_portable_affected}, bonsai-ci reduced features={linux_ci_affected}."
+                );
+            } else if linux_affected {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Linux coverage: cross target unavailable. Hosted candidate compilation is required for the owning contexts."
+                );
             }
 
             // Check analyzers before paying to link and run the selected tests.
@@ -1528,6 +1574,10 @@ impl PushCheckSession {
                 ]);
                 if run_hexagon {
                     tools_args.push("hexagon_tools::public_control".into());
+                    tools_args.push(
+                        "hexagon_policy::audit::tests::payload_ledgers_preserve_exact_totals_and_native_fixture_inputs"
+                            .into(),
+                    );
                 }
                 if run_release {
                     tools_args.push("release_package".into());
@@ -1919,6 +1969,24 @@ pub(super) fn check(
         let cache_target = std::env::var_os("BONSAI_PUSH_CARGO_TARGET_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
+        if let Some(main) = updates
+            .iter()
+            .find(|update| update.remote_ref == "refs/heads/main")
+        {
+            let common = work.git(
+                root,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            let common = std::str::from_utf8(&common).map_err(|error| error.to_string())?;
+            super::super::coordinated_release::promotion::check_outgoing_main(
+                Path::new(common.trim_end()),
+                &main.remote_oid,
+                &main.local_oid,
+                updates
+                    .iter()
+                    .map(|update| (update.remote_ref.as_str(), update.local_oid.as_str())),
+            )?;
+        }
         let commits = work.outgoing_tips(root, updates, cache_target.is_some())?;
         let count = commits.len();
         for (number, (commit, tip)) in commits.into_iter().enumerate() {
@@ -1936,6 +2004,7 @@ pub(super) fn check(
                 work.checks(policy, &staged, &tip.paths)?;
             }
         }
+        super::super::coordinated_release::promotion::check_outgoing_audit()?;
         Ok(format!(
             "Push sanity passed for {count} immutable outgoing source tip(s); hosted compilation, tests and release acceptance remain separate."
         ))
@@ -2614,6 +2683,7 @@ mod tests {
         let tip = work.peel_commit(&root, "HEAD")?;
         let make_update = |tip: &str, base: &str| RefUpdate {
             local_oid: tip.into(),
+            remote_ref: "refs/heads/topic".into(),
             remote_oid: base.into(),
         };
         let updates = [

@@ -7,7 +7,8 @@ param(
     [string]$ReusePrismFrom,
     [switch]$Publish,
     [switch]$PublishPrismOnly,
-    [switch]$RefreshRunnerSource
+    [switch]$RefreshRunnerSource,
+    [switch]$AbandonReservation
 )
 
 Set-StrictMode -Version Latest
@@ -17,6 +18,9 @@ $runnerRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Prov
 if (-not $PrismRoot) { $PrismRoot = Join-Path $runnerRoot '../prism-inference' }
 $resolvedPrismRoot = (Resolve-Path -LiteralPath $PrismRoot).ProviderPath
 $releaseArguments = @('coordinated-release', '--runner', $runnerRoot, '--prism', $resolvedPrismRoot, '--operation', $Operation)
+if ($AbandonReservation -and ($Publish -or $PublishPrismOnly -or $RefreshRunnerSource -or $PSBoundParameters.ContainsKey('ReusePrismFrom'))) {
+    throw 'Use AbandonReservation separately after reviewing the interrupted operation.'
+}
 if ($Publish -and $RefreshRunnerSource) { throw 'Preview the refreshed Runner source before publishing.' }
 if ($PublishPrismOnly -and ($Publish -or $RefreshRunnerSource -or $PSBoundParameters.ContainsKey('ReusePrismFrom'))) {
     throw 'Use PublishPrismOnly separately from Publish, RefreshRunnerSource, and ReusePrismFrom.'
@@ -28,6 +32,7 @@ if ($PSBoundParameters.ContainsKey('ReusePrismFrom')) {
 if ($Publish) { $releaseArguments += '--publish' }
 if ($PublishPrismOnly) { $releaseArguments += '--publish-prism-only' }
 if ($RefreshRunnerSource) { $releaseArguments += '--refresh-runner-source' }
+if ($AbandonReservation) { $releaseArguments += '--abandon-reservation' }
 
 Push-Location -LiteralPath $runnerRoot
 $previousPushPwshPath = $env:BONSAI_PUSH_PWSH_PATH

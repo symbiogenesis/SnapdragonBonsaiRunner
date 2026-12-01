@@ -2,11 +2,12 @@
 
 mod github;
 mod manifests;
+pub(super) mod promotion;
 mod registry_audit;
 mod runner_source;
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,7 +25,7 @@ const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
                     --operation NAME [--publish | --publish-prism-only | --refresh-runner-source | \
-                    --reuse-prism-from OLD_OPERATION]";
+                    --reuse-prism-from OLD_OPERATION | --abandon-reservation]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -318,6 +319,10 @@ impl ReleaseSource<'_> {
     }
 
     fn preflight(&self) -> Result<()> {
+        if self.kind == "runner" {
+            let state = common_dir(self.root)?.join("coordinated-releases");
+            promotion::require_owner(&state, Some(self.operation))?;
+        }
         let commit = self.recorded_commit()?;
         self.check_local_tag(commit.as_deref())?;
         self.check_remote(&self.remote_refs()?, commit.as_deref())
@@ -396,12 +401,15 @@ impl ReleaseSource<'_> {
         }
     }
 
-    fn push(&self, commit: &str) -> Result<()> {
+    fn push(&self, commit: &str, audit: Option<&str>) -> Result<()> {
         let remote = self.remote_refs()?;
         self.check_remote(&remote, Some(commit))?;
         self.check_local_tag(Some(commit))?;
         if remote.tag_commit.is_some() {
             return Ok(());
+        }
+        if self.kind == "runner" && remote.main_commit != self.base_commit {
+            return Err("Remote main differs from the reviewed release base.".into());
         }
         require_clean_checkout(self.root)?;
         if git(self.root, &["symbolic-ref", "HEAD"])? != "refs/heads/main" {
@@ -445,11 +453,12 @@ impl ReleaseSource<'_> {
         }
         let main = format!("{commit}:refs/heads/main");
         let tag = format!("{tag_ref}:{tag_ref}");
-        run(
-            self.root,
-            "git",
-            &["push", "--atomic", "origin", &main, &tag],
-        )?;
+        let arguments = ["push", "--atomic", "origin", &main, &tag];
+        if self.kind == "runner" {
+            promotion::push_main(self.root, self.base_commit, audit, &arguments)?;
+        } else {
+            run(self.root, "git", &arguments)?;
+        }
         let remote = self.remote_refs()?;
         if remote.tag_commit.as_deref() != Some(commit) {
             return Err(format!(
@@ -624,7 +633,7 @@ fn deploy(
                 Ok(())
             },
         )?;
-        prism.push(&commit)?;
+        prism.push(&commit, None)?;
         github::publish_prism(prism.root, &commit, &plan.prism_version, prism.state_dir)?;
     }
     if prism_only {
@@ -652,12 +661,52 @@ fn deploy(
         }
     }
     // The Runner lockfile resolves the exact new versions from crates.io.
+    let candidate_app = promotion::configured_app(runner.root)?;
     let commit = runner.prepare(
         |root| manifests::edit_runner(root, plan),
-        |root| audit_runner_locks(root, prism.root),
+        |root| {
+            audit_runner_locks(root, prism.root)?;
+            if candidate_app.is_some() {
+                // The staging ref also passes the offline immutable-tip push guard.
+                run(
+                    root,
+                    "cargo",
+                    &["fetch", "--locked", "--target", "aarch64-pc-windows-msvc"],
+                )?;
+            }
+            Ok(())
+        },
     )?;
-    runner.push(&commit)?;
+    let promotion_state = common_dir(runner.root)?.join("coordinated-releases");
+    let reservation = promotion::Reservation {
+        operation: runner.operation.into(),
+        commit: commit.clone(),
+        tag: runner.tag.clone(),
+    };
+    let remote = runner.remote_refs()?;
+    runner.check_remote(&remote, Some(&commit))?;
+    let mut audit = None;
+    if remote.tag_commit.is_none() {
+        if remote.main_commit != runner.base_commit {
+            return Err("Remote main differs from the reviewed release base.".into());
+        }
+        promotion::reserve(&promotion_state, &reservation)?;
+        if let Some(app) = candidate_app {
+            let staging = promotion::stage_release_candidate(runner.root, &commit)?;
+            let observed = promotion::require_attestation(runner.root, runner.base_commit, &commit, app)
+                .map_err(|error| {
+                    format!(
+                        "{error}\nRunner release candidate {commit} is staged on {staging}. Obtain its owner-operated candidate verdict, then resume the same operation."
+                    )
+                })?;
+            audit = Some(observed);
+        }
+    } else if remote.main_commit == commit {
+        promotion::reserve(&promotion_state, &reservation)?;
+    }
+    runner.push(&commit, audit.as_deref())?;
     github::release_runner(runner.root, &commit, &plan.runner_version, runner.state_dir)?;
+    promotion::clear_for_verified_release(&promotion_state, &reservation)?;
     Ok(format!(
         "Published Prism crates {} and Runner {}.",
         plan.prism_version, plan.runner_version
@@ -671,10 +720,13 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
     let (action, reuse) = match cursor.next_flag()? {
-        action
-        @ (None | Some("--publish" | "--publish-prism-only" | "--refresh-runner-source")) => {
-            (action, None)
-        }
+        action @ (None
+        | Some(
+            "--publish"
+            | "--publish-prism-only"
+            | "--refresh-runner-source"
+            | "--abandon-reservation",
+        )) => (action, None),
         Some("--reuse-prism-from") => (None, Some(cursor.next_str()?.to_ascii_lowercase())),
         Some(_) => return Err(USAGE.into()),
     };
@@ -706,14 +758,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let state_root = common_dir(&runner)?.join("coordinated-releases");
     let state = operation_state_dir(&state_root, &name);
     fs::create_dir_all(&state).map_err(|error| error.to_string())?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(state_root.join("publish.lock"))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock()
-        .map_err(|error| format!("Could not lock coordinated publication: {error}"))?;
+    let _lock = promotion::lock(&state_root)?;
     let (prism_head, runner_head) = thread::scope(|scope| {
         let prism_head = scope.spawn(|| validate_checkout(&prism, PRISM));
         let runner_head = validate_checkout(&runner, RUNNER);
@@ -761,6 +806,28 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         tag: format!("v{}", plan.runner_version),
         kind: "runner",
     };
+    if action == Some("--abandon-reservation") {
+        let commit = runner
+            .recorded_commit()?
+            .ok_or("No prepared Runner release commit.")?;
+        let reservation = promotion::Reservation {
+            operation: name.clone(),
+            commit,
+            tag: runner.tag.clone(),
+        };
+        promotion::require_reserved(&state_root, &reservation)?;
+        github::require_idle_runner(
+            runner.root,
+            &reservation.commit,
+            &plan.runner_version,
+            runner.state_dir,
+        )?;
+        promotion::clear(&state_root, &reservation)?;
+        return Ok(format!(
+            "Cleared the reservation for {} at {}.",
+            reservation.operation, reservation.commit
+        ));
+    }
     prism.check_main(&prism_head)?;
     if plan.reuse_prism_from.is_some() {
         verify_original_prism_plan(&prism_state, &plan)?;
@@ -820,6 +887,14 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             &plan.runner_version,
             runner.state_dir,
         )? {
+            promotion::clear_for_verified_release(
+                &state_root,
+                &promotion::Reservation {
+                    operation: name.clone(),
+                    commit: commit.into(),
+                    tag: runner.tag.clone(),
+                },
+            )?;
             return Ok(format!(
                 "Verified published Runner {}.",
                 plan.runner_version

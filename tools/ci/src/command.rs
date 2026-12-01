@@ -408,6 +408,7 @@ fn github_get_json(
 fn native_operation(arguments: &[OsString]) -> Option<Result<String>> {
     match arguments.first()?.to_str()? {
         "coordinated-release" => Some(coordinated_release::execute(arguments)),
+        "promote-main" => Some(coordinated_release::promotion::promote(arguments)),
         "push-sanity" => Some(push_sanity::run(arguments)),
         "release-prerequisites" => Some(release_prerequisites::run(arguments)),
         "candidate-plan" => Some(candidate::plan(arguments)),

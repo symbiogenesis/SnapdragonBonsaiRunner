@@ -38,6 +38,10 @@ pub(super) struct Runs {
 }
 
 impl Run {
+    pub(super) fn is_completed(&self) -> bool {
+        self.status == "completed" && self.conclusion.is_some()
+    }
+
     fn summary(&self, workflow: &str) -> String {
         format!(
             "{workflow}: successful exact-source run {}, attempt {}",

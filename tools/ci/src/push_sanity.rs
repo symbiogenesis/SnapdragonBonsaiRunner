@@ -25,6 +25,7 @@ const USAGE: &str = "bonsai-ci push-sanity --root PATH [--policy-root PATH] (Git
 #[derive(Debug, PartialEq, Eq)]
 struct RefUpdate {
     local_oid: String,
+    remote_ref: String,
     remote_oid: String,
 }
 
@@ -42,6 +43,7 @@ fn parse_ref_updates(text: &str) -> Result<Vec<RefUpdate>> {
         if !fields[1].bytes().all(|byte| byte == b'0') {
             result.push(RefUpdate {
                 local_oid: fields[1].to_ascii_lowercase(),
+                remote_ref: fields[2].into(),
                 remote_oid: fields[3].to_ascii_lowercase(),
             });
         }
@@ -55,6 +57,7 @@ struct Selection {
     workflows: bool,
     powershell: Vec<String>,
     markdown: Vec<String>,
+    markdown_policy: bool,
     cache_actions: Vec<&'static str>,
     cache_closures: bool,
     workspace_registry: bool,
@@ -110,6 +113,12 @@ fn select_checks(paths: &[String]) -> Selection {
             .filter(|path| extension(path, "md") || extension(path, "markdown"))
             .map(|path| (*path).clone())
             .collect(),
+        markdown_policy: owned.iter().any(|path| {
+            matches!(
+                Path::new(path).file_name().and_then(|name| name.to_str()),
+                Some(".rumdl.toml" | ".gitignore" | ".markdownlintignore")
+            )
+        }),
         cache_actions: ["bonsai-tools", "ci-tool"]
             .into_iter()
             .filter(|action| {
@@ -163,6 +172,7 @@ fn select_checks(paths: &[String]) -> Selection {
                 || path.starts_with("tools/bonsai/src/hexagon_tools")
                 || path.starts_with("tools/bonsai/src/hexagon_policy")
                 || path.starts_with("config/hexagon-")
+                || path.as_str() == "docs/evidence/hexagon-swift-operation-ledger.json"
         }),
         source_fixture: owned.iter().any(|path| {
             [
@@ -297,6 +307,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn push_sanity_routes_full_tree_markdown_on_policy_inputs() {
+        for path in [
+            ".rumdl.toml",
+            ".gitignore",
+            "docs/.gitignore",
+            ".markdownlintignore",
+        ] {
+            assert!(select_checks(&[path.into()]).markdown_policy);
+        }
+        assert!(!select_checks(&["src/lib.rs".into()]).markdown_policy);
+    }
+
+    #[test]
     fn push_sanity_reads_all_ref_tips_and_skips_only_deletions() -> Result<()> {
         let first = "a".repeat(40);
         let second = "b".repeat(40);
@@ -309,10 +332,12 @@ mod tests {
             vec![
                 RefUpdate {
                     local_oid: first,
+                    remote_ref: "refs/heads/main".into(),
                     remote_oid: second.clone()
                 },
                 RefUpdate {
                     local_oid: second,
+                    remote_ref: "refs/tags/v1".into(),
                     remote_oid: zero
                 },
             ]
