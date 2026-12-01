@@ -1,9 +1,6 @@
 //! Native Windows owner workflow execution without PowerShell child supervision.
 
-use super::{
-    BONSAI25_PROFILE, Bridge, REMOVED_CREDENTIALS, apply_budget, bridge, number, profile,
-    startup_markers,
-};
+use super::{Bridge, REMOVED_CREDENTIALS, apply_budget, bridge, number, profile, startup_markers};
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use serde_json::{Value, json};
 use std::{
@@ -388,7 +385,9 @@ fn collect_startup_diagnostics(
     let (ready, classification) = result.map_or_else(
         |_| (false, "collection-failed".into()),
         |diagnostics| {
-            if name == BONSAI25_PROFILE && diagnostics["AllRequestedWorkloadsPassed"].is_boolean() {
+            if profile(name, false, false).is_ok()
+                && diagnostics["AllRequestedWorkloadsPassed"].is_boolean()
+            {
                 report["AllRequestedWorkloadsPassed"] =
                     diagnostics["AllRequestedWorkloadsPassed"].clone();
             }

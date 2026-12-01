@@ -23,6 +23,8 @@ const REMOVED_CREDENTIALS: &[&str] = &[
 ];
 const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
 const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
+const DAISYROSE_PROFILE: &str = "bonsai25-pq2-daisyrose-row4";
+const DAISYROSE_CASE: &str = "pinned_bonsai25_pq2_row4_daisyrose_serves_default_and_zero";
 const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
 const PACKAGE_FILES: [&str; 5] = [
     "native-model-acceptance.exe",
@@ -33,13 +35,15 @@ const PACKAGE_FILES: [&str; 5] = [
 ];
 
 fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static str> {
-    if name != BONSAI25_PROFILE {
-        return Err("Unknown actual-model acceptance profile. Use the producing revision for Swift Bonsai 2 cases.".into());
-    }
+    let case = match name {
+        BONSAI25_PROFILE => BONSAI25_CASE,
+        DAISYROSE_PROFILE => DAISYROSE_CASE,
+        _ => return Err("Unknown actual-model acceptance profile. Use the producing revision for Swift Bonsai 2 cases.".into()),
+    };
     if extended || stalled {
         return Err("The bounded Bonsai 2.5 case does not admit optional workloads.".into());
     }
-    Ok(BONSAI25_CASE)
+    Ok(case)
 }
 
 fn startup_markers(stderr: &str) -> Vec<String> {
@@ -258,6 +262,9 @@ mod tests {
         assert_eq!(profile(BONSAI25_PROFILE, false, false)?, BONSAI25_CASE);
         assert!(profile(BONSAI25_PROFILE, true, false).is_err());
         assert!(profile(BONSAI25_PROFILE, false, true).is_err());
+        assert_eq!(profile(DAISYROSE_PROFILE, false, false)?, DAISYROSE_CASE);
+        assert!(profile(DAISYROSE_PROFILE, true, false).is_err());
+        assert!(profile(DAISYROSE_PROFILE, false, true).is_err());
         for retired in [
             "pq2-no-adapter",
             "ptq1-adapter",

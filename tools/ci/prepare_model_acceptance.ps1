@@ -1,5 +1,5 @@
 #Requires -Version 7.6
-# Compose the hosted package for the single current model acceptance case.
+# Compose the hosted package for the current fixed model acceptance cases.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

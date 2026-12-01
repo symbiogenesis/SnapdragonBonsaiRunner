@@ -10,6 +10,7 @@ use std::{
 
 const MODEL_FREE_CASES: &[&str] = &[
     "native_bonsai25_lifecycle_uses_explicit_adapter_free_cpu_profile",
+    "native_daisyrose_service_selects_base_matched_auto_attach",
     "native_owned_resource_receipt_preserves_scopes_and_missing_queries",
     "native_acceptance_requires_framed_terminal_generation",
     "native_acceptance_distinguishes_output_usage_from_delta_count",
@@ -20,7 +21,7 @@ const MODEL_FREE_CASES: &[&str] = &[
     "native_case_budget_extension_requires_a_valid_predeclared_total",
     "native_case_budget_cancels_owned_tasks_before_followup",
 ];
-const IGNORED_CASES: &[&str] = &[super::BONSAI25_CASE];
+const IGNORED_CASES: &[&str] = &[super::BONSAI25_CASE, super::DAISYROSE_CASE];
 const PACKAGES: [&str; 3] = ["bonsai-broker", "bonsai-chat", "bonsai-tools"];
 const PHASES: [&str; 2] = ["clippy", "build"];
 
@@ -310,19 +311,25 @@ mod tests {
     }
     #[test]
     fn full_hosted_inventory_is_admitted_before_any_selected_test() -> crate::Result<()> {
-        assert_eq!(MODEL_FREE_CASES.len(), 10);
-        assert_eq!(IGNORED_CASES, &[super::super::BONSAI25_CASE]);
+        assert_eq!(MODEL_FREE_CASES.len(), 11);
+        assert_eq!(
+            IGNORED_CASES,
+            &[super::super::BONSAI25_CASE, super::super::DAISYROSE_CASE]
+        );
         let mut valid = MODEL_FREE_CASES
             .iter()
             .chain(IGNORED_CASES)
             .map(|name| format!("{name}: test"))
             .collect::<Vec<_>>();
-        let ignored = [format!("{}: test", IGNORED_CASES[0])];
+        let ignored = IGNORED_CASES
+            .iter()
+            .map(|name| format!("{name}: test"))
+            .collect::<Vec<_>>();
         inventory(&valid, &ignored)?;
-        assert!(inventory(&valid, &[]).is_err());
+        assert!(inventory(&valid, &ignored[..1]).is_err());
         valid.pop();
         assert!(inventory(&valid, &ignored).is_err());
-        valid.push(ignored[0].clone());
+        valid.push(ignored[1].clone());
         valid.push("unexpected_case: test".into());
         assert!(inventory(&valid, &ignored).is_err());
         valid.pop();

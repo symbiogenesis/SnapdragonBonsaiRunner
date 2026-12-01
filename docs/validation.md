@@ -74,6 +74,27 @@ Qualify native UI Stop/Retry independently. B25-1 covers explicit PQ2 CPU recove
 and the previous portable release with its matching runtime and model artifacts.
 DaisyRose and PTQ1 retain independent gates for their own profiles.
 
+### Verified DaisyRose broker service
+
+The exact-source Foundation preparation package also contains the ignored
+`bonsai25-pq2-daisyrose-row4` profile. Select it as its own workload through
+`acceptance-driver`, with both optional workload flags false. Stage the locked
+PQ2, Prism runtime and matching DaisyRose GGUF before admission and use a fresh
+evidence directory. The launcher must attach the pinned adapter through its
+normal base-matched selection, and authenticated readiness must confirm its
+digest, rank and configured scale.
+
+The fixed case loads one contained CPU owner with four decode and four prefill
+workers, streams two thinking-off requests with four completion tokens each,
+and stops the owner. The first request inherits the locked 1.0 scale and the
+second explicitly selects 0.0. The case records each request's power endpoints,
+both framed generation results, peak backend resources, acknowledged shutdown,
+an empty Job and a released listener. Select the case only if the verified
+intake, one load, both requests, cleanup and evidence retention fit the original
+declared aggregate allowance. It supplies service evidence for this profile.
+DR-G2 quality, DR-C1 numerical zero-scale identity and DR-C2 packaged
+qualification still require their own evidence.
+
 ### Historical Swift Bonsai 2 application acceptance
 
 Replay retired Swift PQ2, PTQ1 and Orca receipts with their producing revision

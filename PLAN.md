@@ -165,8 +165,8 @@ commands and evidence required to close them.
   and one shared absolute deadline in their owning controls. Verify inherited
   owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
-  and verified DaisyRose service separately. Qualify the recovery options under
-  B25-1.
+  and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
+  separately. Qualify the recovery options under B25-1.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance

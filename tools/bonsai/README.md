@@ -388,8 +388,8 @@ original producer and ZIP bytes before replay. See the
 [reference guide](../native-reference/README.md) for source selections, focused
 controls and the public arithmetic contract. No command here runs model inference.
 
-`acceptance-driver` uses the `acceptance` operation for the
-`bonsai25-pq2-no-adapter-row4` lifecycle case. It requires the original
+`acceptance-driver` uses the `acceptance` operation for
+`bonsai25-pq2-no-adapter-row4` and `bonsai25-pq2-daisyrose-row4`. It requires the original
 pre-bootstrap job clocks and prebuilt source-bound helpers in the main-only
 Windows ARM64 lane. Use the original revision to inspect legacy Swift case
 receipts. Profile and case admission, package retention,
@@ -399,8 +399,8 @@ The independent thirty-second postprocessing and ten-second cleanup reserves
 remain inside the original allowance. The acceptance package's five exact files
 and receipt are rechecked and held through the selected test and teardown.
 Hosted preparation uses `hosted-artifact`, `hosted-inventory` and
-`hosted-package` for the unique Cargo test artifact, exact inventory of ten
-model-free cases and one ignored model case, and five-file source/run receipt. The complete
+`hosted-package` for the unique Cargo test artifact, exact inventory of eleven
+model-free cases and two ignored model cases, and five-file source/run receipt. The complete
 required inventory is admitted before the first selected fixture executes.
 
 Focused source-only controls are

@@ -38,6 +38,9 @@ execution requires an explicit bounded same-run device handoff, which remains
 pending.
 The `bonsai25-pq2-no-adapter-row4` case covers authenticated CPU readiness,
 supplied-history streaming, owned Stop, disconnect and fresh restart.
+Select `bonsai25-pq2-daisyrose-row4` independently for the verified local adapter
+and its configured and zero-scale requests.
+[Verified DaisyRose broker service](validation.md#verified-daisyrose-broker-service)
 The retired Swift workflow's four-token Orca stream remains historical evidence.
 A bundle-only Prism run supplies the runtime package while the owning Foundation
 and Runner acceptance gates remain separate.
