@@ -38,8 +38,7 @@ adoption decisions without displacing native daily-use acceptance.
 1. Review and publish the exact candidate, then obtain the owner-operated C1/L1
    source verdicts and bind the pinned Prism package under R1.
 2. Prepare A1's standalone PQ2 broker case. Qualify the actual native UI
-   Stop/Retry flow and B25-1 recovery independently before publishing the
-   retirement of the Swift publisher path.
+   Stop/Retry flow and B25-1 recovery independently.
 3. Qualify D1 fresh setup and updates, the DaisyRose composition
    (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
 4. Use qualified complete-request observations to choose optimization work.
@@ -97,13 +96,13 @@ commands and evidence required to close them.
   process-tree regression still need compiled owning-lane verification, including
   cold Cargo host/target links; the local direct diagnostic compile/self-test and
   Windows process-identity control passed.
-- [ ] Qualify same-run publication recovery from partial drafts and ambiguous API
-  responses, plus exact completed-release verification without writes. Reject
-  changed source, tag, metadata or asset identities.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
   exact Prism crates run, Runner registry pins and exact-source Windows release.
   Exercise resumption after a partial crates.io upload and an existing release
-  run without creating replacement publications.
+  run without creating replacement publications. Cover same-run recovery from
+  partial drafts and ambiguous API responses, verify exact completed releases
+  without writes and reject changed source, tag, metadata or asset identities.
+  See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
   Verify that the [distributed Runner package](docs/releases.md) uses the
   exact [runtime lock](config/prism-inference.lock.json) from its Runner source.
