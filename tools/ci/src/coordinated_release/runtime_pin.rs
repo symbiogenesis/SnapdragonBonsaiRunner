@@ -320,7 +320,35 @@ mod tests {
     use super::*;
     use crate::impact::workspace::ScratchDir;
 
-    const INPUT: &[u8] = include_bytes!("../../../../config/prism-inference.lock.json");
+    fn runtime_lock_fixture() -> Value {
+        let version = "0.1.58";
+        let release = format!("v{version}");
+        let commit = "a".repeat(40);
+        let filename = format!("prism-inference-{version}-{TARGET}.zip");
+        json!({
+            "schemaVersion": 1,
+            "package": "prism-inference",
+            "version": version,
+            "repository": REPOSITORY,
+            "commit": commit,
+            "target": TARGET,
+            "release": release,
+            "asset": {
+                "filename": filename,
+                "url": format!("{REPOSITORY}/releases/download/{release}/{filename}"),
+                "bytes": 1024,
+                "sha256": "b".repeat(64),
+            },
+            "files": [{"name": "prism-inference.exe", "bytes": 512, "sha256": "c".repeat(64)}],
+            "Source": {
+                "Repository": REPOSITORY,
+                "Commit": commit,
+                "Url": format!("{REPOSITORY}/archive/{commit}.zip"),
+                "Bytes": 2048,
+                "Sha256": "d".repeat(64),
+            },
+        })
+    }
 
     #[test]
     fn runtime_lock_is_read_from_the_reviewed_commit() -> Result<()> {
@@ -329,7 +357,12 @@ mod tests {
         let git = |args: &[&str]| capture(root, "git", args);
         git(&["init"])?;
         fs::create_dir(root.join("config")).map_err(|error| error.to_string())?;
-        fs::write(root.join(LOCK), INPUT).map_err(|error| error.to_string())?;
+        let mut lock = runtime_lock_fixture();
+        fs::write(
+            root.join(LOCK),
+            serde_json::to_vec(&lock).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         let revision = runtime_source_revision(root)?;
         git(&["add", "--", LOCK])?;
         git(&[
@@ -344,11 +377,10 @@ mod tests {
         ])?;
         let head = git(&["rev-parse", "HEAD"])?;
         let pin = committed_pin(root, head.trim())?;
-        let mut wrong: Value = serde_json::from_slice(INPUT).map_err(|error| error.to_string())?;
-        wrong["Source"]["Commit"] = json!("f".repeat(40));
+        lock["Source"]["Commit"] = json!("f".repeat(40));
         fs::write(
             root.join(LOCK),
-            serde_json::to_vec(&wrong).map_err(|error| error.to_string())?,
+            serde_json::to_vec(&lock).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
         assert!(runtime_source_revision(root).is_err());
@@ -362,8 +394,9 @@ mod tests {
 
     #[test]
     fn published_runtime_requires_its_matching_bundle_and_receipt() -> Result<()> {
-        let pin = RuntimePin::decode(INPUT)?;
-        let lock: Value = serde_json::from_slice(INPUT).map_err(|error| error.to_string())?;
+        let lock = runtime_lock_fixture();
+        let pin =
+            RuntimePin::decode(&serde_json::to_vec(&lock).map_err(|error| error.to_string())?)?;
         let receipt_name = format!("prism-inference-{}-{TARGET}.receipt.json", pin.version);
         let mut receipt = json!({
             "SchemaVersion": 1,
