@@ -468,18 +468,19 @@ fn copy_bound(
         .open(destination)
         .map_err(|error| error.to_string())?;
     let mut buffer = vec![0; 64 * 1024];
+    let buffer_len = u64::try_from(buffer.len()).map_err(|error| error.to_string())?;
     let mut left = expected;
     while left != 0 {
         if Instant::now() >= deadline {
             return Err("Crash evidence retention exceeded its original deadline.".into());
         }
-        let count =
-            usize::try_from(left.min(buffer.len() as u64)).map_err(|error| error.to_string())?;
+        let chunk_bytes = left.min(buffer_len);
+        let count = usize::try_from(chunk_bytes).map_err(|error| error.to_string())?;
         input
             .read_exact(&mut buffer[..count])
             .and_then(|()| output.write_all(&buffer[..count]))
             .map_err(|error| error.to_string())?;
-        left -= count as u64;
+        left -= chunk_bytes;
     }
     if input.metadata().map_err(|error| error.to_string())?.len() != expected {
         return Err(format!(

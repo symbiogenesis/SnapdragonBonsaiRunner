@@ -134,8 +134,8 @@ struct TestEvents {
 }
 
 impl TestEvents {
-    fn complete(&self) -> u64 {
-        self.passed + self.ignored + self.failed.len() as u64
+    fn complete(&self) -> usize {
+        self.started.len() - self.in_flight.len()
     }
 
     fn observe(&mut self, event: &Value) -> Result<()> {
@@ -174,12 +174,16 @@ impl TestEvents {
                 }
             }
             (Some("suite"), Some(result @ ("ok" | "failed")))
-                if self.expected == Some(self.complete())
+                if self.expected.and_then(|count| usize::try_from(count).ok())
+                    == Some(self.complete())
                     && self.in_flight.is_empty()
                     && self.success.is_none()
                     && event["passed"].as_u64() == Some(self.passed)
                     && event["ignored"].as_u64() == Some(self.ignored)
-                    && event["failed"].as_u64() == Some(self.failed.len() as u64)
+                    && event["failed"]
+                        .as_u64()
+                        .and_then(|count| usize::try_from(count).ok())
+                        == Some(self.failed.len())
                     && event["filtered_out"].as_u64() == Some(0)
                     && event["measured"].as_u64() == Some(0)
                     && (result == "ok") == self.failed.is_empty() =>

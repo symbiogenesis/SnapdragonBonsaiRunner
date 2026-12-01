@@ -311,7 +311,7 @@ fn format_manifest(bytes: &[u8], manifest: &Manifest) -> Result<String> {
     if bytes.ends_with(b"\r\n") {
         update = update.replace('\n', "\r\n");
     }
-    if update.len() as u64 > MAX_DOCUMENT {
+    if u64::try_from(update.len()).map_err(|error| error.to_string())? > MAX_DOCUMENT {
         return Err("Updated native boundary manifest exceeded its document bound.".into());
     }
     Ok(update)

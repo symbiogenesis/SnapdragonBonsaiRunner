@@ -200,7 +200,11 @@ fn prior_check(value: Value, payload: &Value, app_id: u64) -> Result<Option<u64>
     let list = value["check_runs"]
         .as_array()
         .ok_or("Candidate check inventory is missing.")?;
-    if value["total_count"].as_u64() != Some(list.len() as u64) {
+    if value["total_count"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        != Some(list.len())
+    {
         return Err("Candidate check inventory is incomplete.".into());
     }
     let mut prior = list.iter().filter(|check| {
