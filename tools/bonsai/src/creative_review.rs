@@ -166,6 +166,19 @@ pub fn run(request: Value) -> crate::Result<Value> {
     }
     let baseline = score(&request.baseline)?;
     let candidate = score(&request.candidate)?;
+    let captures = [&baseline, &candidate];
+    let completed = captures
+        .iter()
+        .filter(|capture| matches!(capture.outcome, Outcome::Complete))
+        .count();
+    let scored = captures
+        .iter()
+        .filter(|capture| capture.word_count.is_some() && capture.schedule.is_some())
+        .count();
+    let missing = captures
+        .iter()
+        .filter(|capture| matches!(capture.outcome, Outcome::Missing))
+        .count();
     let words = |score: &Score| {
         score
             .word_count
@@ -181,6 +194,12 @@ pub fn run(request: Value) -> crate::Result<Value> {
     Ok(json!({
         "schemaVersion": 1,
         "task": TASK,
+        "captureCounts": {
+            "planned": captures.len(),
+            "completed": completed,
+            "scored": scored,
+            "missing": missing,
+        },
         "comparison": {
             "wordCount": change(words(&baseline), words(&candidate)),
             "schedule": change(schedule(&baseline), schedule(&candidate)),

@@ -224,6 +224,10 @@ block is absent, ambiguous, or contains an invalid duration or row. A claimed
 total elsewhere in the answer supplies no duration. The comparison reports
 `fixed`, `regressed`, `unchanged-pass`, `unchanged-fail`, or `not-comparable` for
 each check. Incomplete and unavailable captures have no check scores.
+The `captureCounts` report fixes `planned` at two, counts valid complete
+captures in `completed` and captures with both objective checks in `scored`,
+and counts explicit `missing` outcomes separately. A failed objective check
+still counts as scored. Malformed capture records reject the pair.
 
 Bind the scorer and prompt identities to the review record and use the returned
 hashes to match the answers seen by the blind reviewer. The reviewer still

@@ -1172,16 +1172,15 @@ schedule calibration after native daily-use acceptance.
   or a changed sampler. Freeze candidates before held-out review and use the
   owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
   outcomes and source-bound useful-answer latency/resources.
-- [ ] **U5 — Validate evaluation machinery independently of candidates.** Extend
-  W2/Q1's native evaluator with known-pass, known-fail, malformed, truncated,
-  reasoning-only and infrastructure-failure controls for each selected scoring
-  path. Bind extraction/tokenization, reference answers/rubrics and scorer source;
-  retain original responses when required for independent replay. Keep model
-  failures, incomplete outputs and invalid infrastructure distinct, report fixed
-  planned/completed/scored denominators and missing outcomes, and cross-check
-  selected frozen outputs independently before trusting a score change. Do not
-  silently turn parser/timeouts or host contention into answer failures, discard
-  losing candidates, or retry a closed owner-device trial.
+- [ ] **U5 — Validate evaluation machinery independently of candidates.** For
+  additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
+  truncated, reasoning-only and infrastructure-failure controls. Report fixed
+  planned/completed/scored denominators and missing outcomes, and distinguish
+  model failures, incomplete outputs and invalid infrastructure. For every
+  selected scorer, bind extraction/tokenization, reference answers/rubrics and
+  scorer source. Retain original responses for required independent replay and
+  cross-check frozen outputs before trusting a score change. Preserve losing
+  candidates and original owner-device trial boundaries.
 - [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Bind
   effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
