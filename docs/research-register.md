@@ -1,9 +1,10 @@
 # Application and inference research register
 
 This register holds reusable proof obligations and optional application,
-inference and validation sources for Swift Bonsai 2. Topic contracts define
-supported behavior; [PLAN.md](../PLAN.md) owns outstanding work. A paper, report or
-source example neither approves an implementation nor qualifies a device/default.
+inference and validation sources for Bonsai 2.5 and the earlier Swift work.
+Topic contracts define supported behavior. [PLAN.md](../PLAN.md) owns
+outstanding work. A paper, report or source example supplies a design reference
+and has its own evidence limits.
 Derivations below are reviewable arguments, not machine-checked proofs.
 
 ## Existing evidence and project scope
@@ -281,6 +282,233 @@ bounds do not beat `PTQ1_0` (`T1`) or relax `U1`/`DR-G2` held-out splits. See
 Keep research scoped to a selected usability need or demonstrated bottleneck.
 These are references for selected design questions, not a proposed implementation
 backlog or a performance ranking.
+
+### November 2026 Snapdragon X Elite and X2 Elite Extreme performance survey
+
+The near-term opportunities are to attribute whole-request stalls, establish a
+signed Hexagon comparison, and measure the packed CPU and Adreno paths already
+available in source. The target is native Windows ARM64. The project's PQ2 and
+PTQ1 arithmetic, adapters and recurrent state constrain third-party runtime
+substitution. Qualcomm lists up to 135 GB/s for X Elite and 228 GB/s for the
+X2 Elite Extreme SKUs. Those are shared memory bandwidth ceilings. A faster
+kernel can help prompt ingestion while single-token decode still spends most
+of its time reading weights. [X Elite specifications](https://www.qualcomm.com/laptops/products/snapdragon-x-elite),
+[X2 specifications](https://www.qualcomm.com/laptops/products/snapdragon-x2-elite),
+[project traffic and timing boundaries](performance-expectations.md).
+
+#### Measurement, scheduling and startup
+
+- **Windows Performance Recorder and Analyzer.** Correlate CPU running and
+  ready time, waits, context switches, hard faults and file I/O with model
+  verification, prefill, token gaps and teardown. Rust TraceLogging can add
+  bounded phase and request identifiers. Use Windows' enumerated PMU events
+  when available. Arm WindowsPerf is a second option if its driver and relevant
+  counters are supported on the machine. Keep tracing for attribution and time
+  the candidate separately with tracing disabled. [WPT](https://learn.microsoft.com/en-us/windows-hardware/test/wpt),
+  [PMU events](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/recording-pmu-events),
+  [Microsoft TraceLogging for Rust](https://github.com/microsoft/tracelogging),
+  [Arm WindowsPerf](https://learn.arm.com/install-guides/wperf/).
+- **Qualcomm tools and remote access.** Snapdragon Profiler can correlate GPU,
+  CPU, memory, power and thermal activity. Qualcomm Profiler has an HTP-focused
+  route through Qualcomm Device Cloud. Query counter coverage on the exact
+  target, and record the remote board and driver separately from retail hardware.
+  AI Hub compiled-model profiling and Device Cloud native application profiling
+  serve different workloads. [Snapdragon Profiler](https://www.qualcomm.com/developer/software/snapdragon-profiler),
+  [QDC Qualcomm Profiler](https://qdc.qualcomm.com/support/user-guide/profiling-devices/qualcomm-profiler),
+  [Qualcomm Windows developer workflow](https://www.qualcomm.com/developer/windows-on-snapdragon).
+- **Oryon worker locality and QoS.** Runner already inventories CPU sets. If
+  waits or migration dominate the existing worker screen, compare Windows
+  default scheduling with one cache-aware CPU set placement at the same worker
+  count. X2 Elite Extreme has 12 Prime and six Performance cores. Compare
+  prompt and decode separately and include speech/UI contention.
+  Reserve a background QoS experiment for genuinely deferrable work. Power
+  source and saver notifications can supplement required endpoint observations.
+  [CPU sets](https://learn.microsoft.com/en-us/windows/win32/procthread/cpu-sets),
+  [X2 core counts](https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/Snapdragon-X2-Elite-Product-Brief.pdf#page=3),
+  [cache topology](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getlogicalprocessorinformationex),
+  [thread QoS](https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service),
+  [power notifications](https://learn.microsoft.com/en-us/windows/win32/power/power-setting-guids),
+  [worker wait controls](cpu-kernels.md#cpu-worker-wait-comparison).
+- **Cold launch.** Attribute Runner and Prism's existing mapped read-ahead and
+  ordered CNG SHA-256 verification separately using fault and I/O traces. Check
+  whether model I/O, hashing, repack, or shader compilation owns the delay before
+  testing storage changes. Qualcomm's X2 Advanced Shader Delivery is a D3D12
+  shader compilation route. Its transferable lesson is to measure cache misses
+  and safely persist driver-bound pipeline artifacts where the existing Vulkan
+  contract permits it. [Windows buffering](https://learn.microsoft.com/en-us/windows/win32/fileio/file-buffering),
+  [Advanced Shader Delivery](https://www.qualcomm.com/developer/blog/2026/10/announcing-advanced-shader-delivery-snapdragon-x2-series),
+  [mapping and startup](swift-memory.md#mapping-and-startup).
+
+#### Oryon CPU kernels and compiler
+
+- **Packed tiles and instruction scheduling.** Use LLVM's Oryon-1 model and
+  `llvm-mca` to examine instruction pressure, unroll and dependency chains in
+  emitted NEON/DOTPROD/I8MM code. Use Arm KleidiAI for packing/tile interfaces,
+  XNNPACK for shape dispatch and narrow kernels, and BitNet for low-bit lookup
+  patterns. Compare exact PQ2/PTQ1 against the existing feature-disabled
+  controls. The LLVM model describes Oryon-1. X2 instruction costs and each
+  kernel's Windows ABI need direct evidence. [LLVM schedule model](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/AArch64/AArch64SchedOryon.td),
+  [llvm-mca](https://llvm.org/docs/CommandGuide/llvm-mca.html),
+  [KleidiAI](https://github.com/ARM-software/kleidiai),
+  [ONNX Runtime KleidiAI integration](https://onnxruntime.ai/docs/performance/kleidiai/),
+  [XNNPACK](https://github.com/google/XNNPACK),
+  [Microsoft BitNet](https://github.com/microsoft/BitNet).
+- **SVE and SME.** Qualcomm's Ripple example illustrates separate GEMV/GEMM
+  register tiles, packed loads and predicated tails. The example uses a 512-bit
+  streaming vector and documents a QEMU path. Attribute Prism's existing
+  non-streaming PTQ1 SVE path first. Consider SME only after proving the exact
+  instruction, OS state and vector length on the installed target. A reported X2
+  KleidiAI illegal-instruction failure illustrates the dispatch risk.
+  Windows exposes separate SME and SME2 feature checks. Qualcomm's QMX
+  measurements used a phone SoC, and its new CPULLVM runs on Windows hosts
+  with documented bare-metal/Linux targets. [Ripple](https://www.qualcomm.com/developer/blog/2026/10/ripple-llvm-aarch64-sve-sme-kernel-implementation),
+  [Windows feature IDs](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent),
+  [X2 KleidiAI report](https://github.com/ggml-org/llama.cpp/issues/22182),
+  [Qualcomm QMX](https://www.qualcomm.com/developer/blog/2026/04/llama-models-acceleration-on-cpu-qmx),
+  [CPULLVM targets](https://www.qualcomm.com/developer/blog/2026/04/announcing-an-open-source-llvm-toolchain-for-snapdragon-cpus-mcus).
+- **Ordinary Rust hot paths.** Branch- and layout-heavy measured work such as
+  parsing, scheduling and request preparation could justify a CI-built
+  rustc PGO comparison with held-out requests. If softmax or speech profiles
+  identify scalar exponentiation as significant, Arm's AdvSIMD `expf` provides
+  a reference for a narrow Rust experiment with rounding and special-case
+  checks. [Rust PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html),
+  [Arm optimized routines](https://github.com/ARM-software/optimized-routines/releases).
+
+#### Adreno GPU
+
+- **Qualcomm OpenCL and ggml.** Qualcomm's IWOCL material shows separate
+  quantized payloads/scales, coalesced weight loads, image-backed GEMV,
+  shape-specific tiles and subgroup reduction. The X2 multi-column GEMV in
+  ggml is a reference for short prompt and verifier batches. Test a small
+  packed tile only when traffic or dispatch counts justify it. The licensed
+  prebuilt X2 library documents selected `MUL_MAT_ID` MoE formats. Its
+  format-specific entries require independent PQ2/PTQ1 arithmetic and layout
+  work. [IWOCL presentation](https://www.iwocl.org/wp-content/uploads/IWOCL-2026-Wang-Llamacpp.pdf#page=18),
+  [multi-column GEMV](https://github.com/ggml-org/llama.cpp/pull/31694),
+  [ggml OpenCL backend](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md).
+- **Vulkan cooperative matrices and fusion.** Compare direct cooperative
+  loads with in-register conversion of packed operand tiles after the existing
+  projection screen. Qualcomm's sample requires
+  `VK_QCOM_cooperative_matrix_conversion` and a 64-lane subgroup for its
+  vector-to-matrix variant. Query both on the exact target. The fused MLP
+  sample and decomposed attention work suggest opposite choices for different
+  resource limits. Use shader register pressure, KV bytes, scratch, dependency
+  waits and numerical boundaries to choose. [Cooperative matrix sample](https://github.com/SnapdragonGameStudios/adreno-gpu-vulkan-code-sample-framework/blob/main/samples/cooperative_matrix/README.md),
+  [fused MLP sample](https://github.com/SnapdragonGameStudios/adreno-gpu-vulkan-code-sample-framework/blob/main/samples/fully_fused_mlp/README.md),
+  [decomposed attention](https://github.com/ggml-org/llama.cpp/pull/32046),
+  [Prism Adreno contract](adreno.md).
+- **Dispatch and residency.** Vulkan timestamps and GPUView can distinguish
+  shader execution, host waits and queue stalls. Use LunarG capture/replay
+  for correctness diagnosis. In a separate OpenCL experiment,
+  `cl_khr_command_buffer` or Qualcomm recordable queues may help a
+  dispatch-bound graph. Device-local hot scratch via Qualcomm's on-chip-memory
+  extension is another feature-gated experiment. Confirm Windows driver
+  support and account for replay invalidation, cancellation and storage
+  lifetime. PIX with Qualcomm counters is a D3D12 option. [Vulkan profiling](https://docs.vulkan.org/guide/latest/profiling.html),
+  [GPUView](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/using-gpuview),
+  [LunarG ARM tooling](https://www.lunarg.com/lunarg-releases-vulkan-sdk-1-4-350-0/),
+  [Khronos command buffers](https://registry.khronos.org/OpenCL/specs/unified/refpages/man/html/cl_khr_command_buffer.html),
+  [Qualcomm OpenCL guide](https://docs.qualcomm.com/doc/80-NB295-11/80-NB295-11_REV_C_Qualcomm_Snapdragon_Mobile_Platform_Opencl_General_Programming_and_Optimization.pdf),
+  [PIX Arm64](https://devblogs.microsoft.com/pix/pix-2205-24/).
+- **Driver-specific regressions.** Keep exact driver and kernel artifacts in
+  the admission record. The upstream Adreno Vulkan fixes supply focused
+  checks for RMSNorm/RoPE loops and subgroup reduction after divergence.
+  A first-hand X2 OpenCL report associates a large decode regression with a
+  compiler-path change. A subsequent upstream change disables blanket E17
+  workarounds and merits a separately verified comparison. [Vulkan loop fix](https://github.com/ggml-org/llama.cpp/pull/30824),
+  [Vulkan subgroup fix](https://github.com/ggml-org/llama.cpp/pull/30826),
+  [X2 OpenCL report](https://github.com/ggml-org/llama.cpp/issues/31960),
+  [E17 change](https://github.com/ggml-org/llama.cpp/pull/33013).
+
+#### Hexagon NPU and compatible auxiliary models
+
+- **GenieX as an independent Windows control.** Qualcomm's v0.12.0 release
+  publishes a Microsoft-signed HTP catalog for its bundled llama.cpp revision
+  and moves its QAIRT plugin to 2.51. Compare CPU, NPU and hybrid on one
+  supported small GGUF with the same inputs. Charge repacking, effective
+  placement, useful prompt tokens, and memory to each arm. The existing
+  v0.10.0 route has its own lock and ABI. The newer catalog covers the supplied
+  bytes, so a Prism kernel rebuild needs its own supported signing route.
+  [GenieX release](https://github.com/qualcomm/GenieX/releases/tag/v0.12.0),
+  [benchmark definitions](https://github.com/qualcomm/GenieX/blob/main/docs/en/tutorials/benchmarking.mdx),
+  [Prism Hexagon contract](hexagon.md).
+- **QAIRT driver and HTP kernel guidance.** Qualcomm's Windows NPU update
+  describes lower-overhead shared-memory task queuing with a compatible
+  QAIRT/driver pair. Its FastRPC guide distinguishes host service libraries
+  from the MCDM driver. Use the actual installed path and trace graph work,
+  copies and waits. ggml's newer Hexagon implementation provides W8A8 INT-HMX
+  and generic DMA pipeline references. For Bonsai, screen resident
+  packed-weight reuse and overlapping DMA first. X1 v73 and X2 v81 have
+  separate memory-placement and kernel gates, and changed FP16 rounding needs
+  its own numerical profile. [Windows Hexagon driver changes](https://www.qualcomm.com/developer/blog/2025/12/hexagon-npu-driver-update-snapdragon-pcs),
+  [FastRPC on Windows](https://www.qualcomm.com/developer/blog/2026/10/how-ai-models-reach-hexagon-npu-qairt-fastrpc-hexagon-explained),
+  [ggml releases](https://github.com/ggml-org/ggml/releases).
+- **HMX and HVX low-bit prior art.** Qualcomm publishes instruction manuals
+  and a Hexagon-MLIR compiler with packing and DMA examples. The MixFold
+  paper's symmetric W2 bias correction and output-channel alignment suggest
+  a shape-specific prefill experiment if the signed X2 path is eligible.
+  Its measurements use a mobile device. Prove Bonsai's centroids, block
+  scales, activation rounding and Hadamard transform for the selected tile.
+  Keep the compiler's Linux/Python setup outside the native project workflow.
+  [v81 HMX reference](https://docs.qualcomm.com/doc/80-N2040-62/80-N2040-62_REV_AA_Qualcomm_Hexagon_V81_HMX_Programmers_Reference_Manual.pdf),
+  [v73 HVX reference](https://docs.qualcomm.com/doc/80-N2040-54/80-N2040-54.pdf),
+  [Hexagon-MLIR](https://github.com/qualcomm/hexagon-mlir),
+  [MixFold](https://arxiv.org/html/2611.26976v1).
+- **ONNX Runtime QNN and Windows ML.** QNN EP's 2.7/2.8 release notes cover
+  native block-quantized MatMulNBits, graph splitting, cross-device context
+  preparation and ORT timelines across QAIRT 2.51/2.52. Use a compatible fixed
+  ASR encoder or embedding graph to compare resident and cold contexts, verify
+  graph placement with CPU fallback disabled, and measure simultaneous chat.
+  Match ORT, plugin, QAIRT and driver versions. Microsoft's current Windows ML
+  provider matrix explicitly lists X1 QNN. Verify X2 catalog acquisition
+  independently of standalone QAIRT support. API-level block quantization
+  does not supply a faithful packed Bonsai export, and runtime support for
+  multi-core NPU execution does not establish the target topology.
+  [QNN EP release notes](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/release-notes.md),
+  [QNN EP options](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/execution_providers/QNN-ExecutionProvider.md),
+  [Windows ML provider matrix](https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/supported-execution-providers),
+  [QAIRT platform matrix](https://docs.qualcomm.com/nav/home/QNN_general_overview.html?product=924033590759186372).
+- **QNN power, profiling and adapter boundaries.** Use QNN's detailed
+  profiling to attribute cold initialization, copies and execution. Compare
+  one balanced or burst setting with a quieter mode only when useful-answer
+  time, device contention and power can be measured together. Windows MCDM
+  owns final graph scheduling. For a faithful prepared QNN graph, LoRAv3
+  documents preprepared adapter sections, runtime alpha and group-switch
+  boundaries. Treat zero-scale parity and rollback as independent controls.
+  [QNN profiling and LoRA options](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/execution_providers/QNN-ExecutionProvider.md),
+  [Qualcomm HTP scheduling](https://docs.qualcomm.com/doc/80-63442-10/topic/htp_yielding.html).
+- **AI Hub, speech and retrieval.** Qualcomm AI Hub publishes model artifacts
+  and profiles on selected devices. A published small Qwen model can control
+  access. The Snapdragon X Elite RAG paper gives a direct reason to screen
+  embedding/reranking offload. OpenWritr's Rust Windows ARM64 ASR source shows
+  CPU audio features and decoding around a precompiled, fixed-window NPU
+  encoder. Compare clip latency, long-clip seams and chat contention before
+  considering adoption. Microsoft's experimental speech APIs also offer
+  comparisons subject to packaging and model requirements. These examples
+  use different models from Runner's Qwen3-ASR and have separate quality
+  and resource gates.
+  [AI Hub Workbench](https://workbench.aihub.qualcomm.com/docs/hub/release_notes.html),
+  [AI Hub Qwen3.5-2B](https://aihub.qualcomm.com/compute/models/qwen3_5_2b),
+  [X Elite RAG paper](https://arxiv.org/abs/2606.11257),
+  [OpenWritr NPU backend](https://github.com/trsdn/openwritr-windows#npu-backend),
+  [Windows AI Speech Recognition](https://learn.microsoft.com/en-us/windows/ai/apis/speech-recognition),
+  [Windows ML speech API](https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/runtime/speech-recognition).
+
+#### Experiment selection
+
+Once the applicable [PLAN gates](../PLAN.md#daily-use-decision-order) permit the
+work, choose one observed bottleneck and one change. For CPU, start with the
+existing wait and worker screen using Windows traces as attribution. For
+Hexagon access, a signed small-model control can establish device execution
+before attempting packed Bonsai. For Adreno, require serving-path access,
+then compare existing packed prefill or an individual supported tile. DX CGC
+and Vulkan compiled QNN data graphs warrant capability checks before any
+integration. Keep exact model/adapter/state and layer placement, useful answer
+latency, peak memory and responsiveness in comparisons. Use the predeclared
+aggregate workload and matched observed power per [validation](validation.md)
+and [AGENTS.md](../AGENTS.md#owner-device-execution-budgets).
+[Microsoft DX CGC](https://devblogs.microsoft.com/foundry-on-windows/winml-cgc/),
+[Khronos QNN data graph proposal](https://docs.vulkan.org/features/latest/features/proposals/VK_QCOM_data_graph_model.html).
 
 ### August to November 2026 screening ledger
 
