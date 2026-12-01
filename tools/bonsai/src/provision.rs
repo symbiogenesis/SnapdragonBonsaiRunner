@@ -5,8 +5,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-use bonsai_artifacts::{MultiRankEnvelope, verify_multi_rank_lora_gguf};
 use bonsai_artifacts::{is_redirect, open_locked_file, validate_external_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +17,36 @@ const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
 const INFERENCE: &str = include_str!("../../../config/prism-inference.lock.json");
 const ADAPTER: &str = include_str!("../../../config/swift-lora.lock.json");
 const MAX_LOCK_BYTES: u64 = 1024 * 1024;
+
+#[cfg(windows)]
+mod daisyrose_windows {
+    use bonsai_artifacts::{MultiRankEnvelope, verify_multi_rank_lora_gguf};
+    use bonsai_cpu_policy::DaisyRoseLoraArtifact;
+
+    pub(super) fn verify(selected: &DaisyRoseLoraArtifact) -> crate::Result<()> {
+        let envelope = match selected.envelope.as_str() {
+            "npu-friendly" => MultiRankEnvelope::NpuFriendly,
+            "full-matrix" => MultiRankEnvelope::FullMatrix,
+            _ => return Err("Unsupported DaisyRose lock envelope.".into()),
+        };
+        let verified = verify_multi_rank_lora_gguf(
+            &selected.path,
+            selected.max_rank,
+            selected.bytes,
+            envelope,
+        )
+        .map_err(|error| format!("DaisyRose GGUF verification failed ({error:?})."))?;
+        if verified.sha256() != selected.sha256
+            || verified.max_rank() > selected.max_rank
+            || verified.target_count() != selected.target_count
+        {
+            return Err(
+                "DaisyRose GGUF metadata disagrees with the supplied lock identity.".into(),
+            );
+        }
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -428,28 +456,7 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         )?;
     }
     #[cfg(windows)]
-    {
-        let envelope = match selected.envelope.as_str() {
-            "npu-friendly" => MultiRankEnvelope::NpuFriendly,
-            "full-matrix" => MultiRankEnvelope::FullMatrix,
-            _ => return Err("Unsupported DaisyRose lock envelope.".into()),
-        };
-        let verified = verify_multi_rank_lora_gguf(
-            &selected.path,
-            selected.max_rank,
-            selected.bytes,
-            envelope,
-        )
-        .map_err(|error| format!("DaisyRose GGUF verification failed ({error:?})."))?;
-        if verified.sha256() != selected.sha256
-            || verified.max_rank() > selected.max_rank
-            || verified.target_count() != selected.target_count
-        {
-            return Err(
-                "DaisyRose GGUF metadata disagrees with the supplied lock identity.".into(),
-            );
-        }
-    }
+    daisyrose_windows::verify(&selected)?;
     let mut receipt = json!({
         "Status": "verified",
         "AdapterPath": selected.path,
