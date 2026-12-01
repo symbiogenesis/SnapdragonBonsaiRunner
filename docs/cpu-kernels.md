@@ -936,6 +936,12 @@ within the chosen kernel's [backlog](../PLAN.md#cpu-kernels).
 
 ## Numerical and resource acceptance
 
+Before choosing further CPU integration, cap a screened workload at four NEON
+layouts across at most three shapes and two exact LUT candidates. Admit further
+candidate work after baseline bottleneck attribution and require per-kernel
+numerical, tail and resource acceptance. The landed `#22`, `#26` and `#28`
+controls retain their owning compiled CI and X1/X2 device gates.
+
 Optimized-Rust/scalar and Rust/Prism comparisons have separate purposes; an existing
 scalar/reference tolerance does not authorize additional SIMD drift.
 
@@ -967,6 +973,10 @@ identity are part of its scope. A microkernel result does not qualify a whole-mo
 another X1/X2 device. Selected-family whole-request CPU evidence may support shared source
 promotion under [the applicability review](#cross-generation-cpu-promotion); measured performance
 claims remain device-specific. Standard LoRA TPS/quality remains independent.
+
+Record a promotion or hold decision from a matched complete-request pair. Update
+README measurements after a freshly declared, source-bound capture with aggregate
+and per-arm power and cleanup observations.
 
 Local builds, disassembly and focused correctness checks are permitted. Full suites and every
 benchmark run only in CI under the [validation policy](validation.md). Hosted ARM64 supplies
