@@ -1,12 +1,7 @@
 //! Pure-Rust sleep-inhibited `dr-g2-capture` runner against local `prism-inference-server` instances.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
-#[cfg(windows)]
-use std::fs;
 use std::io::{self, BufReader, Read as _, Write as _};
-#[cfg(windows)]
-use std::net::TcpListener;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,8 +9,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(windows)]
-use super::gguf_adapter::{VerifyPolicy, verify_lora_gguf};
 use super::readiness::{
     BaseModelProfile, BlindResponseEntry, DrG2Evidence, MAX_DR_G2_RESPONSES_BYTES, ThinkingOffArm,
     ThinkingOffPromptPair, ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl,
@@ -23,6 +16,13 @@ use super::readiness::{
     read_dr_g2_evidence_with_sha256, resolve_scale_grid, validate_evidence_header,
 };
 use super::{Operation, Request, validate_output_path};
+
+#[cfg(any(windows, test))]
+mod server_arguments;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::run_capture;
 
 const MIN_TIME_BUDGET_SECONDS: u64 = 30;
 const MAX_TIME_BUDGET_SECONDS: u64 = 900;
@@ -39,10 +39,6 @@ const DEFAULT_KV_CACHE: &str = "rsq4";
 const DEFAULT_REASONING_EFFORT: &str = "xhigh";
 const THINKING_ON_CATEGORIES: [&str; 3] = ["coding", "reasoning", "instruction-following"];
 const THINKING_OFF_CATEGORY: &str = "creative-prose";
-#[cfg(windows)]
-const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
-const SERVER_JOB_MEMORY_LIMIT_BYTES: usize = 12_348_030_976;
 
 /// Prompt input specification for Thinking-ON or Thinking-OFF `dr-g2-capture` runs.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -122,11 +118,6 @@ pub(super) struct DrG2CaptureConfig {
 #[derive(Clone, Debug)]
 struct CandidateAdapterMeta {
     sha256: String,
-    #[cfg_attr(
-        not(windows),
-        allow(dead_code, reason = "Used when launching Windows capture servers.")
-    )]
-    bytes: u64,
     max_rank: Option<u16>,
     target_count: Option<usize>,
 }
@@ -181,18 +172,6 @@ fn prompt_timing_entry(
         "loopDetected": outcome.loop_detected,
         "wallMilliseconds": outcome.wall_milliseconds,
     })
-}
-
-#[cfg(windows)]
-fn validate_regular_external_file(path: &Path, label: &str) -> crate::Result<()> {
-    bonsai_artifacts::validate_external_path(path).map_err(|e| format!("{label}: {e}"))?;
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("{label}: {e}"))?;
-    if !meta.is_file() || bonsai_artifacts::is_redirect(&meta) || meta.len() == 0 {
-        return Err(format!(
-            "{label} must refer to a non-empty regular non-reparse file."
-        ));
-    }
-    Ok(())
 }
 
 fn parse_kv_cache_format(
@@ -510,229 +489,6 @@ pub(super) fn validate_capture_request(
     }
 
     Ok(())
-}
-
-fn calibrated_server_memory_bytes(
-    profile: BaseModelProfile,
-    context_tokens: usize,
-    kv_format: bonsai_cpu_policy::context::SwiftKvCacheFormat,
-    cpu_prefill_tokens: Option<u8>,
-) -> crate::Result<(u64, Option<u64>)> {
-    use bonsai_cpu_policy::context::{
-        KV_COW_PAGE_TOKENS, RECURRENT_BYTES, SwiftWeightPacking, swift_tiled_prefill_scratch_bytes,
-    };
-
-    let packing = match profile.nariq_variant() {
-        Some(variant) => SwiftWeightPacking::from_nariq(variant),
-        None => match profile.bonsai25_variant() {
-            Some(variant) => SwiftWeightPacking::from_bonsai25(variant),
-            None => SwiftWeightPacking::Pq2_0,
-        },
-    };
-    let fixed_bytes = packing.calibrated_fixed_runtime_bytes();
-    let recurrent_bytes = 2_u64
-        .checked_mul(RECURRENT_BYTES)
-        .ok_or("Recurrent memory calculation overflowed.")?;
-    let ctx_u64 = u64::try_from(context_tokens).map_err(|e| e.to_string())?;
-    let kv_per_tok = kv_format.kv_bytes_per_token();
-    let per_tok_cow = kv_per_tok
-        .checked_add(96 + 128)
-        .ok_or("KV per-token calculation overflowed.")?;
-    let tail_tokens =
-        u64::try_from(context_tokens.min(KV_COW_PAGE_TOKENS)).map_err(|e| e.to_string())?;
-    let cow_kv = ctx_u64
-        .checked_mul(per_tok_cow)
-        .and_then(|shared| {
-            tail_tokens
-                .checked_mul(kv_per_tok)
-                .and_then(|t| shared.checked_add(t))
-        })
-        .ok_or("Calibrated CoW KV calculation overflowed.")?;
-    let prefill_scratch = match cpu_prefill_tokens {
-        Some(tokens) => Some(
-            swift_tiled_prefill_scratch_bytes(usize::from(tokens), context_tokens, kv_format)
-                .ok_or("Failed to compute CPU tiled prefill scratch bytes.")?,
-        ),
-        None => None,
-    };
-    let total = fixed_bytes
-        .checked_add(recurrent_bytes)
-        .and_then(|bytes| bytes.checked_add(cow_kv))
-        .and_then(|bytes| bytes.checked_add(prefill_scratch.unwrap_or(0)))
-        .ok_or("Calibrated server memory calculation overflowed.")?;
-    Ok((total, prefill_scratch))
-}
-
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(
-        dead_code,
-        reason = "Server CLI builder is executed on Windows and verified cross-platform in unit tests."
-    )
-)]
-fn build_server_arguments(
-    config: &DrG2CaptureConfig,
-    port: u16,
-    key_file: &Path,
-    is_candidate_server: bool,
-    candidate_bytes: u64,
-    candidate_sha256: &str,
-) -> crate::Result<Vec<OsString>> {
-    let profile = config.base_model.unwrap_or_default();
-    let row_workers = config.row_workers.unwrap_or(DEFAULT_ROW_WORKERS);
-    let kv_cache = config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE);
-    let kv_format = parse_kv_cache_format(kv_cache)?;
-
-    let mut args = vec![
-        OsString::from("--native-engine-child"),
-        OsString::from("--model"),
-        config.model_path.as_os_str().to_owned(),
-        OsString::from("--port"),
-        OsString::from(port.to_string()),
-        OsString::from("--key-file"),
-        key_file.as_os_str().to_owned(),
-        OsString::from("--seed"),
-        OsString::from("42"),
-        OsString::from("--row-workers"),
-        OsString::from(row_workers.to_string()),
-        OsString::from("--kv-cache"),
-        OsString::from(kv_cache),
-    ];
-
-    if let Some(placement) = &config.placement {
-        args.push(OsString::from("--placement"));
-        args.push(OsString::from(placement));
-    }
-
-    if let Some(variant) = profile.nariq_variant() {
-        args.push(OsString::from("--nariq"));
-        args.push(OsString::from(variant.as_str()));
-    } else if let Some(variant) = profile.bonsai25_variant() {
-        args.push(OsString::from("--bonsai-2-5"));
-        args.push(OsString::from(variant.as_str()));
-        if let Some(orca_path) = &config.orca_adapter_path {
-            args.push(OsString::from("--abliterate-lora"));
-            args.push(orca_path.as_os_str().to_owned());
-        }
-    } else if let Some(orca_path) = &config.orca_adapter_path {
-        args.push(OsString::from("--abliterate-lora"));
-        args.push(orca_path.as_os_str().to_owned());
-    } else {
-        return Err("SwiftPq2 capture requires orcaAdapterPath.".into());
-    }
-
-    if is_candidate_server {
-        args.push(OsString::from("--daisyrose-lora"));
-        args.push(config.candidate_adapter_path.as_os_str().to_owned());
-        args.push(OsString::from("--daisyrose-lora-bytes"));
-        args.push(OsString::from(candidate_bytes.to_string()));
-        args.push(OsString::from("--daisyrose-lora-sha256"));
-        args.push(OsString::from(candidate_sha256));
-    }
-
-    if config.context_tokens.is_some() || config.cpu_prefill_tokens.is_some() {
-        let ctx = config.context_tokens.unwrap_or(8_192);
-        let (memory_limit_bytes, prefill_scratch) =
-            calibrated_server_memory_bytes(profile, ctx, kv_format, config.cpu_prefill_tokens)?;
-        args.push(OsString::from("--admission-policy"));
-        args.push(OsString::from("calibrated-cow"));
-        args.push(OsString::from("--context-tokens"));
-        args.push(OsString::from(ctx.to_string()));
-        args.push(OsString::from("--memory-limit-bytes"));
-        args.push(OsString::from(memory_limit_bytes.to_string()));
-        if let Some(tokens) = config.cpu_prefill_tokens {
-            let scratch = prefill_scratch.ok_or("Missing CPU prefill scratch calculation.")?;
-            args.push(OsString::from("--cpu-prefill-tokens"));
-            args.push(OsString::from(tokens.to_string()));
-            args.push(OsString::from("--cpu-prefill-scratch-bytes"));
-            args.push(OsString::from(scratch.to_string()));
-            if let Some(gdn) = &config.cpu_prefill_gdn {
-                args.push(OsString::from("--cpu-prefill-gdn"));
-                args.push(OsString::from(gdn));
-            }
-        }
-    }
-
-    Ok(args)
-}
-
-#[cfg(windows)]
-fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<CandidateAdapterMeta> {
-    validate_regular_external_file(&config.server_path, "captureConfig.serverPath")?;
-    validate_regular_external_file(&config.model_path, "captureConfig.modelPath")?;
-    validate_regular_external_file(
-        &config.candidate_adapter_path,
-        "captureConfig.candidateAdapterPath",
-    )?;
-    if let Some(sup_ev) = &config.supplement_evidence_path {
-        validate_regular_external_file(sup_ev, "captureConfig.supplementEvidencePath")?;
-    }
-    if let Some(sup_resp) = &config.supplement_responses_path {
-        validate_regular_external_file(sup_resp, "captureConfig.supplementResponsesPath")?;
-    }
-    if let Some(orca_path) = &config.orca_adapter_path {
-        validate_regular_external_file(orca_path, "captureConfig.orcaAdapterPath")?;
-        let mut orca_file =
-            bonsai_artifacts::open_locked_file(orca_path).map_err(|e| e.to_string())?;
-        let expected_orca = compiled_orca_adapter_sha256()?;
-        let _ = crate::identity::hash_reader_checked(
-            &mut orca_file,
-            None,
-            Some(&expected_orca),
-            &mut crate::startup_cancel::checkpoint,
-        )?;
-    }
-
-    let verification = verify_lora_gguf(
-        &config.candidate_adapter_path,
-        &VerifyPolicy {
-            expected_sha256: None,
-            expected_envelope: None,
-            require_npu_friendly: false,
-            require_no_grouped_ssm: true,
-            max_allowed_rank: Some(64),
-        },
-    )?;
-    if verification["verified"] != true {
-        return Err("captureConfig.candidateAdapterPath failed verify-adapter checks.".into());
-    }
-    let bytes = verification["bytes"]
-        .as_u64()
-        .ok_or("Verified candidate adapter missing byte count.")?;
-    let sha256 = verification["sha256"]
-        .as_str()
-        .filter(|s| crate::identity::is_lower_hex(s, 64))
-        .ok_or("Verified candidate adapter missing valid SHA-256.")?
-        .to_owned();
-    let verified_max_rank = verification["maxRank"]
-        .as_u64()
-        .and_then(|v| u16::try_from(v).ok())
-        .ok_or("Verified candidate adapter missing valid maxRank.")?;
-    let verified_target_count = verification["pairCount"]
-        .as_u64()
-        .and_then(|v| usize::try_from(v).ok())
-        .ok_or("Verified candidate adapter missing valid pairCount.")?;
-    if let Some(expected_rank) = config.candidate_max_rank
-        && expected_rank != verified_max_rank
-    {
-        return Err(format!(
-            "captureConfig.candidateMaxRank ({expected_rank}) disagrees with verified adapter ({verified_max_rank})."
-        ));
-    }
-    if let Some(expected_count) = config.candidate_target_count
-        && expected_count != verified_target_count
-    {
-        return Err(format!(
-            "captureConfig.candidateTargetCount ({expected_count}) disagrees with verified adapter ({verified_target_count})."
-        ));
-    }
-
-    Ok(CandidateAdapterMeta {
-        sha256,
-        bytes,
-        max_rank: Some(verified_max_rank),
-        target_count: Some(verified_target_count),
-    })
 }
 
 struct ResolvedCaptureContract {
@@ -2437,244 +2193,17 @@ fn capture_against_endpoints_inner(
     Ok(receipt)
 }
 
-#[cfg(windows)]
-struct CaptureScratchRoot(PathBuf);
-
-#[cfg(windows)]
-impl CaptureScratchRoot {
-    fn new() -> crate::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "Bonsai-DrG2Capture-{}",
-            crate::startup_process::unique()
-        ));
-        bonsai_artifacts::validate_external_path(&path).map_err(|e| e.to_string())?;
-        fs::create_dir(&path).map_err(|e| e.to_string())?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(windows)]
-impl Drop for CaptureScratchRoot {
-    fn drop(&mut self) {
-        if let Ok(parent) = fs::canonicalize(std::env::temp_dir())
-            && let Ok(target) = fs::canonicalize(&self.0)
-            && target.parent() == Some(parent.as_path())
-            && fs::symlink_metadata(&self.0).is_ok_and(|meta| !bonsai_artifacts::is_redirect(&meta))
-        {
-            let _ = crate::fs_guard::remove_dir_all_with_retry(&self.0);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn allocate_two_loopback_ports() -> crate::Result<(u16, u16)> {
-    let listener_a = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|e| format!("Bind loopback port A: {e}"))?;
-    let port_a = listener_a
-        .local_addr()
-        .map_err(|e| format!("Inspect loopback port A: {e}"))?
-        .port();
-    let listener_b = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .map_err(|e| format!("Bind loopback port B: {e}"))?;
-    let port_b = listener_b
-        .local_addr()
-        .map_err(|e| format!("Inspect loopback port B: {e}"))?
-        .port();
-    drop(listener_a);
-    drop(listener_b);
-    if port_a < 1024 || port_b < 1024 || port_a == port_b {
-        return Err("Failed to allocate two distinct nonprivileged loopback ports.".into());
-    }
-    Ok((port_a, port_b))
-}
-
-#[cfg(windows)]
-fn read_stderr_preview(path: &Path) -> String {
-    let Ok(file) = fs::File::open(path) else {
-        return String::new();
-    };
-    let mut buf = Vec::new();
-    if file.take(4096).read_to_end(&mut buf).is_err() {
-        return String::new();
-    }
-    bounded_utf8_preview(&buf)
-}
-
-#[cfg(windows)]
-fn unexpected_server_exit_error(label: &str, code: u32, stderr_path: &Path) -> String {
-    let preview = read_stderr_preview(stderr_path);
-    if preview.is_empty() {
-        format!("{label} prism-inference-server exited unexpectedly with code {code}.")
-    } else {
-        format!("{label} prism-inference-server exited unexpectedly with code {code}: {preview}")
-    }
-}
-
-#[cfg(windows)]
-fn run_windows_capture(request: &Request) -> crate::Result<Value> {
-    use bonsai_windows_credentials::PrivateCredentials;
-    use bonsai_windows_process::{OwnedProcess, ProcessSpec, SystemAwakeGuard};
-
-    let config = request
-        .capture_config
-        .as_ref()
-        .ok_or("dr-g2-capture requires captureConfig.")?;
-    let output_path = request
-        .output_path
-        .as_ref()
-        .ok_or("dr-g2-capture requires outputPath.")?;
-    let budget_seconds = effective_time_budget_seconds(request, config)?;
-
-    let _awake_guard = SystemAwakeGuard::acquire()
-        .map_err(|error| format!("Failed to acquire Windows idle-sleep inhibition: {error}"))?;
-    let candidate_meta = verify_capture_inputs(config)?;
-    let supplement = load_supplement_inputs(config, &candidate_meta)?;
-
-    let scratch = CaptureScratchRoot::new()?;
-    let cred_a = PrivateCredentials::create(scratch.path())
-        .map_err(|e| format!("Failed to create Server A private credentials: {e}"))?;
-    let cred_b = PrivateCredentials::create(scratch.path())
-        .map_err(|e| format!("Failed to create Server B private credentials: {e}"))?;
-    let work_a = scratch.path().join("server-a");
-    let work_b = scratch.path().join("server-b");
-    fs::create_dir(&work_a).map_err(|e| e.to_string())?;
-    fs::create_dir(&work_b).map_err(|e| e.to_string())?;
-
-    let (port_a, port_b) = allocate_two_loopback_ports()?;
-    let args_a = build_server_arguments(
-        config,
-        port_a,
-        cred_a.backend_path(),
-        false,
-        candidate_meta.bytes,
-        &candidate_meta.sha256,
-    )?;
-    let args_b = build_server_arguments(
-        config,
-        port_b,
-        cred_b.backend_path(),
-        true,
-        candidate_meta.bytes,
-        &candidate_meta.sha256,
-    )?;
-
-    let spec_a = ProcessSpec {
-        executable: config.server_path.clone(),
-        arguments: args_a,
-        working_directory: work_a.clone(),
-        stdout: work_a.join("stdout.log"),
-        stderr: work_a.join("stderr.log"),
-        memory_limit_bytes: SERVER_JOB_MEMORY_LIMIT_BYTES,
-        active_process_limit: 1,
-    };
-    let spec_b = ProcessSpec {
-        executable: config.server_path.clone(),
-        arguments: args_b,
-        working_directory: work_b.clone(),
-        stdout: work_b.join("stdout.log"),
-        stderr: work_b.join("stderr.log"),
-        memory_limit_bytes: SERVER_JOB_MEMORY_LIMIT_BYTES,
-        active_process_limit: 1,
-    };
-
-    let proc_a = OwnedProcess::start(&spec_a)
-        .map_err(|e| format!("Failed to start Server A prism-inference-server: {e}"))?;
-    let proc_b = OwnedProcess::start(&spec_b).map_err(|e| {
-        let _ = proc_a.stop(SERVER_STOP_TIMEOUT);
-        format!("Failed to start Server B prism-inference-server: {e}")
-    })?;
-
-    let endpoint_a = CaptureEndpoint {
-        port: port_a,
-        token: cred_a.backend_key(),
-    };
-    let endpoint_b = CaptureEndpoint {
-        port: port_b,
-        token: cred_b.backend_key(),
-    };
-
-    let check_servers = || -> crate::Result<()> {
-        crate::startup_cancel::checkpoint()?;
-        if let Some(code) = proc_a.try_wait().map_err(|e| e.to_string())? {
-            return Err(unexpected_server_exit_error(
-                "Server A",
-                code,
-                &work_a.join("stderr.log"),
-            ));
-        }
-        if let Some(code) = proc_b.try_wait().map_err(|e| e.to_string())? {
-            return Err(unexpected_server_exit_error(
-                "Server B",
-                code,
-                &work_b.join("stderr.log"),
-            ));
-        }
-        Ok(())
-    };
-
-    let reserve_seconds = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
-    let inference_budget = Duration::from_secs(budget_seconds.saturating_sub(reserve_seconds));
-    let capture_result = capture_against_endpoints_inner(
-        config,
-        &candidate_meta,
-        supplement,
-        output_path,
-        &endpoint_a,
-        &endpoint_b,
-        budget_seconds,
-        inference_budget,
-        true,
-        check_servers,
-    );
-
-    let stop_a = proc_a.stop(SERVER_STOP_TIMEOUT);
-    let stop_b = proc_b.stop(SERVER_STOP_TIMEOUT);
-    let lingering_a = proc_a.active_processes().unwrap_or(1);
-    let lingering_b = proc_b.active_processes().unwrap_or(1);
-    let lingering_count = lingering_a.saturating_add(lingering_b);
-    drop(proc_a);
-    drop(proc_b);
-
-    let cred_dir_a = cred_a.directory().to_path_buf();
-    let cred_dir_b = cred_b.directory().to_path_buf();
-    drop(cred_a);
-    drop(cred_b);
-    let scratch_path = scratch.path().to_path_buf();
-    drop(scratch);
-
-    let mut receipt = capture_result?;
-    stop_a.map_err(|e| format!("Failed stopping Server A Job: {e}"))?;
-    stop_b.map_err(|e| format!("Failed stopping Server B Job: {e}"))?;
-    if lingering_count != 0 {
-        return Err(format!(
-            "DR-G2 capture cleanup left {lingering_count} active server process(es)."
-        ));
-    }
-
-    let cred_dir_exists_after = cred_dir_a.exists() || cred_dir_b.exists() || scratch_path.exists();
-    receipt["lingeringServerCount"] = json!(lingering_count);
-    receipt["credDirExistsAfter"] = json!(cred_dir_exists_after);
-    Ok(receipt)
-}
-
 /// Runs a sleep-inhibited `dr-g2-capture` trial against two owned local `prism-inference-server` instances.
 pub(super) fn run_dr_g2_capture(request: &Request) -> crate::Result<Value> {
     if request.operation != Operation::DrG2Capture {
         return Err("Invalid operation dispatch for dr-g2-capture.".into());
     }
-    #[cfg(windows)]
-    {
-        run_windows_capture(request)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = request;
-        Err("dr-g2-capture requires native Windows process and power supervision.".into())
-    }
+    run_capture(request)
+}
+
+#[cfg(not(windows))]
+fn run_capture(_request: &Request) -> crate::Result<Value> {
+    Err("dr-g2-capture requires native Windows process and power supervision.".into())
 }
 
 #[cfg(test)]
@@ -2714,7 +2243,6 @@ fn run_capture_against_endpoints(
 
     let candidate_meta = CandidateAdapterMeta {
         sha256: candidate_sha256.to_owned(),
-        bytes: 1024,
         max_rank: candidate_max_rank,
         target_count: candidate_target_count,
     };
@@ -2746,6 +2274,7 @@ fn run_capture_against_endpoints(
 
 #[cfg(test)]
 mod tests {
+    use super::server_arguments::build_server_arguments;
     use std::fs;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -2759,7 +2288,7 @@ mod tests {
 
     use super::{
         CandidateAdapterMeta, CapturePromptInput, CaptureZeroControlInput, ChatRequestControls,
-        DrG2CaptureConfig, build_chat_completion_payload, build_server_arguments,
+        DrG2CaptureConfig, build_chat_completion_payload,
         detect_repetition_loop, resolve_capture_contract, run_capture_against_endpoints,
         validate_capture_request,
     };
@@ -2884,7 +2413,6 @@ mod tests {
         validate_capture_request(&request, &config, &out_path)?;
         let candidate = CandidateAdapterMeta {
             sha256: "ab".repeat(32),
-            bytes: 1024,
             max_rank: config.candidate_max_rank,
             target_count: config.candidate_target_count,
         };
@@ -2905,7 +2433,7 @@ mod tests {
             18080,
             &scratch.join("a.key"),
             false,
-            candidate.bytes,
+            1024,
             &candidate.sha256,
         )?;
         assert!(args.windows(2).any(|pair| pair == ["--bonsai-2-5", "pq2"]));
