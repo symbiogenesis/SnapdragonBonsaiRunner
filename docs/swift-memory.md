@@ -1,6 +1,6 @@
 # Swift artifacts, memory and PTQ1
 
-Native chat selects [Ternary Bonsai 2.5 27B](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+Native chat selects [Ternary Bonsai 2.5 27B](model-selection.md#default-native-model-representations)
 PQ2 or PTQ1 by cache and memory. `--bonsai-2-5 pq2|ptq1` selects one explicitly.
 A verified local DaisyRose adapter attaches to the matching PQ2 base at scale
 `1.0`. Native Prism uses `calibrated-cow` Job admission, eight CPU row workers

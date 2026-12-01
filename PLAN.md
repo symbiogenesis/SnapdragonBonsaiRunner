@@ -14,7 +14,7 @@ without adding another hardware target or qualification obligation.
 Prioritize native daily use, then correctness, isolation, creative quality and
 comfort, then measured optimization. Task IDs identify related work across docs.
 
-The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#native-default-ternary-bonsai-25-27b-representations).
+The active native model family is [Ternary Bonsai 2.5 27B](docs/model-selection.md#default-native-model-representations).
 Qualify explicit PQ2 and PTQ1 separately from automatic weight selection. Use
 adapter-free PQ2 as an independent baseline and qualify the locally verified
 DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 is reserved
@@ -921,7 +921,9 @@ derivation and held-out evidence.
   Compare end-to-end latency and peak process memory with the unmodified ASR
   model while preserving transcription accuracy on held-out speech.
 
-### DaisyRose-27B and Bonsai 2.5 composition
+### DaisyRose adapter composition
+
+Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 
 - [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent

@@ -9,6 +9,9 @@ use super::{
 };
 use crate::Result;
 
+#[cfg(target_arch = "aarch64")]
+pub(super) mod crash;
+
 const PACKAGE: &str = "bonsai-chat";
 
 pub(super) fn owns_check(check: &Check) -> bool {
@@ -26,6 +29,12 @@ impl Execution<'_> {
         let deadline = self
             .allowance(self.options.timeout_seconds)
             .map(|remaining| Instant::now() + remaining);
+        #[cfg(target_arch = "aarch64")]
+        let capture_deadline = deadline.filter(|_| crash::hosted());
+        #[cfg(target_arch = "aarch64")]
+        if let Some(deadline) = capture_deadline {
+            self.qualify_ui_dump(deadline, record)?;
+        }
         let boundary = check
             .arguments
             .iter()
@@ -39,6 +48,13 @@ impl Execution<'_> {
             "--no-run".into(),
             "--message-format=json-render-diagnostics".into(),
         ]);
+        #[cfg(target_arch = "aarch64")]
+        if capture_deadline.is_some() {
+            compile.extend([
+                "--config".into(),
+                r#"profile.release.package.bonsai-chat.debug="line-tables-only""#.into(),
+            ]);
+        }
         let mut test_arguments = check.arguments[boundary + 1..].to_vec();
         test_arguments.push("--format=json".into());
 
@@ -78,6 +94,10 @@ impl Execution<'_> {
         {
             return Err("Cargo emitted a UI test executable outside its target storage.".into());
         }
+        #[cfg(target_arch = "aarch64")]
+        let symbols = capture_deadline
+            .map(|_| crash::find_symbols(&messages, &executable, &self.options.root))
+            .transpose()?;
         for path in [&compile_spec.stdout, &compile_spec.stderr, &compile_log] {
             fs::remove_file(path).map_err(|error| error.to_string())?;
         }
@@ -93,6 +113,10 @@ impl Execution<'_> {
         record["Executable"] = json!(executable);
         record["Arguments"] = json!(test_arguments);
         record["Log"] = json!(log);
+        #[cfg(target_arch = "aarch64")]
+        if let (Some(deadline), Some(symbols)) = (capture_deadline, symbols) {
+            return self.run_debugged_ui(&spec, &symbols, deadline, log, record);
+        }
         run_command_with_deadline(&spec, deadline, &[], &[], false, log)
     }
 }
@@ -137,16 +161,15 @@ impl TestEvents {
                         self.in_flight.insert(name.into());
                     }
                     "timeout" if self.in_flight.contains(name) => {}
-                    "ok" | "ignored" | "failed" if self.in_flight.remove(name) => {
-                        match disposition {
-                            "ok" => self.passed += 1,
-                            "ignored" => self.ignored += 1,
-                            _ => {
-                                self.failed.push(name.into());
-                                self.retain_assertion(name, event);
-                            }
+                    "ok" | "ignored" | "failed" if self.in_flight.remove(name) => match disposition
+                    {
+                        "ok" => self.passed += 1,
+                        "ignored" => self.ignored += 1,
+                        _ => {
+                            self.failed.push(name.into());
+                            self.retain_assertion(name, event);
                         }
-                    }
+                    },
                     _ => return Err("UI libtest reported an invalid test state transition.".into()),
                 }
             }
@@ -190,7 +213,10 @@ pub(super) fn record_test_events(stdout: &str, code: u32, record: &mut Value) {
     let mut events = TestEvents::default();
     // Native fixture output can coexist with libtest lines. Only documented
     // test and suite transitions contribute to the verdict.
-    for event in stdout.lines().filter_map(|line| serde_json::from_str(line).ok()) {
+    for event in stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+    {
         if let Err(error) = events.observe(&event) {
             record["Error"] = error.into();
             break;
@@ -203,14 +229,31 @@ pub(super) fn record_test_events(stdout: &str, code: u32, record: &mut Value) {
         let _ = write!(std::io::stderr().lock(), "{}", events.assertion_details);
     }
     if code != 0 && events.success.is_none() {
-        let expected = events.expected.map_or_else(|| "unknown".into(), |count| count.to_string());
-        let in_flight = events.in_flight.iter().map(String::as_str).collect::<Vec<_>>();
-        let shown = in_flight.iter().take(super::MAX_SUMMARY_FAILURES).copied().collect::<Vec<_>>();
+        let expected = events
+            .expected
+            .map_or_else(|| "unknown".into(), |count| count.to_string());
+        let in_flight = events
+            .in_flight
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let shown = in_flight
+            .iter()
+            .take(super::MAX_SUMMARY_FAILURES)
+            .copied()
+            .collect::<Vec<_>>();
         let diagnostic = format!(
             "Native UI test process exited with {} after {}/{expected} completed tests. Tests started without a result (showing {} of {}): {}.",
-            describe_exit_code(code), events.complete(), shown.len(), in_flight.len(), shown.join(", ")
+            describe_exit_code(code),
+            events.complete(),
+            shown.len(),
+            in_flight.len(),
+            shown.join(", ")
         );
-        let _ = writeln!(std::io::stderr().lock(), "  | [crash diagnostic] {diagnostic}");
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "  | [crash diagnostic] {diagnostic}"
+        );
         record["CrashDiagnostic"] = diagnostic.into();
         record["UnfinishedTests"] = json!(in_flight);
     }
@@ -218,7 +261,8 @@ pub(super) fn record_test_events(stdout: &str, code: u32, record: &mut Value) {
         if events.success == Some(true) && record["Error"].is_null() {
             record["Passed"] = true.into();
         } else if record["Error"].is_null() {
-            record["Error"] = "UI test process exited without a complete passing suite result.".into();
+            record["Error"] =
+                "UI test process exited without a complete passing suite result.".into();
         }
     }
 }
@@ -243,12 +287,13 @@ mod tests {
         let mut record = receipt();
         record_test_events(stdout, 0xC000_0005, &mut record);
         assert_eq!(record["Passed"], false);
-        assert_eq!(record["UnfinishedTests"], json!(["ui::second", "ui::third"]));
-        assert!(
-            record["CrashDiagnostic"].as_str().is_some_and(|detail| {
-                detail.contains("STATUS_ACCESS_VIOLATION") && detail.contains("1/4")
-            })
+        assert_eq!(
+            record["UnfinishedTests"],
+            json!(["ui::second", "ui::third"])
         );
+        assert!(record["CrashDiagnostic"].as_str().is_some_and(|detail| {
+            detail.contains("STATUS_ACCESS_VIOLATION") && detail.contains("1/4")
+        }));
     }
 
     #[test]

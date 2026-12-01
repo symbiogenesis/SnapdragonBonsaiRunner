@@ -328,7 +328,9 @@ pub(super) fn replace(request: &Replacement) -> crate::Result<Value> {
     }
     let deadline = Instant::now() + REPLACE_ALLOWANCE;
     wait_for_launcher(
-        request.launcher_pid.zip(request.launcher_creation_time_file_time),
+        request
+            .launcher_pid
+            .zip(request.launcher_creation_time_file_time),
         deadline,
     )?;
     let mut retry_attempt = 0_usize;

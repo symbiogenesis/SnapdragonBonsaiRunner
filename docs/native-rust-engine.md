@@ -6,7 +6,7 @@ app, broker, provisioning and release integration. The
 [compiled release lock](../config/prism-inference.lock.json) is authoritative for
 the runtime version, source, archive and installed file identities.
 
-Native chat uses the pinned Prism runtime and selects [Bonsai 2.5 PQ2 or PTQ1](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+Native chat uses the pinned Prism runtime and selects [Bonsai 2.5 PQ2 or PTQ1](model-selection.md#default-native-model-representations)
 by cache and available memory. A verified local DaisyRose adapter can attach to
 the matching PQ2 base at scale `1.0`. Native chat uses eight CPU row workers on
 Snapdragon X1/X2 and four when the host family is unknown, `calibrated-cow`

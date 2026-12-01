@@ -79,5 +79,7 @@ pub(super) fn launch_portable(
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|error| error.to_string())?;
-    Ok(json!({"Status": "portable-update-started", "Version": version, "HelperProcessId": child.id()}))
+    Ok(
+        json!({"Status": "portable-update-started", "Version": version, "HelperProcessId": child.id()}),
+    )
 }

@@ -29,6 +29,7 @@ containment = ["dep:mxc-sdk", "dep:flatbuffers"]
 vulkan = ["dep:ash"]
 quant-kernels = ["dep:bonsai-neon-dot", "dep:bonsai-ternary"]
 test-probe = ["windows-sys/Win32_System_Diagnostics_Debug"]
+crash-dump = ["windows-sys/Win32_System_Diagnostics_Debug"]
 
 [[bin]]
 name = "bonsai-process-test-probe"

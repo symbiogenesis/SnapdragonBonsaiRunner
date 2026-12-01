@@ -1,6 +1,6 @@
 # Swift LoRA: artifact, basis and qualification
 
-Native chat uses [Bonsai 2.5](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+Native chat uses [Bonsai 2.5](model-selection.md#default-native-model-representations)
 and can attach verified local DaisyRose (`r = 16`) to the matching PQ2 base at
 scale `1.0`. The original rank-one Orca LoRA `bonsai-abliterate-lora.gguf`
 retired from application use. Independent [residual projection](#orca-runtime-residual-projection-opt-in)

@@ -18,6 +18,11 @@ use crate::impact::workspace::is_link;
 
 mod ui;
 
+#[cfg(target_arch = "aarch64")]
+pub(in crate::command) fn run_ui_crash_worker(arguments: &[OsString]) -> Result<String> {
+    ui::crash::run_worker(arguments)
+}
+
 const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONSOLE_LOG_BYTES: u64 = 12 * 1024;
 const MAX_HIGHLIGHT_BYTES: usize = 4 * 1024;

@@ -12,7 +12,7 @@ PowerShell 7.6+. Follow [validation](validation.md) for standards and focused ch
 ## Current state
 
 The app uses the [locked native Prism runtime](../config/prism-inference.lock.json)
-and [Ternary Bonsai 2.5 27B](model-selection.md#native-default-ternary-bonsai-25-27b-representations).
+and [Ternary Bonsai 2.5 27B](model-selection.md#default-native-model-representations).
 Verified local DaisyRose attaches to the matching PQ2 base at scale `1.0` by
 default. CPU execution defaults to eight row workers on Snapdragon X1 and X2
 (four when the host family is unknown). On supported Snapdragon X2 Elite Extreme
@@ -777,7 +777,7 @@ and installed-package launches retain native admission. Installed launches use [
 | Bonsai 2.5 PTQ1 | `--bonsai-2-5 ptq1` | Smaller native pack. Its memory, speed and daily-use qualification remains pending. |
 | Qwen3.8 NariQ | `--nariq 2.5bpw\|3.0bpw\|2.0bpw` | Opt-in native CPU text profile. |
 
-[Automatic selection](model-selection.md#native-default-ternary-bonsai-25-27b-representations)
+[Automatic selection](model-selection.md#default-native-model-representations)
 chooses Bonsai 2.5 using cache presence and memory. Setup provisions the pinned
 Prism runtime with the chosen model. Use `--no-daisyrose-lora` to disable
 DaisyRose. An explicit variant, adapter choice and placement survive Retry.

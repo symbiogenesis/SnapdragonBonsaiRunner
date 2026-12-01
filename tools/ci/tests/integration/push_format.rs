@@ -69,10 +69,11 @@ fn invoke(
     let (code, stdout, stderr) = result?;
     let mut output = String::new();
     stdout.take(MAX_OUTPUT + 1).read_to_string(&mut output)?;
+    let stdout_len = u64::try_from(output.len())?;
     stderr
-        .take((MAX_OUTPUT + 1).saturating_sub(output.len() as u64))
+        .take((MAX_OUTPUT + 1).saturating_sub(stdout_len))
         .read_to_string(&mut output)?;
-    if output.len() as u64 > MAX_OUTPUT {
+    if u64::try_from(output.len())? > MAX_OUTPUT {
         return Err("Formatter fixture exceeded its output allowance.".into());
     }
     Ok((code, output))

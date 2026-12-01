@@ -40,7 +40,7 @@ github-api = ["dep:ureq"]
 # root set or an additional C/assembly compiler for the native ARM64 CI command.
 [target.'cfg(windows)'.dependencies]
 bonsai-windows-credentials.workspace = true
-bonsai-windows-process.workspace = true
+bonsai-windows-process = { workspace = true, features = ["crash-dump"] }
 ureq = { workspace = true, features = ["native-tls-no-default"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]

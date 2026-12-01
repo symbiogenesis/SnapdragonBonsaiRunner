@@ -2,7 +2,7 @@
 
 [runtime.lock.json](../config/runtime.lock.json) pins Qwen as a reproducible,
 development-only reference. The native application selects
-[Bonsai 2.5](#native-default-ternary-bonsai-25-27b-representations).
+[Bonsai 2.5](#default-native-model-representations).
 
 The reference is **Qwen3.8-27B UD-Q3_K_XL**, revision
 `4ca720788d1e01f1bff70c033e0d0028fd02e502`, with **Gemma 4 12B IT QAT Q4_0** as a
@@ -128,7 +128,7 @@ Native CPU NariQ supports a base-matched `MultiRankAdapter` and Prism's
 `K4/V4` (`rsq4`) KV cache. NariQ is text-only and CPU-only. X1/X2 device and
 quality qualification remain pending.
 
-## Native default Ternary Bonsai 2.5 27B representations
+## Default native model representations
 
 [bonsai-2-5-27b.lock.json](../config/bonsai-2-5-27b.lock.json) pins the Apache-2.0
 [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF)

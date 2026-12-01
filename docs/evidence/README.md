@@ -8,7 +8,7 @@ consumers below without installing or executing the recorded Python tools.
 
 | Retained material | Current consumer |
 | --- | --- |
-| [CI failure audit](ci-failure-audit.md) | Root causes for the latest 30 failed runs, targeted prevention and pending hosted acceptance |
+| [CI failure audit](ci-failure-audit.md) | Root causes for 100 failed runs, targeted prevention and pending hosted acceptance |
 | [Prism 0.1.35 delivery](prism-0.1.35-release.md) | Current `0.1.35` runtime/source lock, Foundation bundle `45546690940`, `inference-lock` replay, independent ZIP re-verification and promoted `RSQ4KVF_RELEASE` / `NARIQ_TRELLIS_RELEASE` / `BONSAI_2_5_RELEASE` gates |
 | [Bonsai 2.5 X2 vetting](bonsai-2-5-x2-vet.md) | Bounded AC X2 `PTQ1_0` vs `PQ2_0` real-weight parity/memory/latency trial (`106.1 s`), Orca `1.3` digest parity, DaisyRose `r16` rollback (`6/6`), `bonsai-2.5-pq2` Orca-free `DR-G2` Trial #2 (`887.0 s`, 3 Thinking-ON + zero-scale), Trial #3 (`138.8 s`, `n = 1` Thinking-OFF `creative-b25-001` supplement -> `drG2Passed: false`, `9d8e9a71...`), and Trial #4 (`459.9 s`, `n = 3` disjoint Thinking-OFF `creative-b25-002..004` supplement sealing `c708ef98...` -> delegated blinded `drG2Passed: true`, `eff37bb1...` across `4/4` gates, promoting `Ternary-Bonsai-2.5-27B-PQ2_0` Orca-free + local-verified `daisyrose-npu-r16-drw1.gguf @ 1.0` as native default) |
 | [Prism 0.1.34 delivery](prism-0.1.34-release.md) | Prior `0.1.34` runtime/source lock, original release receipt, 8-crate registry delivery, promoted capability gates and independent lock-update replay |
@@ -26,7 +26,7 @@ consumers below without installing or executing the recorded Python tools.
 | [DaisyRose DR-E1/DR-G2 screen & AC vets](daisyrose-dr-e1-dr-g2-screen.md) | Full 64-layer `DR-E1` extraction, `91298a4c` matched-AC 64-layer parity/rollback/`3.16%`-overhead vet pass (`<= 10%`), and closed incomplete battery/`28d47fe`/`91298a4c` `DR-G2` captures awaiting awake 4-category screen & owner blinded review |
 | `hexagon-public-qaic-41171859264/` | [Signed-Q2 source lock](../../config/hexagon-signed-q2-candidate.lock.json), public-wire review and [Windows ABI replay inputs](../../tools/hexagon/windows_queue_abi.ps1) |
 | `hexagon-public-qaic-41169481882/provenance.json` | Supplemental template notices referenced by the current [QAIC provenance](hexagon-public-qaic-41171859264/provenance.json) |
-| Hexagon operation, traffic, session-budget and K-tiling ledgers | [Static policy verifiers](../../tools/hexagon/README.md) |
+| [Hexagon operation inventory](hexagon-swift-operation-ledger.json) and [K-tiling audit](hexagon-k-tiling-and-reduction-audit.json) | [Static policy verifiers](../../tools/hexagon/README.md) and [current traffic, budget and resident derivation](../../tools/hexagon/resident-host.md) |
 | Hexagon signed-package, projection-binding, FD/session and advance-control records | [Experiment lock](../../config/hexagon-experiment.lock.json), [signed-Q2 lock](../../config/hexagon-signed-q2-candidate.lock.json) and their archive manifest |
 | `hexagon-adapter-session-20261103/model-device-request.json` | Request template consumed by [model-control preparation](../../tools/hexagon/prepare_model_control.ps1) |
 
