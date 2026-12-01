@@ -351,12 +351,13 @@ and `M1`–`M3` Job-commit measurements land:
 
 Native serving receives paired `--context-tokens` and `--memory-limit-bytes`
 (plus `--cpu-prefill-tokens` and
-`--cpu-prefill-scratch-bytes` when CPU tiled prefill is selected). Runner enables cache-aware sizing,
-full-context K4/V4, live-host eight-worker defaults on X1/X2, tiled prefill, and
-latest-prefix capabilities only for the
-verified source/file identities in the [runtime lock](../config/prism-inference.lock.json).
-A version string cannot enable them. The prepared K4/V3 planner remains gated
-off until a reviewed bundle delivers its numerical and M1/M2 accounting contracts.
+`--cpu-prefill-scratch-bytes` for an 8-, 16-, 32- or 64-token CPU tile).
+The [runtime lock](../config/prism-inference.lock.json) binds the source and
+verified installed generation/tokenizer files. The model-free capability probe
+describes the verified executable's declared contracts. The broker then checks
+the loaded model, template, cache policy, selected context and execution options
+in authenticated readiness before opening service. The prepared K4/V3 planner
+still requires reviewed bundle delivery and M1/M2 accounting acceptance.
 
 Trusted `--placement cpu` (JSON `Placement: "cpu"`, PowerShell `-Placement cpu`)
 skips accelerator initialization and requires readiness to report both
@@ -365,9 +366,11 @@ automatic placement. Selection survives setup and Retry, is native-only and
 cannot change per request. Admission retains all charges until measurements
 justify different headroom; omitted NPU payload alone establishes no RAM saving.
 
-The UI shows pending capacity until readiness. Exact admission uses the rendered
-prompt plus requested reply and 64-token reserve, without trimming history or
-replaying requests. Token capacity does not override the broker's
+The UI shows pending capacity until readiness and then displays the broker's
+selected context. The broker adds the exact runtime-rendered prompt count, the
+full requested reply and the 64-token template reserve. It rejects requests
+that exceed the capacity and preserves the submitted history for recovery.
+Token capacity does not override the broker's
 [request byte limits](broker-policy.md#public-request-contract) or the
 [draft and recovery bounds](streaming-resources.md). Increasing transport capacity
 requires coordinated server, tokenizer, message and worker protocols.
@@ -538,8 +541,9 @@ payloads using up to eight workers. The candidate issues distinct `16 MiB` read-
 hints and offers one pending next window on files from `64 MiB`. Hashing, census
 and export use bounded buffers.
 
-Prism's hosted Windows ARM64 model-free checks cover the sparse GGUF fixture
-`stream_index_reads_sparse_gguf_across_four_gib`. It checks known tensor bytes
+Prism's `16d0e3ce` is in the pinned v0.1.47 source and adds the model-free
+`stream_index_reads_sparse_gguf_across_four_gib` fixture. R2 owns its hosted
+Windows ARM64 verdict. It checks known tensor bytes
 that straddle and start above `2^32` through mapped and buffered reads, plus
 rejection after truncation. The fixture exercises only the populated payload
 ranges. Contained production launch retains whole-file verification, and `#18`

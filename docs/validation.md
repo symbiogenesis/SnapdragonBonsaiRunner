@@ -630,11 +630,19 @@ historical answers retain their original identities and cannot qualify new sourc
 
 #### R3 restore and cache-hit controls
 
+The compiled Prism release lock binds the source of the fixtures below.
+Record the focused compiled verdict, complete-model comparison and any required
+resource evidence for each selected path. Keep adapter identity and scale with
+the fixture or request. Use the same numerical boundary on the fresh control.
+
 | Path | Independent control |
 | --- | --- |
 | CPU sparse split-and-resume | Prism's `split_prefill_checkpoint_restores_complete_hybrid_state_after_cancelled_reuse` exercises a scalar F16 hybrid graph with three recurrent layers and one attention layer. It switches branches at a real state-only checkpoint, aborts during output, checks the previous committed token history and complete state, then compares retry logits and every KV, GDN and convolution component with a fresh sequential run. |
 | Reasoning edits | Prism's `swift_reasoning_history_reuse_depends_on_rendered_token_ids` uses the verified Swift template and a synthetic tokenizer fixture. A whitespace-only edit that trims to identical input produces identical IDs. A content change in reasoning diverges at the changed token while visible reply text stays fixed. In full-model qualification, require the selected reuse position to lie within the common rendered token prefix, then compare full state and continuation logits with fresh recomputation. |
 | Tool history | The native Swift request accepts user/system/assistant text and assistant reasoning. `swift_native_chat_rejects_structured_tool_history_before_rendering` covers both tool-call fields and tool-role history at native admission. If serving later accepts structured history, add equivalent and divergent tool histories to the rendered-token and full-state comparisons. |
+| CPU tiled prefill | Prism's `tiled_prefill_runtime_failure_restores_all_layer_state_before_replay` rejects an injected token-delivery failure after a page-crossing prompt, verifies empty restored state and compares retry state and tokens with sequential generation. Keep exact sequential GDN and tolerance-bounded `wy-f32` controls in their own scopes. `tiled_prefill_adapter_scale_reset_preserves_execution_identity_and_provenance` checks scale invalidation and rejects stale checkpoints. Retain selected-cache scratch, worker and cancellation observations on the production request. |
+| Sampled suffix | Prism's `sampled_suffix_matches_target_draws_full_state_and_reused_continuation` compares against ordinary target generation. `sampled_suffix_delivery_failure_restores_graph_prefix_and_sampler_draws` checks token history, KV/GDN/convolution state and the next draw after delivery refusal on F16, K4/V4 and K4/V3 fixtures. Exercise the selected profile including its adapter and measure the complete-cycle resource cost. |
+| Folded suffix | Prism's `folded_speculation_preserves_exact_draws_logits_state_and_bridges_cursor` compares scripted draws, logits, tokens and state with ordinary generation across rejection positions and full acceptance. It checks the cursor and pending-replay boundary. Compare the model's state and continuation with eager replay, and observe flush on Stop, deadline and failure. |
 | Paired restore | The active suffix verifier uses a target checkpoint and token proposals. A paired target/draft implementation must inject draft restore failure after a successful target restore, preserve previous target/draft checkpoint bytes and committed state, and block publication of the partial result. |
 | Adreno and Hexagon | Prism's fake guarded Hexagon queue in `actual_session_reuses_only_correlated_results_and_never_retries_failure` now delays completion before both a valid and a stale reply. It checks that valid completion permits consumption and that failed correlation revokes output and prevents another submission. For each device route, delay the final transfer and cancel or fail before completion. Require checkpoint publication to stop and retain revoked buffers until terminal completion or verified worker exit. Device and signed-route controls have independent acceptance. |
 
@@ -706,6 +714,24 @@ Preserve required claim/replay bytes in durable storage. Reconstructible scratch
 and source reviews may remain in Git history with exact revisions and replay limits.
 Never silently edit sealed archives, historical results or closed trials; revised
 archives need a new selection and integrity record.
+
+### Historical scorer replay
+
+The original Swift/Orca and registry CPU capture paths are retired. Their
+documented offline consumers still need their producing revision, the exact
+retained evaluator and its digest, and the original input files.
+
+| Retained consumer | Inputs and invocation |
+| --- | --- |
+| Swift/Orca paired qualification | The `qualification` operation `file-score` reads the captured evidence and independent review for `standard-scale-one` or `app-scale-1.3`. Preserve the exact profile and its contract digest. [Paired qualification](swift-lora.md#standard-profile-qualification) |
+| Original Swift PTQ1 prefix screen | The `qualification` operation `screen-file-score` reads the captured screen evidence and its optional review. Preserve the fixed fourteen-process schedule and original resource/power observations. [Decision screen](swift-memory.md#bounded-decision-screen-interface) |
+| Original Swift runtime promotion | The `runtime-promotion` operation `file-score` reads the original evidence manifest with the recorded Runner revision, row-worker count, representation and applicable service harness revision. [Promotion scoring](native-rust-engine.md#default-runtime-promotion) |
+| Registry CPU comparison | The `cpu-evaluation` operation `bundle-evaluate` reads the preparation and owner packets. Retain the bound evaluator and exact files from their inventories so the original hashes and ABBA samples can be verified. [Registry replay](../tools/cpu-bundle/README.md#historical-registry-bundle-replay) |
+
+Before removing current-checkout scorers, use the retained evaluator to replay a
+complete real packet from durable storage without the original runner. Confirm
+rejection of changed inputs. Preserve current-source X1/X2 preparation, capture
+and independent replay under the [CPU comparison contract](cpu-kernels.md#current-source-comparison-admission).
 
 ## Promotion criteria
 

@@ -164,7 +164,7 @@ commands and evidence required to close them.
   owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and verified DaisyRose service separately. Qualify the recovery options under
-  B25-1 before publishing the removal of the Swift publisher path.
+  B25-1.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
@@ -182,10 +182,6 @@ commands and evidence required to close them.
   startup cost on the same runtime, model and launch profile.
   Exercise peer-triggered model hash cancellation for runtime, adapter and
   projector rejection, including the reported peer failure and worker joins.
-- [ ] Run Prism's [sparse GGUF offset control](docs/swift-memory.md#mapping-and-startup)
-  in hosted native Windows ARM64 CI. Verify tensor offsets crossing and above
-  4 GiB, mapped and buffered payload parity, and rejection of a truncated payload.
-  Carry the control forward to selective tensor-range mapping in `#18`.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -199,9 +195,6 @@ commands and evidence required to close them.
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
   preserving the composer and modal shortcut ownership. Include the `#49`
   copy-on-activation control in owning compiled checks and actual-model use.
-- [ ] Qualify pre-reply failure recovery with actual complex prompts: distinguish
-  canonical request-size/schema rejections from counter/generation stage failures,
-  preserve drafts/history and require confirmed cleanup before model retry.
 - [ ] Qualify [long-chat recovery](docs/ui-architecture.md#long-drafts-and-context-guidance)
   on X1/X2. Cover whole-turn request windows across count, image, encoded-byte
   and exact tokenizer limits, including a current turn that cannot fit by itself.
@@ -210,9 +203,16 @@ commands and evidence required to close them.
   drafts after empty reviews. Verify retained context estimates against a full
   history scan across continuation appends, compaction and history drops. Include
   Unicode reasoning, images and system instructions, with matched-power X1
-  request preparation observations. Confirm Stop during admission, preservation of
-  the current prompt and active memory, and incomplete or ambiguous disconnects
-  without automatic replay. Cover stalled uploads and terminal framing, broker
+  request preparation observations. Use actual complex prompts to distinguish
+  canonical request-size/schema rejections from counter/generation stage failures.
+  Preserve drafts/history and require confirmed cleanup before model retry.
+  Qualify the pinned Prism ordinary-request deadline correction with long-prefill
+  completion, stage/cause diagnostics, explicit diagnostic deadlines, Stop and
+  cancellation, and bounded intake/writes. Measure the supplied modest critique
+  prompt before selecting prefill optimizations and keep its private text out of
+  evidence. Confirm Stop during admission, preservation of the current prompt
+  and active memory, and incomplete or ambiguous disconnects without automatic
+  replay. Cover stalled uploads and terminal framing, broker
   exit during prefill, acknowledged reset after stalled client delivery, and
   full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
   queue ownership while browsing, and branch bindings across rolling count and
@@ -226,10 +226,6 @@ commands and evidence required to close them.
   Before raising serialized request limits, coordinate Prism server/message/
   tokenizer/worker limits with Runner request/recovery bounds and qualify
   Unicode and escaped byte limits alongside exact token limits.
-- [ ] Qualify the pinned Prism ordinary-request deadline correction with actual
-  long-prefill completion, stage/cause diagnostics, explicit diagnostic deadlines,
-  Stop/cancellation and bounded intake/writes. Measure the supplied modest critique prompt
-  before selecting prefill optimizations; keep its private text out of evidence.
 - [ ] Qualify compact message headers, thinking expansion, speech/iteration
   controls and native Markdown responses: headings, nested emphasis/lists/quotes,
   code, task lists and text-column tables; Unicode selection, original-source
@@ -393,11 +389,11 @@ commands and evidence required to close them.
   buffer reuse, flush and reset, including full 64 KiB writes with a shortened
   fourth frame. Verify directly filled reply packets across split and back-to-back
   frames, truncated payloads and buffer recycling. Measure transfer to the start
-  of prefill and streamed reply delivery with matched X1 power.
-- [ ] Qualify Prism's direct large private request intake (`13fbb30`) for
-  count, generation and warm requests. Verify fragmented and coalesced bodies,
-  declared lengths, truncation, trailing bytes, deadlines and exact canonical
-  parity over the broker pipe. Measure long-request intake on X2 with matched power.
+  of prefill and streamed reply delivery with matched X1 power. Independently
+  qualify Prism's direct large private request intake (`13fbb30`) for count,
+  generation and warm requests. Verify fragmented and coalesced bodies, declared
+  lengths, truncation, trailing bytes, deadlines and exact canonical parity over
+  the broker pipe. Measure long-request intake on X2 with matched power.
 - [ ] Establish [restricted inference authority](docs/sandboxing.md#worker-authority):
   approved read-only artifacts, bounded private cache/temp, denied unrelated
   files/credentials and egress, broker-only communication and no same-user bypass.
@@ -413,7 +409,8 @@ commands and evidence required to close them.
   without weaker fallback remain open.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
-  contained readers and preserve their narrower rights. Compare Codex's
+  contained readers and preserve their narrower rights. Exercise successful
+  sibling publication while host guards are retained. Compare Codex's
   [no-reparse handle controls](docs/research-register.md#reliability-and-distribution-references)
   as an independent review source for staging/ancestor mutation races.
 - [ ] Qualify parent-drained stdout/stderr's hard 16 MiB per-stream cap,
@@ -451,7 +448,8 @@ commands and evidence required to close them.
 ### Durable qualification evidence
 
 - [ ] Before retiring current-checkout historical Swift/Orca and registry CPU
-  scorers, inventory their consumers and rehearse retrieval and replay with the
+  scorers, rehearse retrieval and replay for the
+  [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
   producing revision and exact retained evaluator. Verify a complete real packet
   and rejection of changed inputs. Preserve the current-source X1/X2 comparison
   and its independent replay controls.
@@ -466,6 +464,8 @@ commands and evidence required to close them.
 - [ ] **R2 — Qualify settled Prism source.** Complete pinned-compiler Foundation
   checks for all 12 crates: strict Release Clippy/rustdoc, tests, builds and
   public-reference intake/lifetime controls under [Prism conformance](docs/prism-upstream-tests.md).
+  Retain the Windows ARM64 verdict for `stream_index_reads_sparse_gguf_across_four_gib`,
+  including mapped/buffered reads and truncation rejection.
   Verify Foundation scheduling and source-package/Hexagon caches on matching
   hosted images, preserving complete correctness, input mutation, packaging
   and independent ABI/SDK obligations.
@@ -479,12 +479,10 @@ commands and evidence required to close them.
 - [ ] Qualify scalar/NEON full-context and output behavior, multi-rank writer
   basis, no-adapter/zero-scale identity, nonzero effect, sampling, termination
   and full-state lifecycle for the selected Bonsai 2.5 profile.
-- [ ] **R3 — Share complete-state/fault tooling.** Map each prefix, prefill,
-  speculation and accelerator path to its own independent logits, KV/GDN/conv,
-  sampler, restore, adapter and resource assertions under
-  [qualification reuse](docs/validation.md#reusing-qualification-controls).
-  Complete the [restore, transfer and rendered-token controls](docs/validation.md#r3-restore-and-cache-hit-controls)
-  for each supported path, and attribute state-copy traffic before removing copies.
+- [ ] **R3 — Share complete-state/fault tooling.** Complete the [independent
+  restore, transfer and rendered-token controls](docs/validation.md#r3-restore-and-cache-hit-controls)
+  for each supported path, with logits, KV/GDN/convolution, sampler, adapter and
+  resource verdicts. Attribute state-copy traffic before removing copies.
 - [ ] Use batch-one attribution to select allocation/copy work. Qualify existing
   reset checkpoints, top-20/finite-logit checks, adapter/attention changes,
   immutable logits and BPE/special parsing under the
@@ -494,7 +492,9 @@ commands and evidence required to close them.
   grouped packed-KV attention, `--cpu-prefill-gdn wy-f32` and mixed placement
   with resident Hexagon decode. Bind the runtime, packing, cache, worker policy
   and adapter. Verify scratch/admission, complete state, cancellation, fallback
-  and whole-request benefit on X1/X2.
+  and whole-request benefit on X1/X2. Extend tiled consumers only when runtime
+  correctness and current-source CPU comparisons establish a gap. Preserve
+  transformed bases, causal state, bounded scratch and rollback.
 - [ ] Qualify six-head/paired-token score/value reuse. Extend score/value or
   online-softmax work only if selected-context attention is a measured bottleneck.
   (Prism commit `9dca673` additionally added zero-spill 2-pass `dot_pair_six_neon` /
@@ -1014,20 +1014,18 @@ derivation and held-out evidence.
 
 - [ ] **M1 — Qualify memory-selected context.** Test paired context/memory child
   arguments, unknown/insufficient/changing RAM, prelaunch admission, Job pressure
-  teardown, Retry and UI capacity reporting under the
-  [memory contract](docs/swift-memory.md#memory-selected-serving-context).
+  teardown and Retry. Verify exact-release runtime/tokenizer identity,
+  capability/readiness, UI capacity and untrimmed prompt/reply/template admission
+  under the [memory contract](docs/swift-memory.md#memory-selected-serving-context).
 - [ ] **M2 — Qualify cache-aware accounting and staged 64K/128K windows.** Cover
   selected-cache process/state/checkpoint bounds, native sequential scratch,
   two-cache rollback, full-state restore, adapters, cancellation, quality,
-  resources and complete-request latency.
+  resources and complete-request latency. Preflight the feasibility of each
+  staged or larger-window capture before selecting it.
 - [ ] **M3 — Qualify the scoped 262,144-token K4/V4 profile.** Test complete
   checkpoints, edited/divergent/reused histories, adapter changes, Stop/Retry,
   resource peaks, ingestion latency and held-out long-range quality. Keep generic
   allocation and FP16 bounds separate.
-- [ ] Synchronize runtime/tokenizer, broker admission, capability/readiness and
-  UI reporting through exact-source releases; count prompt, reply and template
-  reserve without silent trimming. Preflight workload feasibility before selecting
-  larger-window captures.
 - [ ] Deliver K4/V3 only after a compatible reviewed release opens its separate
   exact-source gate; qualify held-out retrieval, instructions and creative
   continuation at the selected capacities, including adapter effects.
@@ -1310,7 +1308,9 @@ backend's existing acceptance sequence govern when to run them.
   Preserve matching helper/runtime source identities; apply [cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
   only within its reviewed shared-path scope.
   Qualify changes already present in the comparison baseline at its existing
-  pin. Bind newer release candidates to their exact source locks.
+  pin. Bind newer release candidates to their exact source locks. Revisit the
+  [reviewed layout references](docs/cpu-kernels.md#external-layout-and-microkernel-references)
+  only for an attributed projection bottleneck.
 - [ ] Qualify the [current-source X1 and X2 CPU comparisons](docs/cpu-kernels.md#current-source-comparison-admission).
   Select and independently review two exact revisions with the same reviewed
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
@@ -1420,28 +1420,14 @@ backend's existing acceptance sequence govern when to run them.
   Include exact parity and physical X1 timing for `#27`'s fused causal 3-tap
   convolution, SiLU and ClampedL2 Q/K normalization with joined BF16 alpha/beta.
 - [ ] Qualify [grouped dispatch, half widening and exact LUT execution](docs/cpu-kernels.md#grouped-dispatch-hardware-half-widening-and-exact-lut-execution).
+  For the explicit opt-in executor, compare preparation, retained scratch,
+  scalar/NEON identity and complete-request cost. Extend cross-token LUT
+  consumers only when runtime correctness and current-source CPU comparisons
+  attribute useful work. Preserve transformed bases, causal state and rollback.
 - [ ] Qualify [complete-row SDOT, fixed attention lanes and bounded GDN phases](docs/cpu-kernels.md#complete-row-sdot-fixed-attention-lanes-and-bounded-gdn-phases).
 - [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
 - [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
   scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
-- [ ] Qualify explicit opt-in exact LUT integration. Extend cross-token LUT
-  consumers only when attribution identifies useful work; include preparation,
-  scratch, scalar/NEON identity and complete-request cost.
-- [ ] Extend selected cross-token and tiled-prefill consumers only after the
-  runtime correctness and current-source CPU comparisons identify a gap.
-  Preserve transformed bases, causal state, bounded scratch and rollback.
-- [ ] After the selected CPU candidate's acceptance, review
-  [ciot T2P weight repacking](docs/cpu-kernels.md#external-layout-and-microkernel-references)
-  for a demonstrated projection bottleneck. Resolve reuse permission before
-  copying code; charge load-time preparation, peak duplicate weights, cache/file
-  identity and cancellation. Preserve all PQ2 codes, signed extremes, scales and
-  floating order; do not repeat affine-hoisting work or assume the old tail-path
-  traffic problem applies to current Prism.
-- [ ] For a selected speech/Prism projection bottleneck, review
-  [rten-gemm and KleidiAI packing/tile interfaces](docs/cpu-kernels.md#external-layout-and-microkernel-references)
-  for focused Rust reuse/ports. Retain checked DOTPROD/I8MM dispatch, baseline
-  fallback, bounded storage and independent arithmetic/state controls; source
-  availability and upstream microbenchmarks supply no device benefit verdict.
 
 ## Adreno Vulkan
 
