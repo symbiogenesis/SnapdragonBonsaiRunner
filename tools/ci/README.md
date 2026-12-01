@@ -30,24 +30,21 @@ jobs. Only deliberately unselected skips are permitted.
 The workflow transfers the planner's tested Linux executable to this gate rather
 than installing Rust and compiling it a second time. The `tools-package` producer
 builds the maintenance CLI and publishes its same-run revision/digest-bound bundle.
-Native integration and release integration start after that package is ready,
-alongside `checked-tools`. That job owns the CLI's formatting, strict Release
-Clippy, documentation, complete tests, production build and independent
-numerical and PE controls. ASR, TTS, the six other maintenance crates, broker
-and UI start after planning.
-Foundation requires every selected result, including both `tools-package` and
-`checked-tools`; a successful package never substitutes for successful checks.
+`checked-tools` starts alongside the producer and runs formatting, strict Release
+Clippy, documentation and complete tests. Numerical and PE controls in
+`tools-references`, native integration and release integration start when the
+package is ready. ASR, TTS, the six other maintenance crates, broker and UI start
+after planning. Foundation requires each selected producer, check and consumer
+result independently.
 Each production package has one owning lane. Foundation's ASR lane uses
 `--all-features` for its analyzer, documentation, test and build phases. This
 covers the Rust service, qualification executable and replay executable.
 Release uses the registered `Native` profile to link the Rust service with
 `rust-service`. S2 still requires separate actual-model and device acceptance.
 
-The build-only producer and complete tools checks use the same external Cargo
-target and build inputs, with separate immutable cache suffixes. Complete checks
-can restore the current source's producer build before falling back to earlier
-source outputs, then save their richer analyzer/test outputs under their own key.
-All selected checks execute even on exact hits; cache saves remain optional.
+The production build and the Rust checks have separate immutable Cargo cache
+suffixes. Each job can start from its own prior compiler outputs. All selected
+checks execute even on exact hits, and cache saves remain optional.
 
 Foundation and Release share Cargo's standard non-incremental `[profile.release]`
 codegen (`opt-level = 3`, `codegen-units = 16`, `incremental = false`, overflow
@@ -131,7 +128,7 @@ Same-run source-bound tool bundles use receipt schema 3, with `NumericSha256` fo
 `bonsai-reference-numerics.exe` alongside the CLI and completion probe. Exact-input
 executable caches use schema 4. Native qualification verifies and holds the
 helper bytes; it never compiles a replacement during a device trial. Foundation
-requires reference, audit, row and PE fixtures in the independent `checked-tools`
+requires reference, audit, row and PE fixtures in the independent `tools-references`
 job. PE fixtures consume that same run's source-bound `bonsai-tools` executable;
 the audit's binary parsing and closure policy run in Rust. CPU policy fixtures run
 in its portable source-control step.

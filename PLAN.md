@@ -68,6 +68,8 @@ commands and evidence required to close them.
   for routing, build and check reuse, push admission and publication prerequisites.
   Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
   and dependency/input mutation paths with fresh verdicts.
+  Confirm the parallel CLI Rust checks, production package and same-run
+  reference controls all retain independent verdicts, and measure elapsed time.
   Keep the missing historical linker-child identity explicit.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check

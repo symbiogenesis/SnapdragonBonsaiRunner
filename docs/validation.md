@@ -249,10 +249,11 @@ crates, including Windows Job tests. The `tools-package` producer builds and
 publishes the source-bound CLI, numerical reference and feature-gated Rust
 completion probe. Consumers verify the revision, all three digests and ARM64
 identities; lifecycle fixtures retain production headless mitigations. The
-independent `checked-tools` lane owns the complete CLI checks plus numerical,
-retained-audit, row and PE controls. Native integration and release integration
-depend on `tools-package` and run alongside those checks. The aggregate gate
-requires both results and every other selected lane before qualifying Foundation.
+independent `checked-tools` lane runs format, analyzers, documentation and full
+CLI tests alongside the production build. `tools-references` runs numerical,
+retained-audit, row and PE controls against the same-run package. It shares the
+package dependency with native integration and release integration. The aggregate
+gate requires every selected result before qualifying Foundation.
 ASR and TTS use independent Rust lanes and lane-specific Cargo caches. The ASR
 lane checks all features and builds the ordinary service, qualification service
 and replay executable. Embedded model lockfile changes still select their CLI

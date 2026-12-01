@@ -540,6 +540,7 @@ fn runner_ci_gate_requires_independent_maintenance_cli_and_speech_results() -> T
         "maintenance",
         "tools-package",
         "checked-tools",
+        "tools-references",
         "speech",
         "speech-tts",
     ] {
@@ -563,6 +564,10 @@ fn runner_ci_dependency_checks_remain_independent_of_cli_production() -> TestRes
     }
     assert_eq!(config["workflows"]["foundation"]["checked-tools"], "tools");
     assert_eq!(config["workflows"]["foundation"]["tools-package"], "tools");
+    assert_eq!(
+        config["workflows"]["foundation"]["tools-references"],
+        "tools"
+    );
     Ok(())
 }
 

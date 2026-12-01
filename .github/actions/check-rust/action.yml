@@ -15,6 +15,9 @@ inputs:
   build-only:
     description: Prepare production binaries for same-run consumers; the independent full-check job remains required.
     default: 'false'
+  checks-only:
+    description: Run format, analyzers, documentation and all tests when a separate required lane owns the production build.
+    default: 'false'
   build-timings:
     description: Capture Cargo timing reports in the dedicated hosted Foundation build job, using cached or cold compiler outputs.
     default: 'off'
@@ -89,6 +92,7 @@ runs:
       env:
         GITHUB_RELEASE_BUILD: ${{ inputs.github-release }}
         BUILD_ONLY: ${{ inputs.build-only }}
+        CHECKS_ONLY: ${{ inputs.checks-only }}
         BONSAI_BUILD_TIMING_MODE: ${{ inputs.build-timings }}
         BONSAI_BUILD_TIMING_PRIMARY_KEY: ${{ steps.cargo-cache.outputs.cache-primary-key }}
         BONSAI_BUILD_TIMING_MATCHED_KEY: ${{ steps.cargo-cache.outputs.cache-matched-key }}
@@ -109,7 +113,14 @@ runs:
         $evidence = Join-Path $env:RUNNER_TEMP ('SwiftBonsai-BrokerChecks-' + [guid]::NewGuid().ToString('N'))
         "BROKER_CHECK_EVIDENCE=$evidence" >> $env:GITHUB_ENV
         $deadlineArguments = @(if ($env:GITHUB_RELEASE_BUILD -ceq 'true') { '--github-release' } else { '--timeout-seconds', '1800' })
-        $phaseArguments = @(if ($env:BUILD_ONLY -ceq 'true') { '--phase', 'build' } else { '--full-tests', '--build' })
+        if ($env:CHECKS_ONLY -ceq 'true') {
+          if ($env:BUILD_ONLY -cne 'false' -or $env:GITHUB_RELEASE_BUILD -cne 'false' -or $env:BONSAI_BUILD_TIMING_MODE -cne 'off') {
+            throw 'Checks-only mode requires ordinary Foundation checks.'
+          }
+          $phaseArguments = @('--full-tests')
+        } else {
+          $phaseArguments = @(if ($env:BUILD_ONLY -ceq 'true') { '--phase', 'build' } else { '--full-tests', '--build' })
+        }
         if ($env:BONSAI_BUILD_TIMING_MODE -cin @('cached', 'cold')) { $phaseArguments += '--build-timings' }
         elseif ($env:BONSAI_BUILD_TIMING_MODE -cne 'off') { throw 'Invalid hosted build timing cache mode.' }
         & $env:BONSAI_CI_PATH rust-check --root $env:GITHUB_WORKSPACE --group Broker --profile $env:RUST_PROFILE --packages-json $env:BROKER_PACKAGES --target $env:CARGO_TARGET_DIR --evidence $evidence @deadlineArguments @phaseArguments

@@ -291,9 +291,8 @@ jobs:
           if-no-files-found: error
           compression-level: 1
   checked-tools:
-    # Compilation outputs can come from tools-package; no check verdict is cached.
     if: needs.changes.outputs.tools == 'true'
-    needs: [changes, tools-package]
+    needs: changes
     runs-on: windows-11-arm
     timeout-minutes: 20
     steps:
@@ -305,6 +304,17 @@ jobs:
         with:
           lane: tools
           affected: ${{ needs.changes.outputs.packages }}
+          # tools-package owns the identical production build.
+          checks-only: 'true'
+  tools-references:
+    if: needs.changes.outputs.tools == 'true'
+    needs: [changes, tools-package]
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Use the current run's source-bound maintenance CLI
         uses: $/.github/actions/use-bonsai-tools
       - name: Check independent numerical references and static PE closure without models
@@ -352,7 +362,7 @@ jobs:
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
     if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance))
-    needs: [changes, broker, maintenance, tools-package, checked-tools, speech, speech-tts, foundation-tests, release-integration]
+    needs: [changes, broker, maintenance, tools-package, checked-tools, tools-references, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:

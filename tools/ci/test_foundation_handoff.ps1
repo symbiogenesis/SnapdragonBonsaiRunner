@@ -8,6 +8,7 @@ $config=[IO.File]::ReadAllText((Join-Path $repository '.github/ci/impact.json'))
 $hasModelAcceptance=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository 'tools/ci/prepare_model_acceptance.ps1') -PathType Leaf)
 $toolsPackageScript='tools/ci/maintenance_tools_package.ps1'
 $hasSharedToolsPackage=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository $toolsPackageScript) -PathType Leaf)
+$hasIndependentToolsReferences=(-not $CandidateRoot) -or $config.workflows.foundation.Contains('tools-references')
 $receiptRevisionCheck=if ($hasSharedToolsPackage) { 'Revision = $env:GITHUB_SHA' } else { '$receipt.Revision -cne $env:GITHUB_SHA' }
 function Assert-FoundationPlannerGuard([string]$Job) {
     $steps=@([regex]::Split($Job,'(?m)^      - ') | Select-Object -Skip 1)
@@ -55,8 +56,11 @@ $cases=[ordered]@{
     foreach ($value in @('true','${{ false }}')) { Assert-CiReject { Assert-FoundationPlannerGuard ($job.Replace('        shell: pwsh',"        continue-on-error: $value`n        shell: pwsh")) } }
  }
  consumers_and_checks_overlap_after_source_bound_cli={
-    foreach ($name in @('checked-tools','foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
-    foreach ($name in @('tools-package','maintenance','speech','speech-tts')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
+    $referenceJob=if ($hasIndependentToolsReferences) { 'tools-references' } else { 'checked-tools' }
+    foreach ($name in @($referenceJob,'foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
+    $plannerOnly=@('tools-package','maintenance','speech','speech-tts')
+    if ($hasIndependentToolsReferences) { $plannerOnly+=@('checked-tools') }
+    foreach ($name in $plannerOnly) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes') }
     $expected=@($config.workflows.foundation.Keys)+@('changes')
     $allJobs=$expected+@('foundation','build-timings')
     if ($hasModelAcceptance) { $allJobs+=@('model-acceptance-package') }
@@ -81,7 +85,20 @@ $cases=[ordered]@{
  cli_built_before_publication_and_fully_checked_independently={
     $producer=$jobs['tools-package']; Assert-Ci ($producer.IndexOf('uses: $/.github/actions/check-rust') -lt $producer.IndexOf('Stage the source-bound maintenance CLI'))
     foreach ($fragment in @('lane: tools',"build-only: 'true'",'SchemaVersion = 3','Revision = $env:GITHUB_SHA','name: bonsai-tools-windows-arm64-${{ github.sha }}')) { Assert-Ci ($producer.Contains($fragment)) $fragment }
-    $checks=$jobs['checked-tools']; Assert-Ci ($checks.Contains('uses: $/.github/actions/check-rust')); Assert-Ci (-not $checks.Contains('build-only:')); Assert-Ci ($checks.Contains('uses: $/.github/actions/use-bonsai-tools')); Assert-Ci ($checks -cnotmatch '(?m)^        continue-on-error:')
+    $checks=$jobs['checked-tools']; Assert-Ci ($checks.Contains('uses: $/.github/actions/check-rust')); Assert-Ci (-not $checks.Contains('build-only:')); Assert-Ci ($checks -cnotmatch '(?m)^        continue-on-error:')
+    if ($hasIndependentToolsReferences) {
+        Assert-Ci ($checks.Contains("checks-only: 'true'"))
+        Assert-Ci (-not $checks.Contains('uses: $/.github/actions/use-bonsai-tools'))
+        Assert-Ci (-not $producer.Contains('checks-only:'))
+        foreach ($name in @('tools-package','checked-tools','tools-references')) {
+            Assert-Ci ($jobs[$name] -cmatch "(?m)^    if: needs\.changes\.outputs\.tools == 'true'\s*$") $name
+            Assert-Ci ($jobs[$name] -cnotmatch '(?m)^\s+continue-on-error:') $name
+            Assert-CiEqual $config.workflows.foundation[$name] 'tools'
+        }
+        $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
+        Assert-Ci ($action.Contains('CHECKS_ONLY: ${{ inputs.checks-only }}'))
+        Assert-Ci ($action -cmatch '(?ms)if \(\$env:CHECKS_ONLY -ceq ''true''\) \{[^\r\n]*\r?\n.*?\$phaseArguments = @\(''--full-tests''\)\s*\} else \{')
+    } else { Assert-Ci ($checks.Contains('uses: $/.github/actions/use-bonsai-tools')) }
     $consumer=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/use-bonsai-tools/action.yml'))
     $sameRun=@([regex]::Split($consumer,'(?m)^    - ') | Where-Object { $_.StartsWith("name: Download the producer job's source-bound CLI") })
     Assert-CiEqual $sameRun.Count 1
@@ -148,7 +165,8 @@ $cases=[ordered]@{
     $planner=$jobs.changes; Assert-Ci ($planner.Contains('runs-on: ubuntu-24.04-arm')); Assert-Ci ($planner.Contains('pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/cpu-bundle/test_cpu_bundle.ps1"')); Assert-Ci (-not $planner.Contains('run_device')); Assert-FoundationPlannerCache $planner; Assert-Ci ('tools/native-reference/reference_numerics.rs' -cin $config.package_inputs['bonsai-tools'])
  }
  independent_reference_and_pe_fixtures_gate_the_same_run_package={
-    $checks=$jobs['checked-tools']; $step='Check independent numerical references and static PE closure without models'
+    $checks=if ($hasIndependentToolsReferences) { $jobs['tools-references'] } else { $jobs['checked-tools'] }
+    $step='Check independent numerical references and static PE closure without models'
     Assert-Ci ($checks.IndexOf('uses: $/.github/actions/use-bonsai-tools') -lt $checks.IndexOf($step)); Assert-Ci (-not $jobs['tools-package'].Contains($step))
     foreach ($fragment in @('runs-on: windows-11-arm','SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe','$env:BONSAI_REFERENCE_NUMERIC_TOOL = $numeric','tools/native-reference/test_compare.ps1','tools/native-reference/test_audit_retained.ps1',"'tools/row-parallel/test_compare.ps1') -ToolPath `$numeric",'tools/runtime-candidates/test_pe_closure.ps1')) { Assert-Ci ($checks.Contains($fragment)) $fragment }
     Assert-Ci ($checks.Contains("'tools/runtime-candidates/test_pe_closure.ps1') -ToolPath (Join-Path `$env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe')")) 'PE fixtures must consume the same-run source-bound native CLI.'

@@ -210,6 +210,7 @@
       "maintenance": "maintenance",
       "tools-package": "tools",
       "checked-tools": "tools",
+      "tools-references": "tools",
       "foundation-tests": "integration",
       "release-integration": "release"
     }
