@@ -513,10 +513,8 @@ pub(crate) fn paths_overlap(a: &Path, b: &Path) -> bool {
     a == b || a.starts_with(&(b.clone() + "\\")) || b.starts_with(&(a + "\\"))
 }
 
-#[cfg(test)]
 pub(crate) struct ScratchDir(pub(crate) PathBuf);
 
-#[cfg(test)]
 impl ScratchDir {
     pub(crate) fn new(prefix: &str) -> crate::Result<Self> {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -559,7 +557,6 @@ impl std::ops::Deref for ScratchDir {
     }
 }
 
-#[cfg(test)]
 impl Drop for ScratchDir {
     fn drop(&mut self) {
         if let Ok(parent) = std::fs::canonicalize(std::env::temp_dir())
