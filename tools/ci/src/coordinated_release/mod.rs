@@ -612,7 +612,16 @@ fn deploy(
             |root| manifests::edit_prism(root, plan),
             |root| {
                 let lock = read_input(root, "Cargo.lock")?;
-                registry_audit::verify(&[("Prism Cargo.lock", &lock)])
+                registry_audit::verify(&[("Prism Cargo.lock", &lock)])?;
+                #[cfg(windows)]
+                if plan.requires_prism_runtime {
+                    log("Checking the staged Prism runtime's exact native Release analyzer selection before preparing its tag.")?;
+                    log(&super::push_sanity::check_prism_release(
+                        root,
+                        &prism.root.join("target"),
+                    )?)?;
+                }
+                Ok(())
             },
         )?;
         prism.push(&commit)?;

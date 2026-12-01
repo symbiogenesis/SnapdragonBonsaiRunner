@@ -144,7 +144,9 @@ pinned Prism runtime source. Hosted Source checks still run the full advisory au
 
 When the coordinated release also needs a new Prism runtime, preview the
 operation, then run `-PublishPrismOnly` with the same name. This publishes and
-verifies the recorded Prism crates and records a required matching runtime. Prepare
+verifies the recorded Prism crates and records a required matching runtime. Before
+tagging, the coordinator runs the runtime bundle's strict native Release Clippy
+selection under the local three-minute allowance. Prepare
 and verify the separately authorized runtime release from the tagged source,
 then commit the reviewed runtime lock on Runner's `main`. Refresh and review
 the Runner source with `-RefreshRunnerSource`, then run `-Publish` with the same
