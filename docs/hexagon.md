@@ -1,7 +1,7 @@
 # Hexagon deployment and execution contracts
 
-Runner pins [Prism 0.1.41](../config/prism-inference.lock.json), source
-`63ff25ea637b2e9b335bb87795130feb274f752e`. On Windows ARM64 Snapdragon X2 (`v81`),
+Runner's [runtime lock](../config/prism-inference.lock.json) records the shipped
+Prism version and source. On Windows ARM64 Snapdragon X2 (`v81`),
 `prism-inference-server` selects experimental `native-q2` resident NPU acceleration
 when the verified signed GenieX v0.10.0 package and CDSP driver are available.
 The expected DSP file is `<data_directory>/hexagon/runtime/libggml-htp-v81.so`.

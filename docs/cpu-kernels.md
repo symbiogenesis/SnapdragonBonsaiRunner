@@ -607,7 +607,7 @@ explicit tiled prefill, packed-cache, full state and long prefill independently.
 
 Historical schema-1 preparations bind original Swift-Bonsai-2 PQ2 and Orca at
 1.3 to schema-2 arm receipts. Prism `ccec6dc286cab3fa866237ba93bca67d6ae0d5d2`
-switched the runtime and collector to Bonsai 2.5 PQ2. Pinned Prism 0.1.41 includes
+switched the runtime and collector to Bonsai 2.5 PQ2. Prism 0.1.41 includes
 that switch and predates the explicit adapter-free collector contract.
 
 Prism added the current-source collector in `68c47dfb348b5f8744257527188747a00db13510`,

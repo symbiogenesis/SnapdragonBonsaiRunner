@@ -106,8 +106,8 @@ commands and evidence required to close them.
   on matching hosted images, preserving complete correctness, mutation, packaging
   and independent ABI/SDK obligations.
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  Bind the exact [runtime lock](config/prism-inference.lock.json) (currently
-  Prism `0.1.41`) and [distributed package](docs/releases.md) to the Runner source.
+  Bind the exact [runtime lock](config/prism-inference.lock.json) and
+  [distributed package](docs/releases.md) to the Runner source.
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
