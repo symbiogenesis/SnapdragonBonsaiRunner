@@ -123,6 +123,37 @@ needs an owning capture that binds the two feature sets, generated-token and
 Stop timings, idle CPU and contention observations. Require the complete-state
 and matched-power gates on both families before changing the wait default.
 
+## Snapdragon CPU performance experiments
+
+The [native CPU inventory](hardware-capabilities.md#native-cpu-observations)
+reports individual SVE, SVE2, SVE I8MM, SME and SME2 flags and a model-free
+X2 CPU-set placement candidate. Compare the Windows default and planned
+placement with the same eight row workers, exact model and prompt profile.
+Verify the actual selected worker sets for the candidate and preserve the
+default scheduler control. Use separate prefill and decode observations, and
+include responsiveness during speech or UI work. If Windows reports a flat
+cache map, use `GetLogicalProcessorInformationEx(RelationCache)` to investigate
+real cache sharing before designing another policy. Evaluate background QoS
+only for deferrable tasks, with foreground token gaps and idle CPU time in the
+same scope.
+
+Compare Prism's existing PTQ1 SVE kernel with its feature-disabled NEON
+path, including exact parity and executed-path evidence. Before trying an SME
+tile, test the exact instructions and streaming vector length in a contained
+prebuilt probe, including ZA state preservation and fallback. Use the
+[LLVM Oryon-1 schedule](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/AArch64/AArch64SchedOryon.td)
+and [llvm-mca](https://llvm.org/docs/CommandGuide/llvm-mca.html) for offline
+inspection of the existing register layouts. Qualcomm Ripple, Arm KleidiAI,
+XNNPACK and BitNet are [kernel design references](research-register.md#oryon-cpu-kernels-and-compiler)
+for a measured packing, tile or lookup bottleneck.
+
+An ordinary Rust hotspot can justify a hosted, source-bound PGO comparison
+using held-out requests and a non-PGO build with identical inputs.
+If scalar exponentiation shows up separately, compare Arm's AdvSIMD
+`expf` with the existing Prism path. Runner speech already has SIMD
+exponentiation. Preserve rounding, nonfinite behavior and model or audio
+acceptance in any change.
+
 ## External layout and microkernel references
 
 The [packed-kernel source catalog](research-register.md#packed-projections-cpu-kernels-and-compression)

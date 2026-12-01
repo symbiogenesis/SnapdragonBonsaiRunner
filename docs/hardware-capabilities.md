@@ -58,10 +58,11 @@ registry/CPU-set sources explicitly.
 | Observation | Contract |
 | --- | --- |
 | CPU sets | Group-relative topology, raw efficiency/scheduling classes and current-process allocation/parking; static topology/live availability remain separate |
+| `cache_placement_candidate` | Model-free X2 matched-worker plan from the live CPU-set snapshot |
 | Bounds/failure | Bounded allocation, records and retries; malformed/unavailable results stay unknown, without guessed core counts |
 | `power_snapshot` | `GetSystemPowerStatus` AC/battery, battery saver and charge with unknown sentinels |
 | `power_policy_snapshot` | [Active scheme GUID][scheme], [effective mode][power-mode] via version-two notification, one-second initial wait, registration removed before successful return; unknowns suppress X2 comparisons |
-| `isa` | Native ARM64 [Windows feature query][windows-features]: NEON/AdvSimd 19, dot product 43, **NEON I8MM 66**; SVE I8MM 57 is distinct |
+| `isa` | Native ARM64 [Windows feature query][windows-features] for NEON/AdvSimd 19, dot product 43, NEON I8MM 66, SVE 46, SVE2 47, SVE I8MM 57, SME 70 and SME2 71 |
 | `host_identity` | Fixed hardware-registry CPU name/architecture/family/model/revision/vendor, `RtlGetVersion` kernel and sorted available feature IDs in `0..256` |
 
 Windows CPU sets use [group-relative indices/classes][cpu-sets]; IDs/classes establish neither
@@ -69,9 +70,21 @@ persistent/process-affinity eligibility, optional ISA nor core names. Power snap
 settings, not energy; equal values cannot exclude intervening or in-scheme edits.
 ISA observations are independent of CPU-set success/.NET digest; non-ARM64 processes report null
 ISA even on ARM hardware. `dispatch_qualified` stays false. False Windows flags mean unsupported
-**or HAL-undetected**. I8MM detection arrived in Windows 11 24H2 / Server 2025; the pinned bindings
-lack its constant, so the native boundary explicitly retains SDK 26100 value 66. Discovery executes
-no optional instruction and changes no dispatch/selection.
+**or HAL-undetected**. I8MM detection arrived in Windows 11 24H2 / Server 2025.
+The native boundary uses documented numeric values for feature IDs absent from
+the pinned bindings. A positive SVE/SME flag leaves streaming state, exact
+instruction support and vector length unqualified. The probe executes no
+optional instructions.
+
+The cache placement candidate fixes both arms at the native default row-worker
+count. It uses the highest observed Windows efficiency class, one distinct
+usable core per worker, and the fewest last-level cache groups. It excludes
+currently parked, allocated and real-time sets. It requires heterogeneous
+classes and distinct usable cache groups in one processor group. An absent or
+flat topology yields no plan. The selected IDs are valid only for rechecking
+the same host and epoch. The plan applies no CPU sets. Actual qualification
+requires observed worker placement and separate prefill and decode results
+against Windows default scheduling at the same count.
 
 Malformed, missing or oversized registry values make the whole host identity unknown. Registry
 name is an independent observation, not verified silicon SKU/firmware. Identity is separate from

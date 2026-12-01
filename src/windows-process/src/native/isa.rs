@@ -2,14 +2,16 @@
 
 use std::io;
 
-use crate::Arm64Isa;
+use crate::{Arm64Isa, Arm64ScalableIsa};
 
-// Windows SDK 10.0.26100.0, winnt.h. The pinned windows-sys 0.61.2 predates
-// this constant. This is NEON I8MM (66), not the separate SVE I8MM flag (57).
-#[cfg(any(target_arch = "aarch64", test))]
+// winnt.h feature IDs absent from the pinned bindings. Query flags independently.
+const PF_ARM_SVE_INSTRUCTIONS_AVAILABLE: u32 = 46;
+const PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE: u32 = 47;
+const PF_ARM_SVE_I8MM_INSTRUCTIONS_AVAILABLE: u32 = 57;
 const PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE: u32 = 66;
+const PF_ARM_SME_INSTRUCTIONS_AVAILABLE: u32 = 70;
+const PF_ARM_SME2_INSTRUCTIONS_AVAILABLE: u32 = 71;
 
-#[cfg(any(target_arch = "aarch64", test))]
 fn observe(mut present: impl FnMut(u32) -> bool) -> Arm64Isa {
     use windows_sys::Win32::System::Threading::{
         PF_ARM_NEON_INSTRUCTIONS_AVAILABLE, PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE,
@@ -22,6 +24,16 @@ fn observe(mut present: impl FnMut(u32) -> bool) -> Arm64Isa {
     }
 }
 
+fn observe_scalable(mut present: impl FnMut(u32) -> bool) -> Arm64ScalableIsa {
+    Arm64ScalableIsa {
+        sve: present(PF_ARM_SVE_INSTRUCTIONS_AVAILABLE),
+        sve2: present(PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE),
+        sve_i8mm: present(PF_ARM_SVE_I8MM_INSTRUCTIONS_AVAILABLE),
+        sme: present(PF_ARM_SME_INSTRUCTIONS_AVAILABLE),
+        sme2: present(PF_ARM_SME2_INSTRUCTIONS_AVAILABLE),
+    }
+}
+
 #[cfg_attr(
     target_arch = "aarch64",
     expect(
@@ -29,12 +41,12 @@ fn observe(mut present: impl FnMut(u32) -> bool) -> Arm64Isa {
         reason = "Other Windows process architectures must return Unsupported rather than native ARM64 ISA evidence."
     )
 )]
-pub(crate) fn query() -> io::Result<Arm64Isa> {
+fn query_features<T>(observe_features: impl FnOnce(fn(u32) -> bool) -> T) -> io::Result<T> {
     #[cfg(target_arch = "aarch64")]
     {
         use windows_sys::Win32::System::Threading::IsProcessorFeaturePresent;
 
-        Ok(observe(|feature| {
+        Ok(observe_features(|feature| {
             // SAFETY: The API takes a documented numeric feature ID, has no
             // pointer/handle arguments and retains nothing. It reports OS
             // availability without executing any optional instruction.
@@ -42,31 +54,51 @@ pub(crate) fn query() -> io::Result<Arm64Isa> {
         }))
     }
     #[cfg(not(target_arch = "aarch64"))]
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "native ARM64 ISA observations require an ARM64 process",
-    ))
+    {
+        let _ = observe_features;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native ARM64 ISA observations require an ARM64 process",
+        ))
+    }
+}
+
+pub(crate) fn query() -> io::Result<Arm64Isa> {
+    query_features(observe)
+}
+
+pub(crate) fn query_scalable() -> io::Result<Arm64ScalableIsa> {
+    query_features(observe_scalable)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::observe;
+    use super::{observe, observe_scalable};
 
     #[test]
-    fn native_isa_queries_neon_dotprod_and_neon_i8mm_independently() {
+    fn native_isa_queries_each_vector_and_matrix_feature_independently() {
         let mut queried = Vec::new();
-        let observed = observe(|feature| {
+        let mut present = |feature| {
             queried.push(feature);
-            feature == 66
-        });
-        assert_eq!(queried, [19, 43, 66]);
+            matches!(feature, 46 | 66 | 70)
+        };
+        let observed = observe(&mut present);
+        let scalable = observe_scalable(&mut present);
+        assert_eq!(queried, [19, 43, 66, 46, 47, 57, 70, 71]);
         assert!(!observed.advsimd);
         assert!(!observed.dotprod);
         assert!(observed.i8mm);
+        assert!(scalable.sve);
+        assert!(!scalable.sve2);
+        assert!(!scalable.sve_i8mm);
+        assert!(scalable.sme);
+        assert!(!scalable.sme2);
 
-        let unavailable = observe(|_| false);
-        assert!(!unavailable.advsimd);
-        assert!(!unavailable.dotprod);
-        assert!(!unavailable.i8mm);
+        let other = observe_scalable(|feature| matches!(feature, 47 | 57 | 71));
+        assert!(!other.sve);
+        assert!(other.sve2);
+        assert!(other.sve_i8mm);
+        assert!(!other.sme);
+        assert!(other.sme2);
     }
 }

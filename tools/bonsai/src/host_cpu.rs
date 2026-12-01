@@ -2,6 +2,9 @@
 
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+mod cache_placement;
+
 pub(super) const HOST_IDENTITY_SOURCE: &str =
     "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0;RtlGetVersion;IsProcessorFeaturePresent";
 
@@ -25,15 +28,21 @@ fn observed_host_identity(host: &bonsai_windows_process::NativeBuildHost) -> Val
 
 fn isa_snapshot() -> Value {
     #[cfg(windows)]
-    if let Ok(isa) = bonsai_windows_process::arm64_isa() {
+    if let (Ok(isa), Ok(scalable)) = (
+        bonsai_windows_process::arm64_isa(),
+        bonsai_windows_process::arm64_scalable_isa(),
+    ) {
         return json!({"status": "observed", "source": "IsProcessorFeaturePresent",
             "scope": "current-native-arm64-process", "advsimd": isa.advsimd,
             "dotprod": isa.dotprod, "i8mm": isa.i8mm,
+            "sve": scalable.sve, "sve2": scalable.sve2, "sve_i8mm": scalable.sve_i8mm,
+            "sme": scalable.sme, "sme2": scalable.sme2,
             "negative_result": "unsupported-or-not-detected", "dispatch_qualified": false});
     }
     json!({"status": "unknown", "source": "IsProcessorFeaturePresent",
         "scope": "current-native-arm64-process", "advsimd": null,
         "dotprod": null, "i8mm": null,
+        "sve": null, "sve2": null, "sve_i8mm": null, "sme": null, "sme2": null,
         "negative_result": "unsupported-or-not-detected", "dispatch_qualified": false})
 }
 
@@ -108,14 +117,21 @@ pub fn run(request: &Value) -> crate::Result<Value> {
     if request.as_object().is_none_or(|object| !object.is_empty()) {
         return Err("Native CPU inventory requires an empty request object.".into());
     }
+    let host_identity = host_identity_snapshot();
     #[cfg(windows)]
-    let observation = bonsai_windows_process::cpu_sets().map(|sets| observed(&sets));
+    let observation = bonsai_windows_process::cpu_sets().map(|sets| {
+        let mut report = observed(&sets);
+        report["cache_placement_candidate"] =
+            cache_placement::report(host_identity["processor_name"].as_str(), &sets);
+        report
+    });
     #[cfg(not(windows))]
     let observation: std::io::Result<Value> =
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
     let mut report = observation.unwrap_or_else(|_| {
         json!({
             "status": "unknown", "topology": null, "availability": null,
+            "cache_placement_candidate": null,
             "error": "native-cpu-query-unavailable"
         })
     });
@@ -125,7 +141,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
     report["scope"] = json!("current-process");
     report["source"] = json!("GetSystemCpuSetInformation");
     report["qualification"] = json!("unqualified");
-    report["host_identity"] = host_identity_snapshot();
+    report["host_identity"] = host_identity;
     report["power_snapshot"] = power_snapshot();
     report["power_policy_snapshot"] = power_policy_snapshot();
     report["isa"] = isa_snapshot();

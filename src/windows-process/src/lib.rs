@@ -909,18 +909,45 @@ pub struct Arm64Isa {
     pub i8mm: bool,
 }
 
+/// Windows-reported availability of scalable ARM64 vector and matrix instructions.
+///
+/// See [`arm64_scalable_isa`] for the limits of these observations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Arm64ScalableIsa {
+    /// `PF_ARM_SVE_INSTRUCTIONS_AVAILABLE` (46).
+    pub sve: bool,
+    /// `PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE` (47).
+    pub sve2: bool,
+    /// `PF_ARM_SVE_I8MM_INSTRUCTIONS_AVAILABLE` (57), SVE integer matrix multiply.
+    pub sve_i8mm: bool,
+    /// `PF_ARM_SME_INSTRUCTIONS_AVAILABLE` (70).
+    pub sme: bool,
+    /// `PF_ARM_SME2_INSTRUCTIONS_AVAILABLE` (71).
+    pub sme2: bool,
+}
+
 /// Queries native ARM64 instruction availability without executing optional ISA.
 ///
 /// Uses [the Windows processor-feature API](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent).
-/// I8MM detection requires Windows 11 24H2 / Server 2025 or later; earlier HALs
-/// can return false even on capable hardware. This does not change dispatch,
-/// infer support from a processor name, or inspect an emulated process's ISA.
+/// I8MM reporting depends on the kernel and HAL. This query changes no
+/// kernel dispatch.
 ///
 /// # Errors
 /// Returns `Unsupported` outside an ARM64 build; emulated x86/x64 callers cannot
 /// produce a native ARM64 eligibility observation.
 pub fn arm64_isa() -> io::Result<Arm64Isa> {
     native::isa::query()
+}
+
+/// Observes SVE and SME support reported by the Windows kernel and HAL.
+///
+/// These flags leave vector length, streaming and ZA state, and individual
+/// kernel eligibility unqualified. The query executes no optional instruction.
+///
+/// # Errors
+/// Returns `Unsupported` outside a native Windows ARM64 process.
+pub fn arm64_scalable_isa() -> io::Result<Arm64ScalableIsa> {
+    native::isa::query_scalable()
 }
 
 /// Stable observed host facts for partitioning host-native compiler outputs.
