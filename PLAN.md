@@ -714,11 +714,9 @@ commands and evidence required to close them.
   [fixed daily-use packets](docs/daily-use-review.md), complete answers/audio
   and declared writing/art-direction rubrics, including Thinking,
   output settings and Extra effort. Reuse applicable retained captures without
-  transferring their verdicts to changed source. Adapt the
-  [Longform Writing Bench rubric split](docs/performance-expectations.md#creative-review-packets)
-  between local prose and complete-story continuity/coherence; retain independent
-  human review and held-out tasks without importing its Python/cloud-judge harness
-  or claiming leaderboard equivalence for a shortened packet.
+  transferring their verdicts to changed source. Apply the
+  [separate prose and whole-story rubrics](docs/performance-expectations.md#creative-review-packets)
+  to held-out tasks with independent human review.
   Include opt-in equal-resource comparisons of [DeepConf](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (online sliding-window logprob confidence stopping and RSA Multi-Draft Synthesis now wired across
   `prism-inference`, `prism-inference-server` opt-in SSE `logprobs`, and `bonsai-chat` `client/sse.rs`
@@ -839,24 +837,18 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   `#51` (`calibration_metrics`, path-free `fitInputSha256`, omitted raw receipt paths,
   top-8 `weight_patch` violation caps, single-pass `startup_diagnostics` redaction,
   `<= 256`-byte scalar-free JSON parse errors and `evidence_archive` path guards) before
-  running device calibration captures.
-- [ ] **W8.2 — Turn a viable FFN candidate into removed work and allocations.**
-  Add a distinct opt-in graph/loading identity with selective packed-payload
-  admission, surviving adapter semantics and complete state/reset/rollback
-  isolation. Compare original, omitted-without-recovery and frozen-recovery
-  profiles. Preserve original sign slices and down-column strides when compacting
-  complete Hadamard groups. Size the exact mixed omission/rank policy with native
+  running device calibration captures. Qualify live calibration and probe receipts
+  on X1/X2 with actual weights under the selected bounded workloads.
+- [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
+  Qualify opt-in group compaction and add selective packed-payload loading with
+  a distinct loading identity as needed. Verify graph identity, surviving adapter
+  semantics, complete state/reset/rollback isolation and original Hadamard sign
+  slices and down-column strides. Compare original, omitted-without-recovery and
+  frozen-recovery profiles. Size the exact mixed omission/rank policy with native
   `ffn-plan` accounting against net factor/payload cost; its 512 MiB envelope is
   geometry only. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
-  changed-prefix composition. Measure real process resources; a bypass retaining
-  tensors saves no RAM. (Source support for opt-in FFN group-omission compaction
-  (`CompactedFfnPlan`, `Qwen35::with_compacted_ffn`, `:w8-compacted-ffn-v1:<sha256>`,
-  surviving `MultiRankAdapter::compact_ffn_down_layers`,
-  per-layer sign separation, and `FfnCompensation` decode/tiled wiring) landed
-  locally in Prism commit `cca199b` with offline `0-ULP` parity against
-  `FfnProbe`; real-model qualification, `ffn-plan` sizing, and process-RAM
-  measurements remain open.)
+  changed-prefix composition. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -929,8 +921,8 @@ derivation and held-out evidence.
   steering at the same site, preserve the original activation basis and qualify
   held-out complete answers, composition, state and resources before serving.
 - [ ] **Qualify opt-in runtime residual projection on the active base.**
-  After the `0.1.42+` release gate opens, verify the locked direction,
-  model compatibility, discovery and graph identity, exact `0.0` bypass, norm behavior,
+  Verify the locked direction, model compatibility, discovery and graph
+  identity, exact `0.0` bypass, norm behavior,
   full-state rollback and DaisyRose composition. The
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) records the
   memory-blocked arm. Admit any new run under a new bounded workload and the
@@ -1224,8 +1216,11 @@ schedule calibration after native daily-use acceptance.
   separate artifact/profile gates requiring retrieval, creative-continuation and
   rollback qualification.
 - [ ] Only for a demonstrated weight/codec bottleneck, evaluate exact entropy
-  coding, random access and decode cost against PTQ1; new codebooks/rotations/
-  scales need bounded native layerwise cost and held-out quality preflight under
+  coding, including full-precision codecs, with random access and decode cost
+  against PTQ1. Gate exact FP16 KV codecs on material selected-context traffic
+  and transfer/inactive-session codecs on a demonstrated capacity or transfer
+  need. New codebooks/rotations/scales need bounded native layerwise cost and
+  held-out quality preflight under
   [compression constraints](docs/inference-algorithms.md#compression-and-approximation-constraints).
 - [ ] Investigate multi-head latent attention (MLA) only for a measured
   full-attention/cache bottleneck and compatible trained or converted weights
@@ -1864,11 +1859,6 @@ actual-model and X1/X2 gates apply in each owning section.
   verification. After a useful fixed chain, consider scheduling, rejected-suffix
   conditioning or overlap only with required target features and independent hardware
   capacity under the [research scope](docs/research-register.md#research-catalog).
-  (`Dynamic Evaluation / Gradient TTT` on `Qwen3.8-27B` is **closed low-ROI** per
-  `arXiv:2610.33025` `<1%` gain on GDN hybrids.)
-- [ ] Reopen exact full-precision weight codecs only for a suitable measured
-  bottleneck; exact FP16 KV codecs only for material selected-context traffic;
-  transfer/inactive-session codecs only for a selected capacity or transfer need.
 - [ ] Reopen approximate checkpoint omission only if exact reuse and suffix
   recomputation cannot meet a demonstrated need. Wide trees, SVD caches and sparse
   indexes need a measured bottleneck and bounded native benefit.
@@ -1903,15 +1893,11 @@ actual-model and X1/X2 gates apply in each owning section.
 
 - [ ] Reopen broader Prism work for an active Runner dependency or selected milestone;
   close reference provenance/backend, geometry/performance and Windows-source
-  inventories under [conformance](docs/prism-upstream-tests.md).
-- [ ] Replace remaining numerical/codec operations, callbacks, backward graphs,
-  importance encoders and owned `qb-*` APIs when selected.
-- [ ] Replace selected chat/parser/template/tokenizer and capability/server
-  conversions with complete independent source contracts.
-- [ ] Replace selected acquisition/CLI/model/session/architecture/state/concurrency
-  APIs with independently qualified native implementations.
-- [ ] Close selected DSpark, LoRA conversion/merge/inference, grammar and safe
-  public ABI work, preserving approved corrections and compile-only scope.
+  inventories under [conformance](docs/prism-upstream-tests.md). Follow the
+  independent source contracts for each selected numerical/codec, callback,
+  backward graph, importance encoder, owned `qb-*`, chat/parser/template/tokenizer,
+  capability/server, acquisition/CLI/model/session/architecture/state/concurrency,
+  DSpark, LoRA, grammar or public ABI migration.
 
 ## Deferred dependency experiments
 

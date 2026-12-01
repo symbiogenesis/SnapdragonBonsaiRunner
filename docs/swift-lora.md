@@ -352,8 +352,9 @@ unit `5120`-dim direction (`directions/refusal_dir_fp32.bin`, `20,480` bytes,
 Apache-2.0, pinned in [swift-lora.direction.json](../config/swift-lora.direction.json)) as a
 zero-weight-edit runtime output projection `y' = y - alpha * (y · d) * d` with optional
 exact L2 norm preservation. Its options support co-use with DaisyRose or with
-NariQ when the runtime, base and direction verify. The current release lock must
-meet the runtime gate before application use.
+NariQ when the runtime, base and direction verify. The
+[Runner runtime lock](../config/prism-inference.lock.json) pins Prism `0.1.47`,
+which satisfies the CLI version gate.
 
 - **Opt-in default:** `runtimeProjection` keeps `defaultEnabled: false` (`Bonsai 2.5`) and
   `defaultEnabledNariq: false` (`NariQ`), with opt-in defaults `defaultScaleTenths: 10` (`alpha = 1.0`)
@@ -370,8 +371,8 @@ meet the runtime gate before application use.
   64-layer direction probe (late peak `L58 = 0.022814`), and `:1.0:np` rollback (`4/4` tokens),
   while Arm 4 was blocked at startup `stage=memory` (`11.2 GiB` avail vs `14.1 GiB` `vmmemWSL`); see
   [orca-residual-projection-x2-vet](evidence/orca-residual-projection-x2-vet.md). The original workload
-  is closed. [PLAN.md](../PLAN.md) requires a new bounded workload after the runtime gate opens,
-  with compiled, memory and independent blind quality checks before any promotion.
+  is closed. [PLAN.md](../PLAN.md) requires a new bounded workload, with compiled,
+  memory and independent blind quality checks before promotion.
 
 ## Future native low-rank steering adapters
 

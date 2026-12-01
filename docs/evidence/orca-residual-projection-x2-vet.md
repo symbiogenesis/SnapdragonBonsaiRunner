@@ -32,5 +32,5 @@ This note records bounded owner-device Snapdragon X2 trials and implementation s
 ## Default Policy & Remaining Gates
 
 - `config/swift-lora.direction.json` keeps `defaultEnabled: false` and `defaultEnabledNariq: false` (opt-in with `defaultScaleTenths: 10`, `defaultNormPreserving: true`, `scaleRange: [0, 2]`).
-- `config/prism-inference.lock.json` remains pinned to `v0.1.41`; `bonsai-broker` fails closed if `--residual-direction` is passed against `< 0.1.42` (`supports_residual_projection_cli()`).
-- Enabling by default on Bonsai 2.5 or NariQ requires: (1) publishing and pinning `Prism v0.1.42+`, (2) running Trial #2 Arm 4 (`Bonsai 2.5 + DaisyRose r16 @ 1.0 + Orca 1.0 np`) cleanly on AC power with `>= 16 GiB` free host RAM, and (3) passing blind `DR-G2` A/B qualification (separately for Bonsai 2.5 and NariQ).
+- At the time of these trials, Runner pinned Prism `v0.1.41`. The broker rejects `--residual-direction` against `< 0.1.42` (`supports_residual_projection_cli()`). The current pin to Prism `v0.1.47` satisfies that version prerequisite. [Runtime lock](../../config/prism-inference.lock.json)
+- Any new default-promotion evaluation needs a separately declared bounded workload. The proposed X2 evaluation of `Bonsai 2.5 + DaisyRose r16 @ 1.0 + Orca 1.0 np` requires AC power and at least `16 GiB` of free host RAM. Require independent blind qualification for each selected Bonsai 2.5 and NariQ profile. [Remaining qualification](../../PLAN.md#direct-lora-weight-editing)
