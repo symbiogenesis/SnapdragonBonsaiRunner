@@ -565,6 +565,19 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    held-out splits stay strictly disjoint, re-verify with `verify-adapter`, and
    re-score on an untouched held-out `DR-G2` split.
 
+For a smaller adapter, compare the locked parent at `1.0` with one candidate at
+`1.0` after a selected rank reduction or target deletion. Bind the exact parent
+with `editConfig.expectedInputSha256`. Record the candidate's measured artifact
+bytes and per-site ranks from the edit receipt. Dense coefficient masking keeps
+the same factor allocation. Keep absent and loaded-zero controls and repeat the
+parent's held-out capability comparisons before accepting a reduction.
+
+For creative edits, use a diagnosed quality loss to select the smallest factor
+change. Freeze disjoint fit and evaluation prompts. Evaluate complete stories
+across genres and formats and score prose and coherence alongside the unchanged
+capability rubric. Carry a donor into `DR-Alt` only when a measured gap warrants
+it and its licensed factors pass the same writer-basis and zero-scale gates.
+
 ### Active PQ2 review and replacement capture
 
 Look for Trials #3 and #4 in the original `%LOCALAPPDATA%/SwiftBonsai2`
@@ -609,7 +622,9 @@ Use the reviewed Windows ARM64 release candidate, its pinned Prism bundle,
 explicit PQ2 and a fresh external data directory on each target family. Record
 the package, model, adapter and runtime hashes and effective startup options.
 Check clean-install standalone PQ2, local verified attachment at scale `1.0`,
-loaded `0.0`, and the disabled path. Check that an absent or corrupt local-only
+loaded `0.0`, and the disabled path. Use the conversation's DaisyRose scale
+control and the launcher's `--no-daisyrose-lora` option for these cases. Check
+that an absent or corrupt local-only
 adapter permits standalone PQ2 and an explicitly requested corrupt adapter
 fails. Repair the local bytes and verify the new owner attaches the exact adapter.
 Use [the portable package contract](chat-packages.md) for package identity and
