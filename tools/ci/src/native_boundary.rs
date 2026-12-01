@@ -9,7 +9,7 @@ use bonsai_native_hash::hash_bytes;
 use serde::{Deserialize, Serialize};
 
 use super::native_source_inventory::{
-    digest, lower_hex, plain_ancestors, plain_metadata, read_bounded,
+    digest, lower_hex, plain_ancestors, read_bounded, validate_plain_metadata,
 };
 use crate::Result;
 use crate::impact::workspace::validate_repo_relative_path as ordinary_path;
@@ -102,7 +102,8 @@ fn discover(root: &Path, exclusions: &[Exclusion]) -> Result<BTreeSet<String>> {
             if !ordinary_path(&relative) {
                 return Err("Native boundary scan found a nonportable path.".into());
             }
-            let metadata = plain_metadata(&path)?;
+            // Windows supplies no-follow metadata with the directory entry.
+            let metadata = validate_plain_metadata(item.metadata())?;
             if metadata.is_dir() {
                 if relative.split('/').count() > 64 {
                     return Err("Native boundary scan exceeded its depth bound.".into());

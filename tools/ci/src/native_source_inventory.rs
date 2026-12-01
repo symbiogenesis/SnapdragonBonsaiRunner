@@ -52,7 +52,11 @@ struct Inventory {
 }
 
 pub(super) fn plain_metadata(path: &Path) -> Result<Metadata> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    validate_plain_metadata(fs::symlink_metadata(path))
+}
+
+pub(super) fn validate_plain_metadata(metadata: std::io::Result<Metadata>) -> Result<Metadata> {
+    let metadata = metadata.map_err(|error| error.to_string())?;
     if crate::impact::workspace::is_link(&metadata) {
         return Err("Native source inventory rejects symbolic links and reparse points.".into());
     }
