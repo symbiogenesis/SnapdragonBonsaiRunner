@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "0b08d133944209e98aa136af6ed454f6d2c6b601",
+  "sourceRevision": "e73b3b051655ddb33c3464bd2b518cab6a5d71da",
   "exclusions": [
     {
       "path": ".git",
@@ -87,14 +87,14 @@
     },
     {
       "path": ".github/actions/check-rust/action.yml",
-      "bytes": 8024,
-      "sha256": "adb95ba77c207eb4a8a238679943dd51cd24875818f10c6171a57945218f1a32",
+      "bytes": 8571,
+      "sha256": "de6348e265dd28e639b0242ab370a09973a6b89800ee1bec365e890b087c6a61",
       "family": "compiler-provisioning"
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 24598,
-      "sha256": "bb43fc0f4e6093c09abf3617a3f0d32a62ca88f924445c49a3f04b634d2e134d",
+      "bytes": 24906,
+      "sha256": "60368ff87e6efb5dea33b57fc647fcf874f1decfa776ddbb0fd9d8f5a2cc8c20",
       "family": "compiler-provisioning"
     },
     {
