@@ -188,6 +188,51 @@ reviewer needs the complete relevant narrative and its unresolved promises.
 When comparing candidates, blind the labels, predeclare order and tolerances,
 and preserve losing/no-go outcomes. Keep private writing local.
 
+### Paired objective checks for Extra effort
+
+Use `timed-skill-exchange-v1` as a companion to the Practical ideation prompt above.
+Freeze these exact prompt bytes for both arms before capture. Use the same prompt,
+model, settings and resource allowance except for the effort choice under review.
+Capture the complete final answer in each arm and charge all drafts and reviews
+to the arm that produced them.
+
+> Design an inexpensive two-hour neighborhood skill exchange. Give it a memorable name, a schedule totaling exactly 120 minutes, three concrete skill examples, and a specific way for a shy newcomer to participate without speaking to the whole group. Use 120 to 180 words in the complete answer. Finish with one fenced code block tagged `schedule`. Include every timed activity there, one `MINUTES | ACTIVITY` row per activity, with positive whole minutes. Use no other code blocks.
+
+Score the exact UTF-8 final answers offline with the source-bound maintenance
+executable. The following request uses two completed UTF-8 captures.
+
+```powershell
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+@{
+    schemaVersion = 1
+    task = 'timed-skill-exchange-v1'
+    baseline = @{ outcome = 'complete'; answer = $utf8.GetString([IO.File]::ReadAllBytes($baselineAnswer)) }
+    candidate = @{ outcome = 'complete'; answer = $utf8.GetString([IO.File]::ReadAllBytes($candidateAnswer)) }
+} | ConvertTo-Json -Depth 4 -Compress | & $bonsai creative-review --request -
+```
+
+Set each `outcome` from the capture record. Supported values are `complete`,
+`truncated`, `interrupted`, `reasoning-only`, `infrastructure-failure` and
+`missing`. Supply final-answer bytes for `complete`. For `truncated`,
+`interrupted` or `infrastructure-failure`, include partial answer bytes when
+available. Omit `answer` for `reasoning-only` and `missing`. The scorer caps each
+answer at 768 KiB, and emits SHA-256 for the supplied bytes without echoing them.
+
+The word count uses Unicode whitespace across the complete answer, including the
+schedule and its fence delimiters. The schedule check reports `pass` for exactly
+120 minutes, `wrong-total` for a different sum, or `invalid-format` when the final
+block is absent, ambiguous, or contains an invalid duration or row. A claimed
+total elsewhere in the answer supplies no duration. The comparison reports
+`fixed`, `regressed`, `unchanged-pass`, `unchanged-fail`, or `not-comparable` for
+each check. Incomplete and unavailable captures have no check scores.
+
+Bind the scorer and prompt identities to the review record and use the returned
+hashes to match the answers seen by the blind reviewer. The reviewer still
+checks whether the schedule represents the full plan and scores prose,
+feasibility and usefulness. Use the original Practical ideation prompt and its
+human review for the original packet. Keep objective changes alongside the paired
+resource observations and independent human scores.
+
 ## Speech listening packet
 
 Keep Q8/Q4, voice description, seed/sampling, thread count and exact model/runtime

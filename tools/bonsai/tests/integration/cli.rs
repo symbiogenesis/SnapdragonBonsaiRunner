@@ -64,6 +64,41 @@ fn ffn_plan_dispatches_without_model_or_request_files() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let answer = "Prose alone gives no schedule.\r\n```schedule\r\n120 | Practiqué\r\n```\r\n";
+    let request = json!({
+        "schemaVersion": 1,
+        "task": "timed-skill-exchange-v1",
+        "baseline": {"outcome": "complete", "answer": "Total: 120 minutes."},
+        "candidate": {"outcome": "complete", "answer": answer},
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+        .args(["creative-review", "--request", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    serde_json::to_writer(
+        child.stdin.take().ok_or("Missing command stdin.")?,
+        &request,
+    )?;
+    let output = child.wait_with_output()?;
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stderr.is_empty());
+    let score: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(score["baseline"]["schedule"]["status"], "invalid-format");
+    assert_eq!(score["candidate"]["schedule"]["totalMinutes"], 120);
+    assert_eq!(
+        score["candidate"]["answerSha256"],
+        hex::encode(Sha256::digest(answer.as_bytes()))
+    );
+    assert_eq!(score["comparison"]["schedule"], "fixed");
+    assert!(!String::from_utf8(output.stdout)?.contains("Practiqué"));
+    Ok(())
+}
+
+#[test]
 fn version_advertises_policy_commands_and_compiled_inference_without_request_files()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -125,6 +160,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "gguf",
         "ptq1-capture",
         "native-qualification",
+        "creative-review",
         "ptq1-packing",
         "host-capabilities",
         "native-acceptance-budget",

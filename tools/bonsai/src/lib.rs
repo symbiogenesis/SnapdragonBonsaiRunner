@@ -31,6 +31,7 @@ pub const COMMANDS: &[&str] = &[
     "runtime-verify",
     "completion",
     "qualification",
+    "creative-review",
     "weight-patch",
     "ffn-plan",
     "ffn-surrogate",
@@ -115,6 +116,8 @@ pub mod cpu_evaluation;
 /// Offline runtime verification and bounded probes with retained artifact guards.
 pub mod runtime;
 
+/// Offline paired objective checks for the creative review packet.
+pub mod creative_review;
 /// Fixed qualification plans, canonical identities, and offline gate scoring.
 pub mod qualification;
 
