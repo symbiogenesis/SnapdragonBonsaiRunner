@@ -9,6 +9,7 @@ $hasModelAcceptance=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path
 $toolsPackageScript='tools/ci/maintenance_tools_package.ps1'
 $hasSharedToolsPackage=(-not $CandidateRoot) -or (Test-Path -LiteralPath (Join-Path $repository $toolsPackageScript) -PathType Leaf)
 $hasIndependentToolsReferences=(-not $CandidateRoot) -or $config.workflows.foundation.Contains('tools-references')
+$referenceJob=if ($hasIndependentToolsReferences) { 'tools-references' } else { 'checked-tools' }
 $receiptRevisionCheck=if ($hasSharedToolsPackage) { 'Revision = $env:GITHUB_SHA' } else { '$receipt.Revision -cne $env:GITHUB_SHA' }
 function Assert-FoundationPlannerGuard([string]$Job) {
     $steps=@([regex]::Split($Job,'(?m)^      - ') | Select-Object -Skip 1)
@@ -56,7 +57,6 @@ $cases=[ordered]@{
     foreach ($value in @('true','${{ false }}')) { Assert-CiReject { Assert-FoundationPlannerGuard ($job.Replace('        shell: pwsh',"        continue-on-error: $value`n        shell: pwsh")) } }
  }
  consumers_and_checks_overlap_after_source_bound_cli={
-    $referenceJob=if ($hasIndependentToolsReferences) { 'tools-references' } else { 'checked-tools' }
     foreach ($name in @($referenceJob,'foundation-tests','release-integration')) { Assert-CiSet (Get-CiDependencies $jobs[$name]) @('changes','tools-package') }
     $plannerOnly=@('tools-package','maintenance','speech','speech-tts')
     if ($hasIndependentToolsReferences) { $plannerOnly+=@('checked-tools') }
@@ -66,7 +66,14 @@ $cases=[ordered]@{
     if ($hasModelAcceptance) { $allJobs+=@('model-acceptance-package') }
     Assert-CiSet (Get-CiDependencies $jobs.foundation) $expected; Assert-CiSet $jobs.Keys $allJobs; Assert-Ci (Test-CiAcyclic $jobs)
  }
- missing_producer_and_cycles_fail={ $changed=$jobs.Clone(); $changed.Remove('tools-package'); Assert-Ci (-not (Test-CiAcyclic $changed)); $changed=$jobs.Clone(); $changed['tools-package']="`n    needs: checked-tools`n"; Assert-Ci (-not (Test-CiAcyclic $changed)) }
+ missing_producer_and_cycles_fail={
+    $changed=$jobs.Clone()
+    $changed.Remove('tools-package')
+    Assert-Ci (-not (Test-CiAcyclic $changed)) 'Removing the maintenance CLI producer must leave unresolved dependencies.'
+    $changed=$jobs.Clone()
+    $changed['tools-package']="`n    needs: $referenceJob`n"
+    Assert-Ci (-not (Test-CiAcyclic $changed)) 'Making the producer depend on its reference consumer must create a cycle.'
+ }
  lanes_use_policy_and_preserve_affected_or_complete_scope={
     $action=[IO.File]::ReadAllText((Join-Path $repository '.github/actions/check-rust/action.yml'))
     Assert-Ci ($action.Contains('LANE_SCOPE: ${{ inputs.github-release == ''true'' && ''release'' || (inputs.build-timings != ''off'' && ''complete'' || ''affected'') }}'))
@@ -165,7 +172,7 @@ $cases=[ordered]@{
     $planner=$jobs.changes; Assert-Ci ($planner.Contains('runs-on: ubuntu-24.04-arm')); Assert-Ci ($planner.Contains('pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/cpu-bundle/test_cpu_bundle.ps1"')); Assert-Ci (-not $planner.Contains('run_device')); Assert-FoundationPlannerCache $planner; Assert-Ci ('tools/native-reference/reference_numerics.rs' -cin $config.package_inputs['bonsai-tools'])
  }
  independent_reference_and_pe_fixtures_gate_the_same_run_package={
-    $checks=if ($hasIndependentToolsReferences) { $jobs['tools-references'] } else { $jobs['checked-tools'] }
+    $checks=$jobs[$referenceJob]
     $step='Check independent numerical references and static PE closure without models'
     Assert-Ci ($checks.IndexOf('uses: $/.github/actions/use-bonsai-tools') -lt $checks.IndexOf($step)); Assert-Ci (-not $jobs['tools-package'].Contains($step))
     foreach ($fragment in @('runs-on: windows-11-arm','SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe','$env:BONSAI_REFERENCE_NUMERIC_TOOL = $numeric','tools/native-reference/test_compare.ps1','tools/native-reference/test_audit_retained.ps1',"'tools/row-parallel/test_compare.ps1') -ToolPath `$numeric",'tools/runtime-candidates/test_pe_closure.ps1')) { Assert-Ci ($checks.Contains($fragment)) $fragment }
