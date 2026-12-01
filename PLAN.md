@@ -754,6 +754,11 @@ Follow the [evaluation contract](docs/weight-space-programming.md#direct-edit-ev
 Within this research area, W8 is primary. The existing adapter-compression,
 refitting and qualification work below is secondary; reuse its applicable
 evaluation controls without making the pruned candidate a prerequisite for W8.
+For behavioral corrections in W8.4 or W9, complete
+[fault assessment](docs/weight-space-programming.md#practical-investigation-order)
+and ordinary controls before selecting a direction or LP fit. Compare constant
+steering at the same site, preserve the original activation basis, and qualify
+held-out complete answers, composition, state and resources before serving.
 
 #### Primary: cheaper model execution with small weight edits
 
@@ -877,10 +882,6 @@ derivation and held-out evidence.
   retain approved-adapter rollback and qualify selected CPU/backend, broker,
   packaging and application paths. Gate extra kernels, factor precision or disk
   formats on measured benefit; research success alone changes no default.
-- [ ] For a separate behavioral correction, complete [fault assessment](docs/weight-space-programming.md#practical-investigation-order)
-  and ordinary controls before selecting a direction/LP fit. Compare constant
-  steering at the same site, preserve the original activation basis and qualify
-  held-out complete answers, composition, state and resources before serving.
 - [ ] **Qualify opt-in runtime residual projection on the active base.**
   Verify the locked direction, model compatibility, discovery and graph
   identity, exact `0.0` bypass, norm behavior,
@@ -1153,6 +1154,10 @@ schedule calibration after native daily-use acceptance.
 - [ ] Close selected-profile packed-attention, scalar/NEON, exact quantized
   checkpoint, prefix/adapter/cancellation and discovery-inventory gates. Charge
   scales, rotations, scratch and retained copies; preserve FP32 GDN/conv state.
+  Evaluate `#21` calibrated K-cache mean centering independently only after K1
+  baseline attribution. Bind rotated `K4` per-layer/head/channel means to
+  separate center-vector storage and identity accounting, and qualify held-out
+  answer parity under the [quantized KV contract](docs/quantized-kv.md#qualification-contract).
 - [ ] Qualify Prism's explicit `rsq4vf` fitted-value and `rsq4kvf` scale–code co-optimized
   (`K`+`V`, codec v3, `262,144`-token ceiling in source across `prism-inference`,
   `bonsai-cpu-policy`, and `bonsai-broker` release-gate) candidates against
@@ -1161,9 +1166,6 @@ schedule calibration after native daily-use acceptance.
   qualification remain pending). Its guarded rotated
   reconstruction improvement and unchanged record size do not qualify answer
   quality or a default change. See the [candidate contract](docs/quantized-kv.md#fitted-value-scale-candidate).
-  Screening audit `#1` (`ClampedL2` reference identity) is closed; deferred item `#21`
-  (calibrated K-cache mean centering) remains gated behind K1 baseline attribution,
-  separate center-vector accounting and held-out answer parity.
 - [ ] Only for material recurrent-state traffic/storage, compare FP16/BF16 recurrence
   with FP32 using mandatory **Stochastic Rounding (SR)** per
   [Lost in Rounding](docs/research-register.md#hybrid-gated-deltanet-full-attention-and-multimodal-efficiency)
@@ -1245,8 +1247,16 @@ backend's existing acceptance sequence govern when to run them.
   and ordered digest costs separately in matched X2 cold and warm launches.
   For Prism `f488939`, verify distinct 16 MiB hints, the one-pending-window
   bound, exact ordered 4 MiB hash checkpoints, short tails, cancellation,
-  joins and buffered fallback. Apply `#16`–`#18` only to an observed storage
-  bottleneck and preserve exact independent digest verification.
+  joins and buffered fallback. Use the
+  [mapping and startup controls](docs/swift-memory.md#mapping-and-startup) to
+  screen bounded, largest-first aligned staging reuse and excess-capacity
+  release (`#16`) only for measured accelerator upload or cold-load staging
+  costs. Attribute physical storage wait and ordered CNG work in each verifier
+  before screening device-aligned unbuffered I/O against mapped verification
+  (`#17`). Require an end-to-end cold-loading improvement, exact digest parity,
+  logical seek semantics and buffered fallback. Keep `#18` selective mapping
+  conditional on an observed storage bottleneck and preserve independent digest
+  verification in each path.
 - [ ] Qualify the expanded Vulkan and OpenCL discovery with actual X1/X2
   driver identities. Under [Adreno](docs/adreno.md#performance-experiments-and-driver-controls)
   and `#39`–`#40`,
@@ -1663,16 +1673,6 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   full-byte launch hashing verification across all cold/warm paths, and X1
   Oryon device qualification remain open under
   [mapping and startup](docs/swift-memory.md#mapping-and-startup).
-- [ ] **#16 — Aligned loading and upload staging reuse.** Process largest tensors
-  first, reuse bounded aligned staging and shrink excess capacity once accelerator
-  upload or cold-load staging demonstrates a measured bottleneck under the
-  [memory contract](docs/swift-memory.md).
-- [ ] **#17 — Optional Windows unbuffered direct I/O.** Attribute physical
-  storage wait and ordered CNG work in each verifier using the
-  [cold-loading controls](docs/swift-memory.md#mapping-and-startup). If cold
-  storage is the bottleneck, compare device-aligned `FILE_FLAG_NO_BUFFERING`
-  against mapped verification. Require an end-to-end cold-loading win and
-  exact digest parity with logical seek semantics and buffered fallback.
 - [ ] **#18 — Owned tensor-range mapping, Job-commit credit and host/NPU
   deduplication.** Whole-file read-only `MapViewOfFile` (`>= 4 MiB` `MappedSlice`
   tensor views and `Qwen35::release_executor_resident_host_weights` /
@@ -1686,10 +1686,6 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   default `--admission-policy calibrated-cow` admission are wired;
   selective tensor-range mapping, M1–M3 Job-commit verification, physical-RAM
   watchdog checks and explicit NPU-fault recovery qualification remain open.
-- [ ] **#21 — Calibrated K-cache mean centering.** Evaluate subtracting a
-  per-layer/head/channel key mean on rotated `K4` only after `K1` baseline
-  attribution, with separate center-vector storage/identity accounting and held-out
-  answer parity under [quantized KV](docs/quantized-kv.md#qualification-contract).
 
 #### CPU kernel tuning
 
