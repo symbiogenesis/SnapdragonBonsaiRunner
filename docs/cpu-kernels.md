@@ -86,10 +86,14 @@ arm. Missing or mismatched power conditions leave the timing unqualified.
   window. Report the start/end samples and elapsed window. Separate time after
   the first idle window from dispatch-phase CPU consumption. Keep incomplete,
   losing and infeasible outcomes with their conditions and cleanup state.
-- Run the worker dispatch/wakeup/parked-shutdown control and Prism's
+- Run the worker dispatch/wakeup/parked-shutdown controls and Prism's
   `graph_parallel_rows_preserve_logits_checkpoints_and_recovery` for both
-  build profiles. Retain the model-free results separately from actual-model
-  state, cancellation and latency evidence.
+  build profiles. In Prism's hosted model-free source checks, require
+  `row_pool::regression::alternating_generations_detect_late_writes_and_missed_wakes`.
+  It checks current and previous output buffers across generations under both
+  wait policies. Its subprocess control verifies that the watchdog detects a
+  withheld wake after a worker parks. Retain the model-free results separately
+  from actual-model state, cancellation and latency evidence.
 
 Attribute shared task claims in a separate profiling pass at the same task
 boundaries. Dispatches with at most one initial task per active worker avoid the
@@ -99,6 +103,15 @@ worker. Record claim-loop samples and wait/completion time before considering
 task granularity changes. If profiling identifies projection bandwidth as a
 limiter, run the existing `#24` crossover screen with `PRFM` enabled and
 disabled at identical arithmetic, projection shape and reduction order.
+
+Attribute the caller's spin and parked completion time separately from worker
+idle waits in the contended comparison. If caller spinning materially contributes
+to token gaps or CPU time, compare the fixed poll bound with a monotonic
+elapsed-time cap on spinning. Keep the worker policy, poll ceiling, generation
+handoff, cancellation and wakeup behavior identical in the pair. Record the cap
+and timing-read cost, and apply the same source, state, power and workload controls
+on each family before considering a caller-policy change.
+
 The upstream designs motivate measuring worker waits and prefetch independently
 for this workload. [Adaptive barriers](https://github.com/alesha-pro/llm.asm/commit/66c4ed50addcb0c090539305ff7f2d3ae48a274c),
 [AArch64 wait and prefetch](https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md),

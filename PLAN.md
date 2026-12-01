@@ -188,6 +188,10 @@ commands and evidence required to close them.
   distinct 16 MiB hints, the one-pending-window bound, exact ordered 4 MiB hash
   checkpoints, short tails, cancellation, join and buffered fallback. Attribute
   Runner and Prism verification separately in matched X2 cold and warm launches.
+- [ ] Run Prism's [sparse GGUF offset control](docs/swift-memory.md#mapping-and-startup)
+  in hosted native Windows ARM64 CI. Verify tensor offsets crossing and above
+  4 GiB, mapped and buffered payload parity, and rejection of a truncated payload.
+  Carry the control forward to selective tensor-range mapping in `#18`.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
   [application guide](docs/development-guide.md#native-chat-app). Extend the
@@ -1255,9 +1259,12 @@ schedule calibration after native daily-use acceptance.
 
 - [ ] Run the [CPU worker wait comparison](docs/cpu-kernels.md#cpu-worker-wait-comparison)
   with prebuilt matched X1/X2 arms, quiet and under representative speech/UI
-  contention. Establish wakeup, shutdown and complete-state parity before any
-  default decision. Use claim attribution and `#24` for any later granularity or
-  projection-prefetch change.
+  contention. Run Prism's supervised row-pool regression in hosted native
+  Windows ARM64 CI, then establish wakeup, shutdown and complete-state parity
+  before any default decision. Attribute the caller's completion wait separately.
+  Compare an elapsed-time cap only if caller spinning materially contributes to
+  contended token gaps or CPU time. Use claim attribution and `#24` for any later
+  granularity or projection-prefetch change.
 - [ ] Qualify [bounded attention score growth](docs/cpu-kernels.md#bounded-attention-score-growth)
   in the later Prism source candidate: strict native Release analysis/linking,
   poisoned ordinary/tiled scores, reservation refusal, capacity ceilings and

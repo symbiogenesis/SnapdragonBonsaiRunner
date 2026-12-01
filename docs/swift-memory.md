@@ -538,6 +538,13 @@ payloads using up to eight workers. The candidate issues distinct `16 MiB` read-
 hints and offers one pending next window on files from `64 MiB`. Hashing, census
 and export use bounded buffers.
 
+Prism's hosted Windows ARM64 model-free checks cover the sparse GGUF fixture
+`stream_index_reads_sparse_gguf_across_four_gib`. It checks known tensor bytes
+that straddle and start above `2^32` through mapped and buffered reads, plus
+rejection after truncation. The fixture exercises only the populated payload
+ranges. Contained production launch retains whole-file verification, and `#18`
+needs the same offset coverage when selective mapping is implemented.
+
 The publisher [loader](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/src/llama-model-loader.cpp)
 can map eligible CPU tensors directly; other buffer types may copy them. Its
 [Windows mapping](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/src/llama-mmap.cpp)
