@@ -524,6 +524,10 @@ mod tests {
     fn limits() -> Value {
         json!({"limits":{"functionalTokens":10000,"functionalDeclarations":64,"declarationTokens":256,"preprocessorDirectives":64,"recipeFunctions":16,"recipeStatements":256,"recipeStatementTokens":128,"recipeTokenCharacters":512}})
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "The lexer fixtures must tokenize successfully"
+    )]
     fn tokens(text: &str) -> Vec<String> {
         lex(text, 10000).expect("valid source fixture").tokens
     }

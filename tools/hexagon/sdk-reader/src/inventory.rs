@@ -150,10 +150,7 @@ fn legal_terms(text: &str) -> BTreeMap<&'static str, Vec<usize>> {
             _ => None,
         };
         if let Some(term) = term {
-            found
-                .get_mut(term)
-                .expect("fixed term key")
-                .push(positions[index]);
+            found.entry(term).or_default().push(positions[index]);
         }
     }
     found

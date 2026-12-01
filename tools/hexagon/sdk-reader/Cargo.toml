@@ -8,6 +8,38 @@ description = "Bounded data-only Hexagon SDK archive stream"
 
 [workspace]
 
+[lints.rust]
+warnings = "deny"
+non_ascii_idents = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+# The independent workspace follows Runner's behavior-focused lint groups.
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+style = { level = "allow", priority = -1 }
+complexity = { level = "allow", priority = -1 }
+pedantic = { level = "allow", priority = -1 }
+nursery = { level = "allow", priority = -1 }
+cargo = { level = "allow", priority = -1 }
+suspicious_operation_groupings = "allow"
+redundant_clone = "allow"
+implied_bounds_in_impls = "allow"
+trait_duplication_in_bounds = "allow"
+as_conversions = "deny"
+dbg_macro = "deny"
+exit = "deny"
+mem_forget = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+allow_attributes_without_reason = "deny"
+
 [dependencies]
 lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std", "xz"] }
 tar = { version = "=0.4.46", default-features = false }
