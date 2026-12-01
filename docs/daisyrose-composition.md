@@ -565,6 +565,65 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
    held-out splits stay strictly disjoint, re-verify with `verify-adapter`, and
    re-score on an untouched held-out `DR-G2` split.
 
+### Active PQ2 review and replacement capture
+
+Look for Trials #3 and #4 in the original `%LOCALAPPDATA%/SwiftBonsai2`
+staging directory or an authenticated archive. Verify the evidence, responses,
+packet and original private key against the hashes in the [X2 screen record](evidence/bonsai-2-5-x2-vet.md).
+The current `%LOCALAPPDATA%/SnapdragonBonsai` cache contains the locked-name
+weights and adapter and the pinned Prism 0.1.47 package. The local inventory
+found neither screen's four replay inputs. Preserve Trial #3's creative loss and
+Trial #4's delegated pass with their original Prism 0.1.35 identity. If the
+originals are recovered, generate a new blind packet with a fresh private salt.
+Give the independent reviewer only the fresh packet and keep the private key
+restricted until scores are locked.
+
+If recovery fails, prepare one X2 CPU short-answer capture against the exact
+locked PQ2 base, DaisyRose adapter and Prism runtime. Use 12 row workers, RSQ4,
+4,864 context tokens, 16 CPU prefill tokens and `wy-f32`. Compare the adapter-free
+base and loaded scale `1.0` on one coding, one reasoning and one
+instruction-following prompt with thinking on. Cap each response at 224 completion
+tokens with `low` reasoning effort and a 96-token reasoning budget. Use three
+complete short creative pieces across distinct genres or formats with thinking
+off and 112 tokens per response.
+Use a separate eight-token absent-versus-loaded-`0.0` identity control. Freeze
+prompt texts, answer keys and review rubric before admission. Verify exact prompt
+hashes against the prior fit and diagnostic exclusions and retain those exclusions
+with the capture. If the exclusion inventory is unavailable, recover it before
+claiming prompt disjointness.
+
+Predeclare a single 900-second aggregate ceiling for that fixed workload. The
+2,032-token cap at a planning rate of 0.38 seconds per token reserves 772 seconds
+for generation, with 78 seconds for intake, startup, prefill, transport and
+sealing and 30 seconds for cleanup and retention. Admit the run only after a
+source-bound prebuilt capture helper can enforce that window from intake through
+teardown and report resource use, power and cleanup. Record the helper, base,
+adapter and runtime hashes, aggregate and per-arm AC, charge and battery saver,
+and per-arm process memory. Incomplete or length-capped scored answers leave this
+screen unqualified. Report the short-answer profile and its limits independently
+of the historical timing and quality results.
+
+### Packaged DR-C2 qualification
+
+Use the reviewed Windows ARM64 release candidate, its pinned Prism bundle,
+explicit PQ2 and a fresh external data directory on each target family. Record
+the package, model, adapter and runtime hashes and effective startup options.
+Check clean-install standalone PQ2, local verified attachment at scale `1.0`,
+loaded `0.0`, and the disabled path. Check that an absent or corrupt local-only
+adapter permits standalone PQ2 and an explicitly requested corrupt adapter
+fails. Repair the local bytes and verify the new owner attaches the exact adapter.
+Use [the portable package contract](chat-packages.md) for package identity and
+lifecycle. Collect independent, matched-power X1/X2 complete-request throughput,
+memory and quality under the [owner device rules](../AGENTS.md#owner-device-execution-budgets).
+
+When an approved immutable HTTPS source is available, exercise its candidate
+lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.
+Verify the exact PQ2 base digest, downloaded bytes and adapter digest in the
+receipt. Check a cache hit, an interrupted partial and an equal-length corrupt
+cache entry. The old file must survive until a hash-verified replacement can
+publish. Qualify clean first-run setup and Retry on the reviewed candidate before
+enabling default download in the compiled lock.
+
 ### Pure-Rust candidate intake, `DR-G2` screen, and lock generation
 
 `DR-W1` direct weight-edited and `DR-Alt` imported candidates follow the same
@@ -614,7 +673,7 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
    [daisyrose.rs](../src/cpu-policy/src/daisyrose.rs) for local-verified
    auto-attach on native `Ternary-Bonsai-2.5-27B-PQ2_0` (updating
    `source` + `defaultEnabled: true` via `generate-lock` once uploaded to an
-   immutable remote host enables `pinned_daisyrose_lora_artifact` auto-download).
+   immutable remote host enables base-matched preparation to download it).
 3. Keep package and release coverage in [impact.json](../.github/ci/impact.json)
    and the artifact identity in [licensing.md](licensing.md) and
    [NOTICE](../NOTICE) consistent with an approved lock update.

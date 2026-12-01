@@ -936,7 +936,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   exact base, adapter and runtime hashes, disjoint prompts, scale `0.0`/`1.0`,
   loaded-zero/absent adapter identity and measured resources. Score capability
   gain, reasoning/loop behavior, creative nonregression and zero-scale identity.
-  Follow the [DR-G2 contract](docs/daisyrose-composition.md#zero-retraining-workflow-direct-edit-fallback-and-promotion-checklist).
+  Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
   edit to its parent factors, basis, rank, targets, gain and digest. Keep
@@ -950,12 +950,15 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   adapter bytes and scheduler/scratch costs. Use the
   [fixed CPU replay](tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
   for the absent, loaded-zero and configured control from an authenticated capture.
+  Obtain the current source-bound checker package through owner-operated hosted
+  preparation before an actual-model capture.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
   base-SHA match, local verified attachment, disable/scale, missing/corrupt
   adapter recovery, clean-install base behavior and independent X1/X2
   throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes,
   recovery from a corrupt downloaded cache and the clean-install lifecycle
-  before considering automatic download.
+  before considering automatic download. Follow the
+  [packaged qualification cases](docs/daisyrose-composition.md#packaged-dr-c2-qualification).
 - [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
   authenticated licensed factors, compatible writer basis and the NPU-friendly
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
