@@ -38,9 +38,12 @@ fn host_verification_keeps_git_ancestry_rejection_and_retained_handles() -> io::
 fn host_verification_denies_nested_ancestor_rename_and_delete_until_drop() -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
 
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
     assert!(!is_app_container()?, "Run the owner outside containment");
     let directory = PrivateDirectory::create(&std::env::temp_dir())?;
-    let models = directory.path().join("models");
+    let root = directory.path().to_owned();
+    let models = root.join("models");
     let revision = models.join("revision");
     fs::create_dir_all(&revision)?;
     let model = revision.join("model.bin");
@@ -61,9 +64,20 @@ fn host_verification_denies_nested_ancestor_rename_and_delete_until_drop() -> io
     };
     for ancestor in [&models, &revision] {
         assert!(fs::rename(ancestor, ancestor.with_extension("moved")).is_err());
-        assert!(delete_access(ancestor).is_err());
+        assert_eq!(
+            delete_access(ancestor).unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION)
+        );
     }
     assert!(fs::remove_file(&model).is_err());
+
+    let staged = revision.join("recovery.tmp");
+    let published = revision.join("recovery.json");
+    fs::write(&staged, b"recovery")?;
+    fs::rename(&staged, &published)?;
+    assert_eq!(fs::read(&published)?, b"recovery");
+    assert_eq!(fs::read(&model)?, MODEL);
+
     drop(guard);
     for ancestor in [&models, &revision] {
         drop(delete_access(ancestor)?);
@@ -71,7 +85,11 @@ fn host_verification_denies_nested_ancestor_rename_and_delete_until_drop() -> io
         fs::rename(ancestor, &moved)?;
         fs::rename(&moved, ancestor)?;
     }
-    fs::remove_file(model)
+    fs::remove_file(published)?;
+    fs::remove_file(model)?;
+    fs::remove_dir(revision)?;
+    fs::remove_dir(models)?;
+    fs::remove_dir(root)
 }
 
 #[test]
