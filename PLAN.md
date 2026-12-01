@@ -202,7 +202,8 @@ commands and evidence required to close them.
   Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
 - [ ] Qualify shared error selection, full-message Copy error, details/startup
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
-  preserving the composer and modal shortcut ownership.
+  preserving the composer and modal shortcut ownership. Include the `#49`
+  copy-on-activation control in owning compiled checks and actual-model use.
 - [ ] Qualify pre-reply failure recovery with actual complex prompts: distinguish
   canonical request-size/schema rejections from counter/generation stage failures,
   preserve drafts/history and require confirmed cleanup before model retry.
@@ -275,8 +276,6 @@ commands and evidence required to close them.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
-- [ ] Qualify Find/sidebar query synchronization, Unicode/long/title-only results,
-  Clear/Close, focus and preserved local Find edits/navigation across live changes.
 - [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
   live search and bounded encrypted storage while preserving drafts, settings,
   history, selection and keyboard focus.
@@ -350,6 +349,10 @@ commands and evidence required to close them.
   text and images, with unchanged underline, anchor and queued-scroll results.
   Qualify retained plain-source blocks with active Find, including new tail
   matches, prefix-boundary matches, query changes and cached source coordinates.
+  Cover Find/sidebar query synchronization, Unicode, long and title-only
+  results, Clear/Close, focus and preserved local Find edits/navigation across
+  live changes. Include the `#50` streaming Markdown prefix in owning compiled
+  checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -429,21 +432,17 @@ commands and evidence required to close them.
   loopback, Host/Origin/routes, rejected tools/loading/overrides, queue/byte/token
   bounds, rate limits, absolute operation deadlines and disconnect/stalled-consumer
   cancellation. Cover complete 429 responses, constant-space draining and explicit
-  resend without replay; ordinary generation retains no elapsed-time cap.
-- [ ] Extend selected cancellation/ownership/shutdown models with
-  [Shuttle schedule replay](docs/validation.md#candidate-reference-guided-controls)
-  where existing scheduler histories leave a concrete concurrency gap. Keep
-  models small and independently asserted; replay controls do not qualify real
-  Windows process, Job, handle or network enforcement. Include owning CI and
-  actual-model acceptance for screening items `#8`, `#49` and `#50` (`AcceptedChat::serve`
-  queue-wait cancellation/`poll_peek`, deterministic 864-interleaving simulation without
-  adding `shuttle` to workspace manifests, UI `50 ms` TCP connect slices, `error_ui` frame-zero-clone copy action,
-  streaming Markdown prefix-layout retention without UI parsing and incremental TTS
-  segmentation).
+  resend without replay; ordinary generation retains no elapsed-time cap. Include
+  the `#8` queue-wait cancellation (`AcceptedChat::serve`, `poll_peek`), broker
+  schedule model and UI `50 ms` TCP connect slices in owning compiled checks,
+  with live long-prefill HTTP Stop/disconnect and UI cancellation in actual-model
+  acceptance.
 - [ ] Qualify actual-model [streaming/audio resources](docs/streaming-resources.md):
   ready prefixes, chat/speech overlap, PCM/WASAPI reuse, final-storage intake,
   fragmented framing, caps/tails/truncation, failed writes, device invalidation,
-  Stop/recovery, task latency and peak memory.
+  Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
+  and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
+  segmentation, in owning compiled checks and actual-model use.
 - [ ] Bind control-token inventories to the current model tokenizer identities.
   Qualify native Bonsai 2.5 and NariQ count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
