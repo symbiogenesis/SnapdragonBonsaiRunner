@@ -53,11 +53,8 @@ fn environment() -> BTreeMap<String, String> {
 fn hosted_context(native: bool, environment: &BTreeMap<String, String>) -> crate::Result<()> {
     let value = |name| environment.get(name).map_or("", String::as_str);
     if !native
-        || value("GITHUB_ACTIONS") != "true"
         || value("RUNNER_ENVIRONMENT") != "github-hosted"
-        || value("RUNNER_ARCH") != "ARM64"
-        || value("GITHUB_REF") != "refs/heads/main"
-        || value("GITHUB_REPOSITORY") != "symbiogenesis/SwiftBonsai2Runner"
+        || !crate::ci_context::is_main_arm64(|name| environment.get(name).cloned())
         || !crate::identity::is_lower_hex(value("GITHUB_SHA"), 40)
     {
         return Err(
@@ -396,7 +393,7 @@ mod tests {
             ("RUNNER_ENVIRONMENT", "github-hosted"),
             ("RUNNER_ARCH", "ARM64"),
             ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+            ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
             ("GITHUB_SHA", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         ]
         .into_iter()
@@ -414,6 +411,12 @@ mod tests {
             changed.insert(key.clone(), "wrong".into());
             assert!(hosted_context(true, &changed).is_err(), "{key}");
         }
+        let mut previous_repository = environment;
+        previous_repository.insert(
+            "GITHUB_REPOSITORY".into(),
+            "symbiogenesis/SwiftBonsai2Runner".into(),
+        );
+        assert!(hosted_context(true, &previous_repository).is_err());
         Ok(())
     }
 
