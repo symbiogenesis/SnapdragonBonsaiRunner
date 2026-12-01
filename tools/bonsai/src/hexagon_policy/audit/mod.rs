@@ -18,9 +18,6 @@ mod tiling;
 
 const ROOT: &str = "tools/bonsai/src/hexagon_policy/audit/";
 const OPERATION: &str = "docs/evidence/hexagon-swift-operation-ledger.json";
-const TRAFFIC: &str = "docs/evidence/hexagon-swift-traffic-ledger.json";
-const BUDGET: &str = "docs/evidence/hexagon-session-operation-budget.json";
-const RESIDENT: &str = "docs/evidence/hexagon-resident-host-24000-ledger.json";
 const TILING: &str = "docs/evidence/hexagon-k-tiling-and-reduction-audit.json";
 const NATIVE: &str = "73bfe6cc485554822f80c473a3c0c4f25e80f41b";
 
@@ -141,6 +138,17 @@ fn publish(root: &Path, path: &str, expected: Value, emit: bool, write: bool) ->
     }
 }
 
+fn current_report(request: &Request, report: Value) -> Result<Value> {
+    require(!request.write, "Emit current Hexagon reports to stdout.")?;
+    if request.emit {
+        Ok(report)
+    } else {
+        Ok(
+            json!({"Valid":true,"Written":false,"DeviceOpened":false,"ModelLoaded":false,"ProfileEligible":false}),
+        )
+    }
+}
+
 pub(super) fn run(request: Value) -> Result<Value> {
     let request: Request = serde_json::from_value(request).map_err(|error| error.to_string())?;
     let root = &request.repository_directory;
@@ -167,27 +175,19 @@ pub(super) fn run(request: Value) -> Result<Value> {
         }
         "pq2-bridge" => pq2::report(root, &request),
         "packed-fixture" => ledgers::packed(root),
-        "operation-traffic" => publish(
-            root,
-            TRAFFIC,
-            ledgers::traffic(root)?,
-            request.emit,
-            request.write,
-        ),
-        "operation-budget" => publish(
-            root,
-            BUDGET,
-            ledgers::budget(root)?,
-            request.emit,
-            request.write,
-        ),
-        "resident-traffic" => publish(
-            root,
-            RESIDENT,
-            ledgers::resident(root)?,
-            request.emit,
-            request.write,
-        ),
+        "operation-traffic" => current_report(&request, ledgers::traffic(root)?),
+        "operation-budget" => current_report(&request, ledgers::budget(root)?),
+        "resident-traffic" | "operation-ledgers" => {
+            let traffic = ledgers::traffic(root)?;
+            let budget = ledgers::budget(root)?;
+            let resident = ledgers::resident(root, &traffic, &budget)?;
+            let report = if request.operation == "operation-ledgers" {
+                json!({"schemaVersion":1,"traffic":traffic,"operationBudget":budget,"resident":resident})
+            } else {
+                resident
+            };
+            current_report(&request, report)
+        }
         "k-tiling" => publish(
             root,
             TILING,

@@ -23,8 +23,8 @@ Because sustained profiles remain unqualified until owner-operated CI and
 matched-power device captures complete, remaining headroom is tracked by
 separating **hard physical and information-theoretic limits** from **optimizations
 currently disabled or awaiting qualification in Runner's default serving policy**.
-Roofline ratios, byte ledgers ([swift-memory.md](swift-memory.md),
-[hexagon-swift-traffic-ledger.json](evidence/hexagon-swift-traffic-ledger.json))
+Roofline ratios, byte ledgers ([Swift memory](swift-memory.md),
+[Hexagon traffic accounting](../tools/hexagon/resident-host.md))
 and power-ineligible smoke captures ([lora-weight-edit.md](evidence/lora-weight-edit.md),
 where AC disconnected mid-trial) bound regimes and prioritize [PLAN.md](../PLAN.md)
 work; they are not qualified baselines or performance promises.

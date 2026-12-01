@@ -10,7 +10,7 @@ function Invoke-ToolchainFixture([object[]]$Phases) {
         $initial = @{
             PINNED_TOOLCHAIN='nightly-2026-11-29-aarch64-pc-windows-msvc'; REQUIRED_COMPONENTS='rustfmt,clippy'; EXPECTED_HOST=''
             RUNNER_ENVIRONMENT='github-hosted'; ImageOS='fixture-os'; ImageVersion='fixture-image'
-            RUNNER_TEMP=$scratch; GITHUB_WORKSPACE=(Join-Path $scratch 'workspace')
+            RUNNER_TEMP=$scratch
             GITHUB_OUTPUT=(Join-Path $scratch 'output'); GITHUB_ENV=(Join-Path $scratch 'environment')
             RUSTUP_HOME=$null; RESTORED_CACHE=''; FIXTURE_HOME=(Join-Path $scratch 'rustup')
             FIXTURE_HOST='aarch64-pc-windows-msvc'; FIXTURE_COMPONENTS='clippy,rustfmt'; FIXTURE_SYSROOT=''; FIXTURE_CACHED_COMPILER='false'
@@ -43,7 +43,7 @@ function Invoke-ToolchainFixture([object[]]$Phases) {
                             $compiler = if ($IsWindows) { 'bin/rustc.exe' } else { 'bin/rustc' }
                             Write-CiFixture $env:TOOLCHAIN_PATH $compiler 'Synthetic cached compiler marker.'
                         }
-                        & ([scriptblock]::Create((Get-CiActionBody $steps['Install the pinned compiler on a cache miss']))) | Out-Null
+                        & ([scriptblock]::Create((Get-CiActionBody $steps['Install the pinned compiler when required']))) | Out-Null
                     }
                     'verify' {
                         $env:REQUIRED_COMPONENTS = $selected.components
@@ -78,7 +78,6 @@ $cases=[ordered]@{
     )
     Assert-Ci (@($results | Where-Object Failure).Count -eq 0)
     Assert-Ci (-not $results[0].Published.ContainsKey('RUSTUP_HOME'))
-    Assert-CiEqual $results[1].Outputs['cache-compatible'] 'true'
     $toolchain = 'nightly-2026-11-29-aarch64-pc-windows-msvc'
     $ownerToolchains = Join-Path $results[0].RunnerTemp 'rustup/toolchains'
     Assert-CiEqual $results[0].Outputs['toolchain-path'] (Join-Path $ownerToolchains $toolchain)
@@ -86,20 +85,17 @@ $cases=[ordered]@{
         $rustupHome = $results[1].Published['RUSTUP_HOME']
         Assert-CiEqual $rustupHome (Join-Path $results[1].RunnerTemp 'bonsai-rustup')
         Assert-CiEqual $results[1].Outputs['toolchain-path'] (Join-Path (Join-Path $rustupHome 'toolchains') $toolchain)
-        $drive = if ([IO.Path]::GetPathRoot($rustupHome) -ieq 'C:\') { 'D:\' } else { 'C:\' }
-        $crossDrive = Invoke-ToolchainFixture @((New-ToolchainPhase paths @{GITHUB_WORKSPACE=($drive + 'workspace')}))
-        Assert-Ci (-not $crossDrive[0].Failure)
-        Assert-CiEqual $crossDrive[0].Outputs['cache-compatible'] 'false'
     } else {
         Assert-Ci (-not $results[1].Published.ContainsKey('RUSTUP_HOME'))
         Assert-CiEqual $results[1].Outputs['toolchain-path'] $results[0].Outputs['toolchain-path']
     }
  }
- restored_cache_requires_a_compiler={
+ only_non_windows_archives_can_supply_the_compiler={
     $installArguments = @('toolchain','install','nightly-2026-11-29-aarch64-pc-windows-msvc','--profile','minimal','--no-self-update','--component','clippy,rustfmt')
+    $validArchiveHit = if ($IsWindows) { 'false' } else { 'true' }
     $scenarios = @(
         @{CacheResult='true'; CompilerPresent='false'; CacheHit='false'},
-        @{CacheResult='true'; CompilerPresent='true'; CacheHit='true'},
+        @{CacheResult='true'; CompilerPresent='true'; CacheHit=$validArchiveHit},
         @{CacheResult=''; CompilerPresent='false'; CacheHit='false'}
     )
     foreach ($scenario in $scenarios) {
@@ -120,10 +116,10 @@ $cases=[ordered]@{
     }
  }
  only_transfer_and_installation_gated={
-    $cache = $steps['Reuse only the exact toolchain directory']
-    $install = $steps['Install the pinned compiler on a cache miss']
+    $cache = $steps['Restore the exact toolchain on hosted non-Windows runners']
+    $install = $steps['Install the pinned compiler when required']
     Assert-Ci ($cache.Contains("steps.paths.outputs.reuse-verified != 'true'"))
-    Assert-Ci ($cache.Contains("steps.paths.outputs.cache-compatible == 'true'"))
+    Assert-Ci ($cache.Contains("runner.environment == 'github-hosted' && runner.os != 'Windows'"))
     Assert-Ci ($install -cmatch "(?m)^      if: steps\.paths\.outputs\.reuse-verified != 'true'$")
     Assert-Ci ($install.Contains('RESTORED_CACHE: ${{ steps.cache.outputs.cache-hit }}'))
     Assert-Ci (-not $steps['Verify the compiler and all required components'].Contains('      if:'))

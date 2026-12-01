@@ -67,25 +67,52 @@ fn resolve_inputs(
         inputs.reason = "no successful ancestor baseline";
         return inputs;
     };
-    let Ok(raw) = diff(&before, options.after) else {
-        inputs.reason = "baseline diff unavailable";
-        return inputs;
+    diff_inputs(diff(&before, options.after))
+}
+
+pub(super) fn candidate_inputs(root: &Path, revision: &str) -> Inputs {
+    let Some(baseline) = successful_base(root, "foundation.yml", revision) else {
+        return Inputs {
+            paths: Vec::new(),
+            full: true,
+            reason: "no successful Foundation ancestor for candidate",
+        };
     };
+    diff_inputs(git(
+        root,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            &baseline,
+            revision,
+            "--",
+        ],
+    ))
+}
+
+fn diff_inputs(raw: Result<Vec<u8>>) -> Inputs {
     // Invalid UTF-8 cannot safely be mapped to a configured owner. Validate all
     // inputs rather than lossy-decoding a filename into an unrelated path.
-    let Ok(paths) = raw
-        .split(|byte| *byte == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| std::str::from_utf8(part).map(str::to_owned))
-        .collect()
-    else {
-        inputs.reason = "baseline diff unavailable";
-        return inputs;
+    let Some(paths) = raw.ok().and_then(|raw| {
+        raw.split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| std::str::from_utf8(part).map(str::to_owned))
+            .collect::<std::result::Result<_, _>>()
+            .ok()
+    }) else {
+        return Inputs {
+            paths: Vec::new(),
+            full: true,
+            reason: "baseline diff unavailable",
+        };
     };
-    inputs.paths = paths;
-    inputs.full = false;
-    inputs.reason = "changes since successful validation";
-    inputs
+    Inputs {
+        paths,
+        full: false,
+        reason: "changes since successful validation",
+    }
 }
 
 pub(super) fn git(root: &Path, arguments: &[&str]) -> Result<Vec<u8>> {

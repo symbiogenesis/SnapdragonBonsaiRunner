@@ -9,6 +9,7 @@
     ".github/ci/**",
     "tools/ci/**",
     ".github/workflows/foundation.yml",
+    ".github/workflows/candidate-sanity.yml",
     ".github/workflows/source-checks.yml",
     ".github/actions/rust-toolchain/**",
     ".github/actions/check-rust/**",
@@ -156,6 +157,37 @@
         "tools"
       ]
     },
+    "candidate_portable": {
+      "packages": [
+        "bonsai-ci",
+        "bonsai-tools"
+      ],
+      "groups": [
+        "integration",
+        "release"
+      ],
+      "paths": [
+        "tools/cpu-bundle/**"
+      ]
+    },
+    "candidate_hexagon": {
+      "packages": [
+        "bonsai-cpu-policy",
+        "bonsai-windows-process"
+      ],
+      "paths": [
+        "tools/hexagon/**",
+        "tools/bonsai/src/hexagon_*",
+        "tools/bonsai/src/hexagon_tools/**",
+        "tools/bonsai/src/hexagon_policy/**",
+        "tools/bonsai/tests/fixtures/hexagon-*.json",
+        "config/hexagon-*.json",
+        "docs/evidence/hexagon-swift-operation-ledger.json",
+        "docs/evidence/hexagon-k-tiling-and-reduction-audit.json",
+        "docs/evidence/hexagon-swift-traffic-ledger.json",
+        "docs/evidence/hexagon-resident-host-24000-ledger.json"
+      ]
+    },
     "release": {
       "packages": [
         "bonsai-tools"
@@ -182,6 +214,7 @@
         "config/hexagon-experiment.lock.json",
         "config/hexagon-signed-q2-candidate.lock.json",
         ".github/workflows/hexagon-qualification.yml",
+        "docs/evidence/hexagon-swift-operation-ledger.json",
         "config/hexagon-dispatch.lock.json",
         ".github/workflows/tts-evaluation.yml",
         "tools/qwen-tts/model.lock.json",

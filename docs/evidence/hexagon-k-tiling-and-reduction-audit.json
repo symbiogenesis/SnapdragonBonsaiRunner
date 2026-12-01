@@ -171,7 +171,7 @@
     },
     {
       "path": "tools/bonsai/src/hexagon_policy/audit/mod.rs",
-      "sha256": "0962fd68c4ca947bd665d93c50ba19f22f861bffffddfa33074c2cbb6a63cacb"
+      "sha256": "6463125b35cff4da61db18bbc9fe39dac8e5b62f34b3242c60877ce968e44113"
     }
   ],
   "upstreamHtpSourcesAudited": [

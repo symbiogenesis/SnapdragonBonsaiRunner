@@ -1,7 +1,7 @@
 //! Checked integer derivation of original-PQ2 logical payloads and operation caps.
 use super::{
-    BUDGET, NATIVE, OPERATION, ROOT, TRAFFIC, add, align, bytes, contract, contracts, integer, mul,
-    read, require, source, sources,
+    NATIVE, OPERATION, ROOT, add, align, bytes, contract, contracts, integer, mul, read, require,
+    source, sources,
 };
 use crate::{Result, identity};
 use serde_json::{Value, json};
@@ -225,13 +225,16 @@ fn scenario(name: &str, fields: &[u64; 5], maximum: u64) -> Result<Value> {
         json!({"placement":name,"operationsPerToken":operations,"originalSelectedWeightBytes":original,"minimumPackedResidentArenaBytes":weights,"fitsMaximumResidentArena":fits,"minimumOriginalPlusResidentWeightBytes":add(original,weights)?,"minimumWeightsFitServiceAllowance":add(original,weights)?<=12_348_030_976,"baseNativeAllocationBytes":base,"nativeAllocationWithMinimumArenaBytes":allocation,"kernelLogicalPayloadPerTokenBytes":payload,"kernelWeightPayloadPerTokenBytes":weights,"activationPayloadPerTokenBytes":activation,"returnedPlanePayloadPerTokenBytes":results,"baselineDescriptorCoveredExtentPerTokenBytes":mul(operations,base)?,"residentDescriptorCoveredExtentPerTokenBytes":allocation.map(|value|mul(operations,value)).transpose()?,"repeatedProjectionCases":cases}),
     )
 }
-pub(super) fn resident(root: &Path) -> Result<Value> {
-    let streaming = traffic(root)?;
-    let budget = budget(root)?;
-    require(
-        read(root, TRAFFIC)? == streaming && read(root, BUDGET)? == budget,
-        "Current streaming or terminal budget ledger changed.",
-    )?;
+fn generated_report_digest(report: &Value) -> Result<String> {
+    let mut canonical = report.clone();
+    canonical.sort_all_objects();
+    let encoded = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
+    let digest = identity::sha256(&encoded);
+    require(!digest.is_empty(), "Failed to hash generated Hexagon report.")?;
+    Ok(digest)
+}
+
+pub(super) fn resident(root: &Path, streaming: &Value, budget: &Value) -> Result<Value> {
     let first = &streaming["projectionFamilies"][0];
     require(
         first["tensor"] == "blk.*.ffn_up.weight",
@@ -256,8 +259,14 @@ pub(super) fn resident(root: &Path) -> Result<Value> {
         one[index] = value / 64;
         all[index] = integer(&streaming["totals"], field)?;
     }
-    let maximum = integer(&budget, "terminalMaximumOperations")?;
+    let maximum = integer(budget, "terminalMaximumOperations")?;
     let mut report = contract(contracts::RESIDENT)?;
+    report["schemaVersion"] = json!(2);
+    report["generatedReports"] = json!({
+        "digestEncoding": "UTF8-compact-JSON-sorted-object-keys",
+        "trafficSha256": generated_report_digest(streaming)?,
+        "operationBudgetSha256": generated_report_digest(budget)?,
+    });
     report["sources"] = sources(
         root,
         &[
@@ -265,8 +274,6 @@ pub(super) fn resident(root: &Path) -> Result<Value> {
             &format!("{ROOT}contracts.rs"),
             &format!("{ROOT}mod.rs"),
             OPERATION,
-            TRAFFIC,
-            BUDGET,
         ],
     )?;
     report["assumptions"] = json!({"maximumWeightRowsPerOperation":17408,"terminalOperationCap":maximum,"maximumResidentArenaBytes":67_108_864,"residentRangeAlignmentBytes":128,"allocationAlignmentBytes":4096,"swiftServiceAllowanceBytes":12_348_030_976_u64,"fullAllocationQueueBufferFlags":"0x90","residentArena":"immutable packed weights in mapped host RAM; not DSP VTCM","allSelectedWeightsRetainedForEveryRepeatedToken":true,"cacheEviction":false});

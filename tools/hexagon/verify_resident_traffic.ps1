@@ -1,4 +1,4 @@
 #Requires -Version 7.6
-param([switch]$Emit,[switch]$Write)
+param([switch]$Emit)
 . "$PSScriptRoot/Hexagon.Native.ps1"
-Invoke-HexagonAudit 'resident-traffic' @{ emit = [bool]$Emit; write = [bool]$Write }
+Invoke-HexagonAudit 'resident-traffic' @{ emit = [bool]$Emit }
