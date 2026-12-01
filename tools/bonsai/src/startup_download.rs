@@ -132,6 +132,7 @@ fn validate_download_uri(uri: &str) -> crate::Result<()> {
     crate::https_transfer::validate_uri(uri)
 }
 
+#[cfg(windows)]
 pub(crate) fn system_tool(name: &str) -> crate::Result<PathBuf> {
     let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows directory.")?);
     validate_external_path(&root).map_err(|error| error.to_string())?;
