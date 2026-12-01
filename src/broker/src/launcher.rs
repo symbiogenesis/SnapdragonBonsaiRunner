@@ -6531,19 +6531,16 @@ mod tests {
         let dir_sha = "06ab5afef2529d9302748507c85913d55dff53b7b739ccc98d8db7716ebd36b2";
         let dir_flag = dir_path.to_string_lossy().into_owned();
 
-        // Pinned v0.1.41 rejects explicit --residual-direction as unsupported runtime,
-        // while --no-residual-direction is admitted for forwards compatibility.
-        let explicit_v041 = args_with(&[
-            "--profile",
-            "native-chat",
-            "--native-engine",
-            "--residual-direction",
-            &dir_flag,
-        ]);
+        let mut cfg =
+            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
+        // v0.1.41 rejects explicit residual direction. v0.1.42 admits it.
+        cfg.residual_direction = Some(dir_path.clone());
         assert_eq!(
-            LaunchConfig::parse(explicit_v041).err(),
-            Some(LaunchError::NativeRuntime)
+            cfg.validate_selection_with(false),
+            Err(LaunchError::NativeRuntime)
         );
+        cfg.validate_selection_with(true)?;
+        cfg.residual_direction = None;
 
         let conflict = args_with(&[
             "--profile",
@@ -6565,9 +6562,8 @@ mod tests {
             "--no-residual-direction",
         ]))?;
         assert!(no_rp.no_residual_direction);
+        no_rp.validate_selection_with(false)?;
 
-        let mut cfg =
-            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
         let artifact = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)
             .map_err(|_| LaunchError::Policy)?;
         // v0.1.41 auto-selection omits residual direction completely.
