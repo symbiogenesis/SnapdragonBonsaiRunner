@@ -197,6 +197,38 @@ transforms to the exact PQ2 and parent factor identities in `DR-C1`.
 The grouped `ssm_out` writers covered by [P1](adapter-public-reference.md) are
 outside this adapter's target envelope.
 
+Static real-artifact verification (`bonsai-tools native-reference`
+`operation: "daisyrose-writer-basis"`, Runner `d1044b38`, prebuilt
+`bonsai-tools.exe` `14,875,136` bytes, SHA-256 `834ffe7ea833308671abd575d41a8dcad0f12fbd736f6ef381b67c382c87a73b`,
+`4.216 s` within a predeclared `120 s` static diagnostic estimate / `300 s`
+ceiling, AC online `100%`, `batterySaverOn: false` before and after; continuous
+mid-run power stability unproven) returned `status: "passed-static-writer-basis-check"`
+(`staticBasisAndLineageVerified: true`) against `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`
+(`7,253,354,848` B, SHA-256 `103a11c9...`) and `daisyrose-npu-r16-drw1.gguf`
+(`66,930,944` B, SHA-256 `ba307a5f...`, `adapterAlpha: 16.0`,
+`configuredScale: 1.0`, `configuredScaleBits: "3f800000"`). The base header
+confirmed `prism.hadamard.version = 1`, `blockSize = 1024`,
+`transform = "normalized-sylvester-walsh-hadamard"`,
+`axis = "input-last-dimension"`, `signMode = "explicit"`,
+`signWidths = [5120, 6144, 17408]`, `gdnVGrouped = true`, `tiedOutput = false`,
+`foldedWeightCount = 401`, and `inverseWeightNames = ["token_embd.weight"]`.
+All five NPU-friendly families (`ffn_down` 64 sites at rank `16`, `attn_q` 16 at
+rank `16`, `attn_k` 16 at rank `16`, `attn_v` 16 at rank `7..16`, `attn_output`
+16 at rank `16`) passed with `zeroScaleBitExact: true`, `allFinite: true`,
+`inverseOutputCount: 0`, `nonzeroSiteCount == siteCount`, and
+`maxBasisRoundtripError: 0.0`; `bonsai.composition.*` lineage recorded
+`RadixArk/DaisyRose-27B` (`64a4ec66...`) minus `Qwen/Qwen3.8-27B` (`37561816...`),
+shared index `77042094...`, `merged_chunks = "8"` (`rademacher-null-gavish-donoho-v1`),
+edit parent `8820b56a...`, and `edit_method = "algebraic-multi-rank-edit-v1"`.
+Qualification limits remain open as reported: `writerBasisQualified: false`,
+`livePrismRuntimeParityQualified: false` on pinned Prism `0.1.47` (`147f101`) —
+a synthetic 5-family Hadamard writer-basis parity test
+(`multi_rank_writer_basis_uses_unrotated_activations_across_all_five_npu_friendly_families`)
+landed on `..\prism-inference` `main` at `2fed2d6` ahead of `0.1.47` —
+`donorTensorProvenanceVerified: false`, `defaultMayChange: false`, and
+owner-operated `foundation.yml` `prepare_daisyrose_checker: true` ->
+`daisyrose-cpu-capture` remain pending.
+
 Each PTQ1 or NariQ screen needs its own compatible adapter and base identity.
 Hexagon FFN, Adreno Vulkan, Composite placement and vision each have their own
 acceptance gates. See [model selection](model-selection.md#default-native-model-representations).
