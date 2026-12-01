@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "ce8ca13e76f4abe844634cfb69a33af4a3a2a093",
+  "sourceRevision": "39ec1560da408a2e580c2be880a7c003cfab7fc5",
   "exclusions": [
     {
       "path": ".git",
@@ -99,8 +99,8 @@
     },
     {
       "path": ".github/workflows/hexagon-qualification.yml",
-      "bytes": 29911,
-      "sha256": "620789fc1702824fe087e71d86d1e56cd6d9aabe79292a9b2dd91e79948e457b",
+      "bytes": 30229,
+      "sha256": "54cabc1f9bc926fdc33f0742bbac7e6c955acd585bb5e8d354b3b2c73c84208f",
       "family": "hexagon-windows-abi"
     },
     {
@@ -117,8 +117,8 @@
     },
     {
       "path": "Cargo.toml",
-      "bytes": 5657,
-      "sha256": "21b584c2d86d2810d89f9f3b1e32d6161056b5af0b8c43863766bea9e146832b",
+      "bytes": 5518,
+      "sha256": "75dbb79f3ce54ffb48da8d9d3d9f4f0ca87ed0f1f7a31c55438c6d9affce6855",
       "family": "msvc-unwind"
     },
     {
