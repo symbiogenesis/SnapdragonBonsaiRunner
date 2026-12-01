@@ -82,6 +82,25 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
     cancel: &mut Cancel,
     load_layer: impl Fn(usize) -> io::Result<T> + Sync,
 ) -> io::Result<Vec<T>> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    load_mapped_blocks_with_workers(count, workers, cancel, load_layer)
+}
+
+#[cfg(all(windows, feature = "rust-service"))]
+fn run_block_worker<T>(work: impl FnOnce() -> T) -> io::Result<T> {
+    // An unwinding worker owns only its partial results. Nothing gets
+    // published until all workers have completed and their outcomes agree.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .map_err(|_| io::Error::other("ASR decoder block worker panicked."))
+}
+
+#[cfg(all(windows, feature = "rust-service"))]
+fn load_mapped_blocks_with_workers<T: Send, Cancel: FnMut() -> bool>(
+    count: usize,
+    workers: usize,
+    cancel: &mut Cancel,
+    load_layer: impl Fn(usize) -> io::Result<T> + Sync,
+) -> io::Result<Vec<T>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     if cancel() {
@@ -90,26 +109,25 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
     if count == 0 {
         return Ok(Vec::new());
     }
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .clamp(1, crate::threads::MAX_WORKERS)
-        .min(count);
+    let workers = workers.clamp(1, crate::threads::MAX_WORKERS).min(count);
     let blocks = if workers <= 1 {
-        let mut blocks = Vec::with_capacity(count);
-        for layer in 0..count {
-            if cancel() {
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
+        run_block_worker(|| {
+            let mut blocks = Vec::with_capacity(count);
+            for layer in 0..count {
+                if cancel() {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                blocks.push(load_layer(layer)?);
             }
-            blocks.push(load_layer(layer)?);
-        }
-        blocks
+            Ok(blocks)
+        })??
     } else {
         enum WorkerOutcome<U> {
             Ok(Vec<(usize, U)>),
             Cancelled,
             PeerAborted,
             LayerError(usize, io::Error),
-            Panicked,
+            Panicked(io::Error),
         }
 
         struct UnwindAbort<'a>(&'a AtomicBool);
@@ -153,15 +171,20 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
                 }
             }
         };
+        let run = |poll: Option<&mut Cancel>| {
+            run_block_worker(|| run_worker(poll)).unwrap_or_else(WorkerOutcome::Panicked)
+        };
         let outcomes = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers - 1);
             for _ in 1..workers {
-                handles.push(scope.spawn(|| run_worker(None)));
+                handles.push(scope.spawn(|| run(None)));
             }
             let mut outcomes = Vec::with_capacity(workers);
-            outcomes.push(run_worker(Some(cancel)));
+            outcomes.push(run(Some(cancel)));
             for handle in handles {
-                outcomes.push(handle.join().unwrap_or(WorkerOutcome::Panicked));
+                outcomes.push(handle.join().unwrap_or_else(|_| {
+                    WorkerOutcome::Panicked(io::Error::other("ASR decoder block worker panicked."))
+                }));
             }
             outcomes
         });
@@ -173,7 +196,7 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
         let mut best_layer_err: Option<(usize, io::Error)> = None;
-        let mut panicked = false;
+        let mut panic_error = None;
         let mut peer_aborted = false;
         let mut pairs = Vec::with_capacity(count);
         for outcome in outcomes {
@@ -190,15 +213,15 @@ pub(super) fn load_mapped_blocks<T: Send, Cancel: FnMut() -> bool>(
                         best_layer_err = Some((layer, err));
                     }
                 }
-                WorkerOutcome::Panicked => panicked = true,
+                WorkerOutcome::Panicked(error) => panic_error = Some(error),
                 WorkerOutcome::PeerAborted => peer_aborted = true,
             }
         }
         if let Some((_, err)) = best_layer_err {
             return Err(err);
         }
-        if panicked {
-            return Err(io::Error::other("ASR decoder block worker panicked."));
+        if let Some(error) = panic_error {
+            return Err(error);
         }
         if peer_aborted {
             return Err(invalid());
@@ -929,9 +952,13 @@ mod tests {
     #[cfg(all(windows, feature = "rust-service"))]
     #[test]
     fn load_mapped_blocks_obeys_cooperative_cancellation() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
         let mut checks = 0_usize;
-        let err = super::load_mapped_blocks(
+        let err = super::load_mapped_blocks_with_workers(
             8,
+            1,
             &mut || {
                 checks += 1;
                 checks >= 2
@@ -941,17 +968,10 @@ mod tests {
         .err();
         assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Interrupted));
 
-        // Single-worker path (count == 1 forces workers <= 1) cancellation -> Interrupted.
-        let err_single = super::load_mapped_blocks(1, &mut || true, |layer| Ok(layer)).err();
-        assert_eq!(
-            err_single.map(|e| e.kind()),
-            Some(io::ErrorKind::Interrupted)
-        );
-
-        // Pre-cancelled with count == 0 and count == 8 invokes load_layer 0 times.
+        // A pre-cancelled intake must skip all layer reads.
         let layer_calls = std::sync::atomic::AtomicUsize::new(0);
-        for n in [0_usize, 8] {
-            let pre_err = super::load_mapped_blocks(n, &mut || true, |layer| {
+        for n in [0, 1, 8] {
+            let pre_err = super::load_mapped_blocks_with_workers(n, 2, &mut || true, |layer| {
                 layer_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(layer)
             })
@@ -962,83 +982,126 @@ mod tests {
 
         // Uncancelled count == 0 returns Ok(vec![]).
         assert_eq!(
-            super::load_mapped_blocks(0, &mut || false, |layer| Ok(layer)).ok(),
+            super::load_mapped_blocks_with_workers(0, 1, &mut || false, |layer| Ok(layer)).ok(),
             Some(Vec::new())
         );
 
-        // Worker returning Err(InvalidData) aborts peers and propagates error.
-        let abort_seen = std::sync::atomic::AtomicBool::new(false);
-        let abort_ref = &abort_seen;
-        let abort_err = super::load_mapped_blocks(8, &mut || false, move |layer| {
-            if layer == 2 {
-                abort_ref.store(true, std::sync::atomic::Ordering::Release);
-                Err(io::Error::new(io::ErrorKind::InvalidData, "bad layer"))
-            } else {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-                while !abort_ref.load(std::sync::atomic::Ordering::Acquire)
-                    && std::time::Instant::now() < deadline
-                {
-                    std::thread::yield_now();
+        // Pause the peer during a layer read. The caller must observe
+        // cancellation and join the peer without publishing a partial result.
+        let (reading, read_started) = mpsc::channel();
+        let (release, read_release) = mpsc::channel();
+        let read_release = Mutex::new(read_release);
+        let mut initial_poll = true;
+        let mut observed_read = false;
+        let read_finished = std::sync::atomic::AtomicBool::new(false);
+        let broadcast_err = super::load_mapped_blocks_with_workers(
+            2,
+            2,
+            &mut || {
+                if std::mem::take(&mut initial_poll) {
+                    return false;
                 }
-                Ok(layer)
-            }
-        })
-        .err();
-        assert_eq!(
-            abort_err.map(|e| e.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
-
-        // Multi-worker broadcast cancellation via Barrier stops peer workers with Interrupted.
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let cancel_flag = std::sync::atomic::AtomicBool::new(false);
-        let worker_barrier = std::sync::Arc::clone(&barrier);
-        let cancel_ref = &cancel_flag;
-        let broadcast_err = super::load_mapped_blocks(
-            8,
-            &mut || cancel_ref.load(std::sync::atomic::Ordering::Acquire),
-            move |layer| {
-                if layer < 2 {
-                    worker_barrier.wait();
-                    cancel_ref.store(true, std::sync::atomic::Ordering::Release);
-                } else {
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-                    while !cancel_ref.load(std::sync::atomic::Ordering::Acquire)
-                        && std::time::Instant::now() < deadline
-                    {
-                        std::thread::yield_now();
-                    }
+                observed_read = read_started.recv_timeout(Duration::from_secs(2)).is_ok();
+                let _ = release.send(());
+                true
+            },
+            |layer| {
+                if layer == 0 {
+                    reading.send(()).map_err(io::Error::other)?;
+                    read_release
+                        .lock()
+                        .map_err(|_| io::Error::other("Layer read fixture lock poisoned."))?
+                        .recv_timeout(Duration::from_secs(2))
+                        .map_err(io::Error::other)?;
+                    read_finished.store(true, std::sync::atomic::Ordering::Release);
                 }
                 Ok(layer)
             },
         )
         .err();
+        assert!(observed_read && read_finished.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(
             broadcast_err.map(|e| e.kind()),
             Some(io::ErrorKind::Interrupted)
         );
+    }
 
-        // Root-cause OutOfMemory on a higher layer is not masked by peer-abort InvalidData,
-        // and worker panics convert to io::Error without escaping thread::scope.
-        let oom_err = super::load_mapped_blocks(8, &mut || false, |layer| {
-            if layer == 7 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                Err(io::Error::from(io::ErrorKind::OutOfMemory))
-            } else {
-                Ok(layer)
-            }
-        })
-        .err();
-        assert_eq!(oom_err.map(|e| e.kind()), Some(io::ErrorKind::OutOfMemory));
+    #[cfg(all(windows, feature = "rust-service"))]
+    #[test]
+    fn mapped_block_workers_preserve_the_layer_error() {
+        for kind in [io::ErrorKind::InvalidData, io::ErrorKind::OutOfMemory] {
+            let error = super::load_mapped_blocks_with_workers(8, 2, &mut || false, |layer| {
+                if layer == 7 {
+                    Err(io::Error::from(kind))
+                } else {
+                    Ok(layer)
+                }
+            })
+            .err();
+            assert_eq!(error.map(|error| error.kind()), Some(kind));
+        }
+    }
 
-        let panic_err = super::load_mapped_blocks(8, &mut || false, |layer| {
-            if layer == 3 {
-                std::panic::resume_unwind(Box::new("simulated decoder worker panic"));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            Ok(layer)
-        })
-        .err();
-        assert_eq!(panic_err.map(|e| e.kind()), Some(io::ErrorKind::Other));
+    #[cfg(all(windows, feature = "rust-service"))]
+    #[test]
+    fn mapped_block_workers_contain_serial_caller_and_peer_panics() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        let panic_worker = || std::panic::resume_unwind(Box::new("simulated decoder worker panic"));
+        let serial = super::load_mapped_blocks_with_workers(
+            1,
+            1,
+            &mut || false,
+            |_| -> io::Result<usize> { panic_worker() },
+        );
+        assert_eq!(
+            serial.err().map(|error| error.kind()),
+            Some(io::ErrorKind::Other)
+        );
+
+        let caller = std::thread::current().id();
+        for panic_on_caller in [true, false] {
+            let (reading, read_started) = mpsc::channel();
+            let (release, read_release) = mpsc::channel();
+            let read_release = Mutex::new(read_release);
+            let mut polls = 0;
+            let mut observed_peer = false;
+            let result = super::load_mapped_blocks_with_workers(
+                2,
+                2,
+                &mut || {
+                    polls += 1;
+                    if polls == 2 {
+                        observed_peer = read_started.recv_timeout(Duration::from_secs(2)).is_ok();
+                    }
+                    false
+                },
+                |layer| {
+                    if std::thread::current().id() == caller {
+                        if panic_on_caller {
+                            release.send(()).map_err(io::Error::other)?;
+                            return panic_worker();
+                        }
+                    } else {
+                        reading.send(()).map_err(io::Error::other)?;
+                        if !panic_on_caller {
+                            return panic_worker();
+                        }
+                        read_release
+                            .lock()
+                            .map_err(|_| io::Error::other("Peer fixture lock poisoned."))?
+                            .recv_timeout(Duration::from_secs(2))
+                            .map_err(io::Error::other)?;
+                    }
+                    Ok(layer)
+                },
+            );
+            assert!(observed_peer);
+            assert_eq!(
+                result.err().map(|error| error.to_string()).as_deref(),
+                Some("ASR decoder block worker panicked.")
+            );
+        }
     }
 }
