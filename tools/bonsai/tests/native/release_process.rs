@@ -1,6 +1,5 @@
 //! Native release process controls; no model, shell, network or installation.
-#![forbid(unsafe_code)]
-#![cfg(all(windows, feature = "test-probe"))]
+
 use serde_json::json;
 
 fn invoke(mode: &str) -> bonsai_tools::Result<serde_json::Value> {

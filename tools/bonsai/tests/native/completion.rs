@@ -1,6 +1,4 @@
 //! Focused synthetic supervision regressions; no model or benchmark is executed.
-#![forbid(unsafe_code)]
-#![cfg(all(windows, feature = "test-probe"))]
 
 use std::fs;
 #[cfg(target_arch = "aarch64")]
@@ -12,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-#[path = "support/windows.rs"]
+#[path = "../support/windows.rs"]
 mod windows;
 use windows::caller_identity;
 
@@ -274,8 +272,9 @@ fn synthetic_ci_child(name: &str) -> Result<bool> {
         // Supply CI identity only to this synthetic subprocess. It executes no
         // model or performance workload, and preserves the inherited OS/profile.
         let directory = std::env::temp_dir();
-        let status = Command::new(std::env::current_exe()?)
-            .args(["--exact", name, "--nocapture"])
+        let name = format!("completion::{name}");
+        let output = Command::new(std::env::current_exe()?)
+            .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .env("GITHUB_ACTIONS", "true")
             .env("GITHUB_REF", "refs/heads/main")
@@ -286,8 +285,16 @@ fn synthetic_ci_child(name: &str) -> Result<bool> {
             .current_dir(directory)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
-            .status()?;
-        assert!(status.success());
+            .output()?;
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        assert!(
+            output.status.success()
+                && stdout.lines().any(|line| {
+                    line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")
+                }),
+            "Fixture {name} must pass exactly one test.\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         return Ok(false);
     }
     Ok(true)

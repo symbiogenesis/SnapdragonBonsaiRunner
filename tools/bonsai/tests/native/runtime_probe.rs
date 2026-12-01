@@ -1,18 +1,11 @@
 //! Native model-free probe regressions under the production headless policy.
-#![cfg(all(windows, feature = "test-probe"))]
-#![forbid(unsafe_code)]
 
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bonsai_tools::startup_cancel;
 use bonsai_windows_process::ProcessSpec;
 
-// Exercise the private implementation without exposing a production test API.
-#[path = "../src/runtime_probe.rs"]
-mod runtime_probe;
-
-type Result<T> = std::result::Result<T, String>;
+use super::{Result, probe as runtime_probe};
 
 fn make_spec(
     working_directory: &std::path::Path,

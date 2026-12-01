@@ -52,6 +52,11 @@ required-features = ["test-probe"]
 test = false
 doc = false
 
+[[test]]
+name = "native"
+path = "tests/native.rs"
+required-features = ["test-probe"]
+
 [dependencies]
 base64.workspace = true
 bonsai-artifacts.workspace = true
