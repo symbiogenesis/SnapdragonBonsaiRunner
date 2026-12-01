@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "e73b3b051655ddb33c3464bd2b518cab6a5d71da",
+  "sourceRevision": "e3de8c531dfd306d7cf7e3361b7e1c858a2dd867",
   "exclusions": [
     {
       "path": ".git",
@@ -298,7 +298,7 @@
     {
       "path": "tools/native-reference/pins.json",
       "bytes": 708,
-      "sha256": "9643a52f45a3ff3117d6768104a8d4262fb0d4ac217f077a49fe9a99faf774b1",
+      "sha256": "ea4395db5820d9e7db4dbc29fe60c566d62e834cdddde91306f8484a9f37f6bb",
       "family": "publisher-runtime"
     }
   ]
