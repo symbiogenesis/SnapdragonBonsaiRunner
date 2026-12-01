@@ -108,6 +108,172 @@ Keep the local hook for immediate feedback within its existing budget.
 The candidate path can contain deterministic rejections before they multiply
 across main pushes. New upstream yanks, advisories and hosted infrastructure
 failures can still occur after promotion.
+
+## Prevention design
+
+### Promote only checked source
+
+Keep the local [push guard](../../tools/ci/README.md#local-push-guard) fast and
+offline. Preserve its immutable outgoing-tip intake, trusted policy, per-ref
+checks and existing deadline. Use a pinned full-tree Markdown check when its
+inputs change, retain the startup and workflow guards, and report which
+target and feature contexts actually ran. Record unavailable local coverage
+for hosted admission. Keep staging refs usable before a hosted verdict exists.
+
+For main admission, stage the exact commit and validate it using an
+owner-dispatched hosted workflow pinned to a reviewed revision through a
+protected ref. Pass
+the candidate SHA and its expected main base separately from the workflow
+ref. This matters because the dispatch run identifies the workflow ref. Run
+candidate build and test code on disposable hosted runners with read-only
+repository permissions. Keep status-issuer credentials separate. A trusted
+issuer should verify the repository, workflow revision, run and attempt, the
+actual checkout, the reviewed main base, and all required job conclusions before
+posting a required status on the candidate commit. Missing, cancelled, stale
+or unexpectedly skipped jobs should block promotion. Apply the required
+status from its expected GitHub App and block force updates and deletion.
+Recheck the expected base under the main promotion lock before an ordinary
+fast-forward. Keep exact main-push release prerequisites.
+[GitHub ruleset options](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+
+Stage the verifier and test it before activating a main rule. Exercise a
+wrong or impersonated status, stale base, different checkout SHA, rerun,
+missing required job and an accepted candidate. Verify that an ordinary
+fast-forward advances main only to the checked commit. When check policy
+changes, validate the candidate with the reviewed policy and explicitly
+review and qualify the replacement policy before it issues verdicts.
+
+### Make platform boundaries explicit and check the actual Cargo consumers
+
+Move Windows APIs, imports and native state behind module-level `cfg` gates
+and use target-specific Cargo dependencies. Keep portable parsing, policy and
+serializable data in shared modules. For a platform-dependent operation with
+a shared caller, give each implementation the same narrow interface, including
+any explicitly supported unavailable result. Preserve wire fields across
+targets and scope test fixtures to the platform behavior they assert. These
+changes remove the need to keep independent `cfg` attributes in sync on a
+struct field, imports, initializer and call site. Start at the audited LoRA
+provisioning, DR-G2 capture, updater and Windows system-tool boundaries.
+For example, scope the DaisyRose GGUF envelope inspection as a unit, and
+split DR-G2's Windows process, storage and power orchestration from its shared
+request and evidence types. Give the LoRA adapter separate cfg-selected
+implementations so the Linux compiler sees the typed unavailable result and
+Windows keeps its streaming verifier and held handles.
+
+Derive candidate selection from the [existing Cargo impact planner](../../tools/ci/README.md#current-source-acceptance-contract),
+including reverse consumers, compiler inputs and relevant fixtures. Reuse
+the Foundation CPU-bundle `bonsai-tools --lib` test compile and its default
+features on native Linux ARM64. The Windows push cross-check's reduced
+`bonsai-ci` feature set is useful feedback and covers a different dependency
+graph. Include `bonsai-artifacts` and other consumer contexts selected by the
+plan. Compile both the ordinary library and test context with the same
+toolchain, target, features and warning policy as their hosted consumer.
+Unknown routing or changes to routing policy should select full validation.
+Qualify each selector with an actual failing Windows-only import on Linux,
+a feature-specific error and a changed fixture or build input. Retain owning
+native build and test verdicts for code generation, linking and behavior.
+
+### Keep the documentation easy to change safely
+
+Use stable, unique headings for sections that PLAN and other documents cite.
+Put model names and release versions in the section body when they are
+expected to change. Update every inbound link with a heading move or rename.
+Use bullets for independent cases and complete Markdown tables with a header
+and delimiter for comparisons. Keep structural rules `MD051` and `MD075`
+enabled under the existing [.rumdl.toml](../../.rumdl.toml) policy. Run the same
+pinned rumdl over the candidate tree when Markdown, policy or a linked path is
+removed, renamed or changed. A single edited-file pass misses inbound links
+in unchanged files. Exercise that exact case, a renamed non-Markdown target,
+and a table with a missing delimiter.
+
+Use code spans for private or test-only names in public Rust doc comments.
+Link to public items available in the documented target and feature context.
+Run affected packages through `cargo doc --locked --no-deps` with the owning
+target and feature flags and the workspace Rustdoc lints. Add a public-to-private
+link and a test-only link to negative coverage. Rustdoc checks those links
+independently of Clippy. [Rustdoc lint reference](https://doc.rust-lang.org/rustdoc/lints.html)
+
+### Remove duplicated inputs and verify caches at consumption
+
+The [Hexagon ledger validator](../../tools/bonsai/src/hexagon_policy/audit/ledgers.rs)
+already computes traffic and budget before comparing their checked-in JSON.
+Prefer deriving the current traffic, budget and resident reports in one Rust
+command from candidate inputs. Derive resident identities from the canonical
+generated bytes. Retain the original-operation ledger, independent fixtures
+and any snapshots with a named historical replay consumer. Until current
+snapshots can be retired, run read-only equality in dependency order and
+regenerate explicitly in the source change. Route original-operation and
+budget fixture paths as well as the generated files and source inputs. Check
+both a provenance-only source change and a genuine operation or payload change
+against independent expected totals. This makes source-digest updates part of
+derivation and preserves a check on accounting correctness.
+
+The [Rust toolchain action](../../.github/actions/rust-toolchain/action.yml)
+now fixes cache volume placement and repairs a hit missing the compiler. To
+remove archive restoration as a failure source, install the exact toolchain
+once per distinct request per hosted Windows job, reuse the verified in-job
+installation and keep downstream Cargo caches. If compiler archive savings
+justify retention, run the same probe against a restore and a fresh install.
+Check compiler and Cargo identity, target sysroot, required tools and a minimal
+compile to metadata. On an invalid restore, perform one clean pinned install
+in validated disposable runner storage and repeat the probe before exporting
+or saving. Exercise cold, complete, partial and false hits and prove owner
+toolchains remain outside this repair path.
+
+### Make fixtures and failure reporting match execution
+
+- Keep named release test selection in the Rust harness that owns the tests.
+  Validate external Cargo target names against Cargo metadata and require the
+  compiled test binary to list every externally selected case. A matching
+  test count of zero should fail. For CI timing, exercise the ordinary and
+  enabled paths through the adapter with the same typed argument parser and
+  defaults as the planner. Include effective Rust flags in build-reuse
+  identity and verify cold, warm and mismatched receipts.
+- Resolve one native Git executable for the whole recovery fixture, surface
+  the initial failure and test with two entries on PATH. Centralize capture
+  file sharing and process teardown policy at the Windows boundary. Keep the
+  racing-exit regression and positive descendant-cleanup evidence. Model an
+  absent optional path explicitly and use the same admission helper in
+  fixtures and production. Construct synthetic GGUF headers and padding with
+  the layout rules, with independent expected offsets and malformed controls.
+- Capture UI test starts, results and the executable's native exit status.
+  Use the compiled test binary from Cargo's artifact output and the existing
+  owned-process runner, with a verified test-event schema. Preserve a bounded
+  crash dump and matching executable and symbols on an access violation. Test
+  collection and teardown with a synthetic crash. Isolate the
+  failing case before changing Win32 ownership. If the stack identifies a
+  handle, callback or fixture lifetime defect, give acquisition, teardown
+  and message dispatch one owner and add a reproducer at that boundary.
+- In [mapped ASR loading](../../src/speech-asr/src/intake_decoder.rs), a
+  spawned worker's panic maps to `WorkerOutcome::Panicked`. A panic in the
+  caller worker or serial loader can still escape that conversion. Apply
+  one unwind boundary to every worker in unwind-enabled builds, preserving
+  abort ordering and joining peers before publishing any output. Select
+  fixture worker counts explicitly. The current two-party barrier can hang
+  when available parallelism is one. Use bounded handshakes to force caller
+  and peer failures and cancellation, including cancellation during a read.
+  Keep assertion text and stderr
+  even if the harness terminates early. The historical ASR failure lacks
+  the assertion needed to confirm which path caused it.
+
+### Check changing upstream state and serialize publication
+
+Reuse the three-lock audit from Source checks for candidate admission. Bind
+the workspace, standalone SDK reader and pinned distributed Prism lockfiles
+to the exact candidate. Report the fresh advisory and registry observations,
+and rerun stale observations before promotion. Keep the scheduled audit for
+advisories and yanks that become visible afterward. A fresh audit can prevent
+promotion with a known bad dependency at the time of the check.
+
+Use one owner-controlled main promotion path for ordinary updates and
+coordinated releases. A durable reservation should bind the release operation
+and prepared SHA before Runner's main advances to it. Stage other candidates
+while it is active, and release the reservation after publication verification
+or explicit recovery. Enforce the reservation at the path that can write
+main. A workflow concurrency group controls workflow runs and cannot prevent
+an ordinary Git push during a release. Exercise concurrent ordinary promotion,
+interrupted release and same-operation resume while preserving exact-source
+publication checks. [GitHub Actions concurrency](https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency)
 [GitHub required status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass)
 
 ### Run inventory
