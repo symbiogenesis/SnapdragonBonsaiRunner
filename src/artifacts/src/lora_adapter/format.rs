@@ -330,7 +330,10 @@ pub(super) struct ValidatedAdapterPlan {
     pub(super) padding_ranges: Vec<(u64, u64)>,
 }
 
-pub(super) fn parse_gguf_header<R: Read>(reader: R, file_len: u64) -> Result<ParsedHeader, ArtifactError> {
+pub(super) fn parse_gguf_header<R: Read>(
+    reader: R,
+    file_len: u64,
+) -> Result<ParsedHeader, ArtifactError> {
     let mut reader = BoundedReader::new(reader, file_len);
     let magic = reader.read_array::<4>()?;
     if &magic != GGUF_MAGIC {
@@ -607,7 +610,10 @@ pub(super) fn verify_stream_padding_zeros(
 }
 
 #[cfg(windows)]
-pub(super) fn scan_mapped_spans_finite(bytes: &[u8], spans: &[TensorSpan]) -> Result<(), ArtifactError> {
+pub(super) fn scan_mapped_spans_finite(
+    bytes: &[u8],
+    spans: &[TensorSpan],
+) -> Result<(), ArtifactError> {
     for span in spans {
         let start = usize::try_from(span.abs_start).map_err(|_| ArtifactError::Identity)?;
         let len = usize::try_from(span.byte_len).map_err(|_| ArtifactError::Identity)?;

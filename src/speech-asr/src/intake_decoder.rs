@@ -1049,12 +1049,10 @@ mod tests {
         use std::time::Duration;
 
         let panic_worker = || std::panic::resume_unwind(Box::new("simulated decoder worker panic"));
-        let serial = super::load_mapped_blocks_with_workers(
-            1,
-            1,
-            &mut || false,
-            |_| -> io::Result<usize> { panic_worker() },
-        );
+        let serial =
+            super::load_mapped_blocks_with_workers(1, 1, &mut || false, |_| -> io::Result<usize> {
+                panic_worker()
+            });
         assert_eq!(
             serial.err().map(|error| error.kind()),
             Some(io::ErrorKind::Other)

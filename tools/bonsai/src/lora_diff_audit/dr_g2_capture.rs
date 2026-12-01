@@ -2288,9 +2288,8 @@ mod tests {
 
     use super::{
         CandidateAdapterMeta, CapturePromptInput, CaptureZeroControlInput, ChatRequestControls,
-        DrG2CaptureConfig, build_chat_completion_payload,
-        detect_repetition_loop, resolve_capture_contract, run_capture_against_endpoints,
-        validate_capture_request,
+        DrG2CaptureConfig, build_chat_completion_payload, detect_repetition_loop,
+        resolve_capture_contract, run_capture_against_endpoints, validate_capture_request,
     };
     use crate::bounded_input::ScratchDir;
     use crate::lora_diff_audit::{Operation, Request, Scope, readiness::BaseModelProfile};

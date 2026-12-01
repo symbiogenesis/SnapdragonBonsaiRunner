@@ -231,8 +231,7 @@ fn rejects_policy_rank_nan_unpaired_and_alignment_violations()
         ),
     )?;
     assert_eq!(
-        verify_multi_rank_lora_gguf(&p, 4, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)
-            .err(),
+        verify_multi_rank_lora_gguf(&p, 4, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly).err(),
         Some(ArtifactError::Identity)
     );
 
@@ -507,12 +506,8 @@ fn mapped_single_pass_verifies_large_f16_and_f32_adapters_and_catches_tail_nan()
     assert!(u64::try_from(gguf.len())? >= bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES);
     fs::write(&path, &gguf)?;
     let expected_sha = hex::encode(bonsai_windows_credentials::Sha256::digest_bytes(&gguf)?);
-    let verified = verify_multi_rank_lora_gguf(
-        &path,
-        16,
-        64 * 1024 * 1024,
-        MultiRankEnvelope::NpuFriendly,
-    )?;
+    let verified =
+        verify_multi_rank_lora_gguf(&path, 16, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)?;
     assert_eq!(verified.sha256(), expected_sha);
     assert_eq!(verified.max_rank(), 1);
     assert_eq!(verified.target_count(), 2);
@@ -530,13 +525,8 @@ fn mapped_single_pass_verifies_large_f16_and_f32_adapters_and_catches_tail_nan()
     file.flush()?;
     drop(file);
     assert_eq!(
-        verify_multi_rank_lora_gguf(
-            &path,
-            16,
-            64 * 1024 * 1024,
-            MultiRankEnvelope::NpuFriendly
-        )
-        .err(),
+        verify_multi_rank_lora_gguf(&path, 16, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)
+            .err(),
         Some(ArtifactError::Identity)
     );
     Ok(())
@@ -568,13 +558,8 @@ fn rejects_trailing_bytes_gaps_nonzero_padding_overlap_and_tokenizer_metadata()
         let p = dir.0.join(name);
         fs::write(&p, bytes)?;
         assert_eq!(
-            verify_multi_rank_lora_gguf(
-                &p,
-                16,
-                64 * 1024 * 1024,
-                MultiRankEnvelope::NpuFriendly
-            )
-            .err(),
+            verify_multi_rank_lora_gguf(&p, 16, 64 * 1024 * 1024, MultiRankEnvelope::NpuFriendly)
+                .err(),
             Some(ArtifactError::Identity),
             "expected {name} to be rejected"
         );
@@ -986,7 +971,8 @@ fn verify_padding_zeros_covers_mapped_and_stream_paths_and_bounds()
     fs::write(&stream_path, &stream_bytes)?;
     let mut dirty_file = fs::File::open(&stream_path)?;
     assert_eq!(
-        super::format::verify_stream_padding_zeros(&mut dirty_file, &[(0, 100)], &mut scan_buf).err(),
+        super::format::verify_stream_padding_zeros(&mut dirty_file, &[(0, 100)], &mut scan_buf)
+            .err(),
         Some(ArtifactError::Identity)
     );
     drop(dirty_file);
@@ -1013,9 +999,7 @@ fn verify_padding_zeros_covers_mapped_and_stream_paths_and_bounds()
             },
         ],
     );
-    assert!(
-        u64::try_from(mapped_gguf.len())? >= bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES
-    );
+    assert!(u64::try_from(mapped_gguf.len())? >= bonsai_windows_credentials::MIN_MAPPED_HASH_BYTES);
     let mapped_path = dir.0.join("mapped-dirty-mid.gguf");
     fs::write(&mapped_path, &mapped_gguf)?;
     assert!(
@@ -1075,12 +1059,8 @@ fn streaming_format_checks_preserve_hash_geometry_and_zero_padding()
     let len = u64::try_from(gguf.len())?;
     fs::write(&path, &gguf)?;
     let mut file = fs::File::open(&path)?;
-    let (sha256, plan) = verify_locked_file_stream(
-        &mut file,
-        len,
-        16,
-        MultiRankEnvelope::NpuFriendly,
-    )?;
+    let (sha256, plan) =
+        verify_locked_file_stream(&mut file, len, 16, MultiRankEnvelope::NpuFriendly)?;
     assert_eq!(sha256, hex::encode(Sha256::digest(&gguf)));
     assert_eq!(plan.max_rank, 2);
     assert_eq!(plan.target_count, 1);

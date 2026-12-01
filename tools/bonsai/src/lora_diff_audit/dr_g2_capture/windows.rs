@@ -14,7 +14,8 @@ use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf};
 use super::{
     CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig, Request,
     bounded_utf8_preview, capture_against_endpoints_inner, compiled_orca_adapter_sha256,
-    effective_time_budget_seconds, load_supplement_inputs, server_arguments::build_server_arguments,
+    effective_time_budget_seconds, load_supplement_inputs,
+    server_arguments::build_server_arguments,
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
