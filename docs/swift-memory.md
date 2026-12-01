@@ -428,8 +428,9 @@ This is the original Swift/Orca screen. Use its producing revision to inspect
 the fixed contract and score retained captures. `qualification` operation
 `screen-plan` loads no model. The fourteen-process matrix had no demonstrated
 five-minute owner bound, and its capture rejected self-hosted/owner execution.
-Native `qualification` operation `screen-run` prepares verified external artifacts
-from `dataDirectory` and requires a credential-free hosted ARM64 Snapdragon target.
+On the producing revision, the `qualification` operation `screen-run` prepared
+verified external artifacts from `dataDirectory` and required a credential-free
+hosted ARM64 Snapdragon target. Current tooling rejects that capture operation.
 Its fixed workload is one creative prompt, both
 packings, adapter off/on at 1.3 and three interleaved repetitions: **12 timed 64-token
 prefixes plus two zero-scale controls**. All benchmark execution is CI-only.

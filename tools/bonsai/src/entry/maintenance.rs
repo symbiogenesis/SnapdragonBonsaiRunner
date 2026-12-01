@@ -40,11 +40,6 @@ fn needs_caller(command: &str, request: &Value) -> bool {
             | "native-qualification"
     ) || (command == "cpu-evaluation" && request["operation"] == "capture")
         || (command == "speech-evaluation" && request["operation"] == "session")
-        || (command == "qualification"
-            && matches!(
-                request["operation"].as_str(),
-                Some("run" | "screen-run" | "capture" | "screen-capture")
-            ))
 }
 
 fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {

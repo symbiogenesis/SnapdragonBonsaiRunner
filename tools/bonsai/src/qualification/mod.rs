@@ -5,9 +5,7 @@
 )]
 
 mod basis;
-mod capture;
 mod invocation;
-mod prepare;
 mod schema;
 mod score;
 mod screen;
@@ -386,11 +384,11 @@ pub fn run(request: Value) -> Result<Value> {
     if operation == "basis-direction" {
         return basis::check_direction(request);
     }
-    if matches!(operation.as_str(), "run" | "screen-run") {
-        return prepare::run(request, operation == "screen-run");
-    }
-    if operation == "capture" {
-        return capture::run(request);
+    if matches!(
+        operation.as_str(),
+        "run" | "capture" | "screen-run" | "screen-capture"
+    ) {
+        return Err("Original Swift/Orca capture is retired. Use the producing revision to inspect capture, or use file-score and screen-file-score for retained evidence.".into());
     }
     if operation.starts_with("screen-") {
         return screen::run(&operation, request);
@@ -458,10 +456,6 @@ pub fn run(request: Value) -> Result<Value> {
 }
 
 fn read_json(path: &Path) -> Result<Value> {
-    read_json_with_limit(path, JSON_LIMIT)
-}
-
-fn read_json_with_limit(path: &Path, limit: u64) -> Result<Value> {
     let path = validate_path(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -472,15 +466,15 @@ fn read_json_with_limit(path: &Path, limit: u64) -> Result<Value> {
     }
     let file: File = options.open(path).map_err(|error| error.to_string())?;
     require(
-        file.metadata().map_err(|error| error.to_string())?.len() <= limit,
+        file.metadata().map_err(|error| error.to_string())?.len() <= JSON_LIMIT,
         "Qualification JSON exceeds its bounded input size.",
     )?;
     let mut bytes = Vec::new();
-    file.take(limit + 1)
+    file.take(JSON_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     require(
-        u64::try_from(bytes.len()).map_err(|error| error.to_string())? <= limit,
+        u64::try_from(bytes.len()).map_err(|error| error.to_string())? <= JSON_LIMIT,
         "Qualification JSON exceeds its bounded input size.",
     )?;
     let text = decode_text(bytes)?;

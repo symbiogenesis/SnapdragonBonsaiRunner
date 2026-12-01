@@ -1,6 +1,5 @@
 //! Small representation decision screen; it never qualifies or promotes a profile.
 
-mod capture;
 mod conditions;
 mod score;
 #[cfg(test)]
@@ -103,7 +102,6 @@ fn object<'a>(value: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>>
 pub(super) fn run(operation: &str, mut request: Map<String, Value>) -> Result<Value> {
     let result = match operation {
         "screen-plan" => plan()?,
-        "screen-capture" => return capture::run(request),
         "screen-score" => {
             let evidence: Value = take(&mut request, "evidence")?;
             let review: Option<Value> = take(&mut request, "review")?;
