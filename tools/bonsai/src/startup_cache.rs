@@ -730,6 +730,23 @@ fn build_configurations(
     Ok((configs, true))
 }
 
+fn cargo_config_supports_reuse(config: &toml::Table) -> bool {
+    config.iter().all(|(key, value)| {
+        !matches!(
+            key.as_str(),
+            "paths"
+                | "path"
+                | "directory"
+                | "local-registry"
+                | "replace-with"
+                | "rustc"
+                | "rustc-wrapper"
+                | "rustc-workspace-wrapper"
+                | "linker"
+        ) && value.as_table().is_none_or(cargo_config_supports_reuse)
+    })
+}
+
 pub(crate) fn fingerprint(
     repository: &Path,
     working: &Path,
@@ -844,19 +861,10 @@ fn fingerprint_with(
         };
         hash_length_prefixed_bytes(&mut hash, config_name.as_bytes())?;
         hash_length_prefixed_bytes(&mut hash, content.as_bytes())?;
-        for key in [
-            "paths",
-            "path",
-            "directory",
-            "local-registry",
-            "replace-with",
-            "rustc",
-            "rustc-wrapper",
-            "rustc-workspace-wrapper",
-            "linker",
-        ] {
-            supported &= assignments(&content, key).is_empty();
-        }
+        // Rustflags can contain `linker=...`, which is part of the hashed
+        // configuration text and distinct from a Cargo linker override.
+        supported &= toml::from_str::<toml::Table>(&content)
+            .is_ok_and(|config| cargo_config_supports_reuse(&config));
     }
     if supported {
         Ok(Some(hash.finalize_hex()?))
@@ -1135,6 +1143,20 @@ mod tests {
         fs::remove_file(repo.join("src/new.rs")).map_err(|error| error.to_string())?;
         assert_eq!(changed, fingerprint_with(&repo, &scratch, "test", &env)?);
         fs::create_dir(repo.join(".cargo")).map_err(|error| error.to_string())?;
+        fs::write(
+            repo.join(".cargo/config.toml"),
+            include_str!("../../../.cargo/config.toml"),
+        )
+        .map_err(|error| error.to_string())?;
+        let with_config = fingerprint_with(&repo, &scratch, "test", &env)?;
+        assert!(with_config.is_some());
+        assert_ne!(changed, with_config);
+        fs::write(
+            repo.join(".cargo/config.toml"),
+            "[target.aarch64-pc-windows-msvc]\n\"linker\" = 'C:/external/link.exe'\n",
+        )
+        .map_err(|error| error.to_string())?;
+        assert!(fingerprint_with(&repo, &scratch, "test", &env)?.is_none());
         fs::write(
             repo.join(".cargo/config.toml"),
             "[patch.crates-io]\nexample = { path = 'C:/external' }\n",
