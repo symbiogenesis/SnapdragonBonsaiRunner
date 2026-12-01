@@ -28,7 +28,7 @@ use std::{
 use fearless_simd::{Level, dispatch, f32x4, i32x4, prelude::*};
 
 use crate::{
-    numerics::{axpy_simd, f32_dot_simd, usize_to_f32},
+    numerics::{axpy_pair_simd, axpy_simd, f32_dot_pair_simd, f32_dot_simd, usize_to_f32},
     sampling,
 };
 
@@ -5017,6 +5017,52 @@ enum AttnOutputTarget<'a, 'b> {
     Band(&'a mut bonsai_windows_process::quant_kernels::RowMajorBand<'b>),
 }
 
+// Consume the same causal prefix for both query heads while their scores,
+// softmax and output reductions remain independent.
+fn attend_f32_pair<S: Simd>(
+    simd: S,
+    queries: &[f32],
+    keys: &[f32],
+    values: &[f32],
+    scale: f32,
+    scores: &mut [f32],
+    output: &mut [f32],
+) {
+    let head_dim = queries.len() / 2;
+    let (q0, q1) = queries.split_at(head_dim);
+    let (scores0, scores1) = scores.split_at_mut(scores.len() / 2);
+    let mut maxima = [f32::NEG_INFINITY; 2];
+    for ((score0, score1), key) in scores0
+        .iter_mut()
+        .zip(scores1.iter_mut())
+        .zip(keys.chunks_exact(head_dim))
+    {
+        let dots = f32_dot_pair_simd(simd, [q0, q1], key);
+        *score0 = dots[0] * scale;
+        *score1 = dots[1] * scale;
+        for (max, score) in maxima.iter_mut().zip([*score0, *score1]) {
+            if score > *max {
+                *max = score;
+            }
+        }
+    }
+    let inv0 = softmax_row_simd(simd, scores0, maxima[0]);
+    let inv1 = softmax_row_simd(simd, scores1, maxima[1]);
+    let (out0, out1) = output.split_at_mut(head_dim);
+    for ((&s0, &s1), value) in scores0
+        .iter()
+        .zip(scores1.iter())
+        .zip(values.chunks_exact(head_dim))
+    {
+        axpy_pair_simd(
+            simd,
+            [s0 * inv0, s1 * inv1],
+            value,
+            [&mut *out0, &mut *out1],
+        );
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Attends a contiguous range of query tokens for one pre-widened F32 KV head."
@@ -5069,6 +5115,23 @@ fn attend_kv_head_range_f32(
                     None => group_buf,
                 };
                 out_group.fill(0.0);
+                if gqa_ratio == 2 {
+                    let q_start = qh_base * head_dim;
+                    let kv_end = total_seq_t * head_dim;
+                    attend_f32_pair(
+                        simd,
+                        &q_tok[q_start..q_start + group_width],
+                        &k_head[..kv_end],
+                        &v_head[..kv_end],
+                        scale,
+                        &mut scores[..2 * total_seq_t],
+                        out_group,
+                    );
+                    if let Some(band) = band_opt.as_deref_mut() {
+                        let _ = band.write_token_slice_biased(t, 0, out_group, None);
+                    }
+                    continue;
+                }
                 let mut max_scores = [f32::NEG_INFINITY; 8];
                 for s_pos in 0..total_seq_t {
                     let k_vec = &k_head[s_pos * head_dim..(s_pos + 1) * head_dim];
@@ -7265,7 +7328,8 @@ mod tests {
         let level = super::Level::new();
         let head_dim = 64_usize;
         for (initial_seq, seq_len, num_kv_heads, gqa_ratio) in [
-            (0_usize, 5_usize, 4_usize, 2_usize),
+            (0_usize, 2_usize, 4_usize, 2_usize),
+            (0, 5, 4, 2),
             (31, 9, 2, 4),
             (64, 6, 1, 2),
             (15, 11, 2, 12),

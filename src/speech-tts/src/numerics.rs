@@ -45,14 +45,59 @@ pub(super) fn f32_dot_simd<S: Simd>(simd: S, a: &[f32], b: &[f32]) -> f32 {
         let bv = f32x4::from_slice(simd, bc);
         acc0 = av.mul_add(bv, acc0);
     }
-    let sum_v = acc0 + acc1;
-    let mut lanes = [0.0_f32; 4];
-    sum_v.store_slice(&mut lanes);
-    let mut total = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
+    let mut total = reduce_dot_lanes(acc0 + acc1);
     for (&av, &bv) in a_tail.iter().zip(b_tail.iter()) {
         total = av.mul_add(bv, total);
     }
     total
+}
+
+#[inline]
+fn reduce_dot_lanes<S: Simd>(sum: f32x4<S>) -> f32 {
+    let mut lanes = [0.0_f32; 4];
+    sum.store_slice(&mut lanes);
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "The attention dispatch supplies the SIMD target features."
+)]
+#[inline(always)]
+pub(super) fn f32_dot_pair_simd<S: Simd>(simd: S, q: [&[f32]; 2], k: &[f32]) -> [f32; 2] {
+    let (q0_chunks, q0_tail) = q[0].as_chunks::<8>();
+    let (q1_chunks, q1_tail) = q[1].as_chunks::<8>();
+    let (k_chunks, k_tail) = k.as_chunks::<8>();
+    let zero = f32x4::splat(simd, 0.0);
+    let mut first = [zero; 2];
+    let mut second = [zero; 2];
+    for ((q0, q1), key) in q0_chunks.iter().zip(q1_chunks).zip(k_chunks) {
+        let k0 = f32x4::from_slice(simd, &key[..4]);
+        let k1 = f32x4::from_slice(simd, &key[4..]);
+        first[0] = f32x4::from_slice(simd, &q0[..4]).mul_add(k0, first[0]);
+        first[1] = f32x4::from_slice(simd, &q1[..4]).mul_add(k0, first[1]);
+        second[0] = f32x4::from_slice(simd, &q0[4..]).mul_add(k1, second[0]);
+        second[1] = f32x4::from_slice(simd, &q1[4..]).mul_add(k1, second[1]);
+    }
+    let (q0_vector, q0_tail) = q0_tail.as_chunks::<4>();
+    let (q1_vector, q1_tail) = q1_tail.as_chunks::<4>();
+    let (k_vector, k_tail) = k_tail.as_chunks::<4>();
+    if let (Some(q0), Some(q1), Some(key)) =
+        (q0_vector.first(), q1_vector.first(), k_vector.first())
+    {
+        let key = f32x4::from_slice(simd, key);
+        first[0] = f32x4::from_slice(simd, q0).mul_add(key, first[0]);
+        first[1] = f32x4::from_slice(simd, q1).mul_add(key, first[1]);
+    }
+    let mut totals = [
+        reduce_dot_lanes(first[0] + second[0]),
+        reduce_dot_lanes(first[1] + second[1]),
+    ];
+    for ((&q0, &q1), &key) in q0_tail.iter().zip(q1_tail).zip(k_tail) {
+        totals[0] = q0.mul_add(key, totals[0]);
+        totals[1] = q1.mul_add(key, totals[1]);
+    }
+    totals
 }
 
 #[expect(
@@ -74,9 +119,33 @@ pub(super) fn axpy_simd<S: Simd>(simd: S, scale: f32, x: &[f32], dst: &mut [f32]
     }
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "The attention dispatch supplies the SIMD target features."
+)]
+#[inline(always)]
+pub(super) fn axpy_pair_simd<S: Simd>(simd: S, scales: [f32; 2], x: &[f32], dst: [&mut [f32]; 2]) {
+    let [dst0, dst1] = dst;
+    let [w0, w1] = scales.map(|w| f32x4::splat(simd, w));
+    let (x_chunks, x_tail) = x.as_chunks::<4>();
+    let (dst0_chunks, dst0_tail) = dst0.as_chunks_mut::<4>();
+    let (dst1_chunks, dst1_tail) = dst1.as_chunks_mut::<4>();
+    for ((x, dst0), dst1) in x_chunks.iter().zip(dst0_chunks).zip(dst1_chunks) {
+        let x = f32x4::from_slice(simd, x);
+        w0.mul_add(x, f32x4::from_slice(simd, dst0))
+            .store_slice(dst0);
+        w1.mul_add(x, f32x4::from_slice(simd, dst1))
+            .store_slice(dst1);
+    }
+    for ((&x, dst0), dst1) in x_tail.iter().zip(dst0_tail).zip(dst1_tail) {
+        *dst0 = scales[0].mul_add(x, *dst0);
+        *dst1 = scales[1].mul_add(x, *dst1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{axpy_simd, f32_dot_simd};
+    use super::{axpy_pair_simd, axpy_simd, f32_dot_pair_simd, f32_dot_simd};
     use fearless_simd::{Level, dispatch};
 
     #[test]
@@ -128,5 +197,37 @@ mod tests {
         let mut output = [-1.0; 5];
         dispatch!(level, simd => axpy_simd(simd, scale, &input, &mut output));
         assert_eq!(output.map(f32::to_bits), [0xa880_0000; 5]);
+    }
+
+    #[test]
+    fn paired_attention_keeps_independent_dot_and_value_bits() {
+        let level = Level::new();
+        let q0 = std::array::from_fn::<_, 129, _>(|i| {
+            [16_777_216.0, -0.0, 1.0, -1.0, -16_777_216.0][i % 5]
+        });
+        let q1 = std::array::from_fn::<_, 129, _>(|i| {
+            [0.25, f32::from_bits(0x3f80_0001), -2.0, 4.0][i % 4]
+        });
+        let key =
+            std::array::from_fn::<_, 129, _>(|i| [1.0, -2.0, f32::from_bits(0x3f7f_fffe)][i % 3]);
+        dispatch!(level, simd => {
+            for width in [0, 1, 3, 4, 5, 7, 8, 9, 12, 13, 128, 129] {
+                let queries = [&q0[..width], &q1[..width]];
+                let key = &key[..width];
+                let want = queries.map(|q| f32_dot_simd(simd, q, key).to_bits());
+                assert_eq!(f32_dot_pair_simd(simd, queries, key).map(f32::to_bits), want);
+
+                let weights = [f32::from_bits(0x3f80_0001), -0.75];
+                let mut want0 = [-1.0; 129];
+                let mut want1 = [0.25; 129];
+                let mut got0 = want0;
+                let mut got1 = want1;
+                axpy_simd(simd, weights[0], key, &mut want0[..width]);
+                axpy_simd(simd, weights[1], key, &mut want1[..width]);
+                axpy_pair_simd(simd, weights, key, [&mut got0[..width], &mut got1[..width]]);
+                assert_eq!(got0.map(f32::to_bits), want0.map(f32::to_bits));
+                assert_eq!(got1.map(f32::to_bits), want1.map(f32::to_bits));
+            }
+        });
     }
 }
