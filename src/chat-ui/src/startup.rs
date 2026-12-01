@@ -3,8 +3,9 @@
     clippy::redundant_pub_crate,
     reason = "Keep the private preparation worker visible only within the native application."
 )]
+use crate::tool_capture;
 use bonsai_cpu_policy::chat_startup::{PreparedOutput, PreparedResponse};
-use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
+use bonsai_windows_process::ToolProcessSpec;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -23,6 +24,7 @@ mod progress;
 pub(crate) use progress::{Activity as SetupActivity, Kind as SetupKind, Status as SetupStatus};
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
+const OUTPUT_EXCEEDED: &str = "Native startup output exceeded its bound.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preparation {
@@ -155,11 +157,7 @@ struct Prepared {
 }
 
 fn bounded_text(path: &Path) -> io::Result<String> {
-    crate::bounded_file::text(
-        path,
-        MAX_OUTPUT,
-        "Native startup output exceeded its bound.",
-    )
+    crate::bounded_file::text(path, MAX_OUTPUT, OUTPUT_EXCEEDED)
 }
 
 fn configuration(output: &str) -> io::Result<crate::client::Config> {
@@ -347,64 +345,41 @@ fn capture(
     background: bool,
     progress: Option<(&Request, &progress::Shared)>,
 ) -> io::Result<String> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Native startup was cancelled.",
-        ));
-    }
+    const POLL: Duration = Duration::from_millis(20);
+    let cancellation =
+        || io::Error::new(io::ErrorKind::Interrupted, "Native startup was cancelled.");
+    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "Native startup timed out.");
     // Speech setup can compile native libraries while Swift verifies/loads.
     // Lower its complete owned Job's CPU priority so compiler descendants also
     // yield to model startup and text requests on smaller Snapdragon systems.
-    let child = if background {
-        OwnedProcess::start_background_tool(spec)?
-    } else {
-        OwnedProcess::start_tool(spec)?
-    };
+    let child = tool_capture::start(spec, background, cancelled, cancellation)?;
     let started = Instant::now();
     let mut observed = Instant::now();
-    let outcome = (|| loop {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Native startup was cancelled.",
-            ));
-        }
-        if fs::metadata(&spec.stdout)?.len() > MAX_OUTPUT
-            || fs::metadata(&spec.stderr)?.len() > MAX_OUTPUT
-        {
-            return Err(io::Error::other(
-                "Native startup output exceeded its bound.",
-            ));
-        }
-        let wait = if deadline.is_zero() {
-            Duration::from_millis(20)
-        } else {
-            let remaining = deadline.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Native startup timed out.",
-                ));
+    let outcome = tool_capture::poll(
+        &child,
+        cancelled,
+        cancellation,
+        || {
+            tool_capture::check_output(spec, MAX_OUTPUT, OUTPUT_EXCEEDED)?;
+            if deadline.is_zero() {
+                Ok(POLL)
+            } else {
+                Ok(POLL.min(tool_capture::remaining(started, deadline, timed_out)?))
             }
-            remaining.min(Duration::from_millis(20))
-        };
-        if let Some(status) = child.wait_for_exit(wait)? {
-            break Ok(status);
-        }
-        if observed.elapsed() >= Duration::from_millis(250) {
-            if let Some((request, progress)) = progress {
-                progress.observe(&request.working, &request.data);
+        },
+        || {
+            if observed.elapsed() >= Duration::from_millis(250) {
+                if let Some((request, progress)) = progress {
+                    progress.observe(&request.working, &request.data);
+                }
+                observed = Instant::now();
             }
-            observed = Instant::now();
-        }
-        if !deadline.is_zero() && started.elapsed() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Native startup timed out.",
-            ));
-        }
-    })();
+            if !deadline.is_zero() && started.elapsed() >= deadline {
+                return Err(timed_out());
+            }
+            Ok(())
+        },
+    );
     let status = finish_capture(outcome, || child.stop(Duration::from_secs(10)))?;
     if status != 0 {
         return Err(preparation_failure(

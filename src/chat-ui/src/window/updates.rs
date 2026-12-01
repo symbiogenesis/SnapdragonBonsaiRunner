@@ -1,10 +1,10 @@
 //! Cancellable installed-app updates through the trusted native maintenance tool.
 
+use crate::tool_capture;
 use bonsai_windows_credentials::PrivateDirectory;
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 use eframe::egui;
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -19,7 +19,9 @@ use std::{
 
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_mins(15);
+const CLEANUP_ALLOWANCE: Duration = Duration::from_secs(3);
 const MAX_OUTPUT: u64 = 64 * 1024;
+const OUTPUT_EXCEEDED: &str = "Update tool output exceeded its limit.";
 const MAX_PROGRESS: u64 = 4 * 1024;
 
 #[derive(Clone)]
@@ -202,7 +204,7 @@ fn verified_response(
 }
 
 fn bounded_text(path: &Path) -> io::Result<String> {
-    crate::bounded_file::text(path, MAX_OUTPUT, "Update tool output exceeded its limit.")
+    crate::bounded_file::text(path, MAX_OUTPUT, OUTPUT_EXCEEDED)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -232,14 +234,16 @@ fn format_mib(bytes: u64) -> String {
 
 struct UpdateScratch {
     directory: Option<PrivateDirectory>,
-    can_cleanup: Cell<bool>,
+    child: Option<OwnedProcess>,
+    can_cleanup: bool,
 }
 
 impl UpdateScratch {
     fn create() -> io::Result<Self> {
         Ok(Self {
             directory: Some(PrivateDirectory::create(&std::env::temp_dir())?),
-            can_cleanup: Cell::new(true),
+            child: None,
+            can_cleanup: true,
         })
     }
 
@@ -250,12 +254,23 @@ impl UpdateScratch {
             .ok_or_else(|| io::Error::other("Update scratch directory already released."))
     }
 
-    fn set_cleanup_allowed(&self, allowed: bool) {
-        self.can_cleanup.set(allowed);
+    fn supervise(&mut self, child: OwnedProcess) -> &OwnedProcess {
+        self.can_cleanup = false;
+        self.child.insert(child)
+    }
+
+    fn stop(&mut self, timeout: Duration) -> io::Result<()> {
+        if let Some(child) = self.child.take() {
+            // Consume the owner once even on failure. Only a confirmed stop
+            // permits removing diagnostics or any remaining request files.
+            child.stop(timeout)?;
+            self.can_cleanup = true;
+        }
+        Ok(())
     }
 
     fn cleanup(&mut self) {
-        if !self.can_cleanup.get() {
+        if !self.can_cleanup {
             return;
         }
         let Some(directory) = self.directory.take() else {
@@ -275,6 +290,7 @@ impl UpdateScratch {
 
 impl Drop for UpdateScratch {
     fn drop(&mut self) {
+        let _stopped = self.stop(CLEANUP_ALLOWANCE);
         self.cleanup();
     }
 }
@@ -302,49 +318,6 @@ fn cleanup_unconfirmed(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|source| source.is::<UnconfirmedCleanup>())
-}
-
-struct Process<'a> {
-    inner: Option<OwnedProcess>,
-    scratch: &'a UpdateScratch,
-}
-
-impl<'a> Process<'a> {
-    fn new(inner: OwnedProcess, scratch: &'a UpdateScratch) -> Self {
-        scratch.set_cleanup_allowed(false);
-        Self {
-            inner: Some(inner),
-            scratch,
-        }
-    }
-
-    fn wait_for_exit(&self, timeout: Duration) -> io::Result<Option<u32>> {
-        self.inner
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Update process already stopped."))?
-            .wait_for_exit(timeout)
-    }
-
-    fn stop(&mut self, timeout: Duration) -> io::Result<()> {
-        let Some(process) = self.inner.take() else {
-            return Ok(());
-        };
-        let result = process.stop(timeout);
-        if result.is_ok() {
-            self.scratch.set_cleanup_allowed(true);
-        }
-        result
-    }
-}
-
-impl Drop for Process<'_> {
-    fn drop(&mut self) {
-        if let Some(process) = self.inner.take()
-            && process.stop(Duration::from_secs(3)).is_ok()
-        {
-            self.scratch.set_cleanup_allowed(true);
-        }
-    }
 }
 
 fn update_request(
@@ -400,7 +373,7 @@ fn execute(
     repaint: Option<&egui::Context>,
     cancelled: &AtomicBool,
 ) -> io::Result<Response> {
-    let scratch = UpdateScratch::create()?;
+    let mut scratch = UpdateScratch::create()?;
     let directory_path = scratch.path()?.to_owned();
     let progress_path =
         (operation == Operation::Download).then(|| directory_path.join("progress.json"));
@@ -430,57 +403,42 @@ fn execute(
         stderr: directory_path.join("stderr.txt"),
         environment: BTreeMap::new(),
     };
-    if cancelled.load(Ordering::Acquire) {
-        return Err(io::Error::other("Update operation cancelled."));
-    }
-    let started_process = match if background {
-        OwnedProcess::start_background_tool(&spec)
-    } else {
-        OwnedProcess::start_tool(&spec)
-    } {
-        Ok(process) => process,
-        Err(error) => {
+    let cancellation = || io::Error::other("Update operation cancelled.");
+    let started_process =
+        tool_capture::start(&spec, background, cancelled, cancellation).map_err(|error| {
             if bonsai_windows_process::process_start_cleanup_unconfirmed(&error) {
-                scratch.set_cleanup_allowed(false);
-                return Err(unconfirmed_cleanup(format!(
-                    "Close Swift before trying another update. {error}"
-                )));
+                scratch.can_cleanup = false;
+                unconfirmed_cleanup(format!("Close Swift before trying another update. {error}"))
+            } else {
+                error
             }
-            return Err(error);
-        }
-    };
-    let mut child = Process::new(started_process, &scratch);
+        })?;
+    let child = scratch.supervise(started_process);
     let started = Instant::now();
-    let outcome = (|| loop {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::other("Update operation cancelled."));
-        }
-        let Some(remaining) = operation.deadline().checked_sub(started.elapsed()) else {
-            return Err(io::Error::other("The update operation timed out."));
-        };
-        if remaining.is_zero() {
-            return Err(io::Error::other("The update operation timed out."));
-        }
-        if fs::metadata(&spec.stdout)?.len() > MAX_OUTPUT
-            || fs::metadata(&spec.stderr)?.len() > MAX_OUTPUT
-        {
-            return Err(io::Error::other("Update tool output exceeded its limit."));
-        }
-        if let Some(progress_file) = &progress_path
-            && let Some(latest) = bounded_progress(progress_file)
-            && let Ok(mut guard) = progress.lock()
-            && guard.as_ref() != Some(&latest)
-        {
-            *guard = Some(latest);
-            if let Some(ctx) = repaint {
-                ctx.request_repaint();
+    let outcome = tool_capture::poll(
+        child,
+        cancelled,
+        cancellation,
+        || {
+            let remaining = tool_capture::remaining(started, operation.deadline(), || {
+                io::Error::other("The update operation timed out.")
+            })?;
+            tool_capture::check_output(&spec, MAX_OUTPUT, OUTPUT_EXCEEDED)?;
+            if let Some(progress_file) = &progress_path
+                && let Some(latest) = bounded_progress(progress_file)
+                && let Ok(mut guard) = progress.lock()
+                && guard.as_ref() != Some(&latest)
+            {
+                *guard = Some(latest);
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
             }
-        }
-        if let Some(code) = child.wait_for_exit(remaining.min(Duration::from_millis(250)))? {
-            break Ok(code);
-        }
-    })();
-    child.stop(Duration::from_secs(3)).map_err(|error| {
+            Ok(remaining.min(Duration::from_millis(250)))
+        },
+        || Ok(()),
+    );
+    scratch.stop(CLEANUP_ALLOWANCE).map_err(|error| {
         unconfirmed_cleanup(format!("Close Swift before trying another update. {error}"))
     })?;
     let code = outcome?;
@@ -2465,10 +2423,10 @@ mod tests {
         drop(scratch);
         assert!(!path.exists());
 
-        let retained = UpdateScratch::create()?;
+        let mut retained = UpdateScratch::create()?;
         let retained_path = retained.path()?.to_owned();
         fs::write(retained_path.join("request.json"), b"{}")?;
-        retained.set_cleanup_allowed(false);
+        retained.can_cleanup = false;
         drop(retained);
         assert!(retained_path.exists());
         fs::remove_file(retained_path.join("request.json"))?;
@@ -2483,7 +2441,7 @@ mod tests {
         assert!(partial_only.path().is_err());
         partial_only.cleanup();
 
-        // Process::stop idempotency and wait_for_exit rejection after stop.
+        // A stop consumes the process and leaves no second cleanup attempt.
         let tool_spec = ToolProcessSpec {
             executable: PathBuf::from(r"C:\Windows\System32\where.exe"),
             arguments: vec!["where.exe".into()],
@@ -2493,13 +2451,12 @@ mod tests {
             environment: BTreeMap::new(),
         };
         if let Ok(owned) = OwnedProcess::start_tool(&tool_spec) {
-            let owned_scratch = UpdateScratch::create()?;
+            let mut owned_scratch = UpdateScratch::create()?;
             let owned_path = owned_scratch.path()?.to_owned();
-            let mut proc_guard = Process::new(owned, &owned_scratch);
-            proc_guard.stop(Duration::from_secs(2))?;
-            proc_guard.stop(Duration::from_secs(2))?;
-            assert!(proc_guard.wait_for_exit(Duration::from_millis(10)).is_err());
-            drop(proc_guard);
+            owned_scratch.supervise(owned);
+            owned_scratch.stop(Duration::from_secs(2))?;
+            owned_scratch.stop(Duration::from_secs(2))?;
+            assert!(owned_scratch.child.is_none());
             drop(owned_scratch);
             assert!(!owned_path.exists());
         }
