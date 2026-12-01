@@ -53,28 +53,29 @@ streaming history/overlap ownership. `--threads 1` retains serial execution.
 
 Within each utterance, CodePredictor retains its per-layer KV buffer capacities
 across acoustic frames. Each frame still begins with empty keys/values and position
-zero; completion, admission failure, cancellation, numerical failure and unwinding
-clear the logical state through one scoped guard. The workspace is released at
-the end of the utterance and preserves no generated codes or continuation across
-requests. Allocation-identity/reset and fresh-frame replay controls establish this
-ownership change; actual-model latency attribution and the observed regression
-remain unqualified until matched-power measurements run.
+zero. Completion, admission failure, cancellation, numerical failure and unwinding
+clear the logical state through one scoped guard. The selected Base Talker can
+retain the empty workspace between warm utterances. Allocation identity, reset
+and fresh-frame replay controls cover ownership. Matched-power measurements
+remain necessary for actual-model latency attribution and the observed regression.
 
-Talker and CodePredictor also share one utterance-owned decoder workspace across
-layers, prompt positions and acoustic frames. Nine vectors retain only temporary
-norm, Q/K/V, attention/score, projection and gate/up storage. Every consumer
-overwrites its inputs before reading them; the gate becomes the SwiGLU output
+Talker and CodePredictor share one decoder workspace across layers, prompt
+positions and acoustic frames. Ten vectors retain temporary norm, Q/K/V,
+attention/score, projection, residual and gate/up storage. Every consumer
+overwrites its inputs before reading them. The gate becomes the SwiGLU output
 in place, and O/down projections share one buffer. Predictor frame guards clear
-all temporary lengths on return, cancellation and unwind, and utterance teardown
-releases their capacities. This removes twelve temporary allocation sites per
-decoder step after the required capacities are available; output, RoPE and any
-ternary-fold allocations remain separate.
+temporary lengths on return, cancellation and unwind. The workspace returns to
+the Talker on success or a returned error. Design teardown and dropping the
+selected Base Talker release their respective capacities. Reuse removes twelve
+temporary allocation sites per decoder step after capacity is available. Output,
+RoPE and ternary-fold allocations have their own lifetimes.
 
-For maximum observed hidden/query/KV/FFN widths `H/Q/K/I` and sequence length `S`,
-the nine vectors request at most `4 * (2H + 2Q + 2K + 2I + S)` payload bytes,
-plus vector headers and allocator overhead. Maxima apply across both models,
-so a shorter predictor frame retains the preceding Talker score capacity.
-Capacities persist during codec callbacks, which changes allocation overlap.
+For single-row decode with hidden/query/KV/FFN widths `H/Q/K/I` and history
+length `S`, the temporary vector lengths total `4 * (3H + 2Q + 2K + 2I + S)`
+payload bytes. Tiled prefill widens the batched buffers. Measure the sum of each
+vector's capacity in bytes after prefill, at codec delivery and after warm
+generation to account for growth and retained overlap. A short predictor frame
+can retain the preceding Talker's larger scores buffer.
 One returned hidden vector is additional, as are existing KV, folded inputs,
 sampler and prefix-cache storage. Literal output/cache bits, poisoned scratch,
 changing widths, allocation identity and late-failure recovery provide focused

@@ -744,12 +744,13 @@ commands and evidence required to close them.
   matching alone establishes neither voice quality nor intelligibility.
 - [ ] Qualify chat, warm TTS and overlap: idle/active/ASR monitoring, 30-second
   leases, Stop/wake, shared threads, memory, heat and comfort.
-- [ ] Qualify shared utterance-owned Talker/CodePredictor decoder scratch:
-  owning-lane strict Release analysis/linking; literal outputs, poisoned storage,
-  width changes, allocation identity and late-failure recovery; packed Q8/Q4,
-  adapter/model parity, cancellation and unwind. Measure retained cross-model
-  capacities and codec-callback overlap with complete X1/X2 request latency and
-  process resources under the [speech storage contract](docs/streaming-resources.md#native-speech-generation-and-streaming).
+- [ ] Qualify shared Talker/CodePredictor decoder scratch. Run strict Release
+  analysis/linking in the owning lane. Cover literal outputs, poisoned storage,
+  width changes, allocation identity, late-failure recovery, packed Q8/Q4,
+  adapter/model parity, cancellation and unwind. Measure capacity across model
+  widths, codec callbacks and warm utterance boundaries with complete X1/X2
+  request latency and process resources under the
+  [speech storage contract](docs/streaming-resources.md#native-speech-generation-and-streaming).
   Local `cargo +nightly-2026-11-12 clippy --locked --offline --release -p bonsai-speech-tts --all-targets --all-features -- -D warnings`
   and the three named workspace unit tests passed locally on Windows ARM64;
   complete workspace/CI acceptance remains pending.
