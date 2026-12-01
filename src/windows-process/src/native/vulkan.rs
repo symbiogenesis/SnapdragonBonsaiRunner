@@ -1,6 +1,6 @@
 //! Bounded read-only Vulkan queries. The caller owns the driver-call deadline.
 
-use std::ffi::{CStr, FromBytesUntilNulError, OsString};
+use std::ffi::{CStr, FromBytesUntilNulError, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
 use std::path::PathBuf;
@@ -14,7 +14,8 @@ use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
 use super::library::SystemLibrary;
 use crate::{
     VulkanAdapter, VulkanComputeLimits, VulkanCooperativeMatrixShape, VulkanInstanceModules,
-    VulkanInventory, VulkanModuleFileCandidate, VulkanQueryFailure, WindowsGraphicsAdapterCount,
+    VulkanInventory, VulkanModuleFileCandidate, VulkanQueryFailure, VulkanSubgroupSizeControl,
+    WindowsGraphicsAdapterCount,
 };
 
 const MAX_ADAPTERS: usize = 16;
@@ -23,6 +24,21 @@ const MAX_EXTENSIONS: usize = 1024;
 const MAX_COOP_MAT_SHAPES: usize = 64;
 const MAX_MODULES: usize = 256;
 const MAX_MODULE_NAME: usize = 260;
+
+const COOPERATIVE_MATRIX: &str = "VK_KHR_cooperative_matrix";
+const COOPERATIVE_MATRIX_CONVERSION: &str = "VK_QCOM_cooperative_matrix_conversion";
+
+/// Query-only Vulkan header layout newer than the bundled ash bindings.
+#[repr(C)]
+struct CooperativeMatrixConversionFeatures {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    cooperative_matrix_conversion: vk::Bool32,
+}
+
+// SAFETY: The repr(C) structure has the VkPhysicalDeviceCooperativeMatrixConversionFeaturesQCOM
+// layout and its header uses the matching StructureType. It extends VkPhysicalDeviceFeatures2.
+unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for CooperativeMatrixConversionFeatures {}
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "unsupported Vulkan inventory")
@@ -411,9 +427,12 @@ struct Features {
     integer_dot: Option<bool>,
     integer_dot_4x8_packed_signed_accelerated: Option<bool>,
     cooperative_matrix_properties: Option<Vec<VulkanCooperativeMatrixShape>>,
+    cooperative_matrix_supported: Option<bool>,
+    cooperative_matrix_conversion_supported: Option<bool>,
     subgroup_size: Option<u32>,
     subgroup_operations: Option<u32>,
     subgroup_stages: Option<u32>,
+    subgroup_size_control: Option<VulkanSubgroupSizeControl>,
 }
 
 fn feature_structures(
@@ -506,14 +525,39 @@ fn features(
     else {
         return Features::default();
     };
+    let has_cooperative_matrix = extensions.iter().any(|name| name == COOPERATIVE_MATRIX);
+    let has_conversion = has_cooperative_matrix
+        && extensions
+            .iter()
+            .any(|name| name == COOPERATIVE_MATRIX_CONVERSION);
+    let has_subgroup_size_control = application_api.min(api) >= vk::API_VERSION_1_3
+        || extensions
+            .iter()
+            .any(|name| name == "VK_EXT_subgroup_size_control");
     let mut half = vk::PhysicalDeviceShaderFloat16Int8Features::default();
     let mut dot = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default();
+    let mut cooperative_matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+    let mut conversion = CooperativeMatrixConversionFeatures {
+        s_type: vk::StructureType::from_raw(1_000_172_000),
+        p_next: null_mut(),
+        cooperative_matrix_conversion: vk::FALSE,
+    };
+    let mut size_control = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
     let mut features = vk::PhysicalDeviceFeatures2::default();
     if supports_half {
         features = features.push_next(&mut half);
     }
     if supports_dot {
         features = features.push_next(&mut dot);
+    }
+    if has_cooperative_matrix {
+        features = features.push_next(&mut cooperative_matrix);
+    }
+    if has_conversion {
+        features = features.push_next(&mut conversion);
+    }
+    if has_subgroup_size_control {
+        features = features.push_next(&mut size_control);
     }
     // SAFETY: Vulkan 1.1 query with a valid live device and verified 1.1 entry
     // point. Only supported core or advertised extension structures are chained.
@@ -523,21 +567,23 @@ fn features(
             .get_physical_device_features2(device, &mut features)
     };
     let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+    let mut size_control_properties = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
     let mut dot_props = vk::PhysicalDeviceShaderIntegerDotProductProperties::default();
     let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
     if supports_dot {
         properties2 = properties2.push_next(&mut dot_props);
     }
-    // SAFETY: Both structures are supported core/advertised structures and live
+    if has_subgroup_size_control {
+        properties2 = properties2.push_next(&mut size_control_properties);
+    }
+    // SAFETY: The chained structures are supported core/advertised structures and live
     // throughout the read-only properties query against this valid device.
     unsafe {
         instance
             .0
             .get_physical_device_properties2(device, &mut properties2)
     };
-    let cooperative_matrix_properties = extensions
-        .iter()
-        .any(|name| name == "VK_KHR_cooperative_matrix")
+    let cooperative_matrix_properties = has_cooperative_matrix
         .then(|| query_cooperative_matrix_shapes(loader, instance, device))
         .flatten();
     Features {
@@ -546,9 +592,24 @@ fn features(
         integer_dot_4x8_packed_signed_accelerated: supports_dot
             .then_some(dot_props.integer_dot_product4x8_bit_packed_signed_accelerated != 0),
         cooperative_matrix_properties,
+        cooperative_matrix_supported: has_cooperative_matrix
+            .then_some(cooperative_matrix.cooperative_matrix != vk::FALSE),
+        cooperative_matrix_conversion_supported: has_conversion
+            .then_some(conversion.cooperative_matrix_conversion != vk::FALSE),
         subgroup_size: Some(subgroup.subgroup_size),
         subgroup_operations: Some(subgroup.supported_operations.as_raw()),
         subgroup_stages: Some(subgroup.supported_stages.as_raw()),
+        subgroup_size_control: has_subgroup_size_control.then_some(VulkanSubgroupSizeControl {
+            supported: size_control.subgroup_size_control != vk::FALSE,
+            compute_full_subgroups: size_control.compute_full_subgroups != vk::FALSE,
+            min_size: size_control_properties.min_subgroup_size,
+            max_size: size_control_properties.max_subgroup_size,
+            max_compute_workgroup_subgroups: size_control_properties
+                .max_compute_workgroup_subgroups,
+            required_size_stages: size_control_properties
+                .required_subgroup_size_stages
+                .as_raw(),
+        }),
     }
 }
 
@@ -595,15 +656,23 @@ fn adapter(
     // count. Vulkan writes at most the input count and retains no pointers.
     unsafe { get_queue_families(device, &raw mut queue_count, queues.as_mut_ptr()) };
     let queue_count = usize::try_from(queue_count).map_err(|_| invalid())?;
-    let compute_queues = queues
+    let (compute_queues, compute_queue_timestamp_valid_bits) = queues
         .get(..queue_count)
         .ok_or_else(invalid)?
         .iter()
         .enumerate()
         .filter(|(_, queue)| queue.queue_flags.contains(vk::QueueFlags::COMPUTE))
-        .map(|(index, queue)| u32::try_from(index).map(|index| (index, queue.queue_count)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid())?;
+        .map(|(index, queue)| {
+            let index = u32::try_from(index).map_err(|_| invalid())?;
+            if queue.timestamp_valid_bits > u64::BITS {
+                return Err(invalid());
+            }
+            Ok((
+                (index, queue.queue_count),
+                (index, queue.timestamp_valid_bits),
+            ))
+        })
+        .collect::<io::Result<_>>()?;
 
     // SAFETY: Valid device from this live instance. Returned fixed-size memory
     // properties are fully initialized by Vulkan and do not borrow driver data.
@@ -649,7 +718,10 @@ fn adapter(
     );
     let qcom_cooperative_matrix_conversion = extensions
         .iter()
-        .any(|name| name == "VK_QCOM_cooperative_matrix_conversion");
+        .any(|name| name == COOPERATIVE_MATRIX_CONVERSION);
+    let timestamp_period = properties.limits.timestamp_period;
+    let timestamp_period_ns_bits = (timestamp_period.is_finite() && timestamp_period > 0.0)
+        .then_some(timestamp_period.to_bits());
     let compute_limits = VulkanComputeLimits {
         max_compute_shared_memory_size: properties.limits.max_compute_shared_memory_size,
         max_compute_work_group_invocations: properties.limits.max_compute_work_group_invocations,
@@ -667,6 +739,8 @@ fn adapter(
         device_type,
         hardware_gpu,
         compute_queues,
+        compute_queue_timestamp_valid_bits,
+        timestamp_period_ns_bits,
         extensions,
         memory_heaps,
         shader_float16: features.float16,
@@ -674,12 +748,16 @@ fn adapter(
         integer_dot_4x8_packed_signed_accelerated: features
             .integer_dot_4x8_packed_signed_accelerated,
         cooperative_matrix_properties: features.cooperative_matrix_properties,
+        cooperative_matrix_supported: features.cooperative_matrix_supported,
         qcom_cooperative_matrix_conversion,
+        qcom_cooperative_matrix_conversion_supported: features
+            .cooperative_matrix_conversion_supported,
         memory_budget_heaps,
         compute_limits,
         subgroup_size: features.subgroup_size,
         subgroup_operations: features.subgroup_operations,
         subgroup_stages: features.subgroup_stages,
+        subgroup_size_control: features.subgroup_size_control,
     })
 }
 

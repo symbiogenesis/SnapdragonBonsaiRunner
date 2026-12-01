@@ -70,6 +70,15 @@ properties][integer-dot] and [memory budgets][memory-budget]. Missing budget tel
 conservative admission. Shared-memory/UMA reports and 128 MB dedicated memory are not total-capacity
 or allocation entitlements.
 
+The model-free Vulkan report distinguishes the advertised QCOM matrix conversion
+extension from the queried `qcom_cooperative_matrix_conversion_supported` feature.
+It also records the queried KHR feature, matrix shapes, default subgroup width,
+and subgroup size control features and limits. A candidate requiring 64 lanes
+needs a matching default or a supported compute-stage size request, plus the
+required types, tile and precision. The probe creates no logical device, so
+the serving path must independently enable features and observe the actual pipeline.
+Null means a feature or limit was unavailable to the read-only query.
+
 ## Swift arithmetic and placement
 
 Use the [placement/state contract](hexagon.md#packed-arithmetic-and-graph-state)
@@ -265,6 +274,67 @@ behind hosted CI, physical X1-85 evidence, pinned lock promotion, and matched ho
 resource accounting even though X2 probe access and the local `bonsai-adreno-vulkan`
 SPIR-V 1.6 pilot are live-verified on X2-90.
 
+### Performance experiments and driver controls
+
+Use `host-gpu`'s timestamp period and the selected compute queue family's
+valid bit count before using Vulkan timestamps. A zero bit count supplies no
+device clock. Account for rollover within one timed interval, and use same-queue
+query pairs to attribute dispatches. Use GPUView or Snapdragon Profiler to
+resolve queue waits and host overlap. Keep LunarG GFXReconstruct captures for
+replay or correctness diagnosis, and use native arm64 PIX for a separately
+admitted D3D12 route. Compare unprofiled request latency separately.
+[Vulkan profiling](https://docs.vulkan.org/guide/latest/profiling.html),
+[LunarG ARM tooling](https://www.lunarg.com/lunarg-releases-vulkan-sdk-1-4-350-0/),
+[PIX Arm64](https://devblogs.microsoft.com/pix/pix-2205-24/).
+
+Bind shader and device/driver identities in the existing parity screen.
+Exercise a fixed/unrolled RMSNorm or RoPE loop and a divergent subgroup
+reduction against scalar and unmodified paths, including short tails and fused
+residual input. Qualcomm's Vulkan fixes give focused regression shapes.
+Compare earlier and later driver results only with controlled machine state,
+cache identity, and shader bytes. An OpenCL decode regression associated with
+X2's E17 compiler path and the upstream change to E17 workarounds are separate
+observations. [Vulkan loop fix](https://github.com/ggml-org/llama.cpp/pull/30824),
+[subgroup fix](https://github.com/ggml-org/llama.cpp/pull/30826),
+[X2 OpenCL report](https://github.com/ggml-org/llama.cpp/issues/31960),
+[E17 change](https://github.com/ggml-org/llama.cpp/pull/33013).
+
+After the packed projection gate in [PLAN.md](../PLAN.md#adreno-vulkan), compare
+one supported direct cooperative load against in-register conversion of the same
+packed operand. Include packing and readback, exact PQ2/PTQ1 arithmetic, short
+tiles, cache cold starts and the full request. Prefer the existing fused FFN
+or decomposed attention controls when the trace indicates register or scratch
+pressure. OpenCL source experiments can reuse the existing four-column pilot to
+compare coalesced payload/scale loads, short verifier tiles or bounded program
+cache reuse. Track source hashes and driver identity and preserve cleanup on a
+kernel or cache failure. The prebuilt X2 library supplies controls for supported
+formats. PQ2/PTQ1 needs independent format and arithmetic validation.
+[Cooperative matrix sample](https://github.com/SnapdragonGameStudios/adreno-gpu-vulkan-code-sample-framework/blob/main/samples/cooperative_matrix/README.md),
+[fused MLP sample](https://github.com/SnapdragonGameStudios/adreno-gpu-vulkan-code-sample-framework/blob/main/samples/fully_fused_mlp/README.md),
+[IWOCL Adreno kernels](https://www.iwocl.org/wp-content/uploads/IWOCL-2026-Wang-Llamacpp.pdf#page=18),
+[OpenCL multi-column GEMV](https://github.com/ggml-org/llama.cpp/pull/31694).
+
+Screen optional OpenCL queue replay only after an enqueue-bound observation.
+Khronos command buffers and Qualcomm recordable queues have distinct queue,
+object lifetime and dependency contracts. Query the advertised properties and
+resolve the exact entry points before attempting a bounded replay. Compare event
+profiling with ordinary one-shot dispatch, and fence completion before reusing
+or reclaiming referenced storage. For on-chip memory, capacity and actual
+placement require a separate bounded scratch or hot tile experiment. Measure
+the complete spill and fallback costs. [Khronos command buffers](https://registry.khronos.org/OpenCL/specs/unified/refpages/man/html/cl_khr_command_buffer.html),
+[Qualcomm OpenCL guide](https://docs.qualcomm.com/doc/80-NB295-11/80-NB295-11_REV_C_Qualcomm_Snapdragon_Mobile_Platform_Opencl_General_Programming_and_Optimization.pdf).
+
+Qualcomm Advanced Shader Delivery is a D3D12 precedent for avoiding redundant
+shader compilation. The Vulkan route already has a driver-bound pipeline cache.
+Apply cold versus warm startup attribution to that cache before considering a
+second graphics backend. Microsoft's experimental DX CGC and the provisional
+Vulkan compiled QNN data graph extensions need separate device and operator
+eligibility. Compare a faithful supported model slice and account for conversions
+and host/device handoffs before any proposed integration.
+[Advanced Shader Delivery](https://www.qualcomm.com/developer/blog/2026/10/announcing-advanced-shader-delivery-snapdragon-x2-series),
+[Microsoft DX CGC](https://devblogs.microsoft.com/foundry-on-windows/winml-cgc/),
+[Khronos QNN data graph proposal](https://docs.vulkan.org/features/latest/features/proposals/VK_QCOM_data_graph_model.html).
+
 ## Cross-device research limits
 
 Attribute CPU preparation, GPU service, shared-DRAM traffic and polling/wake-ups separately: faster
@@ -305,6 +375,13 @@ size/SHA-256 is a bounded file observation after querying, not proof that exactl
 every dependency were executed. DLL signatures, ICD dependencies and provenance remain unverified.
 Global/local memory and maximum-allocation capacities are not live free-memory budgets and cannot
 change admission. `backend_ready` stays false.
+
+The per-device `performance` object records profiling timer resolution and host
+queue flags where queried, raw command-buffer property bitfields when the
+extension is advertised, and separate advertisement for Qualcomm recordable
+queues and on-chip global memory. Optional property errors remain null. A
+separate execution must resolve entry points and verify recording, replay,
+event timing or allocation for the experiment that uses them.
 
 `bonsai-tools doctor --json '{"nativeGraphics":true}'` adds this report as
 `NativeOpenClObservations`.

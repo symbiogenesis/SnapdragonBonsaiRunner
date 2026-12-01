@@ -5,7 +5,10 @@ use std::io;
 use std::path::PathBuf;
 
 use super::library::SystemLibrary;
-use crate::{OpenClDevice, OpenClInventory, OpenClPlatform};
+use crate::{
+    OpenClCommandBufferProperties, OpenClDevice, OpenClInventory, OpenClPerformanceProperties,
+    OpenClPlatform,
+};
 
 pub(crate) mod projection;
 
@@ -15,6 +18,11 @@ const MAX_TEXT: usize = 16 * 1024;
 const GPU: u64 = 1 << 2;
 const PLATFORM_NOT_FOUND: i32 = -1001;
 const DEVICE_NOT_FOUND: i32 = -1;
+const DEVICE_PROFILING_TIMER_RESOLUTION: u32 = 0x1025;
+const DEVICE_QUEUE_PROPERTIES: u32 = 0x102A;
+const DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR: u32 = 0x12A9;
+const DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR: u32 = 0x129A;
+const DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR: u32 = 0x12AA;
 
 type Id = *mut c_void;
 type Platforms = unsafe extern "system" fn(u32, *mut Id, *mut u32) -> i32;
@@ -132,7 +140,7 @@ impl Api {
     }
 
     fn integer<const N: usize>(&self, id: Id, field: u32) -> io::Result<[u8; N]> {
-        // Eight-byte alignment covers every queried cl_uint/cl_ulong. A typed
+        // Eight-byte alignment covers every queried cl_uint/cl_ulong/size_t. A typed
         // u64 supplies aligned native output without casting a byte allocation.
         let mut storage = 0_u64;
         let mut written = 0;
@@ -184,7 +192,36 @@ impl Api {
             maximum_allocation_bytes: self.u64(id, 0x1010)?,
             local_memory_bytes: self.u64(id, 0x1023)?,
             extensions: extensions(&self.string(id, 0x1030, false)?)?,
+            performance: None,
         })
+    }
+
+    fn performance(&self, id: Id, extensions: &[String]) -> OpenClPerformanceProperties {
+        let advertised = |extension: &str| {
+            extensions
+                .binary_search_by(|name| name.as_str().cmp(extension))
+                .is_ok()
+        };
+        OpenClPerformanceProperties {
+            profiling_timer_resolution_ns: self
+                .integer(id, DEVICE_PROFILING_TIMER_RESOLUTION)
+                .map(usize::from_ne_bytes)
+                .ok(),
+            host_queue_properties_raw: self.u64(id, DEVICE_QUEUE_PROPERTIES).ok(),
+            command_buffer_khr: advertised("cl_khr_command_buffer").then(|| {
+                OpenClCommandBufferProperties {
+                    capabilities_raw: self.u64(id, DEVICE_COMMAND_BUFFER_CAPABILITIES_KHR).ok(),
+                    supported_queue_properties_raw: self
+                        .u64(id, DEVICE_COMMAND_BUFFER_SUPPORTED_QUEUE_PROPERTIES_KHR)
+                        .ok(),
+                    required_queue_properties_raw: self
+                        .u64(id, DEVICE_COMMAND_BUFFER_REQUIRED_QUEUE_PROPERTIES_KHR)
+                        .ok(),
+                }
+            }),
+            qcom_recordable_queues_advertised: advertised("cl_qcom_recordable_queues"),
+            qcom_onchip_global_memory_advertised: advertised("cl_qcom_onchip_global_memory"),
+        }
     }
 
     pub(super) fn platform_ids(
@@ -233,7 +270,11 @@ impl Api {
             version: self.string(id, 0x0901, true)?,
             devices: devices[..count]
                 .iter()
-                .map(|id| self.device(*id))
+                .map(|&id| {
+                    let mut device = self.device(id)?;
+                    device.performance = Some(self.performance(id, &device.extensions));
+                    Ok(device)
+                })
                 .collect::<io::Result<_>>()?,
         })
     }

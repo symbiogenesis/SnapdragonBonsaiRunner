@@ -62,6 +62,40 @@ fn checked_text(value: &Value) -> bool {
 }
 
 #[cfg(any(windows, test))]
+fn checked_performance(properties: &Value, extensions: &[Value]) -> bool {
+    let advertised = |extension| extensions.iter().any(|name| name == extension);
+    let has_optional_unsigned = |object: &Value, key| {
+        object
+            .get(key)
+            .is_some_and(|value| value.is_null() || value.as_u64().is_some())
+    };
+    if ["profiling_timer_resolution_ns", "host_queue_properties_raw"]
+        .iter()
+        .any(|&key| !has_optional_unsigned(properties, key))
+        || properties["qcom_recordable_queues_advertised"]
+            != advertised("cl_qcom_recordable_queues")
+        || properties["qcom_onchip_global_memory_advertised"]
+            != advertised("cl_qcom_onchip_global_memory")
+    {
+        return false;
+    }
+    let Some(command_buffer) = properties.get("command_buffer_khr") else {
+        return false;
+    };
+    if advertised("cl_khr_command_buffer") {
+        [
+            "capabilities_raw",
+            "supported_queue_properties_raw",
+            "required_queue_properties_raw",
+        ]
+        .iter()
+        .all(|&key| has_optional_unsigned(command_buffer, key))
+    } else {
+        command_buffer.is_null()
+    }
+}
+
+#[cfg(any(windows, test))]
 fn checked_device(device: &Value) -> bool {
     if device["backend_ready"] != false
         || device["packed_swift_qualified"] != false
@@ -114,7 +148,7 @@ fn checked_device(device: &Value) -> bool {
         }
         previous = Some(name);
     }
-    true
+    checked_performance(&device["performance"], extensions)
 }
 
 #[cfg(any(windows, test))]
@@ -206,6 +240,17 @@ mod windows {
                 "global_memory_capacity_bytes": device.global_memory_bytes,
                 "maximum_allocation_bytes": device.maximum_allocation_bytes,
                 "local_memory_bytes": device.local_memory_bytes, "extensions": device.extensions,
+                "performance": device.performance.map(|performance| json!({
+                    "profiling_timer_resolution_ns": performance.profiling_timer_resolution_ns,
+                    "host_queue_properties_raw": performance.host_queue_properties_raw,
+                    "command_buffer_khr": performance.command_buffer_khr.map(|properties| json!({
+                        "capabilities_raw": properties.capabilities_raw,
+                        "supported_queue_properties_raw": properties.supported_queue_properties_raw,
+                        "required_queue_properties_raw": properties.required_queue_properties_raw,
+                    })),
+                    "qcom_recordable_queues_advertised": performance.qcom_recordable_queues_advertised,
+                    "qcom_onchip_global_memory_advertised": performance.qcom_onchip_global_memory_advertised,
+                })),
                 "memory_budget_bytes": null, "backend_ready": false,
                 "packed_swift_qualified": false
             })).collect::<Vec<_>>()
@@ -322,12 +367,42 @@ mod tests {
         assert!(!checked_report(&report));
         report["platforms"] = json!([{"name":"p", "vendor":"v", "version":"v", "devices":[{}]}]);
         assert!(!checked_report(&report));
-        let device = json!({"name":"gpu", "vendor":"vendor", "vendor_id":1, "version":"OpenCL 3.0", "driver_version":"1", "opencl_c_version":"OpenCL C 1.2", "available":true, "compiler_available":true, "device_type":"gpu", "address_bits":64, "global_memory_capacity_bytes":1024, "maximum_allocation_bytes":512, "local_memory_bytes":256, "extensions":["cl_khr_fp16"], "memory_budget_bytes":null, "backend_ready":false, "packed_swift_qualified":false});
+        let device = json!({"name":"gpu", "vendor":"vendor", "vendor_id":1, "version":"OpenCL 3.0", "driver_version":"1", "opencl_c_version":"OpenCL C 1.2", "available":true, "compiler_available":true, "device_type":"gpu", "address_bits":64, "global_memory_capacity_bytes":1024, "maximum_allocation_bytes":512, "local_memory_bytes":256, "extensions":["cl_khr_fp16"], "memory_budget_bytes":null, "backend_ready":false, "packed_swift_qualified":false,
+            "performance": {"profiling_timer_resolution_ns": 10, "host_queue_properties_raw": 2,
+                "command_buffer_khr": null, "qcom_recordable_queues_advertised": false,
+                "qcom_onchip_global_memory_advertised": false}});
         report["platforms"][0]["devices"] = json!([device]);
         assert!(checked_report(&report));
         report["platforms"][0]["devices"][0]["packed_swift_qualified"] = json!(true);
         assert!(!checked_report(&report));
         report["platforms"][0]["devices"] = json!(vec![device; 17]);
         assert!(!checked_report(&report));
+    }
+
+    #[test]
+    fn opencl_performance_report_preserves_unknown_and_rejects_inconsistent_advertisements() {
+        let mut properties = json!({
+            "profiling_timer_resolution_ns": null,
+            "host_queue_properties_raw": 2,
+            "qcom_recordable_queues_advertised": false,
+            "qcom_onchip_global_memory_advertised": false,
+            "command_buffer_khr": null,
+        });
+        assert!(checked_performance(&properties, &[]));
+        let extensions = [
+            json!("cl_khr_command_buffer"),
+            json!("cl_qcom_recordable_queues"),
+        ];
+        assert!(!checked_performance(&properties, &extensions));
+        properties["qcom_recordable_queues_advertised"] = json!(true);
+        assert!(!checked_performance(&properties, &extensions));
+        properties["command_buffer_khr"] = json!({
+            "capabilities_raw": 0,
+            "supported_queue_properties_raw": null,
+            "required_queue_properties_raw": 2,
+        });
+        assert!(checked_performance(&properties, &extensions));
+        properties["command_buffer_khr"]["required_queue_properties_raw"] = json!(-1);
+        assert!(!checked_performance(&properties, &extensions));
     }
 }

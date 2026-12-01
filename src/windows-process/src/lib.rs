@@ -567,6 +567,24 @@ pub struct VulkanComputeLimits {
     pub max_memory_allocation_count: u32,
 }
 
+/// Read-only subgroup size control features and limits from a Vulkan physical device.
+#[cfg(feature = "vulkan")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VulkanSubgroupSizeControl {
+    /// Whether the driver reports the feature through `vkGetPhysicalDeviceFeatures2`.
+    pub supported: bool,
+    /// Whether compute pipelines can request a full subgroup.
+    pub compute_full_subgroups: bool,
+    /// Lowest supported subgroup size.
+    pub min_size: u32,
+    /// Highest supported subgroup size.
+    pub max_size: u32,
+    /// Maximum subgroups per compute workgroup.
+    pub max_compute_workgroup_subgroups: u32,
+    /// Shader stages that support requesting an exact size.
+    pub required_size_stages: u32,
+}
+
 /// One Vulkan physical device; observations do not qualify an inference backend.
 #[cfg(feature = "vulkan")]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -587,6 +605,10 @@ pub struct VulkanAdapter {
     pub hardware_gpu: bool,
     /// Compute-capable queue families and their queue counts.
     pub compute_queues: Vec<(u32, u32)>,
+    /// Compute queue family indices and valid timestamp bits. Zero bits means unsupported.
+    pub compute_queue_timestamp_valid_bits: Vec<(u32, u32)>,
+    /// IEEE binary32 bits for a positive finite timestamp period in nanoseconds.
+    pub timestamp_period_ns_bits: Option<u32>,
     /// Advertised device extension names, sorted for stable inspection.
     pub extensions: Vec<String>,
     /// Heap sizes and device-local flags; these are capacities, not free budgets.
@@ -599,8 +621,12 @@ pub struct VulkanAdapter {
     pub integer_dot_4x8_packed_signed_accelerated: Option<bool>,
     /// Supported `VK_KHR_cooperative_matrix` shapes when advertised and enumerated.
     pub cooperative_matrix_properties: Option<Vec<VulkanCooperativeMatrixShape>>,
+    /// Whether the advertised KHR cooperative-matrix shader feature can be enabled.
+    pub cooperative_matrix_supported: Option<bool>,
     /// Whether `VK_QCOM_cooperative_matrix_conversion` is advertised.
     pub qcom_cooperative_matrix_conversion: bool,
+    /// Whether the advertised QCOM conversion shader feature can be enabled.
+    pub qcom_cooperative_matrix_conversion_supported: Option<bool>,
     /// Per-heap `(budget_bytes, usage_bytes)` from `VK_EXT_memory_budget`, when advertised.
     pub memory_budget_heaps: Option<Vec<(u64, u64)>>,
     /// Physical device compute and storage limits from `VkPhysicalDeviceLimits`.
@@ -611,6 +637,8 @@ pub struct VulkanAdapter {
     pub subgroup_operations: Option<u32>,
     /// Raw shader-stage flags restricting the reported subgroup operations.
     pub subgroup_stages: Option<u32>,
+    /// Size-control feature and limits when the Vulkan API or extension supports querying them.
+    pub subgroup_size_control: Option<VulkanSubgroupSizeControl>,
 }
 
 /// Query the native system Vulkan loader without creating a logical device.
@@ -653,6 +681,32 @@ pub struct OpenClPlatform {
     pub devices: Vec<OpenClDevice>,
 }
 
+/// Raw queue requirements reported by an advertised OpenCL command-buffer extension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenClCommandBufferProperties {
+    /// Driver-reported command-buffer capabilities bitfield.
+    pub capabilities_raw: Option<u64>,
+    /// Queue properties the advertised extension implementation accepts.
+    pub supported_queue_properties_raw: Option<u64>,
+    /// Queue properties the extension requires.
+    pub required_queue_properties_raw: Option<u64>,
+}
+
+/// Optional performance-related observations from read-only OpenCL inventory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenClPerformanceProperties {
+    /// Driver-reported profiling timer resolution, in nanoseconds.
+    pub profiling_timer_resolution_ns: Option<usize>,
+    /// Driver-reported host queue properties, including profiling support.
+    pub host_queue_properties_raw: Option<u64>,
+    /// Khronos command-buffer properties when the device advertises the extension.
+    pub command_buffer_khr: Option<OpenClCommandBufferProperties>,
+    /// Whether the device advertises Qualcomm's recordable-queue extension.
+    pub qcom_recordable_queues_advertised: bool,
+    /// Whether the device advertises Qualcomm's on-chip global memory extension.
+    pub qcom_onchip_global_memory_advertised: bool,
+}
+
 /// Read-only capabilities of one `OpenCL` GPU; no inference backend is qualified.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenClDevice {
@@ -682,6 +736,8 @@ pub struct OpenClDevice {
     pub local_memory_bytes: u64,
     /// Advertised extension names in sorted order.
     pub extensions: Vec<String>,
+    /// Extra performance observations collected only by the inventory route.
+    pub performance: Option<OpenClPerformanceProperties>,
 }
 
 /// Enumerate native ARM64 GPU capabilities using the absolute system `OpenCL` loader.
