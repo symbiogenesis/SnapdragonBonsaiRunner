@@ -379,11 +379,11 @@ commands and evidence required to close them.
   networking, malformed/flooded/truncated pipes, Stop/close and confirmed teardown
   or bounded quarantine. Cover portable and installed app identities and Windows
   microphone consent/revocation independently; no in-process decoder fallback.
-- [ ] Qualify AppContainer `--attachment-import-worker` WIC image
-  normalization and Media Foundation sequential video keyframe extraction
-  under Win32k, network and unrelated-file denial, including multi-file COM
-  picker bounds, bounded pipe framing, cancellation/deadlines and confirmed Job
-  teardown.
+  Qualify AppContainer `--attachment-import-worker` WIC image normalization and
+  Media Foundation sequential video keyframe extraction independently of audio
+  decoding. For both attachment modalities, verify Win32k, network and
+  unrelated-file denial, multi-file COM picker bounds, bounded pipe framing,
+  cancellation/deadlines and confirmed Job teardown.
 - [ ] Qualify [negligible boundary overhead](docs/validation.md#boundary-overhead-acceptance)
   for existing microphone/file, process, artifact/credential and authenticated
   transport paths as well as new isolation. Measure cold setup separately from
