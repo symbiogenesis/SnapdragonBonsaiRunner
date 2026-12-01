@@ -129,11 +129,22 @@ pins and lockfile. It prepares the native checker in a three-minute supervised
 allowance, then pushes `main` and its tag through the tracked Git hook.
 Prism's hosted `publish-crates.yml` builds, publishes and verifies the crates.
 After it succeeds, the coordinator updates Runner's Prism registry pins and
-lockfile, bumps Runner's version, and commits those changes together. It caches
+lockfile, bumps Runner's version, and commits those changes together. If the
+released `bonsai-native-hash` needs a different exact `sha2` version, the
+preview records the shared pin change and the same commit applies it. It caches
 the locked dependencies before pushing Runner's `main` and tag. It waits for the
 exact Runner Foundation and Source checks, then dispatches Windows Release as a
 prerelease and verifies the resulting publication. The separate Prism runtime
 binary and its qualification lock have their own release process.
+
+When the coordinated release also needs a new Prism runtime, preview the
+operation, then run `-PublishPrismOnly` with the same name. This publishes and
+verifies the recorded Prism crates and leaves the Runner stage pending. Prepare
+and verify the separately authorized runtime release from the tagged source,
+then commit the reviewed runtime lock on Runner's `main`. Refresh and review
+the Runner source with `-RefreshRunnerSource`, then run `-Publish` with the same
+name to complete Runner publication.
+[Prepare a runtime lock update](development-guide.md#prepare-a-runtime-lock-update)
 
 Rerun `-Publish` with the same operation name after a network interruption or a
 failed stage. The operation is recorded under Runner's Git directory and reuses
