@@ -137,7 +137,8 @@ mod tests {
         verify_inventory(root, &reviewed, "test-release")?;
         fs::write(workflow, expected)?;
         let error = verify_inventory(root, &stale, "test-release")
-            .expect_err("the stale committed edge must not use working-tree bytes");
+            .err()
+            .ok_or("The stale committed edge passed using working-tree bytes.")?;
         assert!(error.contains("Native boundary identity changed: workflow.yml"));
         assert!(error.contains("test-release"));
         Ok(())
