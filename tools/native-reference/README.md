@@ -8,8 +8,8 @@ workers. Both arms used the same adapter condition (`standard` at 1.3,
 `Status: "retained-reference-only"` and zero scheduled samples. A capture
 request for that selection rejects before source intake or model work.
 
-The live Rust request-timing and active DaisyRose controls use the current
-Prism checker. In native ARM64 hosted CI, `build-tools` with
+The active DaisyRose control uses the current Prism checker. In native ARM64
+hosted CI, `build-tools` with
 `operation: "ptq1-capture"` builds `swift_model_check.exe` from the exact Prism
 source tuple in `config/prism-inference.lock.json`. Its `capture-tools.json`
 schema 4 binds `RunnerRevision`, `RustSource`, the pinned `RustToolchain`,
@@ -19,6 +19,9 @@ record for the checker. Owner execution verifies the source, receipt, checked
 binary and ARM64 architecture.
 The prebuilt maintenance tool and original owner clock are mandatory under the
 [device workload rules](../../docs/validation.md).
+The current checker also implements Bonsai 2.5 request timing. The
+[source-attribution contract](../../docs/validation.md#bounded-source-request-attribution)
+records the pending Runner handoff and the original Swift/Orca timing contract.
 
 Historical schema-2 and schema-3 bundles bind the original collector,
 independent public-header ABI fixture/provenance and native runtime pins.

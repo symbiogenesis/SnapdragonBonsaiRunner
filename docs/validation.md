@@ -85,41 +85,39 @@ for its exact behavior, assets and replay limits.
 
 ### Bounded source request attribution
 
-The retired `native-ptq1-numerics.yml` workflow used the publisher for a
-one-token numerical comparison. Its original inputs remain available for
-[retained replay](../tools/native-reference/README.md). Explicit `request-timing`
-selects one production SwiftSession request through the source-bound hosted
-Rust checker package and native Rust owner.
-Only current PTQ1 with the standard adapter at 1.3 is admitted, with one selected
-backend and one/four-worker policy. The fixed public tree-name messages use thinking
-disabled, seed 42, production sampling/stops, no prefix reuse, at most 128 rendered
-prompt tokens and one reserved output token. A sampled stop may commit zero tokens.
+The pinned Prism 0.1.47 checker implements `swift_model_check --bonsai-2-5
+<pq2|ptq1> request-timing` with explicit backend and row-worker selections and
+optional multi-rank adapter identity. The source-session control uses FP16 KV,
+production sampling and stops, thinking disabled, seed 42, disabled prefix reuse,
+at most 128 rendered prompt tokens and a bounded 1–16-token output reservation.
+The consumer discards text and a sampled stop can commit zero output tokens.
+[Checker selection](https://github.com/symbiogenesis/prism-inference/blob/147f101715f9fbc5cebbc23ee0f338c04ce3f89e/examples/swift_model_check.rs)
 
-Inspect the selection without a model or device operation:
+The producer writes create-new `request-timing-started.json` and
+`request-timing.json` receipts with executable and input hashes, the declared
+source commit, package version, model digest, multi-rank adapter fields, settings,
+original deadline, completion status and timed phase counters. It also records
+returned failures. The caller authenticates the build independently and verifies
+receipt identities, successful terminal status, finite timing brackets and
+consistent operation/token counts. An incomplete final receipt leaves attempted
+work unknown. Phase counters and no-op callback brackets describe source-session
+work within this diagnostic's settings.
+[Receipt producer](https://github.com/symbiogenesis/prism-inference/blob/147f101715f9fbc5cebbc23ee0f338c04ce3f89e/examples/swift_model_check/request_timing.rs)
 
-```powershell
-bonsai-tools native-qualification --json (@{ operation='plan'; captureMode='request-timing'; repositoryDirectory=$PWD.Path; rustBackend='neon'; rowWorkers=4 } | ConvertTo-Json -Compress)
-```
+Runner's `native-qualification` timing path still constructs the original Swift
+repacked PTQ1 and rank-one Orca invocation and expects its receipt fields. The
+pinned checker accepts the Bonsai 2.5 selection and emits multi-rank fields.
+Complete the Runner argument, artifact and receipt handoff and its compiled
+controls before scheduling a Bonsai 2.5 timing capture. A future owner capture
+consumes source-bound prebuilt tools, the original monotonic budget, verification
+and cleanup reserve, native Job ownership and power observations. Complete-answer
+quality, HTTP serving and promotion have their own acceptance workloads.
 
-Hosted preparation binds the selected mode and runs its model-free controls.
-`run_device: false` prepares tools only. A separately selected owner capture uses
-the same original five-minute aggregate allowance, parent identity, unchanged
-admission/Job/reserve policy and 32-second verification/cleanup reserve. An absolute
-checker deadline derives once from the remaining original monotonic allowance;
-blocking loading remains externally supervised. No default changes or further
-numerical job are part of this mode.
-
-Retained raw started/final receipts bind source, executable and input hashes,
-model/adapter identities, backend, workers, settings and deadline. Successful
-terminal state, positive finite timing brackets and successful operation/token
-counts must be internally consistent before attribution is accepted. Missing,
-empty, failed or incomplete final receipts leave the attempted work unknown;
-completed phase lower bounds do not establish emitted response tokens. The exact
-allowlist retains native supervision and public inputs on failure. No-op text
-consumption measures source-session work, with no HTTP/backpressure, isolated
-kernel, complete-answer quality, service-TPS or default-promotion claim. Actual
-device attribution remains pending until this explicit workload is captured and
-independently reviewed; it cannot continue a previous numerical matrix.
+Use the archive for the original one-token Swift/Orca timing contract,
+including its 32-second verification and cleanup reserve. The retired publisher
+comparison has its own exact retained replay.
+[Archived timing workflow](https://github.com/symbiogenesis/SnapdragonBonsaiRunner/blob/3b8e899e94e04500f7fc4c297a8689946b97c584/.github/workflows/native-ptq1-numerics.yml) ·
+[Retained numerical replay](../tools/native-reference/README.md)
 
 ### Windows broker trace attribution
 

@@ -753,52 +753,20 @@ suppresses every timing ratio. Rust owns atomic partial evidence, complete sampl
 identity checks, fixed-token pairing and observed-condition comparisons. Pure `plan`, `compare-conditions`
 and `compare-sample-conditions` operations remain available.
 
-`native-qualification` defaults to `captureMode: "numerical"`: `kind: "ptq1"`
-selects one native/Rust pair at backend `auto`, `scalar` or `neon` and row-worker
-count 1 or 4. Its `adapterCondition` selects `standard` (default, approved adapter
-at 1.3), `loaded-zero` (the approved adapter is loaded at zero) or `no-adapter`
-(adapter loading is omitted) for both processes. Exactly one condition runs;
-there is no control matrix. `kind: "rows"` fixes the original PQ2
-serial/four-worker pair with the standard adapter.
-Requests provide `repositoryDirectory` and `operation: "plan"`, `"source-pins"`
-or `"capture"`. Capture additionally requires existing `dataDirectory`,
-`captureToolsDirectory`, `workBudgetSeconds` in 1..240 and the original
-`workDeadlineTick` from Windows QueryPerformanceCounter/.NET Stopwatch.
-The deadline can only shrink; the tool never bootstraps, provisions or renews it.
-Rust validates current source pins, exact hosted binary inventories and the
-running maintenance executable's revision receipt, then owns memory admission,
-ABI preflights, capture supervision and atomic bounded partial receipts.
-Both workloads refuse an existing Bonsai app or model process before model work.
-Its independent PowerShell 7.6 decoder and packaged Rust numerical helper run
-in owned processes under the same remaining allowance. The checked schema-3
-maintenance receipt digest-binds the sibling helper; qualification holds its
-verified file throughout work and never compiles it on the owner device.
-Model-free plan, source, deadline and receipt regressions
-and hosted compiler preparation run in Rust.
-An isolated loaded-zero or no-adapter pass establishes only that selected native/Rust
-one-token comparison. Cross-condition logits/state identity, nonzero application
-and immutable writer authoring provenance require their own matched evidence;
-do not collect them by splitting a matrix into repeated owner-device jobs.
+`native-qualification` accepts an absolute `repositoryDirectory` and `operation`
+`plan`, `source-pins` or `capture`. Its default `captureMode: "numerical"` and
+`kind: "ptq1"` return a `retained-reference-only` plan with zero scheduled samples.
+The retired publisher selection rejects capture before model intake. Replay the
+original comparison using the [retained reference contract](../native-reference/README.md).
+`kind: "rows"` describes the historical original PQ2 serial/four-worker control
+using its separate source pin and the standard rank-one adapter.
 
-Explicit `captureMode: "request-timing"` selects one source-built Rust checker
-request with current PTQ1 and the standard adapter at 1.3; other adapter conditions
-and `kind: "rows"` reject. The same backend and one/four-worker choices remain
-explicit. A fixed public tree-name prompt, thinking disabled, production sampler,
-seed 42, no prefix reuse and one reserved output token bound the work. This mode
-executes no native reference model or ABI process. It reuses the exact hosted
-capture package, artifact locks, memory admission, parent lifetime and native Job
-supervision; stdout may be empty only in timing mode. The checker receives one
-absolute deadline derived from the original remaining allowance, retaining 32
-seconds for receipt verification and owned cleanup. No clock renews at model load.
-The raw started/final receipts and supervision remain retained on failure; a
-missing or empty final receipt leaves work unknown. Successful source/executable,
-input, model/adapter, backend/worker and deadline identities, positive operation
-timings and bounded successful counters are verified before reporting completion.
-A sampled stop may commit zero output tokens. These source-session brackets use
-a no-op text consumer and qualify neither HTTP throughput, isolated kernel timing,
-complete answers, released-service behavior nor default promotion. The existing
-main-only numerical workflow exposes this separate mode and defaults to numerical
-capture; its tools-only preparation starts no device workload.
+In this checkout, `captureMode: "request-timing"` describes the historical Swift
+repacked PTQ1 and Orca 1.3 selection. The current checker has a Bonsai 2.5
+request-timing producer, and updating Runner's artifact selection, arguments
+and receipt verifier remains a prerequisite to using it. See the
+[source-attribution contract](../../docs/validation.md#bounded-source-request-attribution)
+for the pinned producer and the archived Runner contract.
 
 `ptq1-packing` independently verifies the complete current-weight export against
 the original PQ2 file. Supply expanded absolute `sourcePath`, `outputPath` and
