@@ -26,7 +26,7 @@ use windows::run_capture;
 
 const MIN_TIME_BUDGET_SECONDS: u64 = 30;
 const MAX_TIME_BUDGET_SECONDS: u64 = 900;
-const CLEANUP_RESERVE_SECONDS: u64 = 15;
+const CLEANUP_RESERVE_SECONDS: u64 = 30;
 const SERVER_READY_POLL_MS: u64 = 100;
 const HTTP_POLL_SLICE_MS: u64 = 250;
 const MAX_HTTP_HEAD_BYTES: usize = 16 * 1024;
@@ -68,6 +68,8 @@ pub(super) struct CaptureZeroControlInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DrG2CaptureConfig {
     pub(super) server_path: PathBuf,
+    #[serde(default)]
+    pub(super) server_sha256: Option<String>,
     pub(super) model_path: PathBuf,
     #[serde(default)]
     pub(super) orca_adapter_path: Option<PathBuf>,
@@ -231,6 +233,13 @@ pub(super) fn validate_capture_request(
     output_path: &Path,
 ) -> crate::Result<()> {
     let _budget = effective_time_budget_seconds(request, config)?;
+    if config
+        .server_sha256
+        .as_ref()
+        .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err("captureConfig.serverSha256 must be a lowercase SHA-256 digest.".into());
+    }
     let scale_grid = resolve_scale_grid(config.scale_grid.as_ref())?;
     if !config.selected_scale.is_finite()
         || config.selected_scale <= 0.0
@@ -1603,15 +1612,12 @@ fn capture_against_endpoints_inner(
     server_a: &CaptureEndpoint<'_>,
     server_b: &CaptureEndpoint<'_>,
     budget_seconds: u64,
-    inference_budget: Duration,
+    inference_deadline: Instant,
     sleep_inhibition_active: bool,
     check_servers: impl Fn() -> crate::Result<()>,
 ) -> crate::Result<Value> {
     let started = Instant::now();
     let power_before = crate::host_cpu::power_snapshot();
-    let inference_deadline = started
-        .checked_add(inference_budget)
-        .ok_or("DR-G2 capture deadline overflow.")?;
 
     wait_endpoint_ready(server_a, false, inference_deadline, &check_servers)?;
     wait_endpoint_ready(server_b, true, inference_deadline, &check_servers)?;
@@ -2171,6 +2177,8 @@ fn capture_against_endpoints_inner(
         "timeBudgetSeconds": budget_seconds,
         "sleepInhibitionActive": sleep_inhibition_active,
         "baseModel": profile,
+        "baseModelSha256": evidence.base_model_sha256,
+        "candidateAdapterSha256": evidence.candidate_adapter_sha256,
         "reasoningEffort": reasoning_effort,
         "reasoningBudget": config.reasoning_budget,
         "contractSha256": contract_sha256,
@@ -2235,6 +2243,9 @@ fn run_capture_against_endpoints(
     let reserve_seconds = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
     let inference_budget = inference_budget_override
         .unwrap_or_else(|| Duration::from_secs(budget_seconds.saturating_sub(reserve_seconds)));
+    let inference_deadline = Instant::now()
+        .checked_add(inference_budget)
+        .ok_or("DR-G2 capture deadline overflow.")?;
 
     #[cfg(windows)]
     let _awake_guard = bonsai_windows_process::SystemAwakeGuard::acquire()
@@ -2263,7 +2274,7 @@ fn run_capture_against_endpoints(
         &endpoint_a,
         &endpoint_b,
         budget_seconds,
-        inference_budget,
+        inference_deadline,
         sleep_inhibition_active,
         || Ok(()),
     )?;
@@ -2325,6 +2336,7 @@ mod tests {
     fn base_capture_config(responses_out: Option<PathBuf>) -> DrG2CaptureConfig {
         DrG2CaptureConfig {
             server_path: PathBuf::from(r"C:\Dummy\prism-inference-server.exe"),
+            server_sha256: None,
             model_path: PathBuf::from(r"C:\Dummy\model.gguf"),
             orca_adapter_path: Some(PathBuf::from(r"C:\Dummy\orca.gguf")),
             candidate_adapter_path: PathBuf::from(r"C:\Dummy\daisyrose.gguf"),
@@ -2408,6 +2420,13 @@ mod tests {
         assert!(validate_capture_request(&request, &config, &out_path).is_err());
 
         config.orca_adapter_path = None;
+        config.server_sha256 = Some("AB".repeat(32));
+        let request = dummy_request_with_config(config.clone(), out_path.clone());
+        let error = validate_capture_request(&request, &config, &out_path)
+            .expect_err("capture must reject a malformed server digest");
+        assert!(error.contains("captureConfig.serverSha256"));
+
+        config.server_sha256 = Some("ab".repeat(32));
         let request = dummy_request_with_config(config.clone(), out_path.clone());
         validate_capture_request(&request, &config, &out_path)?;
         let candidate = CandidateAdapterMeta {

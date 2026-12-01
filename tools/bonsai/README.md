@@ -189,7 +189,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
   exact input evidence, completed review, key and updated evidence bytes.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
-  `modelPath`, `candidateAdapterPath`, `baseModel` defaulting to `bonsai-2.5-pq2`,
+  optional lowercase `serverSha256`, `modelPath`, `candidateAdapterPath`,
+  `baseModel` defaulting to `bonsai-2.5-pq2`,
   `orcaAdapterPath` for a legacy server with an explicit `baseModel`,
   `selectedScale`, `scaleGrid`, `candidateMaxRank`, `candidateTargetCount`,
   `rowWorkers`, `kvCache`, `contextTokens`, `cpuPrefillTokens`, `placement`,
@@ -204,7 +205,13 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   owned `prism-inference-server` Jobs over loopback HTTP, records per-arm
   `GetSystemPowerStatus` snapshots (`armPowerObservations`), detects repetition
   loops, and writes `DrG2Evidence` (`outputPath`) and optional blinded
-  responses (`responsesOutputPath`).
+  responses (`responsesOutputPath`). The native capture deadline starts before
+  input intake and server launch, with up to 30 seconds reserved for shutdown
+  and retention. The receipt records the server digest, whether it matched
+  `serverSha256`, power before intake and after cleanup, and separate absent
+  and loaded server memory counters. Loaded-server lifetime peaks include both
+  adapter scales. Use `serverSha256` from the authenticated runtime package
+  for a source-bound run.
 
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply

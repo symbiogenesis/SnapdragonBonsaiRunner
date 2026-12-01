@@ -5,9 +5,11 @@ use std::{
     io::Read as _,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use bonsai_artifacts::{ArtifactError, VerifiedFile};
+use bonsai_windows_process::OwnedProcess;
 use serde_json::{Value, json};
 
 use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf};
@@ -19,6 +21,7 @@ use super::{
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const OWNER_RETENTION_RESERVE_SECONDS: u64 = 10;
 const SERVER_JOB_MEMORY_LIMIT_BYTES: usize = 12_348_030_976;
 
 struct VerifiedCandidate {
@@ -188,10 +191,54 @@ fn unexpected_server_exit_error(label: &str, code: u32, stderr_path: &Path) -> S
     }
 }
 
+fn verify_server(
+    config: &DrG2CaptureConfig,
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<(u64, String, Option<VerifiedFile>)> {
+    let bytes = fs::metadata(&config.server_path)
+        .map_err(|error| format!("Inspect capture server: {error}"))?
+        .len();
+    if let Some(expected) = &config.server_sha256 {
+        let verified = VerifiedFile::verify_with(&config.server_path, bytes, expected, || {
+            checkpoint().map_err(|_| ArtifactError::Cancelled)
+        })
+        .map_err(|error| format!("Verify capture server: {error}"))?;
+        Ok((bytes, expected.clone(), Some(verified)))
+    } else {
+        let mut server = bonsai_artifacts::open_locked_file(&config.server_path)
+            .map_err(|error| format!("Open capture server: {error}"))?;
+        let (_, sha256) =
+            crate::identity::hash_reader_checked(&mut server, Some(bytes), None, &mut checkpoint)?;
+        Ok((bytes, sha256, None))
+    }
+}
+
+fn server_memory(process: &OwnedProcess) -> Value {
+    let memory = process.memory_usage().ok();
+    json!({
+        "lifetimePeakWorkingSetBytes": memory.as_ref().map(|value| value.peak_working_set_bytes),
+        "finalWorkingSetBytes": memory.as_ref().map(|value| value.working_set_bytes),
+        "finalPrivateBytes": memory.as_ref().map(|value| value.private_bytes),
+        "peakJobCommitBytes": process.peak_job_memory_bytes().ok(),
+    })
+}
+
+fn stop_server(process: &OwnedProcess, deadline: Instant) -> std::io::Result<()> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    // A one-millisecond stop still issues Job termination after an expired
+    // cleanup deadline and prevents Drop from starting another cleanup wait.
+    process.stop(remaining.clamp(Duration::from_millis(1), SERVER_STOP_TIMEOUT))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Owns capture inputs, loopback servers, cleanup and the evidence receipt."
+)]
 pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     use bonsai_windows_credentials::PrivateCredentials;
-    use bonsai_windows_process::{OwnedProcess, ProcessSpec, SystemAwakeGuard};
+    use bonsai_windows_process::{ProcessSpec, SystemAwakeGuard};
 
+    let owner_started = Instant::now();
     let config = request
         .capture_config
         .as_ref()
@@ -201,11 +248,31 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         .as_ref()
         .ok_or("dr-g2-capture requires outputPath.")?;
     let budget_seconds = effective_time_budget_seconds(request, config)?;
+    let reserve = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
+    let deadline_after = |seconds| {
+        owner_started
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or("DR-G2 capture deadline overflow.")
+    };
+    let owner_deadline = deadline_after(budget_seconds)?;
+    let shutdown_deadline =
+        deadline_after(budget_seconds - OWNER_RETENTION_RESERVE_SECONDS.min(reserve / 3))?;
+    let inference_deadline = deadline_after(budget_seconds - reserve)?;
+    let owner_power_before = crate::host_cpu::power_snapshot();
+    let checkpoint = || -> crate::Result<()> {
+        crate::startup_cancel::checkpoint()?;
+        if Instant::now() >= inference_deadline {
+            return Err("DR-G2 capture preparation exceeded the work deadline.".into());
+        }
+        Ok(())
+    };
 
     let _awake_guard = SystemAwakeGuard::acquire()
         .map_err(|error| format!("Failed to acquire Windows idle-sleep inhibition: {error}"))?;
     let candidate = verify_capture_inputs(config)?;
+    let (server_bytes, server_sha256, _server_guard) = verify_server(config, checkpoint)?;
     let supplement = load_supplement_inputs(config, &candidate.metadata)?;
+    checkpoint()?;
 
     let scratch = CaptureScratchRoot::new()?;
     let cred_a = PrivateCredentials::create(scratch.path())
@@ -254,12 +321,17 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         active_process_limit: 1,
     };
 
+    checkpoint()?;
     let proc_a = OwnedProcess::start(&spec_a)
         .map_err(|e| format!("Failed to start Server A prism-inference-server: {e}"))?;
-    let proc_b = OwnedProcess::start(&spec_b).map_err(|e| {
-        let _ = proc_a.stop(SERVER_STOP_TIMEOUT);
-        format!("Failed to start Server B prism-inference-server: {e}")
-    })?;
+    let proc_b = checkpoint()
+        .and_then(|()| {
+            OwnedProcess::start(&spec_b)
+                .map_err(|e| format!("Failed to start Server B prism-inference-server: {e}"))
+        })
+        .inspect_err(|_| {
+            let _ = stop_server(&proc_a, shutdown_deadline);
+        })?;
 
     let endpoint_a = CaptureEndpoint {
         port: port_a,
@@ -289,8 +361,6 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         Ok(())
     };
 
-    let reserve_seconds = CLEANUP_RESERVE_SECONDS.min(budget_seconds / 3);
-    let inference_budget = Duration::from_secs(budget_seconds.saturating_sub(reserve_seconds));
     let capture_result = capture_against_endpoints_inner(
         config,
         &candidate.metadata,
@@ -299,13 +369,15 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         &endpoint_a,
         &endpoint_b,
         budget_seconds,
-        inference_budget,
+        inference_deadline,
         true,
         check_servers,
     );
 
-    let stop_a = proc_a.stop(SERVER_STOP_TIMEOUT);
-    let stop_b = proc_b.stop(SERVER_STOP_TIMEOUT);
+    let memory_a = server_memory(&proc_a);
+    let memory_b = server_memory(&proc_b);
+    let stop_a = stop_server(&proc_a, shutdown_deadline);
+    let stop_b = stop_server(&proc_b, shutdown_deadline);
     let lingering_a = proc_a.active_processes().unwrap_or(1);
     let lingering_b = proc_b.active_processes().unwrap_or(1);
     let lingering_count = lingering_a.saturating_add(lingering_b);
@@ -329,6 +401,31 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     }
 
     let cred_dir_exists_after = cred_dir_a.exists() || cred_dir_b.exists() || scratch_path.exists();
+    let owner_power_after = crate::host_cpu::power_snapshot();
+    let owner_finished = Instant::now();
+    receipt["ownerElapsedMilliseconds"] = json!(
+        u64::try_from(owner_finished.duration_since(owner_started).as_millis()).unwrap_or(u64::MAX)
+    );
+    receipt["ownerDeadlineExceeded"] = json!(owner_finished >= owner_deadline);
+    if owner_finished >= owner_deadline {
+        receipt["status"] = json!("owner-deadline-exceeded");
+        receipt["completed"] = json!(false);
+        receipt["budgetExceeded"] = json!(true);
+    }
+    receipt["cleanupReserveSeconds"] = json!(reserve);
+    receipt["ownerPowerBefore"] = owner_power_before;
+    receipt["ownerPowerAfter"] = owner_power_after;
+    receipt["serverIdentity"] = json!({
+        "bytes": server_bytes,
+        "sha256": server_sha256,
+        "matchedExpectedSha256": config.server_sha256.is_some(),
+    });
+    receipt["candidateAdapterBytes"] = json!(candidate.bytes);
+    receipt["serverMemory"] = json!({
+        "scope": "Final process counters and lifetime peaks sampled immediately before server shutdown. The loaded server covers both zero and configured scales. Working set and Job commit overlap. Null is unknown.",
+        "absent": memory_a,
+        "loaded": memory_b,
+    });
     receipt["lingeringServerCount"] = json!(lingering_count);
     receipt["credDirExistsAfter"] = json!(cred_dir_exists_after);
     Ok(receipt)
