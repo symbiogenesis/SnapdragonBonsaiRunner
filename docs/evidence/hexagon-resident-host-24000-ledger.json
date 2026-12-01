@@ -142,11 +142,11 @@
     },
     {
       "path": "docs/evidence/hexagon-swift-traffic-ledger.json",
-      "sha256": "8ebc56e7cffcd3469e71a9bacf51a4974e9f4dde34e9b49370f53fc7cab7d56d"
+      "sha256": "bcc5be1002906a7984d72342a5bcc00be43b05b33b961808c13c8192b349bf85"
     },
     {
       "path": "docs/evidence/hexagon-session-operation-budget.json",
-      "sha256": "3a0848c0663a2cabe29778b892c43b31efed63ee64edfc4daa75a8380b7e9840"
+      "sha256": "8d0a035643390ac2f47cd576cf758e1641258df0fbd3f1294bd8689bd9c51e40"
     }
   ]
 }

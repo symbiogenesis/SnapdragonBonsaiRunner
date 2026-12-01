@@ -170,7 +170,7 @@
     },
     {
       "path": "tools/hexagon/packed_projection.rs",
-      "sha256": "9652d52609364fdebaa9a31ce6e4e6cd05706eeb9bb33aeff3e00f35542bc07e"
+      "sha256": "8df28751176afb6d37b6421b96a6db6d5cff138077428a3f8c702f6a5f5729c7"
     },
     {
       "path": "tools/hexagon/q2_integer.rs",
