@@ -1134,11 +1134,16 @@ enum RankOneFactorSide {
     B,
 }
 
+pub(super) struct RankOneDirections {
+    pub(super) sha256: String,
+    pub(super) directions: BTreeMap<String, Vec<f64>>,
+}
+
 fn read_rank_one_directions_with_dims(
     path: &Path,
     side: RankOneFactorSide,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
-) -> crate::Result<BTreeMap<String, Vec<f64>>> {
+) -> crate::Result<RankOneDirections> {
     let mut parsed = parse_gguf_header(path, None)?;
     let mut directions = BTreeMap::new();
     for (base_name, (maybe_a, maybe_b)) in &parsed.by_base {
@@ -1176,30 +1181,29 @@ fn read_rank_one_directions_with_dims(
         let unit: Vec<f64> = vec_f64.into_iter().map(|v| v / norm).collect();
         directions.insert(base_name.clone(), unit);
     }
-    Ok(directions)
+    Ok(RankOneDirections {
+        sha256: parsed.file_sha256,
+        directions,
+    })
 }
 
 /// Reads unit-normalized output (`lora_b`) directions from a rank-1 reference GGUF adapter.
 pub(super) fn read_rank_one_b_directions(path: &Path) -> crate::Result<BTreeMap<String, Vec<f64>>> {
-    read_rank_one_directions_with_dims(path, RankOneFactorSide::B, &swift_base_dims_map())
-}
-
-/// Reads unit-normalized input (`lora_a`) directions from a rank-1 reference GGUF adapter.
-pub(super) fn read_rank_one_a_directions(path: &Path) -> crate::Result<BTreeMap<String, Vec<f64>>> {
-    read_rank_one_directions_with_dims(path, RankOneFactorSide::A, &swift_base_dims_map())
+    read_rank_one_b_directions_with_dims(path, &swift_base_dims_map())
+        .map(|reference| reference.directions)
 }
 
 pub(super) fn read_rank_one_b_directions_with_dims(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
-) -> crate::Result<BTreeMap<String, Vec<f64>>> {
+) -> crate::Result<RankOneDirections> {
     read_rank_one_directions_with_dims(path, RankOneFactorSide::B, base_dims)
 }
 
 pub(super) fn read_rank_one_a_directions_with_dims(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
-) -> crate::Result<BTreeMap<String, Vec<f64>>> {
+) -> crate::Result<RankOneDirections> {
     read_rank_one_directions_with_dims(path, RankOneFactorSide::A, base_dims)
 }
 

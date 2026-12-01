@@ -9,9 +9,8 @@ use serde_json::{Value, json};
 
 use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, VerifyPolicy, classify_families, read_lora_gguf_pairs_with_dims,
-    read_rank_one_a_directions, read_rank_one_a_directions_with_dims, read_rank_one_b_directions,
-    read_rank_one_b_directions_with_dims, sort_pairs_canonically, swift_base_dims_map,
-    verify_lora_gguf_with_dims, write_lora_gguf,
+    read_rank_one_a_directions_with_dims, read_rank_one_b_directions_with_dims,
+    sort_pairs_canonically, swift_base_dims_map, verify_lora_gguf_with_dims, write_lora_gguf,
 };
 use super::safetensors::swift_tensor_inventory;
 use super::{Operation, Request, usize_to_f32};
@@ -38,6 +37,7 @@ const VALID_LINEAR_FAMILIES: [&str; 10] = [
     "attn_gate",
     "ssm_out",
 ];
+const EDIT_METHOD: &str = "algebraic-multi-rank-edit-v1";
 
 /// Target factor matrix selection for magnitude coefficient pruning.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -93,6 +93,9 @@ pub(super) enum DepthGainCurve {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditAdapterConfig {
+    pub(super) expected_input_sha256: Option<String>,
+    #[serde(skip_serializing)]
+    pub(super) diagnostic_prompt_sha256s: Vec<String>,
     pub(super) target_max_rank: Option<usize>,
     pub(super) per_site_ranks: BTreeMap<String, usize>,
     pub(super) drop_modes: Vec<usize>,
@@ -112,11 +115,14 @@ pub(super) struct EditAdapterConfig {
     pub(super) layer_gains: BTreeMap<u32, f64>,
     pub(super) min_site_frobenius_norm: Option<f64>,
     pub(super) max_site_frobenius_norm: Option<f64>,
+    #[serde(skip_serializing)]
     pub(super) ls_lora_reference_adapter_path: Option<PathBuf>,
     pub(super) ls_lora_min_cosine: Option<f64>,
     pub(super) cans_neuron_scales: BTreeMap<String, Vec<f64>>,
+    #[serde(skip_serializing)]
     pub(super) orthogonalize_against_rank_one_path: Option<PathBuf>,
     pub(super) orthogonalize_side: OrthogonalizeSide,
+    #[serde(skip_serializing)]
     pub(super) orthogonalize_against_adapter_path: Option<PathBuf>,
     pub(super) orthogonalize_adapter_side: OrthogonalizeSide,
     pub(super) alpha_edit_null_space_ridge: Option<f64>,
@@ -146,6 +152,25 @@ const fn f64_to_f32(value: f64) -> f32 {
     reason = "Validates all algebraic, spectral, pruning, CANS, LS-LoRA, and orthogonalization editConfig fields."
 )]
 pub(super) fn validate_edit_config(config: &EditAdapterConfig) -> crate::Result<()> {
+    if config
+        .expected_input_sha256
+        .as_deref()
+        .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err(
+            "editConfig.expectedInputSha256 must be a lowercase 64-hex SHA-256 digest.".into(),
+        );
+    }
+    if config
+        .diagnostic_prompt_sha256s
+        .iter()
+        .any(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err(
+            "editConfig.diagnosticPromptSha256s must contain only lowercase 64-hex SHA-256 digests."
+                .into(),
+        );
+    }
     if let Some(rank) = config.target_max_rank
         && !(1..=64).contains(&rank)
     {
@@ -1036,6 +1061,15 @@ pub(super) fn run_edit_adapter_with_dims(
     validate_edit_config(config)?;
 
     let loaded = read_lora_gguf_pairs_with_dims(adapter_path, base_dims)?;
+    if config
+        .expected_input_sha256
+        .as_ref()
+        .is_some_and(|expected| *expected != loaded.sha256)
+    {
+        return Err(
+            "edit-adapter input SHA-256 differs from editConfig.expectedInputSha256.".into(),
+        );
+    }
     if !config.per_site_ranks.is_empty() {
         let available: BTreeMap<&str, usize> = loaded
             .pairs
@@ -1076,23 +1110,23 @@ pub(super) fn run_edit_adapter_with_dims(
         }
     }
 
-    let use_swift_dims = base_dims.len() > 200;
     let rank_one_b_dirs = match &config.orthogonalize_against_rank_one_path {
-        Some(path) if config.orthogonalize_side.includes_b() => Some(if use_swift_dims {
-            read_rank_one_b_directions(path)?
-        } else {
-            read_rank_one_b_directions_with_dims(path, base_dims)?
-        }),
+        Some(path) if config.orthogonalize_side.includes_b() => {
+            Some(read_rank_one_b_directions_with_dims(path, base_dims)?)
+        }
         _ => None,
     };
     let rank_one_a_dirs = match &config.orthogonalize_against_rank_one_path {
-        Some(path) if config.orthogonalize_side.includes_a() => Some(if use_swift_dims {
-            read_rank_one_a_directions(path)?
-        } else {
-            read_rank_one_a_directions_with_dims(path, base_dims)?
-        }),
+        Some(path) if config.orthogonalize_side.includes_a() => {
+            Some(read_rank_one_a_directions_with_dims(path, base_dims)?)
+        }
         _ => None,
     };
+    if let (Some(a), Some(b)) = (&rank_one_a_dirs, &rank_one_b_dirs)
+        && a.sha256 != b.sha256
+    {
+        return Err("Rank-1 reference adapter changed between reading its A and B factors.".into());
+    }
     let multi_rank_orth_adapter = match &config.orthogonalize_against_adapter_path {
         Some(path) => Some(read_lora_gguf_pairs_with_dims(path, base_dims)?),
         None => None,
@@ -1148,6 +1182,7 @@ pub(super) fn run_edit_adapter_with_dims(
     let mut capped_sites = 0_usize;
     let mut max_new_rank = 0_usize;
     let mut families_used = BTreeSet::new();
+    let mut targets = BTreeMap::new();
 
     for pair in &loaded.pairs {
         let &(layer, inv_family) = layer_map
@@ -1262,7 +1297,7 @@ pub(super) fn run_edit_adapter_with_dims(
 
         let mut rank_one_hit = false;
         if let Some(ref_dirs) = &rank_one_b_dirs
-            && let Some(dir) = ref_dirs.get(&pair.gguf_base_name)
+            && let Some(dir) = ref_dirs.directions.get(&pair.gguf_base_name)
         {
             if dir.len() != pair.out_features {
                 return Err(format!(
@@ -1283,7 +1318,7 @@ pub(super) fn run_edit_adapter_with_dims(
             rank_one_hit = true;
         }
         if let Some(ref_dirs) = &rank_one_a_dirs
-            && let Some(dir) = ref_dirs.get(&pair.gguf_base_name)
+            && let Some(dir) = ref_dirs.directions.get(&pair.gguf_base_name)
         {
             if dir.len() != pair.in_features {
                 return Err(format!(
@@ -1402,6 +1437,16 @@ pub(super) fn run_edit_adapter_with_dims(
 
         max_new_rank = max_new_rank.max(new_rank);
         families_used.insert(family);
+        targets.insert(
+            pair.gguf_base_name.as_str(),
+            json!({
+                "inFeatures": pair.in_features,
+                "outFeatures": pair.out_features,
+                "inputRank": pair.rank,
+                "rank": new_rank,
+                "configuredGain": site_gain,
+            }),
+        );
         pending.push(PendingEditedPair {
             gguf_base_name: pair.gguf_base_name.clone(),
             in_features: pair.in_features,
@@ -1452,7 +1497,7 @@ pub(super) fn run_edit_adapter_with_dims(
     ));
     meta.push((
         "bonsai.composition.edit_method".to_owned(),
-        "algebraic-multi-rank-edit-v1".to_owned(),
+        EDIT_METHOD.to_owned(),
     ));
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
@@ -1467,18 +1512,30 @@ pub(super) fn run_edit_adapter_with_dims(
         base_dims,
     )?;
 
+    let training_prompt_sha256s: BTreeSet<_> = config.diagnostic_prompt_sha256s.iter().collect();
     Ok(json!({
         "schemaVersion": 1,
         "operation": "edit-adapter",
         "published": true,
         "status": "published-and-verified",
+        "editMethod": EDIT_METHOD,
+        "editConfig": config,
         "inputSha256": loaded.sha256,
+        "inputAlpha": loaded.alpha,
+        "referenceSha256s": {
+            "rankOneOrthogonalization": rank_one_a_dirs.as_ref().or(rank_one_b_dirs.as_ref()).map(|reference| &reference.sha256),
+            "adapterOrthogonalization": multi_rank_orth_adapter.as_ref().map(|reference| &reference.sha256),
+            "lsLora": ls_lora_ref_adapter.as_ref().map(|reference| &reference.sha256),
+        },
+        "trainingPromptSha256s": training_prompt_sha256s,
+        "targets": targets,
         "targetEnvelope": expected_env,
         "exportDtype": out_dtype,
         "alpha": new_alpha,
         "minRank": verification["minRank"],
         "maxRank": verification["maxRank"],
         "bytes": written.bytes,
+        "factorPayloadBytes": verification["totalPayloadBytes"],
         "sha256": written.sha256,
         "tensorCount": written.tensor_count,
         "pairCount": final_pairs.len(),
@@ -1559,6 +1616,92 @@ mod tests {
         .map_err(|e| e.to_string())?;
         super::super::validate_request(&req)?;
         run_edit_adapter_with_dims(&req, dims)
+    }
+
+    #[test]
+    fn edit_adapter_receipt_binds_input_references_targets_and_holdout_exclusions()
+    -> crate::Result<()> {
+        let scratch = ScratchDir::new("edit-receipt")?;
+        let dims = toy_dims_three();
+        let input = scratch.join("input.gguf");
+        let target = "blk.0.ffn_down.weight";
+        let parent = write_lora_gguf(
+            &input,
+            ExportDtype::F32,
+            2.0,
+            &[],
+            &[make_basis_pair(target, 8, 6, 2)],
+        )?;
+        let reference_path = scratch.join("reference.gguf");
+        let mut reference_pair = make_basis_pair(target, 8, 6, 1);
+        reference_pair.lora_a_f32.swap(0, 1);
+        reference_pair.lora_b_f32.swap(0, 1);
+        let reference = write_lora_gguf(
+            &reference_path,
+            ExportDtype::F32,
+            1.0,
+            &[],
+            &[reference_pair],
+        )?;
+
+        let diagnostic_a = "a1".repeat(32);
+        let diagnostic_b = "b2".repeat(32);
+        let output = scratch.join("candidate.gguf");
+        let receipt = run_toy_edit(
+            &input,
+            &output,
+            json!({
+                "expectedInputSha256": parent.sha256,
+                "diagnosticPromptSha256s": [diagnostic_b, diagnostic_a, diagnostic_b],
+                "targetMaxRank": 1,
+                "globalGain": 0.5,
+                "orthogonalizeAgainstRankOnePath": reference_path,
+                "orthogonalizeSide": "both"
+            }),
+            &dims,
+        )?;
+        assert_eq!(receipt["inputSha256"], parent.sha256);
+        assert_eq!(
+            receipt["sha256"],
+            read_lora_gguf_pairs_with_dims(&output, &dims)?.sha256
+        );
+        assert_eq!(
+            receipt["referenceSha256s"]["rankOneOrthogonalization"],
+            reference.sha256
+        );
+        assert_eq!(
+            receipt["trainingPromptSha256s"],
+            json!([diagnostic_a, diagnostic_b])
+        );
+        assert_eq!(receipt["editConfig"]["orthogonalizeSide"], "both");
+        assert!(
+            receipt["editConfig"]
+                .get("orthogonalizeAgainstRankOnePath")
+                .is_none()
+        );
+        assert_eq!(
+            receipt["targets"][target],
+            json!({"inFeatures": 8, "outFeatures": 6, "inputRank": 2, "rank": 1, "configuredGain": 0.5})
+        );
+        assert_eq!(receipt["factorPayloadBytes"], 56);
+
+        let rejected_output = scratch.join("rejected.gguf");
+        let mismatch = run_toy_edit(
+            &input,
+            &rejected_output,
+            json!({"expectedInputSha256": "99".repeat(32)}),
+            &dims,
+        );
+        assert!(matches!(mismatch, Err(err) if err.contains("input SHA-256 differs")));
+        let malformed = run_toy_edit(
+            &input,
+            &rejected_output,
+            json!({"diagnosticPromptSha256s": ["A1".repeat(32)]}),
+            &dims,
+        );
+        assert!(matches!(malformed, Err(err) if err.contains("diagnosticPromptSha256s")));
+        assert!(!rejected_output.exists());
+        Ok(())
     }
 
     #[test]
@@ -1748,7 +1891,7 @@ mod tests {
         let scratch = ScratchDir::new("edit-alpha-edit")?;
         let dims = toy_dims_three();
 
-        // Real-dimension smoke check for `read_rank_one_a_directions` directly.
+        // Read a rank-one A direction in the full writer geometry.
         let r1_real = scratch.join("r1-real.gguf");
         let mut r1_real_a = vec![0.0_f32; 5_120];
         r1_real_a[0] = 3.0;
@@ -1769,8 +1912,9 @@ mod tests {
                 lora_b_f32: r1_real_b,
             }],
         )?;
-        let dirs_a = read_rank_one_a_directions(&r1_real)?;
+        let dirs_a = read_rank_one_a_directions_with_dims(&r1_real, &swift_base_dims_map())?;
         let dir_a = dirs_a
+            .directions
             .get("blk.3.attn_k.weight")
             .ok_or("Missing rank-1 A direction.")?;
         assert_eq!(dir_a.len(), 5_120);
