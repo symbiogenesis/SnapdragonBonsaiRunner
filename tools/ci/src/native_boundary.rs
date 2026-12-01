@@ -2,6 +2,9 @@
 
 use std::{collections::BTreeSet, ffi::OsString, fs, path::Path};
 
+#[cfg(windows)]
+use std::collections::BTreeMap;
+
 use bonsai_native_hash::hash_bytes;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +16,7 @@ use crate::impact::workspace::validate_repo_relative_path as ordinary_path;
 
 const USAGE: &str =
     "Usage: bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256";
-const RUNNER_MANIFEST: &str = "tools/ci/native-boundary.runner.json";
+pub(super) const RUNNER_MANIFEST: &str = "tools/ci/native-boundary.runner.json";
 const MAX_DOCUMENT: u64 = 2 * 1024 * 1024;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
@@ -166,7 +169,11 @@ fn validate_manifest(manifest: &Manifest) -> Result<BTreeSet<&str>> {
     Ok(families)
 }
 
-fn verify(root: &Path, manifest: &Manifest) -> Result<serde_json::Value> {
+fn inspect(
+    root: &Path,
+    manifest: &Manifest,
+    mut on_change: impl FnMut(&Entry, u64, String) -> Result<()>,
+) -> Result<u64> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("Native boundary requires an absolute repository directory.".into());
     }
@@ -175,7 +182,8 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<serde_json::Value> {
     let mut all_paths = BTreeSet::new();
     let mut native_paths = BTreeSet::new();
     let mut represented = BTreeSet::new();
-    let mut total = 0_u64;
+    let mut declared_total = 0_u64;
+    let mut observed_total = 0_u64;
     for (entries, source) in [(&manifest.files, true), (&manifest.edges, false)] {
         let mut previous = "";
         for entry in entries {
@@ -193,13 +201,14 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<serde_json::Value> {
             previous = &entry.path;
             let path = root.join(&entry.path);
             plain_ancestors(&path)?;
-            total = total
+            declared_total = declared_total
                 .checked_add(entry.bytes)
                 .filter(|bytes| *bytes <= MAX_TOTAL)
                 .ok_or("Native boundary exceeded its aggregate byte bound.")?;
-            let (bytes, sha256) = digest(&path, MAX_FILE)?;
+            let (bytes, sha256) = digest(&path, MAX_FILE.min(MAX_TOTAL - observed_total))?;
+            observed_total += bytes;
             if bytes != entry.bytes || sha256 != entry.sha256 {
-                return Err(format!("Native boundary identity changed: {}", entry.path));
+                on_change(entry, bytes, sha256)?;
             }
             represented.insert(entry.family.as_str());
             if source {
@@ -213,6 +222,13 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<serde_json::Value> {
     if native_paths != discover(root, &manifest.exclusions)? {
         return Err("Native boundary source set changed: added, omitted or deleted native files require reviewed inventory changes; deletion does not establish retirement.".into());
     }
+    Ok(observed_total)
+}
+
+fn verify(root: &Path, manifest: &Manifest) -> Result<serde_json::Value> {
+    let total = inspect(root, manifest, |entry, _, _| {
+        Err(format!("Native boundary identity changed: {}", entry.path))
+    })?;
     Ok(serde_json::json!({
         "schemaVersion":1, "kind":"checked-in-native-retirement-boundary-verification",
         "repository":manifest.repository, "sourceRevision":manifest.source_revision,
@@ -254,11 +270,7 @@ pub(super) fn refresh_runner_cargo_edges(
 ) -> Result<&'static str> {
     const CARGO_EDGES: [&str; 2] = ["Cargo.lock", "Cargo.toml"];
 
-    let path = root.join(RUNNER_MANIFEST);
-    plain_ancestors(&path)?;
-    let bytes = read_bounded(&path, MAX_DOCUMENT)?;
-    let mut manifest: Manifest =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let (bytes, mut manifest) = read_runner_manifest(root)?;
     validate_manifest(&manifest)?;
     if manifest.repository != "runner" || !lower_hex(source_revision, 40) {
         return Err("Release inventory refresh requires Runner and a full source revision.".into());
@@ -284,20 +296,81 @@ pub(super) fn refresh_runner_cargo_edges(
         }
     }
 
-    let update = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
-    let mut update = format!("{update}\n");
-    if bytes.ends_with(b"\r\n") {
-        update = update.replace('\n', "\r\n");
-    }
-    fs::write(path, update).map_err(|error| error.to_string())?;
+    fs::write(
+        root.join(RUNNER_MANIFEST),
+        format_manifest(&bytes, &manifest)?,
+    )
+    .map_err(|error| error.to_string())?;
     Ok(RUNNER_MANIFEST)
 }
 
-pub(crate) fn verify_in_tree(root: &Path) -> Result<()> {
+fn format_manifest(bytes: &[u8], manifest: &Manifest) -> Result<String> {
+    let mut update = serde_json::to_string_pretty(manifest).map_err(|error| error.to_string())?;
+    update.push('\n');
+    if bytes.ends_with(b"\r\n") {
+        update = update.replace('\n', "\r\n");
+    }
+    if update.len() as u64 > MAX_DOCUMENT {
+        return Err("Updated native boundary manifest exceeded its document bound.".into());
+    }
+    Ok(update)
+}
+
+fn read_runner_manifest(root: &Path) -> Result<(Vec<u8>, Manifest)> {
     let path = root.join(RUNNER_MANIFEST);
     plain_ancestors(&path)?;
     let bytes = read_bounded(&path, MAX_DOCUMENT)?;
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let manifest = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    Ok((bytes, manifest))
+}
+
+#[cfg(windows)]
+pub(super) fn inspect_push_tip(root: &Path, commit: &str) -> Result<Option<String>> {
+    let (original, mut manifest) = read_runner_manifest(root)?;
+    let mut changes = BTreeMap::new();
+    inspect(root, &manifest, |entry, bytes, sha256| {
+        changes.insert(entry.path.clone(), (bytes, sha256));
+        Ok(())
+    })?;
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    if manifest.repository != "runner" || !lower_hex(commit, 40) {
+        return Err("A native boundary refresh requires Runner and a full source revision.".into());
+    }
+    manifest.source_revision = commit.to_owned();
+    for entry in manifest.files.iter_mut().chain(&mut manifest.edges) {
+        if let Some(identity) = changes.remove(&entry.path) {
+            (entry.bytes, entry.sha256) = identity;
+        }
+    }
+    let update = format_manifest(&original, &manifest)?;
+    let original = std::str::from_utf8(&original).map_err(|error| error.to_string())?;
+    Ok(Some(manifest_patch(original, &update)))
+}
+
+#[cfg(windows)]
+fn manifest_patch(original: &str, update: &str) -> String {
+    // Require every original line as a preimage when Git applies the patch.
+    let mut patch = format!(
+        "--- a/{RUNNER_MANIFEST}\n+++ b/{RUNNER_MANIFEST}\n@@ -1,{} +1,{} @@\n",
+        original.lines().count(),
+        update.lines().count(),
+    );
+    for (prefix, text) in [('-', original), ('+', update)] {
+        for line in text.split_inclusive('\n') {
+            patch.push(prefix);
+            patch.push_str(line);
+        }
+        if !text.ends_with('\n') {
+            patch.push_str("\n\\ No newline at end of file\n");
+        }
+    }
+    patch
+}
+
+pub(crate) fn verify_in_tree(root: &Path) -> Result<()> {
+    let (_, manifest) = read_runner_manifest(root)?;
     let _ = verify(root, &manifest)?;
     Ok(())
 }

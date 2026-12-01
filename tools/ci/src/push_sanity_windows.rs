@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bonsai_windows_process::{OwnedProcess, ToolProcessSpec};
 
+use super::super::native_boundary::{RUNNER_MANIFEST, inspect_push_tip};
+use super::super::native_source_inventory::plain_ancestors;
 use super::{RefUpdate, Selection, select_checks};
 use crate::Result;
 
@@ -426,7 +428,98 @@ impl PushCheckSession {
         Ok(source)
     }
 
-    fn checks(&mut self, root: &Path, source: &Path, paths: &[String]) -> Result<()> {
+    fn refresh_native_boundary(&mut self, root: &Path, commit: &str, patch: &str) -> Result<()> {
+        let patch_path = self.directory.with_extension("native-boundary.patch");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&patch_path)
+            .map_err(|error| format!("Native boundary identities changed at {commit}: {error}"))?;
+        if let Err(error) = file.write_all(patch.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&patch_path);
+            return Err(format!(
+                "Native boundary identities changed at {commit}: {error}"
+            ));
+        }
+        drop(file);
+
+        let apply = (|| -> Result<bool> {
+            let head = self.git(root, &["rev-parse", "--verify", "HEAD"])?;
+            if std::str::from_utf8(&head)
+                .map_err(|error| error.to_string())?
+                .trim_end()
+                != commit
+            {
+                return Ok(false);
+            }
+            let status = self.git(
+                root,
+                &[
+                    "--no-optional-locks",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=no",
+                    "--",
+                    RUNNER_MANIFEST,
+                ],
+            )?;
+            let tracked = self.git(root, &["ls-files", "-v", "--", RUNNER_MANIFEST])?;
+            if !status.is_empty() || !tracked.starts_with(b"H ") {
+                return Ok(false);
+            }
+            plain_ancestors(&root.join(RUNNER_MANIFEST))?;
+            let patch_path = patch_path
+                .to_str()
+                .ok_or("Native boundary patch path is not UTF-8.")?;
+            self.git(
+                root,
+                &[
+                    "-c",
+                    "apply.ignoreWhitespace=no",
+                    "apply",
+                    "--unidiff-zero",
+                    "--whitespace=nowarn",
+                    "--",
+                    patch_path,
+                ],
+            )?;
+            Ok(true)
+        })();
+        match apply {
+            Ok(true) => {
+                fs::remove_file(&patch_path).map_err(|error| {
+                    format!(
+                        "Refreshed {RUNNER_MANIFEST}, but could not remove {}: {error}",
+                        patch_path.display()
+                    )
+                })?;
+                Err(format!(
+                    "Native boundary identities changed at {commit}. Refreshed {RUNNER_MANIFEST} in the working tree. Commit the refresh and retry the push."
+                ))
+            }
+            result => {
+                let detail = result
+                    .err()
+                    .map_or_else(String::new, |error| format!("\n{error}"));
+                Err(format!(
+                    "Native boundary identities changed at {commit}. Refresh patch saved to {}. With that tip checked out and {RUNNER_MANIFEST} clean, run git apply --unidiff-zero --whitespace=nowarn using the patch path, then commit and retry.{detail}",
+                    patch_path.display(),
+                ))
+            }
+        }
+    }
+
+    fn checks(
+        &mut self,
+        root: &Path,
+        policy: &Path,
+        commit: &str,
+        source: &Path,
+        paths: &[String],
+    ) -> Result<()> {
         let plan = select_checks(paths);
         if !plan.markdown.is_empty() {
             super::super::push_markdown::check(source, &plan.markdown)?;
@@ -446,12 +539,11 @@ impl PushCheckSession {
             super::super::checks::verify_workspace_registry(source)?;
         }
         if plan.native_boundary
-            && (source.join("tools/ci/native-boundary.runner.json").exists()
-                || paths
-                    .iter()
-                    .any(|path| path == "tools/ci/native-boundary.runner.json"))
+            && (source.join(RUNNER_MANIFEST).exists()
+                || paths.iter().any(|path| path == RUNNER_MANIFEST))
+            && let Some(patch) = inspect_push_tip(source, commit)?
         {
-            super::super::native_boundary::verify_in_tree(source)?;
+            self.refresh_native_boundary(root, commit, &patch)?;
         }
         if plan.hexagon_locks {
             verify_hexagon_locks(source, paths)?;
@@ -504,7 +596,7 @@ impl PushCheckSession {
         if plan.rust {
             self.format_check(source)?;
         }
-        self.script_calls(root, source, &calls)?;
+        self.script_calls(policy, source, &calls)?;
         #[cfg(not(test))]
         self.cargo_checks(source, paths, &plan)?;
         Ok(())
@@ -1998,10 +2090,10 @@ pub(super) fn check(
                     None => work.commit_tree_blobs(root, &commit)?,
                 };
                 work.sync_commit(root, &commit, number, target_dir, &stable_source, &blobs)?;
-                work.checks(policy, &stable_source, &tip.paths)?;
+                work.checks(root, policy, &commit, &stable_source, &tip.paths)?;
             } else {
                 let staged = work.snapshot(root, &commit, number)?;
-                work.checks(policy, &staged, &tip.paths)?;
+                work.checks(root, policy, &commit, &staged, &tip.paths)?;
             }
         }
         super::super::coordinated_release::promotion::check_outgoing_audit()?;
@@ -2029,6 +2121,102 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_sanity_refreshes_stale_boundary_only_in_clean_current_checkout() -> Result<()> {
+        let scratch = crate::impact::workspace::ScratchDir::new("Bonsai-PushBoundaryRefresh")?;
+        let root = scratch.join("repo");
+        let directory = scratch.join("check");
+        fs::create_dir_all(root.join("tools/ci")).map_err(|error| error.to_string())?;
+        fs::create_dir(&directory).map_err(|error| error.to_string())?;
+        let mut work = PushCheckSession {
+            directory,
+            started: Instant::now(),
+            sequence: 0,
+            pruned_target_cache: false,
+        };
+        work.git(&root, &["init", "--quiet"])?;
+        work.git(&root, &["config", "core.autocrlf", "false"])?;
+        let old_hash =
+            hex::encode(bonsai_native_hash::hash_bytes(b"old").map_err(|error| error.to_string())?);
+        let exclusions = [".git", ".worktrees", "target", "third_party"]
+            .map(|path| serde_json::json!({"path": path, "reason": "outside owned source"}));
+        let edges = ["first.rs", "second.yml"].map(|path| {
+            serde_json::json!({"path": path, "bytes": 3, "sha256": old_hash, "family": "build"})
+        });
+        let original = serde_json::json!({
+            "schemaVersion": 1, "kind": "checked-in-native-retirement-boundary",
+            "repository": "runner", "sourceRevision": "a".repeat(40),
+            "exclusions": exclusions,
+            "families": [{"id": "build", "obligations": ["Preserve the original control."], "retirementQualified": false}],
+            "files": [],
+            "edges": edges,
+        });
+        let original = serde_json::to_vec_pretty(&original).map_err(|error| error.to_string())?;
+        let manifest_path = root.join(RUNNER_MANIFEST);
+        fs::write(&manifest_path, &original).map_err(|error| error.to_string())?;
+        fs::write(root.join("first.rs"), b"new").map_err(|error| error.to_string())?;
+        fs::write(root.join("second.yml"), b"another new source")
+            .map_err(|error| error.to_string())?;
+        work.git(&root, &["add", "--all"])?;
+        work.git(
+            &root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=",
+                "commit",
+                "--no-gpg-sign",
+                "--quiet",
+                "-m",
+                "Stale boundary",
+            ],
+        )?;
+        let revision = work.git(&root, &["rev-parse", "HEAD"])?;
+        let revision = std::str::from_utf8(&revision)
+            .map_err(|error| error.to_string())?
+            .trim();
+        let source = work.snapshot(&root, revision, 0)?;
+        let patch = inspect_push_tip(&source, revision)?.ok_or("Expected a refresh patch.")?;
+        let saved_patch = work.directory.with_extension("native-boundary.patch");
+
+        fs::write(&manifest_path, b"local edit").map_err(|error| error.to_string())?;
+        let blocked = work
+            .refresh_native_boundary(&root, revision, &patch)
+            .err()
+            .ok_or("A dirty manifest must keep the push blocked.")?;
+        assert!(blocked.contains("Refresh patch saved"), "{blocked}");
+        assert_eq!(
+            fs::read(&manifest_path).map_err(|error| error.to_string())?,
+            b"local edit"
+        );
+        fs::remove_file(&saved_patch).map_err(|error| error.to_string())?;
+
+        fs::write(&manifest_path, &original).map_err(|error| error.to_string())?;
+        let blocked = work
+            .refresh_native_boundary(&root, revision, &patch)
+            .err()
+            .ok_or("A refreshed manifest must keep the stale tip blocked.")?;
+        assert!(blocked.contains("Refreshed"), "{blocked}");
+        assert!(
+            work.git(&root, &["diff", "--cached", "--name-only"])?
+                .is_empty()
+        );
+        assert!(inspect_push_tip(&source, revision)?.is_some());
+        assert!(inspect_push_tip(&root, revision)?.is_none());
+        assert!(!saved_patch.exists());
+
+        fs::write(source.join("extra.cpp"), b"new native source")
+            .map_err(|error| error.to_string())?;
+        let failure = inspect_push_tip(&source, revision)
+            .err()
+            .ok_or("Added native source must require an inventory change.")?;
+        assert!(failure.contains("source set changed"), "{failure}");
+        Ok(())
+    }
 
     #[test]
     fn push_sanity_failure_output_tail_only_retains_bounded_nonblank_bytes() -> Result<()> {
@@ -2396,7 +2584,9 @@ mod tests {
             }
             let failure = work
                 .checks(
+                    &source,
                     &policy,
+                    "unused",
                     &source,
                     &[
                         "src/main.rs".into(),

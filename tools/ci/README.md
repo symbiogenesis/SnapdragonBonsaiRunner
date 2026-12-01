@@ -980,8 +980,15 @@ the same blob inventory used for cached source synchronization, and diffs
 against known bases still contribute paths deleted from the outgoing tree.
 A separate temporary Git index materializes each tip with its committed
 `.gitattributes` via `git --attr-source`. Large checkouts use up to four Git
-workers. The owner's index and working files are left alone, so unstaged fixes
-cannot conceal a broken commit.
+workers. Unstaged fixes cannot conceal a broken commit.
+
+If the native-boundary check finds stale fingerprints in a valid inventory, it
+generates a refresh from that exact tip. The hook applies the refresh to the
+working-tree manifest when `HEAD` matches the rejected tip and the manifest is
+clean in both the index and working tree. Otherwise it prints the path to a
+temporary patch. Commit the refresh before retrying the push. Added or missing
+inventory files require a reviewed inventory change. Passing checks do no repair
+work.
 
 Pushes with a valid checker resolve its ordered input identities in one Git command
 and extract only the committed checking-policy scripts and their support.
