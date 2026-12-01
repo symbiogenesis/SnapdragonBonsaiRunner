@@ -6,6 +6,7 @@ param(
     [string]$PrismRoot,
     [string]$ReusePrismFrom,
     [switch]$Publish,
+    [switch]$PublishPrismOnly,
     [switch]$RefreshRunnerSource
 )
 
@@ -17,11 +18,15 @@ if (-not $PrismRoot) { $PrismRoot = Join-Path $runnerRoot '../prism-inference' }
 $resolvedPrismRoot = (Resolve-Path -LiteralPath $PrismRoot).ProviderPath
 $releaseArguments = @('coordinated-release', '--runner', $runnerRoot, '--prism', $resolvedPrismRoot, '--operation', $Operation)
 if ($Publish -and $RefreshRunnerSource) { throw 'Preview the refreshed Runner source before publishing.' }
+if ($PublishPrismOnly -and ($Publish -or $RefreshRunnerSource -or $PSBoundParameters.ContainsKey('ReusePrismFrom'))) {
+    throw 'Use PublishPrismOnly separately from Publish, RefreshRunnerSource, and ReusePrismFrom.'
+}
 if ($PSBoundParameters.ContainsKey('ReusePrismFrom')) {
     if ($Publish -or $RefreshRunnerSource) { throw 'ReusePrismFrom is for a new operation preview.' }
     $releaseArguments += @('--reuse-prism-from', $ReusePrismFrom)
 }
 if ($Publish) { $releaseArguments += '--publish' }
+if ($PublishPrismOnly) { $releaseArguments += '--publish-prism-only' }
 if ($RefreshRunnerSource) { $releaseArguments += '--refresh-runner-source' }
 
 Push-Location -LiteralPath $runnerRoot
