@@ -34,7 +34,15 @@ struct ReleasePlan {
     runner_version: String,
     crates: Vec<CrateVersionChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner_sha2: Option<RunnerSha2Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse_prism_from: Option<String>,
+}
+
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+struct RunnerSha2Change {
+    old: String,
+    new: String,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
@@ -510,6 +518,7 @@ fn verify_original_prism_plan(state: &Path, plan: &ReleasePlan) -> Result<()> {
         || original.prism_base_commit != plan.prism_base_commit
         || original.prism_version != plan.prism_version
         || original.crates != plan.crates
+        || original.runner_sha2 != plan.runner_sha2
     {
         return Err("Inherited Prism identities differ from the original release plan.".into());
     }

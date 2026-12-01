@@ -7,7 +7,7 @@ use std::thread;
 use serde::Deserialize;
 use toml_edit::{Document, Item, TableLike};
 
-use super::{CrateVersionChange, ReleasePlan, capture};
+use super::{CrateVersionChange, ReleasePlan, RunnerSha2Change, capture};
 
 const ROOT_MANIFEST: &str = "Cargo.toml";
 const PRISM_RUNTIME: &str = "prism-inference";
@@ -248,6 +248,7 @@ pub(super) fn plan(
         prism_version,
         runner_version,
         crates,
+        runner_sha2: plan_runner_sha2(runner, &prism_metadata)?,
         reuse_prism_from: None,
     };
     // Validate both sets of edits before the operation can change either repository.
@@ -271,6 +272,57 @@ fn read_manifest(path: &Path) -> Result<Document<String>, String> {
 
 fn table<'a>(parent: &'a dyn TableLike, name: &str) -> Option<&'a dyn TableLike> {
     parent.get(name)?.as_table_like()
+}
+
+fn runner_sha2_item(document: &Document<String>) -> Option<&Item> {
+    let workspace = table(document.as_table(), "workspace")?;
+    let dependency = table(workspace, "dependencies")?.get("sha2")?;
+    let Some(settings) = dependency.as_table_like() else {
+        return Some(dependency);
+    };
+    if settings.get("path").is_some()
+        || settings.get("git").is_some()
+        || settings
+            .get("package")
+            .and_then(Item::as_str)
+            .is_some_and(|package| package != "sha2")
+        || settings
+            .get("registry")
+            .and_then(Item::as_str)
+            .is_some_and(|registry| registry != "crates-io")
+    {
+        return None;
+    }
+    settings.get("version")
+}
+
+fn plan_runner_sha2(runner: &Path, prism: &Metadata) -> Result<Option<RunnerSha2Change>, String> {
+    let Some(new) = prism
+        .publishable()
+        .find(|package| package.name == "bonsai-native-hash")
+        .and_then(|package| {
+            package.dependencies.iter().find(|dependency| {
+                dependency.name == "sha2"
+                    && dependency.kind.is_none()
+                    && dependency.source.as_deref()
+                        == Some("registry+https://github.com/rust-lang/crates.io-index")
+            })
+        })
+        .and_then(|dependency| dependency.req.strip_prefix('='))
+    else {
+        return Ok(None);
+    };
+    version_numbers(new)?;
+    let manifest = read_manifest(&runner.join(ROOT_MANIFEST))?;
+    let old = runner_sha2_item(&manifest)
+        .and_then(Item::as_str)
+        .and_then(|requirement| requirement.strip_prefix('='))
+        .ok_or("Expected an exact Runner workspace sha2 pin from crates.io")?;
+    version_numbers(old)?;
+    Ok((old != new).then(|| RunnerSha2Change {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    }))
 }
 
 fn package_version(document: &Document<String>, workspace: bool) -> Option<&Item> {
@@ -324,6 +376,26 @@ fn edit_package(
         return Err(format!("Expected version {old} or {new}, found {current}"));
     }
     edit_value(item, current, new, edits)
+}
+
+fn edit_runner_sha2(
+    document: &Document<String>,
+    change: &RunnerSha2Change,
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    version_numbers(&change.old)?;
+    version_numbers(&change.new)?;
+    let (item, current) = runner_sha2_item(document)
+        .and_then(|item| item.as_str().map(|value| (item, value)))
+        .ok_or("Missing Runner workspace sha2 pin")?;
+    let old = format!("={}", change.old);
+    let new = format!("={}", change.new);
+    if current != old && current != new {
+        return Err(format!(
+            "Expected Runner sha2 pin {old} or {new}, found {current}"
+        ));
+    }
+    edit_value(item, current, &new, edits)
 }
 
 fn rewrite(document: Document<String>, mut edits: Vec<Edit>) -> Result<String, String> {
@@ -517,6 +589,9 @@ fn runner_updates(
                 return Err(format!("Unexpected Runner workspace version {current}"));
             }
             edit_value(item, current, &plan.runner_version, &mut edits)?;
+            if let Some(sha2) = &plan.runner_sha2 {
+                edit_runner_sha2(&document, sha2, &mut edits)?;
+            }
         }
         edit_dependencies(&document, &versions, false, &mut edits)?;
         if !edits.is_empty() {
@@ -557,6 +632,31 @@ pub(super) fn verify_runner_source(root: &Path, plan: &ReleasePlan) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_only_the_reviewed_runner_workspace_sha2_pin() -> Result<(), String> {
+        let input = concat!(
+            "[workspace.dependencies]\n",
+            "sha2 = { version = '=0.11.2', default-features = false }\n",
+            "[dev-dependencies]\n",
+            "sha2 = '=0.11.2'\n",
+        );
+        let document = Document::parse(input.to_owned()).map_err(|error| error.to_string())?;
+        let change = RunnerSha2Change {
+            old: "0.11.2".into(),
+            new: "0.11.1".into(),
+        };
+        let mut edits = Vec::new();
+        edit_runner_sha2(&document, &change, &mut edits)?;
+        assert_eq!(
+            rewrite(document, edits)?,
+            input.replacen("0.11.2", "0.11.1", 1)
+        );
+        let unrelated = Document::parse(input.replace("0.11.2", "0.11.3"))
+            .map_err(|error| error.to_string())?;
+        assert!(edit_runner_sha2(&unrelated, &change, &mut Vec::new()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn edits_only_the_selected_toml_values() -> Result<(), String> {
