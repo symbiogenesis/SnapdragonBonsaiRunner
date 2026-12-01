@@ -1311,7 +1311,9 @@ backend's existing acceptance sequence govern when to run them.
   Preserve matching helper/runtime source identities; apply [cross-generation promotion](docs/cpu-kernels.md#cross-generation-cpu-promotion)
   only within its reviewed shared-path scope.
   Qualify changes already present in the comparison baseline at its existing
-  pin. Bind newer release candidates to their exact source locks.
+  pin. Bind newer release candidates to their exact source locks. Revisit the
+  [reviewed layout references](docs/cpu-kernels.md#external-layout-and-microkernel-references)
+  only for an attributed projection bottleneck.
 - [ ] Qualify the [current-source X1 and X2 CPU comparisons](docs/cpu-kernels.md#current-source-comparison-admission).
   Select and independently review two exact revisions with the same reviewed
   adapter-free Bonsai 2.5 PQ2 collector. Produce prebuilt checked arms and a
@@ -1429,18 +1431,6 @@ backend's existing acceptance sequence govern when to run them.
 - [ ] Qualify [scoped PQ2 validation, tiled Q/K/V and temporal GDN](docs/cpu-kernels.md#scoped-pq2-validation-tiled-qkv-preparation-and-temporal-gdn).
 - [ ] Qualify direct PTQ1-by-Q8_K arithmetic separately from original-PQ2 and
   scalar controls; preserve packed scales, transforms, block boundaries and FMA order.
-- [ ] After the selected CPU candidate's acceptance, review
-  [ciot T2P weight repacking](docs/cpu-kernels.md#external-layout-and-microkernel-references)
-  for a demonstrated projection bottleneck. Resolve reuse permission before
-  copying code; charge load-time preparation, peak duplicate weights, cache/file
-  identity and cancellation. Preserve all PQ2 codes, signed extremes, scales and
-  floating order; do not repeat affine-hoisting work or assume the old tail-path
-  traffic problem applies to current Prism.
-- [ ] For a selected speech/Prism projection bottleneck, review
-  [rten-gemm and KleidiAI packing/tile interfaces](docs/cpu-kernels.md#external-layout-and-microkernel-references)
-  for focused Rust reuse/ports. Retain checked DOTPROD/I8MM dispatch, baseline
-  fallback, bounded storage and independent arithmetic/state controls; source
-  availability and upstream microbenchmarks supply no device benefit verdict.
 
 ## Adreno Vulkan
 

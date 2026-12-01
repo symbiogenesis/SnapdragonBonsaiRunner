@@ -158,21 +158,25 @@ acceptance in any change.
 ## External layout and microkernel references
 
 The [packed-kernel source catalog](research-register.md#packed-projections-cpu-kernels-and-compression)
-records ciot T2P, rten-gemm and KleidiAI as research inputs. ciot's four-row
+records the applicability review of ciot T2P, rten-gemm and KleidiAI. ciot's four-row
 weight repack is distinct from Prism's existing activation preparation; its
 upstream speed comparisons do not qualify the current Rust runtime. Affine
 correction hoisting already exists, and current block-local prompt tails do not
 establish the older runtime's repeated whole-weight streaming problem.
 
-Any selected repack must charge preparation, temporary duplicate weight storage,
+Revisit ciot after the selected CPU candidate passes and a projection bottleneck
+is measured. Any selected repack must charge preparation, peak duplicate weight storage,
 verified derived-file/cache identity, cancellation and retained mappings. Cover
-generic PQ2 `+2`, activation `-128`, tails, scales and floating reduction/FMA
+all PQ2 codes, including generic `+2`, activation `-128`, tails, scales and floating reduction/FMA
 order with independent controls. No visible root license was found for ciot;
-resolve permission before copying its code. rten-gemm offers Rust kernel and
-packing interfaces; KleidiAI's C/assembly tile layouts are reference material for
-focused Rust ports. Optional DOTPROD/I8MM retains checked dispatch and fallback;
-SVE/SME support elsewhere does not imply Snapdragon availability. These sources
-change neither the selected runtime nor the existing candidate/promotion order.
+resolve permission before copying its code.
+
+Revisit rten-gemm or KleidiAI for an attributed speech or Prism projection
+bottleneck. rten-gemm offers Rust kernel and packing interfaces. KleidiAI's
+C/assembly tile layouts can inform focused Rust ports. Require checked
+DOTPROD/I8MM dispatch, baseline fallback, bounded storage and independent
+arithmetic/state controls. Verify ISA availability on the selected Snapdragon
+device and measure complete-request benefit for any selected candidate.
 
 Under [T13](research-register.md#t13-asymptotic-matmul-output-sparse-thin-products-and-circuit-bounds)
 and [T14](research-register.md#t14-sub-n-log-n-finite-abelian-transforms-versus-fixed-size-rounding-stability)
