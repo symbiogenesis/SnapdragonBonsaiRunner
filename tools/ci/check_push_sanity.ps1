@@ -17,21 +17,42 @@ function Get-PushFileSha256([string]$Path) {
     try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
     finally { $stream.Dispose() }
 }
-function Test-PushHelperReceipt([string]$ReceiptPath, [string]$Image, [string]$SourceIdentity) {
+function Get-PushInputIdentity([string[]]$Objects) {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($Objects -join "`n")))).ToLowerInvariant()
+}
+function Get-PushCheckerIdentity([string]$Repository, [string]$Commit, [string[]]$Objects, [int]$ToolsIndex) {
+    # Child tree identities bind every descendant. The only omitted file is
+    # removed from the compiler's source view before synchronization.
+    $entries = @(git -C $Repository -c core.quotePath=true ls-tree ("${Commit}:tools/ci"))
+    $bound = @($entries.Where({ $_ -cnotmatch '^100644 blob [0-9a-f]{40,64}\tnative-boundary\.runner\.json$' }))
+    $inputs = [string[]]$Objects.Clone()
+    $inputs[$ToolsIndex] = Get-PushInputIdentity $bound
+    Get-PushInputIdentity (@('runner-checker-build-view-v2') + $inputs)
+}
+function Test-PushHelperReceipt([string]$ReceiptPath, [string]$Image, [string]$SourceIdentity, [string]$SourceTreeIdentity) {
     if (-not (Test-Path -LiteralPath $Image -PathType Leaf) -or -not (Test-Path -LiteralPath $ReceiptPath -PathType Leaf)) { return $false }
     try {
         $receipt = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json -AsHashtable
-        return $receipt -is [Collections.IDictionary] -and $receipt.Count -eq 3 -and
+        if (-not ($receipt -is [Collections.IDictionary] -and
             $receipt.Contains('SchemaVersion') -and $receipt.Contains('SourceIdentity') -and $receipt.Contains('Sha256') -and
-            $receipt.SchemaVersion -is [long] -and $receipt.SchemaVersion -eq 1 -and
-            $receipt.SourceIdentity -is [string] -and $receipt.Sha256 -is [string] -and
-            $receipt.SourceIdentity -ceq $SourceIdentity -and
-            $receipt.Sha256 -ceq (Get-PushFileSha256 $Image)
+            $receipt.SchemaVersion -is [long] -and
+            $receipt.SourceIdentity -is [string] -and $receipt.SourceIdentity -cmatch '^[0-9a-f]{64}$' -and
+            $receipt.Sha256 -is [string] -and $receipt.Sha256 -cmatch '^[0-9a-f]{64}$')) { return $false }
+        if ($SourceTreeIdentity) {
+            if ($receipt.SchemaVersion -ne 2 -or $receipt.Count -ne 4 -or
+                -not $receipt.Contains('SourceTreeIdentity') -or $receipt.SourceTreeIdentity -isnot [string] -or
+                $receipt.SourceTreeIdentity -cnotmatch '^[0-9a-f]{64}$') { return $false }
+            $matchesSource = if ($SourceIdentity) { $receipt.SourceIdentity -ceq $SourceIdentity }
+                else { $receipt.SourceTreeIdentity -ceq $SourceTreeIdentity }
+        } else {
+            $matchesSource = $receipt.SchemaVersion -eq 1 -and $receipt.Count -eq 3 -and $receipt.SourceIdentity -ceq $SourceIdentity
+        }
+        return $matchesSource -and $receipt.Sha256 -ceq (Get-PushFileSha256 $Image)
     } catch { return $false }
 }
-function Copy-PushVerifiedChecker([string]$Tool, [string]$Copy, [string]$ReceiptPath, [string]$SourceIdentity) {
+function Copy-PushVerifiedChecker([string]$Tool, [string]$Copy, [string]$ReceiptPath, [string]$SourceIdentity, [string]$SourceTreeIdentity) {
     Invoke-PushFileRetry { [IO.File]::Copy($Tool, $Copy, $true) }
-    if (-not (Test-PushHelperReceipt $ReceiptPath $Copy $SourceIdentity)) {
+    if (-not (Test-PushHelperReceipt $ReceiptPath $Copy $SourceIdentity $SourceTreeIdentity)) {
         throw 'Push blocked: checker copy did not pass receipt verification.'
     }
     return $Copy
@@ -273,12 +294,17 @@ try {
     if ($resolved.Count -ne ($inputs.Count + 1) -or @($resolved | Where-Object { $_ -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }).Count) { throw 'Push blocked: committed checker input identities are incomplete.' }
     $head = $resolved[0].Trim()
     $objects = @($resolved[1..$inputs.Count])
-    $sourceId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($objects -join "`n")))).ToLowerInvariant()
+    $sourceTreeId = Get-PushInputIdentity $objects
+    $sourceId = ''
     $tool = Join-Path $target 'aarch64-pc-windows-msvc/debug/bonsai-ci.exe'
     $receiptPath = Join-Path $target 'push-checker.json'
     $recoveryTool = Join-Path $target 'aarch64-pc-windows-msvc/debug/bonsai-push-recovery.exe'
     $recoveryReceiptPath = Join-Path $target 'push-recovery.json'
-    $recover = -not $Prepare -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId)
+    $recover = -not $Prepare -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)
+    if ($Prepare -or $recover) {
+        $sourceId = Get-PushCheckerIdentity $Root $head $objects ([array]::IndexOf($inputs, 'tools/ci'))
+        if ($recover) { $recover = -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId) }
+    }
     $prepareForPush = $false
     if ($Prepare -or $recover) {
         Write-Host "Push sanity power before: $powerBefore."
@@ -286,7 +312,7 @@ try {
         [void][IO.Directory]::CreateDirectory($target)
         $recoveryInputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'src/windows-process')
         $recoveryObjects = @($recoveryInputs | ForEach-Object { $objects[[array]::IndexOf($inputs, $_)] })
-        $recoveryId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($recoveryObjects -join "`n")))).ToLowerInvariant()
+        $recoveryId = Get-PushInputIdentity $recoveryObjects
     }
     # A failed explicit rebuild cannot leave an earlier preparation admitted.
     # Keep its binary for diagnosis/reuse, but publish a receipt only on success.
@@ -332,7 +358,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $policy, $true)
     $checkerCopy = Join-Path $scratch 'bonsai-ci.exe'
     if (-not $Prepare -and -not $recover) {
-        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId
+        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId $sourceTreeId
         $powerBefore = Get-PushPowerSnapshot $scratchTool
         Write-Host "Push sanity power before: $powerBefore."
         $powerBeforePrinted = $true
@@ -342,7 +368,7 @@ try {
             try {
                 & (Join-Path $policy 'tools/ci/prepare_push_helpers.ps1') -Root $Root -SourceRoot $policy -Commit $head -TargetDirectory $target -ScratchDirectory $scratch -BootstrapMilliseconds $started.ElapsedMilliseconds
                 if (-not (Test-PushHelperReceipt $recoveryReceiptPath $recoveryTool $recoveryId) -or
-                    -not (Test-PushHelperReceipt $receiptPath $tool $sourceId)) {
+                    -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     throw 'Push blocked: automatic preparation did not produce verified helpers for the original committed source.'
                 }
             } catch {
@@ -357,7 +383,13 @@ try {
             $stableSource = [IO.Path]::TrimEndingDirectorySeparator($target) + '-source'
             $cacheLock = Lock-PushSourceCache $target $started
             try {
+                # The runtime verifier still reads the complete outgoing snapshot.
+                # A build-time dependency on this file must fail in the build view.
+                [IO.File]::Delete((Join-Path $policy 'tools/ci/native-boundary.runner.json'))
                 Sync-PushSourceTree $policy $stableSource
+                if (Test-Path -LiteralPath (Join-Path $stableSource 'tools/ci/native-boundary.runner.json')) {
+                    throw 'Push blocked: the runtime native boundary manifest entered the helper compilation view.'
+                }
                 if ($Prepare) {
                     $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS = 'true'
                     $env:CARGO_BUILD_FINGERPRINT = 'content'
@@ -379,8 +411,8 @@ try {
                     & $recoveryTool --source $stableSource --target-directory $target --toolchain $toolchain --bootstrap-milliseconds $started.ElapsedMilliseconds
                     if ($LASTEXITCODE) { throw 'Push blocked: bonsai-push-recovery failed; checker receipt remains invalid.' }
                 }
-                Write-PushReceiptAtomic $receiptPath @{ SchemaVersion = 1; SourceIdentity = $sourceId; Sha256 = (Get-PushFileSha256 $tool) }
-                if (-not (Test-PushHelperReceipt $receiptPath $tool $sourceId)) {
+                Write-PushReceiptAtomic $receiptPath @{ SchemaVersion = 2; SourceIdentity = $sourceId; SourceTreeIdentity = $sourceTreeId; Sha256 = (Get-PushFileSha256 $tool) }
+                if (-not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     [IO.File]::Delete($receiptPath)
                     throw 'Push blocked: rebuilt checker did not pass receipt verification.'
                 }
@@ -390,7 +422,7 @@ try {
         }
     }
     if (-not $scratchTool) {
-        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId
+        $scratchTool = Copy-PushVerifiedChecker $tool $checkerCopy $receiptPath $sourceId $sourceTreeId
     }
     if ($Prepare) {
         'Prepared the committed native checker and recovery supervisor; this is not an outgoing-tip validation verdict.'
@@ -407,7 +439,7 @@ try {
         if ($LASTEXITCODE) { throw 'Push blocked: source sanity did not pass.' }
         $innerPrimaryFailed = $false
     } finally {
-        if ((Test-Path -LiteralPath $receiptPath -PathType Leaf) -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId)) {
+        if ((Test-Path -LiteralPath $receiptPath -PathType Leaf) -and -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
             try {
                 Invoke-PushFileRetry { [IO.File]::Copy($scratchTool, $tool, $true) }
             } catch {

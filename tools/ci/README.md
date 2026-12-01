@@ -1082,8 +1082,14 @@ cannot block it before the build starts.
 
 Preparation selects the explicit Windows ARM64 target and matching output paths,
 so inherited Cargo target settings cannot cause old host binaries to be receipted.
-Each receipt records committed Git input identities and the executable digest;
-receipt admission rejects array-valued identity or digest fields, and every helper
+Each receipt records committed Git input identities and the executable digest.
+The checker receipt binds both the complete input tree and the compiler source
+view. Helper builds omit the Runner native-boundary manifest from that view.
+Manifest-only commits can reuse the verified checker, which still validates the
+manifest from the immutable outgoing tip. Earlier checker receipts trigger a
+one-time rebuild.
+
+Receipt admission rejects array-valued identity or digest fields, and every helper
 is verified before execution. The recovery helper's independent
 identity covers the root manifest, lockfile, compiler pin, `.cargo` and
 `src/windows-process`, so ordinary `tools/ci` changes can invalidate the checker
