@@ -100,15 +100,14 @@ pub(crate) fn capture(
         let mut exit = None;
         match event.dwDebugEventCode {
             CREATE_PROCESS_DEBUG_EVENT | LOAD_DLL_DEBUG_EVENT => {
-                // SAFETY: The event discriminant selects the file handle in
-                // either union member. Windows transfers these file handles to
-                // the debugger, and retains ownership of the process/thread handles.
-                let file = unsafe {
-                    if event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT {
-                        event.u.CreateProcessInfo.hFile
-                    } else {
-                        event.u.LoadDll.hFile
-                    }
+                let file = if event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT {
+                    // SAFETY: This is a create-process event. Windows transfers
+                    // its file handle and retains its process and thread handles.
+                    unsafe { event.u.CreateProcessInfo.hFile }
+                } else {
+                    // SAFETY: This is a load-DLL event. Windows transfers its
+                    // file handle to the debugger.
+                    unsafe { event.u.LoadDll.hFile }
                 };
                 if !file.is_null() {
                     // SAFETY: This event transferred the live file handle.
@@ -128,7 +127,14 @@ pub(crate) fn capture(
                         && exception.dwFirstChance == 0
                         && fault.is_none()
                     {
-                        let address = exception.ExceptionRecord.ExceptionAddress.addr() as u64;
+                        // ARM64 pointer addresses and u64 have the same width.
+                        let address = u64::from_ne_bytes(
+                            exception
+                                .ExceptionRecord
+                                .ExceptionAddress
+                                .addr()
+                                .to_ne_bytes(),
+                        );
                         let mut entry = ToolAccessViolation {
                             thread_id: event.dwThreadId,
                             address,
@@ -179,10 +185,13 @@ unsafe extern "system" fn dump_callback(
     input: *const MINIDUMP_CALLBACK_INPUT,
     output: *mut MINIDUMP_CALLBACK_OUTPUT,
 ) -> i32 {
-    // SAFETY: DbgHelp calls synchronously during MiniDumpWriteDump. It passes
-    // live input and output records and the sole mutable DumpOutput pointer.
-    let (state, input, output) =
-        unsafe { (&mut *parameter.cast::<DumpOutput>(), &*input, &mut *output) };
+    // SAFETY: The synchronous callback receives the sole mutable DumpOutput
+    // pointer supplied to MiniDumpWriteDump.
+    let state = unsafe { &mut *parameter.cast::<DumpOutput>() };
+    // SAFETY: DbgHelp supplies a live input record for this callback.
+    let input = unsafe { &*input };
+    // SAFETY: DbgHelp supplies a live, writable output record for this callback.
+    let output = unsafe { &mut *output };
     let expired = Instant::now() >= state.deadline;
     match i32::try_from(input.CallbackType).unwrap_or(-1) {
         CANCEL_CALLBACK => {
@@ -207,10 +216,13 @@ unsafe extern "system" fn dump_callback(
                 if data.Buffer.is_null() {
                     return 0;
                 }
+                let Ok(buffer_len) = usize::try_from(data.BufferBytes) else {
+                    return 0;
+                };
                 // SAFETY: DbgHelp owns the indicated readable buffer until
-                // return. The admitted byte bound fits the ARM64 slice range.
+                // return. The u32 byte count fits the ARM64 slice range.
                 let bytes =
-                    unsafe { std::slice::from_raw_parts(data.Buffer.cast::<u8>(), size as usize) };
+                    unsafe { std::slice::from_raw_parts(data.Buffer.cast::<u8>(), buffer_len) };
                 if state
                     .file
                     .seek(SeekFrom::Start(data.Offset))
