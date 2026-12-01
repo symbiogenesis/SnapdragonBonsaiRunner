@@ -355,15 +355,13 @@ commands and evidence required to close them.
 
 ### Native application improvements
 
-- [ ] After long-draft resource attribution, evaluate Ferrite-style operation
-  undo against the current full-draft snapshots under the
-  [native candidate contract](docs/ui-architecture.md#candidate-native-improvements).
-  Bound retained edit bytes and preserve atomic oversized-edit rejection,
-  IME composition, selection/cursor restoration and complete undo/redo recovery.
-- [ ] Qualify block comparisons and changed-span replacement for long-draft
-  editing on X1. Cover equal-block and Unicode boundaries, empty replacements,
-  exact context estimation, whole-edit rejection, oversized-edit rollback and
-  undo/redo. Measure keystroke-to-frame latency with matched power.
+- [ ] Qualify long-draft editing on X1 under the
+  [native editing contract](docs/ui-architecture.md#candidate-native-improvements).
+  Cover block comparisons and changed-span replacement, equal-block and Unicode
+  boundaries, empty replacements, exact context estimation, bounded retained
+  undo bytes, atomic oversized-edit rollback, IME composition, selection/cursor
+  restoration and complete undo/redo recovery. Attribute draft edit work and
+  measure keystroke-to-frame latency with matched power.
 - [ ] Qualify bounded native comparison of alternate replies/drafts using the
   [similar reference](docs/research-register.md#native-application-and-writing-references)
   (`bonsai-chat` `window/branch_diff.rs` now implements `diff_unicode_spans`,
