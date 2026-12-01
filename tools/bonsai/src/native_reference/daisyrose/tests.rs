@@ -1,9 +1,13 @@
 use std::{fs, path::Path};
 
 use super::{
-    GRAPH_CONTRACT, LOGITS, TOKEN, VOCABULARY, Value, compare_with_layout, decode, json,
-    numerical_change, sha256, state_layout, text,
+    GRAPH_CONTRACT, LOGITS, TOKEN, VOCABULARY, Value, decode, json, numerical_change, sha256,
+    state_layout, text,
 };
+
+fn compare_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
+    super::compare_with_layout(request, layout, || Ok(()))
+}
 
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> crate::Result<()> {
     fs::write(path, bytes).map_err(|error| error.to_string())

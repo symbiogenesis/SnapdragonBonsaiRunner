@@ -65,6 +65,75 @@ not qualify later numerical captures.
 
 ## Active PQ2 DaisyRose CPU replay
 
+### Capture on a target device
+
+Use a prebuilt, source-bound `bonsai-tools` from the reviewed Runner revision
+and the hosted checker package above. Before starting, record one backend
+and worker count, the exact checker receipt digest and Runner revision, the
+installed model and adapter paths, and a conservative estimate for the
+fixed work. Use one allowance capped at 300 seconds. The capture reserves
+70 seconds for each of the three fresh checker processes (55 seconds to
+execute each arm), 30 seconds for comparison and retention, and the
+remaining time for setup and intake. Verify that the complete workload fits
+before admission. Complete compilation and network preparation before the
+trial. Preserve any failed attempt and its original deadline.
+
+At the start of the declared workload, before setup or CLI intake, record
+`[System.Diagnostics.Stopwatch]::GetTimestamp()`, the matching
+`[System.Diagnostics.Stopwatch]::Frequency`, and
+`[DateTime]::UtcNow.ToString('o')` on the target machine. Use the original
+values as `ownerStartedTick`, `ownerClockFrequency`, and
+`ownerStartedUtc`. Set `ownerWorkSeconds` to the original allowance, and
+pass the original `workDeadlineTick` when a supervisor imposes an earlier
+absolute monotonic cutoff. The capture accepts the smallest allowance and
+charges the greater of the UTC and monotonic elapsed times. Retain the
+owner's AC, battery-saver, and charge observations from the original start
+as available, with unavailable observations recorded as unknown.
+
+Pass this request to `bonsai-tools native-qualification --request` on native
+Windows ARM64. Substitute reviewed paths and identities. Choose `scalar` or
+`neon` and `1` or `4` row workers before declaring the workload.
+
+~~~json
+{
+  "operation": "daisyrose-cpu-capture",
+  "evidenceDirectory": "C:\\qualification\\daisyrose-cpu",
+  "captureTools": "C:\\qualification\\checker\\capture-tools.json",
+  "captureToolsSha256": "<owning build's CaptureReceiptSha256>",
+  "captureRunnerRevision": "<owning Runner commit>",
+  "modelPath": "C:\\models\\Ternary-Bonsai-2.5-27B-PQ2_0.gguf",
+  "adapterPath": "C:\\models\\daisyrose-npu-r16-drw1.gguf",
+  "backend": "neon",
+  "rowWorkers": 4,
+  "workloadPredeclared": true,
+  "estimatedSeconds": 285,
+  "ownerStartedTick": 123456789000,
+  "ownerStartedUtc": "2026-11-30T18:30:00.0000000Z",
+  "ownerClockFrequency": 10000000,
+  "ownerWorkSeconds": 300
+}
+~~~
+
+Replace the example estimate and clock readings with the original declaration
+for the target device. The evidence directory must be fresh. Capture verifies
+the checker receipt, native ARM64 executable and
+locked artifact bytes, charges each Job and its cleanup to the original
+deadline, and records AC, saver and charge at capture entry, exit and each
+arm's endpoints. An unavailable reading remains unknown. Equal endpoints
+leave continuous power stability unknown. `owner.json` binds the checker and all attempted
+arms. Each started arm keeps its supervision receipt. The comparison binds
+all retained replay inputs. Retain both absent and loaded-zero state trees
+and the configured logits and stdout, together with the selected checker
+receipt and producing build receipt. Failed capture writes its observed
+execution and cleanup outcome for diagnosis.
+
+The resulting `absent`, `loaded-zero` and `configured` directories are the
+inputs to the independent replay below. The capture covers one fixed CPU
+selection. Keep qualification of other backends, rollback, writer basis
+and service with their owning controls.
+
+### Replay the fixed CPU comparison
+
 `bonsai-tools native-reference --request ABSOLUTE_JSON_PATH` accepts
 `operation: "daisyrose-compare"` for the fixed one-token (`248045`), F16 KV
 `swift_model_check forward` control on the active Bonsai 2.5 PQ2 lock. Supply
@@ -95,15 +164,12 @@ logit value. A fresh optional `output` path preserves the comparison with
 all consumed stdout, logit and state hashes. A valid numerical loss gets a
 failed comparison receipt. Missing or invalid capture files reject.
 
-The owner must authenticate the actual capture execution separately with
-the verified checker identity and supervised process receipts. A future
-comparison workload needs its own fixed work and original aggregate deadline,
-including verified intake, three model loads, snapshot writes and cleanup.
-Keep aggregate and per-arm power observations with that trial under the
-[device workload rules](../../docs/validation.md). No device capture is
-admitted by the replay operation. Scalar and NEON selections report their
-own controls. Cross-backend parity, rollback, tiled execution, accelerator
-placement, timing qualification and promotion remain separate gates.
+Authenticate the actual execution with the verified checker identity and
+supervision receipts from the source-bound owner capture. Preserve the
+trial's aggregate and per-arm power observations under the
+[device workload rules](../../docs/validation.md). Scalar and NEON selections
+report their own controls. Cross-backend parity, rollback, tiled execution,
+accelerator placement, timing qualification and promotion remain open.
 
 ### Writer basis
 
