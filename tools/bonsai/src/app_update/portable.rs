@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 
 use super::{MAX_INSTALLER, external, policy::Asset};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{mapped_hash, wait_for_launcher};
+
 const REPLACE_ALLOWANCE: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize)]
@@ -34,22 +39,8 @@ pub(super) struct Replacement {
     pub(super) restart: bool,
     // Newer launchers pass their process identity so replacement waits cleanly
     // for handle exit instead of polling blindly against sharing violations.
-    #[cfg_attr(
-        not(windows),
-        allow(
-            dead_code,
-            reason = "Deserialized for wire compatibility; parent-process wait runs only on Windows."
-        )
-    )]
     #[serde(default)]
     pub(super) launcher_pid: Option<u32>,
-    #[cfg_attr(
-        not(windows),
-        allow(
-            dead_code,
-            reason = "Deserialized for wire compatibility; parent-process wait runs only on Windows."
-        )
-    )]
     #[serde(default)]
     pub(super) launcher_creation_time_file_time: Option<u64>,
 }
@@ -216,30 +207,9 @@ fn copy_and_replace(
     })();
     let result = copied.and_then(|()| {
         destination.rewind().map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        let mapped = {
-            let mut stopped = None;
-            let mapped = bonsai_windows_credentials::try_hash_locked_file_mapped(
-                &destination,
-                asset.bytes,
-                &mut || {
-                    checkpoint().map_err(|error| {
-                        stopped = Some(error);
-                        io::Error::new(io::ErrorKind::Interrupted, "cancelled")
-                    })
-                },
-                |error| error,
-            );
-            if let Some(error) = stopped {
-                return Err(error);
-            }
-            mapped
-        };
-        #[cfg(not(windows))]
-        let mapped: io::Result<Option<[u8; 32]>> = Ok(None);
-        let actual_sha256 = match mapped {
-            Ok(Some(digest)) => crate::identity::hex(&digest),
-            Ok(None) => {
+        let actual_sha256 = match mapped_hash(&destination, asset.bytes, checkpoint)? {
+            Some(digest) => crate::identity::hex(&digest),
+            None => {
                 destination.rewind().map_err(|error| error.to_string())?;
                 let mut hasher = crate::identity::Hasher::new()?;
                 let mut buffer = vec![0; 1024 * 1024];
@@ -256,7 +226,6 @@ fn copy_and_replace(
                 }
                 hasher.finalize_hex()?
             }
-            Err(error) => return Err(error.to_string()),
         };
         if actual_sha256 != asset.sha256 {
             return Err("The portable replacement copy failed SHA-256 verification.".into());
@@ -274,6 +243,15 @@ fn copy_and_replace(
     // close before removing an unpublished temporary file on failure.
     drop(destination);
     result
+}
+
+#[cfg(not(windows))]
+fn mapped_hash(
+    _file: &File,
+    _bytes: u64,
+    _checkpoint: &mut (impl FnMut() -> crate::Result<()> + ?Sized),
+) -> crate::Result<Option<[u8; 32]>> {
+    Ok(None)
 }
 
 pub(super) fn hold_parents(path: &Path) -> crate::Result<Vec<File>> {
@@ -349,27 +327,10 @@ pub(super) fn replace(request: &Replacement) -> crate::Result<Value> {
         return Err("Portable replacement must run from the verified staged release.".into());
     }
     let deadline = Instant::now() + REPLACE_ALLOWANCE;
-    #[cfg(windows)]
-    if let (Some(pid), Some(creation)) = (
-        request.launcher_pid,
-        request.launcher_creation_time_file_time,
-    ) && let Ok(launcher) = bonsai_windows_process::ParentProcess::open(pid, creation)
-    {
-        let wait_until = deadline.min(Instant::now() + Duration::from_secs(5));
-        loop {
-            crate::startup_cancel::checkpoint()?;
-            let Some(remaining) = wait_until.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            match launcher.wait_for_exit(remaining.min(Duration::from_millis(50))) {
-                Ok(true) | Err(_) => break,
-                Ok(false) => {}
-            }
-        }
-    }
+    wait_for_launcher(
+        request.launcher_pid.zip(request.launcher_creation_time_file_time),
+        deadline,
+    )?;
     let mut retry_attempt = 0_usize;
     copy_and_replace(
         &source,
@@ -427,6 +388,11 @@ pub(super) fn replace(request: &Replacement) -> crate::Result<Value> {
         command.creation_flags(0x0800_0000);
     }
     report_restart(request, || command.spawn().map(|process| process.id()))
+}
+
+#[cfg(not(windows))]
+fn wait_for_launcher(_identity: Option<(u32, u64)>, _deadline: Instant) -> crate::Result<()> {
+    Ok(())
 }
 
 fn report_restart(

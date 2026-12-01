@@ -17,8 +17,12 @@ use serde_json::{Value, json};
 mod policy;
 mod portable;
 mod transfer;
+#[cfg(windows)]
+mod windows;
 
 use policy::{Candidate, Version};
+#[cfg(windows)]
+use windows::{launch_installer, launch_portable};
 
 const REPOSITORY: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const LEGACY_REPOSITORY: &str = "symbiogenesis/SwiftBonsai2Runner";
@@ -1016,36 +1020,16 @@ pub(crate) fn apply_after_exit(handoff: &Path) -> crate::Result<Value> {
     let candidate = selected_release(&request.version, &directory)?;
     let published = verified_release(&candidate, &directory)?;
     let immutable_installer = verify_stage(&directory, &request.version, &published)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        use std::process::{Command, Stdio};
-        let installer = crate::startup_download::system_tool("msiexec.exe")?;
-        let install_folder = format!("INSTALLFOLDER={}", request.installation_directory.display());
-        // Consume authorization before process creation. A failed spawn requires
-        // a new confirmation; cleanup failure must never follow a live installer.
-        fs::remove_file(handoff).map_err(|error| error.to_string())?;
-        let process = Command::new(installer)
-            .arg("/i")
-            .arg(immutable_installer.path())
-            .arg("/passive")
-            .arg("/norestart")
-            .arg(install_folder)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0000_0200 | 0x0800_0000)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        Ok(
-            json!({"Status": "update-installer-started", "Version": request.version, "InstallerProcessId": process.id()}),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = immutable_installer;
-        Err("Application installation requires Windows.".into())
-    }
+    launch_installer(handoff, &request, &immutable_installer)
+}
+
+#[cfg(not(windows))]
+fn launch_installer(
+    _handoff: &Path,
+    _request: &Handoff,
+    _installer: &bonsai_artifacts::VerifiedFile,
+) -> crate::Result<Value> {
+    Err("Application installation requires Windows.".into())
 }
 
 fn apply_portable_after_exit(handoff: &Path, value: Value) -> crate::Result<Value> {
@@ -1071,49 +1055,21 @@ fn apply_portable_after_exit(handoff: &Path, value: Value) -> crate::Result<Valu
                 .map_err(|_| "Portable restart arguments must be Unicode.".to_owned())
         })
         .collect::<crate::Result<Vec<_>>>()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        use std::process::{Command, Stdio};
-        let mut request = json!({"operation": "replace-portable", "target": target,
-            "previousSha256": previous_sha256, "version": queued.version, "arguments": arguments,
-            "releaseIdentity": queued.release_identity, "restart": queued.restart});
-        if let Ok(creation) = bonsai_windows_process::current_process_creation_time() {
-            request["launcherPid"] = std::process::id().into();
-            request["launcherCreationTimeFileTime"] = creation.into();
-        }
-        // Owned UI, model and speech jobs have stopped. Only this fixed helper
-        // outlives the launcher, briefly, to replace its locked executable.
-        fs::remove_file(handoff).map_err(|error| error.to_string())?;
-        // The verified image stays immutable through process creation. Let the
-        // helper acquire staging coordination during its independent validation.
-        drop(stage_lock);
-        let child = Command::new(immutable.path())
-            .arg("app-update")
-            .arg("--json")
-            .arg(request.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        Ok(
-            json!({"Status": "portable-update-started", "Version": queued.version, "HelperProcessId": child.id()}),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (
-            immutable,
-            target,
-            previous_sha256,
-            arguments,
-            handoff,
-            stage_lock,
-        );
-        Err("Portable replacement requires Windows.".into())
-    }
+    let request = json!({"operation": "replace-portable", "target": target,
+        "previousSha256": previous_sha256, "version": queued.version, "arguments": arguments,
+        "releaseIdentity": queued.release_identity, "restart": queued.restart});
+    launch_portable(handoff, &queued.version, &immutable, stage_lock, request)
+}
+
+#[cfg(not(windows))]
+fn launch_portable(
+    _handoff: &Path,
+    _version: &str,
+    _image: &bonsai_artifacts::VerifiedFile,
+    _stage_lock: fs::File,
+    _request: Value,
+) -> crate::Result<Value> {
+    Err("Portable replacement requires Windows.".into())
 }
 
 #[cfg(all(test, windows))]

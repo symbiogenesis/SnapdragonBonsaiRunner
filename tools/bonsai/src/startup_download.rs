@@ -132,20 +132,6 @@ fn validate_download_uri(uri: &str) -> crate::Result<()> {
     crate::https_transfer::validate_uri(uri)
 }
 
-#[cfg(windows)]
-pub(crate) fn system_tool(name: &str) -> crate::Result<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows directory.")?);
-    validate_external_path(&root).map_err(|error| error.to_string())?;
-    let path = root.join("System32").join(name);
-    if !path.is_file() {
-        return Err(format!(
-            "Required Windows tool is unavailable: {}",
-            path.display()
-        ));
-    }
-    Ok(path)
-}
-
 const DEFAULT_DOWNLOAD_ALLOWANCE: Duration = Duration::from_secs(7_200);
 
 /// Downloads a pinned artifact, resuming partial bytes and publishing exclusively.
