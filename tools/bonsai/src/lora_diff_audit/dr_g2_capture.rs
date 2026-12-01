@@ -2459,16 +2459,24 @@ mod tests {
         config.orca_adapter_path = None;
         config.server_sha256 = Some("AB".repeat(32));
         let request = dummy_request_with_config(config.clone(), out_path.clone());
-        let error = validate_capture_request(&request, &config, &out_path)
-            .expect_err("capture must reject a malformed server digest");
-        assert!(error.contains("captureConfig.serverSha256"));
+        let result = validate_capture_request(&request, &config, &out_path);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.contains("captureConfig.serverSha256")),
+            "expected malformed server digest rejection, got {result:?}"
+        );
 
         config.server_sha256 = Some("ab".repeat(32));
         config.candidate_adapter_sha256 = Some("bad".into());
         let request = dummy_request_with_config(config.clone(), out_path.clone());
-        let error = validate_capture_request(&request, &config, &out_path)
-            .expect_err("capture must reject a malformed adapter digest");
-        assert!(error.contains("captureConfig.candidateAdapterSha256"));
+        let result = validate_capture_request(&request, &config, &out_path);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.contains("captureConfig.candidateAdapterSha256")),
+            "expected malformed adapter digest rejection, got {result:?}"
+        );
 
         config.candidate_adapter_sha256 = Some("cd".repeat(32));
         let request = dummy_request_with_config(config.clone(), out_path.clone());
