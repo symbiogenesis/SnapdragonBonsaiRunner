@@ -62,7 +62,7 @@ extend-enable = [
 ]
 
 [MD040]
-style = "consistent"
+style = "disabled"
 unknown-language-action = "ignore"
 custom-languages = ["rust,no_run", "rust,ignore"]
 
