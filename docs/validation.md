@@ -399,13 +399,11 @@ allowances still require their specific reason. Existing all-target Clippy,
 rustdoc and owning tests enforce the policy across supported feature profiles.
 
 Clippy requires correctness, suspicious-code and performance checks plus explicit
-safety and ownership requirements. `implied_bounds_in_impls` rejects redundant
-supertraits on opaque return types. `trait_duplication_in_bounds` rejects repeated
-generic constraints. Cache lending tests check buffer identity where a copy would
-be an observable regression. Style, complexity, pedantic, nursery and Cargo
-preference groups are allowed explicitly so `-D warnings` cannot turn their
-defaults into release blockers. New required lints need a concrete defect or
-boundary contract; avoid adding a preference rule to repair a cosmetic failure.
+safety and ownership requirements. Cache lending tests check buffer identity
+where a copy would be an observable regression. Style, complexity, pedantic,
+nursery and Cargo preference groups are allowed explicitly so `-D warnings`
+cannot turn their defaults into release blockers. New required lints need a
+concrete defect or boundary contract.
 
 Settled-source hosted acceptance must use the current compiler and include owning
 speech fixtures and production linking; see [PLAN.md](../PLAN.md#runtime-and-correctness).

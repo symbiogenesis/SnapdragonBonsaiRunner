@@ -227,10 +227,9 @@ struct ShapedRunCacheKey {
 }
 
 #[allow(
-    trivial_casts,
     clippy::ref_as_ptr,
     clippy::inline_always,
-    reason = "windows-core COM implementation macro generates pointer casts and inline adapters."
+    reason = "windows-core COM implementation macro generates reference-to-pointer conversions and inline adapters."
 )]
 mod com_analysis {
     use super::*;

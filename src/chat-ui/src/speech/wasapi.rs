@@ -44,10 +44,9 @@ const CAPTURE_STREAM_FLAGS: u32 = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
     | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 
 #[allow(
-    trivial_casts,
     clippy::ref_as_ptr,
     clippy::inline_always,
-    reason = "windows::core::implement macro expands COM vtable casts and inline methods."
+    reason = "windows::core::implement macro generates COM reference-to-pointer conversions and inline methods."
 )]
 mod activation {
     use std::sync::{Arc, Condvar, Mutex};

@@ -82,10 +82,9 @@ impl Drop for Activity<'_> {
 }
 
 #[allow(
-    trivial_casts,
     clippy::ref_as_ptr,
     clippy::inline_always,
-    reason = "windows-implement 0.60.2 generates COM pointer casts and inline adapters; isolate its expansion from the handwritten decoder."
+    reason = "windows-implement 0.60.2 generates COM reference-to-pointer conversions and inline adapters; isolate its expansion from the handwritten decoder."
 )]
 mod callback {
     use super::{Arc, CallbackState, Frame, IMFSourceReaderCallback, SyncSender};
