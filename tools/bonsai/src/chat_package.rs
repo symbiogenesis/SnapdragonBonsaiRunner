@@ -462,6 +462,7 @@ pub(crate) fn check_launch_option_names(
             "DataDirectory"
                 | "NoSpeechModels"
                 | "NoTts"
+                | "DaisyRoseLora"
                 | "NoDaisyRoseLora"
                 | "NoMmproj"
                 | "NariqVariant"
@@ -713,8 +714,9 @@ mod tests {
         let digest = package["ManifestSha256"]
             .as_str()
             .ok_or("Missing manifest digest.")?;
+        let adapter = root.join("data/adapters/daisyrose.gguf");
         let options = json!({"DataDirectory": root.join("data"), "NoTts": true,
-            "Bonsai25Variant": "ptq1", "TtsThreads": 0});
+            "Bonsai25Variant": "pq2", "DaisyRoseLora": adapter, "TtsThreads": 0});
         let result = checked_launch(&root, &directory, id, digest, options.clone(), |request| {
             assert_eq!(request["RepositoryRoot"], json!(directory));
             assert_eq!(
@@ -730,7 +732,8 @@ mod tests {
                 json!(directory.join("bin/bonsai-asr.exe"))
             );
             assert!(request.get("TtsPath").is_none());
-            assert_eq!(request["Bonsai25Variant"], "ptq1");
+            assert_eq!(request["Bonsai25Variant"], "pq2");
+            assert_eq!(request["DaisyRoseLora"], json!(adapter));
             Ok(json!({"Status": "handed-off"}))
         })?;
         assert_eq!(result["Status"], "handed-off");
