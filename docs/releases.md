@@ -108,6 +108,14 @@ The first command records and previews the patch bumps and exact source commits.
 Review all local `main` commits ahead of `origin` in both repositories before
 using `-Publish`. If either checkout advances before preparation, use a new
 operation name and review the new plan.
+
+The coordinator verifies the recorded Runner source against its checked-in
+native boundary inventory during preview and before starting Prism publication.
+If it reports a stale file identity, review the changed source and refresh the
+inventory before starting the release. The tracked push guard verifies the
+prepared release commit independently.
+[Native boundary verification](../tools/ci/README.md#checked-in-native-retirement-boundary)
+
 The command uses the logged-in `gh` account and Git credentials with permission
 to push both repositories and dispatch their release workflows. Each public
 Prism crate must register `symbiogenesis/prism-inference`, workflow
@@ -143,10 +151,11 @@ commit, rerun the preview with `-RefreshRunnerSource` and the same operation nam
 This records the new Runner source while retaining the original Prism versions
 and run ID. Review the updated plan, then resume with `-Publish`.
 
-Keep Runner's `main` at the prepared release commit through publication. If it
-advances before the release is published, leave the old tag and run in place.
-Preview a new Runner patch from current `main` and reuse the published Prism
-crates from the previous operation:
+Keep Runner's `main` at the prepared release commit through publication. If
+`main` advances before publication, retain the prepared tag and any workflow
+run. Follow the same recovery after a tracked push guard rejection that requires
+a source correction. With the reviewed source on `main`, preview a new Runner
+patch and reuse the published Prism crates from the previous operation.
 
 ```powershell
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation runner-recovery -ReusePrismFrom release-2026-11
