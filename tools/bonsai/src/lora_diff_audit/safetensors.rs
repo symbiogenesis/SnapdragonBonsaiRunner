@@ -36,16 +36,16 @@ impl TensorCategory {
 
 /// Canonical tensor pair metadata mapping HuggingFace safetensors keys to Swift GGUF names.
 #[derive(Clone, Debug)]
-pub(super) struct TensorSpec {
-    pub(super) hf_name: String,
-    pub(super) gguf_name: String,
+pub(crate) struct TensorSpec {
+    pub(crate) hf_name: String,
+    pub(crate) gguf_name: String,
     pub(super) layer: Option<u32>,
-    pub(super) family: &'static str,
+    pub(crate) family: &'static str,
     pub(super) category: TensorCategory,
 }
 
 /// Generates the exact 851-tensor language-model mapping for Qwen3.8 / Swift-Bonsai-2 (`qwen35`).
-pub(super) fn swift_tensor_inventory() -> Vec<TensorSpec> {
+pub(crate) fn swift_tensor_inventory() -> Vec<TensorSpec> {
     let mut specs = Vec::with_capacity(851);
     specs.push(TensorSpec {
         hf_name: "model.language_model.embed_tokens.weight".to_owned(),
@@ -208,7 +208,7 @@ pub(super) fn swift_tensor_inventory() -> Vec<TensorSpec> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FloatDtype {
+pub(crate) enum FloatDtype {
     Bf16,
     F16,
     F32,
@@ -268,15 +268,15 @@ pub(super) fn decode_scalar_f32(dtype: FloatDtype, bytes: &[u8]) -> crate::Resul
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct TensorDescriptor {
-    pub(super) dtype: String,
-    pub(super) shape: Vec<usize>,
-    pub(super) abs_begin: u64,
-    pub(super) abs_end: u64,
+pub(crate) struct TensorDescriptor {
+    pub(crate) dtype: String,
+    pub(crate) shape: Vec<usize>,
+    pub(crate) abs_begin: u64,
+    pub(crate) abs_end: u64,
 }
 
 impl TensorDescriptor {
-    pub(super) fn float_dtype(&self) -> crate::Result<FloatDtype> {
+    pub(crate) fn float_dtype(&self) -> crate::Result<FloatDtype> {
         match self.dtype.as_str() {
             "BF16" => Ok(FloatDtype::Bf16),
             "F16" => Ok(FloatDtype::F16),
@@ -287,7 +287,7 @@ impl TensorDescriptor {
         }
     }
 
-    pub(super) fn element_count(&self) -> crate::Result<usize> {
+    pub(crate) fn element_count(&self) -> crate::Result<usize> {
         self.shape
             .iter()
             .try_fold(1_usize, |acc, &d| acc.checked_mul(d))
@@ -301,9 +301,9 @@ pub(super) struct ShardHeader {
 }
 
 #[derive(Debug)]
-pub(super) struct SafetensorsIndex {
-    pub(super) sha256: String,
-    pub(super) weight_map: BTreeMap<String, String>,
+pub(crate) struct SafetensorsIndex {
+    pub(crate) sha256: String,
+    pub(crate) weight_map: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -442,14 +442,14 @@ enum SourceKind {
 }
 
 /// Read-only streaming source for safetensors index, headers, and tensor byte spans.
-pub(super) struct ShardSource {
+pub(crate) struct ShardSource {
     kind: SourceKind,
     transferred_bytes: AtomicU64,
     headers: Mutex<BTreeMap<String, ShardHeader>>,
 }
 
 impl ShardSource {
-    pub(super) fn local(root: PathBuf) -> crate::Result<Self> {
+    pub(crate) fn local(root: PathBuf) -> crate::Result<Self> {
         bonsai_artifacts::validate_external_path(&root).map_err(|e| e.to_string())?;
         if !root.is_dir() {
             return Err("Safetensors local directory does not exist.".into());
@@ -461,7 +461,7 @@ impl ShardSource {
         })
     }
 
-    pub(super) fn https(
+    pub(crate) fn https(
         base_url: String,
         repo: String,
         revision: String,
@@ -482,7 +482,7 @@ impl ShardSource {
         })
     }
 
-    pub(super) fn transferred_bytes(&self) -> u64 {
+    pub(crate) fn transferred_bytes(&self) -> u64 {
         self.transferred_bytes.load(Ordering::Acquire)
     }
 
@@ -500,7 +500,7 @@ impl ShardSource {
         }
     }
 
-    pub(super) fn fetch_index(&self, deadline: Instant) -> crate::Result<SafetensorsIndex> {
+    pub(crate) fn fetch_index(&self, deadline: Instant) -> crate::Result<SafetensorsIndex> {
         match &self.kind {
             SourceKind::Local { root } => {
                 let path = root.join("model.safetensors.index.json");
@@ -539,7 +539,7 @@ impl ShardSource {
         }
     }
 
-    pub(super) fn ensure_shard_header(&self, shard: &str, deadline: Instant) -> crate::Result<()> {
+    pub(crate) fn ensure_shard_header(&self, shard: &str, deadline: Instant) -> crate::Result<()> {
         validate_plain_shard_name(shard)?;
         if self
             .headers
@@ -612,7 +612,7 @@ impl ShardSource {
         Ok(())
     }
 
-    pub(super) fn descriptor(
+    pub(crate) fn descriptor(
         &self,
         shard: &str,
         tensor_name: &str,

@@ -378,9 +378,11 @@ directories, `backend: "auto"|"scalar"|"neon"`, `rowWorkers: 1|4` and
 `adapterCondition: "standard"|"loaded-zero"|"no-adapter"`. `row-compare` takes
 `serial` and `parallel` directories, `daisyrose-compare` replays the fixed-step
 active PQ2 DaisyRose CPU control, and `daisyrose-writer-basis` (`modelPath`,
-`adapterPath`) checks locked GGUF headers, `prism.hadamard.*` transforms,
-`bonsai.composition.*` lineage, and fixed-probe basis orthogonality across all
-five NPU-friendly families without inference. All accept a fresh `output` path;
+`adapterPath`, optional `donorProvenance`) checks locked GGUF headers,
+`prism.hadamard.*` transforms, `bonsai.composition.*` lineage, fixed-probe basis
+orthogonality across all five NPU-friendly families, and optional donor/base
+safetensors index SHA-256 and BF16 shard-header shapes without inference. All
+accept a fresh `output` path;
 omitted output returns the complete receipt on stdout. They preserve fixed input
 tokens, complete-state inventory, finite-value checks, original tolerances and
 explicit no-promotion results. Owner qualification calls this command under its

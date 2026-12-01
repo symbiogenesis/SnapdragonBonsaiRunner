@@ -10,10 +10,11 @@ use serde_json::{Map, Value, json};
 use super::super::formats::Reader as SliceReader;
 use super::super::{decode, half, integer, path, require, text};
 use super::configured_scale;
+use super::provenance::{self, DonorProvenanceRequest};
 use crate::identity::hash_reader_checked;
 
 const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_ADAPTER_BYTES: u64 = 1024 * 1024 * 1024;
+pub(super) const MAX_ADAPTER_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_TENSOR_COUNT: u64 = 8_192;
 const MAX_METADATA_COUNT: u64 = 512;
 const MAX_KEY_BYTES: u64 = 4_096;
@@ -1118,13 +1119,24 @@ pub(super) fn verify(request: &Value) -> crate::Result<Value> {
     let adapter_path = path(request, "adapterPath")?;
     crate::bounded_input::validate_plain_absolute(&model_path)?;
     crate::bounded_input::validate_plain_absolute(&adapter_path)?;
-    verify_with_contract(&model_path, &adapter_path, &lock)
+    let donor_request = provenance::parse_request(request)?;
+    verify_with_contract_and_provenance(&model_path, &adapter_path, &lock, donor_request.as_ref())
 }
 
+#[cfg(test)]
 pub(super) fn verify_with_contract(
     model_path: &Path,
     adapter_path: &Path,
     lock: &LockSpec,
+) -> crate::Result<Value> {
+    verify_with_contract_and_provenance(model_path, adapter_path, lock, None)
+}
+
+pub(super) fn verify_with_contract_and_provenance(
+    model_path: &Path,
+    adapter_path: &Path,
+    lock: &LockSpec,
+    donor_request: Option<&DonorProvenanceRequest>,
 ) -> crate::Result<Value> {
     let base = inspect_base_model(model_path, lock.model_bytes, &lock.model_sha256)?;
     for target in &lock.targets {
@@ -1217,8 +1229,14 @@ pub(super) fn verify_with_contract(
     } else {
         "failed-static-writer-basis-check"
     };
+    let donor_provenance = donor_request
+        .map(|spec| {
+            provenance::verify_donor_provenance(spec, &parsed_adapter.lineage, &lock.targets)
+        })
+        .transpose()?;
+    let donor_verified = donor_provenance.is_some();
     let inverse_names: Vec<&String> = base.contract.inverse_weight_names.iter().collect();
-    Ok(json!({
+    let mut report = json!({
         "schemaVersion": 1,
         "status": status,
         "modelSha256": lock.model_sha256,
@@ -1248,7 +1266,11 @@ pub(super) fn verify_with_contract(
         "staticBasisAndLineageVerified": all_passed,
         "writerBasisQualified": false,
         "livePrismRuntimeParityQualified": false,
-        "donorTensorProvenanceVerified": false,
+        "donorTensorProvenanceVerified": donor_verified,
         "defaultMayChange": false,
-    }))
+    });
+    if let Some(provenance_report) = donor_provenance {
+        report["donorProvenance"] = provenance_report;
+    }
+    Ok(report)
 }

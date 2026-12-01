@@ -6,7 +6,7 @@ mod gguf_adapter;
 mod peft_import;
 mod readiness;
 mod reallocate;
-mod safetensors;
+pub(crate) mod safetensors;
 mod svd;
 #[cfg(test)]
 mod tests;
@@ -33,11 +33,11 @@ use self::svd::{
     randomized_subspace_denoised_factors_with_mode, randomized_subspace_svd,
 };
 
-const DAISYROSE_REPO: &str = "RadixArk/DaisyRose-27B";
-const DAISYROSE_REVISION: &str = "64a4ec665091bb0c1931babce4e97e686eef3c5c";
-const QWEN38_REPO: &str = "Qwen/Qwen3.8-27B";
-const QWEN38_REVISION: &str = "37561816e66b5b9153b1b64c10968c18c1e6f4a0";
-const HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
+pub(crate) const DAISYROSE_REPO: &str = "RadixArk/DaisyRose-27B";
+pub(crate) const DAISYROSE_REVISION: &str = "64a4ec665091bb0c1931babce4e97e686eef3c5c";
+pub(crate) const QWEN38_REPO: &str = "Qwen/Qwen3.8-27B";
+pub(crate) const QWEN38_REVISION: &str = "37561816e66b5b9153b1b64c10968c18c1e6f4a0";
+pub(crate) const HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
 const VOCAB_CHUNK_ROWS: usize = 4_096;
 const SMALL_TENSOR_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const STREAMING_THRESHOLD_ELEMENTS: usize = 100_000_000;

@@ -10,6 +10,7 @@ use crate::identity::{is_lower_hex, sha256};
 mod basis;
 #[cfg(windows)]
 pub(in crate::native_reference) mod capture;
+mod provenance;
 
 pub(super) fn writer_basis(request: &Value) -> crate::Result<Value> {
     basis::verify(request)

@@ -192,10 +192,18 @@ behavioral effect. It leaves independent writer-basis qualification false.
 digests, parse the base model's `prism.hadamard.*` contract and 128 target
 shapes, extract `bonsai.composition.*` lineage, verify zero-scale identity and
 finiteness across all five NPU-friendly families on deterministic probes, and
-check Hadamard/sign input-basis orthogonality without executing inference. It
-leaves `writerBasisQualified`, `livePrismRuntimeParityQualified`, and
-`donorTensorProvenanceVerified` false pending live Prism runtime and donor
-controls.
+check Hadamard/sign input-basis orthogonality without executing inference.
+Supply an optional `donorProvenance` object (`kind`: `"pinned-daisyrose"` or
+`"local-directories"` with `candidateDirectory`/`baseDirectory`, plus optional
+`timeBudgetSeconds` in `1..=300` and `editParentPath`) to also verify
+`bonsai.composition.*` provenance against the pinned `RadixArk/DaisyRose-27B`
+and `Qwen/Qwen3.8-27B` `model.safetensors.index.json` SHA-256 digests and BF16
+transposed tensor shapes/byte extents in shard headers (without downloading
+tensor weights). When supplied and verified, `donorTensorProvenanceVerified`
+becomes `true` (and `editParentVerified` becomes `true` when `editParentPath`
+is verified against `edit_parent_sha256`); `writerBasisQualified`,
+`livePrismRuntimeParityQualified`, and `defaultMayChange` remain `false`
+pending live Prism runtime controls.
 
 ## Public authoring reconstruction
 
