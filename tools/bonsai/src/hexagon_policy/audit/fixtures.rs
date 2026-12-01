@@ -342,7 +342,10 @@ pub(super) fn payload_ledgers_preserve_exact_totals_and_native_fixture_inputs(
         resident["scenarios"][1]["minimumPackedResidentArenaBytes"],
         7_199_539_200_u64
     );
-    for (field, report) in [("trafficSha256", traffic), ("operationBudgetSha256", budget)] {
+    for (field, report) in [
+        ("trafficSha256", traffic),
+        ("operationBudgetSha256", budget),
+    ] {
         let mut canonical = report.clone();
         canonical.sort_all_objects();
         let encoded = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
@@ -362,7 +365,10 @@ pub(super) fn payload_ledgers_preserve_exact_totals_and_native_fixture_inputs(
     let mut changed_budget = budget.clone();
     changed_budget["terminalMaximumOperations"] = json!(23_000);
     let changed_resident = ledgers::resident(root, traffic, &changed_budget)?;
-    assert_eq!(changed_resident["assumptions"]["terminalOperationCap"], 23_000);
+    assert_eq!(
+        changed_resident["assumptions"]["terminalOperationCap"],
+        23_000
+    );
     assert_eq!(
         changed_resident["scenarios"][1]["repeatedProjectionCases"][0]["fitsTerminalOperationCap"],
         false

@@ -230,7 +230,10 @@ fn generated_report_digest(report: &Value) -> Result<String> {
     canonical.sort_all_objects();
     let encoded = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
     let digest = identity::sha256(&encoded);
-    require(!digest.is_empty(), "Failed to hash generated Hexagon report.")?;
+    require(
+        !digest.is_empty(),
+        "Failed to hash generated Hexagon report.",
+    )?;
     Ok(digest)
 }
 
