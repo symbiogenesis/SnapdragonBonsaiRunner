@@ -134,7 +134,7 @@ fn plan(request: &Request) -> Result<Vec<Control>> {
 }
 
 #[cfg(any(windows, test))]
-fn extract_test_executable(
+pub(super) fn extract_test_executable(
     stdout: &str,
     package: &str,
     target_kind: &str,

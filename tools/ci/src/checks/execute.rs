@@ -16,6 +16,8 @@ use super::{Check, Options, Package};
 use crate::Result;
 use crate::impact::workspace::is_link;
 
+mod ui;
+
 const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONSOLE_LOG_BYTES: u64 = 12 * 1024;
 const MAX_HIGHLIGHT_BYTES: usize = 4 * 1024;
@@ -713,6 +715,7 @@ impl Execution<'_> {
         report["CompilerIdentity"] = identity.1.into();
         let timing_directory = self.target.join("cargo-timings");
         for (index, check) in self.plan.iter().enumerate() {
+            let ui_test = ui::owns_check(check);
             let log = self.evidence.join(format!("{}.log", check.name));
             let mut record = json!({"Name": check.name, "Phase": check.phase, "Packages": check.packages,
                 "Executable": cargo, "Arguments": check.arguments, "Log": log,
@@ -726,21 +729,27 @@ impl Execution<'_> {
                 }
             }
             let started = Instant::now();
-            let result = run_command(
-                &self.spec(
-                    cargo.clone(),
-                    check.arguments.iter().map(Into::into).collect(),
-                    &check.name,
-                )?,
-                self.allowance(self.options.timeout_seconds),
-                &log,
-            );
+            let result = if ui_test {
+                self.run_ui_tests(&cargo, check, &log, &mut record)
+            } else {
+                run_command(
+                    &self.spec(
+                        cargo.clone(),
+                        check.arguments.iter().map(Into::into).collect(),
+                        &check.name,
+                    )?,
+                    self.allowance(self.options.timeout_seconds),
+                    &log,
+                )
+            };
             record["ElapsedMilliseconds"] = u64::try_from(started.elapsed().as_millis())
                 .map_err(|error| error.to_string())?
                 .into();
             if let Ok((code, stdout)) = &result {
                 record["ExitCode"] = (*code).into();
-                if check.phase == "test" && *code != 0 {
+                if ui_test {
+                    ui::record_test_events(stdout, *code, &mut record);
+                } else if check.phase == "test" && *code != 0 {
                     let (failed_tests, crash_diagnostic) = summarize_test_failure(stdout, *code);
                     if !failed_tests.is_empty() {
                         record["FailedTests"] = failed_tests.into();
@@ -751,12 +760,14 @@ impl Execution<'_> {
                         record["CrashDiagnostic"] = crash.into();
                     }
                 }
-                match super::focused_test_result(check, *code, stdout) {
-                    Ok(passed) => {
-                        record["Passed"] = (*code == 0).into();
-                        record["TestPassed"] = passed.into();
+                if !ui_test {
+                    match super::focused_test_result(check, *code, stdout) {
+                        Ok(passed) => {
+                            record["Passed"] = (*code == 0).into();
+                            record["TestPassed"] = passed.into();
+                        }
+                        Err(error) => record["Error"] = error.into(),
                     }
-                    Err(error) => record["Error"] = error.into(),
                 }
             } else if let Err(error) = &result {
                 record["Error"] = error.as_str().into();
