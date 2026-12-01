@@ -1004,9 +1004,11 @@ derivation and held-out evidence.
   quality and comfort, cache/reuse/full context and output, resources, isolation,
   recovery and clean installation before changing automatic selection policy.
   Keep X1/X2 and historical Swift evidence distinct.
-- [ ] Qualify source request-timing attribution for active profiles. Add a
-  Bonsai 2.5 collector and receipt contract before live capture, keeping the
-  original Swift/Orca timing contract tied to its historical source.
+- [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
+  for explicit Bonsai 2.5 PQ2 and PTQ1. Bind Runner's prebuilt-checker intake,
+  argument construction and receipt verification to the existing Prism producer,
+  then qualify one bounded source-session capture per selected profile. Keep the
+  historical Swift/Orca contract tied to its producing source.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
   budget plus 4 GiB host reserve is admissible; retain explicit model selection.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
