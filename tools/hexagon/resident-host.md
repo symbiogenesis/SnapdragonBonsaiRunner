@@ -21,15 +21,13 @@ cache metadata, scale storage and temporary packing need explicit admission in
 addition to the original model and graph. The two cache limits account for
 different resources and must not be substituted for one another.
 
-Run `pwsh -NoProfile -File tools/hexagon/verify_resident_traffic.ps1` to reproduce the retained
-[current static ledger](../../docs/evidence/hexagon-resident-host-24000-ledger.json).
-The derivation uses the
-[enforced operation budget](../../docs/evidence/hexagon-session-operation-budget.json) and derives
-the packed payloads from the existing source-bound
-[streaming ledger](../../docs/evidence/hexagon-swift-traffic-ledger.json). The
-arena ceiling and native layout are explicit assumptions. This verifies
-conditional arithmetic and retained source identities, without device access,
-model loading or runtime acceptance.
+Run `pwsh -NoProfile -File tools/hexagon/verify_operation_ledgers.ps1 -Emit` to
+generate the traffic, operation-budget and resident reports from the checkout.
+The resident report includes SHA-256 digests of the exact generated traffic and
+budget reports, serialized as compact UTF-8 JSON with sorted object keys. The
+arena ceiling and native layout are explicit assumptions. The commands derive
+conditional arithmetic and source identities without opening a device or
+loading a model.
 
 | Original-PQ2 placement | One `blk.0.ffn_up.weight` | All eligible projections plus logits, idealized |
 | --- | ---: | ---: |

@@ -22,8 +22,7 @@ on:
       - config/hexagon-signed-q2-candidate.lock.json
       - config/hexagon-dispatch.lock.json
       - docs/evidence/hexagon-swift-operation-ledger.json
-      - docs/evidence/hexagon-swift-traffic-ledger.json
-      - docs/evidence/hexagon-resident-host-24000-ledger.json
+      - docs/evidence/hexagon-k-tiling-and-reduction-audit.json
   workflow_dispatch:
     inputs:
       run_device:
@@ -194,9 +193,7 @@ jobs:
           & tools/hexagon/test_pq2_bridge.ps1
           & tools/hexagon/pq2_bridge.ps1
           & tools/hexagon/verify_packed_fixture.ps1
-          & tools/hexagon/verify_operation_traffic.ps1
-          & tools/hexagon/verify_operation_budget.ps1
-          & tools/hexagon/verify_resident_traffic.ps1
+          & tools/hexagon/verify_operation_ledgers.ps1
       - uses: $/.github/actions/rust-toolchain
         with:
           toolchain: nightly-2026-11-29-aarch64-pc-windows-msvc

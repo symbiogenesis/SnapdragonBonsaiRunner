@@ -326,9 +326,47 @@ pub(super) fn test_retained_static_audit_json_matches_derived_report(root: &Path
 pub(super) fn payload_ledgers_preserve_exact_totals_and_native_fixture_inputs(
     root: &Path,
 ) -> Result<()> {
-    let traffic = ledgers::traffic(root)?;
-    assert_eq!(traffic["totals"]["operations"], 23256);
-    assert_eq!(ledgers::budget(root)?["terminalMaximumOperations"], 24000);
+    let reports = super::run(json!({
+        "operation": "operation-ledgers",
+        "repositoryDirectory": root,
+        "emit": true,
+    }))?;
+    let traffic = &reports["traffic"];
+    let budget = &reports["operationBudget"];
+    let resident = &reports["resident"];
+    assert_eq!(traffic["totals"]["operations"], 23_256);
+    assert_eq!(budget["terminalMaximumOperations"], 24_000);
+    assert_eq!(resident["schemaVersion"], 2);
+    assert_eq!(resident["assumptions"]["terminalOperationCap"], 24_000);
+    assert_eq!(
+        resident["scenarios"][1]["minimumPackedResidentArenaBytes"],
+        7_199_539_200_u64
+    );
+    for (field, report) in [("trafficSha256", traffic), ("operationBudgetSha256", budget)] {
+        let mut canonical = report.clone();
+        canonical.sort_all_objects();
+        let encoded = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
+        assert_eq!(
+            resident["generatedReports"][field],
+            crate::identity::sha256(&encoded)
+        );
+    }
+    let mut changed_traffic = traffic.clone();
+    changed_traffic["sources"][0]["sha256"] = json!("changed source");
+    let changed_resident = ledgers::resident(root, &changed_traffic, budget)?;
+    assert_eq!(changed_resident["scenarios"], resident["scenarios"]);
+    assert_ne!(
+        changed_resident["generatedReports"]["trafficSha256"],
+        resident["generatedReports"]["trafficSha256"]
+    );
+    let mut changed_budget = budget.clone();
+    changed_budget["terminalMaximumOperations"] = json!(23_000);
+    let changed_resident = ledgers::resident(root, traffic, &changed_budget)?;
+    assert_eq!(changed_resident["assumptions"]["terminalOperationCap"], 23_000);
+    assert_eq!(
+        changed_resident["scenarios"][1]["repeatedProjectionCases"][0]["fitsTerminalOperationCap"],
+        false
+    );
     assert_eq!(ledgers::packed(root)?["Valid"], true);
     assert!(mul(u64::MAX, 2).is_err());
     assert!(add(u64::MAX, 1).is_err());

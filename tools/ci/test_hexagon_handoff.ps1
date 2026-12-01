@@ -20,7 +20,8 @@ $cases=[ordered]@{
     foreach ($name in @('controls','artifact-binder','session-probe','inventory','dispatch')) { Assert-Ci ($jobs[$name].Contains('uses: $/.github/actions/use-bonsai-tools')) }
  }
  all_layout_and_ranking_checks_selected={
-    foreach ($script in @('test_pq2_bridge','pq2_bridge','verify_packed_fixture','verify_operation_traffic','verify_operation_budget','verify_resident_traffic')) { Assert-Ci ($jobs['layout-controls'].Contains("tools/hexagon/$script.ps1")) $script }
+    foreach ($script in @('test_pq2_bridge','pq2_bridge','verify_packed_fixture','verify_operation_ledgers')) { Assert-Ci ($jobs['layout-controls'].Contains("tools/hexagon/$script.ps1")) $script }
+    foreach ($path in @('docs/evidence/hexagon-swift-operation-ledger.json','docs/evidence/hexagon-k-tiling-and-reduction-audit.json')) { Assert-Ci ($workflow.Contains("      - $path")) $path }
     Assert-Ci ($jobs['layout-controls'].Contains('inputs.reference_initialization && !inputs.run_session_probe')); foreach ($fragment in @('hardware::ranking::tests','--all-targets -- -D warnings','-- --check')) { Assert-Ci ($jobs['ranking-controls'].Contains($fragment)) }; Assert-Ci ($jobs['ranking-controls'] -cnotmatch 'if:.*cache-hit')
  }
  sdk_reader_has_hosted_lint_and_fixture_checks={

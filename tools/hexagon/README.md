@@ -25,9 +25,11 @@ checked integer operation/traffic/resident accounting, binary16 counterexamples
 and VTCM solver policy. `test_pq2_bridge.ps1 -Test NAME` and
 `test_k_tiling_and_reduction_audit.ps1 -Test NAME` select native fixtures from the
 same checked executable. The Rust harness also exercises these fixtures in CI.
-Static ledger values preserve the prior derivation, while their source inventories
-now bind the Rust policy and fixed descriptive contracts. The historical original
-operation ledger and independent capture bytes remain unchanged.
+Generate the current traffic, budget and resident reports together with
+`pwsh -NoProfile -File tools/hexagon/verify_operation_ledgers.ps1 -Emit`.
+The derivation reads the
+[historical operation inventory](../../docs/evidence/hexagon-swift-operation-ledger.json)
+and current source inputs. The separate report adapters also accept `-Emit`.
 
 [Hexagon qualification](../../.github/workflows/hexagon-qualification.yml) owns
 current native fixture preparation, model-free policy controls and the independent
