@@ -180,6 +180,63 @@ does not establish Swift PQ2/PTQ1, full-graph or signed Windows coverage. Preser
 independent X1 mapping/HVX and X2 DMA/VTCM/HMX evidence. TOPS and utilization do
 not qualify latency, energy or complete-request benefit.
 
+### Signed GenieX access control
+
+The console maintenance request `{"operation":"geniex-bench-plan"}` to
+`bonsai-tools.exe hexagon-tools --request <request.json>` returns the
+fixed access workload, expected artifact digests and remaining admission
+checks. It uses the Windows ARM64 `geniex-bench` v0.12.0 release archive
+and the publisher's immutable Qwen3-0.6B Q4_0 file. The optional
+`artifacts` object accepts both `archivePath` and `modelPath` as expanded
+absolute local paths. It streams the files through the existing SHA-256
+verifier and reports verified byte counts. Reads are byte-bounded and check
+one 20-second verification deadline between chunks. This operation produces
+a plan with optional input identity observations. It does not extract
+archives, verify catalog membership, load any executable or start a trial.
+[GenieX release assets](https://github.com/qualcomm/GenieX/releases/expanded_assets/v0.12.0),
+[pinned Q4_0 file](https://huggingface.co/bartowski/Qwen_Qwen3-0.6B-GGUF/blob/adb0e62f492f04514107b5f65e83a6c376ada654/Qwen_Qwen3-0.6B-Q4_0.gguf).
+
+The first CI access screen has three arms in one aggregate allowance,
+`cpu`, `npu` and `hybrid`, all using the `llama_cpp` plugin and the
+same model, 128 seeded prompt tokens and 16 generated tokens. Budget one
+execution without warmup per arm. With staged inputs and the installed
+driver, reserve up to 45 seconds for intake, power and verification,
+65 seconds per arm including launch and arm cleanup, and 30 seconds for
+final teardown and evidence, for a 270-second planning estimate and
+300-second ceiling. This screen reports access and effective placement.
+Any timing is descriptive. A later performance comparison needs a CI
+workload with balanced order and repeated arms within its own declared
+budget. The standalone QAIRT plugin reports prompt work over padded
+128-token chunks, so compare useful tokens separately on that route.
+[Tagged benchmark flags](https://github.com/qualcomm/GenieX/blob/v0.12.0/sdk/benchmark/README.md),
+[measurement definitions](https://github.com/qualcomm/GenieX/blob/v0.12.0/docs/en/tutorials/benchmarking.mdx).
+
+Before launching the access screen, bind prebuilt supervisor/source,
+archive/extracted executable and dependency hashes, native machine type,
+the installed driver and accepted catalog membership for the selected DSP
+file. Keep launch, artifact intake, cleanup and evidence under one original
+deadline. Require effective CPU/HTP placement and report CPU fallback for
+each arm. Record aggregate and per-arm AC before/after, saver and charge
+when available, outer elapsed time, startup and inference phase timings,
+peak resources and terminal cleanup. Retain a concise per-arm result for
+refused, failed or timed-out work. The Microsoft-signed v0.12.0 catalog
+covers the released bytes. Prism's v0.10.0 serving path and its ABI
+continue to have their own evidence gates. Signed benchmarks remain
+owner-operated CI work; this plan supplies no runner authorization.
+[v0.12.0 signing release note](https://github.com/qualcomm/GenieX/releases/tag/v0.12.0),
+[validation](validation.md#promotion-criteria).
+
+### Prepared graphs and kernel experiments
+
+| Candidate | Admission and decisive comparison |
+| --- | --- |
+| Windows QAIRT queue and mapped contexts | Bind installed MCDM, FastRPC libraries and QAIRT runtime. Attribute time to graph load, task queue or legacy messaging, buffer import, RPC, device work and waits. Compare mapped and buffered context intake only with identical compiled bytes. Bind DMA64 to the actual v81 import path. Include failure cleanup and verify the observed path on X1 and X2. [Driver changes](https://www.qualcomm.com/developer/blog/2025/12/hexagon-npu-driver-update-snapdragon-pcs) · [Windows stack](https://www.qualcomm.com/developer/blog/2026/10/how-ai-models-reach-hexagon-npu-qairt-fastrpc-hexagon-explained) |
+| Direct QNN EP and Windows ML | Bind graph, precision, calibration, shape, ORT/QNN/QAIRT versions and driver. Qualify cold prepare, cold load and reuse with a validated context digest. Test cross-device preparation only on the supported device combination. Capture executed node placement and reject unexpected CPU fallback. On one supported graph compare native block quantization, fused RoPE, graph splitting or preparation parallelism only when profiling identifies the cost. Verify Windows ML's separate catalog download and selected provider independently on each device. [QNN EP releases](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/release-notes.md) · [Windows ML provider matrix](https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/supported-execution-providers) |
+| HMX, HVX and MixFold | Use the existing artifact-bound projection to compare unpack, DMA and device compute. Establish overlapped double-buffer staging with terminal fences before changing arithmetic. Screen v81 `N > 1` shapes separately from v73 HVX and record actual signed dispatch, exact centroid/scale translation, accumulator bounds, transforms, state/adapter parity, allocation and release. Apply the MixFold bias correction to one measured tile only if its numerical premises match. Use Hexagon-MLIR lowering and packing as source references for Rust/native work. [v81 HMX manual](https://docs.qualcomm.com/doc/80-N2040-62/80-N2040-62_REV_AA_Qualcomm_Hexagon_V81_HMX_Programmers_Reference_Manual.pdf) · [v73 HVX manual](https://docs.qualcomm.com/doc/80-N2040-54/80-N2040-54.pdf) · [MixFold](https://arxiv.org/html/2611.26976v1) · [Hexagon-MLIR](https://github.com/qualcomm/hexagon-mlir) |
+| Speech and embedding control | Choose a published fixed-shape graph with reviewable terms and digests. Keep CPU frontend/decoder and NPU encoder boundaries explicit. Compare fixed input and output, cold/warm latency, process and device memory, frontend and copies, seams and word error rate for speech or ranking parity for embeddings, and end-to-end completion with concurrent chat. Check Windows AI Speech packaging and runtime support if that separate model is used. Public AI Hub timing can price a candidate, with local acceptance bound to the exact device and graph. [OpenWritr split](https://github.com/trsdn/openwritr-windows#npu-backend) · [Qualcomm Whisper bundle](https://aihub.qualcomm.com/models/whisper_large_v3_turbo_quantized) · [AI Hub notes](https://workbench.aihub.qualcomm.com/docs/hub/release_notes.html) · [Windows Speech API](https://learn.microsoft.com/en-us/windows/ai/apis/speech-recognition) |
+| LoRAv3 | Requires a faithful prepared graph with versioned base and adapter packages, correct basis and compiled shape identity. Separate adapter-only persistence, hot alpha changes and ordered group-switch transitions. Require zero-scale base parity, adapter-on full output/state checks and rollback or refusal after a failed switch before comparing transfer and initialization costs. [QNN LoRA controls](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/execution_providers/QNN-ExecutionProvider.md#lora-support) |
+| Burst and sustained power | Pin one graph, device, driver and workload. Change one DCVS/RPC/priority setting per comparison and record requested mode and observed scheduler/device behavior. Windows MCDM owns graph priority. Attribute profiler overhead separately. Require matched per-arm AC, measured completed-work time and interaction contention, with valid energy telemetry before interpreting energy. [QNN profiling and options](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/execution_providers/QNN-ExecutionProvider.md) · [HTP scheduling](https://docs.qualcomm.com/doc/80-63442-10/topic/htp_yielding.html) |
+
 ## Packed arithmetic and graph state
 
 The [assessment lock](../config/swift-assessment.lock.json) identifies original

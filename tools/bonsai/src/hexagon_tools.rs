@@ -17,6 +17,7 @@ use crate::hexagon_policy::{SOURCE_NAMES as NATIVE_INPUTS, TOOLCHAIN};
 use crate::{Result, identity, startup_cache, startup_process};
 
 mod device;
+mod geniex_bench;
 #[cfg(windows)]
 mod model_device;
 mod owner;
@@ -44,6 +45,10 @@ enum Request {
     },
     PrepareModelControl {
         request: prepare_model::Request,
+    },
+    GeniexBenchPlan {
+        #[serde(default)]
+        artifacts: Option<geniex_bench::Artifacts>,
     },
     BuildDispatch {
         repository_directory: PathBuf,
@@ -917,17 +922,18 @@ fn sdk_inventory(mut context: Context) -> Result<Value> {
     result.map(|()| report)
 }
 
-/// Prepare hosted Hexagon controls with native process ownership and immutable inputs.
+/// Prepare Hexagon controls and data-only external benchmark plans.
 ///
 /// # Errors
-/// Rejects owner-device execution, mutable identities, unsafe paths, changed pins,
-/// failed bounded children and incomplete source-bound build receipts.
+/// Rejects unadmitted device operations, mutable identities, unsafe paths,
+/// changed pins, failed bounded children and incomplete source-bound build receipts.
 pub fn run(request: Value) -> Result<Value> {
     match serde_json::from_value(request).map_err(|error| error.to_string())? {
         #[cfg(windows)]
         Request::OwnerOperation { request } => owner::run(&request),
         Request::PublicControl { request } => public_control::run(&request),
         Request::PrepareModelControl { request } => prepare_model::run(&request),
+        Request::GeniexBenchPlan { artifacts } => geniex_bench::plan(artifacts.as_ref()),
         Request::BuildDispatch {
             repository_directory,
             output_directory,
