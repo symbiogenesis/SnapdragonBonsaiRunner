@@ -273,7 +273,7 @@ pub(super) fn build(repository: &Path, output: &Path, speech_build: bool) -> cra
     let mut receipt = json!({"SchemaVersion":1,"Scope":if speech_build {"hosted-rust-speech-build-only"} else {"hosted-native-chat-and-broker-build-only"},
         "Revision":environment.get("GITHUB_SHA"),"GitRef":environment.get("GITHUB_REF"),"Repository":environment.get("GITHUB_REPOSITORY"),
         "RunId":environment.get("GITHUB_RUN_ID"),"RunAttempt":environment.get("GITHUB_RUN_ATTEMPT"),
-        "RunUrl":format!("https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/{}",environment.get("GITHUB_RUN_ID").map_or("",String::as_str)),
+        "RunUrl":format!("https://github.com/{}/actions/runs/{}",environment.get("GITHUB_REPOSITORY").map_or("",String::as_str),environment.get("GITHUB_RUN_ID").map_or("",String::as_str)),
         "ImageOS":environment.get("ImageOS"),"ImageVersion":environment.get("ImageVersion"),"Target":"aarch64-pc-windows-msvc",
         "Toolchain":CHANNEL,"Files":[],"Status":"preparing","Failure":null,"ModelExecuted":false,"GuiExecuted":false,"BrokerExecuted":false,
         "SpeechBuildRequested":speech_build,"SpeechBuiltOrLaunched":false,"SpeechCompanionsExecuted":false,"ModelWeightsFetched":false,

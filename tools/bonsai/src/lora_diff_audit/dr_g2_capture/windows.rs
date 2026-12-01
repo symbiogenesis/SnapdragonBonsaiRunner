@@ -205,7 +205,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     let _awake_guard = SystemAwakeGuard::acquire()
         .map_err(|error| format!("Failed to acquire Windows idle-sleep inhibition: {error}"))?;
     let candidate = verify_capture_inputs(config)?;
-    let supplement = load_supplement_inputs(config, &candidate_meta)?;
+    let supplement = load_supplement_inputs(config, &candidate.metadata)?;
 
     let scratch = CaptureScratchRoot::new()?;
     let cred_a = PrivateCredentials::create(scratch.path())
