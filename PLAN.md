@@ -70,7 +70,6 @@ commands and evidence required to close them.
   and dependency/input mutation paths with fresh verdicts.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
-  Keep the missing historical linker-child identity explicit.
 - [ ] Establish remote enforcement of basic sanity before updating `main`.
   Stage a trusted exact-commit candidate check before activating required-check
   rules, preserve reviewed direct-main promotion without routine pull requests,
@@ -105,12 +104,9 @@ commands and evidence required to close them.
   exact Prism crates run, Runner registry pins and exact-source Windows release.
   Exercise resumption after a partial crates.io upload and an existing release
   run without creating replacement publications.
-- [ ] Qualify Prism's Foundation scheduling and source-package/Hexagon caches
-  on matching hosted images, preserving complete correctness, mutation, packaging
-  and independent ABI/SDK obligations.
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  Bind the exact [runtime lock](config/prism-inference.lock.json) and
-  [distributed package](docs/releases.md) to the Runner source.
+  Verify that the [distributed Runner package](docs/releases.md) uses the
+  exact [runtime lock](config/prism-inference.lock.json) from its Runner source.
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
@@ -161,15 +157,15 @@ commands and evidence required to close them.
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
   from Foundation's hosted preparation mode with pinned runtime and model digests,
   strict Release analysis and production linking. Complete the same-run owner
-  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case. Confirm authenticated
-  readiness, Stop, disconnect recovery and cleanup. Qualify UI Stop/Retry and
-  verified DaisyRose service separately. Qualify the recovery options under
+  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case.
+  Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
+  model/broker shutdown, descendant teardown, empty Jobs, released listeners and
+  fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
+  and one shared absolute deadline in their owning controls. Verify inherited
+  owner admission against the larger UTC/monotonic elapsed cost, including
+  fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
+  and verified DaisyRose service separately. Qualify the recovery options under
   B25-1 before publishing the removal of the Swift publisher path.
-- [ ] Qualify acknowledged model/broker shutdown, descendant teardown, empty
-  Jobs, released listeners and fresh-owner replay. Include startup timeout,
-  failed-cleanup receipt retention and one shared absolute deadline. Qualify
-  inherited owner admission against the larger UTC/monotonic elapsed cost,
-  including fractional expiry and a shorter inherited allowance.
 - [ ] Qualify native startup descendant-cancellation and bounded failure/output
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
@@ -202,7 +198,8 @@ commands and evidence required to close them.
   Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
 - [ ] Qualify shared error selection, full-message Copy error, details/startup
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
-  preserving the composer and modal shortcut ownership.
+  preserving the composer and modal shortcut ownership. Include the `#49`
+  copy-on-activation control in owning compiled checks and actual-model use.
 - [ ] Qualify pre-reply failure recovery with actual complex prompts: distinguish
   canonical request-size/schema rejections from counter/generation stage failures,
   preserve drafts/history and require confirmed cleanup before model retry.
@@ -275,8 +272,6 @@ commands and evidence required to close them.
 - [ ] Qualify responsive sidebar/drawer/hide/reopen behavior, stable manual width,
   branding/footer contrast, narrow composer controls, reading size/width and
   appearance persistence across restart and conversation-saving opt-out.
-- [ ] Qualify Find/sidebar query synchronization, Unicode/long/title-only results,
-  Clear/Close, focus and preserved local Find edits/navigation across live changes.
 - [ ] Qualify more than 16 conversations, branching/saving/reopening, virtualized
   live search and bounded encrypted storage while preserving drafts, settings,
   history, selection and keyboard focus.
@@ -350,20 +345,22 @@ commands and evidence required to close them.
   text and images, with unchanged underline, anchor and queued-scroll results.
   Qualify retained plain-source blocks with active Find, including new tail
   matches, prefix-boundary matches, query changes and cached source coordinates.
+  Cover Find/sidebar query synchronization, Unicode, long and title-only
+  results, Clear/Close, focus and preserved local Find edits/navigation across
+  live changes. Include the `#50` streaming Markdown prefix in owning compiled
+  checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
 ### Native application improvements
 
-- [ ] After long-draft resource attribution, evaluate Ferrite-style operation
-  undo against the current full-draft snapshots under the
-  [native candidate contract](docs/ui-architecture.md#candidate-native-improvements).
-  Bound retained edit bytes and preserve atomic oversized-edit rejection,
-  IME composition, selection/cursor restoration and complete undo/redo recovery.
-- [ ] Qualify block comparisons and changed-span replacement for long-draft
-  editing on X1. Cover equal-block and Unicode boundaries, empty replacements,
-  exact context estimation, whole-edit rejection, oversized-edit rollback and
-  undo/redo. Measure keystroke-to-frame latency with matched power.
+- [ ] Qualify long-draft editing on X1 under the
+  [native editing contract](docs/ui-architecture.md#candidate-native-improvements).
+  Cover block comparisons and changed-span replacement, equal-block and Unicode
+  boundaries, empty replacements, exact context estimation, bounded retained
+  undo bytes, atomic oversized-edit rollback, IME composition, selection/cursor
+  restoration and complete undo/redo recovery. Attribute draft edit work and
+  measure keystroke-to-frame latency with matched power.
 - [ ] Qualify bounded native comparison of alternate replies/drafts using the
   [similar reference](docs/research-register.md#native-application-and-writing-references)
   (`bonsai-chat` `window/branch_diff.rs` now implements `diff_unicode_spans`,
@@ -381,11 +378,11 @@ commands and evidence required to close them.
   networking, malformed/flooded/truncated pipes, Stop/close and confirmed teardown
   or bounded quarantine. Cover portable and installed app identities and Windows
   microphone consent/revocation independently; no in-process decoder fallback.
-- [ ] Qualify AppContainer `--attachment-import-worker` WIC image
-  normalization and Media Foundation sequential video keyframe extraction
-  under Win32k, network and unrelated-file denial, including multi-file COM
-  picker bounds, bounded pipe framing, cancellation/deadlines and confirmed Job
-  teardown.
+  Qualify AppContainer `--attachment-import-worker` WIC image normalization and
+  Media Foundation sequential video keyframe extraction independently of audio
+  decoding. For both attachment modalities, verify Win32k, network and
+  unrelated-file denial, multi-file COM picker bounds, bounded pipe framing,
+  cancellation/deadlines and confirmed Job teardown.
 - [ ] Qualify [negligible boundary overhead](docs/validation.md#boundary-overhead-acceptance)
   for existing microphone/file, process, artifact/credential and authenticated
   transport paths as well as new isolation. Measure cold setup separately from
@@ -431,21 +428,17 @@ commands and evidence required to close them.
   loopback, Host/Origin/routes, rejected tools/loading/overrides, queue/byte/token
   bounds, rate limits, absolute operation deadlines and disconnect/stalled-consumer
   cancellation. Cover complete 429 responses, constant-space draining and explicit
-  resend without replay; ordinary generation retains no elapsed-time cap.
-- [ ] Extend selected cancellation/ownership/shutdown models with
-  [Shuttle schedule replay](docs/validation.md#candidate-reference-guided-controls)
-  where existing scheduler histories leave a concrete concurrency gap. Keep
-  models small and independently asserted; replay controls do not qualify real
-  Windows process, Job, handle or network enforcement. Include owning CI and
-  actual-model acceptance for screening items `#8`, `#49` and `#50` (`AcceptedChat::serve`
-  queue-wait cancellation/`poll_peek`, deterministic 864-interleaving simulation without
-  adding `shuttle` to workspace manifests, UI `50 ms` TCP connect slices, `error_ui` frame-zero-clone copy action,
-  streaming Markdown prefix-layout retention without UI parsing and incremental TTS
-  segmentation).
+  resend without replay; ordinary generation retains no elapsed-time cap. Include
+  the `#8` queue-wait cancellation (`AcceptedChat::serve`, `poll_peek`), broker
+  schedule model and UI `50 ms` TCP connect slices in owning compiled checks,
+  with live long-prefill HTTP Stop/disconnect and UI cancellation in actual-model
+  acceptance.
 - [ ] Qualify actual-model [streaming/audio resources](docs/streaming-resources.md):
   ready prefixes, chat/speech overlap, PCM/WASAPI reuse, final-storage intake,
   fragmented framing, caps/tails/truncation, failed writes, device invalidation,
-  Stop/recovery, task latency and peak memory.
+  Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
+  and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
+  segmentation, in owning compiled checks and actual-model use.
 - [ ] Bind control-token inventories to the current model tokenizer identities.
   Qualify native Bonsai 2.5 and NariQ count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
@@ -474,6 +467,9 @@ commands and evidence required to close them.
 - [ ] **R2 — Qualify settled Prism source.** Complete pinned-compiler Foundation
   checks for all 12 crates: strict Release Clippy/rustdoc, tests, builds and
   public-reference intake/lifetime controls under [Prism conformance](docs/prism-upstream-tests.md).
+  Verify Foundation scheduling and source-package/Hexagon caches on matching
+  hosted images, preserving complete correctness, input mutation, packaging
+  and independent ABI/SDK obligations.
 - [ ] Qualify released private HTTP and internal-worker counting, adapter
   readiness/scales, active-graph cancellation, reset/rollback and stale-state
   rejection, with independently retained Prism-owned receipts.
@@ -600,45 +596,12 @@ commands and evidence required to close them.
   packets, matching provider identities and the original owner clock/power scope.
   Keep `ProductionQualified: false` until this acceptance is complete.
 - [ ] **S3 — Qualify speech & kernel Tier 2 performance, memory, and reliability lifts.**
-  Source implementations and unit parity controls have landed across
-  `bonsai-windows-process`, `bonsai-audio`, `bonsai-chat`, `bonsai-speech-tts`,
-  `bonsai-speech-asr`, and sibling `prism-inference` (updating `ARITHMETIC_IDENTITY`
-  while keeping `#![forbid(unsafe_code)]` on `speech-tts`/`speech-asr` crate roots
-  by isolating `unsafe` intrinsics and Win32 FFI inside `bonsai-windows-process`),
-  covering: checked ARM64 `DOTPROD`/`I8MM` kernels (`Q8_0 × Q8_0`, `Q4_K × Q8_K`,
-  `Q6_K × Q8_K`, 8-row `Q4_K` load-time repack, and direct 8-lane `kquants::dot`);
-  verified-handle read-only GGUF `MapViewOfFile` + `PrefetchVirtualMemory`, on-demand
-  `codec_embd` row lookup, and lazy Mimi encoder loading; spin-then-park
-  `AtomicUsize` `RowWorkerPool`, adjacent `gate+up`/`QKV` fusion, batched Talker
-  prefill, and `u16` F16 KV storage; `speech-tts` vectorized/parallel `SnakeBeta`,
-  dyadic `1 -> 2 -> 4 -> 8` streaming codec ramp, pre-permuted `CausalTransConv1d`,
-  tail-12 priming + `CodecWorkspace`, ring-buffer `TransformerState`, warm `Voice`
-  retention, and 1024-pt real FFT / GEMM `TdnnConv1d` / decomposed `AttentiveStatPool`;
-  and `speech-asr` / `audio` `f32x4` minimax `erf` GELU, radix-2/5 400-pt FFT,
-  `Q4_K`/`Q6_K` decoder intake, windowed `cu_seqlens` + 8s `LiveCapture` prefill,
-  short-clip language hints, repetition trimming, and sub-band adaptive VAD.
-  Runner commit `5bf8cbe0` additionally landed `[k, ic, oc]` pre-permuted
-  `CausalTransConv1d` with 4-frame reuse, `4x4`-tiled `CausalConv1d`, and
-  `f32x4` Padé `tanh` GELU in `bonsai-speech-tts`, plus parallel
-  `quantize_batch_activations` and zero-allocation 4-row `Q4_K`/`Q6_K` SIMD
-  kernels in `bonsai-speech-asr`, followed by Runner commit `eebb25ba` adding
-  `PredictorWorkspace` scratch reuse across `CodePredictor` frames and parallel
-  `f32x4` minimax-exp `attend_query_f16` in `bonsai-speech-tts`, plus parallel
-  GQA KV-head-grouped `0-ULP` `attend_into` in `bonsai-speech-asr`, and
-  Runner commits `9450ac9c`/`ea2489ae`/`7cde4855`/`d1b76fa4` (`bonsai-speech-tts`
-  Talker/CodePredictor/Mimi 8-row `Q4_K` repacks, SIMD `swiglu_in_place`,
-  batched QKV/Gate+Up fusion + parallel RMSNorm/attention, and SIMD/parallel
-  Mimi pre-transformer) plus `cbfd8765`/`6c78adc4`/`267d4b00`/`87128152`
-  (`bonsai-speech-asr` 8-row repacked `Q4_K`, unified `row_workers` batch
-  quantization, parallel SIMD 4x4 `scatter_rows_to_batch`, and SIMD encoder
-  LayerNorm/bias/residual/tiled attention), plus Wave 5 Runner commits
-  `6bdb6b22`/`4b5cd1fa`/`6e3e4660`/`63b970a3`/`fe1ebae2`/`de57117e` (ARM64 8-row
-  `SDOT` and `8x8`/`8x4`/`8x2` `I8MM` `Q8_0` kernels in `bonsai-windows-process`,
-  `[oc, k, ic]` zero-spill `4x4` L1-blocked `CausalConv1d`, `0-ULP` phase-blocked
-  `CausalTransConv1d` gather GEMM + 3-stage `ConvNeXtBlock`, 4x Estrin `SnakeBeta` +
-  parallel copy/residual, `speech-asr` Conv2d stem & lazy `PreparedBatch`, and
-  `speech-tts` zero-alloc `forward_group_into` + cached RoPE tables). Qualify the
-  paired TTS GQA key-score and value-row tiles with ARM64 and fallback bit parity,
+  Cover the [speech kernel and mapping controls](docs/cpu-kernels.md#speech-kernel-mapping-and-k-quant-source-controls-pending-modeldevice-qualification),
+  including exact and disabled-feature projection paths, verified model mapping,
+  worker and workspace reuse, packed KV, fused and tiled speech graphs, TTS
+  streaming codec and speaker conditioning, and ASR frontend, encoder and live
+  transcription behavior. Qualify paired TTS GQA key-score and value-row tiles
+  with ARM64 and fallback bit parity,
   including score maxima, signed zero and uneven tails. Qualify reused stochastic
   weights and cumulative draw boundaries against the captured sampler controls.
   Qualify the single-dispatch DAC residual convolution across chunk lengths, scalar/ARM64
@@ -671,18 +634,11 @@ commands and evidence required to close them.
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
   codec/ABI, state and fallback obligations with independent controls, then remove
-  compiler/provisioning/build paths. Prism has completed its **12 -> 0**
-  checked-in C++ retirement locally (`2215167fca93d67a86df7caccee28532c8fcce3b`:
-  0 checked-in C/C++ files in Prism and 0 checked-in C++ files across both repos,
-  retaining `tools/hexagon/windows_queue_abi.c` in Runner and
-  `tools/prism/upstream/bridge/` Rust GGML adapter in that snapshot). Subsequent
-  Prism commits removed the GGML CMake bridge. Qualify the Rust providers in
+  compiler/provisioning/build paths. Qualify the Prism Rust providers in
   owning CI with all approved green IDs and all 22,817 ordered backend geometries.
-  Runner's Rust queue control now uses the runtime's queue declarations and
-  exercises the complete ordered call sequence. Retain an owning hosted schema-2
-  Windows C observation and its negative controls before removing the C lane.
-  Runner's live PTQ1 publisher collector is removed. Qualify the hosted Rust
-  checker package and preserve the original numerical archive and replay.
+  For the Windows queue ABI, retain an owning hosted schema-2 C observation
+  and its negative controls before removing the C lane. Qualify the hosted Rust
+  PTQ1 checker package and preserve the original numerical archive and replay.
   Replace the separate `b11840` Qwen comparison runtime for the exact pinned
   `Qwen3.8-27B-UD-Q3_K_XL.gguf`. Preserve the quantization mix, chat template,
   sampler and explicit server switches. Capture independent original results
@@ -698,17 +654,15 @@ commands and evidence required to close them.
   Do not rewrite shell command strings or historical relative-output databases
   into admitted evidence.
   For independent native-reference replay, inventory the restored original
-  publisher archive after fresh exact-byte intake in owning CI. Preserve the
-  failed historical `prism-engine` HTTP 404 outcome and original pin under the
-  [evidence retention policy](docs/validation.md#evidence-retention).
+  publisher archive after fresh exact-byte intake in owning CI, preserving the
+  [historical intake record](docs/evidence/native-source-archives/summary.json).
 - [ ] Replace the [MSVC startup/panic runtime boundary](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
   with a qualified Rust provider while preserving preparation-peer recovery,
   worker draining and scoped cleanup. Static CRT linkage alone does not retire
   the embedded C++ exception runtime; a blanket abort profile changes recovery.
   Qualify schema-5 COFF, exact-image PE runtime-symbol, retained ordinal/forwarder
   and recursive dependency-import observations on actual link/package inputs.
-  The standalone COFF observer can inspect digest-bound Rust sysroot archives
-  before linker capture. Qualify the replacement's startup, TLS initialization,
+  Qualify the replacement's startup, TLS initialization,
   exit mapping, panic payload, scoped cleanup and worker recovery in owning builds.
   Keep provider replacement, selected library members, API-set routing and source
   ancestry separate from those observations.
@@ -721,11 +675,9 @@ commands and evidence required to close them.
   [fixed daily-use packets](docs/daily-use-review.md), complete answers/audio
   and declared writing/art-direction rubrics, including Thinking,
   output settings and Extra effort. Reuse applicable retained captures without
-  transferring their verdicts to changed source. Adapt the
-  [Longform Writing Bench rubric split](docs/performance-expectations.md#creative-review-packets)
-  between local prose and complete-story continuity/coherence; retain independent
-  human review and held-out tasks without importing its Python/cloud-judge harness
-  or claiming leaderboard equivalence for a shortened packet.
+  transferring their verdicts to changed source. Apply the
+  [separate prose and whole-story rubrics](docs/performance-expectations.md#creative-review-packets)
+  to held-out tasks with independent human review.
   Include opt-in equal-resource comparisons of [DeepConf](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (online sliding-window logprob confidence stopping and RSA Multi-Draft Synthesis now wired across
   `prism-inference`, `prism-inference-server` opt-in SSE `logprobs`, and `bonsai-chat` `client/sse.rs`
@@ -846,24 +798,18 @@ evaluation controls without making the pruned candidate a prerequisite for W8.
   `#51` (`calibration_metrics`, path-free `fitInputSha256`, omitted raw receipt paths,
   top-8 `weight_patch` violation caps, single-pass `startup_diagnostics` redaction,
   `<= 256`-byte scalar-free JSON parse errors and `evidence_archive` path guards) before
-  running device calibration captures.
-- [ ] **W8.2 — Turn a viable FFN candidate into removed work and allocations.**
-  Add a distinct opt-in graph/loading identity with selective packed-payload
-  admission, surviving adapter semantics and complete state/reset/rollback
-  isolation. Compare original, omitted-without-recovery and frozen-recovery
-  profiles. Preserve original sign slices and down-column strides when compacting
-  complete Hadamard groups. Size the exact mixed omission/rank policy with native
+  running device calibration captures. Qualify live calibration and probe receipts
+  on X1/X2 with actual weights under the selected bounded workloads.
+- [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
+  Qualify opt-in group compaction and add selective packed-payload loading with
+  a distinct loading identity as needed. Verify graph identity, surviving adapter
+  semantics, complete state/reset/rollback isolation and original Hadamard sign
+  slices and down-column strides. Compare original, omitted-without-recovery and
+  frozen-recovery profiles. Size the exact mixed omission/rank policy with native
   `ffn-plan` accounting against net factor/payload cost; its 512 MiB envelope is
   geometry only. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
-  changed-prefix composition. Measure real process resources; a bypass retaining
-  tensors saves no RAM. (Source support for opt-in FFN group-omission compaction
-  (`CompactedFfnPlan`, `Qwen35::with_compacted_ffn`, `:w8-compacted-ffn-v1:<sha256>`,
-  surviving `MultiRankAdapter::compact_ffn_down_layers`,
-  per-layer sign separation, and `FfnCompensation` decode/tiled wiring) landed
-  locally in Prism commit `cca199b` with offline `0-ULP` parity against
-  `FfnProbe`; real-model qualification, `ffn-plan` sizing, and process-RAM
-  measurements remain open.)
+  changed-prefix composition. Measure actual process memory and work.
 - [ ] **W8.3 — Evaluate learned prompt retention only for a long-prefill hotspot.**
   Use the [TokenGate hybrid reference](docs/research-register.md#small-edits-around-cheaper-execution)
   to scope retained positions, gate bias, pre-/post-gate GDN history, attention
@@ -936,8 +882,8 @@ derivation and held-out evidence.
   steering at the same site, preserve the original activation basis and qualify
   held-out complete answers, composition, state and resources before serving.
 - [ ] **Qualify opt-in runtime residual projection on the active base.**
-  After the `0.1.42+` release gate opens, verify the locked direction,
-  model compatibility, discovery and graph identity, exact `0.0` bypass, norm behavior,
+  Verify the locked direction, model compatibility, discovery and graph
+  identity, exact `0.0` bypass, norm behavior,
   full-state rollback and DaisyRose composition. The
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) records the
   memory-blocked arm. Admit any new run under a new bounded workload and the
@@ -1181,16 +1127,15 @@ schedule calibration after native daily-use acceptance.
   or a changed sampler. Freeze candidates before held-out review and use the
   owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
   outcomes and source-bound useful-answer latency/resources.
-- [ ] **U5 — Validate evaluation machinery independently of candidates.** Extend
-  W2/Q1's native evaluator with known-pass, known-fail, malformed, truncated,
-  reasoning-only and infrastructure-failure controls for each selected scoring
-  path. Bind extraction/tokenization, reference answers/rubrics and scorer source;
-  retain original responses when required for independent replay. Keep model
-  failures, incomplete outputs and invalid infrastructure distinct, report fixed
-  planned/completed/scored denominators and missing outcomes, and cross-check
-  selected frozen outputs independently before trusting a score change. Do not
-  silently turn parser/timeouts or host contention into answer failures, discard
-  losing candidates, or retry a closed owner-device trial.
+- [ ] **U5 — Validate evaluation machinery independently of candidates.** For
+  additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
+  truncated, reasoning-only and infrastructure-failure controls. Report fixed
+  planned/completed/scored denominators and missing outcomes, and distinguish
+  model failures, incomplete outputs and invalid infrastructure. For every
+  selected scorer, bind extraction/tokenization, reference answers/rubrics and
+  scorer source. Retain original responses for required independent replay and
+  cross-check frozen outputs before trusting a score change. Preserve losing
+  candidates and original owner-device trial boundaries.
 - [ ] **U6 — Evaluate reasoning and sampling on unchanged Bonsai 2.5.** Bind
   effective template effort and reason-budget behavior to the selected runtime.
   Compare supported explicit Thinking/budget choices with the current default
@@ -1234,8 +1179,11 @@ schedule calibration after native daily-use acceptance.
   separate artifact/profile gates requiring retrieval, creative-continuation and
   rollback qualification.
 - [ ] Only for a demonstrated weight/codec bottleneck, evaluate exact entropy
-  coding, random access and decode cost against PTQ1; new codebooks/rotations/
-  scales need bounded native layerwise cost and held-out quality preflight under
+  coding, including full-precision codecs, with random access and decode cost
+  against PTQ1. Gate exact FP16 KV codecs on material selected-context traffic
+  and transfer/inactive-session codecs on a demonstrated capacity or transfer
+  need. New codebooks/rotations/scales need bounded native layerwise cost and
+  held-out quality preflight under
   [compression constraints](docs/inference-algorithms.md#compression-and-approximation-constraints).
 - [ ] Investigate multi-head latent attention (MLA) only for a measured
   full-attention/cache bottleneck and compatible trained or converted weights
@@ -1849,11 +1797,6 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   verification. After a useful fixed chain, consider scheduling, rejected-suffix
   conditioning or overlap only with required target features and independent hardware
   capacity under the [research scope](docs/research-register.md#research-catalog).
-  (`Dynamic Evaluation / Gradient TTT` on `Qwen3.8-27B` is **closed low-ROI** per
-  `arXiv:2610.33025` `<1%` gain on GDN hybrids.)
-- [ ] Reopen exact full-precision weight codecs only for a suitable measured
-  bottleneck; exact FP16 KV codecs only for material selected-context traffic;
-  transfer/inactive-session codecs only for a selected capacity or transfer need.
 - [ ] Reopen approximate checkpoint omission only if exact reuse and suffix
   recomputation cannot meet a demonstrated need. Wide trees, SVD caches and sparse
   indexes need a measured bottleneck and bounded native benefit.
@@ -1888,15 +1831,11 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
 
 - [ ] Reopen broader Prism work for an active Runner dependency or selected milestone;
   close reference provenance/backend, geometry/performance and Windows-source
-  inventories under [conformance](docs/prism-upstream-tests.md).
-- [ ] Replace remaining numerical/codec operations, callbacks, backward graphs,
-  importance encoders and owned `qb-*` APIs when selected.
-- [ ] Replace selected chat/parser/template/tokenizer and capability/server
-  conversions with complete independent source contracts.
-- [ ] Replace selected acquisition/CLI/model/session/architecture/state/concurrency
-  APIs with independently qualified native implementations.
-- [ ] Close selected DSpark, LoRA conversion/merge/inference, grammar and safe
-  public ABI work, preserving approved corrections and compile-only scope.
+  inventories under [conformance](docs/prism-upstream-tests.md). Follow the
+  independent source contracts for each selected numerical/codec, callback,
+  backward graph, importance encoder, owned `qb-*`, chat/parser/template/tokenizer,
+  capability/server, acquisition/CLI/model/session/architecture/state/concurrency,
+  DSpark, LoRA, grammar or public ABI migration.
 
 ## Deferred dependency experiments
 

@@ -48,6 +48,10 @@ fn assessment_counts_unicode_whitespace_and_reports_independent_changes() -> cra
     assert_eq!(result["candidate"]["schedule"]["totalMinutes"], 120);
     assert_eq!(result["candidate"]["schedule"]["status"], "pass");
     assert_eq!(
+        result["captureCounts"],
+        json!({"planned": 2, "completed": 2, "scored": 2, "missing": 0})
+    );
+    assert_eq!(
         result["comparison"],
         json!({"wordCount": "regressed", "schedule": "fixed"})
     );
@@ -73,15 +77,34 @@ fn incomplete_and_unavailable_outcomes_are_never_scored() -> crate::Result<()> {
         assert!(result["candidate"]["schedule"].is_null());
         assert!(result["candidate"]["wordCount"].is_null());
         assert_eq!(result["comparison"]["schedule"], "not-comparable");
+        assert_eq!(
+            result["captureCounts"],
+            json!({"planned": 2, "completed": 1, "scored": 1, "missing": u8::from(outcome == "missing")})
+        );
     }
-    assert!(
-        run(json!({
-            "schemaVersion": 1,
-            "task": TASK,
-            "baseline": {"outcome": "complete", "answer": " \t\n"},
-            "candidate": {"outcome": "missing"},
-        }))
-        .is_err()
-    );
     Ok(())
+}
+
+#[test]
+fn malformed_capture_rejects_the_pair() {
+    for invalid in [
+        json!({"outcome": "complete", "answer": " \t\n"}),
+        json!({"outcome": "complete"}),
+        json!({"outcome": "complete", "answer": 120}),
+        json!({"outcome": "complete", "answer": "text", "unknown": true}),
+        json!({"outcome": "unknown"}),
+        json!({"outcome": "reasoning-only", "answer": "text"}),
+        json!({"outcome": "missing", "answer": "text"}),
+    ] {
+        assert!(
+            run(json!({
+                "schemaVersion": 1,
+                "task": TASK,
+                "baseline": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
+                "candidate": invalid,
+            }))
+            .is_err(),
+            "{invalid:?}"
+        );
+    }
 }
