@@ -109,7 +109,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   into one canonically ordered, alpha-renormalized, verified GGUF at fresh
   external `outputPath` for resumable chunked `DR-E1` extraction.
 - `"edit-adapter"`: applies pure-Rust algebraic direct weight edits (`editConfig`:
-  `targetMaxRank`, `perSiteRanks`, `dropModes`, `modeWeights`,
+  `expectedInputSha256`, `diagnosticPromptSha256s`, `targetMaxRank`,
+  `perSiteRanks`, `dropModes`, `modeWeights`,
   `pruneKeepNumerator`/`pruneKeepDenominator` with `pruneTarget` in `"a"`,
   `"b"`, `"both"`, `minCoeffAbs`, `globalGain`, `familyScales`,
   `layerMin`/`layerMax`, `depthGainStart`/`depthGainEnd` with `depthGainCurve`
@@ -120,7 +121,11 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `orthogonalizeAdapterSide`, `alphaEditNullSpaceRidge`, `exportDtype`) to an
   existing multi-rank GGUF (`adapterPath`) and publishes a verified GGUF
   (`bonsai.composition.edit_method = "algebraic-multi-rank-edit-v1"`) at fresh
-  `outputPath`.
+  `outputPath`. For DR-W1, supply the pinned parent digest and the digests of
+  all prompts used to select the edit. Retain the receipt for its input,
+  reference and output hashes, edit settings, retained target shapes and
+  ranks, configured gains and factor payload bytes. Carry its
+  `trainingPromptSha256s` into DR-G2 capture with the other split exclusions.
 - `"reallocate-ranks"`: performs equal-byte KL-gap and Softmax-Fisher exact
   multiple-choice knapsack variable-rank reallocation (`reallocateConfig`:
   `maxPayloadBytes`, `minRank`, `maxRank`, `candidateRanks`, `exportDtype`,
