@@ -467,6 +467,8 @@ commands and evidence required to close them.
 - [ ] **R2 — Qualify settled Prism source.** Complete pinned-compiler Foundation
   checks for all 12 crates: strict Release Clippy/rustdoc, tests, builds and
   public-reference intake/lifetime controls under [Prism conformance](docs/prism-upstream-tests.md).
+  Retain the Windows ARM64 verdict for `stream_index_reads_sparse_gguf_across_four_gib`,
+  including mapped/buffered reads and truncation rejection.
   Verify Foundation scheduling and source-package/Hexagon caches on matching
   hosted images, preserving complete correctness, input mutation, packaging
   and independent ABI/SDK obligations.
@@ -480,12 +482,10 @@ commands and evidence required to close them.
 - [ ] Qualify scalar/NEON full-context and output behavior, multi-rank writer
   basis, no-adapter/zero-scale identity, nonzero effect, sampling, termination
   and full-state lifecycle for the selected Bonsai 2.5 profile.
-- [ ] **R3 — Share complete-state/fault tooling.** Map each prefix, prefill,
-  speculation and accelerator path to its own independent logits, KV/GDN/conv,
-  sampler, restore, adapter and resource assertions under
-  [qualification reuse](docs/validation.md#reusing-qualification-controls).
-  Complete the [restore, transfer and rendered-token controls](docs/validation.md#r3-restore-and-cache-hit-controls)
-  for each supported path, and attribute state-copy traffic before removing copies.
+- [ ] **R3 — Share complete-state/fault tooling.** Complete the [independent
+  restore, transfer and rendered-token controls](docs/validation.md#r3-restore-and-cache-hit-controls)
+  for each supported path, with logits, KV/GDN/convolution, sampler, adapter and
+  resource verdicts. Attribute state-copy traffic before removing copies.
 - [ ] Use batch-one attribution to select allocation/copy work. Qualify existing
   reset checkpoints, top-20/finite-logit checks, adapter/attention changes,
   immutable logits and BPE/special parsing under the
