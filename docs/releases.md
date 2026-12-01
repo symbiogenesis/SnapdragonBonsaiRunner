@@ -137,13 +137,19 @@ exact Runner Foundation and Source checks, then dispatches Windows Release as a
 prerelease and verifies the resulting publication. The separate Prism runtime
 binary and its qualification lock have their own release process.
 
+Before it records a prepared commit, the coordinator checks each locked crates.io
+version and checksum against the registry's current index, including yank status.
+The Runner check includes the workspace, standalone Hexagon SDK reader and exact
+pinned Prism runtime source. Hosted Source checks still run the full advisory audit.
+
 When the coordinated release also needs a new Prism runtime, preview the
 operation, then run `-PublishPrismOnly` with the same name. This publishes and
-verifies the recorded Prism crates and leaves the Runner stage pending. Prepare
+verifies the recorded Prism crates and records a required matching runtime. Prepare
 and verify the separately authorized runtime release from the tagged source,
 then commit the reviewed runtime lock on Runner's `main`. Refresh and review
 the Runner source with `-RefreshRunnerSource`, then run `-Publish` with the same
-name to complete Runner publication.
+name. The coordinator checks the published runtime and its receipt against the
+recorded Prism source and Runner lock before preparing Runner.
 [Prepare a runtime lock update](development-guide.md#prepare-a-runtime-lock-update)
 
 Rerun `-Publish` with the same operation name after a network interruption or a
