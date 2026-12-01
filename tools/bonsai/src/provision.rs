@@ -420,6 +420,9 @@ fn bonsai25_model(request: &Request, working: &Path) -> crate::Result<Value> {
 }
 
 fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
+    use bonsai_cpu_policy::{Bonsai25Variant, DaisyRoseLoraArtifact};
+
+    let pq2 = Bonsai25Variant::Pq2;
     let selected = if let Some(lock_path) = request.lock_path.as_deref() {
         if !lock_path.is_absolute() {
             return Err("LockPath must be expanded and absolute.".into());
@@ -432,27 +435,34 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         )?;
         let raw_json = String::from_utf8(raw_bytes)
             .map_err(|_| "DaisyRose artifact lock must be valid UTF-8 JSON.".to_owned())?;
-        bonsai_cpu_policy::daisyrose_lora_artifact_from_lock(&request.data_directory, &raw_json)?
+        let lock = bonsai_cpu_policy::parse_daisyrose_lora_lock(&raw_json)?;
+        if lock.base_model_sha256 == pq2.sha256() {
+            DaisyRoseLoraArtifact::for_bonsai25_lock(&request.data_directory, pq2, &raw_json)?
+        } else {
+            bonsai_cpu_policy::daisyrose_lora_artifact_from_lock(
+                &request.data_directory,
+                &raw_json,
+            )?
+        }
     } else {
-        bonsai_cpu_policy::pinned_daisyrose_lora_artifact(&request.data_directory)?.ok_or_else(
-            || {
-                "No pinned DaisyRose multi-rank LoRA lock is compiled yet (DR-E1/DR-G2 pending); supply an explicit lockPath for a candidate lock.".to_owned()
-            },
-        )?
+        DaisyRoseLoraArtifact::pinned_for_base_sha256(&request.data_directory, pq2.sha256())?
+            .ok_or("No pinned DaisyRose adapter is available for Bonsai 2.5 PQ2. Supply the locked local file or an explicit lockPath for a hosted candidate.")?
     };
     if !request.verify_only && !request.data_directory.is_dir() {
         return Err("The external DataDirectory must already exist.".into());
     }
-    if request.verify_only {
+    if request.verify_only || !selected.has_remote_source() {
         crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
     } else {
-        crate::startup_download::receive_with_timeout(
+        crate::startup_download::receive_repair_observed_with_timeout(
             &selected.url,
             &selected.path,
             selected.bytes,
             &selected.sha256,
             working,
             std::time::Duration::from_mins(5),
+            &mut |_| Ok(()),
+            |_, _| {},
         )?;
     }
     #[cfg(windows)]
@@ -463,11 +473,14 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         "Repository": selected.repository,
         "Revision": selected.revision,
         "Sha256": selected.sha256,
+        "BaseModelSha256": selected.base_model_sha256,
         "Envelope": selected.envelope,
         "Dtype": selected.dtype,
         "MaxRank": selected.max_rank,
         "TargetCount": selected.target_count,
-        "Qualification": if selected.default_enabled {
+        "Qualification": if !selected.has_remote_source() {
+            "verified local multi-rank GGUF integrity only; DR-G2/CI/device qualification remains separate"
+        } else if selected.default_enabled {
             "verified multi-rank GGUF against promoted lock"
         } else {
             "candidate multi-rank GGUF integrity only; DR-G2/CI/device qualification remains separate"
@@ -2488,7 +2501,7 @@ mod tests {
         ));
         let data = root.join("data");
 
-        // Without lockPath, unpinned default rejects before creating dataDirectory.
+        // A clean data directory has no locally seeded pinned adapter.
         let unpinned_err = run(json!({
             "operation": "daisyrose-lora",
             "dataDirectory": data,
@@ -2560,6 +2573,28 @@ mod tests {
         assert_eq!(receipt["MaxRank"], 4);
         assert_eq!(receipt["TargetCount"], 1);
         assert_eq!(receipt["Sha256"], sha);
+
+        let mut pq2_lock = candidate_lock.clone();
+        let pq2_sha256 = bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256();
+        pq2_lock["baseModelSha256"] = json!(pq2_sha256);
+        let pq2_lock_path = root.join("daisyrose-pq2.lock.json");
+        fs::write(&pq2_lock_path, pq2_lock.to_string()).map_err(|error| error.to_string())?;
+        let pq2_request = json!({
+            "operation": "daisyrose-lora",
+            "dataDirectory": data,
+            "lockPath": pq2_lock_path,
+            "verifyOnly": true,
+        });
+        let pq2_receipt = run(pq2_request.clone())?;
+        assert_eq!(pq2_receipt["BaseModelSha256"], pq2_sha256);
+        assert_eq!(pq2_receipt["Sha256"], sha);
+        let mut cached_request = pq2_request.clone();
+        cached_request["verifyOnly"] = json!(false);
+        assert_eq!(run(cached_request)?, pq2_receipt);
+
+        pq2_lock["baseModelSha256"] = json!(bonsai_cpu_policy::Bonsai25Variant::Ptq1.sha256());
+        fs::write(&pq2_lock_path, pq2_lock.to_string()).map_err(|error| error.to_string())?;
+        assert!(run(pq2_request).is_err());
 
         // Verify immutable github-release lock provenance without requiring HF tokens.
         let gh_rel_tag = "v0.1.0-daisyrose-r4";

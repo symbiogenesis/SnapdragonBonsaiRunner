@@ -238,11 +238,18 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
             } else {
                 "adapter"
             };
-            reuse_or_download_artifact(url, path, bytes, hash, working, |u, p, b, h, w| {
+            let receive = |u: &str, p: &Path, b, h: &str, w: &Path| {
                 crate::startup_download::receive_repair_observed(u, p, b, h, w, &mut |activity| {
                     write_artifact_progress(working, stage, kind, p, b, activity)
                 })
-            })
+            };
+            if stage == "daisyrose-lora" {
+                if crate::startup_download::verify(path, bytes, hash).is_ok() {
+                    return Ok(());
+                }
+                return receive(url, path, bytes, hash, working);
+            }
+            reuse_or_download_artifact(url, path, bytes, hash, working, receive)
         },
     )
 }
