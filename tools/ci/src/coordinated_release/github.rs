@@ -624,15 +624,15 @@ fn verify_source_identity(revision: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn release_runner(
-    root: &Path,
-    revision: &str,
-    version: &str,
-    state: &Path,
-) -> Result<()> {
+fn runner_release<'a>(
+    root: &'a Path,
+    revision: &'a str,
+    version: &'a str,
+    state: &'a Path,
+) -> Result<Release<'a>> {
     verify_source_identity(revision, version)?;
     let tag = format!("v{version}");
-    let release = Release {
+    Ok(Release {
         workflow: Workflow {
             root,
             revision,
@@ -643,7 +643,38 @@ pub(super) fn release_runner(
         },
         version,
         tag,
+    })
+}
+
+pub(super) fn verify_published_runner(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<bool> {
+    let release = runner_release(root, revision, version, state)?;
+    let Some(existing) = release
+        .release_object()?
+        .filter(|object| object["draft"] == false)
+    else {
+        return Ok(false);
     };
+    release.require_tag()?;
+    let run_id = release
+        .workflow
+        .dispatch_record()?
+        .and_then(|record| record.run_id);
+    release.verify_published(&existing, run_id)?;
+    Ok(true)
+}
+
+pub(super) fn release_runner(
+    root: &Path,
+    revision: &str,
+    version: &str,
+    state: &Path,
+) -> Result<()> {
+    let release = runner_release(root, revision, version, state)?;
     release.require_tag()?;
     let existing = release.release_object()?;
     if let Some(existing) = &existing

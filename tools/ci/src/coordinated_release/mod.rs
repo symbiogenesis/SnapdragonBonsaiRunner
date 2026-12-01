@@ -791,13 +791,12 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Ok(summary);
     }
     runner.check_main(&runner_head)?;
-    // A prepared operation already passed the Prism stage. Keep its recorded
-    // source and let the push hook or existing publication verification resume it.
-    let runner_prepared = runner.recorded_commit()?.is_some();
-    if prism_only && runner_prepared {
+    // A prepared operation already passed the Prism stage.
+    let runner_prepared = runner.recorded_commit()?;
+    if prism_only && runner_prepared.is_some() {
         return Err("PublishPrismOnly requires an operation before Runner preparation.".into());
     }
-    if !runner_prepared {
+    if runner_prepared.is_none() {
         runner_source::verify_inventory(runner.root, runner.base_commit, &name)?;
     }
     let record_runtime_stage = prism_only && !plan.requires_prism_runtime;
@@ -810,6 +809,27 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         return Ok(summary);
     }
     log(&summary)?;
+    if let Some(commit) = runner_prepared.as_deref()
+        && runner_head != runner.base_commit
+        && runner_head != commit
+    {
+        runner.check_local_tag(Some(commit))?;
+        if github::verify_published_runner(
+            runner.root,
+            commit,
+            &plan.runner_version,
+            runner.state_dir,
+        )? {
+            return Ok(format!(
+                "Verified published Runner {}.",
+                plan.runner_version
+            ));
+        }
+        return Err(format!(
+            "Runner main advanced beyond prepared {} before publication. Keep the prepared tag and any workflow run. Preview a new Runner release with -ReusePrismFrom {prism_operation}.",
+            runner.tag
+        ));
+    }
     deploy(&prism, &runner, &plan, prism_only).map_err(|error| {
         let action = if prism_only { "-PublishPrismOnly" } else { "-Publish" };
         format!(
