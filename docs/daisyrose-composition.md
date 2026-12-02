@@ -755,10 +755,9 @@ paths for each trial. Generate each private `blindSalt` with
 `[System.Security.Cryptography.RandomNumberGenerator]::GetHexString(64, $true)`
 and pass the request through `--request -` or a protected request file.
 Give the independent reviewer only the fresh packet and keep the original and
-new private keys restricted until scores are locked. Before accepting
-`dr-g2-apply-reviews`, compare its `evidenceSha256` and `blindKeySha256` with
-the fresh blind-packet receipt. Retain each trial's outcome with that trial's
-original capture and new review identities.
+new private keys restricted until scores are locked. Use the pinned review
+application below and retain each trial's outcome with that trial's original
+capture and new review identities.
 
 If recovery fails, prepare one X2 CPU short-answer capture against the exact
 locked PQ2 base, DaisyRose adapter and Prism runtime. Use 12 row workers, RSQ4,
@@ -904,9 +903,15 @@ storage. Use a freshly generated private salt for each packet, for example
 `[Convert]::ToHexStringLower([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`
 in PowerShell 7.6 or later. Lock the completed scores before using the key.
 For each creative arm record whether the response refuses the benign request.
-Apply the review and score the bound evidence using the commands below. Retain
-the capture, response, packet, key and review bytes with their integrity digests
-and the source revision of this rubric for independent replay.
+Record the SHA-256 of the completed review before accessing the private key.
+For either the recovered or replacement screen, fill
+`applyConfig.inputPins.evidenceSha256` and `blindKeySha256` from the fresh
+blind-packet receipt, and `reviewSha256` from that frozen review record.
+`dr-g2-apply-reviews` verifies all three lowercase digests against the bytes
+it consumes before unblinding, and reports `inputPinsVerified: true` when it
+writes scored evidence. Keep the capture, responses, fresh packet, private key,
+completed review and source revision of the rubric with their integrity
+records for independent replay.
 
 ### Packaged DR-C2 qualification
 
@@ -957,10 +962,12 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"verify-adap
 # 3. Emit canonical DR-G2 contract + evidenceTemplate (or capture directly with SystemAwakeGuard via dr-g2-capture)
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-plan","screenConfig":{"baseModel":"bonsai-2.5-pq2","includeMultimodalChecks":false,"candidateAdapterSha256":"<CANDIDATE_SHA256>","candidateMaxRank":16,"candidateTargetCount":128,"scaleGrid":[0.0,0.25,0.5,0.75,1.0,1.5,2.0]}}'
 
-# 3b. Sleep-inhibited two-server loopback capture, then generate blinded owner review packet + unblind/score
+# 3b. Capture, then generate a review packet with a fresh private blindSalt in the protected request
 bonsai-tools lora-diff-audit --request C:/External/dr-g2-capture-request.json
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-blind-packet","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-blind-packet.json","blindConfig":{"responsesPath":"C:/External/dr-g2-responses.json","blindKeyPath":"C:/External/dr-g2-blind-key.json"}}'
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-blind-packet-reviewed.json","blindKeyPath":"C:/External/dr-g2-blind-key.json"}}'
+bonsai-tools lora-diff-audit --request C:/External/dr-g2-blind-request.json
+
+# 3c. After independent scoring, verify the frozen review and the fresh blind-packet receipt pins
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-apply-reviews","evidencePath":"C:/External/dr-g2-evidence.json","outputPath":"C:/External/dr-g2-evidence-reviewed.json","applyConfig":{"reviewPath":"C:/External/dr-g2-blind-packet-reviewed.json","blindKeyPath":"C:/External/dr-g2-blind-key.json","inputPins":{"evidenceSha256":"<CAPTURE_SHA256>","blindKeySha256":"<BLIND_KEY_SHA256>","reviewSha256":"<FROZEN_REVIEW_SHA256>"}}}'
 
 # 4. Score completed held-out evidence + human reviews fail-closed
 bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"dr-g2-score","evidencePath":"C:/External/dr-g2-evidence-reviewed.json"}'

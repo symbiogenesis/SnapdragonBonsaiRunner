@@ -223,6 +223,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   The operation applies the scores to a fresh
   `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
   exact input evidence, completed review, key and updated evidence bytes.
+  For independent review, supply `applyConfig.inputPins` with the lowercase
+  `evidenceSha256` and `blindKeySha256` from the fresh blind-packet receipt and
+  the `reviewSha256` recorded before key access. The operation verifies all
+  three byte digests before unblinding, then records `inputPinsVerified: true`.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
   `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,
