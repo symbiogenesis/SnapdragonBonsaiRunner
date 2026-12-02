@@ -366,6 +366,21 @@ impl Plan {
 /// # Errors
 /// Rejects invalid schema, source identity, split overlap, coverage or capture bounds.
 pub fn run(request: Value) -> crate::Result<Value> {
+    if request["operation"] == "plan" {
+        let capture = &request["capture"];
+        let object_array = |value: &Value| {
+            value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_object))
+        };
+        if !request["source"].is_object()
+            || !object_array(&request["cases"])
+            || !capture.is_object()
+            || !object_array(&capture["sequences"])
+        {
+            return Err("Calibration plan records must use named object fields.".into());
+        }
+    }
     match serde_json::from_value(request)
         .map_err(|_| "Invalid calibration manifest request fields or types.")?
     {

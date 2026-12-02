@@ -63,6 +63,65 @@ fn fixture() -> crate::Result<Value> {
 }
 
 #[test]
+fn rejects_positional_calibration_plan_records() -> crate::Result<()> {
+    let request = fixture()?;
+    for (record_path, fields) in [
+        (
+            "/source",
+            &[
+                "modelSha256",
+                "runtimeSha256",
+                "runtimeSourceCommit",
+                "templateSha256",
+                "tokenizerMetadataSha256",
+                "adapterSha256",
+                "adapterScaleBits",
+                "graphIdentity",
+                "executionProfile",
+            ][..],
+        ),
+        (
+            "/cases/0",
+            &[
+                "sampleId",
+                "groupId",
+                "split",
+                "category",
+                "renderedInputSha256",
+                "tokenIdsSha256",
+                "tokenCount",
+                "historyTurns",
+                "containsUnicode",
+                "enableThinking",
+                "reasoningEffort",
+            ][..],
+        ),
+        ("/capture", &["layer", "omittedGroups", "sequences"][..]),
+        (
+            "/capture/sequences/0",
+            &[
+                "sampleId",
+                "groupId",
+                "split",
+                "tokenIds",
+                "captureTokenIndices",
+            ][..],
+        ),
+    ] {
+        let mut positional = request.clone();
+        let record = positional
+            .pointer_mut(record_path)
+            .ok_or("Missing calibration fixture record.")?;
+        *record = Value::Array(fields.iter().map(|&field| record[field].clone()).collect());
+        assert!(
+            matches!(run(positional), Err(error) if error == "Calibration plan records must use named object fields."),
+            "{record_path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn admits_one_bounded_capture_and_rejects_split_leaks() -> crate::Result<()> {
     let request = fixture()?;
     let receipt = run(request.clone())?;
