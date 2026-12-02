@@ -544,7 +544,12 @@ main-branch GitHub Actions; benchmarks
 are always CI-only.
 
 For native deadline and process-tree ownership, `bonsai-ci rust-check` accepts
-one explicit package and up to sixteen exact `--test-case NAME` selections. Use
+one explicit package and up to sixteen exact `--test-case NAME` selections.
+For cases on the same test target, repeat `--test-case` in one invocation.
+Each new invocation assigns a fresh Cargo working directory and `TEMP`/`TMP`.
+A second invocation can rebuild dependencies and the test binary even with the
+same target cache. Omit `--toolchain` to derive the Windows ARM64 host from the
+checkout's pin, or pass the full `CHANNEL-aarch64-pc-windows-msvc` name. Use
 `--test-kind bin --test-target bonsai-chat` for UI tests, `--test-kind test
 --test-target ownership` for process integration tests, or the default `lib`
 target. Each selected invocation must report exactly one passing and no ignored
