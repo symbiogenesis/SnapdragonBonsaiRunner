@@ -175,6 +175,12 @@ it against the compiled lock. Set `NoDaisyRoseLora: true` to disable it or
 `DaisyRoseLora` to an expanded absolute adapter path to require verification of
 that file. The corresponding CLI flags are `--no-daisyrose-lora` and
 `--daisyrose-lora PATH`. The options are mutually exclusive.
+
+A compiled hosted default must be present when the broker verifies its files.
+If it disappears after setup, a fresh app launch runs setup and repair again.
+If the automatic download fails during setup, use Retry setup to resume or
+relaunch with `--no-daisyrose-lora` to use the base model alone.
+
 `NoSpeechModels: true` skips automatic speech preparation; `NoTts: true` skips
 output speech. `NativeEngine`, `NativeRowWorkers`, `PromptReuse`, `KvCache`,
 `TtsQuantization`, `TtsThreads`, `FrontendPort`, `BackendPort`,
