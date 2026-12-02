@@ -130,7 +130,9 @@ commands and evidence required to close them.
   verification, launcher-prefix identity on cache reuse, concurrent extraction,
   competing publication to one output file and tampered-version rejection.
   Verify cancellation during payload copying and cleanup of the unpublished
-  stage in the released builder and launcher.
+  stage in the released builder and launcher. Cover cancelled bundle activation
+  after final-path verification, preserving the previous selection and allowing
+  a later retry.
   Measure cold bundle launch to first frame on X1.
   Verify no separately installed VC runtime or TTS inference DLL is required.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
@@ -157,7 +159,9 @@ commands and evidence required to close them.
   cached owner isolation coverage does not qualify these paths. Local checks
   establish no measured binary-size, latency or throughput improvement.
 - [ ] Qualify automatic startup/15-minute release discovery, conditional metadata
-  requests, compression, server-directed backoff and manual checks. Cover paginated
+  requests, compression, server-directed backoff and manual checks. Verify
+  concurrent responses preserve an active server cooldown and both cache locks
+  share the same wait allowance. Cover paginated
   numeric/prerelease selection, incomplete/no-release/network failures, changed
   publication and tampered staging/original bytes. Verify compact Settings with
   one action per update state, background download and a nonmodal restart nudge
@@ -184,7 +188,8 @@ commands and evidence required to close them.
   Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
   model/broker shutdown, descendant teardown, empty Jobs, released listeners and
   fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
-  and one shared absolute deadline in their owning controls. Verify inherited
+  and one shared absolute deadline in their owning controls. Cover pipe readiness
+  at expiry and its revocation after worker output closes. Verify inherited
   owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
@@ -299,13 +304,16 @@ commands and evidence required to close them.
   completion races, eviction and capacity limits. Include visible Retry response,
   same-card unanswered retries, preserved composer/cursor, interrupted-answer
   branches and explicit Reload model without automatic resend.
+  Preserve exact image inputs when regenerating an answer after its visible
+  prompt is evicted. The current committed-history fallback omits those images.
 - [ ] Qualify composer context estimates/rings and pending states through draft,
   reasoning, branch and recovery changes; preserve Extra effort first-pass scope,
   reply settings, Start fresh and authoritative broker rejection.
 - [ ] Qualify conversation switching/creation/deletion during startup, generation
   and failure: preserve drafts/cursors, route hidden responses/rejections to their
   owner, show vertical response activity only on the generating owner's sidebar
-  row and keep speech readiness independent of text readiness.
+  row and keep speech readiness independent of text readiness. Cover backward
+  Unicode selections across conversation switches and background rejection.
 - [ ] Qualify encrypted conversation, window and voice-profile persistence,
   opt-out, unreadable-byte preservation, monitor/DPI changes and no automatic
   request replay, microphone capture or playback after restore.
@@ -371,7 +379,8 @@ commands and evidence required to close them.
   Cover Find/sidebar query synchronization, Unicode, long and title-only
   results, Clear/Close, focus and preserved local Find edits/navigation across
   live changes. Verify the `#50` streaming Markdown prefix and paragraph dispatch
-  across the minimum and adaptive delays in owning checks and actual-model use.
+  across the minimum and adaptive delays, including a split CRLF, in owning checks
+  and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -689,7 +698,8 @@ commands and evidence required to close them.
   Do not rewrite shell command strings or historical relative-output databases
   into admitted evidence.
   For independent native-reference replay, inventory the restored original
-  publisher archive after fresh exact-byte intake in owning CI, preserving the
+  publisher archive after fresh exact-byte intake in owning CI. Cover implicit
+  directory aliases and duplicate central directory names and preserve the
   [historical intake record](docs/evidence/native-source-archives/summary.json).
 - [ ] Replace the [MSVC startup/panic runtime boundary](docs/cpp-retirement.md#msvc-startup-and-panic-runtime)
   with a qualified Rust provider while preserving preparation-peer recovery,
@@ -1049,9 +1059,10 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **P1 — Run independent public adapter writer-basis replay.**
   Execute the declared all-48 A-factor [public-pack recipe](docs/adapter-public-reference.md)
   and replay retained comparisons with the schema-2 scalar auditor. Qualify the
-  compiled tolerance, sealed producer toolchain and exact report-byte binding
-  controls, then independently replay a complete real packet. Authenticate any
-  selected GDN writer's own source inputs under [authoring intake](docs/adapter-authoring-intake.md).
+  compiled tolerance, sealed producer toolchain and independent pins for exact
+  report and toolchain bytes, then independently replay a complete real packet.
+  Authenticate any selected GDN writer's own source inputs under
+  [authoring intake](docs/adapter-authoring-intake.md).
 - [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit
   `--bonsai-2-5 ptq1`, released runtime, workers, placement and cache. Compare
   scalar/NEON logits, complete state, reset, history changes and prefix reuse.

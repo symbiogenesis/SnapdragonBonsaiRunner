@@ -453,7 +453,9 @@ authenticates native `/health` and requires `/v1/models` to reject a missing key
 and accept the generated key. The independent Qwen reference has public
 `/health` and retains authenticated model readiness. TCP readiness, count and generation check that the
 listener PID matches the owned process. Probes have bounded headers/body,
-strict framing and short absolute I/O deadlines. Same-user/admin interference
+strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
+probes share the startup deadline. Readiness at expiry is rejected and worker
+output closure revokes it. Same-user/admin interference
 remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the

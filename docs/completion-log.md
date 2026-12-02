@@ -5,6 +5,28 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Conversation switches and background rejection preserve each draft's Unicode selection for the session. [Native chat](ui-architecture.md#candidate-native-improvements)
+- Streaming Markdown dispatch recognizes paragraph breaks across split CRLF.
+- Branch transcript copying checks the history index before comparing message payloads.
+- Broker pipe readiness and authenticated probes share one absolute deadline. [Broker policy](broker-policy.md)
+- Closing worker output revokes broker pipe readiness.
+- Update discovery honors server retry delays and preserves active cooldowns across concurrent responses. [Updates](releases.md#update-and-remove)
+- In-process and cross-process update cache locks share one wait allowance.
+- Bundle activation checks for cancellation before version publication and active selection replacement.
+- Public adapter replay accepts independent SHA-256 pins for the exact report and toolchain bytes. [Public replay](adapter-public-reference.md)
+- Native source ZIP inventory rejects conflicting spellings of implicit parent directories. [Native archive inventory](../tools/ci/README.md)
+- Native source ZIP inventory rejects exact duplicate central directory names before indexing.
+
+The offline Windows ARM64 trial at `c06365c3` selected three `bonsai-broker`
+regressions for the absolute startup deadline, an already-ready worker at expiry
+and pipe closure after readiness. The shell lacked the required SHA-256 API
+during checker verification. The trial exited 1 before invoking the native
+supervisor or Cargo, with no checker stdout or receipt and all three cases
+skipped. The selected workload estimated four minutes with a five-minute total
+allowance and ended after 0.27 seconds. AC was connected at 99% at both endpoints,
+Energy Saver was unknown and no scratch directory was created. Compiled and
+device acceptance remain open.
+
 - **Native chat.** Branch comparison now checks cancellation inside long Unicode
   spans and during source verification. Acceptance requires the captured draft
   revision or committed history prefix. Later appends preserve an intact prefix.
