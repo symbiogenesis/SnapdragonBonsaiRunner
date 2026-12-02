@@ -125,12 +125,19 @@ work unknown. Phase counters and no-op callback brackets describe source-session
 work within this diagnostic's settings.
 [Receipt producer](https://github.com/symbiogenesis/prism-inference/blob/147f101715f9fbc5cebbc23ee0f338c04ce3f89e/examples/swift_model_check/request_timing.rs)
 
-Runner's `native-qualification` timing path still constructs the original Swift
-repacked PTQ1 and rank-one Orca invocation and expects its receipt fields. The
-pinned checker accepts the Bonsai 2.5 selection and emits multi-rank fields.
-Complete the Runner argument, artifact and receipt handoff and its compiled
-controls before scheduling a Bonsai 2.5 timing capture. A future owner capture
-consumes source-bound prebuilt tools, the original monotonic budget, verification
+Runner's `native-qualification` selects one adapter-free Bonsai 2.5 variant
+explicitly and resolves its exact GGUF from the provisioned data directory. The
+Foundation `prepare_daisyrose_checker` job produces the pinned checker and its
+schema-4 `capture-tools.json` receipt. The owner consumes that binary, the
+receipt digest from reviewed build evidence and the same Runner revision's
+source-bound maintenance package. Timing admission checks the compiler, checker
+and GGUF identities, the started receipt's fixed selection and the returned
+receipt's file hashes, explicit absent-adapter fields and 12 ordered phase
+counters. With reset-only completion, the committed output belongs to terminal
+ingestion. A sampled stop commits zero output tokens.
+
+The owner handoff and compiled controls remain qualification gates. Each
+selected capture uses its original monotonic budget, a 32-second verification
 and cleanup reserve, native Job ownership and power observations. Complete-answer
 quality, HTTP serving and promotion have their own acceptance workloads.
 

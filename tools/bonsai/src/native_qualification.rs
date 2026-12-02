@@ -106,6 +106,8 @@ struct Request {
     row_workers: u8,
     #[serde(default)]
     adapter_condition: AdapterCondition,
+    bonsai25_variant: Option<bonsai_cpu_policy::Bonsai25Variant>,
+    capture_tools_sha256: Option<String>,
     data_directory: Option<PathBuf>,
     capture_tools_directory: Option<PathBuf>,
     work_budget_seconds: Option<u64>,
@@ -178,8 +180,8 @@ fn require_runtime_source(source: &Value, runtime: &Value) -> crate::Result<()> 
 }
 
 fn plan(request: &Request, pins: &Value) -> Value {
-    if request.capture_mode == CaptureMode::RequestTiming {
-        return request_timing::plan(request, pins);
+    if let Some(variant) = request.bonsai25_variant {
+        return request_timing::plan(request, pins, variant);
     }
     let mut value = json!({"Status": "plan-only", "ModelProcessStarted": false,
         "CaptureMode": request.capture_mode.name(),
@@ -285,10 +287,25 @@ pub fn run(value: Value) -> crate::Result<Value> {
     {
         return Err("Select one supported backend and exact one/four-worker PTQ1 policy; row qualification fixes both worker conditions.".into());
     }
-    if request.capture_mode == CaptureMode::RequestTiming
-        && (request.kind != Kind::Ptq1 || request.adapter_condition != AdapterCondition::Standard)
-    {
-        return Err("Request timing selects only current-weight PTQ1 with the approved adapter at scale 1.3; no numerical pair or adapter matrix is run.".into());
+    if request.capture_mode == CaptureMode::RequestTiming {
+        if request.kind != Kind::Ptq1
+            || request.bonsai25_variant.is_none()
+            || request.adapter_condition != AdapterCondition::NoAdapter
+        {
+            return Err("Request timing requires explicit Bonsai 2.5 pq2 or ptq1 and adapterCondition no-adapter.".into());
+        }
+        if matches!(request.operation, Operation::Capture)
+            && !request
+                .capture_tools_sha256
+                .as_deref()
+                .is_some_and(|digest| crate::identity::is_lower_hex(digest, 64))
+        {
+            return Err("Request timing capture requires the independently reviewed capture-tools receipt SHA-256.".into());
+        }
+    } else if request.bonsai25_variant.is_some() || request.capture_tools_sha256.is_some() {
+        return Err(
+            "Bonsai 2.5 and checker receipt selection apply only to request timing.".into(),
+        );
     }
     if matches!(request.operation, Operation::Capture)
         && request.kind == Kind::Ptq1

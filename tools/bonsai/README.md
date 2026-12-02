@@ -806,12 +806,15 @@ original comparison using the [retained reference contract](../native-reference/
 `kind: "rows"` describes the historical original PQ2 serial/four-worker control
 using its separate source pin and the standard rank-one adapter.
 
-In this checkout, `captureMode: "request-timing"` describes the historical Swift
-repacked PTQ1 and Orca 1.3 selection. The current checker has a Bonsai 2.5
-request-timing producer, and updating Runner's artifact selection, arguments
-and receipt verifier remains a prerequisite to using it. See the
+For `captureMode: "request-timing"`, specify `bonsai25Variant: "pq2"` or `"ptq1"`
+and `adapterCondition: "no-adapter"`, with one explicit case per invocation.
+`capture` also requires `captureToolsDirectory` and the independently reviewed
+`captureToolsSha256` of its `capture-tools.json`, the existing `dataDirectory`,
+the original `workDeadlineTick` and remaining `workBudgetSeconds`, and the
+owner's `parentProcessId` and `parentCreationTimeFileTime`. The owning CI lane
+provides the selected source and prebuilt maintenance bundle identity. See the
 [source-attribution contract](../../docs/validation.md#bounded-source-request-attribution)
-for the pinned producer and the archived Runner contract.
+for the pinned producer and the archived Swift contract.
 
 `ptq1-packing` independently verifies the complete current-weight export against
 the original PQ2 file. Supply expanded absolute `sourcePath`, `outputPath` and
