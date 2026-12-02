@@ -626,6 +626,7 @@ fn verify_and_sum_tensor(
     abs_offset: u64,
     byte_len: u64,
     dtype: FloatDtype,
+    checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<f64> {
     file.seek(SeekFrom::Start(abs_offset))
         .map_err(|e| e.to_string())?;
@@ -635,7 +636,7 @@ fn verify_and_sum_tensor(
     let mut remaining = byte_len;
     let mut energy = 0.0_f64;
     while remaining > 0 {
-        crate::startup_cancel::checkpoint()?;
+        checkpoint()?;
         let take =
             usize::try_from(remaining.min(u64::try_from(buf.len()).map_err(|e| e.to_string())?))
                 .map_err(|e| e.to_string())?;
@@ -789,7 +790,9 @@ pub(super) fn classify_families(
 fn parse_gguf_header(
     path: &Path,
     expected_sha256: Option<&str>,
+    checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<ParsedGgufHeader> {
+    checkpoint()?;
     bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
     if let Some(expected) = expected_sha256
         && !crate::identity::is_lower_hex(expected, 64)
@@ -810,7 +813,7 @@ fn parse_gguf_header(
         &mut file,
         Some(file_len),
         expected_sha256,
-        &mut crate::startup_cancel::checkpoint,
+        checkpoint,
     )?;
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
 
@@ -838,6 +841,7 @@ fn parse_gguf_header(
     let mut provenance_meta = BTreeMap::new();
 
     for _ in 0..metadata_count {
+        checkpoint()?;
         let key = reader.read_string()?;
         if !meta_keys.insert(key.clone()) {
             return Err(format!("Duplicate GGUF metadata key '{key}'."));
@@ -893,6 +897,7 @@ fn parse_gguf_header(
     let mut tensor_names = BTreeSet::new();
     let mut parsed_tensors = Vec::with_capacity(tensor_count);
     for _ in 0..tensor_count {
+        checkpoint()?;
         let name = reader.read_string()?;
         if !tensor_names.insert(name.clone()) {
             return Err(format!("Duplicate GGUF tensor name '{name}'."));
@@ -1045,7 +1050,7 @@ pub(super) fn read_lora_gguf_pairs_with_dims(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<LoadedLoraAdapter> {
-    let mut parsed = parse_gguf_header(path, None)?;
+    let mut parsed = parse_gguf_header(path, None, &mut crate::startup_cancel::checkpoint)?;
     if parsed.alpha_dot.is_none() || parsed.alpha_underscore.is_none() {
         return Err(
             "Adapter GGUF must define matching adapter.lora.alpha and adapter.lora_alpha metadata."
@@ -1144,7 +1149,7 @@ fn read_rank_one_directions_with_dims(
     side: RankOneFactorSide,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<RankOneDirections> {
-    let mut parsed = parse_gguf_header(path, None)?;
+    let mut parsed = parse_gguf_header(path, None, &mut crate::startup_cancel::checkpoint)?;
     let mut directions = BTreeMap::new();
     for (base_name, (maybe_a, maybe_b)) in &parsed.by_base {
         if base_name == "token_embd.weight" {
@@ -1213,14 +1218,37 @@ pub(super) fn verify_lora_gguf(path: &Path, policy: &VerifyPolicy) -> crate::Res
     verify_lora_gguf_with_dims(path, policy, &swift_base_dims_map())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Single-pass bounded verifier checking Swift dimensions, finiteness, and NPU/SSM policy gates."
-)]
+#[cfg(windows)]
+pub(super) fn verify_lora_gguf_with_checkpoint(
+    path: &Path,
+    policy: &VerifyPolicy,
+    checkpoint: &mut impl FnMut() -> crate::Result<()>,
+) -> crate::Result<Value> {
+    verify_lora_gguf_inner(path, policy, &swift_base_dims_map(), checkpoint)
+}
+
 pub(super) fn verify_lora_gguf_with_dims(
     path: &Path,
     policy: &VerifyPolicy,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+) -> crate::Result<Value> {
+    verify_lora_gguf_inner(
+        path,
+        policy,
+        base_dims,
+        &mut crate::startup_cancel::checkpoint,
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Single-pass bounded verifier checking Swift dimensions, finiteness, and NPU/SSM policy gates."
+)]
+fn verify_lora_gguf_inner(
+    path: &Path,
+    policy: &VerifyPolicy,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<Value> {
     if let Some(max_r) = policy.max_allowed_rank
         && !(1..=MAX_LORA_RANK).contains(&max_r)
@@ -1230,7 +1258,7 @@ pub(super) fn verify_lora_gguf_with_dims(
         ));
     }
 
-    let mut parsed = parse_gguf_header(path, policy.expected_sha256.as_deref())?;
+    let mut parsed = parse_gguf_header(path, policy.expected_sha256.as_deref(), checkpoint)?;
     let mut families_used = BTreeSet::new();
     let mut dtypes_used = BTreeSet::new();
     let mut by_family: BTreeMap<&'static str, FamilyVerifyAccum> = BTreeMap::new();
@@ -1250,12 +1278,14 @@ pub(super) fn verify_lora_gguf_with_dims(
             parsed.data_start + a.offset,
             a.byte_len,
             a.dtype,
+            checkpoint,
         )?;
         let e_b = verify_and_sum_tensor(
             &mut parsed.file,
             parsed.data_start + b.offset,
             b.byte_len,
             b.dtype,
+            checkpoint,
         )?;
         let pair_bytes = a.byte_len + b.byte_len;
         let f16_elems = (u64::try_from(a.dims[0]).map_err(|e| e.to_string())?
@@ -1355,4 +1385,55 @@ pub(super) fn verify_lora_gguf_with_dims(
         "provenanceMetadata": parsed.provenance_meta,
         "policyFailures": policy_failures,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_verification_checks_cancellation_during_factor_scan() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Adapter-Checkpoint")?;
+        let path = scratch.join("adapter.gguf");
+        let target = "blk.0.ffn_down.weight";
+        write_lora_gguf(
+            &path,
+            ExportDtype::F16,
+            1.0,
+            &[],
+            &[ExportTensorPair {
+                gguf_base_name: target.to_owned(),
+                in_features: 2,
+                out_features: 2,
+                rank: 1,
+                lora_a_f32: vec![1.0, 2.0],
+                lora_b_f32: vec![3.0, 4.0],
+            }],
+        )?;
+        let dims = BTreeMap::from([(target.to_owned(), (2, 2, "ffn_down"))]);
+        let policy = VerifyPolicy {
+            expected_sha256: None,
+            expected_envelope: None,
+            require_npu_friendly: true,
+            require_no_grouped_ssm: true,
+            max_allowed_rank: Some(1),
+        };
+        let mut checkpoints = 0;
+        let receipt = verify_lora_gguf_inner(&path, &policy, &dims, &mut || {
+            checkpoints += 1;
+            Ok(())
+        })?;
+        assert_eq!(receipt["verified"], true);
+
+        let mut visited = 0;
+        let interrupted = verify_lora_gguf_inner(&path, &policy, &dims, &mut || {
+            visited += 1;
+            if visited == checkpoints {
+                return Err("Factor scan deadline expired.".into());
+            }
+            Ok(())
+        });
+        assert_eq!(interrupted.unwrap_err(), "Factor scan deadline expired.");
+        Ok(())
+    }
 }

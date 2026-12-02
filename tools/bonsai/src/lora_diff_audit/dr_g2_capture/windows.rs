@@ -12,7 +12,7 @@ use bonsai_artifacts::{ArtifactError, VerifiedFile};
 use bonsai_windows_process::OwnedProcess;
 use serde_json::{Value, json};
 
-use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf};
+use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::{
     CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig,
     OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
@@ -27,6 +27,8 @@ const SERVER_JOB_MEMORY_LIMIT_BYTES: usize = 12_348_030_976;
 struct VerifiedCandidate {
     metadata: CandidateAdapterMeta,
     bytes: u64,
+    _guard: VerifiedFile,
+    _orca_guard: Option<VerifiedFile>,
 }
 
 fn validate_regular_external_file(path: &Path, label: &str) -> crate::Result<()> {
@@ -40,7 +42,10 @@ fn validate_regular_external_file(path: &Path, label: &str) -> crate::Result<()>
     Ok(())
 }
 
-fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCandidate> {
+fn verify_capture_inputs(
+    config: &DrG2CaptureConfig,
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<VerifiedCandidate> {
     validate_regular_external_file(&config.server_path, "captureConfig.serverPath")?;
     validate_regular_external_file(&config.model_path, "captureConfig.modelPath")?;
     validate_regular_external_file(
@@ -53,20 +58,23 @@ fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCa
     if let Some(sup_resp) = &config.supplement_responses_path {
         validate_regular_external_file(sup_resp, "captureConfig.supplementResponsesPath")?;
     }
-    if let Some(orca_path) = &config.orca_adapter_path {
+    let orca_guard = if let Some(orca_path) = &config.orca_adapter_path {
         validate_regular_external_file(orca_path, "captureConfig.orcaAdapterPath")?;
-        let mut orca_file =
-            bonsai_artifacts::open_locked_file(orca_path).map_err(|e| e.to_string())?;
+        let bytes = fs::metadata(orca_path)
+            .map_err(|error| format!("Inspect capture Orca adapter: {error}"))?
+            .len();
         let expected_orca = compiled_orca_adapter_sha256()?;
-        let _ = crate::identity::hash_reader_checked(
-            &mut orca_file,
-            None,
-            Some(&expected_orca),
-            &mut crate::startup_cancel::checkpoint,
-        )?;
-    }
+        Some(
+            VerifiedFile::verify_with(orca_path, bytes, &expected_orca, || {
+                checkpoint().map_err(|_| ArtifactError::Cancelled)
+            })
+            .map_err(|error| format!("Verify capture Orca adapter: {error}"))?,
+        )
+    } else {
+        None
+    };
 
-    let verification = verify_lora_gguf(
+    let verification = verify_lora_gguf_with_checkpoint(
         &config.candidate_adapter_path,
         &VerifyPolicy {
             expected_sha256: config.candidate_adapter_sha256.clone(),
@@ -75,6 +83,7 @@ fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCa
             require_no_grouped_ssm: true,
             max_allowed_rank: Some(64),
         },
+        &mut checkpoint,
     )?;
     if verification["verified"] != true {
         return Err("captureConfig.candidateAdapterPath failed verify-adapter checks.".into());
@@ -110,6 +119,10 @@ fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCa
         ));
     }
 
+    let guard = VerifiedFile::verify_with(&config.candidate_adapter_path, bytes, &sha256, || {
+        checkpoint().map_err(|_| ArtifactError::Cancelled)
+    })
+    .map_err(|error| format!("Retain verified capture candidate adapter: {error}"))?;
     Ok(VerifiedCandidate {
         metadata: CandidateAdapterMeta {
             sha256,
@@ -117,6 +130,8 @@ fn verify_capture_inputs(config: &DrG2CaptureConfig) -> crate::Result<VerifiedCa
             target_count: Some(verified_target_count),
         },
         bytes,
+        _guard: guard,
+        _orca_guard: orca_guard,
     })
 }
 
@@ -336,7 +351,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     let _awake_guard = SystemAwakeGuard::acquire()
         .map_err(|error| format!("Failed to acquire Windows idle-sleep inhibition: {error}"))?;
     let (helper_bytes, helper_sha256) = verify_helper(checkpoint)?;
-    let candidate = verify_capture_inputs(config)?;
+    let candidate = verify_capture_inputs(config, checkpoint)?;
     let (model_bytes, model_sha256, _model_guard) = verify_model(config, checkpoint)?;
     let (server_bytes, server_sha256, _server_guard) = verify_server(config, checkpoint)?;
     let supplement = load_supplement_inputs(config, &candidate.metadata)?;
