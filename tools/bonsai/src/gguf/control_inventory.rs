@@ -12,6 +12,10 @@ use crate::identity::Hasher;
 
 const BONSAI: &str = include_str!("../../../../config/bonsai-2-5-27b.lock.json");
 const NARIQ: &str = include_str!("../../../../config/nariq-qwen38.lock.json");
+// The broker checks this fixture against every production matcher group.
+const BROKER_POLICY: &str =
+    include_str!("../../../../src/broker/tests/fixtures/swift-control-tokens.json");
+const BROKER_DIGEST_FORMAT: &str = "bonsai-broker-control-spellings-v1";
 const HEADER_LIMIT: usize = 128 * 1024 * 1024;
 const MAX_SPECIALS: usize = 4096;
 const MAX_SPELLING_BYTES: usize = 256;
@@ -53,6 +57,16 @@ struct Entry<'a> {
     id: usize,
     kind: i32,
     spelling: &'a str,
+}
+
+#[derive(Deserialize)]
+struct BrokerPolicyFixture {
+    entries: Vec<BrokerPolicyEntry>,
+}
+
+#[derive(Deserialize)]
+struct BrokerPolicyEntry {
+    spelling: String,
 }
 
 fn add_len(hash: &mut Hasher, length: usize) -> crate::Result<()> {
@@ -136,6 +150,44 @@ fn inventory(metadata: &Metadata) -> crate::Result<(String, Vec<Entry<'_>>)> {
     Ok((hash.finalize_hex()?, entries))
 }
 
+fn compare_broker_policy(entries: &[Entry<'_>]) -> crate::Result<Value> {
+    let fixture: BrokerPolicyFixture =
+        serde_json::from_str(BROKER_POLICY).map_err(|error| error.to_string())?;
+    let broker_spellings: BTreeSet<_> = fixture
+        .entries
+        .iter()
+        .map(|entry| entry.spelling.as_str())
+        .collect();
+    if broker_spellings.is_empty()
+        || broker_spellings.contains("")
+        || broker_spellings.len() != fixture.entries.len()
+    {
+        return Err("Broker control spellings must be nonempty and unique.".into());
+    }
+    let model_spellings: BTreeSet<_> = entries.iter().map(|entry| entry.spelling).collect();
+    let model_only: Vec<_> = entries
+        .iter()
+        .filter(|entry| !broker_spellings.contains(entry.spelling))
+        .collect();
+    let broker_only: Vec<_> = broker_spellings.difference(&model_spellings).collect();
+
+    let mut digest = Hasher::new()?;
+    digest.update(BROKER_DIGEST_FORMAT.as_bytes())?;
+    digest.update(b"\0")?;
+    add_len(&mut digest, broker_spellings.len())?;
+    for spelling in &broker_spellings {
+        add_text(&mut digest, spelling)?;
+    }
+    Ok(json!({
+        "spellingDigestFormat": BROKER_DIGEST_FORMAT,
+        "spellingSha256": digest.finalize_hex()?,
+        "spellingCount": broker_spellings.len(),
+        "sameExactSpellings": model_only.is_empty() && broker_only.is_empty(),
+        "modelOnly": model_only,
+        "brokerOnly": broker_only,
+    }))
+}
+
 pub(super) fn run(request: &Request) -> crate::Result<Value> {
     external(&request.model_path)?;
     let (lock, variant, dialect) = request.profile.selection();
@@ -151,6 +203,7 @@ pub(super) fn run(request: &Request) -> crate::Result<Value> {
         return Err("Verified GGUF tensor count differs from the compiled lock.".into());
     }
     let (tokenizer_sha256, entries) = inventory(verified.metadata())?;
+    let comparison = compare_broker_policy(&entries)?;
     let prism = pin(INFERENCE)?;
     Ok(json!({
         "schemaVersion": 1,
@@ -163,6 +216,7 @@ pub(super) fn run(request: &Request) -> crate::Result<Value> {
         "tokenizerDigestFormat": "bonsai-chat-tokenizer-v1",
         "tokenizerSha256": tokenizer_sha256,
         "entries": entries,
+        "brokerPolicyComparison": comparison,
     }))
 }
 
@@ -266,6 +320,49 @@ mod tests {
                 64
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn active_control_inventory_reports_both_exact_spelling_differences() -> crate::Result<()> {
+        let fixture: BrokerPolicyFixture =
+            serde_json::from_str(BROKER_POLICY).map_err(|error| error.to_string())?;
+        let mut entries: Vec<_> = fixture
+            .entries
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(id, entry)| Entry {
+                id,
+                kind: 4,
+                spelling: &entry.spelling,
+            })
+            .collect();
+        let identical = compare_broker_policy(&entries)?;
+        assert_eq!(identical["spellingCount"], 33);
+        assert_eq!(identical["sameExactSpellings"], true);
+        assert_eq!(identical["modelOnly"], json!([]));
+        assert_eq!(identical["brokerOnly"], json!([]));
+        assert!(
+            identical["spellingSha256"]
+                .as_str()
+                .is_some_and(|digest| crate::identity::is_lower_hex(digest, 64))
+        );
+
+        let omitted = entries[0].spelling;
+        entries[0] = Entry {
+            id: 0,
+            kind: 3,
+            spelling: "<fixture-only>",
+        };
+        let different = compare_broker_policy(&entries)?;
+        assert_eq!(different["sameExactSpellings"], false);
+        assert_eq!(different["spellingSha256"], identical["spellingSha256"]);
+        assert_eq!(different["brokerOnly"], json!([omitted]));
+        assert_eq!(
+            different["modelOnly"],
+            json!([{ "id": 0, "kind": 3, "spelling": "<fixture-only>" }])
+        );
         Ok(())
     }
 }

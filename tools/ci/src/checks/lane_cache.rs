@@ -138,6 +138,7 @@ mod tests {
             "NOTICE",
             "config/prism-inference.lock.json",
             "src/audio/src/lib.rs",
+            "src/broker/tests/fixtures/swift-control-tokens.json",
             "src/chat-ui/assets/bonsai.ico",
             "src/speech-asr/model.lock.json",
             "tools/native-reference/reference_numerics.rs",
@@ -169,6 +170,7 @@ mod tests {
             if lane == ["bonsai-tools"] {
                 for path in [
                     "tools/native-reference/reference_numerics.rs",
+                    "src/broker/tests/fixtures/swift-control-tokens.json",
                     "src/chat-ui/assets/bonsai.ico",
                     "src/speech-asr/model.lock.json",
                     "LICENSE",

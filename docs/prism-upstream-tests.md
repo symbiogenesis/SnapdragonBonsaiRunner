@@ -52,11 +52,11 @@ metadata identities. Keep the Qwen comparison vocabulary independent.
 
 Use [`gguf` control-inventory](../tools/bonsai/README.md#control-token-inventory)
 to produce one inventory for each reviewed locked Bonsai 2.5 or NariQ variant.
-Compare the extracted spellings against the broker's exact-match policy before
-qualifying native count and generation sessions. Exercise escaped and split
-text, history and reasoning, accepted lookalikes, fixed-400 recovery and equality
-of the canonical count and generation bodies. The inventory operation reads
-metadata and does not exercise a service or change its request policy.
+Review its exact-spelling comparison with the broker's pinned policy before
+qualifying native count and generation sessions. Use the broker's compiled
+fixture controls to verify the corresponding matcher groups. Exercise escaped
+and split text, history and reasoning, accepted lookalikes, fixed-400 recovery
+and equality of the canonical count and generation bodies in native sessions.
 
 ## Acquisition, model and session contracts
 

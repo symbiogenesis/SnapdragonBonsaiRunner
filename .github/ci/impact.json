@@ -77,6 +77,7 @@
       "config/hexagon-dispatch.lock.json",
       "config/hexagon-signed-q2-candidate.lock.json",
       "tests/fixtures/lora-qualification-v1.json",
+      "src/broker/tests/fixtures/swift-control-tokens.json",
       "src/chat-ui/assets/bonsai.ico",
       "src/chat-ui/assets/bonsai.svg",
       "src/speech-asr/model.lock.json",

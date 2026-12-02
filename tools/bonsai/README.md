@@ -1026,6 +1026,16 @@ little-endian values. The whole-file digest additionally binds all serialized
 metadata and tensor bytes. The historical Swift fixture uses its original raw
 metadata digest definition.
 
+`brokerPolicyComparison` compares the exact spellings with the historical Swift
+fixture that the broker's unit controls check against its production matcher.
+`modelOnly` lists unmatched model entries in token-ID order. `brokerOnly` lists
+the remaining policy spellings in UTF-8 byte order. `sameExactSpellings`
+requires both lists to be empty. The `bonsai-broker-control-spellings-v1`
+digest hashes that domain followed by a NUL, the spelling count and each
+spelling in UTF-8 byte order with the same length encoding as above. The
+comparison records spelling differences for independent review. Native request
+behavior and token-ID/template parity retain their separate controls.
+
 Use a source-bound prebuilt tool. For owner-device use, supervise the whole
 command under the predeclared aggregate deadline and record the required power
 endpoints. Budget for reading every byte of the selected artifact even though
