@@ -940,6 +940,12 @@ lock metadata and verify that rejection leaves both files intact. Qualify clean
 first-run setup and Retry on the reviewed candidate before enabling default
 download in the compiled lock.
 
+Also exercise an upgrade with the exact locked bytes already in the SHA-keyed
+local cache. With no file at the hosted destination, the promoted lock selects
+the existing copy and uses its hosted source for repair if verification fails.
+With an existing file at the hosted destination, setup verifies or repairs that
+file. Both paths require the same GGUF metadata and SHA-256.
+
 ### Pure-Rust candidate intake, `DR-G2` screen, and lock generation
 
 `DR-W1` direct weight-edited and `DR-Alt` imported candidates follow the same
@@ -972,8 +978,8 @@ bonsai-tools lora-diff-audit --request C:/External/fold-patch-request.json
 bonsai-tools lora-diff-audit --request C:/External/realign-factors-request.json
 bonsai-tools lora-diff-audit --request C:/External/import-peft-request.json
 
-# 5. After DR-G2 passes, write schema-validated candidate lock JSON (refuses synthetic fixtures when defaultEnabled=true; supports host "huggingface", "github", or "github-release")
-bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lock","baseModel":"bonsai-2.5-pq2","adapterPath":"C:/External/daisyrose-r16.gguf","outputPath":"C:/External/daisyrose-lora.lock.json","lockSource":{"host":"github-release","repository":"<OWNER>/<REPO>","release":"<TAG>","revision":"<40_HEX>","path":"<FILE>.gguf","filename":"<FILE>.gguf","url":"https://github.com/<OWNER>/<REPO>/releases/download/<TAG>/<FILE>.gguf","license":"Apache-2.0"},"defaultEnabled":true,"defaultScaleTenths":10}'
+# 5. Write an opt-in candidate lock for hosted DR-C2 provisioning checks.
+bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lock","baseModel":"bonsai-2.5-pq2","adapterPath":"C:/External/daisyrose-r16.gguf","outputPath":"C:/External/daisyrose-lora.lock.json","lockSource":{"host":"github-release","repository":"<OWNER>/<REPO>","release":"<TAG>","revision":"<40_HEX>","path":"<FILE>.gguf","filename":"<FILE>.gguf","url":"https://github.com/<OWNER>/<REPO>/releases/download/<TAG>/<FILE>.gguf","license":"Apache-2.0"},"defaultEnabled":false,"defaultScaleTenths":10}'
 #    For Hugging Face or raw GitHub tree files (no release tag), set host to "huggingface" (https://huggingface.co/<OWNER>/<REPO>/resolve/<40_HEX>/<POSIX_PATH>) or "github" (https://raw.githubusercontent.com/<OWNER>/<REPO>/<40_HEX>/<POSIX_PATH>).
 ```
 
@@ -982,18 +988,18 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
 1. Bind new acceptance to the exact source and artifact in the current
    [Prism runtime lock](../config/prism-inference.lock.json). Independently
    reviewed historical answers retain the Prism 0.1.35 capture identity.
-2. [daisyrose-lora.lock.json](../config/daisyrose-lora.lock.json) is committed
-   with exact schema-1 `bonsai-2.5-pq2` identity (`defaultScaleTenths: 10`,
-   `defaultEnabled: false` pending immutable remote `source`) and wired into
-   `DaisyRoseLoraArtifact::pinned_for_base_sha256` in
-   [daisyrose.rs](../src/cpu-policy/src/daisyrose.rs) for local-verified
-   auto-attach on native `Ternary-Bonsai-2.5-27B-PQ2_0` (updating
-   `source` + `defaultEnabled: true` via `generate-lock` once uploaded to an
-   immutable remote host enables base-matched preparation to download it).
-3. Keep package and release coverage in [impact.json](../.github/ci/impact.json)
-   and the artifact identity in [licensing.md](licensing.md) and
-   [NOTICE](../NOTICE) consistent with an approved lock update.
-4. Pass owning CI (`source-checks`, `foundation`), `DR-C1` execution and writer
-   basis qualification, `DR-C2` matched-power full-adapter X1/X2 throughput,
-   RAM and clean-install qualification, and independent held-out human review
-   before shipping automatic download.
+2. Verify the immutable hosted asset through the opt-in lock and the packaged
+   provisioning cases above. Bind the tested artifact and scale to the exact
+   `bonsai-2.5-pq2` base and the independent held-out `DR-G2` verdict.
+3. Use `generate-lock` with `defaultEnabled: true` on the reviewed artifact
+   for an enablement candidate. The configured `defaultScaleTenths` must match
+   the accepted scale. Compare base, artifact, rank, targets, dtype, bytes and
+   source against the opt-in lock. Review the compiled lock, package routing,
+   and license identities together.
+   [Lock](../config/daisyrose-lora.lock.json), [package routing](../.github/ci/impact.json),
+   [licensing](licensing.md), [NOTICE](../NOTICE)
+4. Require owning `source-checks` and `foundation` verdicts, `DR-C1` execution
+   and writer basis qualification, and `DR-C2` matched-power X1/X2 throughput,
+   memory, first-run, Retry and upgrade acceptance on the reviewed candidate
+   before shipping automatic download. Retain both adapter opt-outs for the
+   portable PQ2 recovery case. [Recovery options](development-guide.md#runtime-selection)

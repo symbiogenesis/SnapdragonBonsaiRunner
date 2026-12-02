@@ -63,7 +63,7 @@ pub struct DaisyRoseLoraLock {
 /// Resolved external path and immutable identity for a verified DaisyRose multi-rank `LoRA` artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaisyRoseLoraArtifact {
-    /// Lexical target file path inside `data/adapters/<revision>/<filename>`.
+    /// Lexical path to the adapter file under `data/adapters`.
     pub path: PathBuf,
     /// Exact locked byte length.
     pub bytes: u64,
@@ -162,9 +162,9 @@ impl DaisyRoseLoraArtifact {
     }
 
     /// Resolve the compiled `config/daisyrose-lora.lock.json` against an explicit lowercase
-    /// 64-hex base model `SHA-256` digest when matched, preferring remote provenance when present
-    /// and otherwise resolving an already-present local-verified adapter under
-    /// `data/adapters/<sha256>/daisyrose-npu-r16-drw1.gguf`.
+    /// 64-hex base model `SHA-256` digest when matched. A promoted lock can reuse the local
+    /// `data/adapters/<sha256>/daisyrose-npu-r16-drw1.gguf` when its hosted cache path is absent.
+    /// The caller verifies the selected bytes against the lock before use.
     ///
     /// Returns `Ok(None)` when the pinned lock targets a different base model or when a local-only
     /// lock's file is absent from `data`.
@@ -181,69 +181,56 @@ impl DaisyRoseLoraArtifact {
             hex(expected_base_sha256, 64),
             "Expected DaisyRose baseModelSha256 must be a lowercase 64-hex SHA-256.",
         )?;
-        let lock = parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)?;
-        if lock.base_model_sha256 != expected_base_sha256 {
-            return Ok(None);
-        }
-        if let Some(source) = lock.source {
-            let path = data
-                .join("adapters")
-                .join(&source.revision)
-                .join(&source.filename);
-            return Ok(Some(Self {
-                path,
-                bytes: lock.bytes,
-                sha256: lock.sha256,
-                base_model_sha256: lock.base_model_sha256,
-                envelope: lock.envelope,
-                dtype: lock.dtype,
-                max_rank: lock.max_rank,
-                target_count: lock.target_count,
-                repository: source.repository,
-                release: source.release,
-                revision: source.revision,
-                filename: source.filename,
-                url: source.url,
-                default_enabled: lock.default_enabled,
-                default_scale_tenths: lock.default_scale_tenths,
-            }));
-        }
-        let Some(scale_tenths) = lock
-            .default_scale_tenths
-            .filter(|tenths| (1..=20).contains(tenths))
-        else {
-            return Ok(None);
-        };
-        let path = data
-            .join("adapters")
-            .join(&lock.sha256)
-            .join(LOCAL_PINNED_DAISYROSE_FILENAME);
-        if !path.is_file() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            path,
-            bytes: lock.bytes,
-            sha256: lock.sha256.clone(),
-            base_model_sha256: lock.base_model_sha256,
-            envelope: lock.envelope,
-            dtype: lock.dtype,
-            max_rank: lock.max_rank,
-            target_count: lock.target_count,
-            repository: String::new(),
-            release: None,
-            revision: lock.sha256,
-            filename: LOCAL_PINNED_DAISYROSE_FILENAME.to_owned(),
-            url: String::new(),
-            default_enabled: true,
-            default_scale_tenths: Some(scale_tenths),
-        }))
+        Ok(resolve_pinned_artifact(
+            data,
+            parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)?,
+            expected_base_sha256,
+        ))
     }
 }
 
 const PINNED_DAISYROSE_LOCK: &str = include_str!("../../../config/daisyrose-lora.lock.json");
 
 const LOCAL_PINNED_DAISYROSE_FILENAME: &str = "daisyrose-npu-r16-drw1.gguf";
+
+fn resolve_pinned_artifact(
+    data: &Path,
+    mut lock: DaisyRoseLoraLock,
+    expected_base_sha256: &str,
+) -> Option<DaisyRoseLoraArtifact> {
+    if lock.base_model_sha256 != expected_base_sha256 {
+        return None;
+    }
+    let local_path = data
+        .join("adapters")
+        .join(&lock.sha256)
+        .join(LOCAL_PINNED_DAISYROSE_FILENAME);
+    if let Some(source) = lock.source.take() {
+        let mut hosted = resolve_hosted_artifact(data, lock, source);
+        if hosted.default_enabled && !hosted.path.exists() && local_path.is_file() {
+            hosted.path = local_path;
+        }
+        return Some(hosted);
+    }
+    let scale_tenths = lock.default_scale_tenths.filter(|tenths| *tenths > 0)?;
+    local_path.is_file().then(|| DaisyRoseLoraArtifact {
+        path: local_path,
+        bytes: lock.bytes,
+        sha256: lock.sha256.clone(),
+        base_model_sha256: lock.base_model_sha256,
+        envelope: lock.envelope,
+        dtype: lock.dtype,
+        max_rank: lock.max_rank,
+        target_count: lock.target_count,
+        repository: String::new(),
+        release: None,
+        revision: lock.sha256,
+        filename: LOCAL_PINNED_DAISYROSE_FILENAME.to_owned(),
+        url: String::new(),
+        default_enabled: true,
+        default_scale_tenths: Some(scale_tenths),
+    })
+}
 
 fn atom(value: &str) -> bool {
     !value.is_empty()
@@ -429,19 +416,28 @@ pub fn daisyrose_lora_artifact_for_base_sha256(
         hex(expected_base_sha256, 64),
         "Expected DaisyRose baseModelSha256 must be a lowercase 64-hex SHA-256.",
     )?;
-    let lock = parse_daisyrose_lora_lock(lock_json)?;
+    let mut lock = parse_daisyrose_lora_lock(lock_json)?;
     require(
         lock.base_model_sha256 == expected_base_sha256,
         "DaisyRose lock baseModelSha256 differs from the expected base model.",
     )?;
     let source = lock
         .source
+        .take()
         .ok_or("DaisyRose lock requires remote source provenance.")?;
+    Ok(resolve_hosted_artifact(data, lock, source))
+}
+
+fn resolve_hosted_artifact(
+    data: &Path,
+    lock: DaisyRoseLoraLock,
+    source: DaisyRoseLoraSource,
+) -> DaisyRoseLoraArtifact {
     let path = data
         .join("adapters")
         .join(&source.revision)
         .join(&source.filename);
-    Ok(DaisyRoseLoraArtifact {
+    DaisyRoseLoraArtifact {
         path,
         bytes: lock.bytes,
         sha256: lock.sha256,
@@ -457,7 +453,7 @@ pub fn daisyrose_lora_artifact_for_base_sha256(
         url: source.url,
         default_enabled: lock.default_enabled,
         default_scale_tenths: lock.default_scale_tenths,
-    })
+    }
 }
 
 /// Resolve and validate a [`DaisyRoseLoraArtifact`] from an explicit lock JSON string.
@@ -497,20 +493,23 @@ pub fn pinned_daisyrose_lora_artifact(
 #[cfg(test)]
 mod pinned_lock_tests {
     use super::{
-        DaisyRoseLoraArtifact, LOCAL_PINNED_DAISYROSE_FILENAME, PINNED_DAISYROSE_LOCK, SWIFT_LOCK,
-        parse, parse_daisyrose_lora_lock,
+        DaisyRoseLoraArtifact, DaisyRoseLoraSource, LOCAL_PINNED_DAISYROSE_FILENAME,
+        PINNED_DAISYROSE_LOCK, SWIFT_LOCK, parse, parse_daisyrose_lora_lock,
+        resolve_pinned_artifact,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn pinned_lock_matches_bonsai25_pq2_local_and_rejects_other_bases() -> Result<(), String> {
-        let lock = parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)?;
+    fn pinned_lock_preserves_pq2_cache_on_promotion_and_rejects_other_bases() -> Result<(), String>
+    {
+        let mut lock = parse_daisyrose_lora_lock(PINNED_DAISYROSE_LOCK)?;
+        let pq2_sha = crate::Bonsai25Variant::Pq2.sha256();
         assert_eq!(lock.schema_version, 1);
-        assert!(lock.source.is_none());
-        assert!(!lock.default_enabled);
         assert_eq!(lock.default_scale_tenths, Some(10));
-        assert_eq!(lock.base_model_sha256, crate::Bonsai25Variant::Pq2.sha256());
+        assert_eq!(lock.base_model_sha256, pq2_sha);
+        lock.source = None;
+        lock.default_enabled = false;
 
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -522,14 +521,30 @@ mod pinned_lock_tests {
         ));
         fs::create_dir_all(&data).map_err(|error| error.to_string())?;
 
-        // Clean install without local file degrades to None without error.
-        assert_eq!(
-            DaisyRoseLoraArtifact::pinned_for_base_sha256(
-                &data,
-                crate::Bonsai25Variant::Pq2.sha256()
-            )?,
-            None
-        );
+        assert_eq!(resolve_pinned_artifact(&data, lock.clone(), pq2_sha), None);
+
+        let mut promoted = lock.clone();
+        let source = DaisyRoseLoraSource {
+            host: "huggingface".to_owned(),
+            repository: "example/DaisyRose".to_owned(),
+            release: None,
+            revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            path: "hosted.gguf".to_owned(),
+            filename: "hosted.gguf".to_owned(),
+            url: "https://huggingface.co/example/DaisyRose/resolve/0123456789abcdef0123456789abcdef01234567/hosted.gguf".to_owned(),
+            license: "Apache-2.0".to_owned(),
+        };
+        let hosted_path = data
+            .join("adapters")
+            .join(&source.revision)
+            .join(&source.filename);
+        promoted.source = Some(source);
+        promoted.default_enabled = true;
+        let first_run = resolve_pinned_artifact(&data, promoted.clone(), pq2_sha)
+            .ok_or("expected clean-install adapter destination")?;
+        assert_eq!(first_run.path, hosted_path);
+        assert!(first_run.has_remote_source());
+        assert!(first_run.default_enabled);
 
         let expected_path = data
             .join("adapters")
@@ -544,17 +559,40 @@ mod pinned_lock_tests {
         fs::write(&expected_path, b"local-daisyrose-placeholder")
             .map_err(|error| error.to_string())?;
 
-        let resolved = DaisyRoseLoraArtifact::pinned_for_base_sha256(
-            &data,
-            crate::Bonsai25Variant::Pq2.sha256(),
-        )?
-        .ok_or("expected Bonsai 2.5 PQ2 local pinned DaisyRose artifact")?;
+        let resolved = resolve_pinned_artifact(&data, lock.clone(), pq2_sha)
+            .ok_or("expected Bonsai 2.5 PQ2 local pinned DaisyRose artifact")?;
         assert_eq!(resolved.path, expected_path);
         assert!(!resolved.has_remote_source());
         assert!(resolved.default_enabled);
         assert_eq!(resolved.effective_default_scale_tenths(), 10);
         assert_eq!(resolved.sha256, lock.sha256);
         assert_eq!(resolved.bytes, lock.bytes);
+
+        let mut reused = resolve_pinned_artifact(&data, promoted.clone(), pq2_sha)
+            .ok_or("expected the existing PQ2 cache path to carry hosted repair provenance")?;
+        assert_eq!(reused.path, expected_path);
+        reused.path.clone_from(&hosted_path);
+        assert_eq!(reused, first_run);
+
+        let mut opt_in = promoted.clone();
+        opt_in.default_enabled = false;
+        let staged = resolve_pinned_artifact(&data, opt_in, pq2_sha)
+            .ok_or("expected staged hosted destination")?;
+        assert_eq!(staged.path, hosted_path);
+        assert!(!staged.default_enabled);
+
+        fs::create_dir_all(
+            hosted_path
+                .parent()
+                .ok_or("missing hosted adapter parent dir")?,
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(&hosted_path, b"hosted-daisyrose-placeholder")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            resolve_pinned_artifact(&data, promoted, pq2_sha),
+            Some(first_run)
+        );
 
         let swift_lock = parse(SWIFT_LOCK)?;
         let swift_pq2_sha = swift_lock["model"]["sha256"]

@@ -2015,13 +2015,6 @@ fn packaged_launch_leaves_cached_daisyrose_selection_to_broker() -> crate::Resul
     fs::create_dir_all(&adapters).map_err(|error| error.to_string())?;
     let cached = adapters.join("daisyrose-npu-r16-drw1.gguf");
     fs::write(&cached, b"unverified cached adapter").map_err(|error| error.to_string())?;
-    let pinned = bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-        &request.data_directory,
-        variant.sha256(),
-    )?
-    .ok_or("Expected a local cached DaisyRose selection.")?;
-    assert_eq!(pinned.path, cached);
-
     let prepared = prepared_configuration(&request, None, false, false, &fixture.working)?;
     let arguments = legacy_arguments(&prepared.configuration_v1)?;
     assert!(
