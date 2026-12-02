@@ -20,19 +20,7 @@ runs:
         if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'Arm64') { throw 'Packaged tools require native Windows ARM64.' }
         if ($env:TOOLS_SOURCE_ID -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact source identity is required.' }
         if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and (-not $env:ImageOS -or -not $env:ImageVersion)) { throw 'Hosted executable caching requires the runner image identity.' }
-        # Compiler/profile overrides and Cargo-home configuration are build
-        # inputs too. The explicit target directory and forced content mode do
-        # not change compiled bytes, so they do not partition executable reuse.
-        $buildInputs = @(Get-ChildItem Env: | ForEach-Object { [pscustomobject]@{ Name = $_.Name.ToUpperInvariant(); Value = $_.Value } } | Where-Object { $_.Name -cnotin @('CARGO_BUILD_FINGERPRINT', 'CARGO_TARGET_DIR') -and $_.Name -cmatch '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC(?:_.*)?|CARGO_INCREMENTAL|CARGO_BUILD_.*|CARGO_PROFILE_RELEASE_.*|CARGO_TARGET_.*)$' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
-        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-        foreach ($name in @('config', 'config.toml')) {
-          $config = Join-Path $cargoHome $name
-          $digest = if (Test-Path -LiteralPath $config -PathType Leaf) { (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash.ToLowerInvariant() } else { 'absent' }
-          $buildInputs += "cargo-home-$name=$digest"
-        }
-        $environmentId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($buildInputs -join "`n")))).ToLowerInvariant()
-        "BONSAI_TOOLS_CACHE_HOST=$env:ImageOS-$env:ImageVersion-$([Environment]::OSVersion.Version)-$environmentId" >> $env:GITHUB_ENV
-        "BONSAI_TOOLS_SOURCE_ID=$env:TOOLS_SOURCE_ID" >> $env:GITHUB_ENV
+        & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/resolve_cache_host.ps1') -Prefix BONSAI_TOOLS -SourceId $env:TOOLS_SOURCE_ID
         "BONSAI_TOOLS_TARGET=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedTools')" >> $env:GITHUB_ENV
         "BONSAI_TOOLS_PACKAGE=$(Join-Path $env:RUNNER_TEMP 'SwiftBonsai-PackagedToolsBin')" >> $env:GITHUB_ENV
         $buildId = [guid]::NewGuid().ToString('N')

@@ -15,6 +15,14 @@ function Assert-CiReject([scriptblock]$Work,[string]$Phrase='') {
 function Write-CiFixture([string]$Root,[string]$Path,[string]$Value) {
     $target=Join-Path $Root $Path; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)); [IO.File]::WriteAllText($target,$Value)
 }
+function Copy-CiTree([string]$Source,[string]$Destination) {
+    $stack=[Collections.Generic.Stack[string[]]]::new(); $stack.Push(@($Source,$Destination))
+    while ($stack.Count -gt 0) {
+        $pair=$stack.Pop(); $src=$pair[0]; $dst=$pair[1]; [void][IO.Directory]::CreateDirectory($dst)
+        foreach ($file in [IO.Directory]::GetFiles($src)) { [IO.File]::Copy($file,(Join-Path $dst ([IO.Path]::GetFileName($file))),$true) }
+        foreach ($dir in [IO.Directory]::GetDirectories($src)) { $stack.Push(@($dir,(Join-Path $dst ([IO.Path]::GetFileName($dir))))) }
+    }
+}
 function New-CiScratch([string]$Prefix='bonsai-ci-test-') { $path=Join-Path ([IO.Path]::GetTempPath()) ($Prefix+[guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($path); return $path }
 function Remove-CiScratch([string]$Path) {
     $absolute=[IO.Path]::GetFullPath($Path); $temporary=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))+[IO.Path]::DirectorySeparatorChar

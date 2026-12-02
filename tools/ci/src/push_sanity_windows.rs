@@ -2619,23 +2619,42 @@ mod tests {
                 .to_str()
                 .ok_or("Format fixture path must be UTF-8.")?
                 .replace('\'', "''");
+            let resolver_rel = "tools/ci/resolve_cache_host.ps1";
+            if policy.join(resolver_rel).is_file() {
+                let text = fs::read_to_string(policy.join(resolver_rel))
+                    .map_err(|error| error.to_string())?;
+                let mutated = text.replace(
+                    "$buildInputs = @(",
+                    &format!(
+                        "[IO.File]::WriteAllText('{escaped}', 'fn main() {{}}' + [Environment]::NewLine); $buildInputs = @("
+                    ),
+                );
+                assert_ne!(mutated, text, "Cache mutation must change {resolver_rel}.");
+                let target = source.join(resolver_rel);
+                fs::create_dir_all(target.parent().ok_or("Missing resolver parent.")?)
+                    .map_err(|error| error.to_string())?;
+                fs::write(target, mutated).map_err(|error| error.to_string())?;
+            }
             for action in ["bonsai-tools", "ci-tool"] {
                 let relative = format!(".github/actions/{action}/action.yml");
                 let text = fs::read_to_string(policy.join(&relative))
                     .map_err(|error| error.to_string())?;
-                // Retain the harness's exact extraction start, then repair the
-                // Rust file without changing the original environment hash.
-                let mutated = text.replace(
-                    "$buildInputs = @(",
-                    &format!(
-                        "$buildInputs = $null; [IO.File]::WriteAllText('{escaped}', 'fn main() {{}}' + [Environment]::NewLine); $buildInputs = @("
-                    ),
-                );
-                assert_ne!(mutated, text, "Cache mutation must change {action}.");
+                let content = if text.contains("resolve_cache_host.ps1") {
+                    text
+                } else {
+                    let mutated = text.replace(
+                        "$buildInputs = @(",
+                        &format!(
+                            "$buildInputs = $null; [IO.File]::WriteAllText('{escaped}', 'fn main() {{}}' + [Environment]::NewLine); $buildInputs = @("
+                        ),
+                    );
+                    assert_ne!(mutated, text, "Cache mutation must change {action}.");
+                    mutated
+                };
                 let target = source.join(relative);
                 fs::create_dir_all(target.parent().ok_or("Missing action parent.")?)
                     .map_err(|error| error.to_string())?;
-                fs::write(target, mutated).map_err(|error| error.to_string())?;
+                fs::write(target, content).map_err(|error| error.to_string())?;
             }
             let failure = work
                 .checks(
@@ -2690,14 +2709,26 @@ mod tests {
                 "tools/ci/select_source_checks.ps1",
             ];
             let mut originals = Vec::new();
+            let resolver_path = root.join("tools/ci/resolve_cache_host.ps1");
+            if policy.join("tools/ci/resolve_cache_host.ps1").is_file() {
+                let text = fs::read_to_string(policy.join("tools/ci/resolve_cache_host.ps1"))
+                    .map_err(|error| error.to_string())?;
+                fs::create_dir_all(resolver_path.parent().ok_or("Missing resolver parent.")?)
+                    .map_err(|error| error.to_string())?;
+                fs::write(&resolver_path, &text).map_err(|error| error.to_string())?;
+            }
             for name in adapters {
                 let text =
                     fs::read_to_string(policy.join(name)).map_err(|error| error.to_string())?;
                 let broken = if name.ends_with("action.yml") {
-                    text.replace(
-                        "$buildInputs = @(",
-                        "$buildInputs = @('constant'); $ignoredInputs = @(",
-                    )
+                    if text.contains("resolve_cache_host.ps1") {
+                        text.replacen("-SourceId $env:", "-SourceId '0000000000000000000000000000000000000000000000000000000000000000' #", 1)
+                    } else {
+                        text.replace(
+                            "$buildInputs = @(",
+                            "$buildInputs = @('constant'); $ignoredInputs = @(",
+                        )
+                    }
                 } else {
                     text.replace(
                         "$selected.audit=$eligible.audit -and",

@@ -16,7 +16,17 @@ function Write-MaintenanceToolsPackage([string]$SourceDirectory, [string]$Packag
         Copy-Item -LiteralPath (Join-Path $SourceDirectory $name) -Destination $destination
         $receipt[$field] = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
     }
-    $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $PackageDirectory 'receipt.json') -Encoding utf8NoBOM
+    $receiptPath = Join-Path $PackageDirectory 'receipt.json'
+    $partial = $receiptPath + '.' + [guid]::NewGuid().ToString('N') + '.partial'
+    $json = ($receipt | ConvertTo-Json) + "`n"
+    try {
+        [IO.File]::WriteAllText($partial, $json, [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($partial, $receiptPath, $true)
+    } finally {
+        if ([IO.File]::Exists($partial)) {
+            try { [IO.File]::Delete($partial) } catch { }
+        }
+    }
 }
 
 function Confirm-MaintenanceToolsReceipt([string]$PackageDirectory, [hashtable]$Identity, [string]$Mismatch) {

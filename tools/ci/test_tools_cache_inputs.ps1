@@ -130,12 +130,20 @@ function Invoke-ToolsEnvironmentFixture([object[]]$Scenarios) {
         # Keep this harness and its assertions in the committed checking policy;
         # only the selected immutable candidate's adapter supplies the body.
         $prefix=if ($EnvironmentAction -ceq 'ci-tool') { 'BONSAI_CI' } else { 'BONSAI_TOOLS' }
+        $resolver=Join-Path $repository 'tools/ci/resolve_cache_host.ps1'
         if (-not (Get-Variable -Name actionEnvScriptBlockCache -Scope Script -ErrorAction SilentlyContinue)) { $script:actionEnvScriptBlockCache = @{} }
         $cacheKey = "$repository`n$EnvironmentAction"
         $compiledScript = $script:actionEnvScriptBlockCache[$cacheKey]
         if ($null -eq $compiledScript) {
-            $action=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$EnvironmentAction/action.yml")); $begin=$action.IndexOf('        $buildInputs = '); if ($begin -lt 0) { throw 'Missing candidate cache-input adapter.' }; $end=$action.IndexOf(('        "'+$prefix+'_SOURCE_ID='),$begin); if ($end -le $begin) { throw 'Missing candidate cache-input output boundary.' }; $script=(($action.Substring($begin,$end-$begin) -split '\r?\n' | ForEach-Object { if ($_.Length -ge 8) { $_.Substring(8) } else { '' } }) -join "`n")
-            $compiledScript = [scriptblock]::Create($script)
+            $action=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$EnvironmentAction/action.yml"))
+            if ([IO.File]::Exists($resolver)) {
+                $expectedToken = if ($EnvironmentAction -ceq 'ci-tool') { '-Prefix BONSAI_CI -SourceId $env:CI_SOURCE_ID' } else { '-Prefix BONSAI_TOOLS -SourceId $env:TOOLS_SOURCE_ID' }
+                Assert-Ci ($action.Contains('tools/ci/resolve_cache_host.ps1') -and $action.Contains($expectedToken)) 'Action must delegate host cache identity to resolve_cache_host.ps1.'
+                $compiledScript = [scriptblock]::Create([IO.File]::ReadAllText($resolver))
+            } else {
+                $begin=$action.IndexOf('        $buildInputs = '); if ($begin -lt 0) { throw 'Missing candidate cache-input adapter.' }; $end=$action.IndexOf(('        "'+$prefix+'_SOURCE_ID='),$begin); if ($end -le $begin) { throw 'Missing candidate cache-input output boundary.' }; $script=(($action.Substring($begin,$end-$begin) -split '\r?\n' | ForEach-Object { if ($_.Length -ge 8) { $_.Substring(8) } else { '' } }) -join "`n")
+                $compiledScript = [scriptblock]::Create($script)
+            }
             $script:actionEnvScriptBlockCache[$cacheKey] = $compiledScript
         }
         $result=@()
@@ -145,7 +153,9 @@ function Invoke-ToolsEnvironmentFixture([object[]]$Scenarios) {
             foreach ($key in $scenario.environment.Keys) { if ($null -eq $scenario.environment[$key]) { [Environment]::SetEnvironmentVariable($key,[NullString]::Value) } }
             foreach ($key in $scenario.environment.Keys) { if ($null -ne $scenario.environment[$key]) { [Environment]::SetEnvironmentVariable($key,$scenario.environment[$key]) } }
             foreach ($name in @('config','config.toml')) { $path=Join-Path $cargoDirectory $name; if ($scenario.ContainsKey($name)) { [IO.File]::WriteAllText($path,$scenario[$name]) } elseif ([IO.File]::Exists($path)) { [IO.File]::Delete($path) } }
-            [IO.File]::WriteAllText($env:GITHUB_ENV,''); & $compiledScript | Out-Null
+            [IO.File]::WriteAllText($env:GITHUB_ENV,'')
+            if ([IO.File]::Exists($resolver)) { & $compiledScript -Prefix $prefix -SourceId ('a'*64) | Out-Null }
+            else { & $compiledScript | Out-Null }
             $identity=@([IO.File]::ReadAllLines($env:GITHUB_ENV) | Where-Object { $_.StartsWith(($prefix+'_CACHE_HOST='),[StringComparison]::Ordinal) })
             Assert-CiEqual $identity.Count 1
             $result+=$identity
@@ -223,7 +233,17 @@ $cases=[ordered]@{
         [IO.File]::WriteAllText($source,'const A: &str = include_str!(unreviewed!());'); Assert-CiReject { Get-CargoEmbeddedFiles (Split-Path $source -Parent) $source }
     } finally { Remove-CiScratch $scratch }
  }
- native_caches_share_environment_filter={ $filters=@(); foreach ($name in @('bonsai-tools','ci-tool')) { $text=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$name/action.yml")); $filters+=,@($text -split '\r?\n' | Where-Object { $_.Contains('$buildInputs = @(') } | ForEach-Object Trim) }; Assert-CiEqual $filters[0].Count 1; Assert-CiEqual $filters[0] $filters[1] }
+ native_caches_share_environment_filter={
+    $resolver=Join-Path $repository 'tools/ci/resolve_cache_host.ps1'
+    if ([IO.File]::Exists($resolver)) {
+        foreach ($pair in @(@('bonsai-tools','BONSAI_TOOLS'),@('ci-tool','BONSAI_CI'))) {
+            $text=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$($pair[0])/action.yml"))
+            Assert-Ci ($text.Contains("tools/ci/resolve_cache_host.ps1') -Prefix $($pair[1])")) $pair[0]
+        }
+    } else {
+        $filters=@(); foreach ($name in @('bonsai-tools','ci-tool')) { $text=[IO.File]::ReadAllText((Join-Path $repository ".github/actions/$name/action.yml")); $filters+=,@($text -split '\r?\n' | Where-Object { $_.Contains('$buildInputs = @(') } | ForEach-Object Trim) }; Assert-CiEqual $filters[0].Count 1; Assert-CiEqual $filters[0] $filters[1]
+    }
+ }
  both_cache_layers_bind_same_inputs={
     $action=[IO.File]::ReadAllText($actionPath)
     $exact=(($action -split '    - name: Reuse only the exact packaged CLI',2)[1] -split '    - name:',2)[0]
@@ -299,6 +319,9 @@ if (-not $CandidateRoot) {
                 @{ SchemaVersion = 4; HostId = 'host'; SourceId = 'source'; Toolchain = 'compiler' }
             )) {
                 Write-MaintenanceToolsPackage $source $package $identity
+                $receiptBytes = [IO.File]::ReadAllBytes((Join-Path $package 'receipt.json'))
+                Assert-Ci ($receiptBytes.Length -ge 3 -and -not ($receiptBytes[0] -eq 0xef -and $receiptBytes[1] -eq 0xbb -and $receiptBytes[2] -eq 0xbf)) 'Maintenance receipt must not include UTF-8 BOM.'
+                Assert-CiEqual (@(Get-ChildItem -LiteralPath $package -Filter '*.partial').Count) 0
                 Confirm-MaintenanceToolsReceipt $package $identity 'Wrong receipt'
                 foreach ($field in $identity.Keys) {
                     $changed = $identity.Clone()

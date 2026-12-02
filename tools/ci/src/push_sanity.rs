@@ -125,6 +125,7 @@ fn select_checks(paths: &[String]) -> Selection {
                 owned.iter().any(|path| {
                     path.as_str() == format!(".github/actions/{action}/action.yml")
                         || [
+                            "tools/ci/resolve_cache_host.ps1",
                             "tools/ci/test_tools_cache_inputs.ps1",
                             "tools/ci/test_support.ps1",
                         ]
@@ -140,6 +141,7 @@ fn select_checks(paths: &[String]) -> Selection {
                     ".github/actions/check-rust/action.yml",
                     ".github/actions/bonsai-tools/action.yml",
                     ".github/actions/ci-tool/action.yml",
+                    "tools/ci/resolve_cache_host.ps1",
                     "tools/ci/test_tools_cache_inputs.ps1",
                     "tools/ci/test_support.ps1",
                 ]

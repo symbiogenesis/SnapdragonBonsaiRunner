@@ -12,7 +12,7 @@ if (-not [Console]::IsInputRedirected) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $adapter = Join-Path $PSScriptRoot 'check_push_sanity.ps1'
 $script:PushTemplateCache = @{}
-$pushPolicy = @('check_push_snapshot.ps1', 'check_owned_languages.ps1', 'check_powershell_syntax.ps1', 'check_workflow_startup.ps1', 'check_workflow_syntax.ps1', 'native_ci_cache.ps1', 'test_native_ci_cache.ps1', 'test_rust_toolchain.ps1', 'test_tools_cache_inputs.ps1', 'test_source_checks.ps1', 'test_support.ps1')
+$pushPolicy = @('check_push_snapshot.ps1', 'check_owned_languages.ps1', 'check_powershell_syntax.ps1', 'check_workflow_startup.ps1', 'check_workflow_syntax.ps1', 'native_ci_cache.ps1', 'resolve_cache_host.ps1', 'test_native_ci_cache.ps1', 'test_rust_toolchain.ps1', 'test_tools_cache_inputs.ps1', 'test_source_checks.ps1', 'test_support.ps1')
 
 function Get-CiFileSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
@@ -44,22 +44,6 @@ function Get-CiPushIdentities([string]$Repository, [string]$Commit) {
         $identities[$selection.Name] = Get-CiPushInputHash $objects
     }
     return $identities
-}
-
-function Copy-CiTree([string]$Source, [string]$Destination) {
-    $stack = [Collections.Generic.Stack[string[]]]::new()
-    $stack.Push(@($Source, $Destination))
-    while ($stack.Count -gt 0) {
-        $pair = $stack.Pop()
-        $src = $pair[0]; $dst = $pair[1]
-        [void][IO.Directory]::CreateDirectory($dst)
-        foreach ($file in [IO.Directory]::GetFiles($src)) {
-            [IO.File]::Copy($file, (Join-Path $dst ([IO.Path]::GetFileName($file))), $true)
-        }
-        foreach ($dir in [IO.Directory]::GetDirectories($src)) {
-            $stack.Push(@($dir, (Join-Path $dst ([IO.Path]::GetFileName($dir)))))
-        }
-    }
 }
 
 function Get-PushRecoveryTemplate {

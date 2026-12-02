@@ -11,21 +11,6 @@ function Write-StagedFixtureLock([string]$Root, [string]$Workflow = $workflow, [
     foreach ($pair in @(@($CheckoutKey, ('1' * 40)), @($cache, ('2' * 40)))) { $lines += @("    '$($pair[0])':", "        ref: 'v1.0.0'", "        commit: 'sha1-$($pair[1])'", '        owner_id: 1', '        repo_id: 2') }
     Write-CiFixture $Root $lockPath (($lines -join "`n") + "`n")
 }
-function Copy-CiTree([string]$Source, [string]$Destination) {
-    $stack = [Collections.Generic.Stack[string[]]]::new()
-    $stack.Push(@($Source, $Destination))
-    while ($stack.Count -gt 0) {
-        $pair = $stack.Pop()
-        $src = $pair[0]; $dst = $pair[1]
-        [void][IO.Directory]::CreateDirectory($dst)
-        foreach ($file in [IO.Directory]::GetFiles($src)) {
-            [IO.File]::Copy($file, (Join-Path $dst ([IO.Path]::GetFileName($file))), $true)
-        }
-        foreach ($dir in [IO.Directory]::GetDirectories($src)) {
-            $stack.Push(@($dir, (Join-Path $dst ([IO.Path]::GetFileName($dir)))))
-        }
-    }
-}
 function Get-StagedTemplate {
     if ($null -ne $script:StagedTemplate) { return $script:StagedTemplate }
     $template = New-CiScratch 'bonsai staged template '
