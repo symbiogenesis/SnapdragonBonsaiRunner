@@ -5,6 +5,15 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Closed screening audit `#1` and retained Prism's `ClampedL2` `Q8_0` clipping and scale reference. [Quantized KV](quantized-kv.md#qualification-contract)
+- Closed DaisyRose BF16 task-vector extraction after rank 32 captured 14.26% of probe energy, below the 50% gate. [Task-vector audit](evidence/daisyrose-task-vector-audit.md)
+- Closed Swifting LoRA transfer after the tested candidates failed to improve overthinking on Bonsai 2.5 PQ2. [X2 vet](evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)
+- The pinned-linker diagnostic compiled and passed its local self-test and Windows process-identity control (`79f9603c`).
+- Corrected the sandbox Case 1 fixture after the local `inference-authority-v1` check failed. The check was not retried. [Worker authority](sandboxing.md#worker-authority)
+- Shared Talker/CodePredictor scratch passed package Release Clippy and three named unit tests on Windows ARM64 with `nightly-2026-11-12` (`1dfa2475`).
+- U2's `ffn-plan` schema-2 source added one-site sensitivity screening on disjoint splits, role reporting, KL-gap and Softmax-Fisher scoring, and exact MCKP baselines. [Weight editing](weight-space-programming.md)
+- The local compact KV and joined Q8 diagnostic stopped at native supervisor startup before Cargo or tests ran and was not retried. [CPU qualification](cpu-kernels.md#compact-kv-rotations-and-joined-q8-decode-siblings)
+- Prism's CPU `GraphAllocator` now tracks root liveness across multi-hop views and aliases. [Screening ledger](research-register.md#august-to-november-2026-screening-ledger)
 - Conversation switches and background rejection preserve each draft's Unicode selection for the session. [Native chat](ui-architecture.md#candidate-native-improvements)
 - Streaming Markdown dispatch recognizes paragraph breaks across split CRLF.
 - Branch transcript copying checks the history index before comparing message payloads.
@@ -68,12 +77,7 @@ Scratch was removed. Compiled, device and independent replay verdicts remain ope
 - **Broker readiness.** Explicit Vulkan and composite launches reject a worker
   reporting effective CPU placement. Vulkan also rejects advertised per-request
   sampling controls that the pinned executor cannot serve. [Adreno](adreno.md)
-- **Portable bundles.** Bundle creation writes the lowercase digest of the
-  verified manifest, including when the caller supplied uppercase hex. The
-  Windows ARM64 fixture accepted a 32 KiB manifest through inspection,
-  extraction and installation verification for both stored and deflated entries.
-  Both formats rejected one additional expanded byte before creating an
-  installation. [Package format](chat-packages.md#bundle-a-package-into-one-executable)
+- **Portable bundles.** Manifest digests are written in lowercase. Windows ARM64 inspection, extraction and install verification accepted 32 KiB in stored and deflated ZIPs and rejected one additional expanded byte before installation. [Package format](chat-packages.md#bundle-a-package-into-one-executable)
 - **Q1/U5.** The paired scorer checks the word ranges for Scene, Continuity,
   Revision and Practical ideation. The timed companion keeps its schedule check.
   Receipts identify the scorer source, applicable checks and captured prompt
@@ -94,17 +98,18 @@ endpoints. Energy Saver was unknown at initial intake and off at each attempted
 case endpoint and final cleanup. Scratch was removed. The full UI and scoring
 regressions, device acceptance and independent human reviews remain open.
 
-- **R1 package identity.** The installed v0.3.28 GUI launcher and broker matched
-  their build digests in the cached release manifest for Runner
-  `e60c851b25ed96e35df7213a7d807e04dbc12fca`. Both contained the complete
-  tagged Prism lock text, allowing LF or CRLF. Its LF SHA-256 was
-  `ad28d8f7b7e0bc6a9246ac6cc397fd3ee45038b11c049ea8bb658b3acc26ada3`.
-  The v0.1.48 archive matched `3a1c870ba671c7ab0297489b339044e5ef5bc05e067e0ffa7ffdfb305ebf1a5f`.
-  All nine installed filenames, byte lengths and SHA-256s matched. This
-  offline inspection establishes the local package and runtime identities.
-  Effective placement and actual-model acceptance remain open. Future hosted
-  packaging compares the extracted launcher's provisioning lock digest against
-  the release checkout. [Release smoke test](releases.md#runner-publication-gates)
+- **R1 package identity.** The offline check verified the installed Runner v0.3.28 launcher and broker, the pinned Prism v0.1.48 archive and all nine installed runtime files. [Release smoke test](releases.md#runner-publication-gates)
+
+The launcher and broker matched their build digests in the cached release
+manifest for Runner `e60c851b25ed96e35df7213a7d807e04dbc12fca`. Both contained
+the complete tagged Prism lock text, allowing LF or CRLF. Its LF SHA-256 was
+`ad28d8f7b7e0bc6a9246ac6cc397fd3ee45038b11c049ea8bb658b3acc26ada3`.
+The v0.1.48 archive matched `3a1c870ba671c7ab0297489b339044e5ef5bc05e067e0ffa7ffdfb305ebf1a5f`.
+All nine installed filenames, byte lengths and SHA-256s matched. Effective
+placement and actual-model acceptance remain open. Future hosted packaging
+compares the extracted launcher's provisioning lock digest against the release
+checkout.
+
 - **Portable output.** The builder now publishes a completed executable with
   a Windows move that requires an unused destination. Added a two-publisher
   control for winner bytes and cleanup. [Bundle creation](chat-packages.md#bundle-a-package-into-one-executable)
@@ -318,10 +323,7 @@ ran. Four later selections were skipped. The fixture was corrected in
 scratch was removed and both AC endpoints were connected at 41% with Energy
 Saver off. No compiled test verdict was produced.
 
-- Froze the W1 adapter-edit decision contract. It defines disjoint evaluation
-  groups, independent review, quality margins and useful-answer latency and
-  sampled peak private-byte gates. W5 owns the candidate-specific sealed tasks
-  and verdict. [W1 contract](weight-space-programming.md#w1-accuracy-latency-and-memory-gates)
+- Froze the W1 adapter-edit contract for disjoint evaluation, independent review, quality margins, useful-answer latency and sampled peak private bytes. W5 owns candidate verdicts. [W1 contract](weight-space-programming.md#w1-accuracy-latency-and-memory-gates)
 - Prepared the standalone Bonsai 2.5 PQ2 broker case and restored Foundation's
   bounded same-run A1 handoff to a run-assigned owner. The owner verifies the
   hosted package before bootstrap and records power around three model lifetimes.

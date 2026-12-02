@@ -2,7 +2,7 @@
 
 This is the single backlog. [Technical docs](docs/README.md) own behavior,
 contracts, commands and required evidence. Remove completed items and record
-their outcomes in the [completion log](docs/completion-log.md).
+each outcome as a one-line summary in the [completion log](docs/completion-log.md).
 
 Target native Windows ARM64 on **Snapdragon X Elite** (X1) and
 **Snapdragon X2 Elite Extreme** (X2). Every hardware, kernel and deferred research
@@ -104,10 +104,8 @@ commands and evidence required to close them.
   native startup exit/descendant fixtures, transcript reflow/selection/anchors,
   cancellable HTTPS raw reads with CONNECT tunnel passthrough and independent
   direct `memchr` transport scans.
-  The Hexagon inventory alias correction and pinned-linker
-  process-tree regression still need compiled owning-lane verification, including
-  cold Cargo host/target links; the local direct diagnostic compile/self-test and
-  Windows process-identity control passed.
+  Verify the Hexagon inventory alias correction and pinned-linker process-tree
+  regression in the compiled owning lane, including cold Cargo host/target links.
 - [ ] Qualify coordinated publication in the next scheduled release. Verify the
   exact Prism crates run, Runner registry pins and exact-source Windows release.
   Exercise resumption after a partial crates.io upload and an existing release
@@ -116,16 +114,13 @@ commands and evidence required to close them.
   without writes and reject changed source, tag, metadata or asset identities.
   See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  The installed v0.3.28 launcher, broker, Prism archive and nine runtime files
-  matched the tagged [runtime lock](config/prism-inference.lock.json) in the
-  [offline package inspection](docs/completion-log.md#2026-12-02). Verify the
-  new full-lock digest check in the next [release smoke test](docs/releases.md).
+  Verify the full-lock digest check in the next
+  [release smoke test](docs/releases.md#runner-publication-gates).
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
   stored/deflated package compatibility, malformed compression and expansion limits
-  on the released executable. The local manifest-boundary control passed for
-  both ZIP methods. [Package checks](docs/completion-log.md#2026-12-02)
+  on the released executable.
   Qualify direct publication of a verified bundle extraction stage, final-path
   verification, launcher-prefix identity on cache reuse, concurrent extraction,
   competing publication to one output file and tampered-version rejection.
@@ -439,10 +434,8 @@ commands and evidence required to close them.
   6-entry minimal environment, pre-resume kernel `TokenIsAppContainer`/`GetAppContainerFolderPath`
   verification, `64 MiB`/`1_024`-entry private storage ceiling), `BROKER_PIPE_RELEASE`
   (`0.1.35`), and `inference-authority-v1` fixture/tooling support are wired
-  end-to-end; qualifying `inference-authority-v1` in sandbox CI
-  (after a closed local Case 1 fixture failure repaired without retry), and
-  qualifying actual-model X1/MXC loading, atomic Job limits and exact identity
-  without weaker fallback remain open.
+  end-to-end. Qualify `inference-authority-v1` in sandbox CI and verify actual-model
+  X1/MXC loading, atomic Job limits and exact identity without weaker fallback.
 - [ ] Qualify trusted-host artifact ancestor sharing and nested rename/DELETE
   regressions through native/AppContainer integration; host guards must outlive
   contained readers and preserve their narrower rights. Exercise successful
@@ -755,9 +748,7 @@ commands and evidence required to close them.
   widths, codec callbacks and warm utterance boundaries with complete X1/X2
   request latency and process resources under the
   [speech storage contract](docs/streaming-resources.md#native-speech-generation-and-streaming).
-  Local `cargo +nightly-2026-11-12 clippy --locked --offline --release -p bonsai-speech-tts --all-targets --all-features -- -D warnings`
-  and the three named workspace unit tests passed locally on Windows ARM64;
-  complete workspace/CI acceptance remains pending.
+  Complete workspace and owning CI acceptance.
 - [ ] After ordinary Q4 acceptance, evaluate a verified 48 kHz decoder only with
   compatible locked weights, license, reference-audio/PCM/UI changes and listening
   acceptance.
@@ -880,8 +871,9 @@ held-out complete answers, composition, state and resources before serving.
 
 #### Secondary: adapter compression, refitting and qualification
 
-Use W1–W6 for a selected adapter on the active base after measuring material
-factor overhead. The [historical Orca pruning study](docs/evidence/lora-weight-edit.md)
+Use W2–W6 under the [frozen W1 contract](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates)
+for a selected adapter on the active base after measuring material factor
+overhead. The [historical Orca pruning study](docs/evidence/lora-weight-edit.md)
 supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
@@ -1019,9 +1011,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
   authenticated licensed factors, compatible writer basis and the NPU-friendly
   envelope. Qualify derivation, zero-scale identity and a disjoint DR-G2 profile
-  before runtime work. The [high-rank extraction](docs/evidence/daisyrose-task-vector-audit.md)
-  and [Swifting transfer](docs/evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)
-  trials remain closed.
+  before runtime work.
   Advance the ZwZ2 Qwen3.8 vision donor after a measured gap in the PQ2 image
   baseline. Confirm the raw donor's license and exact upstream revision, then
   check whether compatible language-model targets can carry the visual gain.
@@ -1165,8 +1155,9 @@ schedule calibration after native daily-use acceptance.
   freeze one bounded adapter-free PQ2 capture with the reviewed inputs and a
   selected consumer. Retain finite second moments/counts, coverage, outliers and
   explicit missing observations only where that consumer needs them.
-- [ ] **U2 — Allocate approximation and recovery by measured sensitivity.** Extend
-  W8.1 with a bounded one-site-at-a-time screen using U1 and the same normalized
+- [ ] **U2 — Allocate approximation and recovery by measured sensitivity.** Qualify
+  the `ffn-plan` schema-2 screening controls in owner-operated CI. Use the bounded
+  one-site-at-a-time screen in W8.1 with U1's disjoint splits and the same normalized
   inputs: activation-weighted branch error, local output/logit effects and
   changed-prefix drift, optionally paired with per-site KL gap
   (`KL(all) - KL(site = reference)`) and output Softmax-Fisher
@@ -1174,17 +1165,12 @@ schedule calibration after native daily-use acceptance.
   ([LookAtMyQuant sensitivity allocation](docs/research-register.md#small-edits-around-cheaper-execution)). Keep comparative site/rank/policy screens in owner-operated
   CI; device capture selects one predeclared site within its original aggregate
   allowance. Review FFN/projection roles, embeddings/output and
-  attention/recurrent boundaries separately. Compare magnitude/uniform choices
-  against measured choices before allocating omission groups or recovery rank
-  under a fixed net RAM/work budget. Freeze the selection on development data,
-  then qualify multi-site composition and complete held-out answers through W8.4;
+  attention/recurrent boundaries separately. Compare exact MCKP with uniform and
+  magnitude baselines before allocating omission groups or recovery rank under a
+  fixed net RAM/work budget. Freeze the selection on development data, then
+  qualify multi-site composition and complete held-out answers through W8.4;
   stop at a failed local gate. No wider decode of ternary weights can recover
   unavailable original precision, and local sensitivity is no quality guarantee.
-  (U2 `schemaVersion: 2` bounded one-site-at-a-time sensitivity screening with
-  strict U1 split disjointness, separate role reporting, KL-gap/Softmax-Fisher
-  scoring, and exact MCKP vs uniform/magnitude baselines landed locally in
-  `bonsai-tools ffn-plan` with unit controls; owner CI and X1/X2 capture/W8.4
-  qualification remain open.)
 - [ ] **U3 — Screen heterogeneous execution precision only after K1 attribution.**
   For a measured cache/activation bottleneck, compare one explicit static
   per-layer/per-role policy with uniform K4/V4 and FP16 controls; reuse K1's
@@ -1497,8 +1483,7 @@ backend's existing acceptance sequence govern when to run them.
   controls, feature-disabled execution, production collector linking, codegen/
   stack/resources, complete-model state/logits/adapters/cancellation and matched
   complete-request benefit. Include the independent integrated temporal GDN
-  controls. Preserve the closed local supervisor-start failure separately; it
-  ran no Cargo commands or tests. Preserve matching helper/runtime source identities
+  controls. Preserve matching helper/runtime source identities
   and a verified rollback while qualifying the selected execution path.
 - [ ] Qualify [scoped recurrent RMS weights](docs/cpu-kernels.md#scoped-recurrent-rms-weights):
   native/portable and feature-disabled arithmetic/failure controls, graph
@@ -1711,7 +1696,6 @@ Track remaining qualification, conditional candidates and housekeeping from the
 `ggml-org/llama.cpp@a956a852c9c8bc1fb07206364838ddef299178c0` and
 `vllm-project/vllm@5e51c0ca1041168de7aa9e096982aebaeebabd38`) in the
 [screening ledger](docs/research-register.md#august-to-november-2026-screening-ledger).
-Reference audit `#1` (`ClampedL2` GDN Q/K normalization) is closed.
 
 Hosted acceptance belongs to C1 for Runner and R2 for Prism. The
 [focused checks](docs/validation.md#focused-local-checks) enumerate the Runner
@@ -1845,7 +1829,7 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   for any truncated-Neumann chunkwise approximation.
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
-  async arenas (CPU `GraphAllocator` multi-hop view/alias liveness is already landed).
+  async arenas.
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
   energy/charge delta and thermal comfort rather than peak microbenchmark clocks.
