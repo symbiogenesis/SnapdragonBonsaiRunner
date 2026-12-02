@@ -341,16 +341,6 @@ enum TxOp {
 }
 
 impl TxOp {
-    const fn scratch_bytes(&self) -> usize {
-        match self {
-            Self::Insert { copied, .. } => match copied {
-                Some(text) => text.len(),
-                None => 0,
-            },
-            Self::Delete { removed, .. } => removed.len(),
-        }
-    }
-
     fn rollback(&self, target: &mut String) {
         match self {
             Self::Insert {
@@ -539,14 +529,12 @@ impl<'a> Buffer<'a> {
         self.char_count = self.text.chars().count();
     }
 
-    fn try_record_op(&mut self, op: TxOp) -> bool {
-        let added = op.scratch_bytes();
+    fn reserve_tx_bytes(&mut self, added: usize) -> bool {
         if self.tx_bytes.saturating_add(added) > MAX_TX_SCRATCH_BYTES {
             self.rejected = true;
             return false;
         }
         self.tx_bytes = self.tx_bytes.saturating_add(added);
-        self.tx_ops.push(op);
         true
     }
 
@@ -871,15 +859,16 @@ impl TextBuffer for Buffer<'_> {
             return 0;
         }
         if count != 0 {
-            let copied = (text.len() <= MAX_RETAINED_UNDO_BYTES).then(|| text.to_owned());
-            let byte_idx = self.byte_index(index.0);
-            if !self.try_record_op(TxOp::Insert {
-                byte_idx,
-                byte_len: text.len(),
-                copied,
-            }) {
+            let retained = (text.len() <= MAX_RETAINED_UNDO_BYTES).then_some(text);
+            if !self.reserve_tx_bytes(retained.map_or(0, str::len)) {
                 return 0;
             }
+            let byte_idx = self.byte_index(index.0);
+            self.tx_ops.push(TxOp::Insert {
+                byte_idx,
+                byte_len: text.len(),
+                copied: retained.map(str::to_owned),
+            });
             self.text.insert_str(byte_idx, text);
             self.char_count = self.char_count.saturating_add(count);
         }
@@ -900,13 +889,13 @@ impl TextBuffer for Buffer<'_> {
         if byte_start >= byte_end {
             return;
         }
-        let removed = self.text[byte_start..byte_end].to_owned();
-        if !self.try_record_op(TxOp::Delete {
-            byte_idx: byte_start,
-            removed,
-        }) {
+        if !self.reserve_tx_bytes(byte_end - byte_start) {
             return;
         }
+        self.tx_ops.push(TxOp::Delete {
+            byte_idx: byte_start,
+            removed: self.text[byte_start..byte_end].to_owned(),
+        });
         self.text.drain(byte_start..byte_end);
         self.char_count = self.char_count.saturating_sub(end - start);
     }
@@ -915,13 +904,13 @@ impl TextBuffer for Buffer<'_> {
         if self.rejected || self.text.is_empty() {
             return;
         }
-        let removed = self.text.clone();
-        if !self.try_record_op(TxOp::Delete {
-            byte_idx: 0,
-            removed,
-        }) {
+        if !self.reserve_tx_bytes(self.text.len()) {
             return;
         }
+        self.tx_ops.push(TxOp::Delete {
+            byte_idx: 0,
+            removed: self.text.clone(),
+        });
         self.text.clear();
         self.char_count = 0;
     }
@@ -942,28 +931,27 @@ impl TextBuffer for Buffer<'_> {
         }
 
         let (prefix, old_mid_end, new_mid_end) = crate::context::utf8_diff_bounds(self.text, text);
-        if prefix < old_mid_end {
-            let removed = self.text[prefix..old_mid_end].to_owned();
-            if !self.try_record_op(TxOp::Delete {
-                byte_idx: prefix,
-                removed,
-            }) {
-                return;
-            }
+        let inserted = &text[prefix..new_mid_end];
+        let retained = (inserted.len() <= MAX_RETAINED_UNDO_BYTES).then_some(inserted);
+        // Rollback may replay only operations that reached the draft. Admit both
+        // inverse records before copying either side of this replacement.
+        if !self.reserve_tx_bytes(old_mid_end - prefix + retained.map_or(0, str::len)) {
+            return;
         }
-        if prefix < new_mid_end {
-            let inserted = &text[prefix..new_mid_end];
-            let copied = (inserted.len() <= MAX_RETAINED_UNDO_BYTES).then(|| inserted.to_owned());
-            if !self.try_record_op(TxOp::Insert {
+        if prefix < old_mid_end {
+            self.tx_ops.push(TxOp::Delete {
+                byte_idx: prefix,
+                removed: self.text[prefix..old_mid_end].to_owned(),
+            });
+        }
+        if !inserted.is_empty() {
+            self.tx_ops.push(TxOp::Insert {
                 byte_idx: prefix,
                 byte_len: inserted.len(),
-                copied,
-            }) {
-                return;
-            }
+                copied: retained.map(str::to_owned),
+            });
         }
-        self.text
-            .replace_range(prefix..old_mid_end, &text[prefix..new_mid_end]);
+        self.text.replace_range(prefix..old_mid_end, inserted);
         self.char_count = new_chars;
     }
 
@@ -1186,6 +1174,35 @@ mod tests {
             !buffer.has_tx_changes(),
             "Rejected replacement changed no bytes"
         );
+    }
+
+    #[test]
+    fn draft_replacement_admits_both_inverse_records_before_mutating() {
+        let ctx = egui::Context::default();
+        let limit = super::super::INPUT_LIMIT;
+        let original = "🌱".repeat(limit);
+        let remaining = MAX_TX_SCRATCH_BYTES - original.len();
+        for extra in [0, 1] {
+            let mut text = original.clone();
+            let id = egui::Id::unique(("replace-at-scratch-limit", extra));
+            let mut buffer = Buffer::new(&mut text, &ctx, id, limit);
+            buffer.delete_char_range(CharIndex(limit - 1)..CharIndex(limit));
+            let replacement = "x".repeat(remaining + extra);
+            buffer.replace_with(&replacement);
+            if extra == 0 {
+                assert!(!buffer.rejected);
+                assert_eq!(buffer.tx_bytes, MAX_TX_SCRATCH_BYTES);
+                assert_eq!(buffer.text.as_str(), replacement);
+            } else {
+                assert!(buffer.rejected);
+                assert_eq!(buffer.tx_ops.len(), 1);
+                assert_eq!(buffer.tx_bytes, "🌱".len());
+                assert_eq!(buffer.text.as_str(), &original[.."🌱".len() * (limit - 1)]);
+            }
+            buffer.rollback_tx();
+            assert_eq!(buffer.text.as_str(), original);
+            assert_eq!(buffer.char_count, limit);
+        }
     }
 
     #[test]
