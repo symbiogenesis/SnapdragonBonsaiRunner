@@ -2238,8 +2238,8 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
         }
     });
     let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
-    let rejected = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims).unwrap_err();
-    assert!(rejected.contains("expectedInputSha256"));
+    let rejected = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims);
+    assert!(matches!(rejected, Err(error) if error.contains("expectedInputSha256")));
     assert!(!candidate_path.exists());
 
     request["reallocateConfig"]["expectedInputSha256"] = json!(parent.sha256);

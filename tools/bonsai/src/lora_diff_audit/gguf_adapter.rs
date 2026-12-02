@@ -1421,7 +1421,7 @@ mod tests {
             }
             Ok(())
         });
-        assert_eq!(interrupted.unwrap_err(), "Metadata deadline expired.");
+        assert_eq!(interrupted, Err("Metadata deadline expired.".into()));
         assert_eq!(reader.position, 280);
         Ok(())
     }
@@ -1468,7 +1468,7 @@ mod tests {
             }
             Ok(())
         });
-        assert_eq!(interrupted.unwrap_err(), "Factor scan deadline expired.");
+        assert_eq!(interrupted, Err("Factor scan deadline expired.".into()));
         Ok(())
     }
 }
