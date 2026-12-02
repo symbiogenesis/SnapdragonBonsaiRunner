@@ -269,15 +269,27 @@ to the arm that produced them.
 > Design an inexpensive two-hour neighborhood skill exchange. Give it a memorable name, a schedule totaling exactly 120 minutes, three concrete skill examples, and a specific way for a shy newcomer to participate without speaking to the whole group. Use 120 to 180 words in the complete answer. Finish with one fenced code block tagged `schedule`. Include every timed activity there, one `MINUTES | ACTIVITY` row per activity, with positive whole minutes. Use no other code blocks.
 
 Score the exact UTF-8 final answers offline with the source-bound maintenance
-executable. The following request uses two completed UTF-8 captures.
+executable. The following request takes each arm's recorded user-message and
+final-answer files. Save each user message as UTF-8 without a BOM or added
+line ending. For the
+companion prompt above, copy the quote's source text after the leading
+`> `, including the literal backticks and ending at the final period.
 
 ```powershell
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 @{
     schemaVersion = 1
     task = 'timed-skill-exchange-v1'
-    baseline = @{ outcome = 'complete'; answer = $utf8.GetString([IO.File]::ReadAllBytes($baselineAnswer)) }
-    candidate = @{ outcome = 'complete'; answer = $utf8.GetString([IO.File]::ReadAllBytes($candidateAnswer)) }
+    baseline = @{
+        outcome = 'complete'
+        promptSha256 = (Get-FileHash -LiteralPath $baselinePrompt -Algorithm SHA256).Hash.ToLowerInvariant()
+        answer = $utf8.GetString([IO.File]::ReadAllBytes($baselineAnswer))
+    }
+    candidate = @{
+        outcome = 'complete'
+        promptSha256 = (Get-FileHash -LiteralPath $candidatePrompt -Algorithm SHA256).Hash.ToLowerInvariant()
+        answer = $utf8.GetString([IO.File]::ReadAllBytes($candidateAnswer))
+    }
 } | ConvertTo-Json -Depth 4 -Compress | & $bonsai creative-review --request -
 ```
 
