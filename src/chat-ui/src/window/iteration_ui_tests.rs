@@ -1,6 +1,9 @@
 //! Message menus dispatch explicit actions through the real native widgets.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable as _},
+};
 
 struct Fixture {
     app: State,
@@ -678,6 +681,7 @@ fn branch_comparison_cannot_replace_draft_updated_after_capture() {
     chat.run();
     assert!(
         chat.get_by_role_and_label(egui::Role::Button, "Use left in draft")
+            .accesskit_node()
             .is_disabled()
     );
     let generation = chat
@@ -729,6 +733,7 @@ fn branch_comparison_rejects_a_replaced_committed_prefix() {
     assert!(
         !chat
             .get_by_role_and_label(egui::Role::Button, "Branch with left draft")
+            .accesskit_node()
             .is_disabled()
     );
 
@@ -737,6 +742,7 @@ fn branch_comparison_rejects_a_replaced_committed_prefix() {
     chat.run();
     assert!(
         chat.get_by_role_and_label(egui::Role::Button, "Branch with left draft")
+            .accesskit_node()
             .is_disabled()
     );
     let generation = chat
