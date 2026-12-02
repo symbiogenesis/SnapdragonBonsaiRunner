@@ -90,7 +90,7 @@ preserves those launcher bytes, so the portable executable carries the same icon
 without modifying its verified prefix after packaging.
 
 ```powershell
-./scripts/release/Build-WindowsExecutable.ps1 -PackageDirectory C:\BonsaiPackages\0.3.0 -ManifestSha256 REPLACE_WITH_THE_REVIEWED_64_HEX_DIGEST -OutputPath C:\BonsaiPackages\SnapdragonBonsaiRunner.exe
+./scripts/Build-WindowsExecutable.ps1 -PackageDirectory C:\BonsaiPackages\0.3.0 -ManifestSha256 REPLACE_WITH_THE_REVIEWED_64_HEX_DIGEST -OutputPath C:\BonsaiPackages\SnapdragonBonsaiRunner.exe
 ```
 
 The helper invokes the trusted package's maintenance binary with this request:

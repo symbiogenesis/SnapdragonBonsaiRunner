@@ -53,49 +53,36 @@ param(
     [switch]$ForceBuild,
     [string]$DataDirectory,
     [string]$ToolPath = $env:BONSAI_TOOLS_PATH,
-    [string]$AsrPath
+    [string]$AsrPath,
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$ExtraArguments
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-
-if ($PublisherEngine) {
-    throw 'Swift Bonsai 2 publisher-engine launch has been retired. Use the native Bonsai 2.5 launch or a verified previous release.'
-}
 
 $exitCode = 0
 $savedPath = [Environment]::GetEnvironmentVariable('PATH')
 try {
     $repoRoot = Split-Path -LiteralPath $PSScriptRoot
 
-    $cargoPath = $null
-    $cargoCommand = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cargoCommand) {
-        $cargoPath = $cargoCommand.Source
-    } else {
-        $cargoCandidates = @()
-        if ($env:CARGO_HOME) {
-            $cargoCandidates += Join-Path $env:CARGO_HOME 'bin/cargo.exe'
-        }
-        if ($env:USERPROFILE) {
-            $cargoCandidates += Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'
-        }
+    $cargoPath = (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+    if (-not $cargoPath) {
+        $cargoCandidates = @(
+            if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin/cargo.exe' }
+            if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe' }
+        )
         foreach ($candidate in $cargoCandidates) {
             if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                 $cargoPath = $candidate
                 $cargoDirectory = Split-Path -LiteralPath $cargoPath
-                $env:PATH = if ($env:PATH) {
-                    $cargoDirectory + [IO.Path]::PathSeparator + $env:PATH
-                } else {
-                    $cargoDirectory
-                }
+                $env:PATH = if ($env:PATH) { "$cargoDirectory$([IO.Path]::PathSeparator)$env:PATH" } else { $cargoDirectory }
                 break
             }
         }
     }
 
-    $explicitTool = -not [string]::IsNullOrWhiteSpace($ToolPath)
-    if ($explicitTool) {
+    if (-not [string]::IsNullOrWhiteSpace($ToolPath)) {
         $ToolPath = $ToolPath.Trim()
         if (-not (Test-Path -LiteralPath $ToolPath -PathType Leaf)) {
             throw "The selected bonsai-tools executable was not found at '$ToolPath'. Correct -ToolPath or BONSAI_TOOLS_PATH, or remove the override to build and launch automatically."
@@ -116,45 +103,45 @@ try {
                 Write-Host 'Building bonsai-tools (first-time setup; subsequent runs reuse this build)...'
             }
 
-            $savedChecksum = [Environment]::GetEnvironmentVariable('CARGO_UNSTABLE_CHECKSUM_FRESHNESS')
-            $savedFingerprint = [Environment]::GetEnvironmentVariable('CARGO_BUILD_FINGERPRINT')
-            $savedToolchain = [Environment]::GetEnvironmentVariable('RUSTUP_TOOLCHAIN')
+            $savedEnv = @{
+                CARGO_UNSTABLE_CHECKSUM_FRESHNESS = [Environment]::GetEnvironmentVariable('CARGO_UNSTABLE_CHECKSUM_FRESHNESS')
+                CARGO_BUILD_FINGERPRINT           = [Environment]::GetEnvironmentVariable('CARGO_BUILD_FINGERPRINT')
+                RUSTUP_TOOLCHAIN                  = [Environment]::GetEnvironmentVariable('RUSTUP_TOOLCHAIN')
+            }
             $pushedLocation = $false
-            $buildExitCode = 0
+            $buildExitCode = 1
             try {
                 Push-Location -LiteralPath $repoRoot
                 $pushedLocation = $true
-                [Environment]::SetEnvironmentVariable('CARGO_UNSTABLE_CHECKSUM_FRESHNESS', 'true')
-                [Environment]::SetEnvironmentVariable('CARGO_BUILD_FINGERPRINT', 'content')
+                $env:CARGO_UNSTABLE_CHECKSUM_FRESHNESS = 'true'
+                $env:CARGO_BUILD_FINGERPRINT = 'content'
                 [Environment]::SetEnvironmentVariable('RUSTUP_TOOLCHAIN', [NullString]::Value)
 
                 & $cargoPath build --locked --release --target aarch64-pc-windows-msvc --manifest-path (Join-Path $repoRoot 'Cargo.toml') --package bonsai-tools --bin bonsai-tools --target-dir $maintenanceTarget
-                $buildExitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+                if ($null -ne $LASTEXITCODE) { $buildExitCode = $LASTEXITCODE }
             } finally {
                 if ($pushedLocation) { Pop-Location }
-                [Environment]::SetEnvironmentVariable('CARGO_UNSTABLE_CHECKSUM_FRESHNESS', $(if ($null -eq $savedChecksum) { [NullString]::Value } else { $savedChecksum }))
-                [Environment]::SetEnvironmentVariable('CARGO_BUILD_FINGERPRINT', $(if ($null -eq $savedFingerprint) { [NullString]::Value } else { $savedFingerprint }))
-                [Environment]::SetEnvironmentVariable('RUSTUP_TOOLCHAIN', $(if ($null -eq $savedToolchain) { [NullString]::Value } else { $savedToolchain }))
+                foreach ($entry in $savedEnv.GetEnumerator()) {
+                    [Environment]::SetEnvironmentVariable($entry.Key, $(if ($null -eq $entry.Value) { [NullString]::Value } else { $entry.Value }))
+                }
             }
 
             if ($buildExitCode -ne 0) {
                 if ($hadCachedTool) {
-                    throw "Failed to build bonsai-tools (exit code $buildExitCode). If Swift Bonsai 2 is currently running, close it before rebuilding, or pass -ToolPath to use an existing executable."
+                    throw "Failed to build bonsai-tools (exit code $buildExitCode). If Snapdragon Bonsai is currently running, close it before rebuilding, or pass -ToolPath to use an existing executable."
                 }
                 throw "Failed to build bonsai-tools (exit code $buildExitCode). See docs/development-guide.md#native-chat-app for setup instructions."
             }
 
             $ToolPath = $defaultTool
             if (-not $hadCachedTool) {
-                Write-Host 'Starting Swift Bonsai 2 (first launch also builds the native UI and broker before opening the window)...'
+                Write-Host 'Starting Snapdragon Bonsai (first launch also builds the native UI and broker before opening the window)...'
             }
         } else {
             if ($env:LOCALAPPDATA) {
                 foreach ($relative in @(
                     'SnapdragonBonsai/build/maintenance/aarch64-pc-windows-msvc/release/bonsai-tools.exe',
-                    'SnapdragonBonsai/build/maintenance/release/bonsai-tools.exe',
-                    'SwiftBonsai2/build/maintenance/aarch64-pc-windows-msvc/release/bonsai-tools.exe',
-                    'SwiftBonsai2/build/maintenance/release/bonsai-tools.exe'
+                    'SnapdragonBonsai/build/maintenance/release/bonsai-tools.exe'
                 )) {
                     $cachedTool = Join-Path $env:LOCALAPPDATA $relative
                     if (Test-Path -LiteralPath $cachedTool -PathType Leaf) {
@@ -164,8 +151,7 @@ try {
                 }
             }
             if (-not $ToolPath) {
-                $command = Get-Command bonsai-tools.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ($command) { $ToolPath = $command.Source }
+                $ToolPath = (Get-Command bonsai-tools.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
             }
             if (-not $ToolPath -or -not (Test-Path -LiteralPath $ToolPath -PathType Leaf)) {
                 throw 'Could not find a prebuilt bonsai-tools.exe or a Rust toolchain (cargo.exe) to build it. Install Rustup (https://rustup.rs) or supply a prebuilt executable with -ToolPath or BONSAI_TOOLS_PATH. See docs/development-guide.md#native-chat-app.'
@@ -173,62 +159,38 @@ try {
         }
     }
 
-    if (-not $ToolPath -or -not (Test-Path -LiteralPath $ToolPath -PathType Leaf)) {
-        throw 'Could not locate a prebuilt or newly built bonsai-tools executable.'
-    }
     $resolvedTool = Resolve-Path -LiteralPath $ToolPath
     if ($resolvedTool.Provider.Name -cne 'FileSystem' -or [IO.Path]::GetExtension($resolvedTool.ProviderPath) -ine '.exe') {
         throw 'The native launcher must be a filesystem executable (.exe).'
     }
     $ToolPath = $resolvedTool.ProviderPath
 
-    $launchArguments = @('chat', '--repository-root', $repoRoot)
-    if ($DataDirectory) { $launchArguments += @('--data-directory', $DataDirectory) }
-    if ($AsrPath) { $launchArguments += @('--asr-path', $AsrPath) }
-    if ($ForceBuild) { $launchArguments += '--force-build' }
-    if ($NativeEngine) { $launchArguments += '--native-engine' }
-    if ($RequireBrokerPipe) { $launchArguments += '--require-broker-pipe' }
-    if ($PSBoundParameters.ContainsKey('NativeRowWorkers')) {
-        $launchArguments += @('--native-row-workers', [string]$NativeRowWorkers)
-    }
-    if ($Bonsai25) { $launchArguments += @('--bonsai-2-5', $Bonsai25.ToLowerInvariant()) }
-    if ($DaisyRoseLora) { $launchArguments += @('--daisyrose-lora', $DaisyRoseLora) }
-    if ($NoDaisyRoseLora) { $launchArguments += '--no-daisyrose-lora' }
-    if ($ResidualDirection) { $launchArguments += @('--residual-direction', $ResidualDirection) }
-    if ($NoResidualDirection) { $launchArguments += '--no-residual-direction' }
-    if ($GraphicsBackend) { $launchArguments += @('--graphics-backend', $GraphicsBackend.ToLowerInvariant()) }
-    $suffixSpec = $SpecType -and ($SpecType.ToLowerInvariant() -eq 'suffix')
-    $effectivePromptReuse = if ($PSBoundParameters.ContainsKey('PromptReuse')) {
-        $PromptReuse.ToLowerInvariant()
-    } elseif (-not $suffixSpec) {
-        'prompt-end-and-latest'
-    } else {
-        $null
-    }
-    if ($effectivePromptReuse) { $launchArguments += @('--prompt-reuse', $effectivePromptReuse) }
-    if ($PSBoundParameters.ContainsKey('PromptReuseCheckpoints')) {
-        $launchArguments += @('--prompt-reuse-checkpoints', [string]$PromptReuseCheckpoints)
-    }
-    if ($PSBoundParameters.ContainsKey('PromptReuseCheckpointBytes')) {
-        $launchArguments += @('--prompt-reuse-checkpoint-bytes', [string]$PromptReuseCheckpointBytes)
-    }
-    if ($KvCache) { $launchArguments += @('--kv-cache', $KvCache.ToLowerInvariant()) }
-    if ($PSBoundParameters.ContainsKey('CpuPrefillTokens')) {
-        $launchArguments += @('--cpu-prefill-tokens', [string]$CpuPrefillTokens)
-    } elseif (-not $suffixSpec) {
-        $launchArguments += @('--cpu-prefill-tokens', '16')
-    }
-    if ($CpuPrefillGdn) {
-        $launchArguments += @('--cpu-prefill-gdn', $CpuPrefillGdn.ToLowerInvariant())
-    } elseif (-not $suffixSpec) {
-        $launchArguments += @('--cpu-prefill-gdn', 'wy-f32')
-    }
-    if ($SpecType) { $launchArguments += @('--spec-type', $SpecType.ToLowerInvariant()) }
-    if ($PSBoundParameters.ContainsKey('DraftMax')) {
-        $launchArguments += @('--draft-max', [string]$DraftMax)
-    }
-    if ($CpuFamily) { $launchArguments += @('--cpu-family', $CpuFamily.ToLowerInvariant()) }
-    if ($Placement) { $launchArguments += @('--placement', $Placement.ToLowerInvariant()) }
+    $launchArguments = [Collections.Generic.List[string]]@('chat', '--repository-root', $repoRoot)
+    if ($DataDirectory) { $launchArguments.AddRange([string[]]@('--data-directory', $DataDirectory)) }
+    if ($AsrPath) { $launchArguments.AddRange([string[]]@('--asr-path', $AsrPath)) }
+    if ($ForceBuild) { $launchArguments.Add('--force-build') }
+    if ($NativeEngine) { $launchArguments.Add('--native-engine') }
+    if ($PublisherEngine) { $launchArguments.Add('--publisher-engine') }
+    if ($RequireBrokerPipe) { $launchArguments.Add('--require-broker-pipe') }
+    if ($PSBoundParameters.ContainsKey('NativeRowWorkers')) { $launchArguments.AddRange([string[]]@('--native-row-workers', [string]$NativeRowWorkers)) }
+    if ($Bonsai25) { $launchArguments.AddRange([string[]]@('--bonsai-2-5', $Bonsai25.ToLowerInvariant())) }
+    if ($DaisyRoseLora) { $launchArguments.AddRange([string[]]@('--daisyrose-lora', $DaisyRoseLora)) }
+    if ($NoDaisyRoseLora) { $launchArguments.Add('--no-daisyrose-lora') }
+    if ($ResidualDirection) { $launchArguments.AddRange([string[]]@('--residual-direction', $ResidualDirection)) }
+    if ($NoResidualDirection) { $launchArguments.Add('--no-residual-direction') }
+    if ($GraphicsBackend) { $launchArguments.AddRange([string[]]@('--graphics-backend', $GraphicsBackend.ToLowerInvariant())) }
+    if ($PSBoundParameters.ContainsKey('PromptReuse')) { $launchArguments.AddRange([string[]]@('--prompt-reuse', $PromptReuse.ToLowerInvariant())) }
+    if ($PSBoundParameters.ContainsKey('PromptReuseCheckpoints')) { $launchArguments.AddRange([string[]]@('--prompt-reuse-checkpoints', [string]$PromptReuseCheckpoints)) }
+    if ($PSBoundParameters.ContainsKey('PromptReuseCheckpointBytes')) { $launchArguments.AddRange([string[]]@('--prompt-reuse-checkpoint-bytes', [string]$PromptReuseCheckpointBytes)) }
+    if ($KvCache) { $launchArguments.AddRange([string[]]@('--kv-cache', $KvCache.ToLowerInvariant())) }
+    if ($PSBoundParameters.ContainsKey('CpuPrefillTokens')) { $launchArguments.AddRange([string[]]@('--cpu-prefill-tokens', [string]$CpuPrefillTokens)) }
+    if ($CpuPrefillGdn) { $launchArguments.AddRange([string[]]@('--cpu-prefill-gdn', $CpuPrefillGdn.ToLowerInvariant())) }
+    if ($SpecType) { $launchArguments.AddRange([string[]]@('--spec-type', $SpecType.ToLowerInvariant())) }
+    if ($PSBoundParameters.ContainsKey('DraftMax')) { $launchArguments.AddRange([string[]]@('--draft-max', [string]$DraftMax)) }
+    if ($CpuFamily) { $launchArguments.AddRange([string[]]@('--cpu-family', $CpuFamily.ToLowerInvariant())) }
+    if ($Placement) { $launchArguments.AddRange([string[]]@('--placement', $Placement.ToLowerInvariant())) }
+    if ($ExtraArguments) { $launchArguments.AddRange($ExtraArguments) }
+
     & $ToolPath @launchArguments
     $exitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 }
 } finally {

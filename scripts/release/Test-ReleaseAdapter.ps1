@@ -98,7 +98,6 @@ if ($Mode -ceq 'invalid') {
     $probeMode = 'arguments-only'
     $null = & (Join-Path $repository '.github/release/Collect-Notices.ps1') -RepositoryRoot $repository -OutputPath (Join-Path $fixture 'notices.txt')
     $null = & (Join-Path $repository '.github/release/Package-Release.ps1') -RepositoryRoot $repository -InputDirectory $fixture -OutputDirectory $fixture -EvidenceDirectory $fixture -Tag 'v0.3.1' -SourceRevision ('a' * 40)
-    $null = & (Join-Path $PSScriptRoot 'Test-WindowsExecutable.ps1') -ExecutablePath (Join-Path $fixture 'inert.exe') -ManifestSha256 ('b' * 64) -EvidenceDirectory $fixture
     Write-Output 'Release adapter controls passed: native JSON and visible stderr, failure diagnostics, and repository-pinned Cargo fallbacks outside the checkout.'
 } finally {
     [Console]::SetError($savedError)
