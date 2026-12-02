@@ -126,6 +126,14 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   reference and output hashes, edit settings, retained target shapes and
   ranks, configured gains and factor payload bytes. Carry its
   `trainingPromptSha256s` into DR-G2 capture with the other split exclusions.
+- `"verify-edit-replay"` verifies a frozen W2 candidate offline. Supply
+  `baseModel: "bonsai-2.5-pq2"`, the original DaisyRose GGUF at `adapterPath`,
+  the original `editConfig` including any reference paths, and `editReplay`
+  with `candidatePath`, `candidateBytes` and `candidateSha256` from the reviewed
+  edit. Omit `source` and `outputPath`. The native tool verifies the original
+  against its compiled lock, hashes the replayed canonical serialization,
+  verifies the candidate file and emits an `exact-edit-replayed` receipt.
+  The target inventory, envelope, alpha and factor dtype must match the original.
 - `"reallocate-ranks"`: performs equal-byte KL-gap and Softmax-Fisher exact
   multiple-choice knapsack variable-rank reallocation (`reallocateConfig`:
   `expectedInputSha256`, `preserveUnmeasured`,

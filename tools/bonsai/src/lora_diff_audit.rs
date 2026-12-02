@@ -51,6 +51,7 @@ enum Operation {
     VerifyAdapter,
     MergeAdapters,
     EditAdapter,
+    VerifyEditReplay,
     ReallocateRanks,
     FoldPatch,
     RealignFactors,
@@ -268,6 +269,8 @@ struct Request {
     #[serde(default)]
     edit_config: Option<transform::EditAdapterConfig>,
     #[serde(default)]
+    edit_replay: Option<transform::EditReplay>,
+    #[serde(default)]
     reallocate_config: Option<reallocate::ReallocateRanksConfig>,
     #[serde(default)]
     fold_patch_config: Option<activation_edit::FoldPatchConfig>,
@@ -345,6 +348,7 @@ fn effective_envelope(request: &Request) -> crate::Result<TargetEnvelope> {
         | Operation::VerifyAdapter
         | Operation::MergeAdapters
         | Operation::EditAdapter
+        | Operation::VerifyEditReplay
         | Operation::ReallocateRanks
         | Operation::FoldPatch
         | Operation::RealignFactors
@@ -395,8 +399,15 @@ fn validate_request(request: &Request) -> crate::Result<()> {
     if request.operation != Operation::MergeAdapters && request.input_paths.is_some() {
         return Err("inputPaths is only supported for merge-adapters.".into());
     }
-    if request.operation != Operation::EditAdapter && request.edit_config.is_some() {
-        return Err("editConfig is only supported for edit-adapter.".into());
+    if !matches!(
+        request.operation,
+        Operation::EditAdapter | Operation::VerifyEditReplay
+    ) && request.edit_config.is_some()
+    {
+        return Err("editConfig is only supported for edit-adapter and verify-edit-replay.".into());
+    }
+    if request.operation != Operation::VerifyEditReplay && request.edit_replay.is_some() {
+        return Err("editReplay is only supported for verify-edit-replay.".into());
     }
     if request.operation != Operation::ReallocateRanks && request.reallocate_config.is_some() {
         return Err("reallocateConfig is only supported for reallocate-ranks.".into());
@@ -409,14 +420,20 @@ fn validate_request(request: &Request) -> crate::Result<()> {
     }
     if request.operation != Operation::GenerateLock
         && (request.lock_source.is_some()
-            || request.base_model.is_some()
             || request.default_enabled
             || request.default_scale_tenths.is_some())
     {
         return Err(
-            "lockSource, baseModel, defaultEnabled, and defaultScaleTenths are only supported for generate-lock."
+            "lockSource, defaultEnabled, and defaultScaleTenths are only supported for generate-lock."
                 .into(),
         );
+    }
+    if !matches!(
+        request.operation,
+        Operation::GenerateLock | Operation::VerifyEditReplay
+    ) && request.base_model.is_some()
+    {
+        return Err("baseModel is only supported for generate-lock and verify-edit-replay.".into());
     }
     if !matches!(
         request.operation,
@@ -513,6 +530,7 @@ fn validate_request(request: &Request) -> crate::Result<()> {
             transform::validate_edit_config(config)?;
             return Ok(());
         }
+        Operation::VerifyEditReplay => return transform::validate_edit_replay(request),
         Operation::ReallocateRanks => {
             if request.source.is_some() {
                 return Err("reallocate-ranks does not accept a model diff source.".into());
@@ -870,6 +888,7 @@ fn validate_request(request: &Request) -> crate::Result<()> {
         Operation::VerifyAdapter
         | Operation::MergeAdapters
         | Operation::EditAdapter
+        | Operation::VerifyEditReplay
         | Operation::ReallocateRanks
         | Operation::FoldPatch
         | Operation::RealignFactors
@@ -2743,6 +2762,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Operation::VerifyAdapter => run_verify_adapter(&parsed),
         Operation::MergeAdapters => transform::run_merge_adapters(&parsed),
         Operation::EditAdapter => transform::run_edit_adapter(&parsed),
+        Operation::VerifyEditReplay => transform::run_edit_replay(&parsed),
         Operation::ReallocateRanks => reallocate::run_reallocate_ranks(&parsed),
         Operation::FoldPatch => activation_edit::run_fold_patch(&parsed),
         Operation::RealignFactors => activation_edit::run_realign_factors(&parsed),

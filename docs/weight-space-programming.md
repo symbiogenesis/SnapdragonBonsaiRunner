@@ -108,7 +108,7 @@ metadata, target inventory and surviving coefficient bits remain unchanged.
 The candidate is a separate GGUF; its original dense disk layout and byte count
 are unchanged. The approved file and application defaults remain untouched.
 
-An explicit experimental Prism loader can store profitable zero-pruned A factors
+The historical Orca experimental Prism loader stored profitable zero-pruned A factors
 as F32 values plus U16 indices, releasing their dense copies. At 50% retained
 coefficients this reduces linear A payload by 25%; container overhead, embedding,
 shared B, packed base and state remain separate. Sparse execution accumulates
@@ -122,7 +122,7 @@ complete factual answers and process/power observations. A four-fact smoke is
 a rejection screen, not held-out broad accuracy or preservation of the adapter's
 intended behavior. Pruning/refitting on representative activations and independent
 complete-answer evaluation remain necessary before promotion. The sparse loader
-is source-only and is not exposed through the released application.
+ran through a source-only profile.
 
 The [first direct-weight candidate](evidence/lora-weight-edit.md) retained half
 of the linear A coefficients and saved 1.4375 MiB of native factor payload.
@@ -240,10 +240,10 @@ candidate-specific decision belong to W5.
 
 ### Comparison and retention
 
-For the secondary compression work, the following controls separate pruning from
-sparse execution. Dense execution
-of an edited candidate requires additional explicit research loader/helper
-support; the current edited session loader always selects sparse execution.
+The active Bonsai 2.5 CPU comparison uses three controls. Prism removed the
+historical Orca rank-one loaders in `ccec6dc`. Bonsai 2.5 needs a research helper
+that selects dense or sparse multi-rank execution explicitly. The current
+multi-rank adapter supports dense F16/F32 factors.
 
 | Control | Adapter weights | A reduction |
 | --- | --- | --- |
@@ -251,14 +251,25 @@ support; the current edited session loader always selects sparse execution.
 | Edited dense | Frozen candidate bytes | Same dense profile |
 | Edited sparse | The same frozen candidate bytes | Named sparse profile |
 
+The `verify-edit-replay` operation in
+[`bonsai-tools lora-diff-audit`](../tools/bonsai/README.md#command-boundary)
+binds the frozen candidate to the compiled Bonsai 2.5 PQ2 and DaisyRose locks.
+It requires exact original bytes and the original `editConfig`, reruns the
+algebraic edit and matches the canonical serialized result against the supplied
+candidate length and SHA-256. It independently reads the frozen candidate and
+checks its exact bytes, GGUF structure and target envelope. Its path-free receipt
+records both digests, the base digest, the recipe and any reference digests.
+The operation writes no files and checks that the two adapters share the target
+inventory, envelope, alpha and factor dtype. Model intake and the three-arm
+evaluator remain separate acceptance work.
+
 Use identical base, adapter scale, alpha, tokenizer/template, sampler, cache,
-context, workers and prompts. Compare original/edited dense for weight effects,
-and edited dense/sparse for execution effects. Distinct graph identities and
-predeclared independent numerical tolerances are required; sparse F64 and dense
-NEON reductions are not assumed bit-identical. These numerical comparisons use
-the same edited weights; original versus edited answers measure the intended
-weight change, not numerical parity. Verify final correction vectors,
-logits and complete transactional state on the selected actual-model paths.
+context, workers and prompts. Compare original/edited dense for weight effects
+and edited dense/sparse for execution effects. Bind distinct graph identities and
+predeclare independent numerical tolerances for the chosen sparse and dense
+reductions. Use the same edited weights for numerical comparisons. Verify final
+correction vectors, logits and complete transactional state on the selected
+actual-model paths.
 New profiles cannot inherit another profile's checkpoint or backend acceptance.
 
 Refitting preserves `s * B * (A^T h)` on representative activations unless an
