@@ -287,6 +287,8 @@ struct Request {
     #[serde(default)]
     default_scale_tenths: Option<u8>,
     #[serde(default)]
+    promotion_review: Option<readiness::DrG2PromotionReview>,
+    #[serde(default)]
     evidence_path: Option<PathBuf>,
     #[serde(default)]
     screen_config: Option<readiness::DrG2PlanConfig>,
@@ -421,10 +423,11 @@ fn validate_request(request: &Request) -> crate::Result<()> {
     if request.operation != Operation::GenerateLock
         && (request.lock_source.is_some()
             || request.default_enabled
-            || request.default_scale_tenths.is_some())
+            || request.default_scale_tenths.is_some()
+            || request.promotion_review.is_some())
     {
         return Err(
-            "lockSource, defaultEnabled, and defaultScaleTenths are only supported for generate-lock."
+            "lockSource, defaultEnabled, defaultScaleTenths, and promotionReview are only supported for generate-lock."
                 .into(),
         );
     }
@@ -633,6 +636,15 @@ fn validate_request(request: &Request) -> crate::Result<()> {
             validate_output_path(output)?;
             if request.lock_source.is_none() {
                 return Err("generate-lock requires lockSource provenance.".into());
+            }
+            if request.default_enabled != request.promotion_review.is_some() {
+                return Err(
+                    "generate-lock requires promotionReview exactly when defaultEnabled is true."
+                        .into(),
+                );
+            }
+            if let Some(review) = &request.promotion_review {
+                review.validate_request()?;
             }
             return Ok(());
         }

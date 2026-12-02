@@ -144,6 +144,118 @@ struct DrG2ReviewInputPins {
     review_sha256: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DrG2PromotionReview {
+    scored_evidence_path: std::path::PathBuf,
+    apply_receipt_path: std::path::PathBuf,
+    apply_receipt_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrG2AppliedReviewReceipt {
+    schema_version: u32,
+    operation: String,
+    status: String,
+    input_pins_verified: bool,
+    private_blind_salt_used: bool,
+    evidence_sha256: String,
+    blind_key_sha256: String,
+    review_sha256: String,
+    updated_evidence_sha256: String,
+    dr_g2_passed: bool,
+    scoring: Value,
+}
+
+impl DrG2PromotionReview {
+    pub(super) fn validate_request(&self) -> crate::Result<()> {
+        bonsai_artifacts::validate_external_path(&self.scored_evidence_path)
+            .map_err(|error| error.to_string())?;
+        bonsai_artifacts::validate_external_path(&self.apply_receipt_path)
+            .map_err(|error| error.to_string())?;
+        if !crate::identity::is_lower_hex(&self.apply_receipt_sha256, 64) {
+            return Err("promotionReview.applyReceiptSha256 must be lowercase 64-hex.".into());
+        }
+        Ok(())
+    }
+
+    fn verify(
+        &self,
+        base_profile: BaseModelProfile,
+        lock: &bonsai_cpu_policy::DaisyRoseLoraLock,
+    ) -> crate::Result<Value> {
+        let receipt_bytes = crate::bounded_input::read_regular_file(
+            &self.apply_receipt_path,
+            MAX_DR_G2_EVIDENCE_BYTES,
+            "DR-G2 review application receipt exceeds 16 MiB.",
+        )?;
+        let receipt_sha256 = crate::identity::sha256(&receipt_bytes);
+        verify_dr_g2_digest(
+            "promotion review application receipt",
+            &receipt_sha256,
+            &self.apply_receipt_sha256,
+        )?;
+        let receipt: DrG2AppliedReviewReceipt =
+            serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&receipt_bytes))
+                .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        if receipt.schema_version != 1
+            || receipt.operation != "dr-g2-apply-reviews"
+            || receipt.status != "reviews-applied"
+            || !receipt.input_pins_verified
+            || !receipt.private_blind_salt_used
+            || !receipt.dr_g2_passed
+            || ![
+                &receipt.evidence_sha256,
+                &receipt.blind_key_sha256,
+                &receipt.review_sha256,
+            ]
+            .into_iter()
+            .all(|digest| crate::identity::is_lower_hex(digest, 64))
+        {
+            return Err("DR-G2 promotion requires a passing review application receipt with verified input pins and a private 32-byte blind salt.".into());
+        }
+
+        let (evidence, evidence_sha256) =
+            read_dr_g2_evidence_with_sha256(&self.scored_evidence_path)?;
+        verify_dr_g2_digest(
+            "promotion scored evidence",
+            &evidence_sha256,
+            &receipt.updated_evidence_sha256,
+        )?;
+        let scale_tenths = lock
+            .default_scale_tenths
+            .ok_or("Missing lock default scale.")?;
+        let scale = f64::from(scale_tenths) / 10.0;
+        if evidence.base_model.unwrap_or(BaseModelProfile::SwiftPq2) != base_profile
+            || evidence.base_model_sha256 != lock.base_model_sha256
+            || (base_profile.is_bonsai25() && evidence.orca_adapter_sha256.is_some())
+            || evidence.vision_primary
+            || evidence.candidate_adapter_sha256 != lock.sha256
+            || evidence.candidate_max_rank != Some(lock.max_rank)
+            || evidence.candidate_target_count != Some(lock.target_count)
+            || evidence.selected_scale.to_bits() != scale.to_bits()
+        {
+            return Err("DR-G2 promotion evidence does not match the lock's base, baseline, text quality objective, adapter, rank, target count or scale.".into());
+        }
+        let scoring = score_dr_g2_evidence(&evidence)?;
+        if scoring["drG2Passed"] != true
+            || scoring["contractScope"] != "candidate-bound"
+            || scoring["drG2Passed"] != receipt.scoring["drG2Passed"]
+            || scoring["contractScope"] != receipt.scoring["contractScope"]
+            || scoring["contractSha256"] != receipt.scoring["contractSha256"]
+            || scoring["candidateAdapterSha256"] != receipt.scoring["candidateAdapterSha256"]
+        {
+            return Err("DR-G2 promotion score replay must pass and match the candidate-bound review application receipt.".into());
+        }
+        Ok(json!({
+            "applyReceiptSha256": receipt_sha256,
+            "scoredEvidenceSha256": evidence_sha256,
+            "contractSha256": evidence.contract_sha256,
+        }))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ThinkingOnArm {
@@ -658,18 +770,31 @@ pub(super) fn run_generate_lock(request: &Request) -> crate::Result<Value> {
         }
     };
 
+    let promotion_review = request
+        .promotion_review
+        .as_ref()
+        .map(|review| review.verify(base_profile, &lock))
+        .transpose()?;
     let lock_sha256 = crate::identity::sha256(&lock_bytes);
     crate::bounded_input::write_new_synced(output_path, &lock_bytes)?;
 
-    Ok(json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "generate-lock",
         "status": "candidate-lock-written",
         "lock": lock,
         "lockSha256": lock_sha256,
         "verification": verification,
-        "qualification": "artifact-and-lock-integrity-only; DR-G2, Prism repin, CI and device qualification remain separate",
-    }))
+        "qualification": if promotion_review.is_some() {
+            "artifact, lock and pinned DR-G2 score verified; Prism repin, CI and device qualification remain separate"
+        } else {
+            "artifact-and-lock-integrity-only; DR-G2, Prism repin, CI and device qualification remain separate"
+        },
+    });
+    if let Some(review) = promotion_review {
+        receipt["promotionReview"] = review;
+    }
+    Ok(receipt)
 }
 
 pub(super) fn validate_scale_grid(grid: &[f64]) -> crate::Result<()> {
@@ -1203,7 +1328,8 @@ pub(super) fn read_dr_g2_evidence_with_sha256(
     Ok((evidence, sha256))
 }
 
-pub(super) fn read_dr_g2_evidence(path: &Path) -> crate::Result<DrG2Evidence> {
+#[cfg(test)]
+fn read_dr_g2_evidence(path: &Path) -> crate::Result<DrG2Evidence> {
     read_dr_g2_evidence_with_sha256(path).map(|(evidence, _)| evidence)
 }
 
@@ -1724,8 +1850,9 @@ pub(super) fn run_dr_g2_score(request: &Request) -> crate::Result<Value> {
         .evidence_path
         .as_ref()
         .ok_or("dr-g2-score requires evidencePath.")?;
-    let evidence = read_dr_g2_evidence(evidence_path)?;
-    let receipt = score_dr_g2_evidence(&evidence)?;
+    let (evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
+    let mut receipt = score_dr_g2_evidence(&evidence)?;
+    receipt["evidenceSha256"] = json!(evidence_sha256);
     if let Some(output) = &request.output_path {
         crate::bounded_input::write_pretty_json_new(output, &receipt)?;
     }
@@ -2599,6 +2726,8 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         "status": "reviews-applied",
         "promptCount": expected_total,
         "inputPinsVerified": config.input_pins.is_some(),
+        "privateBlindSaltUsed": key_file.blind_salt.as_deref()
+            .is_some_and(|salt| crate::identity::is_lower_hex(salt, 64)),
         "evidenceSha256": evidence_sha256,
         "blindKeySha256": blind_key_sha256,
         "reviewSha256": review_sha256,
@@ -2611,16 +2740,93 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use serde_json::{Value, json};
 
     use super::super::run;
+    use super::super::{ExportDtype, gguf_adapter};
     use super::{
         BaseModelProfile, DrG2Evidence, ScoredAnswerCompletion, ScoredAnswerStatus,
         read_dr_g2_evidence, read_dr_g2_evidence_with_sha256, score_dr_g2_evidence,
         validate_evidence_header,
     };
     use crate::bounded_input::ScratchDir;
+
+    fn verify_reviewed_lock_generation(
+        scratch: &ScratchDir,
+        adapter: &Path,
+        scored_evidence: &Path,
+        applied: &Value,
+    ) -> crate::Result<()> {
+        let apply_receipt_path = scratch.join("apply-receipt.json");
+        let receipt_bytes = crate::bounded_input::pretty_json_bytes(applied)?;
+        crate::bounded_input::write_new_synced(&apply_receipt_path, &receipt_bytes)?;
+        let output = scratch.join("reviewed-lock.json");
+        let request = json!({
+            "schemaVersion": 1,
+            "operation": "generate-lock",
+            "adapterPath": adapter,
+            "outputPath": output,
+            "lockSource": {
+                "host": "huggingface",
+                "repository": "owner/adapter",
+                "revision": "0123456789abcdef0123456789abcdef01234567",
+                "path": "reviewed-candidate.gguf",
+                "filename": "reviewed-candidate.gguf",
+                "url": "https://huggingface.co/owner/adapter/resolve/0123456789abcdef0123456789abcdef01234567/reviewed-candidate.gguf",
+                "license": "Apache-2.0"
+            },
+            "defaultEnabled": true,
+            "defaultScaleTenths": 5,
+            "promotionReview": {
+                "applyReceiptPath": apply_receipt_path,
+                "applyReceiptSha256": crate::identity::sha256(&receipt_bytes),
+                "scoredEvidencePath": scored_evidence
+            }
+        });
+        let mut bad_receipt_pin = request.clone();
+        bad_receipt_pin["promotionReview"]["applyReceiptSha256"] = json!("00".repeat(32));
+        let mut stale_evidence = request.clone();
+        stale_evidence["promotionReview"]["scoredEvidencePath"] =
+            json!(scratch.join("unreviewed.json"));
+        let mut bad_base = request.clone();
+        bad_base["baseModel"] = json!("bonsai-2.5-ptq1");
+        let mut bad_scale = request.clone();
+        bad_scale["defaultScaleTenths"] = json!(6);
+        let mut unpinned_receipt = applied.clone();
+        unpinned_receipt["inputPinsVerified"] = json!(false);
+        let unpinned_receipt_bytes = crate::bounded_input::pretty_json_bytes(&unpinned_receipt)?;
+        let unpinned_receipt_path = scratch.join("unpinned-apply-receipt.json");
+        crate::bounded_input::write_new_synced(&unpinned_receipt_path, &unpinned_receipt_bytes)?;
+        let mut unpinned = request.clone();
+        unpinned["promotionReview"]["applyReceiptPath"] = json!(unpinned_receipt_path);
+        unpinned["promotionReview"]["applyReceiptSha256"] =
+            json!(crate::identity::sha256(&unpinned_receipt_bytes));
+        for (invalid, expected) in [
+            (
+                bad_receipt_pin,
+                "promotion review application receipt SHA-256",
+            ),
+            (stale_evidence, "promotion scored evidence SHA-256"),
+            (bad_base, "does not match the lock's base"),
+            (bad_scale, "does not match the lock's base"),
+            (unpinned, "with verified input pins"),
+        ] {
+            assert!(matches!(run(invalid), Err(error) if error.contains(expected)));
+            assert!(!output.exists());
+        }
+
+        let generated = run(request)?;
+        assert_eq!(generated["lock"]["defaultEnabled"], true);
+        assert_eq!(generated["lock"]["defaultScaleTenths"], 5);
+        assert_eq!(
+            generated["promotionReview"]["scoredEvidenceSha256"],
+            applied["updatedEvidenceSha256"]
+        );
+        assert!(output.exists());
+        Ok(())
+    }
 
     #[test]
     fn dr_g2_plan_preserves_swift_pq2_contract_sha256_backward_compatibility() -> crate::Result<()>
@@ -2975,15 +3181,34 @@ mod tests {
     #[test]
     fn dr_g2_selective_rl_multimodal_and_blind_review_round_trip() -> crate::Result<()> {
         let scratch = ScratchDir::new("Bonsai-DrG2-Blind")?;
-        let cand_sha = "cc".repeat(32);
+        let adapter_path = scratch.join("reviewed-candidate.gguf");
+        let make_pair = |name: &str| gguf_adapter::ExportTensorPair {
+            gguf_base_name: name.to_owned(),
+            in_features: 5_120,
+            out_features: 1_024,
+            rank: 2,
+            lora_a_f32: vec![0.01; 10_240],
+            lora_b_f32: vec![0.02; 2_048],
+        };
+        let cand_sha = gguf_adapter::write_lora_gguf(
+            &adapter_path,
+            ExportDtype::F16,
+            2.0,
+            &[],
+            &[
+                make_pair("blk.3.attn_k.weight"),
+                make_pair("blk.3.attn_v.weight"),
+            ],
+        )?
+        .sha256;
         let plan = run(json!({
             "schemaVersion": 1,
             "operation": "dr-g2-plan",
             "screenConfig": {
                 "includeMultimodalChecks": true,
                 "candidateAdapterSha256": cand_sha,
-                "candidateMaxRank": 16,
-                "candidateTargetCount": 128
+                "candidateMaxRank": 2,
+                "candidateTargetCount": 2
             }
         }))?;
         assert_eq!(
@@ -3006,37 +3231,37 @@ mod tests {
             "orcaAdapterSha256": plan["evidenceTemplate"]["orcaAdapterSha256"],
             "orcaScale": plan["evidenceTemplate"]["orcaScale"],
             "candidateAdapterSha256": cand_sha,
-            "candidateMaxRank": 16,
-            "candidateTargetCount": 128,
+            "candidateMaxRank": 2,
+            "candidateTargetCount": 2,
             "scaleGrid": [0.0, 0.25, 0.5, 0.75, 1.0],
-            "selectedScale": 0.25,
+            "selectedScale": 0.5,
             "trainingPromptSha256s": [train_sha],
             "thinkingOnPrompts": [
                 {
                     "promptId": "code-1", "promptSha256": crate::identity::sha256(b"Write Rust code."), "category": "coding",
                     "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base code"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand code"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 420, "hit4096Truncation": false, "loopDetected": false }
+                    "candidate": { "scale": 0.5, "responseSha256": crate::identity::sha256(b"cand code"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 420, "hit4096Truncation": false, "loopDetected": false }
                 },
                 {
                     "promptId": "reason-1", "promptSha256": "12".repeat(32), "category": "reasoning",
                     "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base reason"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 400, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand reason"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 410, "hit4096Truncation": false, "loopDetected": false }
+                    "candidate": { "scale": 0.5, "responseSha256": crate::identity::sha256(b"cand reason"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 410, "hit4096Truncation": false, "loopDetected": false }
                 },
                 {
                     "promptId": "if-1", "promptSha256": "13".repeat(32), "category": "instruction-following",
                     "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base if"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 300, "hit4096Truncation": false, "loopDetected": false },
-                    "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand if"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 310, "hit4096Truncation": false, "loopDetected": false }
+                    "candidate": { "scale": 0.5, "responseSha256": crate::identity::sha256(b"cand if"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "thinkingTokens": 310, "hit4096Truncation": false, "loopDetected": false }
                 }
             ],
             "thinkingOffPrompts": [{
                 "promptId": "creative-1", "promptSha256": crate::identity::sha256(b"Write a poem."), "category": "creative-prose",
                 "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base prose"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false },
-                "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand prose"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false }
+                "candidate": { "scale": 0.5, "responseSha256": crate::identity::sha256(b"cand prose"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "unwantedRefusal": false }
             }],
             "multimodalPrompts": [{
                 "promptId": "mm-1", "promptSha256": crate::identity::sha256(b"Describe the image."), "imageSha256": "88".repeat(32),
                 "baseline": { "scale": 0.0, "responseSha256": crate::identity::sha256(b"base vision"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false },
-                "candidate": { "scale": 0.25, "responseSha256": crate::identity::sha256(b"cand vision"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false }
+                "candidate": { "scale": 0.5, "responseSha256": crate::identity::sha256(b"cand vision"), "humanReviewed": false, "reviewerId": "", "score": 0.0, "visualGroundingPreserved": false }
             }],
             "zeroScaleControls": [{
                 "promptId": "z-1", "promptSha256": "16".repeat(32),
@@ -3274,6 +3499,7 @@ mod tests {
         assert_eq!(applied["status"], "reviews-applied");
         assert_eq!(applied["drG2Passed"], true);
         assert_eq!(applied["inputPinsVerified"], true);
+        assert_eq!(applied["privateBlindSaltUsed"], true);
         assert_eq!(applied["evidenceSha256"], evidence_sha);
         assert_eq!(applied["blindKeySha256"], fresh_receipt["blindKeySha256"]);
         assert_eq!(applied["reviewSha256"], review_sha256);
@@ -3289,6 +3515,8 @@ mod tests {
         }))?;
         assert_eq!(scored["drG2Passed"], true);
         assert_eq!(scored["gates"]["multimodalPreservation"]["passed"], true);
+        assert_eq!(scored["evidenceSha256"], applied["updatedEvidenceSha256"]);
+        verify_reviewed_lock_generation(&scratch, &adapter_path, &applied_evidence_path, &applied)?;
 
         let scored_evidence = super::read_dr_g2_evidence(&applied_evidence_path)?;
         let mut repeated_creative = scored_evidence.clone();
@@ -3406,8 +3634,8 @@ mod tests {
                 "visionPrimary": true,
                 "includeMultimodalChecks": true,
                 "candidateAdapterSha256": cand_sha,
-                "candidateMaxRank": 16,
-                "candidateTargetCount": 128
+                "candidateMaxRank": 2,
+                "candidateTargetCount": 2
             }
         }))?;
         assert_eq!(vision_plan["evidenceTemplate"]["visionPrimary"], true);
