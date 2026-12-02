@@ -1047,7 +1047,7 @@ impl LaunchConfig {
                 {
                     Ok(None)
                 }
-                result => result,
+                result => result.map(Some),
             },
         }
     }
@@ -1055,17 +1055,12 @@ impl LaunchConfig {
     fn verify_pinned_daisyrose(
         artifact: &bonsai_cpu_policy::DaisyRoseLoraArtifact,
         explicitly_passed: bool,
-    ) -> Result<Option<VerifiedDaisyRose>, LaunchError> {
+    ) -> Result<VerifiedDaisyRose, LaunchError> {
         validate_external_path(&artifact.path).map_err(|_| LaunchError::Path)?;
-        match std::fs::symlink_metadata(&artifact.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !explicitly_passed => {
-                return Ok(None);
-            }
-            Err(_) => return Err(LaunchError::Adapter),
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(LaunchError::Adapter);
-            }
-            Ok(_) => {}
+        let metadata =
+            std::fs::symlink_metadata(&artifact.path).map_err(|_| LaunchError::Adapter)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(LaunchError::Adapter);
         }
         if artifact.envelope != "npu-friendly" {
             return Err(LaunchError::Policy);
@@ -1085,11 +1080,11 @@ impl LaunchConfig {
         {
             return Err(LaunchError::Adapter);
         }
-        Ok(Some(VerifiedDaisyRose {
+        Ok(VerifiedDaisyRose {
             guard,
             default_scale_tenths: artifact.effective_default_scale_tenths(),
             sheddable: !explicitly_passed,
-        }))
+        })
     }
 
     fn resolve_residual_projection_selection(
@@ -3984,7 +3979,10 @@ mod tests {
             verify(local.clone(), true).err(),
             Some(LaunchError::Adapter)
         );
-        assert_eq!(verify(promoted, false).err(), Some(LaunchError::Adapter));
+        assert_eq!(
+            verify(promoted.clone(), false).err(),
+            Some(LaunchError::Adapter)
+        );
         assert_eq!(std::fs::read(&gguf_path)?, corrupted);
 
         // Restoring the same locked bytes makes the adapter available on the next attempt.
@@ -3994,6 +3992,7 @@ mod tests {
         std::fs::remove_file(&gguf_path)?;
         assert!(matches!(verify(local.clone(), false), Ok(None)));
         assert_eq!(verify(local, true).err(), Some(LaunchError::Adapter));
+        assert_eq!(verify(promoted, false).err(), Some(LaunchError::Adapter));
         Ok(())
     }
 

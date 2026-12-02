@@ -1,6 +1,7 @@
 //! First-run model artifacts bound to the same immutable policy as the broker.
 
 use super::{Request, external};
+use bonsai_cpu_policy::DaisyRoseLoraArtifact;
 use serde::Serialize;
 #[cfg(test)]
 use serde_json::{Value, json};
@@ -184,6 +185,29 @@ fn reuse_or_download_artifact(
 pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crate::Result<()> {
     crate::startup_cancel::checkpoint()?;
     let selected = select_model_artifact(request)?;
+    let daisyrose = selected_hosted_daisyrose(request, &selected.sha256)?;
+    prepare_resolved_model_artifacts(request, working, &selected, daisyrose.as_ref())
+}
+
+fn selected_hosted_daisyrose(
+    request: &Request,
+    model_sha256: &str,
+) -> crate::Result<Option<DaisyRoseLoraArtifact>> {
+    if request.no_daisyrose_lora || request.daisyrose_lora.is_some() {
+        return Ok(None);
+    }
+    Ok(
+        DaisyRoseLoraArtifact::pinned_for_base_sha256(&request.data_directory, model_sha256)?
+            .filter(|artifact| artifact.default_enabled && artifact.has_remote_source()),
+    )
+}
+
+fn prepare_resolved_model_artifacts(
+    request: &Request,
+    working: &Path,
+    selected: &ModelArtifact,
+    daisyrose: Option<&DaisyRoseLoraArtifact>,
+) -> crate::Result<()> {
     let model_exists = selected.path.exists();
     let kind = if model_exists {
         "existing"
@@ -194,16 +218,6 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
         .requests_vision()
         .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
         .transpose()?;
-    let daisyrose = (!request.no_daisyrose_lora && request.daisyrose_lora.is_none())
-        .then(|| {
-            bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-                &request.data_directory,
-                &selected.sha256,
-            )
-        })
-        .transpose()?
-        .flatten()
-        .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
     let residual_direction = (!request.no_residual_direction
         && request.residual_direction.is_none())
     .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
@@ -211,14 +225,14 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
     prepare_weights_with(
         request,
         working,
-        &selected,
+        selected,
         model_exists,
         kind,
         mmproj.as_ref(),
-        daisyrose.as_ref(),
+        daisyrose,
         residual_direction.as_ref(),
         |url, path, bytes, hash, working| {
-            if let Some(artifact) = daisyrose.as_ref().filter(|artifact| artifact.path == path) {
+            if let Some(artifact) = daisyrose.filter(|artifact| artifact.path == path) {
                 return crate::provision::repair_daisyrose(
                     artifact,
                     working,
@@ -277,16 +291,7 @@ fn prepare_weights(
         .requests_vision()
         .then(|| bonsai_cpu_policy::bonsai25_mmproj_artifact(&request.data_directory))
         .transpose()?;
-    let daisyrose = (!request.no_daisyrose_lora && request.daisyrose_lora.is_none())
-        .then(|| {
-            bonsai_cpu_policy::DaisyRoseLoraArtifact::pinned_for_base_sha256(
-                &request.data_directory,
-                &selected.sha256,
-            )
-        })
-        .transpose()?
-        .flatten()
-        .filter(|artifact| artifact.default_enabled && artifact.has_remote_source());
+    let daisyrose = selected_hosted_daisyrose(request, &selected.sha256)?;
     let residual_direction = (!request.no_residual_direction
         && request.residual_direction.is_none())
     .then(|| bonsai_cpu_policy::pinned_residual_projection_artifact(&request.data_directory))
@@ -336,7 +341,7 @@ fn prepare_weights_with(
     model_exists: bool,
     kind: &str,
     mmproj: Option<&bonsai_cpu_policy::SwiftMmprojArtifact>,
-    daisyrose: Option<&bonsai_cpu_policy::DaisyRoseLoraArtifact>,
+    daisyrose: Option<&DaisyRoseLoraArtifact>,
     residual_direction: Option<&bonsai_cpu_policy::ResidualProjectionArtifact>,
     mut receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
@@ -387,7 +392,7 @@ fn prepare_weights_with(
         )
         .map_err(|error| {
             format!(
-                "DaisyRose adapter setup failed at {}: {error}. Check the internet connection, free storage and folder permissions, then select Retry setup.",
+                "DaisyRose adapter setup failed at {}: {error}. Check the internet connection, free storage and folder permissions, then select Retry setup. To use the base model alone, relaunch with --no-daisyrose-lora.",
                 daisyrose.path.display()
             )
         })?;
@@ -523,6 +528,7 @@ mod tests {
         let request = || {
             serde_json::from_value::<Request>(json!({
                 "DataDirectory":data,"RepositoryRoot":working.join("source"),"NativeEngine":true,
+                "NoDaisyRoseLora":true,
             }))
             .map_err(|error| error.to_string())
         };
@@ -605,17 +611,30 @@ mod tests {
             .map_err(|error| error.to_string())?;
         fs::write(&selected.path, b"model-free placeholder").map_err(|error| error.to_string())?;
 
-        // Unpinned default downloads zero DaisyRose files and provisions the pinned Orca direction unless opted out.
+        // Source-less compiles skip an automatic adapter transfer. Hosted default
+        // compiles plan it before the independent Orca direction.
         let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
+        let compiled = bonsai_cpu_policy::parse_daisyrose_lora_lock(include_str!(
+            "../../../../../config/daisyrose-lora.lock.json"
+        ))?;
+        let mut expected_paths = vec![selected.path.clone()];
+        if compiled.default_enabled && compiled.base_model_sha256 == selected.sha256 {
+            let source = compiled
+                .source
+                .ok_or("Hosted DaisyRose default has no source.")?;
+            expected_paths.push(
+                data.join("adapters")
+                    .join(source.revision)
+                    .join(source.filename),
+            );
+        }
         let mut default_received = Vec::new();
         prepare_weights(&request, &working, |_url, path, _bytes, _hash, _| {
             default_received.push(path.to_owned());
             Ok(())
         })?;
-        assert_eq!(
-            default_received,
-            vec![selected.path.clone(), expected_dir.path.clone()]
-        );
+        assert_eq!(default_received.pop(), Some(expected_dir.path));
+        assert_eq!(default_received, expected_paths);
 
         request.no_residual_direction = true;
         default_received.clear();
@@ -623,7 +642,7 @@ mod tests {
             default_received.push(path.to_owned());
             Ok(())
         })?;
-        assert_eq!(default_received, vec![selected.path.clone()]);
+        assert_eq!(default_received, expected_paths);
         request.no_residual_direction = false;
 
         let lock = json!({
@@ -776,8 +795,119 @@ mod tests {
         .err()
         .ok_or("Expected DaisyRose setup failure.")?;
         assert!(err.contains("DaisyRose adapter setup failed"));
+        assert!(err.contains("--no-daisyrose-lora"));
 
         fs::remove_dir_all(working).map_err(|error| error.to_string())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hosted_daisyrose_setup_verifies_staged_bytes_before_first_run_and_retry() -> crate::Result<()>
+    {
+        use sha2::{Digest as _, Sha256};
+
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-SetupHostedDaisyRose")?;
+        let working = scratch.path();
+        let data = working.join("data");
+        fs::create_dir(&data).map_err(|error| error.to_string())?;
+        let request: Request = serde_json::from_value(json!({
+            "DataDirectory": data,
+            "RepositoryRoot": working.join("source"),
+            "NativeEngine": true,
+            "Bonsai25Variant": "pq2",
+            "NoMmproj": true,
+            "NoResidualDirection": true,
+        }))
+        .map_err(|error| error.to_string())?;
+        let model_bytes = b"synthetic model";
+        let selected = ModelArtifact {
+            path: data.join("model.gguf"),
+            bytes: u64::try_from(model_bytes.len()).map_err(|error| error.to_string())?,
+            sha256: hex::encode(Sha256::digest(model_bytes)),
+            url: "https://offline.invalid/model.gguf".into(),
+        };
+        fs::write(selected.path.with_added_extension("partial"), model_bytes)
+            .map_err(|error| error.to_string())?;
+
+        let adapter_bytes = crate::provision::build_synthetic_lora_gguf("blk.0.ffn_down.weight", 4);
+        let mut promoted = DaisyRoseLoraArtifact {
+            path: data.join("adapter.gguf"),
+            bytes: u64::try_from(adapter_bytes.len()).map_err(|error| error.to_string())?,
+            sha256: hex::encode(Sha256::digest(&adapter_bytes)),
+            base_model_sha256: selected.sha256.clone(),
+            envelope: "npu-friendly".into(),
+            dtype: "f16".into(),
+            max_rank: 4,
+            target_count: 2,
+            repository: "fixture/daisyrose".into(),
+            revision: "1".repeat(40),
+            release: None,
+            filename: "adapter.gguf".into(),
+            url: "https://offline.invalid/adapter.gguf".into(),
+            default_enabled: true,
+            default_scale_tenths: Some(10),
+        };
+        let partial = promoted.path.with_added_extension("partial");
+        fs::write(&partial, &adapter_bytes).map_err(|error| error.to_string())?;
+
+        let read_progress = || -> crate::Result<Value> {
+            let bytes = fs::read(working.join("chat-setup-progress.json"))
+                .map_err(|error| error.to_string())?;
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+        };
+        let prepare = |artifact: &DaisyRoseLoraArtifact| {
+            prepare_resolved_model_artifacts(&request, working, &selected, Some(artifact))
+        };
+
+        let error = prepare(&promoted)
+            .err()
+            .ok_or("Unverified DaisyRose was published.")?;
+        assert!(error.contains("metadata disagrees"));
+        let progress = read_progress()?;
+        assert_eq!(progress["Kind"], "first-run");
+        assert_eq!(progress["Stage"], "daisyrose-lora");
+        assert_eq!(progress["Activity"], "verifying");
+        assert!(!promoted.path.exists());
+        assert_eq!(
+            fs::read(&partial).map_err(|error| error.to_string())?,
+            adapter_bytes
+        );
+        assert_eq!(
+            fs::read(&selected.path).map_err(|error| error.to_string())?,
+            model_bytes
+        );
+
+        let corrupt = vec![0; adapter_bytes.len()];
+        fs::write(&promoted.path, &corrupt).map_err(|error| error.to_string())?;
+        assert!(prepare(&promoted).is_err_and(|error| error.contains("metadata disagrees")));
+        assert_eq!(
+            fs::read(&promoted.path).map_err(|error| error.to_string())?,
+            corrupt
+        );
+        assert_eq!(
+            fs::read(&partial).map_err(|error| error.to_string())?,
+            adapter_bytes
+        );
+
+        promoted.target_count = 1;
+        prepare(&promoted)?;
+        let progress = read_progress()?;
+        assert_eq!(progress["Kind"], "existing");
+        assert_eq!(progress["Stage"], "ready");
+        assert_eq!(
+            fs::read(&promoted.path).map_err(|error| error.to_string())?,
+            adapter_bytes
+        );
+        assert!(!partial.exists());
+
+        fs::write(&partial, b"obsolete staged prefix").map_err(|error| error.to_string())?;
+        prepare(&promoted)?;
+        assert!(!partial.exists());
+        assert_eq!(
+            fs::read(&promoted.path).map_err(|error| error.to_string())?,
+            adapter_bytes
+        );
+        Ok(())
     }
 
     #[test]

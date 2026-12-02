@@ -1679,6 +1679,78 @@ pub fn artifact_run(value: Value) -> crate::Result<Value> {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(super) fn build_synthetic_lora_gguf(target_base: &str, rank: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        let len = u64::try_from(s.len()).unwrap_or(0);
+        buf.extend_from_slice(&len.to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    let push_kv_str = |buf: &mut Vec<u8>, key: &str, val: &str| {
+        push_str(buf, key);
+        buf.extend_from_slice(&8_u32.to_le_bytes());
+        push_str(buf, val);
+    };
+    let push_kv_f32 = |buf: &mut Vec<u8>, key: &str, val: f32| {
+        push_str(buf, key);
+        buf.extend_from_slice(&6_u32.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+    let push_kv_u32 = |buf: &mut Vec<u8>, key: &str, val: u32| {
+        push_str(buf, key);
+        buf.extend_from_slice(&4_u32.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+
+    let mut kv = Vec::new();
+    push_kv_str(&mut kv, "general.architecture", "qwen35");
+    push_kv_str(&mut kv, "general.type", "adapter");
+    push_kv_str(&mut kv, "adapter.type", "lora");
+    push_kv_f32(&mut kv, "adapter.lora.alpha", 16.0);
+    push_kv_f32(&mut kv, "adapter.lora_alpha", 16.0);
+    push_kv_u32(&mut kv, "general.alignment", 32);
+
+    let a_name = format!("{target_base}.lora_a");
+    let b_name = format!("{target_base}.lora_b");
+    let elems_a = usize::try_from(4 * rank).unwrap_or(0);
+    let elems_b = usize::try_from(rank * 3).unwrap_or(0);
+    let a_bytes: Vec<u8> = std::iter::repeat_n(0x3c00_u16.to_le_bytes(), elems_a)
+        .flatten()
+        .collect();
+    let b_bytes: Vec<u8> = std::iter::repeat_n(0x3800_u16.to_le_bytes(), elems_b)
+        .flatten()
+        .collect();
+
+    out.extend_from_slice(b"GGUF");
+    out.extend_from_slice(&3_u32.to_le_bytes());
+    out.extend_from_slice(&2_u64.to_le_bytes());
+    out.extend_from_slice(&6_u64.to_le_bytes());
+    out.extend_from_slice(&kv);
+
+    let a_offset = 0_u64;
+    let b_offset = u64::try_from(a_bytes.len().next_multiple_of(32)).unwrap_or(0);
+    for (name, dims, offset) in [
+        (&a_name, [4_u64, rank], a_offset),
+        (&b_name, [rank, 3_u64], b_offset),
+    ] {
+        push_str(&mut out, name);
+        out.extend_from_slice(&2_u32.to_le_bytes());
+        out.extend_from_slice(&dims[0].to_le_bytes());
+        out.extend_from_slice(&dims[1].to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+    }
+    let header_padded = out.len().next_multiple_of(32);
+    out.resize(header_padded, 0);
+    for data in [&a_bytes, &b_bytes] {
+        out.extend_from_slice(data);
+        let padded = data.len().next_multiple_of(32);
+        out.resize(out.len() + (padded - data.len()), 0);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2442,80 +2514,9 @@ mod tests {
         Ok(())
     }
 
-    fn build_synthetic_lora_gguf(target_base: &str, rank: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        let push_str = |buf: &mut Vec<u8>, s: &str| {
-            let len = u64::try_from(s.len()).unwrap_or(0);
-            buf.extend_from_slice(&len.to_le_bytes());
-            buf.extend_from_slice(s.as_bytes());
-        };
-        let push_kv_str = |buf: &mut Vec<u8>, key: &str, val: &str| {
-            push_str(buf, key);
-            buf.extend_from_slice(&8_u32.to_le_bytes());
-            push_str(buf, val);
-        };
-        let push_kv_f32 = |buf: &mut Vec<u8>, key: &str, val: f32| {
-            push_str(buf, key);
-            buf.extend_from_slice(&6_u32.to_le_bytes());
-            buf.extend_from_slice(&val.to_le_bytes());
-        };
-        let push_kv_u32 = |buf: &mut Vec<u8>, key: &str, val: u32| {
-            push_str(buf, key);
-            buf.extend_from_slice(&4_u32.to_le_bytes());
-            buf.extend_from_slice(&val.to_le_bytes());
-        };
-
-        let mut kv = Vec::new();
-        push_kv_str(&mut kv, "general.architecture", "qwen35");
-        push_kv_str(&mut kv, "general.type", "adapter");
-        push_kv_str(&mut kv, "adapter.type", "lora");
-        push_kv_f32(&mut kv, "adapter.lora.alpha", 16.0);
-        push_kv_f32(&mut kv, "adapter.lora_alpha", 16.0);
-        push_kv_u32(&mut kv, "general.alignment", 32);
-
-        let a_name = format!("{target_base}.lora_a");
-        let b_name = format!("{target_base}.lora_b");
-        let elems_a = usize::try_from(4 * rank).unwrap_or(0);
-        let elems_b = usize::try_from(rank * 3).unwrap_or(0);
-        let a_bytes: Vec<u8> = std::iter::repeat_n(0x3c00_u16.to_le_bytes(), elems_a)
-            .flatten()
-            .collect();
-        let b_bytes: Vec<u8> = std::iter::repeat_n(0x3800_u16.to_le_bytes(), elems_b)
-            .flatten()
-            .collect();
-
-        out.extend_from_slice(b"GGUF");
-        out.extend_from_slice(&3_u32.to_le_bytes());
-        out.extend_from_slice(&2_u64.to_le_bytes());
-        out.extend_from_slice(&6_u64.to_le_bytes());
-        out.extend_from_slice(&kv);
-
-        let a_offset = 0_u64;
-        let b_offset = u64::try_from(a_bytes.len().next_multiple_of(32)).unwrap_or(0);
-        for (name, dims, offset) in [
-            (&a_name, [4_u64, rank], a_offset),
-            (&b_name, [rank, 3_u64], b_offset),
-        ] {
-            push_str(&mut out, name);
-            out.extend_from_slice(&2_u32.to_le_bytes());
-            out.extend_from_slice(&dims[0].to_le_bytes());
-            out.extend_from_slice(&dims[1].to_le_bytes());
-            out.extend_from_slice(&1_u32.to_le_bytes());
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
-        let header_padded = out.len().next_multiple_of(32);
-        out.resize(header_padded, 0);
-        for data in [&a_bytes, &b_bytes] {
-            out.extend_from_slice(data);
-            let padded = data.len().next_multiple_of(32);
-            out.resize(out.len() + (padded - data.len()), 0);
-        }
-        out
-    }
-
     #[cfg(windows)]
     #[test]
-    fn daisyrose_lora_provisioning_rejects_unpinned_default_and_verifies_candidate_locks()
+    fn daisyrose_lora_provisioning_rejects_absent_default_and_verifies_candidate_locks()
     -> crate::Result<()> {
         use sha2::{Digest as _, Sha256};
 
@@ -2525,15 +2526,16 @@ mod tests {
         ));
         let data = root.join("data");
 
-        // A clean data directory has no locally seeded pinned adapter.
-        let unpinned_err = run(json!({
-            "operation": "daisyrose-lora",
-            "dataDirectory": data,
-            "verifyOnly": true,
-        }))
-        .err()
-        .ok_or("Expected unpinned daisyrose-lora to reject.")?;
-        assert!(unpinned_err.contains("No pinned DaisyRose"));
+        // Verify-only in a clean directory cannot create or download an adapter,
+        // regardless of whether the compiled lock contains a hosted source.
+        assert!(
+            run(json!({
+                "operation": "daisyrose-lora",
+                "dataDirectory": data,
+                "verifyOnly": true,
+            }))
+            .is_err()
+        );
         assert!(!data.exists());
 
         // Reject inapplicable provisioning options for daisyrose-lora.
