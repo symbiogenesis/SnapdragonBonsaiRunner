@@ -148,6 +148,8 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) supplement_responses_path: Option<PathBuf>,
     #[serde(default)]
     pub(super) training_prompt_sha256s: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) training_prompt_inventory_sha256: Option<String>,
     #[serde(default)]
     pub(super) zero_scale_controls: Vec<CaptureZeroControlInput>,
     #[serde(default)]
@@ -322,6 +324,8 @@ struct CaptureEndpoint<'a> {
 struct ChatCompletionOutcome {
     canonical_text: String,
     response_sha256: String,
+    enable_thinking: bool,
+    max_completion_tokens: u32,
     thinking_tokens: u32,
     hit4096_truncation: bool,
     loop_detected: bool,
@@ -356,6 +360,8 @@ fn prompt_timing_entry(
         "promptId": prompt_id,
         "category": category,
         "arm": arm,
+        "enableThinking": outcome.enable_thinking,
+        "maxCompletionTokens": outcome.max_completion_tokens,
         "promptTokens": outcome.prompt_tokens,
         "completionTokens": outcome.completion_tokens,
         "thinkingTokens": outcome.thinking_tokens,
@@ -617,6 +623,22 @@ pub(super) fn validate_capture_request(
             );
         }
         training_digests.insert(digest.as_str());
+    }
+    if let Some(expected) = &config.training_prompt_inventory_sha256 {
+        if training_digests.is_empty() {
+            return Err("A pinned DR-G2 training prompt inventory must be nonempty.".into());
+        }
+        let canonical = training_digests
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        if crate::identity::sha256(canonical.as_bytes()) != *expected {
+            return Err(
+                "captureConfig.trainingPromptInventorySha256 does not match the canonical trainingPromptSha256s inventory."
+                    .into(),
+            );
+        }
     }
 
     let is_supplement = config.supplement_evidence_path.is_some();
@@ -1951,6 +1973,8 @@ fn run_chat_completion(
     Ok(ChatCompletionOutcome {
         canonical_text,
         response_sha256,
+        enable_thinking,
+        max_completion_tokens,
         thinking_tokens,
         hit4096_truncation,
         loop_detected,
@@ -2619,6 +2643,7 @@ fn capture_against_endpoints_inner(
         "candidateAdapterSha256": evidence.candidate_adapter_sha256,
         "reasoningEffort": reasoning_effort,
         "reasoningBudget": config.reasoning_budget,
+        "requestTrainingPromptInventorySha256": config.training_prompt_inventory_sha256,
         "contractSha256": contract_sha256,
         "evidenceSha256": evidence_sha256,
         "responsesSha256": responses_sha256,
@@ -2811,6 +2836,7 @@ mod tests {
             supplement_evidence_path: None,
             supplement_responses_path: None,
             training_prompt_sha256s: vec!["99".repeat(32)],
+            training_prompt_inventory_sha256: None,
             zero_scale_controls: vec![CaptureZeroControlInput {
                 prompt_id: "zero-ctrl-001".to_owned(),
                 prompt_text: "What is 17 * 23?".to_owned(),
@@ -2877,6 +2903,39 @@ mod tests {
         assert!(
             matches!(result, Err(error) if error.contains("duplicate prompt input digest for 'creative-002'"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dr_g2_capture_verifies_pinned_prompt_exclusions_before_capture() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-CaptureExclusions")?;
+        let out_path = scratch.join("evidence.json");
+        let mut config = base_capture_config(None);
+        let earlier = "22".repeat(32);
+        let later = "99".repeat(32);
+        config.training_prompt_sha256s = vec![later.clone(), earlier.clone(), later.clone()];
+        config.training_prompt_inventory_sha256 = Some(crate::identity::sha256(
+            format!("{earlier}\n{later}").as_bytes(),
+        ));
+        let validate = |config: &DrG2CaptureConfig| {
+            let request = dummy_request_with_config(config.clone(), out_path.clone());
+            validate_capture_request(&request, config, &out_path)
+        };
+        validate(&config)?;
+
+        config.training_prompt_sha256s.pop();
+        config.training_prompt_sha256s.pop();
+        assert!(
+            matches!(validate(&config), Err(error) if error.contains("canonical trainingPromptSha256s"))
+        );
+        config.training_prompt_sha256s.clear();
+        assert!(matches!(validate(&config), Err(error) if error.contains("must be nonempty")));
+
+        let overlap = crate::identity::sha256(config.zero_scale_controls[0].prompt_text.as_bytes());
+        config.training_prompt_inventory_sha256 = Some(crate::identity::sha256(overlap.as_bytes()));
+        config.training_prompt_sha256s = vec![overlap];
+        assert!(matches!(validate(&config), Err(error) if error.contains("overlaps")));
+        assert!(!out_path.exists());
         Ok(())
     }
 
@@ -3512,6 +3571,8 @@ mod tests {
         cfg.thinking_on_prompts[0].prompt_text = "Force completion limit for coding.".into();
         cfg.thinking_off_prompts[0].prompt_text = "Force completion limit for prose.".into();
         cfg.thinking_off_prompts[0].max_completion_tokens = Some(112);
+        let inventory_digest = crate::identity::sha256(cfg.training_prompt_sha256s[0].as_bytes());
+        cfg.training_prompt_inventory_sha256 = Some(inventory_digest.clone());
         let req = dummy_request_with_config(cfg, evidence_out.clone());
         let cand_sha = "cd".repeat(32);
 
@@ -3545,6 +3606,10 @@ mod tests {
         assert_eq!(receipt["sleepInhibitionActive"], cfg!(windows));
         assert_eq!(receipt["reasoningEffort"], "xhigh");
         assert_eq!(receipt["reasoningBudget"], Value::Null);
+        assert_eq!(
+            receipt["requestTrainingPromptInventorySha256"],
+            inventory_digest
+        );
         assert_eq!(receipt["lingeringServerCount"], 0);
         assert_eq!(receipt["credDirExistsAfter"], false);
         assert_eq!(receipt["completedZeroControls"], 1);
@@ -3561,13 +3626,14 @@ mod tests {
                 .len(),
             10
         );
-        assert_eq!(
-            receipt["promptTimings"]
-                .as_array()
-                .ok_or("Missing promptTimings.")?
-                .len(),
-            10
-        );
+        let timings = receipt["promptTimings"]
+            .as_array()
+            .ok_or("Missing promptTimings.")?;
+        assert_eq!(timings.len(), 10);
+        assert_eq!(timings[0]["maxCompletionTokens"], 8);
+        assert_eq!(timings[0]["enableThinking"], true);
+        assert_eq!(timings[9]["maxCompletionTokens"], 112);
+        assert_eq!(timings[9]["enableThinking"], false);
         assert_eq!(mock_a.reset_count.load(Ordering::Relaxed), 5);
         assert_eq!(mock_b.reset_count.load(Ordering::Relaxed), 5);
 

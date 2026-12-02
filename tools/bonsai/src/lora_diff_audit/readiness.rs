@@ -132,6 +132,16 @@ pub(super) struct DrG2SealedCapture {
 pub(super) struct DrG2ApplyConfig {
     pub(super) review_path: std::path::PathBuf,
     pub(super) blind_key_path: std::path::PathBuf,
+    #[serde(default)]
+    input_pins: Option<DrG2ReviewInputPins>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DrG2ReviewInputPins {
+    evidence_sha256: String,
+    blind_key_sha256: String,
+    review_sha256: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1952,11 +1962,9 @@ fn blind_swap_arm_a_is_candidate(
     Ok((digest[0] & 1) == 1)
 }
 
-fn verify_sealed_capture_digest(label: &str, observed: &str, expected: &str) -> crate::Result<()> {
+fn verify_dr_g2_digest(label: &str, observed: &str, expected: &str) -> crate::Result<()> {
     if !crate::identity::is_lower_hex(expected, 64) || observed != expected {
-        return Err(format!(
-            "DR-G2 sealed capture {label} SHA-256 does not match its pin."
-        ));
+        return Err(format!("DR-G2 {label} SHA-256 does not match its pin."));
     }
     Ok(())
 }
@@ -1971,15 +1979,23 @@ impl DrG2SealedCapture {
         let blind_salt = blind_salt
             .filter(|salt| crate::identity::is_lower_hex(salt, 64))
             .ok_or("DR-G2 sealed capture requires a fresh private 32-byte hex blindSalt.")?;
-        verify_sealed_capture_digest("evidence", evidence_sha256, &self.evidence_sha256)?;
-        verify_sealed_capture_digest("responses", responses_sha256, &self.responses_sha256)?;
+        verify_dr_g2_digest(
+            "sealed capture evidence",
+            evidence_sha256,
+            &self.evidence_sha256,
+        )?;
+        verify_dr_g2_digest(
+            "sealed capture responses",
+            responses_sha256,
+            &self.responses_sha256,
+        )?;
         let packet_bytes = crate::bounded_input::read_regular_file(
             &self.original_packet_path,
             MAX_DR_G2_RESPONSES_BYTES,
             "DR-G2 original blind packet exceeds 64 MiB.",
         )?;
-        verify_sealed_capture_digest(
-            "original packet",
+        verify_dr_g2_digest(
+            "sealed capture original packet",
             &crate::identity::sha256(&packet_bytes),
             &self.original_packet_sha256,
         )?;
@@ -1988,8 +2004,8 @@ impl DrG2SealedCapture {
             MAX_DR_G2_EVIDENCE_BYTES,
             "DR-G2 original blind key exceeds 16 MiB.",
         )?;
-        verify_sealed_capture_digest(
-            "original blind key",
+        verify_dr_g2_digest(
+            "sealed capture original blind key",
             &crate::identity::sha256(&key_bytes),
             &self.original_blind_key_sha256,
         )?;
@@ -2266,11 +2282,33 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
     let (mut evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
     let _contract_scope = validate_evidence_header(&evidence)?;
 
+    let review_bytes = crate::bounded_input::read_regular_file(
+        &config.review_path,
+        MAX_DR_G2_RESPONSES_BYTES,
+        "DR-G2 review packet exceeds 64 MiB.",
+    )?;
+    let review_sha256 = crate::identity::sha256(&review_bytes);
+    if let Some(pins) = &config.input_pins {
+        verify_dr_g2_digest(
+            "review input evidence",
+            &evidence_sha256,
+            &pins.evidence_sha256,
+        )?;
+        verify_dr_g2_digest("completed review", &review_sha256, &pins.review_sha256)?;
+    }
     let key_bytes = crate::bounded_input::read_regular_file(
         &config.blind_key_path,
         MAX_DR_G2_EVIDENCE_BYTES,
         "DR-G2 blind key exceeds 16 MiB.",
     )?;
+    let blind_key_sha256 = crate::identity::sha256(&key_bytes);
+    if let Some(pins) = &config.input_pins {
+        verify_dr_g2_digest(
+            "review input blind key",
+            &blind_key_sha256,
+            &pins.blind_key_sha256,
+        )?;
+    }
     let key_file: BlindKeyFile =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&key_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
@@ -2290,11 +2328,6 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         return Err("DR-G2 blind key integritySha256 verification failed.".into());
     }
 
-    let review_bytes = crate::bounded_input::read_regular_file(
-        &config.review_path,
-        MAX_DR_G2_RESPONSES_BYTES,
-        "DR-G2 review packet exceeds 64 MiB.",
-    )?;
     let packet: BlindReviewPacket =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&review_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
@@ -2565,9 +2598,10 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         "operation": "dr-g2-apply-reviews",
         "status": "reviews-applied",
         "promptCount": expected_total,
+        "inputPinsVerified": config.input_pins.is_some(),
         "evidenceSha256": evidence_sha256,
-        "blindKeySha256": crate::identity::sha256(&key_bytes),
-        "reviewSha256": crate::identity::sha256(&review_bytes),
+        "blindKeySha256": blind_key_sha256,
+        "reviewSha256": review_sha256,
         "updatedEvidenceSha256": updated_evidence_sha256,
         "drG2Passed": scoring["drG2Passed"],
         "scoring": scoring,
@@ -3188,27 +3222,61 @@ mod tests {
             }
         }
         let completed_review_path = scratch.join("completed-review.json");
-        fs::write(
-            &completed_review_path,
-            serde_json::to_vec_pretty(&packet).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let review_bytes = crate::bounded_input::pretty_json_bytes(&packet)?;
+        crate::bounded_input::write_new_synced(&completed_review_path, &review_bytes)?;
+        let review_sha256 = crate::identity::sha256(&review_bytes);
 
         let applied_evidence_path = scratch.join("applied-evidence.json");
-        let applied = run(json!({
+        let apply_request = json!({
             "schemaVersion": 1,
             "operation": "dr-g2-apply-reviews",
             "evidencePath": evidence_path,
             "outputPath": applied_evidence_path,
             "applyConfig": {
                 "reviewPath": completed_review_path,
-                "blindKeyPath": blind_key_path
+                "blindKeyPath": blind_key_path,
+                "inputPins": {
+                    "evidenceSha256": fresh_receipt["evidenceSha256"],
+                    "blindKeySha256": fresh_receipt["blindKeySha256"],
+                    "reviewSha256": review_sha256
+                }
             }
-        }))?;
+        });
+        let mut changed_evidence = unreviewed_evidence.clone();
+        changed_evidence["thinkingOnPrompts"][0]["candidate"]["thinkingTokens"] = json!(500);
+        let changed_evidence_path = scratch.join("changed-capture.json");
+        crate::bounded_input::write_pretty_json_new(&changed_evidence_path, &changed_evidence)?;
+        let mut changed_review = packet.clone();
+        changed_review["items"][0]["armAScore"] = json!(0.0);
+        let changed_review_path = scratch.join("changed-completed-review.json");
+        crate::bounded_input::write_pretty_json_new(&changed_review_path, &changed_review)?;
+
+        let mut changed_capture_request = apply_request.clone();
+        changed_capture_request["evidencePath"] = json!(changed_evidence_path);
+        let mut stale_key_request = apply_request.clone();
+        stale_key_request["applyConfig"]["blindKeyPath"] = json!(scratch.join("blind-key.json"));
+        let mut changed_review_request = apply_request.clone();
+        changed_review_request["applyConfig"]["reviewPath"] = json!(changed_review_path);
+        for (tampered, expected) in [
+            (changed_capture_request, "review input evidence SHA-256"),
+            (stale_key_request, "review input blind key SHA-256"),
+            (changed_review_request, "completed review SHA-256"),
+        ] {
+            assert!(matches!(run(tampered), Err(error) if error.contains(expected)));
+            assert!(!applied_evidence_path.exists());
+        }
+        let mut partial_pins = apply_request.clone();
+        partial_pins["applyConfig"]["inputPins"] = json!({ "reviewSha256": review_sha256 });
+        assert!(run(partial_pins).is_err());
+        assert!(!applied_evidence_path.exists());
+
+        let applied = run(apply_request)?;
         assert_eq!(applied["status"], "reviews-applied");
         assert_eq!(applied["drG2Passed"], true);
+        assert_eq!(applied["inputPinsVerified"], true);
         assert_eq!(applied["evidenceSha256"], evidence_sha);
         assert_eq!(applied["blindKeySha256"], fresh_receipt["blindKeySha256"]);
+        assert_eq!(applied["reviewSha256"], review_sha256);
         assert_eq!(
             applied["scoring"]["gates"]["multimodalPreservation"]["passed"],
             true

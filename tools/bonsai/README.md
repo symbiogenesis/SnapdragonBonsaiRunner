@@ -223,6 +223,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   The operation applies the scores to a fresh
   `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
   exact input evidence, completed review, key and updated evidence bytes.
+  For independent review, supply `applyConfig.inputPins` with the lowercase
+  `evidenceSha256` and `blindKeySha256` from the fresh blind-packet receipt and
+  the `reviewSha256` recorded before key access. The operation verifies all
+  three byte digests before unblinding, then records `inputPinsVerified: true`.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
   `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,
@@ -235,7 +239,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `workDeadlineTick`, `responsesOutputPath`, optional
   `supplementEvidencePath` / `supplementResponsesPath` to extend a partial
   capture under matching contract/adapter headers without re-running completed
-  arms, `trainingPromptSha256s`, `zeroScaleControls`, `thinkingOnPrompts`,
+  arms, `trainingPromptSha256s`, optional `trainingPromptInventorySha256` pin,
+  `zeroScaleControls`, `thinkingOnPrompts`,
   `thinkingOffPrompts`) that acquires a thread-local
   `bonsai_windows_process::SystemAwakeGuard` (`SetThreadExecutionState`
   `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` restored to `ES_CONTINUOUS` on drop) to
@@ -253,6 +258,12 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   lifetime peaks include both adapter scales. Use `serverSha256`,
   `modelSha256`, and `candidateAdapterSha256` from the authenticated runtime and
   artifact locks for a source-bound run.
+  The receipt records requested server arguments as strings in
+  `serverLaunchSettings`, and the completion cap and thinking mode for each
+  returned arm in `promptTimings`. To authenticate the supplied prompt
+  exclusion list, pin the SHA-256 of its sorted distinct lowercase digests
+  joined by LF with no trailing LF. The verified request pin is recorded as
+  `requestTrainingPromptInventorySha256`.
   For a fresh `bonsai-2.5-pq2` image capture, supply `mmprojPath` and
   `multimodalPrompts` together, with `visionPrimary: true` for the donor
   objective. Each image prompt takes `promptId`, `category`, `promptText`,

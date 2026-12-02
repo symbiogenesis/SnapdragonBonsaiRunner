@@ -23,7 +23,7 @@ use super::{
     OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
     capture_projector_artifact, compiled_orca_adapter_sha256, effective_time_budget_seconds,
     load_supplement_inputs,
-    server_arguments::{build_server_arguments, calibrated_server_memory_bytes},
+    server_arguments::{build_server_arguments, calibrated_server_memory_bytes, capture_settings},
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -439,6 +439,10 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         candidate.bytes,
         &candidate.metadata.sha256,
     )?;
+    let settings = json!({
+        "absent": capture_settings(&args_a),
+        "loaded": capture_settings(&args_b),
+    });
 
     let projector_reserve = if projector.is_some() {
         usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|error| error.to_string())?
@@ -597,6 +601,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         "sha256": server_sha256,
         "matchedExpectedSha256": config.server_sha256.is_some(),
     });
+    receipt["serverLaunchSettings"] = settings;
     if let Some((artifact, _guard)) = projector {
         receipt["projectorIdentity"] = json!({
             "bytes": artifact.bytes,
