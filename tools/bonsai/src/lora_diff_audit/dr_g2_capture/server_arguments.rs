@@ -2,21 +2,22 @@
 
 use std::{ffi::OsString, path::Path};
 
-use super::{
-    BaseModelProfile, DEFAULT_KV_CACHE, DEFAULT_ROW_WORKERS, DrG2CaptureConfig,
-    parse_kv_cache_format,
-};
+use super::{DEFAULT_KV_CACHE, DEFAULT_ROW_WORKERS, DrG2CaptureConfig, parse_kv_cache_format};
 
-fn calibrated_server_memory_bytes(
-    profile: BaseModelProfile,
-    context_tokens: usize,
-    kv_format: bonsai_cpu_policy::context::SwiftKvCacheFormat,
-    cpu_prefill_tokens: Option<u8>,
+const DEFAULT_CALIBRATED_CONTEXT_TOKENS: usize = 8_192;
+
+pub(super) fn calibrated_server_memory_bytes(
+    config: &DrG2CaptureConfig,
 ) -> crate::Result<(u64, Option<u64>)> {
     use bonsai_cpu_policy::context::{
         KV_COW_PAGE_TOKENS, RECURRENT_BYTES, SwiftWeightPacking, swift_tiled_prefill_scratch_bytes,
     };
 
+    let profile = config.base_model.unwrap_or_default();
+    let context_tokens = config
+        .context_tokens
+        .unwrap_or(DEFAULT_CALIBRATED_CONTEXT_TOKENS);
+    let kv_format = parse_kv_cache_format(config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE))?;
     let packing = match profile.nariq_variant() {
         Some(variant) => SwiftWeightPacking::from_nariq(variant),
         None => match profile.bonsai25_variant() {
@@ -43,7 +44,7 @@ fn calibrated_server_memory_bytes(
                 .and_then(|t| shared.checked_add(t))
         })
         .ok_or("Calibrated CoW KV calculation overflowed.")?;
-    let prefill_scratch = match cpu_prefill_tokens {
+    let prefill_scratch = match config.cpu_prefill_tokens {
         Some(tokens) => Some(
             swift_tiled_prefill_scratch_bytes(usize::from(tokens), context_tokens, kv_format)
                 .ok_or("Failed to compute CPU tiled prefill scratch bytes.")?,
@@ -69,7 +70,6 @@ pub(super) fn build_server_arguments(
     let profile = config.base_model.unwrap_or_default();
     let row_workers = config.row_workers.unwrap_or(DEFAULT_ROW_WORKERS);
     let kv_cache = config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE);
-    let kv_format = parse_kv_cache_format(kv_cache)?;
 
     let mut args = vec![
         OsString::from("--native-engine-child"),
@@ -118,10 +118,23 @@ pub(super) fn build_server_arguments(
         args.push(OsString::from(candidate_sha256));
     }
 
-    if config.context_tokens.is_some() || config.cpu_prefill_tokens.is_some() {
-        let ctx = config.context_tokens.unwrap_or(8_192);
-        let (memory_limit_bytes, prefill_scratch) =
-            calibrated_server_memory_bytes(profile, ctx, kv_format, config.cpu_prefill_tokens)?;
+    if let Some(mmproj) = &config.mmproj_path {
+        args.push(OsString::from("--mmproj"));
+        args.push(mmproj.as_os_str().to_owned());
+        args.push(OsString::from("--image-max-tokens"));
+        args.push(OsString::from(
+            bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS.to_string(),
+        ));
+    }
+
+    if config.context_tokens.is_some()
+        || config.cpu_prefill_tokens.is_some()
+        || config.mmproj_path.is_some()
+    {
+        let ctx = config
+            .context_tokens
+            .unwrap_or(DEFAULT_CALIBRATED_CONTEXT_TOKENS);
+        let (memory_limit_bytes, prefill_scratch) = calibrated_server_memory_bytes(config)?;
         args.push(OsString::from("--admission-policy"));
         args.push(OsString::from("calibrated-cow"));
         args.push(OsString::from("--context-tokens"));
@@ -139,7 +152,64 @@ pub(super) fn build_server_arguments(
                 args.push(OsString::from(gdn));
             }
         }
+    } else {
+        parse_kv_cache_format(kv_cache)?;
     }
 
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{DrG2CaptureConfig, Path, build_server_arguments};
+
+    #[test]
+    fn vision_capture_passes_the_same_projector_and_base_limit_to_both_servers() -> crate::Result<()>
+    {
+        let text_config: DrG2CaptureConfig = serde_json::from_value(serde_json::json!({
+            "serverPath": "server.exe",
+            "modelPath": "bonsai-pq2.gguf",
+            "candidateAdapterPath": "candidate.gguf",
+            "selectedScale": 1.0,
+            "baseModel": "bonsai-2.5-pq2",
+            "contextTokens": 4608,
+        }))
+        .map_err(|error| error.to_string())?;
+        let mut vision_config = text_config.clone();
+        vision_config.mmproj_path = Some(PathBuf::from("locked-projector.gguf"));
+        let build = |config, is_candidate_server| {
+            build_server_arguments(
+                config,
+                18080,
+                Path::new("key"),
+                is_candidate_server,
+                1024,
+                &"ab".repeat(32),
+            )
+        };
+        for is_candidate_server in [false, true] {
+            let text = build(&text_config, is_candidate_server)?;
+            let vision = build(&vision_config, is_candidate_server)?;
+            assert!(!text.iter().any(|arg| arg == "--mmproj"));
+            assert!(
+                vision
+                    .windows(2)
+                    .any(|w| w == ["--mmproj", "locked-projector.gguf"])
+            );
+            assert!(
+                vision
+                    .windows(2)
+                    .any(|w| w == ["--image-max-tokens", "1024"])
+            );
+            let text_limit = text.windows(2).find(|w| w[0] == "--memory-limit-bytes");
+            assert!(text_limit.is_some());
+            assert_eq!(
+                vision.windows(2).find(|w| w[0] == "--memory-limit-bytes"),
+                text_limit
+            );
+        }
+        Ok(())
+    }
 }

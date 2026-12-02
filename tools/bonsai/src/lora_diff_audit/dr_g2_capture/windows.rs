@@ -9,15 +9,21 @@ use std::{
 };
 
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
-use bonsai_windows_process::OwnedProcess;
+use bonsai_cpu_policy::{
+    DAISYROSE_SCRATCH_HEADROOM_BYTES, DEFAULT_IMAGE_MAX_TOKENS, MMPROJ_RESERVE_BYTES,
+    SwiftMmprojArtifact,
+    context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
+};
+use bonsai_windows_process::{OwnedProcess, available_memory_bytes};
 use serde_json::{Value, json};
 
 use super::super::gguf_adapter::{VerifyPolicy, verify_lora_gguf_with_checkpoint};
 use super::{
     CLEANUP_RESERVE_SECONDS, CandidateAdapterMeta, CaptureEndpoint, DrG2CaptureConfig,
     OwnerClockBudget, Request, bounded_utf8_preview, capture_against_endpoints_inner,
-    compiled_orca_adapter_sha256, effective_time_budget_seconds, load_supplement_inputs,
-    server_arguments::build_server_arguments,
+    capture_projector_artifact, compiled_orca_adapter_sha256, effective_time_budget_seconds,
+    load_supplement_inputs,
+    server_arguments::{build_server_arguments, calibrated_server_memory_bytes},
 };
 
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -241,6 +247,54 @@ fn verify_model(
     Ok((bytes, expected_sha256, verified))
 }
 
+fn verify_projector(
+    config: &DrG2CaptureConfig,
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<Option<(SwiftMmprojArtifact, VerifiedFile)>> {
+    let Some(path) = &config.mmproj_path else {
+        return Ok(None);
+    };
+    validate_regular_external_file(path, "captureConfig.mmprojPath")?;
+    let artifact = capture_projector_artifact(path)?;
+    let guard = VerifiedFile::verify_with(path, artifact.bytes, &artifact.sha256, || {
+        checkpoint().map_err(|_| ArtifactError::Cancelled)
+    })
+    .map_err(|error| format!("Verify capture projector: {error}"))?;
+    Ok(Some((artifact, guard)))
+}
+
+fn admit_vision_capture_memory(
+    config: &DrG2CaptureConfig,
+    candidate_bytes: u64,
+) -> crate::Result<Value> {
+    let (base_bytes, _) = calibrated_server_memory_bytes(config)?;
+    let required_bytes = base_bytes
+        .checked_add(MMPROJ_RESERVE_BYTES)
+        .and_then(|bytes| bytes.checked_add(STARTUP_RESERVE_BYTES))
+        .and_then(|bytes| bytes.checked_mul(2))
+        .and_then(|bytes| bytes.checked_add(candidate_bytes))
+        .and_then(|bytes| bytes.checked_add(DAISYROSE_SCRATCH_HEADROOM_BYTES))
+        .and_then(|bytes| bytes.checked_add(HOST_RESERVE_BYTES))
+        .ok_or("DR-G2 vision memory admission calculation overflowed.")?;
+    let available_bytes = available_memory_bytes()
+        .map_err(|error| format!("Read DR-G2 vision capture available physical memory: {error}"))?;
+    if available_bytes < required_bytes {
+        return Err(format!(
+            "DR-G2 vision capture requires {required_bytes} available physical bytes for both servers; observed {available_bytes}."
+        ));
+    }
+    Ok(json!({
+        "baseWorkingSetBytesPerServer": base_bytes,
+        "projectorReserveBytesPerServer": MMPROJ_RESERVE_BYTES,
+        "startupReserveBytesPerServer": STARTUP_RESERVE_BYTES,
+        "adapterPayloadBytes": candidate_bytes,
+        "adapterScratchReserveBytes": DAISYROSE_SCRATCH_HEADROOM_BYTES,
+        "hostReserveBytes": HOST_RESERVE_BYTES,
+        "requiredAvailablePhysicalBytes": required_bytes,
+        "observedAvailablePhysicalBytes": available_bytes,
+    }))
+}
+
 fn verify_server(
     config: &DrG2CaptureConfig,
     mut checkpoint: impl FnMut() -> crate::Result<()>,
@@ -354,6 +408,7 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
     let candidate = verify_capture_inputs(config, checkpoint)?;
     let (model_bytes, model_sha256, _model_guard) = verify_model(config, checkpoint)?;
     let (server_bytes, server_sha256, _server_guard) = verify_server(config, checkpoint)?;
+    let projector = verify_projector(config, checkpoint)?;
     let supplement = load_supplement_inputs(config, &candidate.metadata)?;
     checkpoint()?;
 
@@ -385,13 +440,21 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         &candidate.metadata.sha256,
     )?;
 
+    let projector_reserve = if projector.is_some() {
+        usize::try_from(MMPROJ_RESERVE_BYTES).map_err(|error| error.to_string())?
+    } else {
+        0
+    };
+    let server_job_memory_limit_bytes = SERVER_JOB_MEMORY_LIMIT_BYTES
+        .checked_add(projector_reserve)
+        .ok_or("DR-G2 server Job memory calculation overflowed.")?;
     let spec_a = ProcessSpec {
         executable: config.server_path.clone(),
         arguments: args_a,
         working_directory: work_a.clone(),
         stdout: work_a.join("stdout.log"),
         stderr: work_a.join("stderr.log"),
-        memory_limit_bytes: SERVER_JOB_MEMORY_LIMIT_BYTES,
+        memory_limit_bytes: server_job_memory_limit_bytes,
         active_process_limit: 1,
     };
     let spec_b = ProcessSpec {
@@ -400,10 +463,15 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         working_directory: work_b.clone(),
         stdout: work_b.join("stdout.log"),
         stderr: work_b.join("stderr.log"),
-        memory_limit_bytes: SERVER_JOB_MEMORY_LIMIT_BYTES,
+        memory_limit_bytes: server_job_memory_limit_bytes,
         active_process_limit: 1,
     };
 
+    checkpoint()?;
+    let vision_memory_admission = projector
+        .as_ref()
+        .map(|_| admit_vision_capture_memory(config, candidate.bytes))
+        .transpose()?;
     checkpoint()?;
     let proc_a = OwnedProcess::start(&spec_a)
         .map_err(|e| format!("Failed to start Server A prism-inference-server: {e}"))?;
@@ -529,6 +597,21 @@ pub(super) fn run_capture(request: &Request) -> crate::Result<Value> {
         "sha256": server_sha256,
         "matchedExpectedSha256": config.server_sha256.is_some(),
     });
+    if let Some((artifact, _guard)) = projector {
+        receipt["projectorIdentity"] = json!({
+            "bytes": artifact.bytes,
+            "sha256": artifact.sha256,
+            "matchedExpectedSha256": true,
+            "repository": artifact.repository,
+            "revision": artifact.revision,
+            "filename": artifact.filename,
+            "imageMaxTokens": DEFAULT_IMAGE_MAX_TOKENS,
+        });
+        receipt["visionMemoryAdmission"] = json!({
+            "physical": vision_memory_admission,
+            "jobCommitLimitBytesPerServer": server_job_memory_limit_bytes,
+        });
+    }
     receipt["candidateAdapterBytes"] = json!(candidate.bytes);
     receipt["serverMemory"] = json!({
         "scope": "Final process counters and lifetime peaks sampled immediately before server shutdown. The loaded server covers both zero and configured scales. Working set and Job commit overlap. Null is unknown.",

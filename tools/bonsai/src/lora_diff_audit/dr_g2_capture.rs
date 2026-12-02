@@ -8,15 +8,17 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::readiness::{
-    BaseModelProfile, BlindResponseEntry, DrG2Evidence, MAX_DR_G2_RESPONSES_BYTES,
-    ScoredAnswerCompletion, ScoredAnswerStatus, ThinkingOffArm, ThinkingOffPromptPair,
-    ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl, build_dr_g2_contract,
-    compiled_orca_adapter_sha256, hash_contract, read_dr_g2_evidence_with_sha256,
-    register_prompt_digest, resolve_scale_grid, validate_evidence_header,
+    BaseModelProfile, BlindResponseEntry, DrG2Evidence, MAX_DR_G2_RESPONSES_BYTES, MultimodalArm,
+    MultimodalPromptPair, ScoredAnswerCompletion, ScoredAnswerStatus, ThinkingOffArm,
+    ThinkingOffPromptPair, ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl,
+    build_dr_g2_contract, compiled_orca_adapter_sha256, hash_contract,
+    read_dr_g2_evidence_with_sha256, register_prompt_digest, resolve_scale_grid,
+    validate_evidence_header,
 };
 use super::{Operation, Request, validate_output_path};
 
@@ -40,6 +42,9 @@ const MAX_CONTROL_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CHAT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_COMPLETION_TOKENS: u32 = 4096;
 const DEFAULT_ZERO_CONTROL_MAX_TOKENS: u32 = 64;
+const DEFAULT_IMAGE_COMPLETION_TOKENS: u32 = 512;
+const MAX_IMAGE_EDGE: u32 = 1_280;
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_ROW_WORKERS: u8 = 8;
 const DEFAULT_KV_CACHE: &str = "rsq4";
 const DEFAULT_REASONING_EFFORT: &str = "xhigh";
@@ -55,6 +60,18 @@ pub(super) struct CapturePromptInput {
     pub(super) prompt_text: String,
     #[serde(default)]
     pub(super) max_completion_tokens: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CaptureMultimodalPromptInput {
+    prompt_id: String,
+    category: String,
+    prompt_text: String,
+    image_path: PathBuf,
+    image_sha256: String,
+    #[serde(default)]
+    max_completion_tokens: Option<u32>,
 }
 
 /// Zero-scale identity control prompt specification for `dr-g2-capture`.
@@ -79,6 +96,10 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) model_path: PathBuf,
     #[serde(default)]
     pub(super) model_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mmproj_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) vision_primary: bool,
     #[serde(default)]
     pub(super) orca_adapter_path: Option<PathBuf>,
     pub(super) candidate_adapter_path: PathBuf,
@@ -133,6 +154,12 @@ pub(super) struct DrG2CaptureConfig {
     pub(super) thinking_on_prompts: Vec<CapturePromptInput>,
     #[serde(default)]
     pub(super) thinking_off_prompts: Vec<CapturePromptInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) multimodal_prompts: Vec<CaptureMultimodalPromptInput>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Clone, Debug)]
@@ -448,6 +475,22 @@ pub(super) fn validate_capture_request(
         );
     }
     let profile = config.base_model.unwrap_or_default();
+    let has_images = !config.multimodal_prompts.is_empty();
+    if config.mmproj_path.is_some() != has_images || (config.vision_primary && !has_images) {
+        return Err(
+            "captureConfig.mmprojPath and multimodalPrompts require each other. visionPrimary requires both."
+                .into(),
+        );
+    }
+    if let Some(mmproj_path) = &config.mmproj_path {
+        if profile != BaseModelProfile::Bonsai25Pq2 || config.supplement_evidence_path.is_some() {
+            return Err("Multimodal capture requires a fresh Bonsai 2.5 PQ2 comparison.".into());
+        }
+        if config.placement.as_deref() == Some("vulkan") {
+            return Err("The vision projector requires CPU or composite placement.".into());
+        }
+        bonsai_artifacts::validate_external_path(mmproj_path).map_err(|error| error.to_string())?;
+    }
     let expected_model_sha256 = profile.base_model_sha256()?;
     if let Some(model_sha256) = &config.model_sha256
         && model_sha256 != &expected_model_sha256
@@ -626,7 +669,7 @@ pub(super) fn validate_capture_request(
                 "Zero-scale control promptText overlaps trainingPromptSha256s split.".into(),
             );
         }
-        register_prompt_digest(&mut prompt_digests, prompt_sha, &ctrl.prompt_id)?;
+        register_prompt_digest(&mut prompt_digests, (prompt_sha, None), &ctrl.prompt_id)?;
     }
 
     let mut seen_categories = BTreeSet::new();
@@ -654,7 +697,7 @@ pub(super) fn validate_capture_request(
         if training_digests.contains(prompt_sha.as_str()) {
             return Err("Thinking-ON promptText overlaps trainingPromptSha256s split.".into());
         }
-        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
+        register_prompt_digest(&mut prompt_digests, (prompt_sha, None), &prompt.prompt_id)?;
     }
     if !is_supplement {
         for cat in THINKING_ON_CATEGORIES {
@@ -686,7 +729,36 @@ pub(super) fn validate_capture_request(
         if training_digests.contains(prompt_sha.as_str()) {
             return Err("Thinking-OFF promptText overlaps trainingPromptSha256s split.".into());
         }
-        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
+        register_prompt_digest(&mut prompt_digests, (prompt_sha, None), &prompt.prompt_id)?;
+    }
+
+    for prompt in &config.multimodal_prompts {
+        validate_prompt_id(&prompt.prompt_id, "Multimodal")?;
+        if !prompt_ids.insert(prompt.prompt_id.as_str()) {
+            return Err("Duplicate promptId across captureConfig prompts.".into());
+        }
+        if prompt.category.trim().is_empty() || prompt.prompt_text.trim().is_empty() {
+            return Err("Multimodal category and promptText must not be empty.".into());
+        }
+        if !crate::identity::is_lower_hex(&prompt.image_sha256, 64) {
+            return Err("Multimodal imageSha256 must be a lowercase SHA-256 digest.".into());
+        }
+        bonsai_artifacts::validate_external_path(&prompt.image_path)
+            .map_err(|error| error.to_string())?;
+        validate_max_tokens(
+            prompt.max_completion_tokens,
+            DEFAULT_IMAGE_COMPLETION_TOKENS,
+            "Multimodal",
+        )?;
+        let prompt_sha = crate::identity::sha256(prompt.prompt_text.as_bytes());
+        if training_digests.contains(prompt_sha.as_str()) {
+            return Err("Multimodal promptText overlaps trainingPromptSha256s split.".into());
+        }
+        register_prompt_digest(
+            &mut prompt_digests,
+            (prompt_sha, Some(prompt.image_sha256.as_str())),
+            &prompt.prompt_id,
+        )?;
     }
 
     Ok(())
@@ -700,6 +772,15 @@ struct ResolvedCaptureContract {
     orca_scale: f64,
     scale_grid: Vec<f64>,
     contract_sha256: String,
+}
+
+fn capture_projector_artifact(
+    path: &Path,
+) -> crate::Result<bonsai_cpu_policy::SwiftMmprojArtifact> {
+    let parent = path
+        .parent()
+        .ok_or("Capture projector path has no parent.")?;
+    bonsai_cpu_policy::bonsai25_mmproj_artifact(parent)
 }
 
 struct SupplementInputs {
@@ -737,7 +818,7 @@ fn resolve_capture_contract(
     let scale_grid = resolve_scale_grid(config.scale_grid.as_ref())?;
     let contract = build_dr_g2_contract(
         (profile != BaseModelProfile::SwiftPq2).then_some(profile),
-        false,
+        !config.multimodal_prompts.is_empty(),
         &base_model_sha256,
         orca_adapter_sha256.as_deref(),
         &scale_grid,
@@ -745,7 +826,10 @@ fn resolve_capture_contract(
         candidate_meta.max_rank,
         candidate_meta.target_count,
     );
-    let contract_sha256 = hash_contract(&contract)?;
+    let contract_sha256 = hash_contract(&super::readiness::with_vision_primary(
+        contract,
+        config.vision_primary,
+    ))?;
     Ok(ResolvedCaptureContract {
         profile,
         has_orca_adapter,
@@ -1425,6 +1509,7 @@ fn loopback_http_exchange(
 fn wait_endpoint_ready(
     endpoint: &CaptureEndpoint<'_>,
     expect_daisyrose: bool,
+    mmproj_sha256: Option<&str>,
     deadline: Instant,
     check: impl Fn() -> crate::Result<()>,
 ) -> crate::Result<()> {
@@ -1465,6 +1550,15 @@ fn wait_endpoint_ready(
                         .into(),
                 );
             }
+            if let Some(expected) = mmproj_sha256
+                && (model["vision"] != true
+                    || model["mmproj_sha256"].as_str() != Some(expected)
+                    || model["image_max_tokens"] != bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS)
+            {
+                return Err(
+                    "/v1/models did not advertise the locked projector and image budget.".into(),
+                );
+            }
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -1474,10 +1568,44 @@ fn wait_endpoint_ready(
     }
 }
 
+fn capture_image_url(prompt: &CaptureMultimodalPromptInput) -> crate::Result<String> {
+    let file = crate::bounded_input::open_plain_regular_file(&prompt.image_path)?;
+    let bytes = crate::bounded_input::read_open_file(file, MAX_IMAGE_BYTES, "PNG exceeds 8 MiB.")?;
+    if crate::identity::sha256(&bytes) != prompt.image_sha256 {
+        return Err(format!(
+            "Image SHA-256 mismatch for '{}'.",
+            prompt.prompt_id
+        ));
+    }
+    let mut reader = png::Decoder::new(io::Cursor::new(&bytes))
+        .read_info()
+        .map_err(|error| format!("Invalid PNG for '{}': {error}", prompt.prompt_id))?;
+    let info = reader.info();
+    if info.width > MAX_IMAGE_EDGE
+        || info.height > MAX_IMAGE_EDGE
+        || info.animation_control.is_some()
+    {
+        return Err(format!(
+            "Image for '{}' must be a static PNG at most {MAX_IMAGE_EDGE} pixels per edge.",
+            prompt.prompt_id
+        ));
+    }
+    let decoded_size = reader
+        .output_buffer_size()
+        .ok_or("Invalid decoded PNG size.")?;
+    let mut decoded = vec![0; decoded_size];
+    reader
+        .next_frame(&mut decoded)
+        .and_then(|_| reader.finish())
+        .map_err(|error| format!("Invalid PNG for '{}': {error}", prompt.prompt_id))?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
 #[derive(Clone, Copy)]
 struct ChatRequestControls<'a> {
     reasoning_effort: &'a str,
     reasoning_budget: Option<u32>,
+    image_url: Option<&'a str>,
 }
 
 fn build_chat_completion_payload(
@@ -1498,8 +1626,17 @@ fn build_chat_completion_payload(
         (false, false) => None,
         (false, true) => Some(json!([{ "id": 0, "scale": daisyrose_scale }])),
     };
+    let content = controls.image_url.map_or_else(
+        || json!(prompt_text),
+        |url| {
+            json!([
+                { "type": "text", "text": prompt_text },
+                { "type": "image_url", "image_url": { "url": url } }
+            ])
+        },
+    );
     let mut payload = json!({
-        "messages": [{ "role": "user", "content": prompt_text }],
+        "messages": [{ "role": "user", "content": content }],
         "max_completion_tokens": max_completion_tokens,
         "stream": false,
         "n": 1,
@@ -1844,8 +1981,26 @@ fn capture_against_endpoints_inner(
     let started = Instant::now();
     let power_before = crate::host_cpu::power_snapshot();
 
-    wait_endpoint_ready(server_a, false, inference_deadline, &check_servers)?;
-    wait_endpoint_ready(server_b, true, inference_deadline, &check_servers)?;
+    let projector = config
+        .mmproj_path
+        .as_deref()
+        .map(capture_projector_artifact)
+        .transpose()?;
+    let mmproj_sha256 = projector.as_ref().map(|artifact| artifact.sha256.as_str());
+    wait_endpoint_ready(
+        server_a,
+        false,
+        mmproj_sha256,
+        inference_deadline,
+        &check_servers,
+    )?;
+    wait_endpoint_ready(
+        server_b,
+        true,
+        mmproj_sha256,
+        inference_deadline,
+        &check_servers,
+    )?;
 
     let ResolvedCaptureContract {
         profile,
@@ -1863,6 +2018,7 @@ fn capture_against_endpoints_inner(
     let chat_controls = ChatRequestControls {
         reasoning_effort,
         reasoning_budget: config.reasoning_budget,
+        image_url: None,
     };
 
     let (
@@ -2204,24 +2360,51 @@ fn capture_against_endpoints_inner(
         });
     }
 
-    // 3. Thinking-OFF creative-prose prompts.
-    for (idx, prompt) in config.thinking_off_prompts.iter().enumerate() {
+    // 3. Thinking-OFF creative-prose and image prompts use the same paired capture.
+    let mut multimodal_prompts = Vec::with_capacity(config.multimodal_prompts.len());
+    let thinking_off_inputs = config.thinking_off_prompts.iter().map(|prompt| {
+        (
+            &prompt.prompt_id,
+            &prompt.category,
+            &prompt.prompt_text,
+            prompt.max_completion_tokens,
+            None,
+        )
+    });
+    let image_inputs = config.multimodal_prompts.iter().map(|prompt| {
+        (
+            &prompt.prompt_id,
+            &prompt.category,
+            &prompt.prompt_text,
+            prompt.max_completion_tokens,
+            Some(prompt),
+        )
+    });
+    let mut inputs = thinking_off_inputs.chain(image_inputs);
+    for (prompt_id, category, prompt_text, max_tokens, image) in inputs.by_ref() {
         if budget_exceeded || Instant::now() >= inference_deadline {
             budget_exceeded = true;
-            for rem in &config.thinking_off_prompts[idx..] {
-                skipped_prompts.push(rem.prompt_id.clone());
-            }
+            skipped_prompts.push(prompt_id.clone());
             break;
         }
+        let image_url = image.map(capture_image_url).transpose()?;
+        let chat_controls = ChatRequestControls {
+            image_url: image_url.as_deref(),
+            ..chat_controls
+        };
         let max_tokens = validate_max_tokens(
-            prompt.max_completion_tokens,
-            DEFAULT_MAX_COMPLETION_TOKENS,
+            max_tokens,
+            if image.is_some() {
+                DEFAULT_IMAGE_COMPLETION_TOKENS
+            } else {
+                DEFAULT_MAX_COMPLETION_TOKENS
+            },
             "Thinking-OFF",
         )?;
         let base_power_before = crate::host_cpu::power_snapshot();
         let baseline = match run_chat_completion(
             server_a,
-            &prompt.prompt_text,
+            prompt_text,
             max_tokens,
             false,
             has_orca_adapter,
@@ -2235,7 +2418,7 @@ fn capture_against_endpoints_inner(
             Err(HttpExchangeError::DeadlineExpired) => {
                 let base_power_after = crate::host_cpu::power_snapshot();
                 arm_power_observations.push(json!({
-                    "promptId": prompt.prompt_id,
+                    "promptId": prompt_id,
                     "arm": "baseline",
                     "powerBefore": base_power_before,
                     "powerAfter": base_power_after,
@@ -2243,16 +2426,14 @@ fn capture_against_endpoints_inner(
                     "completed": false,
                 }));
                 budget_exceeded = true;
-                for rem in &config.thinking_off_prompts[idx..] {
-                    skipped_prompts.push(rem.prompt_id.clone());
-                }
+                skipped_prompts.push(prompt_id.clone());
                 break;
             }
             Err(HttpExchangeError::Fatal(msg)) => return Err(msg),
         };
         let base_power_after = crate::host_cpu::power_snapshot();
         arm_power_observations.push(json!({
-            "promptId": prompt.prompt_id,
+            "promptId": prompt_id,
             "arm": "baseline",
             "powerBefore": base_power_before,
             "powerAfter": base_power_after,
@@ -2260,24 +2441,19 @@ fn capture_against_endpoints_inner(
             "completed": true,
         }));
         prompt_timings.push(prompt_timing_entry(
-            &prompt.prompt_id,
-            &prompt.category,
-            "baseline",
-            &baseline,
+            prompt_id, category, "baseline", &baseline,
         ));
 
         if Instant::now() >= inference_deadline {
             budget_exceeded = true;
-            for rem in &config.thinking_off_prompts[idx..] {
-                skipped_prompts.push(rem.prompt_id.clone());
-            }
+            skipped_prompts.push(prompt_id.clone());
             break;
         }
 
         let cand_power_before = crate::host_cpu::power_snapshot();
         let candidate = match run_chat_completion(
             server_b,
-            &prompt.prompt_text,
+            prompt_text,
             max_tokens,
             false,
             has_orca_adapter,
@@ -2291,7 +2467,7 @@ fn capture_against_endpoints_inner(
             Err(HttpExchangeError::DeadlineExpired) => {
                 let cand_power_after = crate::host_cpu::power_snapshot();
                 arm_power_observations.push(json!({
-                    "promptId": prompt.prompt_id,
+                    "promptId": prompt_id,
                     "arm": "candidate",
                     "powerBefore": cand_power_before,
                     "powerAfter": cand_power_after,
@@ -2299,16 +2475,14 @@ fn capture_against_endpoints_inner(
                     "completed": false,
                 }));
                 budget_exceeded = true;
-                for rem in &config.thinking_off_prompts[idx..] {
-                    skipped_prompts.push(rem.prompt_id.clone());
-                }
+                skipped_prompts.push(prompt_id.clone());
                 break;
             }
             Err(HttpExchangeError::Fatal(msg)) => return Err(msg),
         };
         let cand_power_after = crate::host_cpu::power_snapshot();
         arm_power_observations.push(json!({
-            "promptId": prompt.prompt_id,
+            "promptId": prompt_id,
             "arm": "candidate",
             "powerBefore": cand_power_before,
             "powerAfter": cand_power_after,
@@ -2316,28 +2490,50 @@ fn capture_against_endpoints_inner(
             "completed": true,
         }));
         prompt_timings.push(prompt_timing_entry(
-            &prompt.prompt_id,
-            &prompt.category,
+            prompt_id,
+            category,
             "candidate",
             &candidate,
         ));
 
         blind_responses.insert(
-            prompt.prompt_id.clone(),
+            prompt_id.clone(),
             BlindResponseEntry {
-                prompt_text: Some(prompt.prompt_text.clone()),
+                prompt_text: Some(prompt_text.clone()),
                 baseline_text: baseline.canonical_text,
                 candidate_text: candidate.canonical_text,
             },
         );
+        let prompt_sha256 = crate::identity::sha256(prompt_text.as_bytes());
+        let answer_completion = Some(ScoredAnswerCompletion {
+            baseline: baseline.answer_status,
+            candidate: candidate.answer_status,
+        });
+        if let Some(image) = image {
+            let arm = |scale, response_sha256| MultimodalArm {
+                scale,
+                response_sha256,
+                human_reviewed: false,
+                reviewer_id: String::new(),
+                score: 0.0,
+                visual_grounding_preserved: false,
+            };
+            multimodal_prompts.push(MultimodalPromptPair {
+                prompt_id: prompt_id.clone(),
+                prompt_sha256,
+                image_sha256: image.image_sha256.clone(),
+                category: Some(category.clone()),
+                answer_completion,
+                baseline: arm(0.0, baseline.response_sha256),
+                candidate: arm(config.selected_scale, candidate.response_sha256),
+            });
+            continue;
+        }
         thinking_off_prompts.push(ThinkingOffPromptPair {
-            prompt_id: prompt.prompt_id.clone(),
-            prompt_sha256: crate::identity::sha256(prompt.prompt_text.as_bytes()),
-            category: prompt.category.clone(),
-            answer_completion: Some(ScoredAnswerCompletion {
-                baseline: baseline.answer_status,
-                candidate: candidate.answer_status,
-            }),
+            prompt_id: prompt_id.clone(),
+            prompt_sha256,
+            category: category.clone(),
+            answer_completion,
             baseline: ThinkingOffArm {
                 scale: 0.0,
                 response_sha256: baseline.response_sha256,
@@ -2356,6 +2552,7 @@ fn capture_against_endpoints_inner(
             },
         });
     }
+    skipped_prompts.extend(inputs.map(|(prompt_id, ..)| prompt_id.clone()));
 
     let power_after = crate::host_cpu::power_snapshot();
     let power_conditions = bonsai_cpu_policy::power::compare_endpoints(&power_before, &power_after);
@@ -2367,7 +2564,8 @@ fn capture_against_endpoints_inner(
     let evidence = DrG2Evidence {
         schema_version: 1,
         base_model: (profile != BaseModelProfile::SwiftPq2).then_some(profile),
-        include_multimodal_checks: false,
+        include_multimodal_checks: !config.multimodal_prompts.is_empty(),
+        vision_primary: config.vision_primary,
         contract_sha256: contract_sha256.clone(),
         base_model_sha256,
         orca_adapter_sha256,
@@ -2380,7 +2578,7 @@ fn capture_against_endpoints_inner(
         training_prompt_sha256s,
         thinking_on_prompts,
         thinking_off_prompts,
-        multimodal_prompts: Vec::new(),
+        multimodal_prompts,
         zero_scale_controls,
     };
 
@@ -2438,6 +2636,9 @@ fn capture_against_endpoints_inner(
     });
     if let Some(summary) = supplement_summary {
         receipt["supplement"] = summary;
+    }
+    if evidence.include_multimodal_checks {
+        receipt["completedMultimodal"] = json!(evidence.multimodal_prompts.len());
     }
     Ok(receipt)
 }
@@ -2530,7 +2731,7 @@ mod tests {
     use std::fs;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -2539,9 +2740,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CandidateAdapterMeta, CapturePromptInput, CaptureZeroControlInput, ChatRequestControls,
-        DrG2CaptureConfig, OwnerClockBudget, build_chat_completion_payload, detect_repetition_loop,
-        resolve_capture_contract, run_capture_against_endpoints, validate_capture_request,
+        CandidateAdapterMeta, CaptureMultimodalPromptInput, CapturePromptInput,
+        CaptureZeroControlInput, ChatRequestControls, DEFAULT_IMAGE_COMPLETION_TOKENS,
+        DrG2CaptureConfig, OwnerClockBudget, build_chat_completion_payload, capture_image_url,
+        detect_repetition_loop, resolve_capture_contract, run_capture_against_endpoints,
+        validate_capture_request,
     };
     use crate::bounded_input::ScratchDir;
     use crate::lora_diff_audit::{Operation, Request, Scope, readiness::BaseModelProfile};
@@ -2580,6 +2783,8 @@ mod tests {
             server_sha256: None,
             model_path: PathBuf::from(r"C:\Dummy\model.gguf"),
             model_sha256: None,
+            mmproj_path: None,
+            vision_primary: false,
             orca_adapter_path: Some(PathBuf::from(r"C:\Dummy\orca.gguf")),
             candidate_adapter_path: PathBuf::from(r"C:\Dummy\daisyrose.gguf"),
             candidate_adapter_sha256: None,
@@ -2631,6 +2836,7 @@ mod tests {
                     max_completion_tokens: Some(4096),
                 },
             ],
+            multimodal_prompts: Vec::new(),
             thinking_off_prompts: vec![CapturePromptInput {
                 prompt_id: "creative-001".to_owned(),
                 category: "creative-prose".to_owned(),
@@ -2802,6 +3008,7 @@ mod tests {
             ChatRequestControls {
                 reasoning_effort: "medium",
                 reasoning_budget: Some(512),
+                image_url: None,
             },
         )?)
         .map_err(|e| e.to_string())?;
@@ -2821,6 +3028,7 @@ mod tests {
             ChatRequestControls {
                 reasoning_effort: "medium",
                 reasoning_budget: Some(512),
+                image_url: None,
             },
         )?)
         .map_err(|e| e.to_string())?;
@@ -2836,6 +3044,7 @@ mod tests {
             ChatRequestControls {
                 reasoning_effort: "medium",
                 reasoning_budget: None,
+                image_url: None,
             },
         )?)
         .map_err(|e| e.to_string())?;
@@ -3071,12 +3280,17 @@ mod tests {
         } else if request_line.starts_with("GET /health ") {
             ("200 OK", json!({ "status": "ok" }))
         } else if request_line.starts_with("GET /v1/models ") {
+            let projector =
+                bonsai_cpu_policy::bonsai25_mmproj_artifact(Path::new(env!("CARGO_MANIFEST_DIR")))?;
             (
                 "200 OK",
                 json!({
                     "data": [{
                         "id": "Swift-Bonsai-2-PQ2_0",
-                        "supports_daisyrose_scale": is_candidate_server
+                        "supports_daisyrose_scale": is_candidate_server,
+                        "vision": true,
+                        "mmproj_sha256": projector.sha256,
+                        "image_max_tokens": bonsai_cpu_policy::DEFAULT_IMAGE_MAX_TOKENS,
                     }]
                 }),
             )
@@ -3114,7 +3328,19 @@ mod tests {
                     thread::sleep(Duration::from_millis(delay_ms));
                 }
                 let req_val: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-                let prompt = req_val["messages"][0]["content"].as_str().unwrap_or("");
+                let content = &req_val["messages"][0]["content"];
+                let prompt = content.as_str().unwrap_or("");
+                if content.is_array()
+                    && (content[0]["type"] != "text"
+                        || content[1]["type"] != "image_url"
+                        || !content[1]["image_url"]["url"].as_str().is_some_and(|url| {
+                            url.starts_with("data:image/png;base64,iVBORw0KGgo")
+                        })
+                        || req_val["chat_template_kwargs"]["enable_thinking"] != false
+                        || req_val["max_completion_tokens"] != DEFAULT_IMAGE_COMPLETION_TOKENS)
+                {
+                    return Err("Malformed image prompt delivered to mock server.".into());
+                }
                 let thinking = req_val["chat_template_kwargs"]["enable_thinking"]
                     .as_bool()
                     .unwrap_or(true);
@@ -3198,6 +3424,75 @@ mod tests {
             .map_err(|e| e.to_string())?;
         stream.write_all(&body_bytes).map_err(|e| e.to_string())?;
         stream.flush().map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn dr_g2_capture_uses_the_same_pinned_png_for_both_arms() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-VisionCaptureMock")?;
+        let image_path = scratch.join("chart.png");
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(&[0, 120, 240]))
+                .map_err(|error| error.to_string())?;
+        }
+        crate::bounded_input::write_new_synced(&image_path, &bytes)?;
+        let image_sha256 = crate::identity::sha256(&bytes);
+        let mut image = CaptureMultimodalPromptInput {
+            prompt_id: "chart-001".into(),
+            category: "chart".into(),
+            prompt_text: "What color is the chart legend?".into(),
+            image_path,
+            image_sha256: "00".repeat(32),
+            max_completion_tokens: None,
+        };
+        assert!(capture_image_url(&image).is_err());
+        image.image_sha256.clone_from(&image_sha256);
+        let evidence_out = scratch.join("vision-evidence.json");
+        let mut cfg = base_capture_config(None);
+        cfg.base_model = Some(BaseModelProfile::Bonsai25Pq2);
+        cfg.orca_adapter_path = None;
+        cfg.mmproj_path = Some(scratch.join("mmproj.gguf"));
+        cfg.vision_primary = true;
+        cfg.multimodal_prompts.push(image);
+        let req = dummy_request_with_config(cfg, evidence_out.clone());
+        let token_a = "11".repeat(32);
+        let token_b = "22".repeat(32);
+        let mock_a = spawn_mock_server(token_a.clone(), false, 0)?;
+        let mock_b = spawn_mock_server(token_b.clone(), true, 0)?;
+        let receipt = run_capture_against_endpoints(
+            &req,
+            mock_a.port,
+            &token_a,
+            mock_b.port,
+            &token_b,
+            &"cd".repeat(32),
+            Some(16),
+            Some(128),
+            None,
+        );
+        mock_a.stop.store(true, Ordering::Relaxed);
+        mock_b.stop.store(true, Ordering::Relaxed);
+        let _ = mock_a.join.join();
+        let _ = mock_b.join.join();
+        let receipt = receipt?;
+        assert_eq!(receipt["status"], "capture-completed");
+        assert_eq!(receipt["completedMultimodal"], 1);
+        let evidence: Value = crate::bounded_input::read_regular_json(
+            &evidence_out,
+            1024 * 1024,
+            "Mock evidence exceeds 1 MiB.",
+        )?;
+        assert_eq!(
+            evidence["multimodalPrompts"][0]["imageSha256"],
+            image_sha256
+        );
+        assert_eq!(evidence["multimodalPrompts"][0]["promptId"], "chart-001");
+        assert_eq!(evidence["visionPrimary"], true);
+        Ok(())
     }
 
     #[test]

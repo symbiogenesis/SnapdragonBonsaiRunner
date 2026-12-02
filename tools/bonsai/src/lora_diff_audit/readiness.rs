@@ -95,6 +95,8 @@ pub(super) struct DrG2PlanConfig {
     pub(super) base_model: Option<BaseModelProfile>,
     pub(super) include_orca: Option<bool>,
     pub(super) include_multimodal_checks: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub(super) vision_primary: bool,
     pub(super) candidate_adapter_sha256: Option<String>,
     pub(super) candidate_max_rank: Option<u16>,
     pub(super) candidate_target_count: Option<usize>,
@@ -204,6 +206,8 @@ pub(super) struct MultimodalPromptPair {
     pub(super) category: Option<String>,
     pub(super) baseline: MultimodalArm,
     pub(super) candidate: MultimodalArm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) answer_completion: Option<ScoredAnswerCompletion>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -223,6 +227,8 @@ pub(super) struct DrG2Evidence {
     pub(super) base_model: Option<BaseModelProfile>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) include_multimodal_checks: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) vision_primary: bool,
     pub(super) contract_sha256: String,
     pub(super) base_model_sha256: String,
     #[serde(default)]
@@ -251,6 +257,11 @@ impl DrG2Evidence {
             .map(|pair| (&pair.prompt_id, pair.answer_completion))
             .chain(
                 self.thinking_off_prompts
+                    .iter()
+                    .map(|pair| (&pair.prompt_id, pair.answer_completion)),
+            )
+            .chain(
+                self.multimodal_prompts
                     .iter()
                     .map(|pair| (&pair.prompt_id, pair.answer_completion)),
             )
@@ -673,6 +684,9 @@ pub(super) fn resolve_scale_grid(custom: Option<&Vec<f64>>) -> crate::Result<Vec
 }
 
 fn validate_plan_config(config: &DrG2PlanConfig) -> crate::Result<()> {
+    if config.vision_primary && !config.include_multimodal_checks {
+        return Err("screenConfig.visionPrimary requires includeMultimodalChecks.".into());
+    }
     if let Some(sha) = &config.candidate_adapter_sha256
         && !crate::identity::is_lower_hex(sha, 64)
     {
@@ -748,6 +762,15 @@ pub(super) fn build_dr_g2_contract(
     contract
 }
 
+/// Binds the vision gain requirement while preserving historical contract bytes.
+pub(super) fn with_vision_primary(mut contract: Value, vision_primary: bool) -> Value {
+    if vision_primary {
+        contract["thresholds"]["requireMultimodalVisualGain"] = json!(true);
+        contract["thresholds"]["requireThinkingOnMeanGain"] = json!(false);
+    }
+    contract
+}
+
 pub(super) fn hash_contract(contract: &Value) -> crate::Result<String> {
     let bytes = serde_json::to_vec(contract)
         .map_err(|error| format!("Cannot serialize DR-G2 contract: {error}"))?;
@@ -797,6 +820,10 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         .screen_config
         .as_ref()
         .is_some_and(|cfg| cfg.include_multimodal_checks);
+    let vision_primary = request
+        .screen_config
+        .as_ref()
+        .is_some_and(|cfg| cfg.vision_primary);
     let base_sha = base_profile.base_model_sha256()?;
     let orca_sha = if include_orca {
         Some(compiled_orca_adapter_sha256()?)
@@ -831,6 +858,7 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
         cand_rank,
         cand_count,
     );
+    let contract = with_vision_primary(contract, vision_primary);
     let contract_sha256 = hash_contract(&contract)?;
     let default_selected = scale_grid
         .iter()
@@ -928,6 +956,9 @@ pub(super) fn run_dr_g2_plan(request: &Request) -> crate::Result<Value> {
             }
         }]);
     }
+    if vision_primary {
+        evidence_template["visionPrimary"] = json!(true);
+    }
     if let Some(rank) = cand_rank {
         evidence_template["candidateMaxRank"] = json!(rank);
     }
@@ -991,6 +1022,9 @@ pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result
     }
     if !crate::identity::is_lower_hex(&evidence.contract_sha256, 64) {
         return Err("DR-G2 evidence contractSha256 must be a lowercase 64-hex SHA-256.".into());
+    }
+    if evidence.vision_primary && !evidence.include_multimodal_checks {
+        return Err("DR-G2 evidence visionPrimary requires includeMultimodalChecks.".into());
     }
     // V1 Swift evidence omitted the profile when hashing the contract.
     let profile = evidence.base_model.unwrap_or(BaseModelProfile::SwiftPq2);
@@ -1106,6 +1140,7 @@ pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result
             evidence.candidate_max_rank,
             evidence.candidate_target_count,
         );
+        let bound_contract = with_vision_primary(bound_contract, evidence.vision_primary);
         if evidence.contract_sha256 == hash_contract(&bound_contract)? {
             return Ok("candidate-bound");
         }
@@ -1121,6 +1156,7 @@ pub(super) fn validate_evidence_header(evidence: &DrG2Evidence) -> crate::Result
                 None,
                 None,
             );
+            let generic_contract = with_vision_primary(generic_contract, evidence.vision_primary);
             if evidence.contract_sha256 == hash_contract(&generic_contract)? {
                 return Ok("policy-and-grid");
             }
@@ -1461,11 +1497,20 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
             }),
         );
     }
-    let capability_gain_passed = cand_mean > base_mean && !category_regression;
-    if cand_mean <= base_mean {
-        failures.push(format!(
-            "Overall Thinking-ON mean score did not strictly improve ({cand_mean:.4} <= {base_mean:.4})."
-        ));
+    let thinking_on_mean_passed = if evidence.vision_primary {
+        cand_mean >= base_mean
+    } else {
+        cand_mean > base_mean
+    };
+    let thinking_on_passed = thinking_on_mean_passed && !category_regression;
+    if !thinking_on_mean_passed {
+        failures.push(if evidence.vision_primary {
+            format!("Overall Thinking-ON mean score regressed ({cand_mean:.4} < {base_mean:.4}).")
+        } else {
+            format!(
+                "Overall Thinking-ON mean score did not strictly improve ({cand_mean:.4} <= {base_mean:.4})."
+            )
+        });
     }
 
     let base_median_thinking = median_f64(base_thinking_tokens)?;
@@ -1530,9 +1575,14 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
         ));
     }
 
+    let thinking_on_gate = if evidence.vision_primary {
+        "thinkingOnNonRegression"
+    } else {
+        "capabilityGain"
+    };
     let mut gates = json!({
-        "capabilityGain": {
-            "passed": capability_gain_passed,
+        (thinking_on_gate): {
+            "passed": thinking_on_passed,
             "promptCount": evidence.thinking_on_prompts.len(),
             "baselineMeanScore": base_mean,
             "candidateMeanScore": cand_mean,
@@ -1570,10 +1620,21 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
     let multimodal_passed = if multimodal_active {
         let base_median_mm = median_f64(mm_base_scores)?;
         let cand_median_mm = median_f64(mm_cand_scores)?;
-        if cand_median_mm < base_median_mm {
-            failures.push(format!(
-                "Multimodal visual median score regressed ({cand_median_mm:.4} < {base_median_mm:.4})."
-            ));
+        let median_passed = if evidence.vision_primary {
+            cand_median_mm > base_median_mm
+        } else {
+            cand_median_mm >= base_median_mm
+        };
+        if !median_passed {
+            failures.push(if evidence.vision_primary {
+                format!(
+                    "Multimodal visual median score did not strictly improve ({cand_median_mm:.4} <= {base_median_mm:.4})."
+                )
+            } else {
+                format!(
+                    "Multimodal visual median score regressed ({cand_median_mm:.4} < {base_median_mm:.4})."
+                )
+            });
         }
         if cand_min_mm < MIN_MULTIMODAL_SCORE {
             failures.push(format!(
@@ -1585,10 +1646,15 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
                 "Candidate lost visual grounding on more prompts than baseline ({cand_visual_lost} > {base_visual_lost})."
             ));
         }
-        let passed = cand_median_mm >= base_median_mm
+        let passed = median_passed
             && cand_min_mm >= MIN_MULTIMODAL_SCORE
             && cand_visual_lost <= base_visual_lost;
-        gates["multimodalPreservation"] = json!({
+        let gate = if evidence.vision_primary {
+            "multimodalGain"
+        } else {
+            "multimodalPreservation"
+        };
+        gates[gate] = json!({
             "passed": passed,
             "promptCount": evidence.multimodal_prompts.len(),
             "baselineMedianScore": base_median_mm,
@@ -1603,7 +1669,7 @@ pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Val
         true
     };
 
-    let dr_g2_passed = capability_gain_passed
+    let dr_g2_passed = thinking_on_passed
         && anti_looping_passed
         && creative_passed
         && zero_scale_passed
@@ -1736,6 +1802,8 @@ struct MultimodalBlindItem {
     category: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_sha256: Option<String>,
     arm_a: String,
     arm_b: String,
     reviewer_id: String,
@@ -1807,6 +1875,8 @@ struct BlindKeyEntry {
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt_text_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_sha256: Option<String>,
     arm_a_role: String,
     arm_b_role: String,
     baseline_response_sha256: String,
@@ -1963,6 +2033,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
                 prompt_id: prompt_id.to_owned(),
                 kind: kind.to_owned(),
                 prompt_text_sha256: resp.prompt_text.as_ref().map(|_| prompt_sha.to_owned()),
+                image_sha256: None,
                 arm_a_role,
                 arm_b_role,
                 baseline_response_sha256: base_sha.to_owned(),
@@ -2022,7 +2093,10 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
     }
 
     for pair in &evidence.multimodal_prompts {
-        let (prompt_text, arm_a, arm_b, key_entry) = build_arms(
+        if !crate::identity::is_lower_hex(&pair.image_sha256, 64) {
+            return Err("Multimodal imageSha256 must be lowercase 64-hex.".into());
+        }
+        let (prompt_text, arm_a, arm_b, mut key_entry) = build_arms(
             &pair.prompt_id,
             "multimodal",
             &pair.prompt_sha256,
@@ -2036,6 +2110,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
                 .clone()
                 .unwrap_or_else(|| MULTIMODAL_DEFAULT_CATEGORY.to_owned()),
             prompt_text,
+            image_sha256: Some(pair.image_sha256.clone()),
             arm_a,
             arm_b,
             reviewer_id: String::new(),
@@ -2044,6 +2119,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
             arm_a_visual_grounding_preserved: None,
             arm_b_visual_grounding_preserved: None,
         }));
+        key_entry.image_sha256 = Some(pair.image_sha256.clone());
         entries.push(key_entry);
     }
 
@@ -2184,6 +2260,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
                           expected_kind: &str,
                           expected_category: &str,
                           prompt_sha: &str,
+                          image_sha: Option<&str>,
                           base_sha: &str,
                           cand_sha: &str|
      -> crate::Result<(&BlindReviewItem, bool)> {
@@ -2197,6 +2274,11 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
         {
             return Err(format!(
                 "DR-G2 blind key entry for '{prompt_id}' disagrees with evidence."
+            ));
+        }
+        if entry.image_sha256.as_deref() != image_sha {
+            return Err(format!(
+                "DR-G2 blind key image SHA-256 for '{prompt_id}' disagrees with evidence."
             ));
         }
         let a_is_candidate = match (entry.arm_a_role.as_str(), entry.arm_b_role.as_str()) {
@@ -2247,6 +2329,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             "thinking-on",
             &pair.category,
             &pair.prompt_sha256,
+            None,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2297,6 +2380,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
             "thinking-off",
             &pair.category,
             &pair.prompt_sha256,
+            None,
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2346,6 +2430,7 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
                 .as_deref()
                 .unwrap_or(MULTIMODAL_DEFAULT_CATEGORY),
             &pair.prompt_sha256,
+            Some(&pair.image_sha256),
             &pair.baseline.response_sha256,
             &pair.candidate.response_sha256,
         )?;
@@ -2355,6 +2440,12 @@ pub(super) fn run_dr_g2_apply_reviews(request: &Request) -> crate::Result<Value>
                 pair.prompt_id
             ));
         };
+        if review.image_sha256.as_deref() != Some(pair.image_sha256.as_str()) {
+            return Err(format!(
+                "DR-G2 review packet image SHA-256 for '{}' disagrees with evidence.",
+                pair.prompt_id
+            ));
+        }
         validate_nonempty_id(&review.reviewer_id, "Blind review reviewerId")?;
         let score_a = review
             .arm_a_score
@@ -2414,7 +2505,9 @@ mod tests {
 
     use super::super::run;
     use super::{
-        BaseModelProfile, DrG2Evidence, read_dr_g2_evidence_with_sha256, validate_evidence_header,
+        BaseModelProfile, DrG2Evidence, ScoredAnswerCompletion, ScoredAnswerStatus,
+        read_dr_g2_evidence, read_dr_g2_evidence_with_sha256, score_dr_g2_evidence,
+        validate_evidence_header,
     };
     use crate::bounded_input::ScratchDir;
 
@@ -2914,6 +3007,8 @@ mod tests {
         let items = packet["items"].as_array_mut().ok_or("Missing items.")?;
         assert_eq!(items[0]["promptText"], "Write Rust code.");
         assert!(items[1].get("promptText").is_none());
+        assert!(items[0].get("imageSha256").is_none());
+        assert_eq!(items[4]["imageSha256"], "88".repeat(32));
 
         // Blank packet must be rejected by dr-g2-apply-reviews.
         let rejected_out = scratch.join("rejected-out.json");
@@ -2933,6 +3028,8 @@ mod tests {
 
         // Fill in completed review scores using arm_a_role from blind key to verify unblinding accuracy.
         let key_entries = key_json["entries"].as_array().ok_or("Missing entries.")?;
+        assert!(key_entries[0].get("imageSha256").is_none());
+        assert_eq!(key_entries[4]["imageSha256"], items[4]["imageSha256"]);
         for (item, key_entry) in items.iter_mut().zip(key_entries.iter()) {
             item["reviewerId"] = json!("owner");
             let a_is_cand = key_entry["armARole"] == "candidate";
@@ -3011,13 +3108,46 @@ mod tests {
             matches!(duplicate_result, Err(error) if error.contains("duplicate prompt input digest for 'mm-2'"))
         );
 
-        for (label, field, value) in [
-            ("changed-prompt", "promptText", json!("Different prompt.")),
-            ("removed-prompt", "promptText", Value::Null),
-            ("changed-category", "category", json!("reasoning")),
+        for (label, idx, field, value, expected) in [
+            (
+                "changed-prompt",
+                0,
+                "promptText",
+                Some(json!("Different prompt.")),
+                "prompt or category",
+            ),
+            (
+                "removed-prompt",
+                0,
+                "promptText",
+                None,
+                "prompt or category",
+            ),
+            (
+                "changed-category",
+                0,
+                "category",
+                Some(json!("reasoning")),
+                "prompt or category",
+            ),
+            (
+                "changed-image",
+                4,
+                "imageSha256",
+                Some(json!("77".repeat(32))),
+                "image SHA-256",
+            ),
+            ("removed-image", 4, "imageSha256", None, "image SHA-256"),
         ] {
             let mut changed_review = packet.clone();
-            changed_review["items"][0][field] = value;
+            let item = changed_review["items"][idx]
+                .as_object_mut()
+                .ok_or("Missing item.")?;
+            if let Some(value) = value {
+                item.insert(field.to_owned(), value);
+            } else {
+                item.remove(field);
+            }
             let changed_review_path = scratch.join(format!("{label}.json"));
             crate::bounded_input::write_pretty_json_new(&changed_review_path, &changed_review)?;
             let rejected = run(json!({
@@ -3030,9 +3160,90 @@ mod tests {
                     "blindKeyPath": blind_key_path
                 }
             }));
-            assert!(matches!(rejected, Err(error) if error.contains("prompt or category")));
+            assert!(matches!(rejected, Err(error) if error.contains(expected)));
             assert!(!rejected_out.exists());
         }
+
+        let mut switched_image = unreviewed_evidence.clone();
+        switched_image["multimodalPrompts"][0]["imageSha256"] = json!("77".repeat(32));
+        let switched_image_path = scratch.join("switched-image.json");
+        crate::bounded_input::write_pretty_json_new(&switched_image_path, &switched_image)?;
+        let rejected = run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-apply-reviews",
+            "evidencePath": switched_image_path,
+            "outputPath": rejected_out,
+            "applyConfig": {
+                "reviewPath": completed_review_path,
+                "blindKeyPath": blind_key_path
+            }
+        }));
+        assert!(matches!(rejected, Err(error) if error.contains("blind key image SHA-256")));
+
+        let mut incomplete = read_dr_g2_evidence(&applied_evidence_path)?;
+        incomplete.multimodal_prompts[0].answer_completion = Some(ScoredAnswerCompletion {
+            baseline: ScoredAnswerStatus::Complete,
+            candidate: ScoredAnswerStatus::LengthLimited,
+        });
+        let incomplete_score = score_dr_g2_evidence(&incomplete)?;
+        assert_eq!(incomplete_score["drG2Passed"], false);
+        assert_eq!(
+            incomplete_score["failures"],
+            json!(["Scored prompt 'mm-1' candidate arm reached the completion limit."])
+        );
+
+        let vision_plan = run(json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-plan",
+            "screenConfig": {
+                "visionPrimary": true,
+                "includeMultimodalChecks": true,
+                "candidateAdapterSha256": cand_sha,
+                "candidateMaxRank": 16,
+                "candidateTargetCount": 128
+            }
+        }))?;
+        assert_eq!(vision_plan["evidenceTemplate"]["visionPrimary"], true);
+        assert_eq!(
+            vision_plan["contract"]["thresholds"]["requireMultimodalVisualGain"],
+            true
+        );
+        assert_eq!(
+            vision_plan["contract"]["thresholds"]["requireThinkingOnMeanGain"],
+            false
+        );
+        let mut vision = read_dr_g2_evidence(&applied_evidence_path)?;
+        vision.vision_primary = true;
+        assert!(score_dr_g2_evidence(&vision).is_err());
+        vision.contract_sha256 = vision_plan["contractSha256"]
+            .as_str()
+            .ok_or("Missing contractSha256.")?
+            .to_owned();
+        for pair in &mut vision.thinking_on_prompts {
+            pair.candidate.score = pair.baseline.score;
+        }
+        let vision_score = score_dr_g2_evidence(&vision)?;
+        assert_eq!(vision_score["drG2Passed"], true);
+        assert_eq!(
+            vision_score["gates"]["thinkingOnNonRegression"]["passed"],
+            true
+        );
+        assert_eq!(vision_score["gates"]["multimodalGain"]["passed"], true);
+
+        let mut text_regression = vision.clone();
+        text_regression.thinking_on_prompts[0].candidate.score = 2.0;
+        text_regression.thinking_on_prompts[1].candidate.score = 3.5;
+        let score = score_dr_g2_evidence(&text_regression)?;
+        assert_eq!(score["drG2Passed"], false);
+        assert_eq!(score["gates"]["thinkingOnNonRegression"]["passed"], false);
+
+        vision.multimodal_prompts[0].candidate.score = 3.0;
+        let tie_score = score_dr_g2_evidence(&vision)?;
+        assert_eq!(tie_score["drG2Passed"], false);
+        assert_eq!(tie_score["gates"]["multimodalGain"]["passed"], false);
+
+        vision.include_multimodal_checks = false;
+        assert!(score_dr_g2_evidence(&vision).is_err());
 
         // Verify multimodal failure modes (lost grounding, score < 3.0, split overlap, empty multimodal).
         let mut applied_val: Value =

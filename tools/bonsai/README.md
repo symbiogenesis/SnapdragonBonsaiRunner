@@ -183,6 +183,10 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   creative/Orca non-regression, optional `Selective-RL` `multimodalPrompts`
   (`visualGroundingPreserved` / `>= 3.0` floor), split disjointness, and
   zero-scale bit identity.
+  Set `visionPrimary: true` with `includeMultimodalChecks: true` for a vision
+  donor screen. It requires a higher visual median and Thinking-ON overall
+  nonregression, alongside the category, reasoning, creative, grounding and
+  zero-scale gates. The objective is included in the contract digest.
 - `"dr-g2-blind-packet"` / `"dr-g2-apply-reviews"`: `dr-g2-blind-packet` reads
   `evidencePath` plus `blindConfig` (`responsesPath`, `blindKeyPath`, optional
   `blindSalt`) and checks the captured digests for both responses and any
@@ -190,7 +194,9 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   packet at `outputPath` and an integrity-hashed unblinding key at
   `blindKeyPath`. The receipt binds the exact evidence, responses, packet and
   key bytes. `dr-g2-apply-reviews` checks the reviewer’s packet category and
-  text against the evidence and key, applies the scores to a fresh
+  text against the evidence and key, and checks the image digest for image
+  items. Supply the reviewer the exact PNG whose SHA-256 appears in the packet.
+  The operation applies the scores to a fresh
   `outputPath`, and scores the result via `dr-g2-score`. Its receipt binds the
   exact input evidence, completed review, key and updated evidence bytes.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
@@ -223,6 +229,16 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   lifetime peaks include both adapter scales. Use `serverSha256`,
   `modelSha256`, and `candidateAdapterSha256` from the authenticated runtime and
   artifact locks for a source-bound run.
+  For a fresh `bonsai-2.5-pq2` image capture, supply `mmprojPath` and
+  `multimodalPrompts` together, with `visionPrimary: true` for the donor
+  objective. Each image prompt takes `promptId`, `category`, `promptText`,
+  an absolute `imagePath` to a static PNG (at most 1,280 pixels per edge and
+  8 MiB), lowercase `imageSha256`, and optional `maxCompletionTokens` (default
+  512). Prepare the PNG at Runner's image intake size. Both arms use those
+  exact bytes, Thinking OFF and the locked projector with a 1,024-token image
+  cap. Image prompts use the same deadline and per-arm observations as text
+  prompts. The receipt records the verified projector and total vision memory
+  admission. See the [ZwZ2 donor procedure](../../docs/daisyrose-composition.md#zwz2-vision-donor-screen).
 
 `ffn-plan` screens the packed-payload envelope of an explicit structured FFN
 omission plan without reading a model or choosing important sites. Supply
