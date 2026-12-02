@@ -63,6 +63,7 @@
       "tools/native-reference/reference_numerics.rs",
       "LICENSE",
       "NOTICE",
+      "docs/daily-use-review.md",
       "config/runtime.lock.json",
       "config/swift-assessment.lock.json",
       "config/swift-lora.lock.json",
