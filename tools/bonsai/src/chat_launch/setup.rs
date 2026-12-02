@@ -615,7 +615,7 @@ mod tests {
         // compiles plan it before the independent Orca direction.
         let expected_dir = bonsai_cpu_policy::pinned_residual_projection_artifact(&data)?;
         let compiled = bonsai_cpu_policy::parse_daisyrose_lora_lock(include_str!(
-            "../../../../../config/daisyrose-lora.lock.json"
+            "../../../../config/daisyrose-lora.lock.json"
         ))?;
         let mut expected_paths = vec![selected.path.clone()];
         if compiled.default_enabled && compiled.base_model_sha256 == selected.sha256 {
