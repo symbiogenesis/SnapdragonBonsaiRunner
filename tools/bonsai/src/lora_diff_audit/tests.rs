@@ -2243,6 +2243,19 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
     assert!(!candidate_path.exists());
 
     request["reallocateConfig"]["expectedInputSha256"] = json!(parent.sha256);
+    request["reallocateConfig"]["requireSmaller"] = json!(true);
+    request["reallocateConfig"]["maxPayloadBytes"] = json!(48);
+    let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
+    let rejected = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims);
+    assert!(matches!(rejected, Err(error) if error.contains("parent factor payload")));
+
+    request["reallocateConfig"]["maxPayloadBytes"] = json!(40);
+    let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
+    let rejected = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims);
+    assert!(matches!(rejected, Err(error) if error.contains("file limit")));
+    assert!(!candidate_path.exists());
+
+    request["reallocateConfig"]["requireSmaller"] = json!(false);
     let parsed = serde_json::from_value::<Request>(request).map_err(|e| e.to_string())?;
     let receipt = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims)?;
     assert_eq!(receipt["perSiteRanks"][measured], 1);
@@ -2288,7 +2301,7 @@ fn reallocate_ranks_equal_byte_kl_fisher_knapsack_and_split_disjointness() -> cr
             lora_b_f32: b,
         }
     };
-    write_lora_gguf(
+    let parent = write_lora_gguf(
         &src,
         ExportDtype::F16,
         32.0,
@@ -2312,6 +2325,9 @@ fn reallocate_ranks_equal_byte_kl_fisher_knapsack_and_split_disjointness() -> cr
         "adapterPath": src,
         "outputPath": out,
         "reallocateConfig": {
+            "expectedInputSha256": parent.sha256,
+            "preserveUnmeasured": true,
+            "requireSmaller": true,
             "maxPayloadBytes": 2_162_688_u64,
             "maxRank": 32,
             "diagnosticPromptSha256s": [diag_b, diag_a],
@@ -2345,6 +2361,8 @@ fn reallocate_ranks_equal_byte_kl_fisher_knapsack_and_split_disjointness() -> cr
     }))?;
 
     assert_eq!(res["published"], true);
+    assert!(res["ggufFileBytes"].as_u64().unwrap_or(u64::MAX) < parent.bytes);
+    assert_eq!(res["sourceGgufFileBytes"], parent.bytes);
     assert!(res["factorPayloadBytes"].as_u64().unwrap_or(u64::MAX) <= 2_162_688_u64);
     assert_eq!(res["maxRank"], 32);
     assert_eq!(res["perSiteRanks"]["blk.63.ffn_down.weight"], 32);

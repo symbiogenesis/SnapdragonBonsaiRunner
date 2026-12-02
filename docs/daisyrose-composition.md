@@ -720,8 +720,10 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
 For a smaller adapter, compare the locked parent at `1.0` with one candidate at
 `1.0` after a selected rank reduction or target deletion. Bind the exact parent
 with `editConfig.expectedInputSha256` for a targeted algebraic reduction, or
-use `reallocateConfig.expectedInputSha256` and `preserveUnmeasured: true` for
-sensitivity-guided allocation. Provide measured sensitivity for each target
+use `reallocateConfig.expectedInputSha256`, `preserveUnmeasured: true` and
+`requireSmaller: true` for sensitivity-guided allocation. The allocator checks
+both the factor payload and the full GGUF byte count before publication.
+Provide measured sensitivity for each target
 eligible to change and charge the retained factors of every unmeasured target
 against the byte ceiling. Record the candidate's measured GGUF bytes and
 per-site ranks from the edit receipt. Dense coefficient masking keeps the same

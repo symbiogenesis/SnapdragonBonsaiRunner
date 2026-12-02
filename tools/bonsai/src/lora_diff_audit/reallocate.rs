@@ -11,7 +11,7 @@ use crate::calibration_metrics::{
 
 use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, read_lora_gguf_pairs_with_dims, sort_pairs_canonically,
-    swift_base_dims_map, write_lora_gguf,
+    swift_base_dims_map, write_lora_gguf_with_limit,
 };
 use super::transform::{check_factor_value, target_layer_and_family_map, verify_published_adapter};
 use super::{Operation, Request, usize_to_f32};
@@ -50,6 +50,7 @@ pub(super) struct SiteSensitivityInput {
 pub(super) struct ReallocateRanksConfig {
     pub(super) expected_input_sha256: Option<String>,
     pub(super) preserve_unmeasured: bool,
+    pub(super) require_smaller: bool,
     pub(super) max_payload_bytes: Option<u64>,
     pub(super) min_rank: Option<usize>,
     pub(super) max_rank: Option<usize>,
@@ -68,6 +69,14 @@ struct EvaluatedSensitivity {
 }
 
 pub(super) fn validate_reallocate_config(config: &ReallocateRanksConfig) -> crate::Result<()> {
+    if config.require_smaller
+        && (!config.preserve_unmeasured || config.expected_input_sha256.is_none())
+    {
+        return Err(
+            "reallocateConfig.requireSmaller requires expectedInputSha256 and preserveUnmeasured."
+                .into(),
+        );
+    }
     if config
         .expected_input_sha256
         .as_ref()
@@ -395,6 +404,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let mut site_option_ranks: Vec<Vec<usize>> = Vec::with_capacity(loaded.pairs.len());
     let mut site_option_energy_fracs: Vec<Vec<f64>> = Vec::with_capacity(loaded.pairs.len());
     let mut site_modes: Vec<Vec<usize>> = Vec::with_capacity(loaded.pairs.len());
+    let mut selected_dtype_parent_bytes = 0_u64;
 
     for pair in &loaded.pairs {
         let (modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
@@ -415,6 +425,12 @@ pub(super) fn run_reallocate_ranks_with_dims(
             .map_err(|e| e.to_string())?
             .checked_mul(elem_bytes)
             .ok_or("Per-rank site byte size overflow.")?;
+        let parent_site_bytes = elems_per_rank
+            .checked_mul(u64::try_from(pair.rank).map_err(|e| e.to_string())?)
+            .ok_or("Parent site factor byte size overflow.")?;
+        selected_dtype_parent_bytes = selected_dtype_parent_bytes
+            .checked_add(parent_site_bytes)
+            .ok_or("Parent factor byte size overflow.")?;
 
         let mut group_opts = Vec::new();
         let mut group_ranks = Vec::new();
@@ -545,6 +561,9 @@ pub(super) fn run_reallocate_ranks_with_dims(
                 .into(),
         );
     }
+    if config.require_smaller && total_factor_bytes >= selected_dtype_parent_bytes {
+        return Err("Rank reduction did not decrease the parent factor payload.".into());
+    }
 
     let new_alpha = if config.preserve_unmeasured {
         loaded.alpha
@@ -599,7 +618,15 @@ pub(super) fn run_reallocate_ranks_with_dims(
     ));
     let meta_refs: Vec<(&str, &str)> = meta.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
-    let written = write_lora_gguf(output_path, out_dtype, new_alpha, &meta_refs, &final_pairs)?;
+    let max_file_bytes = config.require_smaller.then_some(loaded.bytes - 1);
+    let written = write_lora_gguf_with_limit(
+        output_path,
+        out_dtype,
+        new_alpha,
+        &meta_refs,
+        &final_pairs,
+        max_file_bytes,
+    )?;
     let verification = verify_published_adapter(
         output_path,
         &written.sha256,
@@ -615,12 +642,14 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "published": true,
         "sourceAdapterPath": adapter_path,
         "sourceAdapterSha256": loaded.sha256,
+        "sourceGgufFileBytes": loaded.bytes,
         "outputPath": output_path,
         "sha256": written.sha256,
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,
         "maxPayloadBytes": max_payload_bytes,
         "preserveUnmeasured": config.preserve_unmeasured,
+        "requireSmaller": config.require_smaller,
         "maxRank": max_allocated_rank,
         "pairCount": final_pairs.len(),
         "zeroedSiteCount": zeroed_sites,

@@ -295,6 +295,17 @@ pub(super) fn write_lora_gguf(
     metadata_extra: &[(&str, &str)],
     pairs: &[ExportTensorPair],
 ) -> crate::Result<WrittenAdapter> {
+    write_lora_gguf_with_limit(path, dtype, global_alpha, metadata_extra, pairs, None)
+}
+
+pub(super) fn write_lora_gguf_with_limit(
+    path: &Path,
+    dtype: ExportDtype,
+    global_alpha: f32,
+    metadata_extra: &[(&str, &str)],
+    pairs: &[ExportTensorPair],
+    max_file_bytes: Option<u64>,
+) -> crate::Result<WrittenAdapter> {
     bonsai_artifacts::validate_external_path(path).map_err(|e| e.to_string())?;
     if fs::exists(path).map_err(|e| e.to_string())? {
         return Err("Adapter outputPath must name a new file that does not already exist.".into());
@@ -330,6 +341,14 @@ pub(super) fn write_lora_gguf(
         });
     drop(file);
     let written = result?;
+    if let Some(limit) = max_file_bytes
+        && written.bytes > limit
+    {
+        return Err(format!(
+            "Candidate GGUF is {} bytes, exceeding the file limit of {limit} bytes.",
+            written.bytes
+        ));
+    }
     fs::hard_link(&staging, path).map_err(|e| format!("Cannot publish adapter GGUF: {e}"))?;
     Ok(written)
 }

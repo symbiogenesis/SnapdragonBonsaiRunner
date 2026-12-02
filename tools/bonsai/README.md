@@ -136,7 +136,7 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   The target inventory, envelope, alpha and factor dtype must match the original.
 - `"reallocate-ranks"`: performs equal-byte KL-gap and Softmax-Fisher exact
   multiple-choice knapsack variable-rank reallocation (`reallocateConfig`:
-  `expectedInputSha256`, `preserveUnmeasured`,
+  `expectedInputSha256`, `preserveUnmeasured`, `requireSmaller`,
   `maxPayloadBytes`, `minRank`, `maxRank`, `candidateRanks`, `exportDtype`,
   `diagnosticPromptSha256s`, `thinkingOffPenaltyWeight`, `siteSensitivities`)
   on `adapterPath` and publishes a verified GGUF at fresh `outputPath`.
@@ -144,6 +144,9 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   Unmeasured targets keep their original factors and charge their full payload
   against the budget. Their source ranks must fit the configured rank bounds.
   Measured targets that retain their original ranks also keep their factors.
+  Set `requireSmaller: true` with the pinned parent and preserved unmeasured
+  sites to require reductions in both factor payload and full GGUF bytes
+  before publication.
 - `"fold-patch"`: folds or appends `1..=64` rank-one patches (`foldPatchConfig`:
   `mode` in `"append"` or `"fold-svd"`, `expectedInputSha256`,
   `targetMaxRank`, `exportDtype`,
