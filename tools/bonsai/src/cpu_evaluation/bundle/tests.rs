@@ -578,13 +578,36 @@ fn schema2_json_and_confined_members_reject_ambiguous_or_redirected_inputs() -> 
     )?;
     let receipt = fixture.owner["arms"][1]["receipt"].clone();
     let path = member(&fixture.root, &receipt["path"])?;
-    fs::OpenOptions::new()
-        .append(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(b" "))
-        .map_err(|e| e.to_string())?;
+    let mut with_bom = b"\xEF\xBB\xBF".to_vec();
+    with_bom.extend(fs::read(&path).map_err(|e| e.to_string())?);
+    fs::write(path, &with_bom).map_err(|e| e.to_string())?;
     require(
         checked(&fixture.root, &receipt, &mut BTreeSet::new()).is_err(),
-        "Changed replay input admitted.",
+        "Changed raw receipt admitted after BOM normalization.",
+    )?;
+    let mut repinned = receipt;
+    repinned["sha256"] = json!(crate::identity::sha256(&with_bom));
+    matches(
+        &checked(&fixture.root, &repinned, &mut BTreeSet::new())?,
+        &fixture.receipts[1],
+    )?;
+
+    let preparation = fixture.root.join("packet/preparation.json");
+    let owner = fixture.root.join("owner.json");
+    let request =
+        json!({"operation":"bundle-evaluate","preparationPath":preparation,"ownerPath":owner});
+    fixture.evaluate()?;
+    let mut with_bom = b"\xEF\xBB\xBF".to_vec();
+    with_bom.extend(fs::read(&preparation).map_err(|e| e.to_string())?);
+    fs::write(preparation, &with_bom).map_err(|e| e.to_string())?;
+    require(
+        run(&request).is_err(),
+        "Changed raw preparation admitted after BOM normalization.",
+    )?;
+    fixture.owner["preparation_sha256"] = json!(crate::identity::sha256(&with_bom));
+    save(&owner, &fixture.owner)?;
+    require(
+        run(&request)?["status"] == "admitted",
+        "Exact preparation bytes with a BOM were rejected.",
     )
 }

@@ -37,6 +37,7 @@ const CONTROLS: [&str; 7] = [
     "tests::records_hash_exact_utf8_and_keep_unentered_counts_unknown",
     "tests::selection_rejects_relative_paths_bad_commit_and_output_overflow",
 ];
+const JSON_LIMIT: u64 = 4_194_304;
 const PACKAGES: [(&str, &str, &str); 6] = [
     (
         "prism-inference",
@@ -181,10 +182,16 @@ fn bytes(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 fn json_bytes(raw: &[u8]) -> Result<Value> {
     super::source_comparison::json_bytes(crate::bounded_input::strip_utf8_bom(raw))
 }
-fn read(path: &Path) -> Result<Value> {
-    let value = json_bytes(&bytes(path, 4_194_304)?)?;
+fn json_object(raw: &[u8]) -> Result<Value> {
+    let value = json_bytes(raw)?;
     object(&value)?;
     Ok(value)
+}
+fn verify_digest(raw: &[u8], expected: &Value) -> Result<()> {
+    require(
+        crate::identity::sha256(raw) == hex(expected, 64)?,
+        "Retained CPU bundle input digest differs.",
+    )
 }
 fn digest(path: &Path) -> Result<String> {
     reject_redirects(path)?;
@@ -199,9 +206,9 @@ fn checked(root: &Path, reference: &Value, seen: &mut BTreeSet<PathBuf>) -> Resu
         seen.insert(path.clone()),
         "Missing or reused arm evidence path.",
     )?;
-    matches(&json!(digest(&path)?), &reference["sha256"])?;
-    hex(&reference["sha256"], 64)?;
-    read(&path)
+    let raw = bytes(&path, JSON_LIMIT)?;
+    verify_digest(&raw, &reference["sha256"])?;
+    json_object(&raw)
 }
 pub(super) fn power(value: &Value) -> Result<(bool, bool)> {
     subset(
@@ -324,14 +331,9 @@ fn validate_preparation(packet: &Value, path: &Path) -> Result<()> {
     )?;
     let root = path.parent().ok_or("Missing packet directory.")?;
     let messages_path = member(root, &packet["messages"]["path"])?;
-    matches(
-        &json!(digest(&messages_path)?),
-        &packet["messages"]["sha256"],
-    )?;
-    matches(
-        &json_bytes(&bytes(&messages_path, 4_194_304)?)?,
-        &comparison_messages(),
-    )?;
+    let messages = bytes(&messages_path, JSON_LIMIT)?;
+    verify_digest(&messages, &packet["messages"]["sha256"])?;
+    matches(&json_bytes(&messages)?, &comparison_messages())?;
     matches(
         &json!(digest(&root.join("evaluator.ps1"))?),
         &packet["evaluator_sha256"],
@@ -420,7 +422,6 @@ fn validate_preparation(packet: &Value, path: &Path) -> Result<()> {
         )?;
     }
     integer(&packet["output_tokens"], 1, 32)?;
-    hex(&packet["messages"]["sha256"], 64)?;
     Ok(())
 }
 
@@ -744,9 +745,10 @@ pub(super) fn run(request: &Value) -> Result<Value> {
             .ok_or("Missing preparation path.")?,
     );
     let owner_path = PathBuf::from(request["ownerPath"].as_str().ok_or("Missing owner path.")?);
-    let packet = read(&preparation)?;
+    let preparation_bytes = bytes(&preparation, JSON_LIMIT)?;
+    let owner = json_object(&bytes(&owner_path, JSON_LIMIT)?)?;
+    verify_digest(&preparation_bytes, &owner["preparation_sha256"])?;
+    let packet = json_object(&preparation_bytes)?;
     validate_preparation(&packet, &preparation)?;
-    let owner = read(&owner_path)?;
-    matches(&owner["preparation_sha256"], &json!(digest(&preparation)?))?;
     evaluate(&packet, &owner, &owner_path)
 }

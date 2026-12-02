@@ -203,6 +203,10 @@ The archived preparation's bounded Rust tar reader compares extracted Cargo file
 with approved archive bytes without extracting archive paths. Admission validates the complete
 ABBA set, source/artifact identities, outputs, original deadline, host/power,
 resources and cleanup. Hosted preparation and device acceptance remain separate.
+The native scorer hashes the exact bounded preparation, messages and arm JSON
+bytes before parsing, including any original UTF-8 BOM or trailing whitespace.
+The `schema2_json_and_confined_members_reject_ambiguous_or_redirected_inputs`
+fixture covers changed bytes and valid BOM-bearing inputs under their own digests.
 
 A focused local check is
 `cargo test --locked -p bonsai-tools --lib cpu_evaluation::bundle::tests::archive -- --exact`.
