@@ -269,7 +269,10 @@ fn remaining_seconds(
 /// Rejects stale pins, invalid options, untrusted bundles, missing owner clocks,
 /// exhausted budgets, failed owned processes and incomplete comparisons.
 pub fn run(value: Value) -> crate::Result<Value> {
-    if value["operation"] == "daisyrose-cpu-capture" {
+    if matches!(
+        value["operation"].as_str(),
+        Some("daisyrose-cpu-capture" | "daisyrose-rollback-capture")
+    ) {
         #[cfg(windows)]
         return crate::native_reference::capture_daisyrose(value);
         #[cfg(not(windows))]

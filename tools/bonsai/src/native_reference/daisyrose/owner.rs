@@ -44,28 +44,9 @@ pub(super) fn verify(request: &Value, comparison: &Value) -> crate::Result<Optio
                 .zip(["absent", "loadedZero", "configured"]),
         )
     {
-        let hash = text(arm, "supervisionSha256")?;
-        require(
-            arm["name"] == lane && is_lower_hex(hash, 64),
-            "Invalid DaisyRose owner arm order or supervision digest",
-        )?;
+        require(arm["name"] == lane, "Invalid DaisyRose owner arm order")?;
         let file = path(request, key)?.join("supervision.json");
-        let job = decode(&read_match(&file, RECEIPT_LIMIT, None, Some(hash))?)?;
-        require(
-            job["SchemaVersion"] == 1
-                && job["Status"] == "completed"
-                && job["ModelProcessStarted"] == true
-                && job["ExitCode"] == 0
-                && job["OwnedJobEmpty"] == true
-                && job["CleanupSucceeded"] == true
-                && JOB_FIELDS.iter().all(|field| arm[*field] == job[*field]),
-            "DaisyRose supervision does not prove successful execution and owned Job teardown",
-        )?;
-        verified.push(json!({
-            "name":lane,"supervisionSha256":hash,"wallMilliseconds":integer(&job, "WallMilliseconds")?,
-            "powerBefore":arm["powerBefore"],"powerAfter":arm["powerAfter"],
-            "powerConditions": verify_power(arm)?,
-        }));
+        verified.push(verify_job(arm, &file)?);
     }
     let arm_conditions = power::compare_samples(arms);
     require(
@@ -80,7 +61,31 @@ pub(super) fn verify(request: &Value, comparison: &Value) -> crate::Result<Optio
     })))
 }
 
-fn verify_power(record: &Value) -> crate::Result<Value> {
+pub(super) fn verify_job(arm: &Value, file: &std::path::Path) -> crate::Result<Value> {
+    let hash = text(arm, "supervisionSha256")?;
+    require(
+        is_lower_hex(hash, 64),
+        "Invalid DaisyRose supervision digest",
+    )?;
+    let job = decode(&read_match(file, RECEIPT_LIMIT, None, Some(hash))?)?;
+    require(
+        job["SchemaVersion"] == 1
+            && job["Status"] == "completed"
+            && job["ModelProcessStarted"] == true
+            && job["ExitCode"] == 0
+            && job["OwnedJobEmpty"] == true
+            && job["CleanupSucceeded"] == true
+            && JOB_FIELDS.iter().all(|field| arm[*field] == job[*field]),
+        "DaisyRose supervision does not prove successful execution and owned Job teardown",
+    )?;
+    Ok(json!({
+        "name":arm["name"],"supervisionSha256":hash,"wallMilliseconds":integer(&job, "WallMilliseconds")?,
+        "powerBefore":arm["powerBefore"],"powerAfter":arm["powerAfter"],
+        "powerConditions": verify_power(arm)?,
+    }))
+}
+
+pub(super) fn verify_power(record: &Value) -> crate::Result<Value> {
     let before = &record["powerBefore"];
     let after = &record["powerAfter"];
     let valid_snapshot = |snapshot: &Value| {

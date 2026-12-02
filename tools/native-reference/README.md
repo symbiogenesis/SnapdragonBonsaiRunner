@@ -201,6 +201,45 @@ backend attribution, cross-backend state, rollback, tiled execution,
 accelerator placement, writer-basis acceptance, timing and promotion require
 their own controls.
 
+### Replay configured DaisyRose source-graph rollback
+
+The pinned checker also supplies the configured-scale source-graph cancellation
+control. Use a separate owner workload and fresh evidence directory. Reuse the
+capture request shape above with `operation: "daisyrose-rollback-capture"` and
+the original clock and intended CPU selection for this workload. The fixed work
+is one checker process on token `248045` at the locked DaisyRose scale, followed
+by replay and retention of four complete logical snapshots. The allowance is
+capped at 300 seconds. The checker has 180 seconds, with 15 seconds reserved
+for supervision and teardown and 35 seconds for comparison and retention. The
+remainder covers setup and pinned artifact intake. Declare an estimate covering
+all work that fits the original allowance before executing. Record aggregate
+original power observations and use the same source-bound hosted checker and
+prebuilt Runner tools as for the forward capture.
+
+For independent replay, use `bonsai-tools native-reference --request
+ABSOLUTE_JSON_PATH` with `operation: "daisyrose-compare-rollback"`. Supply the
+same `captureTools`, `captureToolsSha256`, `captureRunnerRevision`, `backend`
+and `rowWorkers` fields. Set `rollback` to the absolute `configured-rollback`
+directory, `ownerReceipt` to the absolute `owner.json` and
+`ownerReceiptSha256` to the digest received independently from the target
+capture owner. A fresh optional `output` path retains the replay report.
+
+The checker cancels after evaluating one provisional token on an extended
+prompt. Replay verifies the pre-cancellation versus restored state before any
+reset, then compares the restored continuation with a reset and fresh
+continuation. It checks both committed token histories, derives the continuation
+token from the retained pre-cancellation logits and matches verified hashes for
+each complete F16 logical KV, F32 convolution/recurrent and F32 logits payload.
+It binds the four snapshot manifests, checker load events, `rollback.json` and
+the owned Job receipt to the original capture. Keep these files and all their
+replay payloads, the owner receipt and the selected checker and producing build
+receipts. For a failed or interrupted capture, retain the owner and available
+supervisor/checker receipts and the specific diagnostic files needed to explain
+the stopped phase. A successful replay covers configured source-graph rollback
+on the recorded CPU selection. Effective backend attribution, service
+cancellation, the production sampler, timing and promotion have independent
+gates.
+
 ### Writer basis
 
 The active lock binds the PQ2 bytes to the verified DaisyRose artifact, and
