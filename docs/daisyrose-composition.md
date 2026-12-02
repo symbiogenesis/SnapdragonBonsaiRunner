@@ -222,13 +222,24 @@ shared index `77042094...`, `merged_chunks = "8"` (`rademacher-null-gavish-donoh
 edit parent `8820b56a...`, and `edit_method = "algebraic-multi-rank-edit-v1"`.
 Qualification limits remain open as reported: `writerBasisQualified: false`,
 `livePrismRuntimeParityQualified: false` on pinned Prism `0.1.47` (`147f101`) —
-synthetic 5-family Hadamard writer-basis and 4-layer graph parity/rollback tests
+synthetic 5-family Hadamard writer-basis, 4-layer graph parity/rollback, external
+FFN fusion (`external_ffn_chain` / `external_ffn_swiglu`), `OwnedCompositeProjectionExecutor`,
+and `bonsai-adreno-vulkan` upload/scratch/identity tests
 (`multi_rank_writer_basis_uses_unrotated_activations_across_all_five_npu_friendly_families`
-at `2fed2d6` and
+at `2fed2d6`,
 `five_family_hadamard_four_layer_graph_preserves_zero_state_identity_and_rollback`
-at `71141ef`) landed on `..\prism-inference` `main` ahead of `0.1.47` —
+at `71141ef`,
+`five_family_hadamard_external_ffn_fusion_preserves_chain_swiglu_and_rollback`
+at `9b906c0`,
+`composite_routes_five_family_hadamard_multi_rank_ffn_chain_and_swiglu`
+at `3d1da6f`, and
+`five_family_hadamard_npu_friendly_adapter_prepares_bytes_scratch_and_identities`
+at `72a0357`) landed on `..\prism-inference` `main` ahead of `0.1.47` —
 `defaultMayChange: false`, and owner-operated `foundation.yml`
-`prepare_daisyrose_checker: true` -> `daisyrose-cpu-capture` remain pending.
+`prepare_daisyrose_checker: true` -> `daisyrose-cpu-capture`,
+`bonsai25-pq2-daisyrose-row4`, packaged `DR-C2` device runs, and independent
+human `DR-G2` review (after recovering or predeclaring the exclusion inventory)
+remain pending.
 
 A follow-up AC real-artifact run with `"donorProvenance": {"kind": "pinned-daisyrose", "timeBudgetSeconds": 120}`
 (Runner `36560b2a`, prebuilt `bonsai-tools.exe` `14,912,512` bytes, SHA-256
@@ -490,15 +501,28 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
        `multiRankAdapterScaleBits`).
      - `tools/adreno-vulkan/src/graph.rs` (`prepare_adapters_upload` /
        `PreparedAdapters` / `PreparedLinearLoraFactor`, verified by
-       `sparse_heterogeneous_multi_rank_adapter_prepares_per_site_ranks_and_scratch_layout`)
-       preserves per-site heterogeneous `MultiRankAdapter` ranks and per-site
-       scaling while sizing scratch by `max_rank`.
+       `sparse_heterogeneous_multi_rank_adapter_prepares_per_site_ranks_and_scratch_layout`
+       and `five_family_hadamard_npu_friendly_adapter_prepares_bytes_scratch_and_identities`
+       at `72a0357`) preserves per-site heterogeneous `MultiRankAdapter` ranks,
+       per-site scaling, exact uploaded A/B factor byte counts, `max_rank`
+       scratch sizing, distinct executor identities across scales, and
+       `MultiRankPolicy::NpuFriendly` target-envelope rejection on mixed-sign
+       5-family Hadamard models.
+     - `tools/hexagon-runtime/src/composite.rs` (`OwnedCompositeProjectionExecutor`,
+       verified by `composite_routes_five_family_hadamard_multi_rank_ffn_chain_and_swiglu`
+       at `3d1da6f`) routes 2-NPU + 2-GPU 4-layer 5-family Hadamard models across
+       `external_ffn_chain` (unit-sign `scale = 0.0` and omitted `blk.1`) and
+       `external_ffn_swiglu` (mixed-sign explicit `±1` Hadamard safety guard and
+       targeted layers) with bit-exact CPU `Scalar` parity and rollback.
      - `src/graph.rs`, `src/graph/prefill_ffn_tests.rs`, and
        `src/graph/prefill_folded_tests.rs` add parity tests verifying sparse
        heterogeneous `MultiRankAdapter` stacked with `RankOneAdapter` (`Orca`),
        Hexagon NPU FFN fusion preservation
-       (`sparse_heterogeneous_multi_rank_keeps_omitted_chain_lora_and_matches_zero_ulp_decode_and_tiled`),
-       `rsq4kvf` and NariQ trellis graphs
+       (`sparse_heterogeneous_multi_rank_keeps_omitted_chain_lora_and_matches_zero_ulp_decode_and_tiled`,
+       `five_family_hadamard_four_layer_graph_preserves_zero_state_identity_and_rollback`
+       at `71141ef`, and
+       `five_family_hadamard_external_ffn_fusion_preserves_chain_swiglu_and_rollback`
+       at `9b906c0`), `rsq4kvf` and NariQ trellis graphs
        (`qwen35_four_layer_trellis_heterogeneous_multi_rank_and_rsq4kvf_parity`),
        and folded speculative verification
        (`folded_speculative_verification_with_stacked_orca_sparse_heterogeneous_multi_rank_and_rsq4kvf`).
@@ -533,8 +557,11 @@ held-out prompts, power, resources and cleanup. Use the pending gates in
        `export-denoised`, `verify-adapter`, `merge-adapters`, `edit-adapter`,
        `reallocate-ranks`, `fold-patch`, `realign-factors`,
        `generate-test-adapter`, `generate-lock`, `dr-g2-plan`, `dr-g2-score`,
-       `dr-g2-blind-packet`, `dr-g2-apply-reviews`, `dr-g2-capture`,
-       `import-peft-lora`) and `bonsai_windows_process::SystemAwakeGuard`.
+       `dr-g2-blind-packet`, `dr-g2-apply-reviews`, `dr-g2-capture` with
+       cross-platform `OwnerClockBudget` gating in `8848245b`,
+       `import-peft-lora`), `bonsai_windows_process::SystemAwakeGuard`, and
+       `bonsai-tools provision` `daisyrose-lora` equal-length corrupt-cache
+       non-mutation regression (`535c8a0b`).
    - **Local vetting & open gates:** Runtime wiring is vetted locally on a
      4-layer `npu-friendly` F16 export at `scale = 0.0` (battery), an offline
      AC-powered 4-layer `r = 16` synthetic fixture (`status: "passed"` in
