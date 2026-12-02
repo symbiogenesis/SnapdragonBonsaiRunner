@@ -31,13 +31,33 @@ revision of `main` with Foundation's hosted preparation mode.
 gh workflow run foundation.yml --ref main -f prepare_model_acceptance=true
 ```
 
-Review `native-acceptance-bin-<run>-<attempt>` with its strict Release analyzer,
-production-link and exact test inventory receipts, then record the revision,
-run and attempt. A passing run supplies hosted producer evidence. Owner
-execution requires an explicit bounded same-run device handoff, which remains
-pending.
-The `bonsai25-pq2-no-adapter-row4` case covers authenticated CPU readiness,
-supplied-history streaming, owned Stop, disconnect and fresh restart.
+Confirm the Foundation run succeeded for the reviewed commit, then download its
+exact attempt into a fresh directory for review:
+
+```powershell
+gh run download $runId --name "native-acceptance-bin-$runId-$runAttempt" --dir $packageDirectory
+```
+
+Match the revision, run and attempt in `receipt.json` and `workflow-contract.json`
+to that run. Check the strict Release analyzer, production-link and exact test
+inventory results and the package file digests under the
+[acceptance-driver contract](../tools/bonsai/README.md).
+A passing run supplies hosted producer evidence. The same-run owner job remains
+pending. Its entry point is the packaged `bonsai-tools.exe acceptance-driver`
+with `operation: acceptance`, in the exact main-only Windows ARM64 CI context,
+using the original clocks and a fresh evidence directory.
+
+The `bonsai25-pq2-no-adapter-row4` case uses three contained owners. The first
+authenticates, streams supplied history and stops. The second streams until
+visible content, then drops the client and verifies cleanup. The third proves
+fresh service with a complete framed stream and confirmed shutdown. Both
+complete streams have four-token caps. Select the case with both optional
+workloads false and stage the
+[locked PQ2 weights](../config/bonsai-2-5-27b.lock.json) and
+[Prism runtime](../config/prism-inference.lock.json) for that exact source.
+`acceptance.json` records each started owner's endpoints in `ownerPower` and
+retains an unknown after-observation if its verified cleanup was interrupted.
+Review the case together with `host.json` and any selected startup diagnostics.
 Select `bonsai25-pq2-daisyrose-row4` independently for the verified local adapter
 and its configured and zero-scale requests.
 [Verified DaisyRose broker service](validation.md#verified-daisyrose-broker-service)
@@ -230,7 +250,13 @@ each check. Incomplete and unavailable captures have no check scores.
 The `captureCounts` report fixes `planned` at two, counts valid complete
 captures in `completed` and captures with both objective checks in `scored`,
 and counts explicit `missing` outcomes separately. A failed objective check
-still counts as scored. Malformed capture records reject the pair.
+still counts as scored. Both captures must be JSON objects. Duplicate fields
+and malformed capture records reject the pair.
+
+Foundation's maintenance CLI integration tests exercise exact final-answer
+hashes, fixed denominators for incomplete or unavailable arms, and rejection
+of ambiguous capture records in
+[`integration/cli.rs`](../tools/bonsai/tests/integration/cli.rs).
 
 Bind the scorer and prompt identities to the review record and use the returned
 hashes to match the answers seen by the blind reviewer. The reviewer still

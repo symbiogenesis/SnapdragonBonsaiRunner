@@ -409,6 +409,19 @@ fn all_features(features: &[String]) -> bool {
     features.len() == 1 && features[0] == "*"
 }
 
+fn native_target_arguments(root: &Path) -> [String; 4] {
+    // Checks execute outside the checkout. Load its target policy explicitly
+    // and keep static CRT flags off host proc-macro builds.
+    [
+        "--config".into(),
+        root.join(".cargo/config.toml")
+            .to_string_lossy()
+            .into_owned(),
+        "--target".into(),
+        NATIVE_TARGET.into(),
+    ]
+}
+
 fn arguments(
     packages: &[&Package],
     phase: &str,
@@ -443,20 +456,10 @@ fn arguments(
     {
         return Err("Only all-feature packages can share a Cargo compile command.".into());
     }
-    // Checks execute outside the checkout. Load its target policy explicitly;
-    // --manifest-path alone does not discover the workspace's Cargo config.
     let root = Path::new(manifest)
         .parent()
         .ok_or("Missing manifest parent.")?;
-    arguments.extend([
-        "--config".into(),
-        root.join(".cargo/config.toml")
-            .to_string_lossy()
-            .into_owned(),
-        // An explicit target keeps static CRT flags off host proc-macro builds.
-        "--target".into(),
-        NATIVE_TARGET.into(),
-    ]);
+    arguments.extend(native_target_arguments(root));
     arguments.extend(["--locked".into(), "--release".into()]);
     if offline {
         arguments.push("--offline".into());

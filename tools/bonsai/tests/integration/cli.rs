@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -63,6 +63,21 @@ fn ffn_plan_dispatches_without_model_or_request_files() -> Result<(), Box<dyn st
     Ok(())
 }
 
+fn creative_review(input: &[u8]) -> Result<Output, Box<dyn std::error::Error>> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+        .args(["creative-review", "--request", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("Missing command stdin.")?
+        .write_all(input)?;
+    Ok(child.wait_with_output()?)
+}
+
 #[test]
 fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -73,17 +88,7 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
         "baseline": {"outcome": "complete", "answer": "Total: 120 minutes."},
         "candidate": {"outcome": "complete", "answer": answer},
     });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
-        .args(["creative-review", "--request", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    serde_json::to_writer(
-        child.stdin.take().ok_or("Missing command stdin.")?,
-        &request,
-    )?;
-    let output = child.wait_with_output()?;
+    let output = creative_review(&serde_json::to_vec(&request)?)?;
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stderr.is_empty());
     let score: Value = serde_json::from_slice(&output.stdout)?;
@@ -94,7 +99,91 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
         hex::encode(Sha256::digest(answer.as_bytes()))
     );
     assert_eq!(score["comparison"]["schedule"], "fixed");
+    assert_eq!(
+        score["captureCounts"],
+        json!({"planned": 2, "completed": 2, "scored": 2, "missing": 0})
+    );
     assert!(!String::from_utf8(output.stdout)?.contains("Practiqué"));
+    Ok(())
+}
+
+#[test]
+fn creative_review_preserves_denominators_for_unavailable_captures()
+-> Result<(), Box<dyn std::error::Error>> {
+    let partial = "```schedule\r\n120 | Practiqué\r\n```\r\n";
+    for (baseline, candidate, counts) in [
+        (
+            json!({"outcome": "complete", "answer": partial}),
+            json!({"outcome": "truncated", "answer": partial}),
+            json!({"planned": 2, "completed": 1, "scored": 1, "missing": 0}),
+        ),
+        (
+            json!({"outcome": "missing"}),
+            json!({"outcome": "infrastructure-failure", "answer": partial}),
+            json!({"planned": 2, "completed": 0, "scored": 0, "missing": 1}),
+        ),
+        (
+            json!({"outcome": "reasoning-only"}),
+            json!({"outcome": "interrupted", "answer": partial}),
+            json!({"planned": 2, "completed": 0, "scored": 0, "missing": 0}),
+        ),
+    ] {
+        let request = json!({
+            "schemaVersion": 1,
+            "task": "timed-skill-exchange-v1",
+            "baseline": baseline,
+            "candidate": candidate,
+        });
+        let output = creative_review(&serde_json::to_vec(&request)?)?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["captureCounts"], counts);
+        assert_eq!(
+            report["baseline"]["outcome"],
+            request["baseline"]["outcome"]
+        );
+        assert_eq!(
+            report["candidate"]["outcome"],
+            request["candidate"]["outcome"]
+        );
+        if counts["completed"] == 0 {
+            assert!(report["baseline"]["answerSha256"].is_null());
+            assert!(report["baseline"]["wordCount"].is_null());
+            assert!(report["baseline"]["schedule"].is_null());
+        }
+        assert_eq!(
+            report["candidate"]["answerSha256"],
+            hex::encode(Sha256::digest(partial.as_bytes())),
+        );
+        assert!(report["candidate"]["wordCount"].is_null());
+        assert!(report["candidate"]["schedule"].is_null());
+        assert_eq!(
+            report["comparison"],
+            json!({"wordCount": "not-comparable", "schedule": "not-comparable"}),
+        );
+        assert!(!String::from_utf8(output.stdout)?.contains("Practiqué"));
+    }
+    Ok(())
+}
+
+#[test]
+fn creative_review_rejects_ambiguous_capture_records() -> Result<(), Box<dyn std::error::Error>> {
+    for candidate in [
+        r#"{"outcome":"infrastructure-failure","out\u0063ome":"complete","answer":"Private marker"}"#,
+        r#"{"outcome":"complete","answer":"Private marker","answer":"other"}"#,
+        r#"["complete","Private marker"]"#,
+    ] {
+        let input = format!(
+            r#"{{"schemaVersion":1,"task":"timed-skill-exchange-v1","baseline":{{"outcome":"missing"}},"candidate":{candidate}}}"#
+        );
+        let output = creative_review(input.as_bytes())?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(!error.is_empty());
+        assert!(!error.contains("Private marker"));
+    }
     Ok(())
 }
 

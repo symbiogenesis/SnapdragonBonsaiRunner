@@ -189,7 +189,6 @@ fn apply_budget(report: &mut Value, limits: &Value, bridge: &Bridge) {
 /// budgets, changed inventories, failed children and uncertain process-tree cleanup.
 pub fn run(request: &Value) -> crate::Result<Value> {
     match request["operation"].as_str() {
-        Some("hosted-artifact" | "hosted-inventory" | "hosted-package") => hosted::run(request),
         Some("profile") => Ok(
             json!({"case":profile(request["profile"].as_str().ok_or("Missing acceptance profile.")?,request["extended"].as_bool().ok_or("Missing extended flag.")?,request["stalled"].as_bool().ok_or("Missing stalled flag.")?)?}),
         ),
@@ -210,7 +209,8 @@ pub fn run(request: &Value) -> crate::Result<Value> {
             "Swift Bonsai 2 PTQ1 capture has retired. Use the producing revision for historical replay."
                 .into(),
         ),
-        _ => Err("Unknown acceptance-driver operation.".into()),
+        Some(operation) => hosted::run(operation, request),
+        None => Err("Unknown acceptance-driver operation.".into()),
     }
 }
 

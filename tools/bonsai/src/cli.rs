@@ -12,6 +12,11 @@ const MAX_WEIGHT_PATCH_REQUEST_BYTES: u64 = 48 * 1024 * 1024;
 // Legacy scoring permits 24 responses of 1 Mi UTF-16 units, including JSON escapes.
 const MAX_QUALIFICATION_REQUEST_BYTES: u64 = 160 * 1024 * 1024;
 const MAX_JSON_PARSE_ERROR_BYTES: usize = 256;
+type JsonParser = fn(&[u8]) -> Result<Value, serde_json::Error>;
+
+fn parse_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice(bytes)
+}
 
 pub(crate) fn bounded_json_error(error: &serde_json::Error) -> String {
     let category = match error.classify() {
@@ -29,19 +34,18 @@ pub(crate) fn bounded_json_error(error: &serde_json::Error) -> String {
     message
 }
 
-fn decode(reader: impl Read, maximum: u64) -> crate::Result<Value> {
+fn decode(reader: impl Read, maximum: u64, parse: JsonParser) -> crate::Result<Value> {
     let bytes = crate::bounded_input::read(reader, maximum).map_err(|error| {
         error.into_message(&format!("Command request exceeds {maximum} bytes."))
     })?;
-    let request: Value =
-        serde_json::from_slice(&bytes).map_err(|error| bounded_json_error(&error))?;
+    let request = parse(&bytes).map_err(|error| bounded_json_error(&error))?;
     if !request.is_object() {
         return Err("Command request must be a JSON object.".into());
     }
     Ok(request)
 }
 
-fn file_request(path: &Path, maximum: u64) -> crate::Result<Value> {
+fn file_request(path: &Path, maximum: u64, parse: JsonParser) -> crate::Result<Value> {
     if !path.is_absolute() {
         return Err("Request path must be expanded and absolute.".into());
     }
@@ -50,7 +54,7 @@ fn file_request(path: &Path, maximum: u64) -> crate::Result<Value> {
     if file.metadata().map_err(|error| error.to_string())?.len() > maximum {
         return Err(format!("Command request exceeds {maximum} bytes."));
     }
-    decode(file, maximum)
+    decode(file, maximum, parse)
 }
 
 /// Reads a command's JSON request object from `--request -`, `--request PATH`, or `--json OBJECT`
@@ -59,17 +63,28 @@ fn file_request(path: &Path, maximum: u64) -> crate::Result<Value> {
 /// # Errors
 /// Rejects malformed options, non-Unicode inline JSON, unsafe paths, or non-object/oversized JSON.
 pub fn json_request(arguments: &[OsString], maximum: u64) -> crate::Result<Value> {
+    json_request_with(arguments, maximum, parse_json)
+}
+
+fn json_request_with(
+    arguments: &[OsString],
+    maximum: u64,
+    parse: JsonParser,
+) -> crate::Result<Value> {
     match arguments {
         [option, source] if option == "--request" && source == "-" => {
-            decode(std::io::stdin().lock(), maximum)
+            decode(std::io::stdin().lock(), maximum, parse)
         }
-        [option, source] if option == "--request" => file_request(Path::new(source), maximum),
+        [option, source] if option == "--request" => {
+            file_request(Path::new(source), maximum, parse)
+        }
         [option, source] if option == "--json" => decode(
             source
                 .to_str()
                 .ok_or("Inline JSON must be Unicode.")?
                 .as_bytes(),
             maximum,
+            parse,
         ),
         _ => Err("Use --request ABSOLUTE_JSON_PATH, --request -, or --json JSON_OBJECT.".into()),
     }
@@ -80,6 +95,9 @@ pub fn json_request(arguments: &[OsString], maximum: u64) -> crate::Result<Value
 /// # Errors
 /// Rejects malformed options, non-Unicode inline JSON, unsafe paths, or oversized/non-object JSON.
 pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
+    if command == "creative-review" {
+        return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
+    }
     let maximum = match command {
         "qualification" => MAX_QUALIFICATION_REQUEST_BYTES,
         "weight-patch" => MAX_WEIGHT_PATCH_REQUEST_BYTES,
@@ -362,14 +380,14 @@ mod tests {
 
     #[test]
     fn bounded_input_rejects_nonobjects_truncation_and_overflow() -> crate::Result<()> {
-        assert_eq!(decode(&b"{\"a\":1}"[..], 7)?["a"], 1);
+        assert_eq!(decode(&b"{\"a\":1}"[..], 7, parse_json)?["a"], 1);
         for bytes in [&b"[]"[..], b"null", b"{", b"{} trailing", b"{}       "] {
-            assert!(decode(bytes, 8).is_err());
+            assert!(decode(bytes, 8, parse_json).is_err());
         }
-        assert!(decode(&b"{}"[..], 1).is_err());
+        assert!(decode(&b"{}"[..], 1, parse_json).is_err());
 
         let secret_payload = br#"{"token":"SUPER_SECRET_SCALAR_VALUE_DO_NOT_ECHO" bad"#;
-        let error = decode(&secret_payload[..], 1024)
+        let error = decode(&secret_payload[..], 1024, parse_json)
             .err()
             .ok_or("Expected malformed JSON error.")?;
         assert!(error.len() <= MAX_JSON_PARSE_ERROR_BYTES);
@@ -541,17 +559,17 @@ mod tests {
         let scratch = crate::bounded_input::ScratchDir::new("Bonsai-CliRequest")?;
         let valid = scratch.join("request.json");
         std::fs::write(&valid, b"{\"ok\":true}").map_err(|error| error.to_string())?;
-        assert_eq!(file_request(&valid, 64)?["ok"], true);
-        assert!(file_request(&valid, 4).is_err());
-        assert!(file_request(Path::new("relative.json"), 64).is_err());
-        assert!(file_request(&scratch.join("..\\request.json"), 64).is_err());
-        assert!(file_request(scratch.path(), 64).is_err());
+        assert_eq!(file_request(&valid, 64, parse_json)?["ok"], true);
+        assert!(file_request(&valid, 4, parse_json).is_err());
+        assert!(file_request(Path::new("relative.json"), 64, parse_json).is_err());
+        assert!(file_request(&scratch.join("..\\request.json"), 64, parse_json).is_err());
+        assert!(file_request(scratch.path(), 64, parse_json).is_err());
         let repo = scratch.join("repo");
         std::fs::create_dir(&repo).map_err(|error| error.to_string())?;
         std::fs::create_dir(repo.join(".git")).map_err(|error| error.to_string())?;
         let inside_git = repo.join("request.json");
         std::fs::write(&inside_git, b"{}").map_err(|error| error.to_string())?;
-        assert!(file_request(&inside_git, 64).is_err());
+        assert!(file_request(&inside_git, 64, parse_json).is_err());
         Ok(())
     }
 
