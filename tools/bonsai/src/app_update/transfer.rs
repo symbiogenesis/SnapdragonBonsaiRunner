@@ -170,18 +170,15 @@ pub(super) fn resilient_metadata(url: &str, working: &Path) -> crate::Result<Vec
 }
 
 pub(super) fn cached_asset_metadata(asset: &Asset, working: &Path) -> crate::Result<Vec<u8>> {
-    checked_asset(
-        asset,
-        http::metadata_with_policy(
-            &asset.url,
-            working,
-            Some(asset),
-            http::MetadataPolicy {
-                conditional: true,
-                bypass_offline_cooldown: false,
-                retry_transient: false,
-            },
-        )?,
+    http::metadata_with_policy(
+        &asset.url,
+        working,
+        Some(asset),
+        http::MetadataPolicy {
+            conditional: true,
+            bypass_offline_cooldown: false,
+            retry_transient: false,
+        },
     )
 }
 
@@ -189,44 +186,29 @@ pub(super) fn manual_cached_asset_metadata(
     asset: &Asset,
     working: &Path,
 ) -> crate::Result<Vec<u8>> {
-    checked_asset(
-        asset,
-        http::metadata_with_policy(
-            &asset.url,
-            working,
-            Some(asset),
-            http::MetadataPolicy {
-                conditional: true,
-                bypass_offline_cooldown: true,
-                retry_transient: false,
-            },
-        )?,
+    http::metadata_with_policy(
+        &asset.url,
+        working,
+        Some(asset),
+        http::MetadataPolicy {
+            conditional: true,
+            bypass_offline_cooldown: true,
+            retry_transient: false,
+        },
     )
 }
 
 pub(super) fn resilient_asset_metadata(asset: &Asset, working: &Path) -> crate::Result<Vec<u8>> {
-    checked_asset(
-        asset,
-        http::metadata_with_policy(
-            &asset.url,
-            working,
-            Some(asset),
-            http::MetadataPolicy {
-                conditional: false,
-                bypass_offline_cooldown: true,
-                retry_transient: true,
-            },
-        )?,
+    http::metadata_with_policy(
+        &asset.url,
+        working,
+        Some(asset),
+        http::MetadataPolicy {
+            conditional: false,
+            bypass_offline_cooldown: true,
+            retry_transient: true,
+        },
     )
-}
-
-fn checked_asset(asset: &Asset, bytes: Vec<u8>) -> crate::Result<Vec<u8>> {
-    if u64::try_from(bytes.len()).map_err(|error| error.to_string())? != asset.bytes
-        || crate::identity::sha256(&bytes) != asset.sha256
-    {
-        return Err("Release metadata differs from GitHub's published asset digest.".into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

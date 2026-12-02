@@ -238,10 +238,7 @@ impl State {
                 let (text, attachments) = prompt.map_or_else(
                     || {
                         let committed = &self.committed[prompt_index];
-                        let attachments = (!committed.images.is_empty())
-                            .then(|| Attachment::CommittedImages {
-                                images: std::sync::Arc::clone(&committed.images),
-                            })
+                        let attachments = Attachment::from_committed_images(&committed.images)
                             .into_iter()
                             .collect();
                         (committed.content.to_string(), attachments)
@@ -1366,6 +1363,48 @@ mod tests {
         );
         assert!(commands.try_recv().is_err());
         assert_eq!(state.model, ModelLifecycle::Ready);
+    }
+
+    #[test]
+    fn iteration_branch_retains_committed_image_only_cards_and_their_bindings() {
+        use std::sync::Arc;
+
+        let (mut state, commands) = fixture();
+        let images: Arc<[Arc<str>]> = [
+            Arc::from("data:image/png;base64,AAAA"),
+            Arc::from("data:image/png;base64,BBBB"),
+        ]
+        .into();
+        state.committed[0].content = "".into();
+        state.committed[0].images = Arc::clone(&images);
+
+        let answer = state.transcript.messages[1].id;
+        state.message_action(MessageAction::Branch(answer));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::RestoreChat(history))
+                if history.len() == 2 && Arc::ptr_eq(&history[0].images, &images)
+        ));
+        assert!(commands.try_recv().is_err());
+
+        let prompt = &state.transcript.messages[0];
+        assert!(prompt.body.is_empty());
+        assert!(matches!(
+            prompt.attachments.as_slice(),
+            [Attachment::CommittedImages { images: shown }] if Arc::ptr_eq(shown, &images)
+        ));
+        assert_eq!(prompt.committed_index(&state.committed), Some(0));
+        let prompt_id = prompt.id;
+        state.message_action(MessageAction::Branch(prompt_id));
+        assert!(state.input.is_empty());
+        assert!(matches!(
+            state.draft_attachments.as_slice(),
+            [Attachment::CommittedImages { images: draft }] if Arc::ptr_eq(draft, &images)
+        ));
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.is_empty())
+        );
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

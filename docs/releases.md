@@ -59,8 +59,10 @@ background priority; **Settings > Application** also offers a manual check (whic
 past stale local offline cooldowns while still honoring server rate limits). Discovery
 selects the highest numeric version, including prereleases, from a bounded catalog,
 excluding drafts and older versions. An incomplete catalog or invalid newest release fails
-without falling back. Conditional requests reuse unchanged metadata; failures honor
-server backoff and never count as successful checks.
+without falling back. Conditional requests reuse unchanged metadata. Manifest and
+checksum cache entries and response validators are accepted only for bytes that
+match the current catalog's published length and digest. Failed checks honor server
+backoff.
 
 Settings shows the current version, update status (with live download phase and byte
 progress, or deferred close-install status) and one relevant action without opening another
@@ -235,7 +237,9 @@ clean-machine, actual-model, quality, performance or isolation acceptance.
 
 Only the publication job writes release content. It uploads the exact three-asset
 inventory to a draft and verifies remote assets and source before publication.
-The tag must identify the checked commit. Existing publications are never replaced.
+Before creating the draft, uploading a missing asset or publishing, the job
+rechecks that the remote tag and `main` both identify the reviewed commit.
+Existing publications are never replaced.
 
 Successful draft creation is confirmed by an independent API read of the returned
 release ID, without relying on immediate catalog visibility. Draft admission

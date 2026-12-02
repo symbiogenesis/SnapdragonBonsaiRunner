@@ -794,8 +794,9 @@ evidence; unavailable evidence leaves the associated gate pending.
 The native [`evidence-archive` command](../tools/bonsai/README.md#command-boundary)
 seals reviewed files, lengths, SHA-256s and identities; verification/restore uses
 a separately retained manifest digest. It rejects missing, changed, extra,
-redirected or local-path-bearing entries (such as drive-letter, UNC, `file://`,
-`/users/` or `/home/` strings in identities), omits raw `"directory"` paths from
+redirected or local-path-bearing entries (such as drive-letter paths, UNC paths
+with either slash spelling, `file://`, `/users/` or `/home/` strings in identities),
+omits raw `"directory"` paths from
 receipts, redacts local paths in command errors, uses bounded JSON parse diagnostics
 (`cli::bounded_json_error`), and never overwrites archives. Durable owner-managed
 storage and capture before expiry remain separate requirements. Integrity establishes

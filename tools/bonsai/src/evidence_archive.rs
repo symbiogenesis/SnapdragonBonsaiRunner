@@ -82,14 +82,8 @@ fn contains_local_path_text(text: &str) -> bool {
             && tail[1] == b':'
             && matches!(tail[2], b'\\' | b'/')
             && prev.is_none_or(|byte| !byte.is_ascii_alphanumeric());
-        let unc = tail.len() >= 3
-            && tail[0] == b'\\'
-            && tail[1] == b'\\'
-            && !tail[2].is_ascii_whitespace()
-            && !tail[2].is_ascii_control()
-            && tail[2] != b'\\';
         let file_url = tail.len() >= 7 && tail[..7].eq_ignore_ascii_case(b"file://");
-        let posix_home = prev.is_none_or(|byte| {
+        let path_start = prev.is_none_or(|byte| {
             matches!(
                 byte,
                 b' ' | b'\t'
@@ -106,8 +100,20 @@ fn contains_local_path_text(text: &str) -> bool {
                     | b';'
                     | b':'
             )
-        }) && ((tail.len() >= 7 && tail[..7].eq_ignore_ascii_case(b"/users/"))
-            || (tail.len() >= 6 && tail[..6].eq_ignore_ascii_case(b"/home/")));
+        });
+        let unc = tail.len() >= 3
+            && match &tail[..2] {
+                b"\\\\" | b"\\/" | b"/\\" => true,
+                // Keep the authority separator of an absolute URL valid.
+                b"//" => path_start && prev != Some(b':'),
+                _ => false,
+            }
+            && !tail[2].is_ascii_whitespace()
+            && !tail[2].is_ascii_control()
+            && !matches!(tail[2], b'\\' | b'/');
+        let posix_home = path_start
+            && ((tail.len() >= 7 && tail[..7].eq_ignore_ascii_case(b"/users/"))
+                || (tail.len() >= 6 && tail[..6].eq_ignore_ascii_case(b"/home/")));
         if drive || unc || file_url || posix_home {
             return true;
         }
@@ -747,6 +753,8 @@ mod tests {
         for bad_identity in [
             json!({"source": r"C:\Users\alice\evidence"}),
             json!({"nested": ["ok", r"\\server\share\logs"]}),
+            json!({"nested": ["ok", "//server/share/logs"]}),
+            json!({"source": r"retained at /\server/share/logs"}),
             json!({"macPath": "/Users/alice/tmp/run.json"}),
             json!({"linuxPath": "/home/bob/.cache/model"}),
             json!({r"C:\Users\alice": "ok"}),
@@ -789,10 +797,14 @@ mod tests {
             );
         }
 
-        let redacted = safe_error(r"open failed at C:\Users\alice\secret.json");
-        assert!(!redacted.contains("Alice"));
-        assert!(!redacted.contains("alice"));
-        assert!(!redacted.contains(r"C:\Users"));
+        for message in [
+            r"open failed at C:\Users\alice\secret.json",
+            "open failed at //server/users/alice/secret.json",
+        ] {
+            let redacted = safe_error(message);
+            assert!(!redacted.contains("alice"));
+            assert!(!redacted.contains("secret.json"));
+        }
 
         if cfg!(windows) {
             let err = run(json!({

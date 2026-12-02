@@ -571,7 +571,8 @@ or concatenated unsigned 32-bit little-endian payload. Hold the reviewer
 packet in independent custody and transfer its bound identities; use
 protected request files or stdin for private material.
 
-Run `operation: "plan"` with these fields.
+Run `operation: "plan"` with these fields. Supply source, cases, capture and
+sequences as named JSON records.
 
 | Field | Schema 1 contents |
 | --- | --- |

@@ -1868,6 +1868,12 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
     assert_eq!(pinned_replay["reportPinVerified"], true);
     assert_eq!(pinned_replay["toolchainPinVerified"], true);
     assert_eq!(pinned_replay["producerAuthenticated"], false);
+    let mut misspelled_pin = f.replay_request("123");
+    misspelled_pin["expectedReportSHA256"] = res["reportSha256"].clone();
+    assert!(matches!(
+        ref_run(&misspelled_pin),
+        Err(error) if error == "Invalid public replay request fields."
+    ));
     for (file, diagnostic) in [
         ("report.json", "Retained report differs"),
         ("toolchain.json", "Retained toolchain differs"),

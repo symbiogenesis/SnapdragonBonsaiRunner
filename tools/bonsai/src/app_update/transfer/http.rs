@@ -142,8 +142,49 @@ fn discovery_cache(
     slot: &str,
     url: &str,
     conditional: bool,
+    asset: Option<&Asset>,
 ) -> Option<(Cached, Vec<u8>)> {
-    conditional.then(|| cached(root, slot, url)).flatten()
+    conditional
+        .then(|| cached(root, slot, url))
+        .flatten()
+        .filter(|(entry, body)| asset.is_none_or(|asset| matches_asset(asset, body, &entry.sha256)))
+}
+
+fn matches_asset(asset: &Asset, body: &[u8], sha256: &str) -> bool {
+    u64::try_from(body.len()).ok() == Some(asset.bytes) && sha256 == asset.sha256
+}
+
+fn store_response(
+    root: &Path,
+    slot: &str,
+    url: &str,
+    response: &Response,
+    body: &[u8],
+    asset: Option<&Asset>,
+) -> crate::Result<()> {
+    let sha256 = crate::identity::sha256(body);
+    if asset.is_some_and(|asset| !matches_asset(asset, body, &sha256)) {
+        return Err("Release metadata differs from GitHub's published asset digest.".into());
+    }
+    let descriptor = Cached {
+        url: url.into(),
+        sha256,
+        etag: response
+            .headers
+            .get("etag")
+            .filter(|value| header_value(value))
+            .cloned(),
+        modified: response
+            .headers
+            .get("last-modified")
+            .filter(|value| header_value(value))
+            .cloned(),
+    };
+    super::write_current(&root.join(format!("{slot}.body")), body)?;
+    super::write_current(
+        &root.join(format!("{slot}.json")),
+        &serde_json::to_vec(&descriptor).map_err(|error| error.to_string())?,
+    )
 }
 
 fn content_encoding(headers: &BTreeMap<String, String>) -> crate::Result<Option<&str>> {
@@ -453,11 +494,8 @@ pub(in super::super) fn metadata_with_policy(
         let _lock = acquire_cache_lock(&root)?;
         // User-writable cache is only an efficiency hint for read-only discovery.
         // Every mutating gate requires new unconditional HTTPS publication bytes.
-        let cached = discovery_cache(&root, slot, url, policy.conditional);
-        if let (Some(asset), Some((entry, body))) = (asset, &cached)
-            && entry.sha256 == asset.sha256
-            && u64::try_from(body.len()).map_err(|error| error.to_string())? == asset.bytes
-        {
+        let cached = discovery_cache(&root, slot, url, policy.conditional, asset);
+        if let (Some(_), Some((_, body))) = (asset, &cached) {
             // The freshly revalidated catalog authenticates these immutable bytes.
             return Ok(body.clone());
         }
@@ -499,25 +537,7 @@ pub(in super::super) fn metadata_with_policy(
         clear_cooldown_after_success(&root, &latest_cooldown)?;
         return Ok(body);
     }
-    let descriptor = Cached {
-        url: url.into(),
-        sha256: crate::identity::sha256(&body),
-        etag: response
-            .headers
-            .get("etag")
-            .filter(|value| header_value(value))
-            .cloned(),
-        modified: response
-            .headers
-            .get("last-modified")
-            .filter(|value| header_value(value))
-            .cloned(),
-    };
-    super::write_current(&root.join(format!("{slot}.body")), &body)?;
-    super::write_current(
-        &root.join(format!("{slot}.json")),
-        &serde_json::to_vec(&descriptor).map_err(|error| error.to_string())?,
-    )?;
+    store_response(&root, slot, url, &response, &body, asset)?;
     clear_cooldown_after_success(&root, &latest_cooldown)?;
     Ok(body)
 }
@@ -800,19 +820,72 @@ mod tests {
             &root.join("releases-1.json"),
             &serde_json::to_vec(&descriptor).map_err(|error| error.to_string())?,
         )?;
-        assert!(discovery_cache(&root, "releases-1", &url, true).is_some());
+        assert!(discovery_cache(&root, "releases-1", &url, true, None).is_some());
         // A new HTTPS request must authenticate every authoritative byte. The
         // writable body/hash/validator triple cannot authorize a mutating gate.
-        let fresh = discovery_cache(&root, "releases-1", &url, false);
+        let fresh = discovery_cache(&root, "releases-1", &url, false, None);
         assert!(fresh.is_none());
         let headers = request_headers(fresh.as_ref().map(|(entry, _)| entry));
         assert!(!headers.iter().any(|(name, _)| name.starts_with("If-")));
-        assert!(discovery_cache(&root, "releases-1", "different-url", true).is_none());
+        assert!(discovery_cache(&root, "releases-1", "different-url", true, None).is_none());
         super::super::write_current(&root.join("releases-1.body"), b"partial publication")?;
-        assert!(discovery_cache(&root, "releases-1", &url, true).is_none());
+        assert!(discovery_cache(&root, "releases-1", &url, true, None).is_none());
         fs::remove_file(root.join("releases-1.body")).map_err(|error| error.to_string())?;
         fs::remove_file(root.join("releases-1.json")).map_err(|error| error.to_string())?;
         fs::remove_dir(root).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn metadata_asset_cache_binds_validators_and_writes_to_published_bytes() -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("update-metadata-asset")?;
+        let slot = "manifest";
+        let url = "https://example.invalid/release-manifest.json";
+        let previous = b"old manifest";
+        let current = b"new manifest";
+        let previous_asset = Asset {
+            name: "release-manifest.json".into(),
+            bytes: u64::try_from(previous.len()).map_err(|error| error.to_string())?,
+            sha256: crate::identity::sha256(previous),
+            url: url.into(),
+        };
+        let current_asset = Asset {
+            sha256: crate::identity::sha256(current),
+            ..previous_asset.clone()
+        };
+        let mut response = Response {
+            status: 200,
+            headers: BTreeMap::from([("etag".into(), "\"old\"".into())]),
+            body: Vec::new(),
+        };
+        store_response(&root, slot, url, &response, previous, Some(&previous_asset))?;
+        let matching_cache = discovery_cache(&root, slot, url, true, Some(&previous_asset));
+        assert!(matching_cache.is_some());
+        assert!(discovery_cache(&root, slot, url, true, Some(&current_asset)).is_none());
+
+        response.headers.insert("etag".into(), "\"new\"".into());
+        for wrong_bytes in [b"bad manifest".as_slice(), b"new"] {
+            assert!(
+                store_response(
+                    &root,
+                    slot,
+                    url,
+                    &response,
+                    wrong_bytes,
+                    Some(&current_asset)
+                )
+                .is_err()
+            );
+            let (preserved, body) = discovery_cache(&root, slot, url, true, Some(&previous_asset))
+                .ok_or("The previously verified cache entry was lost.")?;
+            assert_eq!(body, previous);
+            assert_eq!(preserved.etag.as_deref(), Some("\"old\""));
+        }
+        store_response(&root, slot, url, &response, current, Some(&current_asset))?;
+        let (replacement, body) = discovery_cache(&root, slot, url, true, Some(&current_asset))
+            .ok_or("The current verified cache entry was omitted.")?;
+        assert_eq!(body, current);
+        assert_eq!(replacement.etag.as_deref(), Some("\"new\""));
+        Ok(())
     }
 
     #[test]
