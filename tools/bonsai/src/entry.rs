@@ -118,7 +118,7 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
     } else {
         command
     };
-    let startup = matches!(command, "chat-launch" | "chat-prepare")
+    let startup = matches!(command, "chat-launch" | "chat-prepare" | "chat-bundle")
         || (command == "chat-package"
             && matches!(request["operation"].as_str(), Some("launch" | "start")))
         || extra.is_some_and(|extra| (extra.startup)(command, &request));

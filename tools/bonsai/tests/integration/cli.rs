@@ -41,6 +41,45 @@ fn packaged_launcher_exposes_application_commands_only() -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn packaged_bundle_command_validates_caller_before_intake() -> Result<(), Box<dyn std::error::Error>>
+{
+    let created = bonsai_windows_process::current_process_creation_time()?;
+    let inspect = |creation| {
+        Command::new(env!("CARGO_BIN_EXE_bonsai-launcher"))
+            .args([
+                "chat-bundle",
+                "--json",
+                &json!({
+                    "operation": "inspect",
+                    "executablePath": "relative.exe",
+                    "parentProcessId": std::process::id(),
+                    "parentCreationTimeFileTime": creation,
+                })
+                .to_string(),
+            ])
+            .output()
+    };
+
+    let mismatched = inspect(created + 1)?;
+    assert!(!mismatched.status.success());
+    assert!(mismatched.stdout.is_empty());
+    assert!(
+        String::from_utf8(mismatched.stderr)?
+            .starts_with("Startup caller identity could not be verified:")
+    );
+
+    let matched = inspect(created)?;
+    assert!(!matched.status.success());
+    assert!(matched.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(matched.stderr)?.trim(),
+        bonsai_artifacts::ArtifactError::Path.to_string()
+    );
+    Ok(())
+}
+
 #[test]
 fn ffn_plan_dispatches_without_model_or_request_files() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
