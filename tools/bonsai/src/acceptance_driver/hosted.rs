@@ -21,8 +21,13 @@ const MODEL_FREE_CASES: &[&str] = &[
     "native_case_budget_rejects_missing_unbounded_and_malformed_allowances",
     "native_case_budget_extension_requires_a_valid_predeclared_total",
     "native_case_budget_cancels_owned_tasks_before_followup",
+    "ptq1::context_probe_reaches_exact_count_within_canonical_cap",
 ];
-const IGNORED_CASES: &[&str] = &[super::BONSAI25_CASE, super::DAISYROSE_CASE];
+const IGNORED_CASES: &[&str] = &[
+    super::BONSAI25_CASE,
+    super::DAISYROSE_CASE,
+    super::PTQ1_CASE,
+];
 const PACKAGES: [&str; 3] = ["bonsai-broker", "bonsai-chat", "bonsai-tools"];
 const PHASES: [&str; 2] = ["clippy", "build"];
 
@@ -514,10 +519,14 @@ mod tests {
     }
     #[test]
     fn full_hosted_inventory_is_admitted_before_any_selected_test() -> crate::Result<()> {
-        assert_eq!(MODEL_FREE_CASES.len(), 11);
+        assert_eq!(MODEL_FREE_CASES.len(), 12);
         assert_eq!(
             IGNORED_CASES,
-            &[super::super::BONSAI25_CASE, super::super::DAISYROSE_CASE]
+            &[
+                super::super::BONSAI25_CASE,
+                super::super::DAISYROSE_CASE,
+                super::super::PTQ1_CASE,
+            ]
         );
         let mut valid = MODEL_FREE_CASES
             .iter()
@@ -530,9 +539,9 @@ mod tests {
             .collect::<Vec<_>>();
         inventory(&valid, &ignored)?;
         assert!(inventory(&valid, &ignored[..1]).is_err());
-        valid.pop();
+        let removed = valid.pop().unwrap();
         assert!(inventory(&valid, &ignored).is_err());
-        valid.push(ignored[1].clone());
+        valid.push(removed);
         valid.push("unexpected_case: test".into());
         assert!(inventory(&valid, &ignored).is_err());
         valid.pop();

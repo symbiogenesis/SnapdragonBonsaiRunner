@@ -29,12 +29,16 @@ use tokio::{
 mod harness;
 #[path = "native_model/power.rs"]
 mod power;
+#[path = "native_model/ptq1.rs"]
+mod ptq1;
 use harness::*;
 
 const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
 const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
 const DAISYROSE_CASE: &str = "pinned_bonsai25_pq2_row4_daisyrose_serves_default_and_zero";
 const DAISYROSE_PROFILE: &str = "bonsai25-pq2-daisyrose-row4";
+const PTQ1_CASE: &str = "pinned_bonsai25_ptq1_row4_restarts_and_recovers_to_pq2";
+const PTQ1_PROFILE: &str = "bonsai25-ptq1-no-adapter-row4";
 const BONSAI25_ROW_WORKERS: u8 = 4;
 const CASE_BUDGET: Duration = Duration::from_mins(4);
 const WAIT: Duration = Duration::from_mins(10);
@@ -218,7 +222,11 @@ fn ci_only() {
     assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
 
-fn lifecycle_arguments(port: &str, adapter_enabled: bool) -> Vec<OsString> {
+fn lifecycle_arguments(
+    port: &str,
+    variant: Bonsai25Variant,
+    adapter_enabled: bool,
+) -> Vec<OsString> {
     let workers = BONSAI25_ROW_WORKERS.to_string();
     [
         "--launch-development",
@@ -234,7 +242,7 @@ fn lifecycle_arguments(port: &str, adapter_enabled: bool) -> Vec<OsString> {
         "--prefill-row-workers",
         &workers,
         "--bonsai-2-5",
-        "pq2",
+        variant.as_str(),
         "--placement",
         "cpu",
         "--no-residual-direction",
@@ -246,13 +254,18 @@ fn lifecycle_arguments(port: &str, adapter_enabled: bool) -> Vec<OsString> {
     .collect()
 }
 
-fn configuration(data: &Path, evidence: &Path, adapter_enabled: bool) -> LaunchConfig {
+fn configuration(
+    data: &Path,
+    evidence: &Path,
+    variant: Bonsai25Variant,
+    adapter_enabled: bool,
+) -> LaunchConfig {
     // Production PID checks detect any race between releasing this reservation
     // and the child binding it. No existing listener is ever accepted.
     let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port().to_string();
     drop(reservation);
-    let mut args = lifecycle_arguments(&port, adapter_enabled);
+    let mut args = lifecycle_arguments(&port, variant, adapter_enabled);
     args.extend(["--data-directory".into(), data.as_os_str().to_owned()]);
     args.push("--evidence-parent".into());
     args.push(evidence.as_os_str().to_owned());
@@ -263,11 +276,12 @@ async fn start(
     data: &Path,
     evidence: &Path,
     report: &mut Value,
+    variant: Bonsai25Variant,
     expected_adapter: Option<&DaisyRoseLoraLock>,
 ) -> LaunchedService {
     let owner = timeout(
         WAIT,
-        configuration(data, evidence, expected_adapter.is_some())
+        configuration(data, evidence, variant, expected_adapter.is_some())
             .start(pending::<io::Result<()>>()),
     )
     .await
@@ -281,7 +295,7 @@ async fn start(
     let memory = owner.ready_backend_memory();
     let mut observation = json!({
         "phase": report["phase"],
-        "verifiedModelSha256": Bonsai25Variant::Pq2.sha256(),
+        "verifiedModelSha256": variant.sha256(),
         "verifiedNativeRowWorkers": BONSAI25_ROW_WORKERS,
         "verifiedPrefillRowWorkers": BONSAI25_ROW_WORKERS,
         "contextTokens": owner.context_tokens(),
@@ -507,7 +521,7 @@ async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
     const INITIAL: &str = "initial-owner-startup";
     power::begin(report);
     begin_owner(report, evidence, INITIAL);
-    let owner = start(data, evidence, report, None).await;
+    let owner = start(data, evidence, report, Bonsai25Variant::Pq2, None).await;
     let port = owner.port();
     let credential = key(&owner);
     let (stop, stopped) = oneshot::channel();
@@ -543,7 +557,7 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     const ABANDONED: &str = "fresh-owner-abandonment";
     const FRESH: &str = "fresh-owner-complete-stream-and-cleanup";
     begin_owner(report, evidence, ABANDONED);
-    let owner = start(data, evidence, report, None).await;
+    let owner = start(data, evidence, report, Bonsai25Variant::Pq2, None).await;
     let port = owner.port();
     let credential = key(&owner);
     let running = spawn_local(owner.run(pending::<io::Result<()>>()));
@@ -563,7 +577,7 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
 
     // Fresh ownership after a cancelled generation must work without replay.
     begin_owner(report, evidence, FRESH);
-    let owner = start(data, evidence, report, None).await;
+    let owner = start(data, evidence, report, Bonsai25Variant::Pq2, None).await;
     let port = owner.port();
     let credential = key(&owner);
     let (stop, stopped) = oneshot::channel();
@@ -622,7 +636,7 @@ async fn daisyrose_service(
         staged.is_some_and(|artifact| artifact.path.is_file()),
         "The pinned DaisyRose adapter is missing."
     );
-    let owner = start(data, evidence, report, Some(lock)).await;
+    let owner = start(data, evidence, report, Bonsai25Variant::Pq2, Some(lock)).await;
     let port = owner.port();
     let credential = key(&owner);
     let (stop, stopped) = oneshot::channel();
@@ -911,42 +925,70 @@ fn pinned_bonsai25_pq2_row4_daisyrose_serves_default_and_zero() {
 }
 
 #[test]
+#[ignore = "Actual Bonsai 2.5 PTQ1 recovery requires a source-bound, explicitly selected owner workload."]
+fn pinned_bonsai25_ptq1_row4_restarts_and_recovers_to_pq2() {
+    ci_only();
+    let budget = case_budget();
+    let data = env::var_os("BONSAI_NATIVE_DATA").unwrap();
+    let evidence = env::var_os("BONSAI_NATIVE_EVIDENCE").unwrap();
+    let mut report = json!({
+        "schemaVersion":1,"case":PTQ1_CASE,"profile":PTQ1_PROFILE,
+        "revision":env::var("GITHUB_SHA").unwrap(),"runId":env::var("GITHUB_RUN_ID").unwrap(),
+        "runAttempt":env::var("GITHUB_RUN_ATTEMPT").unwrap(),"runtimeLock":runtime_lock(),
+        "scope":"bounded-bonsai25-ptq1-service-and-explicit-pq2-recovery",
+        "modelSha256":Bonsai25Variant::Ptq1.sha256(),
+        "weightRepresentation":Bonsai25Variant::Ptq1.representation_name(),
+        "recoveryModelSha256":Bonsai25Variant::Pq2.sha256(),
+        "configuredNativeRowWorkers":BONSAI25_ROW_WORKERS,"adapterEnabled":false,
+        "requiredNativeSandbox":true,"authenticatedReadiness":[],"ownerPower":{},
+        "aggregateModelCaseBudgetSeconds":budget.as_secs(),
+        "maximumModelCaseBudgetSeconds":maximum_case_budget().as_secs(),
+        "wholeJobMaximumSeconds":whole_job_budget().as_secs(),
+        "phase":"starting","passed":false,"allRequestedWorkloadsPassed":false,
+        "performanceQualified":false,"defaultRuntimeQualified":false,
+    });
+    ptq1::run(Path::new(&data), Path::new(&evidence), &mut report, budget);
+}
+
+#[test]
 fn native_bonsai25_lifecycle_uses_explicit_adapter_free_cpu_profile() {
-    let path = env::temp_dir().into_os_string();
-    let mut args = lifecycle_arguments("12345", false);
-    for pair in [
-        ["--profile", "native-chat"],
-        ["--bonsai-2-5", "pq2"],
-        ["--placement", "cpu"],
-        ["--native-row-workers", "4"],
-        ["--prefill-row-workers", "4"],
-    ] {
-        assert!(
-            args.array_windows()
-                .any(|[flag, value]| flag == pair[0] && value == pair[1])
-        );
+    for variant in [Bonsai25Variant::Pq2, Bonsai25Variant::Ptq1] {
+        let path = env::temp_dir().into_os_string();
+        let mut args = lifecycle_arguments("12345", variant, false);
+        for pair in [
+            ["--profile", "native-chat"],
+            ["--bonsai-2-5", variant.as_str()],
+            ["--placement", "cpu"],
+            ["--native-row-workers", "4"],
+            ["--prefill-row-workers", "4"],
+        ] {
+            assert!(
+                args.array_windows()
+                    .any(|[flag, value]| flag == pair[0] && value == pair[1])
+            );
+        }
+        for opt_out in [
+            "--no-daisyrose-lora",
+            "--no-residual-direction",
+            "--no-mmproj",
+        ] {
+            assert!(args.iter().any(|arg| arg == opt_out));
+        }
+        args.extend([
+            "--data-directory".into(),
+            path.clone(),
+            "--evidence-parent".into(),
+            path,
+        ]);
+        let config = LaunchConfig::parse(args).unwrap();
+        assert!(config.uses_native_engine() && config.requires_native_sandbox());
     }
-    for opt_out in [
-        "--no-daisyrose-lora",
-        "--no-residual-direction",
-        "--no-mmproj",
-    ] {
-        assert!(args.iter().any(|arg| arg == opt_out));
-    }
-    args.extend([
-        "--data-directory".into(),
-        path.clone(),
-        "--evidence-parent".into(),
-        path,
-    ]);
-    let config = LaunchConfig::parse(args).unwrap();
-    assert!(config.uses_native_engine() && config.requires_native_sandbox());
 }
 
 #[test]
 fn native_daisyrose_service_selects_base_matched_auto_attach() {
     let path = env::temp_dir().into_os_string();
-    let mut args = lifecycle_arguments("12345", true);
+    let mut args = lifecycle_arguments("12345", Bonsai25Variant::Pq2, true);
     assert!(!args.iter().any(|arg| arg == "--no-daisyrose-lora"));
     assert!(!args.iter().any(|arg| arg == "--daisyrose-lora"));
     args.extend([

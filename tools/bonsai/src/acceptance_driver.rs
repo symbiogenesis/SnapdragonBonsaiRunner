@@ -25,6 +25,8 @@ const BONSAI25_PROFILE: &str = "bonsai25-pq2-no-adapter-row4";
 const BONSAI25_CASE: &str = "pinned_bonsai25_pq2_row4_streams_recovers_and_restarts";
 const DAISYROSE_PROFILE: &str = "bonsai25-pq2-daisyrose-row4";
 const DAISYROSE_CASE: &str = "pinned_bonsai25_pq2_row4_daisyrose_serves_default_and_zero";
+const PTQ1_PROFILE: &str = "bonsai25-ptq1-no-adapter-row4";
+const PTQ1_CASE: &str = "pinned_bonsai25_ptq1_row4_restarts_and_recovers_to_pq2";
 const TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
 const PACKAGE_FILES: [&str; 5] = [
     "native-model-acceptance.exe",
@@ -38,6 +40,7 @@ fn profile(name: &str, extended: bool, stalled: bool) -> crate::Result<&'static 
     let case = match name {
         BONSAI25_PROFILE => BONSAI25_CASE,
         DAISYROSE_PROFILE => DAISYROSE_CASE,
+        PTQ1_PROFILE => PTQ1_CASE,
         _ => return Err("Unknown actual-model acceptance profile. Use the producing revision for Swift Bonsai 2 cases.".into()),
     };
     if extended || stalled {
@@ -265,6 +268,9 @@ mod tests {
         assert_eq!(profile(DAISYROSE_PROFILE, false, false)?, DAISYROSE_CASE);
         assert!(profile(DAISYROSE_PROFILE, true, false).is_err());
         assert!(profile(DAISYROSE_PROFILE, false, true).is_err());
+        assert_eq!(profile(PTQ1_PROFILE, false, false)?, PTQ1_CASE);
+        assert!(profile(PTQ1_PROFILE, true, false).is_err());
+        assert!(profile(PTQ1_PROFILE, false, true).is_err());
         for retired in [
             "pq2-no-adapter",
             "ptq1-adapter",

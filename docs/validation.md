@@ -101,6 +101,35 @@ declared aggregate allowance. It supplies service evidence for this profile.
 DR-G2 quality, DR-C1 numerical zero-scale identity and DR-C2 packaged
 qualification still require their own evidence.
 
+### Explicit PTQ1 service and PQ2 recovery
+
+The exact-source Foundation preparation package contains the ignored
+`bonsai25-ptq1-no-adapter-row4` P3 profile. In a separate owner-operated native
+handoff, select it with `BONSAI_NATIVE_PROFILE` and set
+`BONSAI_NATIVE_EXTENDED` and `BONSAI_NATIVE_STALLED_CONSUMER` to `false`.
+Use the prebuilt `acceptance-driver` and same-run package, original job
+clocks and fresh evidence directory described above. Stage both locked GGUFs
+and the pinned Prism runtime in one data directory before admission.
+
+The fixed workload uses three successive native sandboxed CPU owners with
+four decode and four prefill row workers, DaisyRose and residual projection
+disabled, and vision off. The first explicit PTQ1 owner must return the framed
+context-limit response from the exact-count path, complete a short stream and
+close admission after a separate stream is disconnected following its first
+visible content. A fresh explicit PTQ1 owner serves the same short request
+and shuts down. A final explicit PQ2 owner serves that request from the same
+data directory and shuts down. Each transition requires an empty Job and a
+released listener. After cleanup, the case rechecks both GGUF lengths and
+whole-file digests. The positive receipt requires all three arms, per-owner
+and aggregate power observations, and final verification inside the original
+allowance. A failed arm can retain a post-teardown-attempt power endpoint with
+cleanup still unconfirmed.
+
+Select the case only when exact package and artifact intake, three model
+loads, fixed requests, final verification, cleanup and evidence retention fit
+one declared budget. It provides service and recovery evidence. P2 numerical
+parity, P4 comparative benefit and P5 daily-use acceptance have separate gates.
+
 ### Historical Swift Bonsai 2 application acceptance
 
 Replay retired Swift PQ2, PTQ1 and Orca receipts with their producing revision
