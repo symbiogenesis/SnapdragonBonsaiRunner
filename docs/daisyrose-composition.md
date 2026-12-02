@@ -729,7 +729,11 @@ factor allocation. Keep absent and loaded-zero controls and repeat the parent's
 held-out capability comparisons before accepting a reduction.
 
 For creative edits, use a diagnosed quality loss to select the smallest factor
-change. Freeze disjoint fit and evaluation prompts. Evaluate complete stories
+change. Set `foldPatchConfig.expectedInputSha256` or
+`realignConfig.expectedInputSha256` to the locked parent SHA-256 for an
+activation-guided edit. These settings preserve the parent's factor dtype,
+alpha, target inventory and untouched factors. Freeze disjoint fit and
+evaluation prompts. Evaluate complete stories
 across genres and formats and score prose and coherence alongside the unchanged
 capability rubric. Carry a donor into `DR-Alt` only when a measured gap warrants
 it and its licensed factors pass the same writer-basis and zero-scale gates.

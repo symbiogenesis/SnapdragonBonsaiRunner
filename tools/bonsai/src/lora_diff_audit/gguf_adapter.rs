@@ -1093,7 +1093,7 @@ pub(super) fn read_lora_gguf_pairs_with_dims(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<LoadedLoraAdapter> {
-    read_lora_gguf_pairs_inner(path, base_dims, None, None)
+    read_lora_gguf_pairs_with_identity(path, base_dims, None, None)
 }
 
 pub(super) fn read_lora_gguf_verified_pairs_with_dims(
@@ -1102,10 +1102,10 @@ pub(super) fn read_lora_gguf_verified_pairs_with_dims(
     expected_bytes: u64,
     expected_sha256: &str,
 ) -> crate::Result<LoadedLoraAdapter> {
-    read_lora_gguf_pairs_inner(path, base_dims, Some(expected_bytes), Some(expected_sha256))
+    read_lora_gguf_pairs_with_identity(path, base_dims, Some(expected_bytes), Some(expected_sha256))
 }
 
-fn read_lora_gguf_pairs_inner(
+pub(super) fn read_lora_gguf_pairs_with_identity(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
     expected_bytes: Option<u64>,

@@ -11,7 +11,8 @@ use crate::calibration_metrics::RowMetricsAccumulator;
 
 use super::gguf_adapter::{
     ExportDtype, ExportTensorPair, classify_families, encode_f16_le,
-    read_lora_gguf_pairs_with_dims, sort_pairs_canonically, swift_base_dims_map, write_lora_gguf,
+    read_lora_gguf_pairs_with_identity, sort_pairs_canonically, swift_base_dims_map,
+    write_lora_gguf,
 };
 use super::safetensors::{FloatDtype, decode_scalar_f32};
 use super::transform::{
@@ -104,6 +105,7 @@ pub(super) enum FoldPatchEntry {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct FoldPatchConfig {
     pub(super) mode: FoldMode,
+    pub(super) expected_input_sha256: Option<String>,
     pub(super) target_max_rank: Option<usize>,
     pub(super) export_dtype: Option<ExportDtype>,
     pub(super) diagnostic_prompt_sha256s: Vec<String>,
@@ -183,6 +185,15 @@ fn validate_diagnostic_prompt_digests(
     Ok(canonical.into_iter().collect())
 }
 
+fn validate_parent_digest(digest: Option<&str>, field: &str) -> crate::Result<()> {
+    if digest.is_some_and(|value| !crate::identity::is_lower_hex(value, 64)) {
+        return Err(format!(
+            "{field}.expectedInputSha256 must be a lowercase 64-hex SHA-256 digest."
+        ));
+    }
+    Ok(())
+}
+
 fn f32_le_sha256(values: &[f32]) -> crate::Result<String> {
     let mut hasher = crate::identity::Hasher::new()?;
     for &value in values {
@@ -241,6 +252,7 @@ fn build_scaled_rank_one(
 }
 
 pub(super) fn validate_fold_patch_config(config: &FoldPatchConfig) -> crate::Result<()> {
+    validate_parent_digest(config.expected_input_sha256.as_deref(), "foldPatchConfig")?;
     match config.mode {
         FoldMode::FoldSvd => {
             let max_r = config
@@ -735,7 +747,6 @@ fn export_pending_sites(
             lora_b_f32,
         });
     }
-    sort_pairs_canonically(&mut final_pairs);
     Ok(final_pairs)
 }
 
@@ -768,8 +779,17 @@ pub(super) fn run_fold_patch_with_dims(
     let training_prompt_sha256s =
         validate_diagnostic_prompt_digests(&config.diagnostic_prompt_sha256s, "foldPatchConfig")?;
 
+    let expected_parent = config.expected_input_sha256.as_deref();
     let loaded = match &request.adapter_path {
-        Some(path) => Some(read_lora_gguf_pairs_with_dims(path, base_dims)?),
+        Some(path) => Some(read_lora_gguf_pairs_with_identity(
+            path,
+            base_dims,
+            None,
+            expected_parent,
+        )?),
+        None if expected_parent.is_some() => {
+            return Err("foldPatchConfig.expectedInputSha256 requires adapterPath.".into());
+        }
         None => None,
     };
 
@@ -785,6 +805,9 @@ pub(super) fn run_fold_patch_with_dims(
     let out_dtype = config
         .export_dtype
         .unwrap_or_else(|| loaded.as_ref().map_or(ExportDtype::F16, |a| a.dtype));
+    if expected_parent.is_some() && loaded.as_ref().is_some_and(|a| out_dtype != a.dtype) {
+        return Err("A pinned fold-patch must preserve the source factor dtype.".into());
+    }
 
     let mut source_by_target: BTreeMap<String, ExportTensorPair> = BTreeMap::new();
     let mut provenance_meta: BTreeMap<String, String> = BTreeMap::new();
@@ -806,6 +829,7 @@ pub(super) fn run_fold_patch_with_dims(
     }
 
     let mut pending: Vec<PendingSiteFactors> = Vec::with_capacity(all_targets.len());
+    let mut untouched = Vec::new();
     let mut folded_sites: Vec<String> = Vec::new();
     let mut per_site_diagnostics = serde_json::Map::new();
     let mut families_used = BTreeSet::new();
@@ -815,8 +839,19 @@ pub(super) fn run_fold_patch_with_dims(
         let (in_features, out_features, family) = validate_target_linear_dims(&target, base_dims)?;
         families_used.insert(family);
 
-        let src_pair = source_by_target.remove(&target);
+        let mut src_pair = source_by_target.remove(&target);
         let site_patches = patches_by_target.remove(&target);
+        if expected_parent.is_some() {
+            let pair = src_pair.take().ok_or_else(|| {
+                format!("Pinned fold-patch target '{target}' is absent from its parent.")
+            })?;
+            if site_patches.is_none() {
+                max_new_rank = max_new_rank.max(pair.rank);
+                untouched.push(pair);
+                continue;
+            }
+            src_pair = Some(pair);
+        }
 
         let source_rank = src_pair.as_ref().map_or(0, |p| p.rank);
         let mut b_cols: Vec<Vec<f64>> =
@@ -842,7 +877,7 @@ pub(super) fn run_fold_patch_with_dims(
         }
 
         let Some(patches) = site_patches else {
-            // Untouched source site: preserve factors at existing rank.
+            // Convert the unchanged correction to the new global alpha.
             let mut a_f64 = Vec::with_capacity(source_rank * in_features);
             for row in a_rows {
                 a_f64.extend_from_slice(&row);
@@ -974,8 +1009,14 @@ pub(super) fn run_fold_patch_with_dims(
         }
     }
 
-    let new_alpha = usize_to_f32(max_new_rank);
-    let final_pairs = export_pending_sites(pending, new_alpha, out_dtype)?;
+    let new_alpha = if expected_parent.is_some() {
+        source_alpha.ok_or("Pinned fold-patch requires a parent alpha.")?
+    } else {
+        usize_to_f32(max_new_rank)
+    };
+    let mut final_pairs = export_pending_sites(pending, new_alpha, out_dtype)?;
+    final_pairs.extend(untouched);
+    sort_pairs_canonically(&mut final_pairs);
 
     let mut meta: Vec<(String, String)> = provenance_meta
         .into_iter()
@@ -1093,6 +1134,7 @@ pub(super) struct RealignSiteInput {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RealignFactorsConfig {
     pub(super) mode: RealignMode,
+    pub(super) expected_input_sha256: Option<String>,
     pub(super) ridge: Option<f64>,
     pub(super) alternating_steps: Option<usize>,
     pub(super) allow_development_regression: bool,
@@ -1229,6 +1271,7 @@ fn validate_realign_rows(
 }
 
 pub(super) fn validate_realign_config(config: &RealignFactorsConfig) -> crate::Result<()> {
+    validate_parent_digest(config.expected_input_sha256.as_deref(), "realignConfig")?;
     let ridge = config.ridge.unwrap_or(DEFAULT_REALIGN_RIDGE);
     if !ridge.is_finite() || !(1e-8..=1e6).contains(&ridge) {
         return Err(format!(
@@ -1800,8 +1843,13 @@ pub(super) fn run_realign_factors_with_dims(
         .unwrap_or(DEFAULT_REALIGN_TIME_BUDGET_MS);
     let mut budget = WorkBudget::new(budget_ms)?;
 
-    let loaded = read_lora_gguf_pairs_with_dims(adapter_path, base_dims)?;
+    let expected_parent = config.expected_input_sha256.as_deref();
+    let loaded =
+        read_lora_gguf_pairs_with_identity(adapter_path, base_dims, None, expected_parent)?;
     let out_dtype = config.export_dtype.unwrap_or(loaded.dtype);
+    if expected_parent.is_some() && out_dtype != loaded.dtype {
+        return Err("A pinned realign-factors edit must preserve the source factor dtype.".into());
+    }
     let alpha = loaded.alpha;
     let mut pairs_by_target: BTreeMap<String, ExportTensorPair> = loaded
         .pairs
@@ -2155,6 +2203,76 @@ mod tests {
                 assert!((got - expected).abs() < 1e-12);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_activation_edits_bind_parent_and_preserve_unedited_factors() -> crate::Result<()> {
+        let scratch = ScratchDir::new("pinned-activation-edit")?;
+        let dims = toy_dims();
+        let src = scratch.join("parent.gguf");
+        let output = scratch.join("candidate.gguf");
+        let target = "blk.63.ffn_down.weight";
+        let pair = |name: &str| ExportTensorPair {
+            gguf_base_name: name.to_owned(),
+            in_features: 12,
+            out_features: 8,
+            rank: 1,
+            lora_a_f32: vec![0.375; 12],
+            lora_b_f32: vec![-0.625; 8],
+        };
+        let alpha = 5.0_f32;
+        let parent = write_lora_gguf(
+            &src,
+            ExportDtype::F16,
+            alpha,
+            &[],
+            &[pair("blk.0.ffn_down.weight"), pair(target)],
+        )?;
+        let mut request = json!({
+            "schemaVersion": 1,
+            "operation": "fold-patch",
+            "adapterPath": src,
+            "outputPath": output,
+            "foldPatchConfig": {
+                "mode": "append",
+                "expectedInputSha256": "22".repeat(32),
+                "diagnosticPromptSha256s": ["11".repeat(32)],
+                "patches": [{
+                    "kind": "inline-rank-one", "target": target,
+                    "a": vec![0.125_f32; 12], "b": vec![0.25_f32; 8], "scale": 0.5
+                }]
+            }
+        });
+        let fold = |input: &Value| {
+            let parsed: Request =
+                serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
+            validate_request(&parsed)?;
+            run_fold_patch_with_dims(&parsed, &dims)
+        };
+        assert!(matches!(fold(&request), Err(e) if e.contains("Stream SHA-256")));
+        request["foldPatchConfig"]["expectedInputSha256"] = json!(parent.sha256);
+        request["foldPatchConfig"]["exportDtype"] = json!("f32");
+        assert!(matches!(fold(&request), Err(e) if e.contains("source factor dtype")));
+        request["foldPatchConfig"]["exportDtype"] = json!("f16");
+        request["foldPatchConfig"]["patches"][0]["target"] = json!("blk.3.attn_k.weight");
+        request["foldPatchConfig"]["patches"][0]["a"] = json!(vec![0.125_f32; 10]);
+        request["foldPatchConfig"]["patches"][0]["b"] = json!(vec![0.25_f32; 6]);
+        assert!(matches!(fold(&request), Err(e) if e.contains("absent from its parent")));
+        assert!(!output.exists());
+
+        request["foldPatchConfig"]["patches"][0]["target"] = json!(target);
+        request["foldPatchConfig"]["patches"][0]["a"] = json!(vec![0.125_f32; 12]);
+        request["foldPatchConfig"]["patches"][0]["b"] = json!(vec![0.25_f32; 8]);
+        let receipt = fold(&request)?;
+        assert_eq!(receipt["sourceAdapterSha256"], parent.sha256);
+        assert_eq!(receipt["foldedSites"], json!([target]));
+        let candidate = read_lora_gguf_pairs_with_dims(&output, &dims)?;
+        assert_eq!(candidate.alpha.to_bits(), alpha.to_bits());
+        assert_eq!(candidate.pairs[0].rank, 1);
+        assert_eq!(candidate.pairs[0].lora_a_f32, vec![0.375; 12]);
+        assert_eq!(candidate.pairs[0].lora_b_f32, vec![-0.625; 8]);
+        assert_eq!(candidate.pairs[1].rank, 2);
         Ok(())
     }
 
@@ -2826,7 +2944,7 @@ mod tests {
             lora_b_f32: vec![-0.25_f32; 6 * 2],
         };
         let untouched_expected = untouched_pair.lora_a_f32.clone();
-        write_lora_gguf(
+        let parent = write_lora_gguf(
             &src,
             ExportDtype::F32,
             alpha,
@@ -2942,6 +3060,7 @@ mod tests {
             let mut cfg = json!({
                 "mode": mode,
                 "ridge": 1e-6,
+                "expectedInputSha256": parent.sha256,
                 "exportDtype": "f32",
                 "diagnosticPromptSha256s": [diag_b, diag_a],
                 "sites": [{
@@ -2963,6 +3082,7 @@ mod tests {
             validate_request(&req)?;
             let res = run_realign_factors_with_dims(&req, &dims)?;
             assert_eq!(res["published"], true);
+            assert_eq!(res["sourceAdapterSha256"], parent.sha256);
             assert_eq!(res["status"], "published-and-verified");
             assert_eq!(res["mode"], mode);
             assert_eq!(res["trainingPromptSha256s"], json!([diag_a, diag_b]));

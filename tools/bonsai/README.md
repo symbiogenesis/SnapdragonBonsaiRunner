@@ -145,19 +145,24 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   against the budget. Their source ranks must fit the configured rank bounds.
   Measured targets that retain their original ranks also keep their factors.
 - `"fold-patch"`: folds or appends `1..=64` rank-one patches (`foldPatchConfig`:
-  `mode` in `"append"` or `"fold-svd"`, `targetMaxRank`, `exportDtype`,
+  `mode` in `"append"` or `"fold-svd"`, `expectedInputSha256`,
+  `targetMaxRank`, `exportDtype`,
   `diagnosticPromptSha256s`, `patches` entries of `kind: "weight-patch-file"`
   with `patchPath`/optional `patchScale` or `kind: "inline-rank-one"` with
   `target`, `a`, `b`, `scale`) onto optional `adapterPath` and publishes a
-  verified GGUF at fresh `outputPath`.
+  verified GGUF at fresh `outputPath`. Supplying the parent digest requires
+  `adapterPath` and preserves the parent dtype, alpha, target inventory and
+  factors at every untouched site.
 - `"realign-factors"`: performs closed-form Cholesky/Jacobi Tikhonov ridge
   manifold realignment (`realignConfig`: `mode` in `"realign-b"`, `"realign-a"`,
   or `"alternating-ab"` with `alternatingSteps` in `1..=6`, `ridge`,
+  `expectedInputSha256`,
   `allowDevelopmentRegression` defaulting to `false` fail-closed, `exportDtype`,
   `timeBudgetMilliseconds`, `diagnosticPromptSha256s`, and `1..=16` `sites`
   with `target` and disjoint fit/development `rows` or `rowsPath`) on
   `adapterPath` and publishes a verified GGUF at fresh `outputPath` unless
-  quantized development MSE regresses.
+  quantized development MSE regresses. Supplying the parent digest requires
+  the parent dtype and preserves the factor bytes at untouched sites.
 - `"import-peft-lora"`: imports a native PEFT `safetensors` + `adapter_config.json`
   checkpoint (`peftConfig`: `source` `"local-directory"` or
   `"pinned-huggingface"` with `repository`, `revision`, `license`, optional
