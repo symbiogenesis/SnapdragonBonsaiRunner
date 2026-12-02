@@ -219,6 +219,57 @@ fn creative_review(input: &[u8]) -> Result<Output, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn creative_review_scores_the_published_writing_prompts() -> Result<(), Box<dyn std::error::Error>>
+{
+    let guide = include_str!("../../../../docs/daily-use-review.md");
+    for (label, task, minimum, maximum) in [
+        ("Scene", "scene-v1", 120, 170),
+        ("Continuity", "continuity-v1", 120, 170),
+        ("Revision", "revision-v1", 90, 130),
+        ("Practical ideation", "practical-ideation-v1", 120, 180),
+    ] {
+        let prefix = format!("| {label} | ");
+        let prompt = guide
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|row| row.split_once(" | "))
+            .ok_or("Missing fixed creative prompt.")?
+            .0;
+        let prompt_hash = hex::encode(Sha256::digest(prompt.as_bytes()));
+        for (baseline_count, candidate_count) in [(minimum - 1, minimum), (maximum + 1, maximum)] {
+            let request = json!({
+                "schemaVersion": 1, "task": task,
+                "baseline": {"outcome": "complete", "answer": "a ".repeat(baseline_count), "promptSha256": prompt_hash},
+                "candidate": {"outcome": "complete", "answer": "é\u{2003}".repeat(candidate_count), "promptSha256": prompt_hash}
+            });
+            let output = creative_review(&serde_json::to_vec(&request)?)?;
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert!(output.stderr.is_empty());
+            let report: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(report["objectivePolicy"]["promptSha256"], prompt_hash);
+            assert_eq!(
+                report["objectivePolicy"]["scorerSourceSha256"],
+                hex::encode(Sha256::digest(include_bytes!(
+                    "../../src/creative_review.rs"
+                )))
+            );
+            assert_eq!(report["objectivePolicy"]["minimumWords"], minimum);
+            assert_eq!(report["objectivePolicy"]["maximumWords"], maximum);
+            assert!(report["objectivePolicy"]["fencedScheduleMinutes"].is_null());
+            assert_eq!(report["candidate"]["promptSha256"], prompt_hash);
+            assert!(report["candidate"]["schedule"].is_null());
+            assert_eq!(report["candidate"]["wordCount"]["count"], candidate_count);
+            assert_eq!(
+                report["comparison"],
+                json!({"wordCount": "fixed", "schedule": null})
+            );
+            assert_eq!(report["captureCounts"]["scored"], 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     let answer = "Prose alone gives no schedule.\r\n```schedule\r\n120 | Practiqué\r\n```\r\n";
@@ -232,6 +283,17 @@ fn creative_review_dispatches_and_hashes_exact_final_answer_bytes()
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stderr.is_empty());
     let score: Value = serde_json::from_slice(&output.stdout)?;
+    let prompt = include_str!("../../../../docs/daily-use-review.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("> "))
+        .find(|line| line.starts_with("Design an inexpensive "))
+        .ok_or("Missing fixed timed skill exchange prompt.")?;
+    assert_eq!(
+        score["objectivePolicy"]["promptSha256"],
+        hex::encode(Sha256::digest(prompt.as_bytes()))
+    );
+    assert_eq!(score["objectivePolicy"]["fencedScheduleMinutes"], 120);
+    assert!(score["candidate"]["promptSha256"].is_null());
     assert_eq!(score["baseline"]["schedule"]["status"], "invalid-format");
     assert_eq!(score["candidate"]["schedule"]["totalMinutes"], 120);
     assert_eq!(
@@ -310,6 +372,7 @@ fn creative_review_preserves_denominators_for_unavailable_captures()
 #[test]
 fn creative_review_rejects_ambiguous_capture_records() -> Result<(), Box<dyn std::error::Error>> {
     for candidate in [
+        r#"{"outcome":"complete","answer":"Private marker","promptSha256":"incorrect"}"#,
         r#"{"outcome":"infrastructure-failure","out\u0063ome":"complete","answer":"Private marker"}"#,
         r#"{"outcome":"complete","answer":"Private marker","answer":"other"}"#,
         r#"["complete","Private marker"]"#,
