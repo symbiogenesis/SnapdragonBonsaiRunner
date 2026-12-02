@@ -191,78 +191,20 @@ jobs:
           --package bonsai-ci --package bonsai-cpu-policy --package bonsai-broker
           --all-targets
       - name: Run selected model-free routing and policy regressions
-        shell: pwsh
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/SwiftBonsai-Premerge
         run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          function Get-CompiledTestBinary([string]$Package, [string]$TargetKind, [string]$TargetName) {
-            $cargoArgs = @('+nightly-2026-11-29', 'test', '--locked', '--release', '--manifest-path', "$env:GITHUB_WORKSPACE/Cargo.toml", '--package', $Package)
-            if ($TargetKind -ceq 'lib') {
-              $cargoArgs += '--lib'
-            } else {
-              $cargoArgs += @("--$TargetKind", $TargetName)
-            }
-            $cargoArgs += @('--no-run', '--message-format=json-render-diagnostics')
-            $lines = @(& cargo @cargoArgs)
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $matches = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            foreach ($line in $lines) {
-              if ([string]::IsNullOrWhiteSpace($line)) { continue }
-              $artifact = $null
-              try { $artifact = $line | ConvertFrom-Json -AsHashtable } catch { continue }
-              if (-not ($artifact -is [Collections.IDictionary]) -or
-                  $artifact['reason'] -cne 'compiler-artifact' -or
-                  -not ($artifact['profile'] -is [Collections.IDictionary]) -or
-                  $artifact['profile']['test'] -ne $true -or
-                  -not $artifact['executable']) {
-                continue
-              }
-              $pkgId = [string]$artifact['package_id']
-              $pkgMatches = $pkgId -like "*#${Package}@*" -or $pkgId.EndsWith("#${Package}") -or $pkgId.StartsWith("${Package} ")
-              if (-not $pkgMatches -or [string]$artifact['target']['name'] -cne $TargetName) { continue }
-              $kinds = @($artifact['target']['kind'])
-              $kindMatches = if ($TargetKind -ceq 'lib') {
-                ($kinds -contains 'lib') -or ($kinds -contains 'rlib') -or ($kinds -contains 'cdylib') -or ($kinds -contains 'staticlib') -or ($kinds -contains 'proc-macro')
-              } else {
-                $kinds -contains $TargetKind
-              }
-              if ($kindMatches) {
-                [void]$matches.Add([string]$artifact['executable'])
-              }
-            }
-            if ($matches.Count -ne 1) {
-              throw "Expected one compiled test binary for $Package ($TargetKind $TargetName), found $($matches.Count)."
-            }
-            $binary = @($matches)[0]
-            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
-              throw "Compiled test binary is missing: $binary"
-            }
-            return $binary
-          }
-          function Invoke-ExactTest([string]$Binary, [string]$CaseName) {
-            # An accidentally renamed/removed case must not silently pass with
-            # zero tests. Listing inspects the compiled binary once per target.
-            $listed = @(& $Binary $CaseName --exact --list)
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            if (-not ($listed -contains "${CaseName}: test")) {
-              throw "Required focused regression is missing: $CaseName"
-            }
-            & $Binary $CaseName --exact
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          $routingBinary = Get-CompiledTestBinary 'bonsai-ci' 'test' 'routing'
-          $cpuPolicyBinary = Get-CompiledTestBinary 'bonsai-cpu-policy' 'lib' 'bonsai_cpu_policy'
-          $requestPolicyBinary = Get-CompiledTestBinary 'bonsai-broker' 'test' 'request_policy'
-          Invoke-ExactTest $routingBinary 'leaf_change_selects_transitive_consumers_without_sibling'
-          Invoke-ExactTest $routingBinary 'failed_planner_and_malformed_results_cannot_pass'
-          Invoke-ExactTest $cpuPolicyBinary 'tests::swift_development_budget_keeps_four_gib_reserve_for_every_artifact'
-          Invoke-ExactTest $requestPolicyBinary 'rejects_alternate_hosts_and_browser_origins'
-          Invoke-ExactTest $requestPolicyBinary 'typed_schema_rejects_aliases_controls_tools_and_media'
-          Invoke-ExactTest $requestPolicyBinary 'context_admission_fails_closed_at_boundary_and_overflow'
+          set -euo pipefail
+          cargo +nightly-2026-11-29 build --locked --release --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci --bin bonsai-ci
+          ci_bin="$CARGO_TARGET_DIR/release/bonsai-ci"
+          for req in \
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-ci","toolchain":"nightly-2026-11-29","targetKind":"test","targetName":"routing","selections":[{"name":"leaf_change_selects_transitive_consumers_without_sibling","exact":true,"expected-passed":1},{"name":"failed_planner_and_malformed_results_cannot_pass","exact":true,"expected-passed":1}]}' \
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-cpu-policy","toolchain":"nightly-2026-11-29","targetKind":"lib","targetName":"","selections":[{"name":"tests::swift_development_budget_keeps_four_gib_reserve_for_every_artifact","exact":true,"expected-passed":1}]}' \
+            '{"root":"'"$GITHUB_WORKSPACE"'","targetDirectory":"'"$CARGO_TARGET_DIR"'","package":"bonsai-broker","toolchain":"nightly-2026-11-29","targetKind":"test","targetName":"request_policy","selections":[{"name":"rejects_alternate_hosts_and_browser_origins","exact":true,"expected-passed":1},{"name":"typed_schema_rejects_aliases_controls_tools_and_media","exact":true,"expected-passed":1},{"name":"context_admission_fails_closed_at_boundary_and_overflow","exact":true,"expected-passed":1}]}'
+          do
+            "$ci_bin" native-regressions --json "$req"
+          done
       - name: Preserve portable compiler outputs after checks
         if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
         continue-on-error: true

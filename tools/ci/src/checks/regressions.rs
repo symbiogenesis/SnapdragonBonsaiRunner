@@ -66,11 +66,22 @@ fn plan(request: &Request) -> Result<Vec<Control>> {
     {
         return Err("Invalid regression package.".into());
     }
-    let channel = request
-        .toolchain
-        .strip_suffix("-aarch64-pc-windows-msvc")
-        .filter(|value| value.starts_with("nightly-"))
-        .ok_or("An explicit native compiler is required.")?;
+    let channel = if cfg!(windows) {
+        request
+            .toolchain
+            .strip_suffix("-aarch64-pc-windows-msvc")
+            .filter(|value| value.starts_with("nightly-"))
+            .ok_or("An explicit native compiler is required.")?
+    } else {
+        let stripped = request
+            .toolchain
+            .strip_suffix("-aarch64-unknown-linux-gnu")
+            .unwrap_or(request.toolchain.as_str());
+        if !stripped.starts_with("nightly-") {
+            return Err("An explicit nightly compiler is required.".into());
+        }
+        stripped
+    };
     if !crate::impact::workspace::is_dated_nightly_channel(channel) {
         return Err("Invalid native compiler pin.".into());
     }
@@ -133,7 +144,6 @@ fn plan(request: &Request) -> Result<Vec<Control>> {
     Ok(controls)
 }
 
-#[cfg(any(windows, test))]
 pub(super) fn extract_test_executable(
     stdout: &str,
     package: &str,
@@ -272,7 +282,6 @@ fn compile_test_binary(
     )
 }
 
-#[cfg(any(windows, test))]
 fn selected(
     controls: &[Control],
     mut execute: impl FnMut(&Control) -> Result<(u32, String)>,
@@ -404,6 +413,103 @@ fn raw_stdout(path: &std::path::Path) -> Result<String> {
     String::from_utf8(super::execute::read_log(path)?).map_err(|error| error.to_string())
 }
 
+#[cfg(not(windows))]
+fn execute(request: &Request, controls: &[Control]) -> Result<String> {
+    use std::process::Command;
+
+    if !request.root.join("Cargo.toml").is_file() {
+        return Err("Regression execution requires a Cargo workspace root.".into());
+    }
+    let mut compile_args = vec![
+        format!("+{}", request.toolchain),
+        String::from("test"),
+        String::from("--locked"),
+        String::from("--release"),
+        String::from("--manifest-path"),
+        request
+            .root
+            .join("Cargo.toml")
+            .to_str()
+            .ok_or("Regression source paths must be Unicode.")?
+            .to_owned(),
+        String::from("--package"),
+        request.package.clone(),
+        format!("--{}", request.target_kind),
+    ];
+    if request.target_kind != "lib" {
+        compile_args.push(request.target_name.clone());
+    }
+    compile_args.extend([
+        String::from("--no-run"),
+        String::from("--message-format=json-render-diagnostics"),
+    ]);
+    let compiled = Command::new("cargo")
+        .env("CARGO_TARGET_DIR", &request.target_directory)
+        .args(&compile_args)
+        .output()
+        .map_err(|error| format!("Cannot run cargo regression build: {error}"))?;
+    if !compiled.status.success() {
+        let stderr = String::from_utf8_lossy(&compiled.stderr);
+        return Err(format!("Regression compilation failed: {stderr}"));
+    }
+    let stdout = String::from_utf8(compiled.stdout).map_err(|e| e.to_string())?;
+    let test_binary = extract_test_executable(
+        &stdout,
+        &request.package,
+        &request.target_kind,
+        &request.target_name,
+    )?;
+    if !test_binary.is_file() {
+        return Err(format!(
+            "Compiled test binary is missing: {}",
+            test_binary.display()
+        ));
+    }
+    selected(controls, |control| {
+        let exact = control.arguments.last().is_some_and(|arg| arg == "--exact");
+        if exact {
+            let listed = Command::new(&test_binary)
+                .args([&control.name, "--exact", "--list"])
+                .output()
+                .map_err(|error| {
+                    format!("Cannot list regression case {}: {error}", control.name)
+                })?;
+            if !listed.status.success() {
+                return Err(format!("Failed listing regression case {}.", control.name));
+            }
+            let list_text = String::from_utf8(listed.stdout).map_err(|e| e.to_string())?;
+            let expected_line = format!("{}: test", control.name);
+            if !list_text
+                .lines()
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .any(|line| line == expected_line)
+            {
+                return Err(format!(
+                    "Required focused regression is missing: {}",
+                    control.name
+                ));
+            }
+        }
+        let mut run_args = vec![control.name.as_str()];
+        if exact {
+            run_args.push("--exact");
+        }
+        let output = Command::new(&test_binary)
+            .args(&run_args)
+            .output()
+            .map_err(|error| format!("Cannot execute regression case {}: {error}", control.name))?;
+        let code = u32::try_from(
+            output
+                .status
+                .code()
+                .ok_or("Regression process terminated by signal.")?,
+        )
+        .map_err(|_| "Regression exited with invalid status code.")?;
+        let out_text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        Ok((code, out_text))
+    })
+}
+
 pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     const USAGE: &str = "Use native-regressions --request - or --json OBJECT.";
     let mut cursor = crate::command::ArgCursor::new(arguments, USAGE);
@@ -437,14 +543,7 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
     if request.plan_only {
         return serde_json::to_string(&controls).map_err(|e| e.to_string());
     }
-    #[cfg(windows)]
-    {
-        execute(&request, &controls)
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Regression execution requires native Windows ARM64.".into())
-    }
+    execute(&request, &controls)
 }
 
 #[cfg(test)]
