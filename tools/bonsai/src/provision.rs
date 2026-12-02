@@ -1,11 +1,12 @@
 //! Explicit locked-artifact provisioning without a PowerShell implementation.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use bonsai_artifacts::{is_redirect, open_locked_file, validate_external_path};
+use bonsai_cpu_policy::DaisyRoseLoraArtifact;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zip::ZipArchive;
@@ -18,36 +19,56 @@ const INFERENCE: &str = include_str!("../../../config/prism-inference.lock.json"
 const ADAPTER: &str = include_str!("../../../config/swift-lora.lock.json");
 const MAX_LOCK_BYTES: u64 = 1024 * 1024;
 
-#[cfg(windows)]
-mod daisyrose_windows {
-    use bonsai_artifacts::{MultiRankEnvelope, verify_multi_rank_lora_gguf};
-    use bonsai_cpu_policy::DaisyRoseLoraArtifact;
+fn validate_daisyrose_contents(
+    file: &mut File,
+    selected: &DaisyRoseLoraArtifact,
+) -> crate::Result<()> {
+    #[cfg(not(windows))]
+    let _ = (file, selected);
+    #[cfg(windows)]
+    {
+        use bonsai_artifacts::lora_adapter::{MultiRankEnvelope, matches_multi_rank_lora_metadata};
 
-    pub(super) fn verify(selected: &DaisyRoseLoraArtifact) -> crate::Result<()> {
         let envelope = match selected.envelope.as_str() {
             "npu-friendly" => MultiRankEnvelope::NpuFriendly,
             "full-matrix" => MultiRankEnvelope::FullMatrix,
             _ => return Err("Unsupported DaisyRose lock envelope.".into()),
         };
-        let verified = verify_multi_rank_lora_gguf(
-            &selected.path,
-            selected.max_rank,
+        let matches = matches_multi_rank_lora_metadata(
+            file,
             selected.bytes,
+            selected.max_rank,
+            selected.target_count,
+            &selected.dtype,
             envelope,
         )
         .map_err(|error| format!("DaisyRose GGUF verification failed ({error:?})."))?;
-        if verified.bytes() != selected.bytes
-            || verified.sha256() != selected.sha256
-            || verified.max_rank() != selected.max_rank
-            || verified.target_count() != selected.target_count
-            || verified.uniform_factor_dtype() != Some(selected.dtype.as_str())
-        {
+        if !matches {
             return Err(
                 "DaisyRose GGUF metadata disagrees with the supplied lock identity.".into(),
             );
         }
-        Ok(())
     }
+    crate::startup_cancel::checkpoint()
+}
+
+pub(crate) fn repair_daisyrose(
+    selected: &DaisyRoseLoraArtifact,
+    working: &Path,
+    timeout: std::time::Duration,
+    observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
+) -> crate::Result<()> {
+    crate::startup_download::receive_repair_observed_with_timeout(
+        &selected.url,
+        &selected.path,
+        selected.bytes,
+        &selected.sha256,
+        working,
+        timeout,
+        observe,
+        |_, _| {},
+        |file| validate_daisyrose_contents(file, selected),
+    )
 }
 
 #[derive(Deserialize)]
@@ -422,7 +443,7 @@ fn bonsai25_model(request: &Request, working: &Path) -> crate::Result<Value> {
 }
 
 fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
-    use bonsai_cpu_policy::{Bonsai25Variant, DaisyRoseLoraArtifact};
+    use bonsai_cpu_policy::Bonsai25Variant;
 
     let pq2 = Bonsai25Variant::Pq2;
     let selected = if let Some(lock_path) = request.lock_path.as_deref() {
@@ -454,21 +475,20 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         return Err("The external DataDirectory must already exist.".into());
     }
     if request.verify_only || !selected.has_remote_source() {
-        crate::startup_download::verify(&selected.path, selected.bytes, &selected.sha256)?;
-    } else {
-        crate::startup_download::receive_repair_observed_with_timeout(
-            &selected.url,
+        crate::startup_download::verify_checked(
             &selected.path,
             selected.bytes,
             &selected.sha256,
+            |file| validate_daisyrose_contents(file, &selected),
+        )?;
+    } else {
+        repair_daisyrose(
+            &selected,
             working,
             std::time::Duration::from_mins(5),
             &mut |_| Ok(()),
-            |_, _| {},
         )?;
     }
-    #[cfg(windows)]
-    daisyrose_windows::verify(&selected)?;
     let mut receipt = json!({
         "Status": "verified",
         "AdapterPath": selected.path,
@@ -2791,6 +2811,31 @@ mod tests {
         fs::write(&partial_path, &valid_bytes).map_err(|error| error.to_string())?;
         let mut repair_req = verify_req;
         repair_req["verifyOnly"] = json!(false);
+
+        #[cfg(windows)]
+        {
+            // A hash-valid replacement must still match its complete GGUF lock.
+            let wrong_lock_path = root.join("daisyrose-wrong-repair-metadata.lock.json");
+            let mut wrong_lock = make_lock(pq2_sha);
+            wrong_lock["targetCount"] = json!(2);
+            fs::write(&wrong_lock_path, wrong_lock.to_string())
+                .map_err(|error| error.to_string())?;
+            let mut wrong_repair = repair_req.clone();
+            wrong_repair["lockPath"] = json!(wrong_lock_path);
+            let error = run(wrong_repair)
+                .err()
+                .ok_or("Expected mismatched GGUF metadata to reject DaisyRose repair.")?;
+            assert!(error.contains("GGUF metadata disagrees"), "{error}");
+            assert_eq!(
+                fs::read(&adapter_path).map_err(|error| error.to_string())?,
+                corrupt_bytes
+            );
+            assert_eq!(
+                fs::read(&partial_path).map_err(|error| error.to_string())?,
+                valid_bytes
+            );
+        }
+
         assert_eq!(run(repair_req)?, verified);
         assert_eq!(
             fs::read(&adapter_path).map_err(|error| error.to_string())?,

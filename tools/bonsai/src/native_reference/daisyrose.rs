@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{decode, directory, integer, inventory, native, path, read, read_match, require, text};
 use crate::identity::{is_lower_hex, sha256};
 
+mod backends;
 mod basis;
 #[cfg(windows)]
 pub(in crate::native_reference) mod capture;
@@ -68,6 +69,8 @@ struct Arm {
     stdout_sha256: String,
     graph_identity: String,
     adapter_execution_identity: Option<String>,
+    greedy_token: u64,
+    logits_sha256: String,
     logits: Vec<u8>,
 }
 
@@ -155,11 +158,14 @@ fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> c
         Some(VOCABULARY * 4),
         Some(logits_hash),
     )?;
-    native::validate_greedy(&logits, integer(step, "greedy_token")?)?;
+    let greedy_token = integer(step, "greedy_token")?;
+    native::validate_greedy(&logits, greedy_token)?;
     Ok(Arm {
         stdout_sha256: sha256(&stdout),
         graph_identity: identity.to_owned(),
         adapter_execution_identity,
+        greedy_token,
+        logits_sha256: logits_hash.to_owned(),
         logits,
     })
 }
@@ -222,20 +228,45 @@ pub(super) fn compare(request: &Value) -> crate::Result<Value> {
     replay_with_layout(request, &state_layout())
 }
 
-fn replay_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
-    let mut comparison = compare_with_layout(request, layout, || Ok(()))?;
-    if let Some(execution) = owner::verify(request, &comparison)? {
-        comparison["captureExecutionAuthenticated"] = json!(true);
-        comparison["ownerExecution"] = execution;
-    }
-    Ok(comparison)
+pub(super) fn compare_backends(request: &Value) -> crate::Result<Value> {
+    backends::compare(request, &state_layout())
 }
 
+struct Replay {
+    report: Value,
+    arms: [Arm; 3],
+}
+
+impl Replay {
+    fn with_owner(mut self, request: &Value) -> crate::Result<Self> {
+        if let Some(execution) = owner::verify(request, &self.report)? {
+            self.report["captureExecutionAuthenticated"] = json!(true);
+            self.report["ownerExecution"] = execution;
+        }
+        Ok(self)
+    }
+}
+
+fn replay_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
+    Ok(read_comparison(request, layout, || Ok(()))?
+        .with_owner(request)?
+        .report)
+}
+
+#[cfg(any(windows, test))]
 fn compare_with_layout(
     request: &Value,
     layout: &[(String, u64)],
-    mut checkpoint: impl FnMut() -> crate::Result<()>,
+    checkpoint: impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<Value> {
+    Ok(read_comparison(request, layout, checkpoint)?.report)
+}
+
+fn read_comparison(
+    request: &Value,
+    layout: &[(String, u64)],
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<Replay> {
     checkpoint()?;
     let model_lock = decode(include_bytes!(
         "../../../../config/bonsai-2-5-27b.lock.json"
@@ -289,18 +320,20 @@ fn compare_with_layout(
     let configured_changed = numerical_change(&baseline.logits, &configured.logits);
     let arm = |capture: &Arm| {
         json!({"stdoutSha256":capture.stdout_sha256,
-        "graphIdentity":capture.graph_identity,"logitsSha256":sha256(&capture.logits)})
+        "graphIdentity":capture.graph_identity,"logitsSha256":capture.logits_sha256})
     };
-    Ok(
-        json!({"schemaVersion":1,"status": if zero_exact && configured_changed {"passed-fixed-step-cpu-replay"} else {"failed-fixed-step-cpu-replay"},
+    let report = json!({"schemaVersion":1,"status": if zero_exact && configured_changed {"passed-fixed-step-cpu-replay"} else {"failed-fixed-step-cpu-replay"},
         "modelSha256":contract.model["sha256"],"adapterSha256":adapter["sha256"],"adapterFileBytes":adapter["bytes"],"adapterTargetCount":adapter["targetCount"],"adapterMaxRank":adapter["maxRank"],
         "configuredScale":scale,"configuredScaleBits":configured_bits,"prismSource":tools["RustSource"],"captureRunnerRevision":revision,"captureToolsSha256":tools_sha,"checker":image,
         "backendRequested":contract.backend,"rowWorkers":contract.workers,"suppliedToken":TOKEN,"kvCache":"f16",
         "absent":arm(&baseline),"loadedZero":arm(&zero),"configured":arm(&configured),"stateComparisons":state,
         "loadedZeroBitExact":zero_exact,"configuredFiniteLogitsChanged":configured_changed,
         "captureExecutionAuthenticated":false,"writerBasisQualified":false,"performanceQualified":false,
-        "rollbackQualified":false,"tiledQualified":false,"acceleratorQualified":false,"defaultMayChange":false}),
-    )
+        "rollbackQualified":false,"tiledQualified":false,"acceleratorQualified":false,"defaultMayChange":false});
+    Ok(Replay {
+        report,
+        arms: [baseline, zero, configured],
+    })
 }
 
 fn numerical_change(left: &[u8], right: &[u8]) -> bool {

@@ -107,6 +107,32 @@ pub fn verify_multi_rank_lora_gguf(
     verify(path, max_rank_limit, max_bytes, envelope)
 }
 
+/// Validate the contents and compare the factor inventory of a digest-verified adapter.
+///
+/// The caller must hold the same file open with write and replacement excluded
+/// from digest verification through this check and any subsequent publication.
+///
+/// # Errors
+/// Rejects a length mismatch, invalid GGUF layout, disallowed targets, ranks
+/// above the supplied maximum, or nonfinite factors.
+#[cfg(windows)]
+pub fn matches_multi_rank_lora_metadata(
+    file: &mut File,
+    bytes: u64,
+    max_rank: u16,
+    target_count: usize,
+    dtype: &str,
+    envelope: MultiRankEnvelope,
+) -> Result<bool, ArtifactError> {
+    if bytes == 0 || file.metadata().map_err(|_| ArtifactError::Path)?.len() != bytes {
+        return Err(ArtifactError::Identity);
+    }
+    let plan = format::validate_locked_file_stream(file, bytes, max_rank, envelope)?;
+    Ok(plan.max_rank == max_rank
+        && plan.target_count == target_count
+        && plan.uniform_factor_dtype == Some(dtype))
+}
+
 #[cfg(windows)]
 use windows::verify;
 

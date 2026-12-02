@@ -111,6 +111,19 @@ pub(super) struct DrG2BlindConfig {
     pub(super) blind_key_path: std::path::PathBuf,
     #[serde(default)]
     pub(super) blind_salt: Option<String>,
+    #[serde(default)]
+    pub(super) sealed_capture: Option<DrG2SealedCapture>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DrG2SealedCapture {
+    pub(super) original_packet_path: std::path::PathBuf,
+    pub(super) original_blind_key_path: std::path::PathBuf,
+    evidence_sha256: String,
+    responses_sha256: String,
+    original_packet_sha256: String,
+    original_blind_key_sha256: String,
 }
 
 /// Request configuration for `dr-g2-apply-reviews`.
@@ -1939,6 +1952,57 @@ fn blind_swap_arm_a_is_candidate(
     Ok((digest[0] & 1) == 1)
 }
 
+fn verify_sealed_capture_digest(label: &str, observed: &str, expected: &str) -> crate::Result<()> {
+    if !crate::identity::is_lower_hex(expected, 64) || observed != expected {
+        return Err(format!(
+            "DR-G2 sealed capture {label} SHA-256 does not match its pin."
+        ));
+    }
+    Ok(())
+}
+
+impl DrG2SealedCapture {
+    fn verify(
+        &self,
+        evidence_sha256: &str,
+        responses_sha256: &str,
+        blind_salt: Option<&str>,
+    ) -> crate::Result<()> {
+        let blind_salt = blind_salt
+            .filter(|salt| crate::identity::is_lower_hex(salt, 64))
+            .ok_or("DR-G2 sealed capture requires a fresh private 32-byte hex blindSalt.")?;
+        verify_sealed_capture_digest("evidence", evidence_sha256, &self.evidence_sha256)?;
+        verify_sealed_capture_digest("responses", responses_sha256, &self.responses_sha256)?;
+        let packet_bytes = crate::bounded_input::read_regular_file(
+            &self.original_packet_path,
+            MAX_DR_G2_RESPONSES_BYTES,
+            "DR-G2 original blind packet exceeds 64 MiB.",
+        )?;
+        verify_sealed_capture_digest(
+            "original packet",
+            &crate::identity::sha256(&packet_bytes),
+            &self.original_packet_sha256,
+        )?;
+        let key_bytes = crate::bounded_input::read_regular_file(
+            &self.original_blind_key_path,
+            MAX_DR_G2_EVIDENCE_BYTES,
+            "DR-G2 original blind key exceeds 16 MiB.",
+        )?;
+        verify_sealed_capture_digest(
+            "original blind key",
+            &crate::identity::sha256(&key_bytes),
+            &self.original_blind_key_sha256,
+        )?;
+        let original: BlindKeyFile =
+            serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&key_bytes))
+                .map_err(|error| crate::cli::bounded_json_error(&error))?;
+        if original.blind_salt.as_deref() == Some(blind_salt) {
+            return Err("DR-G2 sealed capture requires a different private blindSalt.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Generates a blinded side-by-side human-review packet and separate integrity-protected unblinding key.
 pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> {
     if request.operation != Operation::DrG2BlindPacket {
@@ -1973,6 +2037,14 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
         MAX_DR_G2_RESPONSES_BYTES,
         "DR-G2 responses JSON exceeds 64 MiB.",
     )?;
+    let responses_sha256 = crate::identity::sha256(&responses_bytes);
+    if let Some(sealed_capture) = &config.sealed_capture {
+        sealed_capture.verify(
+            &evidence_sha256,
+            &responses_sha256,
+            config.blind_salt.as_deref(),
+        )?;
+    }
     let responses: BTreeMap<String, BlindResponseEntry> =
         serde_json::from_slice(crate::bounded_input::strip_utf8_bom(&responses_bytes))
             .map_err(|error| crate::cli::bounded_json_error(&error))?;
@@ -2151,17 +2223,22 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
     crate::bounded_input::write_new_synced(output_path, &packet_bytes)?;
     crate::bounded_input::write_new_synced(&config.blind_key_path, &key_bytes)?;
 
-    Ok(json!({
+    let mut receipt = json!({
         "schemaVersion": 1,
         "operation": "dr-g2-blind-packet",
         "status": "blind-packet-written",
         "contractSha256": evidence.contract_sha256,
         "evidenceSha256": evidence_sha256,
-        "responsesSha256": crate::identity::sha256(&responses_bytes),
+        "responsesSha256": responses_sha256,
         "itemCount": packet.items.len(),
         "packetSha256": packet_sha256,
         "blindKeySha256": key_sha256,
-    }))
+    });
+    if let Some(sealed_capture) = &config.sealed_capture {
+        receipt["originalPacketSha256"] = json!(sealed_capture.original_packet_sha256);
+        receipt["originalBlindKeySha256"] = json!(sealed_capture.original_blind_key_sha256);
+    }
+    Ok(receipt)
 }
 
 /// Validates and unblinds a completed review packet back into `DrG2Evidence`, then scores it.
@@ -2978,6 +3055,7 @@ mod tests {
         );
         assert!(!packet_path.exists());
         assert!(!blind_key_path.exists());
+        let original_salt = "11".repeat(32);
         let blind_receipt = run(json!({
             "schemaVersion": 1,
             "operation": "dr-g2-blind-packet",
@@ -2986,7 +3064,7 @@ mod tests {
             "blindConfig": {
                 "responsesPath": responses_path,
                 "blindKeyPath": blind_key_path,
-                "blindSalt": "deterministic-salt"
+                "blindSalt": original_salt
             }
         }))?;
         assert_eq!(blind_receipt["status"], "blind-packet-written");
@@ -2994,10 +3072,71 @@ mod tests {
         let (_, evidence_sha) = read_dr_g2_evidence_with_sha256(&evidence_path)?;
         assert_eq!(blind_receipt["evidenceSha256"], evidence_sha);
 
+        let fresh_packet_path = scratch.join("fresh-packet.json");
+        let fresh_key_path = scratch.join("fresh-key.json");
+        let fresh_request = json!({
+            "schemaVersion": 1,
+            "operation": "dr-g2-blind-packet",
+            "evidencePath": evidence_path,
+            "outputPath": fresh_packet_path,
+            "blindConfig": {
+                "responsesPath": responses_path,
+                "blindKeyPath": fresh_key_path,
+                "blindSalt": "22".repeat(32),
+                "sealedCapture": {
+                    "evidenceSha256": blind_receipt["evidenceSha256"],
+                    "responsesSha256": blind_receipt["responsesSha256"],
+                    "originalPacketPath": packet_path,
+                    "originalPacketSha256": blind_receipt["packetSha256"],
+                    "originalBlindKeyPath": blind_key_path,
+                    "originalBlindKeySha256": blind_receipt["blindKeySha256"]
+                }
+            }
+        });
+        for (field, label) in [
+            ("evidenceSha256", "evidence"),
+            ("responsesSha256", "responses"),
+            ("originalPacketSha256", "original packet"),
+            ("originalBlindKeySha256", "original blind key"),
+        ] {
+            let mut mismatched = fresh_request.clone();
+            mismatched["blindConfig"]["sealedCapture"][field] = json!("00".repeat(32));
+            let result = run(mismatched);
+            assert!(matches!(result, Err(error) if error.contains(&format!("{label} SHA-256"))));
+            assert!(!fresh_packet_path.exists());
+            assert!(!fresh_key_path.exists());
+        }
+        for (salt, message) in [
+            (Value::Null, "fresh private"),
+            (json!(original_salt), "different private"),
+        ] {
+            let mut rejected = fresh_request.clone();
+            rejected["blindConfig"]["blindSalt"] = salt;
+            assert!(matches!(run(rejected), Err(error) if error.contains(message)));
+            assert!(!fresh_packet_path.exists());
+            assert!(!fresh_key_path.exists());
+        }
+        let fresh_receipt = run(fresh_request)?;
+        assert_eq!(
+            fresh_receipt["originalPacketSha256"],
+            blind_receipt["packetSha256"]
+        );
+        assert_eq!(
+            fresh_receipt["originalBlindKeySha256"],
+            blind_receipt["blindKeySha256"]
+        );
+        assert_ne!(
+            fresh_receipt["blindKeySha256"],
+            blind_receipt["blindKeySha256"]
+        );
+        let packet_path = fresh_packet_path;
+        let blind_key_path = fresh_key_path;
+
         let packet_text = fs::read_to_string(&packet_path).map_err(|e| e.to_string())?;
         assert!(!packet_text.contains("baseline"));
         assert!(!packet_text.contains("candidate"));
         assert!(!packet_text.contains("scale"));
+        assert!(!packet_text.contains(&"22".repeat(32)));
         let mut packet: Value = serde_json::from_str(&packet_text).map_err(|e| e.to_string())?;
         let key_json: Value =
             serde_json::from_slice(&fs::read(&blind_key_path).map_err(|e| e.to_string())?)
@@ -3069,7 +3208,7 @@ mod tests {
         assert_eq!(applied["status"], "reviews-applied");
         assert_eq!(applied["drG2Passed"], true);
         assert_eq!(applied["evidenceSha256"], evidence_sha);
-        assert_eq!(applied["blindKeySha256"], blind_receipt["blindKeySha256"]);
+        assert_eq!(applied["blindKeySha256"], fresh_receipt["blindKeySha256"]);
         assert_eq!(
             applied["scoring"]["gates"]["multimodalPreservation"]["passed"],
             true

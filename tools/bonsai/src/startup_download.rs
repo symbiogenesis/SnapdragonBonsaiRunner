@@ -112,7 +112,19 @@ fn open_locked_artifact(path: &Path) -> crate::Result<File> {
 
 /// Verifies a complete pinned artifact without downloading or modifying it.
 pub(crate) fn verify(path: &Path, bytes: u64, sha256: &str) -> crate::Result<()> {
-    verify_open_artifact(&mut open_locked_artifact(path)?, bytes, sha256)
+    verify_checked(path, bytes, sha256, |_| Ok(()))
+}
+
+/// Runs a content check against the same locked handle used to verify the digest.
+pub(crate) fn verify_checked(
+    path: &Path,
+    bytes: u64,
+    sha256: &str,
+    validate: impl FnOnce(&mut File) -> crate::Result<()>,
+) -> crate::Result<()> {
+    let mut file = open_locked_artifact(path)?;
+    verify_open_artifact(&mut file, bytes, sha256)?;
+    validate(&mut file)
 }
 
 /// Checks only cached length; native speech verifies the complete hash on use.
@@ -132,7 +144,7 @@ fn validate_download_uri(uri: &str) -> crate::Result<()> {
     crate::https_transfer::validate_uri(uri)
 }
 
-const DEFAULT_DOWNLOAD_ALLOWANCE: Duration = Duration::from_secs(7_200);
+pub(crate) const DEFAULT_DOWNLOAD_ALLOWANCE: Duration = Duration::from_secs(7_200);
 
 /// Downloads a pinned artifact, resuming partial bytes and publishing exclusively.
 pub(crate) fn receive(
@@ -183,6 +195,7 @@ pub(crate) fn receive_repair_observed(
         DEFAULT_DOWNLOAD_ALLOWANCE,
         observe,
         |_, _| {},
+        |_| Ok(()),
     )
 }
 
@@ -213,7 +226,7 @@ pub(crate) fn receive_repair_with_timeout(
 /// Shares one absolute allowance across verification, resume, progress reporting and publication.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Explicit repair timeout entry combines activity observation and byte progress callbacks."
+    reason = "The repair deadline covers the pin, transfer progress and locked content validation."
 )]
 pub(crate) fn receive_repair_observed_with_timeout(
     uri: &str,
@@ -224,6 +237,7 @@ pub(crate) fn receive_repair_observed_with_timeout(
     timeout: Duration,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
     mut on_progress: impl FnMut(u64, u64) + Send,
+    validate: impl FnMut(&mut File) -> crate::Result<()>,
 ) -> crate::Result<()> {
     with_repair_deadline(timeout, |until| {
         receive_repair_observed_with(
@@ -243,6 +257,7 @@ pub(crate) fn receive_repair_observed_with_timeout(
                 )
             },
             observe,
+            validate,
         )
     })
 }
@@ -385,7 +400,7 @@ fn transfer_repair_until_with_progress(
 
 enum CachedArtifact {
     Missing,
-    Verified,
+    Verified(File),
     Invalid(File),
 }
 
@@ -408,7 +423,7 @@ fn cached_artifact(path: &Path, bytes: u64, sha256: &str) -> crate::Result<Cache
     if file.metadata().map_err(|error| error.to_string())?.len() == bytes
         && digest_matches(&mut file, bytes, sha256)?
     {
-        Ok(CachedArtifact::Verified)
+        Ok(CachedArtifact::Verified(file))
     } else {
         // Only a successful read with a length/hash mismatch permits repair.
         // Access, cancellation and hashing I/O errors have already propagated.
@@ -699,9 +714,22 @@ fn receive_repair_with(
     working: &Path,
     transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
 ) -> crate::Result<()> {
-    receive_repair_observed_with(uri, path, bytes, sha256, working, transfer, &mut |_| Ok(()))
+    receive_repair_observed_with(
+        uri,
+        path,
+        bytes,
+        sha256,
+        working,
+        transfer,
+        &mut |_| Ok(()),
+        |_| Ok(()),
+    )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Combines immutable pin fields, transfer, observations and a locked content check."
+)]
 fn receive_repair_observed_with(
     uri: &str,
     path: &Path,
@@ -710,6 +738,7 @@ fn receive_repair_observed_with(
     working: &Path,
     mut transfer: impl FnMut(&str, &Path, u64, u64, &Path) -> crate::Result<()>,
     observe: &mut (impl FnMut(RepairActivity) -> crate::Result<()> + ?Sized),
+    mut validate: impl FnMut(&mut File) -> crate::Result<()>,
 ) -> crate::Result<()> {
     let (_parents, _guard, partial) = prepare_receive(
         uri,
@@ -722,11 +751,14 @@ fn receive_repair_observed_with(
     )?;
     observe(RepairActivity::VerifyingExisting)?;
     let original = match cached_artifact(path, bytes, sha256)? {
-        CachedArtifact::Verified => return remove_redundant_download(&partial),
+        CachedArtifact::Verified(mut file) => {
+            validate(&mut file)?;
+            return remove_redundant_download(&partial);
+        }
         CachedArtifact::Invalid(file) => Some(file),
         CachedArtifact::Missing => None,
     };
-    let (completed, _) = verified_partial(
+    let (mut completed, _) = verified_partial(
         &partial,
         bytes,
         sha256,
@@ -740,6 +772,8 @@ fn receive_repair_observed_with(
         },
         observe,
     )?;
+    validate(&mut completed)?;
+    repair_checkpoint()?;
     observe(RepairActivity::Publishing)?;
     // Windows denies replacing an open read-locked original. The verified new
     // handle and all destination ancestors remain owned during publication.
@@ -929,6 +963,7 @@ mod tests {
                     observations.push(phase);
                     Ok(())
                 },
+                |_| Ok(()),
             )?;
             let expected = match case {
                 0 => vec![VerifyingExisting],

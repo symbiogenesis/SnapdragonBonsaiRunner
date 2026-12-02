@@ -638,12 +638,12 @@ pub(super) fn scan_mapped_spans_finite(
     Ok(())
 }
 
-pub(super) fn verify_locked_file_stream(
+pub(super) fn validate_locked_file_stream(
     file: &mut File,
     file_len: u64,
     max_rank_limit: u16,
     envelope: MultiRankEnvelope,
-) -> Result<(String, ValidatedAdapterPlan), ArtifactError> {
+) -> Result<ValidatedAdapterPlan, ArtifactError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|_| ArtifactError::Identity)?;
     let parsed = parse_gguf_header(BufReader::new(&mut *file), file_len)?;
@@ -668,6 +668,16 @@ pub(super) fn verify_locked_file_stream(
         )?;
     }
     verify_stream_padding_zeros(file, &plan.padding_ranges, &mut scan_buf)?;
+    Ok(plan)
+}
+
+pub(super) fn verify_locked_file_stream(
+    file: &mut File,
+    file_len: u64,
+    max_rank_limit: u16,
+    envelope: MultiRankEnvelope,
+) -> Result<(String, ValidatedAdapterPlan), ArtifactError> {
+    let plan = validate_locked_file_stream(file, file_len, max_rank_limit, envelope)?;
     let sha256 = hash_locked_file(file, file_len)?;
     Ok((sha256, plan))
 }

@@ -175,8 +175,31 @@ aggregate and arm-level power observations, including explicit unknown values.
 With no owner receipt fields, replay checks the numerical controls and reports
 `captureExecutionAuthenticated: false`. Keep the original power declaration
 under the [device workload rules](../../docs/validation.md). Scalar and NEON
-selections report their own controls. Cross-backend parity, rollback, tiled
-execution, accelerator placement, timing qualification and promotion remain open.
+selections report their own controls.
+
+### Compare scalar and NEON logits
+
+Use `operation: "daisyrose-compare-backends"` with `scalar` and `neon` objects
+containing the corresponding fixed replay request fields above. Both objects
+require their own `ownerReceipt` and independently obtained
+`ownerReceiptSha256`, along with matching checker receipt digests, Runner
+revisions and row workers. The captures must report the same supported
+Snapdragon family. Use only captures independently admitted under their
+original device workloads and deadlines. This offline operation starts
+no capture and executes no model.
+
+The operation authenticates both three-arm replays, matches their graph
+identities per arm and compares all 248,320 logits per arm against scalar
+using `abs(neon - scalar) <= 0.001 + 0.001 * abs(scalar)`. A pass also requires
+the same independently verified greedy token per arm, loaded-zero bit identity
+within each backend and a finite numerical change at configured scale.
+A valid loss returns a failed parity receipt with the per-arm errors and greedy
+tokens. Supply a fresh optional `output` path. Keep both original capture
+receipts and replay inputs. The parity receipt records both original power
+observations and covers this token and requested backend pair. Per-operation
+backend attribution, cross-backend state, rollback, tiled execution,
+accelerator placement, writer-basis acceptance, timing and promotion require
+their own controls.
 
 ### Writer basis
 

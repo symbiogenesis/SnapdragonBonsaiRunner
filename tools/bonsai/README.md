@@ -209,7 +209,15 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   supplied prompt text. It writes a deterministically swapped `armA`/`armB`
   packet at `outputPath` and an integrity-hashed unblinding key at
   `blindKeyPath`. The receipt binds the exact evidence, responses, packet and
-  key bytes. `dr-g2-apply-reviews` checks the reviewer’s packet category and
+  key bytes. To reblind a sealed capture, set `blindConfig.sealedCapture` to an
+  object with `evidenceSha256`, `responsesSha256`, `originalPacketPath`,
+  `originalPacketSha256`, `originalBlindKeyPath`, and
+  `originalBlindKeySha256`. Supply all four lowercase digests from the
+  independently retained capture record and a fresh private 32-byte random
+  `blindSalt` encoded as lowercase hex. The tool checks the four file digests
+  and rejects the original salt before writing a fresh packet and key. The
+  receipt includes the two original packet and key digests alongside the new
+  ones. `dr-g2-apply-reviews` checks the reviewer’s packet category and
   text against the evidence and key, and checks the image digest for image
   items. Supply the reviewer the exact PNG whose SHA-256 appears in the packet.
   The operation applies the scores to a fresh
@@ -418,8 +426,10 @@ receipt is not a fresh source-verification result. See the
 policy. `operation: "native-compare"` takes absolute `native` and `rust` capture
 directories, `backend: "auto"|"scalar"|"neon"`, `rowWorkers: 1|4` and
 `adapterCondition: "standard"|"loaded-zero"|"no-adapter"`. `row-compare` takes
-`serial` and `parallel` directories, `daisyrose-compare` replays the fixed-step
-active PQ2 DaisyRose CPU control, and `daisyrose-writer-basis` (`modelPath`,
+`serial` and `parallel` directories. `daisyrose-compare` replays the fixed-step
+active PQ2 DaisyRose CPU control. `daisyrose-compare-backends` compares the
+scalar and NEON logits from paired authenticated DaisyRose captures.
+`daisyrose-writer-basis` (`modelPath`,
 `adapterPath`, optional `donorProvenance`) checks locked GGUF headers,
 `prism.hadamard.*` transforms, `bonsai.composition.*` lineage, fixed-probe basis
 orthogonality across all five NPU-friendly families, and optional donor/base

@@ -426,6 +426,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
     let report = match text(request, "operation")? {
         "self-check" => self_check()?,
         "daisyrose-compare" => daisyrose::compare(request)?,
+        "daisyrose-compare-backends" => daisyrose::compare_backends(request)?,
         "daisyrose-writer-basis" => daisyrose::writer_basis(request)?,
         "native-compare" => native::compare(request)?,
         "row-compare" => row::compare(request)?,

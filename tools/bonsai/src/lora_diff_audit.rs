@@ -719,6 +719,12 @@ fn validate_request(request: &Request) -> crate::Result<()> {
                 .ok_or("dr-g2-blind-packet requires blindConfig.")?;
             bonsai_artifacts::validate_external_path(&config.responses_path)
                 .map_err(|e| e.to_string())?;
+            if let Some(sealed_capture) = &config.sealed_capture {
+                bonsai_artifacts::validate_external_path(&sealed_capture.original_packet_path)
+                    .map_err(|e| e.to_string())?;
+                bonsai_artifacts::validate_external_path(&sealed_capture.original_blind_key_path)
+                    .map_err(|e| e.to_string())?;
+            }
             validate_output_path(&config.blind_key_path)?;
             if &config.blind_key_path == output {
                 return Err("blindConfig.blindKeyPath must differ from outputPath.".into());
