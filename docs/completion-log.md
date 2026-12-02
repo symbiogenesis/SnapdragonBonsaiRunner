@@ -5,6 +5,25 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Exposed the verified PQ2 DaisyRose broker case as a separate Foundation owner
+  workload and added the source-bound Runner helper to the hosted checker handoff.
+  The offline workflow startup check and 16 staged-index fixtures passed.
+  Hosted preparation and owner execution remain open.
+  [Broker case](validation.md#verified-daisyrose-broker-service) ·
+  [Checker handoff](../tools/native-reference/README.md)
+- Enabled-lock generation now authenticates the pinned DR-G2 review application
+  receipt and replays the score against the exact scored evidence and adapter.
+  Independent human review remains open.
+  [Promotion checklist](daisyrose-composition.md#default-on-promotion-flip-checklist)
+- DR-C1 capture holds the native idle-sleep guard through evidence retention.
+  Independent replay verifies the original allowance, supported device, checker,
+  per-arm Job and stdout, and power conditions. Effective backend attribution
+  and actual-model acceptance remain open.
+  [CPU replay](../tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
+- DR-C2 verifies explicit selections of either recognized cache path against the
+  compiled lock. Explicit provisioning receipts report candidate integrity.
+  Immutable hosting and enabled-package acceptance on X1/X2 remain open.
+  [Packaged qualification](daisyrose-composition.md#packaged-dr-c2-qualification)
 - Bound DR-G2 unblinding to the frozen scores, capture and fresh key. The
   replacement capture checks the pinned exclusion inventory and records the
   requested server profile, reasoning mode and per-arm completion caps.

@@ -777,9 +777,10 @@ Predeclare a single 900-second aggregate ceiling for that fixed workload. The
 2,032-token cap at a planning rate of 0.38 seconds per token reserves 773 seconds
 for generation. Allow 77 seconds for intake, startup, prefill, transport and
 sealing, 30 seconds for cleanup and retention, and 20 seconds for timing
-variation. Admit the run only after a
-source-bound prebuilt capture helper can enforce that window from intake through
-teardown and report resource use, power and cleanup. Supply `serverSha256`,
+variation. Obtain the source-bound prebuilt Runner helper from the reviewed
+[Foundation preparation run](../tools/native-reference/README.md#ptq1-correctness-replay-and-rust-checker-builds).
+Admit the run only if it can enforce that window from intake through teardown
+and report resource use, power and cleanup. Supply `serverSha256`,
 `modelSha256`, `candidateAdapterSha256`, and the original owner clock fields
 (`ownerStartedTick`, `ownerStartedUtc`, `ownerClockFrequency`) from the locks
 and predeclared start. Record `helperIdentity`, `modelIdentity`, adapter and
@@ -918,7 +919,10 @@ blind-packet receipt, and `reviewSha256` from that frozen review record.
 it consumes before unblinding, and reports `inputPinsVerified: true` when it
 writes scored evidence. Keep the capture, responses, fresh packet, private key,
 completed review and source revision of the rubric with their integrity
-records for independent replay.
+records for independent replay. Retain the JSON result of
+`dr-g2-apply-reviews` and authenticate its SHA-256 independently. Its
+`updatedEvidenceSha256` binds the exact scored evidence used to generate a
+default-enabled candidate lock.
 
 ### Packaged DR-C2 qualification
 
@@ -944,8 +948,10 @@ When an approved immutable HTTPS source is available, exercise its candidate
 lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.
 Supply `dataDirectory` and the expanded absolute candidate `lockPath`. Verify
 `BaseModelSha256`, `Bytes` and `Sha256` in the receipt against the PQ2 base and
-candidate adapter locks. Check a cache hit, an interrupted partial and an
-equal-length corrupt cache entry. On Windows, repair checks the replacement's
+candidate adapter locks. An explicit `lockPath` produces a candidate integrity
+receipt, including when the candidate declares `defaultEnabled: true`. Check a
+cache hit, an interrupted partial and an equal-length corrupt cache entry.
+On Windows, repair checks the replacement's
 SHA-256, GGUF envelope, rank, target count and factor type on the same open file
 before it replaces the old copy. Include a hash-matching partial with mismatched
 lock metadata and verify that rejection leaves both files intact. Qualify clean
@@ -956,7 +962,10 @@ Also exercise an upgrade with the exact locked bytes already in the SHA-keyed
 local cache. With no file at the hosted destination, the promoted lock selects
 the existing copy and uses its hosted source for repair if verification fails.
 With an existing file at the hosted destination, setup verifies or repairs that
-file. Both paths require the same GGUF metadata and SHA-256.
+file. Both paths require the same GGUF metadata and SHA-256. Name each path
+explicitly through `--daisyrose-lora` after the hosted destination is present
+and verify that both resolve to the compiled lock. Repeat those checks with an
+equal-length modified copy that still has a valid GGUF structure.
 
 ### Pure-Rust candidate intake, `DR-G2` screen, and lock generation
 
@@ -1006,10 +1015,13 @@ bonsai-tools lora-diff-audit --json '{"schemaVersion":1,"operation":"generate-lo
    provisioning cases above. Bind the tested artifact and scale to the exact
    `bonsai-2.5-pq2` base and the independent held-out `DR-G2` verdict.
 3. Use `generate-lock` with `defaultEnabled: true` on the reviewed artifact
-   for an enablement candidate. The configured `defaultScaleTenths` must match
-   the accepted scale. Compare base, artifact, rank, targets, dtype, bytes and
-   source against the opt-in lock. Review the compiled lock, package routing,
-   and license identities together.
+   for an enablement candidate. Set `promotionReview.scoredEvidencePath`,
+   `promotionReview.applyReceiptPath` and `promotionReview.applyReceiptSha256`
+   from the independently reviewed result. The command verifies the receipt,
+   replays the passing DR-G2 score against the exact evidence bytes, and checks
+   the base, adapter, rank, targets and configured scale against the lock.
+   Compare the generated lock with the opt-in lock and review the compiled lock,
+   package routing and license identities together.
    [Lock](../config/daisyrose-lora.lock.json), [package routing](../.github/ci/impact.json),
    [licensing](licensing.md), [NOTICE](../NOTICE)
 4. Require owning `source-checks` and `foundation` verdicts, `DR-C1` execution
