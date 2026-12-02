@@ -58,6 +58,10 @@ fn inventory<R: std::io::Read + Seek>(reader: R, pin: &Pin) -> Result<serde_json
     if archive.is_empty() || archive.len() > MAX_ENTRIES || archive.offset() != 0 {
         return Err("Native source archive has invalid entry count or a prepended payload.".into());
     }
+    // The ZIP index coalesces exact duplicate central names before iteration.
+    if archive.has_duplicate_names() {
+        return Err("Native source archive has duplicate central directory entries.".into());
+    }
     let prefix = format!("{}/", pin.archive_root);
     let mut entries = BTreeMap::new();
     let mut paths = BTreeMap::new();

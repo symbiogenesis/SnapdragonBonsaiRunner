@@ -102,6 +102,19 @@ fn native_archive_inventory_rejects_unsafe_names_roots_and_implicit_collisions()
             "{names:?}"
         );
     }
+
+    let first = "source-revision/a.cpp";
+    let second = "source-revision/b.cpp";
+    let mut duplicate = fixture(&[(first, b"first"), (second, b"second")])?;
+    // The second occurrence of the name belongs to the central directory.
+    let central_name = duplicate
+        .windows(second.len())
+        .rposition(|bytes| bytes == second.as_bytes())
+        .ok_or("Missing central directory name in fixture.")?;
+    duplicate[central_name..central_name + second.len()].copy_from_slice(first.as_bytes());
+    assert!(
+        matches!(inventory(Cursor::new(duplicate), &pin()), Err(error) if error.contains("duplicate central directory entries"))
+    );
     Ok(())
 }
 
