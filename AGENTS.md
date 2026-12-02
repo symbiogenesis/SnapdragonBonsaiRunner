@@ -1,6 +1,8 @@
 # Outstanding work
 
 Use [PLAN.md](PLAN.md) as the source of truth for all outstanding project work.
+When a PLAN item is complete, remove it from PLAN.md and add a one-line summary
+of its outcome to the [completion log](docs/completion-log.md).
 
 # Target hardware
 
