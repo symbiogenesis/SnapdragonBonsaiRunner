@@ -2794,6 +2794,7 @@ mod tests {
             base_model: None,
             default_enabled: false,
             default_scale_tenths: None,
+            promotion_review: None,
             evidence_path: None,
             screen_config: None,
             blind_config: None,
