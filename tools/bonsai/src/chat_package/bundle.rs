@@ -237,6 +237,15 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
 }
 
 fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
+    let (archive, digest) = archive(executable)?;
+    extract_archive(archive, &digest, installation)
+}
+
+fn extract_archive(
+    archive: ZipArchive<File>,
+    digest: &str,
+    installation: &Path,
+) -> crate::Result<Value> {
     bonsai_artifacts::validate_external_path(installation).map_err(|error| error.to_string())?;
     fs::create_dir_all(installation).map_err(|error| error.to_string())?;
     let _guard = crate::startup_cache::lock_file_waiting(
@@ -244,7 +253,6 @@ fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
         std::time::Duration::from_secs(30),
     )
     .map_err(|error| format!("Cannot own package installation: {error}"))?;
-    let (archive, digest) = archive(executable)?;
     if fs::exists(installation.join("active.json")).map_err(|error| error.to_string())? {
         let mut receipt = super::installed(installation)?;
         if receipt["ManifestSha256"] == digest {
@@ -254,7 +262,7 @@ fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
         }
     }
     let stage = Stage::new(&installation.join("versions"))?;
-    let package = unpack(archive, &digest, &stage.0)?;
+    let package = unpack(archive, digest, &stage.0)?;
     let mut receipt = super::management::activate_staged_locked(installation, &stage, &package)?;
     receipt["InstallationDirectory"] = json!(installation);
     Ok(receipt)
@@ -266,11 +274,11 @@ fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
 /// # Errors
 /// Rejects invalid bundle archives, tampered cache entries, and extraction failures.
 pub fn preextract_staged_bundle(executable: &Path) -> crate::Result<String> {
-    let (_, digest) = archive(executable)?;
+    let (archive, digest) = archive(executable)?;
     let installation = crate::data_dir::default_subpath("application-bundles")
         .map_err(|_| "Bundled chat requires LOCALAPPDATA.".to_owned())?
         .join(&digest[..24]);
-    extract(executable, &installation)?;
+    extract_archive(archive, &digest, &installation)?;
     Ok(digest)
 }
 
@@ -334,7 +342,7 @@ pub fn launch(arguments: &[OsString]) -> crate::Result<Value> {
         return Err("Bundled chat owns its application cache directory.".into());
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let (_, digest) = archive(&executable)?;
+    let (archive, digest) = archive(&executable)?;
     let installation = crate::data_dir::default_subpath("application-bundles")
         .map_err(|_| "Bundled chat requires LOCALAPPDATA.".to_owned())?
         .join(&digest[..24]);
@@ -344,7 +352,7 @@ pub fn launch(arguments: &[OsString]) -> crate::Result<Value> {
     ];
     options.extend_from_slice(arguments);
     let request = crate::cli::installed_chat(&options)?;
-    extract(&executable, &installation)?;
+    extract_archive(archive, &digest, &installation)?;
     super::run(request)
 }
 
