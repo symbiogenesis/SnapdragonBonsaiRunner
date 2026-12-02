@@ -205,7 +205,9 @@ Network and HTTP failures persist an exponential cooldown across helper processe
 honoring `Retry-After` and exhausted GitHub rate-limit reset instructions. Failed
 discovery requests never fall back to cached success or immediately retry; explicit
 manual checks and confirmed download/replacement gates probe past stale local offline
-cooldowns while continuing to honor server-directed rate-limit cooldowns. Offline or
+cooldowns while continuing to honor server-directed rate-limit cooldowns. Before retrying
+publication metadata, a helper rechecks the shared cooldown within the same request
+allowance, so a server pause observed by another helper can stop the retry. Offline or
 no-internet update failures do not surface in the shared chat-area alert panel
 and appear only as a small inline notice in the Settings update area.
 
