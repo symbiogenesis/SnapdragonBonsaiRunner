@@ -466,10 +466,14 @@ impl<'a> Buffer<'a> {
     }
 
     pub(super) const fn was_mutated(&self) -> bool {
-        !self.rejected && (!self.tx_ops.is_empty() || self.history_applied)
+        self.history_applied || (!self.rejected && !self.tx_ops.is_empty())
     }
 
     pub(super) fn finish(mut self, output: &mut TextEditOutput) -> bool {
+        if self.history_applied {
+            output.response.response.mark_changed();
+        }
+
         if self.rejected {
             self.rollback_tx();
             output.cursor_range = self.previous.cursor.char_range();
@@ -480,10 +484,6 @@ impl<'a> Buffer<'a> {
                 .store(&output.response.response.ctx, output.response.response.id);
             output.response.response.ctx.request_repaint();
             return true;
-        }
-
-        if self.history_applied {
-            output.response.response.mark_changed();
         }
 
         if !self.was_mutated()
@@ -1531,6 +1531,8 @@ mod tests {
         struct Fixture {
             text: String,
             changed: bool,
+            mutated: bool,
+            rejected: bool,
         }
 
         let id = egui::Id::unique("undo-marks-changed");
@@ -1542,12 +1544,15 @@ mod tests {
                     .desired_width(f32::INFINITY)
                     .show(ui);
                 output.response.response.clone().accessible_name("Draft");
-                let _ = buffer.finish(&mut output);
+                fixture.mutated = buffer.was_mutated();
+                fixture.rejected = buffer.finish(&mut output);
                 fixture.changed |= output.response.response.changed();
             },
             Fixture {
                 text: String::new(),
                 changed: false,
+                mutated: false,
+                rejected: false,
             },
         );
         harness.ctx.memory_mut(|mem| mem.request_focus(id));
@@ -1568,6 +1573,23 @@ mod tests {
             harness.state().changed,
             "undo via DraftHistory must mark TextEdit response changed"
         );
+
+        // Redo survives a later rejected paste even though both arrive in one frame.
+        harness.state_mut().changed = false;
+        harness.input_mut().time = Some(3.0);
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::Z,
+        );
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Paste("x".repeat(257)));
+        harness.step();
+        assert_eq!(harness.state().text, "Hello");
+        assert!(harness.state().rejected);
+        assert!(harness.state().mutated);
+        assert!(harness.state().changed);
 
         evict_state(&harness.ctx, id);
         assert!(TextEditState::load(&harness.ctx, id).is_none());
