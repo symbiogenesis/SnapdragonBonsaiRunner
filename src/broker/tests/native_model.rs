@@ -483,10 +483,16 @@ async fn supplied_history_acceptance(port: u16, credential: &str) -> Value {
     )
 }
 
-async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
-    power::begin(report);
-    report["phase"] = json!("initial-owner-startup");
+fn begin_owner(report: &mut Value, evidence: &Path, phase: &str) {
+    report["phase"] = json!(phase);
+    power::begin(&mut report["ownerPower"][phase]);
     save_acceptance_report(evidence, report);
+}
+
+async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
+    const INITIAL: &str = "initial-owner-startup";
+    power::begin(report);
+    begin_owner(report, evidence, INITIAL);
     let owner = start(data, evidence, report, None).await;
     let port = owner.port();
     let credential = key(&owner);
@@ -504,6 +510,7 @@ async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
     let stopped_report = timeout(STOP_WAIT, running).await.unwrap().unwrap().unwrap();
     assert_eq!(stopped_report.exit, RunExit::Shutdown);
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    power::finish(&mut report["ownerPower"][INITIAL]);
     report["initialCleanup"] = cleanup_observation(&stopped_report, RunExit::Shutdown);
     save_acceptance_report(evidence, report);
 
@@ -518,8 +525,9 @@ async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
 }
 
 async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) {
-    report["phase"] = json!("fresh-owner-abandonment");
-    save_acceptance_report(evidence, report);
+    const ABANDONED: &str = "fresh-owner-abandonment";
+    const FRESH: &str = "fresh-owner-complete-stream-and-cleanup";
+    begin_owner(report, evidence, ABANDONED);
     let owner = start(data, evidence, report, None).await;
     let port = owner.port();
     let credential = key(&owner);
@@ -533,12 +541,12 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     let abandoned_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
     assert_eq!(abandoned_report.exit, RunExit::AdmissionClosed);
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    power::finish(&mut report["ownerPower"][ABANDONED]);
     report["abandonmentCleanup"] = cleanup_observation(&abandoned_report, RunExit::AdmissionClosed);
     save_acceptance_report(evidence, report);
 
     // Fresh ownership after a cancelled generation must work without replay.
-    report["phase"] = json!("fresh-owner-complete-stream-and-cleanup");
-    save_acceptance_report(evidence, report);
+    begin_owner(report, evidence, FRESH);
     let owner = start(data, evidence, report, None).await;
     let port = owner.port();
     let credential = key(&owner);
@@ -560,6 +568,7 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     let completed_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
     assert_eq!(completed_report.exit, RunExit::Shutdown);
     assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    power::finish(&mut report["ownerPower"][FRESH]);
     report["freshOwnerCleanup"] = cleanup_observation(&completed_report, RunExit::Shutdown);
     save_acceptance_report(evidence, report);
 }
@@ -807,7 +816,7 @@ fn pinned_bonsai25_pq2_row4_streams_recovers_and_restarts() {
         "modelSha256":Bonsai25Variant::Pq2.sha256(),
         "weightRepresentation":Bonsai25Variant::Pq2.representation_name(),
         "configuredNativeRowWorkers":BONSAI25_ROW_WORKERS,"adapterEnabled":false,
-        "requiredNativeSandbox":true,"authenticatedReadiness":[],
+        "requiredNativeSandbox":true,"authenticatedReadiness":[],"ownerPower":{},
         "aggregateModelCaseBudgetSeconds":budget.as_secs(),
         "maximumModelCaseBudgetSeconds":maximum_case_budget().as_secs(),
         "wholeJobMaximumSeconds":whole_job_budget().as_secs(),
