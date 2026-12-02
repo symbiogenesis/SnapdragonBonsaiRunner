@@ -626,6 +626,16 @@ Each arm retains its exact stdout and one full-vocabulary snapshot at the
 last prompt token and each generated position. The checker runs a fixed number
 of steps, includes special token IDs and keeps the final next-token preview.
 
+The producer charges logits and the complete logical state it writes at every
+snapshot. At a committed length of `t` tokens, the snapshot costs
+`993,280 + 156,893,184 + 131,072 * t` bytes. These terms cover F32 logits,
+convolution and recurrent state, and K/V exported as F32. Sum every prefix
+and generated snapshot when selecting a schedule within the 8 GiB per-arm
+producer limit. The comparator checks each running total and both final totals
+and reports `snapshotPayloadBytesPerArm`. Independent logit replay consumes
+the request, authenticated stdout, producer identities and logit rows. Keep
+state files only for a selected state-comparison consumer.
+
 The replay verifies both prompt declarations, each arm's independent greedy
 feedback and every logit row. `firstDivergentGeneratedIndex` is zero-based and
 omits the final preview. Each position retains the two snapshot hashes. KL is

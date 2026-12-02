@@ -181,12 +181,17 @@ fn trajectory_capture(
         }),
     ];
     let first = prompt.len() - 1;
+    let mut payload_bytes = 0_u64;
     for (step, (input, next)) in [prompt[first], generated[0], generated[1]]
         .into_iter()
         .zip([generated[0], generated[1], 0])
         .enumerate()
     {
         let position = first + step;
+        // Match the collector's actual writes: logits, each full block's K/V
+        // at every committed token, and each recurrent block's two F32 arrays.
+        let tokens = u64::try_from(position + 1).map_err(|e| e.to_string())?;
+        payload_bytes += 4 * (248_320 + 16 * 2 * 1_024 * tokens + 48 * (30_720 + 786_432));
         records.push(json!({
             "event": "trajectory-step", "step": step, "position": position,
             "kind": if step == 0 { "prefix" } else { "generated" },
@@ -194,12 +199,12 @@ fn trajectory_capture(
             "identity": format!("{}:fixture", text(model, "sha256")?),
             "backend_requested": "scalar", "row_workers": 1,
             "logits": snapshot(root, position, next == 1)?,
-            "snapshot_payload_bytes_written": u64::try_from(step + 1).map_err(|e| e.to_string())? * LOGIT_BYTES,
+            "snapshot_payload_bytes_written": payload_bytes,
         }));
     }
     records.push(json!({
         "event": "trajectory-complete", "prompt_token_ids": prompt, "prompt_tokens": prompt.len(),
-        "generated_token_ids": generated, "generated_tokens": 2, "snapshot_payload_bytes_written": 3 * LOGIT_BYTES,
+        "generated_token_ids": generated, "generated_tokens": 2, "snapshot_payload_bytes_written": payload_bytes,
     }));
     Ok(records)
 }
@@ -236,6 +241,10 @@ fn greedy_trajectory_binds_long_prompt_and_stops_kl_after_feedback_diverges() ->
     stdout(&mut request["candidate"], &candidate, &candidate_records)?;
     let observed = compare_greedy_trajectory(request.clone())?;
     assert_eq!(observed["promptTokens"], 8190);
+    assert_eq!(
+        observed["snapshotPayloadBytesPerArm"],
+        candidate_records[5]["snapshot_payload_bytes_written"]
+    );
     assert_eq!(observed["firstDivergentGeneratedIndex"], 0);
     assert_eq!(observed["commonPrefixLogitRows"], 1);
     assert_eq!(observed["positions"][0]["position"], 8189);
@@ -254,6 +263,19 @@ fn greedy_trajectory_binds_long_prompt_and_stops_kl_after_feedback_diverges() ->
     assert!(compare_greedy_trajectory(request.clone()).is_err());
     snapshot(&candidate, 8191, false)?;
 
+    for (row, wrong_total) in [(2, LOGIT_BYTES), (3, 2 * LOGIT_BYTES), (5, 3 * LOGIT_BYTES)] {
+        let mut tampered = candidate_records.clone();
+        tampered[row]["snapshot_payload_bytes_written"] = json!(wrong_total);
+        stdout(&mut request["candidate"], &candidate, &tampered)?;
+        assert!(compare_greedy_trajectory(request.clone()).is_err());
+    }
+    let mut too_large = request.clone();
+    too_large["tokenIds"] = json!(vec![248_045_u32; 8184]);
+    too_large["greedySteps"] = json!(8);
+    assert_eq!(
+        compare_greedy_trajectory(too_large).err().as_deref(),
+        Some("Greedy capture schedule exceeds the producer snapshot byte cap.")
+    );
     candidate_records[3]["input_token"] = json!(0);
     stdout(&mut request["candidate"], &candidate, &candidate_records)?;
     assert!(compare_greedy_trajectory(request.clone()).is_err());

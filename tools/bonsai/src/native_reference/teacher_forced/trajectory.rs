@@ -1,6 +1,7 @@
 //! Fixed-step greedy replay with a full prompt and two independent feedback chains.
 
 use crate::{Result, calibration_manifest::token_digest};
+use bonsai_cpu_policy::context::{KV_BYTES_PER_TOKEN, RECURRENT_BYTES};
 
 use super::{
     Arm, Capture, LOGIT_BYTES, MAX_TOKENS, MODEL_LOCK, Request, Value, bind_adapter, json, require,
@@ -9,6 +10,8 @@ use super::{
 const CONTEXT_TOKENS: usize = 8192;
 const MAX_STDOUT_BYTES: u64 = 160 * 1024;
 const PRODUCER_SNAPSHOT_CAP: u64 = 8 * 1024 * 1024 * 1024;
+// visit_state widens both FP16 KV streams to F32 for the evidence files.
+const EXPORTED_KV_BYTES_PER_TOKEN: u64 = 2 * KV_BYTES_PER_TOKEN;
 const TRAJECTORY_ADAPTER_KEYS: [&str; 3] = [
     "multi_rank_adapter_sha256",
     "multi_rank_scale_bits",
@@ -20,9 +23,26 @@ struct Trajectory {
     generated: Vec<u32>,
 }
 
+// Both arms export one logits row and all committed logical state per snapshot.
+fn snapshot_totals(prompt_tokens: usize, steps: usize) -> Result<Vec<u64>> {
+    let mut total = 0;
+    let mut totals = Vec::with_capacity(steps + 1);
+    for index in 0..=steps {
+        let tokens = u64::try_from(prompt_tokens + index).map_err(|e| e.to_string())?;
+        total += LOGIT_BYTES + RECURRENT_BYTES + tokens * EXPORTED_KV_BYTES_PER_TOKEN;
+        require(
+            total <= PRODUCER_SNAPSHOT_CAP,
+            "Greedy capture schedule exceeds the producer snapshot byte cap.",
+        )?;
+        totals.push(total);
+    }
+    Ok(totals)
+}
+
 impl Arm {
-    fn trajectory(&self, model: &Value, prompt: &[u32], steps: usize) -> Result<Trajectory> {
+    fn trajectory(&self, model: &Value, prompt: &[u32], totals: &[u64]) -> Result<Trajectory> {
         let mut records = self.records(MAX_STDOUT_BYTES)?;
+        let steps = totals.len() - 1;
         let fixed_records = steps + 3;
         require(
             matches!(records.len().checked_sub(fixed_records), Some(1 | 2)),
@@ -65,9 +85,7 @@ impl Arm {
 
         let first = prompt.len() - 1;
         let inputs = prompt[first..].iter().chain(&generated);
-        let mut bytes_written = 0;
         for (index, (step, &input)) in capture.steps.iter().zip(inputs).enumerate() {
-            bytes_written += LOGIT_BYTES;
             let kind = if index == 0 { "prefix" } else { "generated" };
             require(
                 step["event"] == "trajectory-step"
@@ -75,7 +93,7 @@ impl Arm {
                     && step["position"] == first + index
                     && step["kind"] == kind
                     && step["input_token"] == input
-                    && step["snapshot_payload_bytes_written"] == bytes_written
+                    && step["snapshot_payload_bytes_written"] == totals[index]
                     && generated
                         .get(index)
                         .is_none_or(|&next| step["greedy_token"] == next),
@@ -83,7 +101,7 @@ impl Arm {
             )?;
         }
         require(
-            complete["snapshot_payload_bytes_written"] == bytes_written,
+            complete["snapshot_payload_bytes_written"] == totals[steps],
             "Greedy capture terminal snapshot byte count differs.",
         )?;
         Ok(Trajectory { capture, generated })
@@ -108,8 +126,9 @@ pub fn compare(request: Value) -> Result<Value> {
         "Greedy capture prompt and generated steps exceed the context bound.",
     )?;
     let tokens_sha256 = token_digest(prompt)?;
+    let totals = snapshot_totals(prompt.len(), steps)?;
     let lock: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;
-    let capture = |arm: &Arm| arm.trajectory(&lock["variants"][arm.variant.key()], prompt, steps);
+    let capture = |arm: &Arm| arm.trajectory(&lock["variants"][arm.variant.key()], prompt, &totals);
     let mut reference = capture(&request.reference)?;
     let mut candidate = capture(&request.candidate)?;
     let first_divergence = reference
@@ -157,6 +176,7 @@ pub fn compare(request: Value) -> Result<Value> {
         "promptTokenIdsSha256": tokens_sha256,
         "promptTokens": prompt.len(),
         "generatedSteps": steps,
+        "snapshotPayloadBytesPerArm": totals[steps],
         "firstDivergentGeneratedIndex": first_divergence,
         "commonPrefixLogitRows": comparable,
         "reference": reference.capture.receipt,
