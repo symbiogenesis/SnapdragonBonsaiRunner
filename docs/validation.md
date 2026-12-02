@@ -52,8 +52,9 @@ The source-bound schema-2 package holds `native-model-acceptance.exe`,
 `workflow-contract.json` and `receipt.json`. Package admission checks the same
 run, revision and attempt, bounded exact inventory, file digests and ARM64 PE
 identity. The owner uses prebuilt native executables for the selected workload.
-Foundation's manual owner opt-in selects only the standalone PQ2 case and
-assigns it to the ephemeral Windows ARM64 runner registered for that run.
+Foundation's manual owner opt-in defaults to the standalone PQ2 case and offers
+an explicit PTQ1 recovery case. It assigns the selected case to the ephemeral
+Windows ARM64 runner registered for that run.
 The job shares the non-cancelling Snapdragon device group. It uses the
 same-run attempt's hosted package and retains selected acceptance receipts and
 sanitized diagnostics under their separate artifact names. The job cap also
@@ -104,12 +105,13 @@ qualification still require their own evidence.
 ### Explicit PTQ1 service and PQ2 recovery
 
 The exact-source Foundation preparation package contains the ignored
-`bonsai25-ptq1-no-adapter-row4` P3 profile. In a separate owner-operated native
-handoff, select it with `BONSAI_NATIVE_PROFILE` and set
-`BONSAI_NATIVE_EXTENDED` and `BONSAI_NATIVE_STALLED_CONSUMER` to `false`.
-Use the prebuilt `acceptance-driver` and same-run package, original job
-clocks and fresh evidence directory described above. Stage both locked GGUFs
-and the pinned Prism runtime in one data directory before admission.
+`bonsai25-ptq1-no-adapter-row4` P3 profile. Select it in a separate owner-operated
+Foundation dispatch with `run_model_acceptance=true` and
+`model_acceptance_profile=bonsai25-ptq1-no-adapter-row4`. The workflow fixes
+both optional workload flags to `false` and uses the prebuilt driver, same-run
+package, original job clocks and fresh evidence directory described above.
+Stage both locked GGUFs and the pinned Prism runtime in one data directory
+before admission.
 
 The fixed workload uses three successive native sandboxed CPU owners with
 four decode and four prefill row workers, DaisyRose and residual projection

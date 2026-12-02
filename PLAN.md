@@ -66,8 +66,9 @@ commands and evidence required to close them.
   Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
   for routing, build and check reuse, push admission and publication prerequisites.
   Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
-  and dependency/input mutation paths with fresh verdicts. Cover the portable
-  regression fixtures, isolated Cargo intermediate and final outputs, and
+  and dependency/input mutation paths with fresh verdicts. Include multiline
+  override identities and checks-only/build-only fixture isolation. Cover
+  isolated Cargo intermediate and final outputs and
   Windows ARM64 named-test builds with the checkout's linker and CRT settings.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
@@ -128,8 +129,10 @@ commands and evidence required to close them.
   Include the shared deadline through verified cache hits, hashing, recovery,
   publication and cleanup; the follow-up local check stopped before compilation.
   Qualify portable replacement's shared copy/hash/publication deadline and
-  cancellation, preserving original bytes and removing unpublished sibling files;
-  synchronous native I/O remains nonpreemptible.
+  in-copy cancellation from the held verified handle, preserving original bytes
+  and removing unpublished sibling files. Synchronous native I/O remains
+  nonpreemptible. Verify failed-start process cleanup gating for model and speech
+  Retry, and explicit/deferred update gating after unconfirmed speech cleanup.
 - [ ] Qualify the shared native Rust HTTPS replacement in its owning compiler,
   analyzer and regression lanes, then exercise Windows Schannel/system trust,
   proxies, CI baseline lookup with Windows system trust, patched-client address
@@ -463,8 +466,9 @@ commands and evidence required to close them.
   scorers, rehearse retrieval and replay for the
   [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
   producing revision and exact retained evaluator. Verify a complete real packet
-  and rejection of changed inputs. Preserve the current-source X1/X2 comparison
-  and its independent replay controls.
+  and rejection of changed inputs. Qualify the scorer's exact parsed-byte
+  digest binding and BOM-bearing admission with the original packet. Preserve
+  the current-source X1/X2 comparison and its independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
@@ -1022,10 +1026,11 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   `--bonsai-2-5 ptq1`, released runtime, workers, placement and cache. Compare
   scalar/NEON logits, complete state, reset, history changes and prefix reuse.
   Keep CPU/FP16 controls separate from K4/V4 service acceptance.
-- [ ] **P3 — Qualify Bonsai 2.5 PTQ1 service and rollback.** Prepare a
-  source-bound service packet for count/context rejection, interruption,
-  fresh-owner replay, explicit native PQ2 recovery and final file verification.
-  Follow [application acceptance](docs/validation.md#actual-model-application-acceptance).
+- [ ] **P3 — Qualify Bonsai 2.5 PTQ1 service and rollback.** Use the
+  [prepared source-bound case](docs/validation.md#explicit-ptq1-service-and-pq2-recovery)
+  for count/context rejection, interruption, fresh-owner replay, explicit
+  native PQ2 recovery and final verification of both model files. Obtain the
+  hosted package verdict and the bounded owner-device service verdict.
 - [ ] **P4 — Measure Bonsai 2.5 PTQ1 deployment benefit.** After P2/P3, pair
   adapter-free CPU PQ2/PTQ1 with the same cache, workers and complete answers.
   Verify CPU readiness and retain setup, prefill, decode, end-to-end latency,
@@ -1152,9 +1157,10 @@ schedule calibration after native daily-use acceptance.
   static policy establishes useful benefit and its state-transition costs fit.
 - [ ] **U4 — Qualify multi-token diagnostics and complete-task review.**
   Qualify the [offline teacher-forced comparator](tools/bonsai/README.md#bonsai-25-teacher-forced-comparison)
-  on exact common-prefix captures before using it for W2/Q1/K1. Extend coverage
-  beyond its short fixed token schedule and separately capture free-running
-  divergence and complete sampled continuations. Bind prompts, rendered tokens,
+  on exact common-prefix captures before using it for W2/Q1/K1. Qualify the
+  [offline greedy replay](tools/bonsai/README.md#free-running-greedy-divergence)
+  on exact longer-prompt and free-running captures. Extend teacher-forced
+  coverage and capture complete sampled continuations. Bind prompts, rendered tokens,
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
   greedy agreement or a lower mean KLD cannot qualify creativity, instructions

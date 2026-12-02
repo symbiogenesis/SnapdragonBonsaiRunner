@@ -439,8 +439,9 @@ controls and the public arithmetic contract. No command here runs model inferenc
 `bonsai25-ptq1-no-adapter-row4`. It requires the original
 pre-bootstrap job clocks and prebuilt source-bound helpers in the main-only
 Windows ARM64 lane. Use the original revision to inspect legacy Swift case
-receipts. Foundation's opt-in owner handoff selects standalone PQ2, admits
-its exact same-run package and invokes the prebuilt driver on the assigned
+receipts. Foundation's opt-in owner handoff defaults to standalone PQ2 and
+admits explicit PTQ1 recovery through its profile choice. It verifies the
+exact same-run package and invokes the prebuilt driver on the assigned
 self-hosted runner. [Owner handoff](../../docs/daily-use-review.md#source-and-acceptance-handoff)
 Profile and case admission, package retention,
 fractional bridge charging, absolute hard/work deadlines, child-only credential

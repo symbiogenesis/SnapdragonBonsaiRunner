@@ -5,6 +5,47 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Prepared P3's held, source-bound PTQ1 broker case and explicit PQ2 recovery.
+  The case checks typed context rejection, disconnect cleanup, fresh PTQ1
+  replay, PQ2 recovery and both locked GGUF digests after teardown. Foundation's
+  owner opt-in exposes the case separately and defaults to standalone PQ2.
+  Offline workflow startup, 16 startup fixtures and four hosted-admission
+  script fixtures passed in 2.14 seconds under a declared 30-second allowance.
+  AC was connected at 57% at the recorded endpoints, with Energy Saver unknown.
+  Hosted package and owner-device model acceptance remain open.
+  [P3 service packet](validation.md#explicit-ptq1-service-and-pq2-recovery)
+- Completed D1 source controls for copying from the retained verified portable
+  stage handle, cancelling during the copy and retrying safely. Setup preserves
+  its stage request when teardown is unconfirmed. Retry and update activation
+  require confirmed cleanup, including speech preparation while text chat is
+  available. Compiled UI controls and clean-device setup/update acceptance
+  remain open. [UI setup](ui-architecture.md)
+- Bound the historical registry CPU scorer's preparation, messages and arm
+  JSON to the exact bytes it parses. The focused control verifies the digest
+  before BOM normalization. Durable retrieval and the original independent
+  packet replay remain open. [Historical replay](validation.md#historical-scorer-replay)
+- Added U4 offline raw-greedy replay with up to 8,192 total prompt and generated
+  tokens. It verifies both feedback chains and every full-vocabulary snapshot,
+  reporting divergence and KL over their shared history. Compiled, model and
+  complete sampled review remain open.
+  [Greedy divergence](../tools/bonsai/README.md#free-running-greedy-divergence)
+- Closed the C1 source fixture gaps for isolated checks-only/build-only inputs,
+  caller environment restoration and distinct multiline bootstrap cache
+  identities. Thirteen focused PowerShell cases passed across two declared
+  30-second allowances in 0.24 and 1.67 seconds respectively, with AC connected
+  at 54% and 55% and Energy Saver unknown. Hosted cache and portable verdicts
+  remain open. [C1 contracts](../tools/ci/README.md#current-source-acceptance-contract)
+
+The fixed Windows ARM64 Release trial at `023efe99` used pinned
+`nightly-2026-11-29` and offline `bonsai-ci rust-check`. It passed all six
+exact controls for P3 canonical intake, explicit CPU profile selection,
+driver profile and hosted inventory admission, portable copy cancellation and
+historical parsed-byte replay. Both broker and tools groups exited 0. The trial
+used 61.27 seconds including cleanup against a 270-second estimate and a
+300-second allowance. AC was connected at 57% with Energy Saver off at the
+aggregate and both group endpoints. Temporary logs and build outputs were
+removed. The workload selected no actual-model or performance checks.
+
 - Completed the source work for exact broker spelling-set comparison in locked
   Bonsai 2.5 and NariQ inventory reports. The report records a canonical policy
   digest and both directions of spelling differences. CI routing and cache
