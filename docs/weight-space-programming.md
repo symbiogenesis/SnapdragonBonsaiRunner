@@ -250,10 +250,13 @@ candidate-specific decision belong to W5.
 
 ### Comparison and retention
 
-The active Bonsai 2.5 CPU comparison uses three controls. Prism removed the
-historical Orca rank-one loaders in `ccec6dc`. Bonsai 2.5 needs a research helper
-that selects dense or sparse multi-rank execution explicitly. The current
-multi-rank adapter supports dense F16/F32 factors.
+The active Bonsai 2.5 CPU comparison uses three controls. In the pinned Prism
+v0.1.48 source (`1c9a975c`), `swift_model_check` already passes the selected
+GGUF and scale to `MultiRankAdapter::load_verified`. Reuse that path for both
+dense arms. The sparse arm still needs storage and reductions for nonzero A
+coefficients within each selected site, an explicit research selection and a
+distinct graph identity. Prism removed the historical Orca rank-one loaders
+in `ccec6dc`. [Pinned multi-rank storage and loading](https://github.com/symbiogenesis/prism-inference/blob/1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f/src/model/lora/multi_rank.rs)
 
 | Control | Adapter weights | A reduction |
 | --- | --- | --- |
