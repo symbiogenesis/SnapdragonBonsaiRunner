@@ -161,6 +161,19 @@ impl DaisyRoseLoraArtifact {
         !self.url.is_empty()
     }
 
+    /// The other pinned cache location for a hosted adapter that can reuse its SHA-keyed copy.
+    #[must_use]
+    pub fn alternate_pinned_cache_path(&self, data: &Path) -> Option<PathBuf> {
+        self.has_remote_source().then(|| {
+            let local = local_pinned_cache_path(data, &self.sha256);
+            if self.path == local {
+                adapter_cache_path(data, &self.revision, &self.filename)
+            } else {
+                local
+            }
+        })
+    }
+
     /// Resolve the compiled `config/daisyrose-lora.lock.json` against an explicit lowercase
     /// 64-hex base model `SHA-256` digest when matched. A promoted lock can reuse the local
     /// `data/adapters/<sha256>/daisyrose-npu-r16-drw1.gguf` when its hosted cache path is absent.
@@ -193,6 +206,14 @@ const PINNED_DAISYROSE_LOCK: &str = include_str!("../../../config/daisyrose-lora
 
 const LOCAL_PINNED_DAISYROSE_FILENAME: &str = "daisyrose-npu-r16-drw1.gguf";
 
+fn adapter_cache_path(data: &Path, identity: &str, filename: &str) -> PathBuf {
+    data.join("adapters").join(identity).join(filename)
+}
+
+fn local_pinned_cache_path(data: &Path, sha256: &str) -> PathBuf {
+    adapter_cache_path(data, sha256, LOCAL_PINNED_DAISYROSE_FILENAME)
+}
+
 fn resolve_pinned_artifact(
     data: &Path,
     mut lock: DaisyRoseLoraLock,
@@ -201,10 +222,7 @@ fn resolve_pinned_artifact(
     if lock.base_model_sha256 != expected_base_sha256 {
         return None;
     }
-    let local_path = data
-        .join("adapters")
-        .join(&lock.sha256)
-        .join(LOCAL_PINNED_DAISYROSE_FILENAME);
+    let local_path = local_pinned_cache_path(data, &lock.sha256);
     if let Some(source) = lock.source.take() {
         let mut hosted = resolve_hosted_artifact(data, lock, source);
         if hosted.default_enabled
@@ -459,10 +477,7 @@ fn resolve_hosted_artifact(
     lock: DaisyRoseLoraLock,
     source: DaisyRoseLoraSource,
 ) -> DaisyRoseLoraArtifact {
-    let path = data
-        .join("adapters")
-        .join(&source.revision)
-        .join(&source.filename);
+    let path = adapter_cache_path(data, &source.revision, &source.filename);
     DaisyRoseLoraArtifact {
         path,
         bytes: lock.bytes,

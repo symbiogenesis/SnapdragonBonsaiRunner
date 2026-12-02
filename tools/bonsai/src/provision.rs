@@ -503,8 +503,8 @@ fn daisyrose_lora(request: &Request, working: &Path) -> crate::Result<Value> {
         "TargetCount": selected.target_count,
         "Qualification": if !selected.has_remote_source() {
             "verified local multi-rank GGUF integrity only; DR-G2/CI/device qualification remains separate"
-        } else if selected.default_enabled {
-            "verified multi-rank GGUF against promoted lock"
+        } else if request.lock_path.is_none() && selected.default_enabled {
+            "verified multi-rank GGUF against compiled hosted default; DR-G2/CI/device qualification remains separate"
         } else {
             "candidate multi-rank GGUF integrity only; DR-G2/CI/device qualification remains separate"
         }
@@ -2618,6 +2618,11 @@ mod tests {
         let mut cached_request = pq2_request.clone();
         cached_request["verifyOnly"] = json!(false);
         assert_eq!(run(cached_request)?, pq2_receipt);
+
+        pq2_lock["defaultEnabled"] = json!(true);
+        pq2_lock["defaultScaleTenths"] = json!(10);
+        fs::write(&pq2_lock_path, pq2_lock.to_string()).map_err(|error| error.to_string())?;
+        assert_eq!(run(pq2_request.clone())?, pq2_receipt);
 
         pq2_lock["baseModelSha256"] = json!(bonsai_cpu_policy::Bonsai25Variant::Ptq1.sha256());
         fs::write(&pq2_lock_path, pq2_lock.to_string()).map_err(|error| error.to_string())?;
