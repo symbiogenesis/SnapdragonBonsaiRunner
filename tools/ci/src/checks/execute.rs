@@ -1,6 +1,5 @@
 //! Windows Job ownership and retained Cargo check receipts.
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -683,22 +682,19 @@ impl Execution<'_> {
         arguments: Vec<OsString>,
         name: &str,
     ) -> Result<ToolProcessSpec> {
-        let text = |path: &Path| -> Result<String> {
-            path.to_str()
-                .map(String::from)
-                .ok_or_else(|| "Rust check paths must be UTF-8.".into())
-        };
+        let work = self
+            .work
+            .to_str()
+            .ok_or("Rust check paths must be UTF-8.")?;
+        let mut environment = super::cargo_target_environment(self.target)?;
+        environment.extend([("TEMP".into(), work.into()), ("TMP".into(), work.into())]);
         Ok(ToolProcessSpec {
             executable,
             arguments,
             working_directory: self.work.into(),
             stdout: self.evidence.join(format!("{name}.stdout")),
             stderr: self.evidence.join(format!("{name}.stderr")),
-            environment: BTreeMap::from([
-                ("CARGO_TARGET_DIR".into(), text(self.target)?),
-                ("TEMP".into(), text(self.work)?),
-                ("TMP".into(), text(self.work)?),
-            ]),
+            environment,
         })
     }
 

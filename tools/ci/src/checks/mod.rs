@@ -1,6 +1,6 @@
 //! Native Cargo selection, feature policy and evidence-preserving checks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -420,6 +420,21 @@ fn native_target_arguments(root: &Path) -> [String; 4] {
         "--target".into(),
         NATIVE_TARGET.into(),
     ]
+}
+
+fn cargo_target_environment(target: &Path) -> Result<BTreeMap<String, String>> {
+    let target = target
+        .to_str()
+        .ok_or("Cargo target path must be Unicode.")?;
+    if target.contains(['{', '}']) {
+        return Err("Cargo target path cannot contain build-directory template braces.".into());
+    }
+    // Cargo otherwise lets an inherited build-dir put intermediate artifacts
+    // outside the selected target, where lane caches and cleanup cannot find them.
+    Ok(BTreeMap::from([
+        ("CARGO_TARGET_DIR".into(), target.into()),
+        ("CARGO_BUILD_BUILD_DIR".into(), target.into()),
+    ]))
 }
 
 fn arguments(
