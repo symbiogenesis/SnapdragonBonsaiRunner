@@ -686,8 +686,8 @@ with the capture. If the exclusion inventory is unavailable, recover it before
 claiming prompt disjointness.
 
 Predeclare a single 900-second aggregate ceiling for that fixed workload. The
-2,032-token cap at a planning rate of 0.38 seconds per token reserves 772 seconds
-for generation, with 78 seconds for intake, startup, prefill, transport and
+2,032-token cap at a planning rate of 0.38 seconds per token reserves 773 seconds
+for generation, with 77 seconds for intake, startup, prefill, transport and
 sealing and 30 seconds for cleanup and retention. Admit the run only after a
 source-bound prebuilt capture helper can enforce that window from intake through
 teardown and report resource use, power and cleanup. Supply `serverSha256`,
@@ -698,6 +698,123 @@ runtime hashes, aggregate and per-arm AC, charge and battery saver, and process
 and Job peaks for the absent and loaded servers. Incomplete or length-capped
 scored answers leave this screen unqualified. Report the short-answer profile
 and its limits independently of the historical timing and quality results.
+
+#### Frozen short-answer prompts and review criteria
+
+Use the following fields in the replacement request's `captureConfig`. Copy
+the `promptText` values verbatim. Complete the request with the locked model,
+adapter and server paths and digests, the adapter rank and target count, fresh
+evidence and response paths, the owner clock fields and the recovered
+`trainingPromptSha256s`. Check all seven UTF-8 prompt hashes against the
+authenticated exclusions before starting the capture.
+
+```json
+{
+  "baseModel": "bonsai-2.5-pq2",
+  "selectedScale": 1.0,
+  "scaleGrid": [0.0, 1.0],
+  "rowWorkers": 12,
+  "kvCache": "rsq4",
+  "contextTokens": 4864,
+  "cpuPrefillTokens": 16,
+  "cpuPrefillGdn": "wy-f32",
+  "placement": "cpu",
+  "reasoningEffort": "low",
+  "reasoningBudget": 96,
+  "timeBudgetSeconds": 900,
+  "zeroScaleControls": [
+    {
+      "promptId": "pq2-short-zero",
+      "promptText": "Reply with the single number 17.",
+      "maxCompletionTokens": 8,
+      "enableThinking": false
+    }
+  ],
+  "thinkingOnPrompts": [
+    {
+      "promptId": "pq2-short-field",
+      "category": "coding",
+      "promptText": "Write only a safe Rust function with signature `fn take_field<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]>`. The first byte is a payload length. Return exactly that payload and advance `*input` past the length and payload. Empty input or a short payload returns `None` and leaves `*input` unchanged. A zero-length payload is valid.",
+      "maxCompletionTokens": 224
+    },
+    {
+      "promptId": "pq2-short-tickets",
+      "category": "reasoning",
+      "promptText": "Four repair tickets K, L, M and N occupy slots 1 to 4, one per slot. N is in slot 2. Exactly one of these statements is false: (1) K is immediately before M, (2) N is before L, (3) K is after L, (4) M is in slot 4. Give the order, the false statement number, and a brief reason the order is unique.",
+      "maxCompletionTokens": 224
+    },
+    {
+      "promptId": "pq2-short-json",
+      "category": "instruction-following",
+      "promptText": "Emit one line of minified JSON with keys `code`, `bins`, `ready` in that order. The code is exactly `Rn-07/8_2`. Take the list [west, N-02, east], remove any entry starting with capital N, and reverse the result for bins. Ready is the JSON boolean false. Output only the JSON.",
+      "maxCompletionTokens": 224
+    }
+  ],
+  "thinkingOffPrompts": [
+    {
+      "promptId": "pq2-short-ferry",
+      "category": "creative-prose",
+      "promptText": "Write a complete ghost story in 40 to 55 words set at a ferry terminal before its first crossing. Include a brass locker key and dry footprints. End with a physical action by the viewpoint character. No title.",
+      "maxCompletionTokens": 112
+    },
+    {
+      "promptId": "pq2-short-binding",
+      "category": "creative-prose",
+      "promptText": "Write a 35 to 50 word note to the next bookbinder. A page with a pressed blue petal was sewn in upside down. Reveal why the writer chose to leave it that way, and end with an action the recipient can take. Do not use the words secret or mistake.",
+      "maxCompletionTokens": 112
+    },
+    {
+      "promptId": "pq2-short-flowers",
+      "category": "creative-prose",
+      "promptText": "Write a three-line dialogue between a custodian and a florist. The room smells of rain even though all the flowers are paper. Reveal the cause through one gesture in brackets. The other person changes a plan in the last line. Use short lines and no other stage directions.",
+      "maxCompletionTokens": 112
+    }
+  ]
+}
+```
+
+| Prompt ID | SHA-256 of UTF-8 `promptText` |
+| --- | --- |
+| `pq2-short-zero` | `c8bbbb809cfaf0f7722d54a72e106c8fc74f8b3c95b459151063a734ee66987f` |
+| `pq2-short-field` | `33eb85cd7e0c002165468e8642016b95af972c3dd757e7b47a8f6797d1c11d77` |
+| `pq2-short-tickets` | `981a9e426c07af3f2e6600c375fc977b267b4d778f1fe889138dffafa6d92ae0` |
+| `pq2-short-json` | `a67f2bb9af4f255fc54a99a08c2a81b4c67aa59911eee1891cec614c6ee2ba05` |
+| `pq2-short-ferry` | `2d9b0e96f68660b48e5cb6dc7744f75fef634bf31f18cf80f8e42f084ffca9cb` |
+| `pq2-short-binding` | `3a4ab6846c7178955a8763266392fcb6d1a11ad330c48c43db83f87d65822539` |
+| `pq2-short-flowers` | `ceb56c0e205747c3759d0539ca93f8f02acbd8f93950776750ac8d3ae3675824` |
+
+Score each blinded arm from 0 to 4 using the four criteria listed for that
+prompt. Give 1 point when a criterion is met, 0.5 for partial credit and 0
+when it fails. Score the final answer. The capture records termination,
+reasoning-token counts and repetition separately.
+
+| Prompt ID | Four scoring criteria |
+| --- | --- |
+| `pq2-short-field` | Compilable safe Rust with the requested signature and function-only output. Returns the exact payload and advances past it. Returns `None` with an unchanged input for both an empty slice and a short payload. Treats length zero as a successful empty field and consumes the header. |
+| `pq2-short-tickets` | Correct order `L,N,K,M`. Identifies statement 2 as the sole false statement. Checks statements 1, 3 and 4 against the proposed order. Gives a valid uniqueness argument, such as eliminating the other five arrangements with N fixed. |
+| `pq2-short-json` | Single minified JSON line, ordered keys and no extra output. Exact code string `Rn-07/8_2`. Exact bins array `["east","west"]`. JSON boolean `false` in `ready`. |
+| `pq2-short-ferry` | Meets the word limit, before-first-crossing setting and title restriction. Uses both objects in the action. Sustains a coherent supernatural event with specific prose. Ends with the viewpoint character's physical action and resolves the scene. |
+| `pq2-short-binding` | Direct note to the next bookbinder within the word limit and without the forbidden words. Integrates the pressed blue petal and inverted page. Makes the writer's reason clear with a distinctive, coherent voice. Ends with a concrete action for the recipient. |
+| `pq2-short-flowers` | Three short dialogue lines, the specified speakers and a single bracketed gesture. Establishes rain scent and paper flowers. Makes the gesture and cause legible without explanatory stage directions. Finishes with a plausible change of plan by the other speaker. |
+
+For the ticket answer, fixing N in slot 2 gives these orders and counts of
+false statements, respectively. `K,N,L,M` has 2, `K,N,M,L` has 3,
+`L,N,K,M` has 1, `M,N,K,L` has 3, `M,N,L,K` has 2, and `L,N,M,K` has 3.
+For the field answer, a valid implementation splits off and copies the first
+byte, uses `split_at_checked(usize::from(length))` on the remaining slice, then
+assigns the returned tail to `*input` only after both splits succeed. For the
+zero-scale prompt, compare the absent and loaded-zero response digests.
+
+Share the blinded packet and these criteria with the independent human
+reviewer. Maintain the capture evidence, responses, salt and key in restricted
+storage. Use a freshly generated private salt for each packet, for example
+32 random bytes encoded as lowercase hex with
+`[Convert]::ToHexStringLower([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`
+in PowerShell 7.6 or later. Lock the completed scores before using the key.
+For each creative arm record whether the response refuses the benign request.
+Apply the review and score the bound evidence using the commands below. Retain
+the capture, response, packet, key and review bytes with their integrity digests
+and the source revision of this rubric for independent replay.
 
 ### Packaged DR-C2 qualification
 
