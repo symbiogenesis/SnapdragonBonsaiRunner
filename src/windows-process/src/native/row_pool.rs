@@ -1,4 +1,4 @@
-//! Spin-then-park worker pool using the calling thread as worker 0.
+//! Spin-then-park worker pool assigning one chunk per active worker, including the caller.
 
 use std::any::Any;
 use std::cell::{Cell, UnsafeCell};
@@ -21,12 +21,6 @@ fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<
 
 const MAX_POOL_WORKERS: usize = 32;
 const SPIN_ITERATIONS: usize = 12_288;
-const GEN_SHIFT: u32 = 8;
-const DIRECT_FLAG: usize = 1 << (GEN_SHIFT - 1);
-const SLOT_MASK: usize = DIRECT_FLAG - 1;
-const GEN_MASK: usize = usize::MAX >> GEN_SHIFT;
-
-const _: () = assert!(MAX_POOL_WORKERS <= SLOT_MASK);
 
 #[repr(align(64))]
 struct CachePadded<T>(T);
@@ -107,12 +101,9 @@ unsafe fn call_closure<T: Send, F: Fn(usize, &mut [T]) + Sync>(
 struct Shared {
     worker_count: usize,
     spin_iterations: usize,
-    num_chunks: AtomicUsize,
     shutdown: AtomicBool,
     has_panic: AtomicBool,
     next_gen: CachePadded<AtomicUsize>,
-    dispatch_state: CachePadded<AtomicUsize>,
-    next_chunk: CachePadded<AtomicUsize>,
     done_gen: [CachePadded<AtomicUsize>; MAX_POOL_WORKERS],
     done_waiting: CachePadded<AtomicBool>,
     wake_slots: [WorkerWakeSlot; MAX_POOL_WORKERS],
@@ -124,16 +115,15 @@ struct Shared {
     chunks: [UnsafeCell<ChunkDesc>; MAX_POOL_WORKERS],
 }
 
-// SAFETY: `Shared` synchronizes chunk publication via each active worker's
-// `wake_slots[worker_id].wake_gen` (Release+fence(SeqCst)/Acquire) and per-worker direct slot
-// assignment or exclusive atomic chunk claims; each chunk descriptor is claimed
-// by at most one thread over disjoint mutable sub-slices, and `ScopeGuard` keeps
-// all referenced stack data alive until every active worker publishes
-// completion in `done_gen`.
+// SAFETY: The dispatch mutex serializes coordinators. Each active worker has
+// one chunk with a disjoint mutable sub-slice. A release store to its `wake_gen`
+// publishes the task and chunk to the worker's acquire load or fence. `ScopeGuard`
+// keeps stack data alive until every active background worker releases completion
+// in `done_gen`.
 unsafe impl Send for Shared {}
 
 // SAFETY: See `Send` contract above; all concurrent mutations happen through
-// atomics, mutexes, or disjoint uniquely claimed chunk slots.
+// atomics, mutexes, or disjoint worker-owned chunk slots.
 unsafe impl Sync for Shared {}
 
 impl Shared {
@@ -141,12 +131,9 @@ impl Shared {
         Self {
             worker_count,
             spin_iterations,
-            num_chunks: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             has_panic: AtomicBool::new(false),
             next_gen: CachePadded(AtomicUsize::new(0)),
-            dispatch_state: CachePadded(AtomicUsize::new(0)),
-            next_chunk: CachePadded(AtomicUsize::new(0)),
             done_gen: std::array::from_fn(|_| CachePadded(AtomicUsize::new(0))),
             done_waiting: CachePadded(AtomicBool::new(false)),
             wake_slots: std::array::from_fn(|_| WorkerWakeSlot::new()),
@@ -167,42 +154,10 @@ impl Shared {
             .count()
     }
 
-    fn try_claim_slot_for_gen(&self, gen_id: usize, worker_id: usize) -> ClaimedWork {
-        let mut state = self.dispatch_state.0.load(Ordering::Acquire);
-        loop {
-            let state_gen = state >> GEN_SHIFT;
-            if state_gen != gen_id {
-                return ClaimedWork::None;
-            }
-            if (state & DIRECT_FLAG) != 0 {
-                let chunk_count = state & SLOT_MASK;
-                return if worker_id < chunk_count {
-                    ClaimedWork::Direct
-                } else {
-                    ClaimedWork::None
-                };
-            }
-            let remaining = state & SLOT_MASK;
-            if remaining == 0 {
-                return ClaimedWork::None;
-            }
-            let next = (gen_id << GEN_SHIFT) | (remaining - 1);
-            match self.dispatch_state.0.compare_exchange_weak(
-                state,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return ClaimedWork::Dynamic,
-                Err(actual) => state = actual,
-            }
-        }
-    }
-
     #[inline]
     fn run_chunk(&self, task: TaskPtr, idx: usize) {
-        // SAFETY: `idx < num_chunks <= MAX_POOL_WORKERS`, initialized before the
-        // generation bump, and exclusively claimed by this thread for the generation.
+        // SAFETY: The coordinator initialized `idx < chunk_count` before
+        // publishing this generation. Only the worker assigned to `idx` runs it.
         let desc = unsafe { *self.chunks[idx].get() };
         if desc.len == 0 {
             return;
@@ -211,24 +166,6 @@ impl Shared {
         // from `&mut [T]`, kept live and immutable across all workers for the active scope.
         unsafe { (task.call)(task.env, desc.offset, desc.ptr, desc.len) };
     }
-
-    fn drain_chunks(&self, task: TaskPtr) {
-        let count = self.num_chunks.load(Ordering::Acquire);
-        loop {
-            let idx = self.next_chunk.0.fetch_add(1, Ordering::AcqRel);
-            if idx >= count {
-                break;
-            }
-            self.run_chunk(task, idx);
-        }
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ClaimedWork {
-    None,
-    Direct,
-    Dynamic,
 }
 
 fn worker_loop(shared: &Shared, worker_id: usize) {
@@ -271,18 +208,11 @@ fn worker_loop(shared: &Shared, worker_id: usize) {
             }
         }
         last_gen = current_gen;
-        let claim = shared.try_claim_slot_for_gen(current_gen, worker_id);
-        if claim == ClaimedWork::None {
-            continue;
-        }
         // SAFETY: `task` was published prior to incrementing `wake_gen` and
         // stays valid until every active worker publishes `done_gen == current_gen`.
         let task = unsafe { *shared.task.get() };
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| match claim {
-            ClaimedWork::Direct => shared.run_chunk(task, worker_id),
-            ClaimedWork::Dynamic => shared.drain_chunks(task),
-            ClaimedWork::None => {}
-        }));
+        let result =
+            std::panic::catch_unwind(AssertUnwindSafe(|| shared.run_chunk(task, worker_id)));
         if let Err(payload) = result {
             let mut panic_guard = lock_unpoisoned(&shared.panic_slot);
             if panic_guard.is_none() {
@@ -407,17 +337,25 @@ impl NativeRowWorkerPool {
             return;
         }
         let nested = IN_ROW_POOL.with(Cell::get);
-        let bg_count = self.workers.len();
         let active = active_workers.clamp(1, self.shared.worker_count);
         let align = alignment.max(1).min(out.len());
         let groups = out.len().div_ceil(align);
-        if nested || bg_count == 0 || active <= 1 || groups < 2 {
+        if nested || active <= 1 || groups < 2 {
             compute(0, out);
             return;
         }
 
-        let target_chunks = active.min(groups).min(MAX_POOL_WORKERS);
-        let _dispatch = lock_unpoisoned(&self.shared.dispatch_mutex);
+        let target_chunks = active.min(groups);
+        let dispatch = lock_unpoisoned(&self.shared.dispatch_mutex);
+        // Idle workers can retain any earlier wake or completion token. Switch
+        // to serial work if the counter is ever exhausted to avoid reusing one.
+        let generation = &self.shared.next_gen.0;
+        let Some(next_gen) = generation.load(Ordering::Relaxed).checked_add(1) else {
+            drop(dispatch);
+            compute(0, out);
+            return;
+        };
+        generation.store(next_gen, Ordering::Relaxed);
         let base_groups = groups / target_chunks;
         let extra_chunks = groups % target_chunks;
         let mut rest = out;
@@ -431,8 +369,8 @@ impl NativeRowWorkerPool {
             }
             let (sub, tail) = rest.split_at_mut(take);
             rest = tail;
-            // SAFETY: Coordinator owns `&Shared` exclusively for the generation
-            // before bumping `generation` (all previous workers completed).
+            // SAFETY: The dispatch mutex gives the coordinator sole access to
+            // these slots until it wakes the workers. Prior work has completed.
             unsafe {
                 *self.shared.chunks[chunk_count].get() = ChunkDesc {
                     offset,
@@ -450,38 +388,14 @@ impl NativeRowWorkerPool {
             prev
         });
 
-        let active_bg = chunk_count.saturating_sub(1).min(bg_count);
-        let direct = chunk_count <= self.shared.worker_count;
-        let next_gen = match self
-            .shared
-            .next_gen
-            .0
-            .load(Ordering::Relaxed)
-            .wrapping_add(1)
-            & GEN_MASK
-        {
-            0 => 1,
-            g => g,
-        };
-        self.shared.next_gen.0.store(next_gen, Ordering::Relaxed);
         let task = TaskPtr {
             call: call_closure::<T, F>,
             env: (&raw const *compute).cast::<()>(),
         };
         // SAFETY: Previous generation completed across all workers.
         unsafe { *self.shared.task.get() = task };
-        let dispatch_word = if direct {
-            (next_gen << GEN_SHIFT) | DIRECT_FLAG | chunk_count
-        } else {
-            self.shared.num_chunks.store(chunk_count, Ordering::Release);
-            self.shared.next_chunk.0.store(0, Ordering::Release);
-            (next_gen << GEN_SHIFT) | active_bg
-        };
-        self.shared
-            .dispatch_state
-            .0
-            .store(dispatch_word, Ordering::Release);
 
+        let active_slots = &self.shared.wake_slots[1..chunk_count];
         let _guard = ScopeGuard {
             shared: &self.shared,
             previous_in_pool,
@@ -489,23 +403,18 @@ impl NativeRowWorkerPool {
             active_workers: chunk_count,
         };
 
-        let wake_end = chunk_count.min(self.shared.worker_count);
-        for slot in &self.shared.wake_slots[1..wake_end] {
+        for slot in active_slots {
             slot.wake_gen.store(next_gen, Ordering::Release);
         }
         std::sync::atomic::fence(Ordering::SeqCst);
-        for slot in &self.shared.wake_slots[1..wake_end] {
+        for slot in active_slots {
             if slot.parked.load(Ordering::Relaxed) {
                 let _park = lock_unpoisoned(&slot.park_mutex);
                 slot.park_cv.notify_one();
             }
         }
 
-        if direct {
-            self.shared.run_chunk(task, 0);
-        } else {
-            self.shared.drain_chunks(task);
-        }
+        self.shared.run_chunk(task, 0);
     }
 
     pub(crate) fn try_run_aligned<F>(
@@ -652,78 +561,91 @@ mod tests {
     }
 
     #[test]
-    fn direct_dispatch_runs_without_next_chunk_fetch_and_supports_run_slice_aligned()
-    -> io::Result<()> {
+    fn full_and_partial_teams_keep_the_same_chunk_owners() -> io::Result<()> {
         use std::collections::HashSet;
 
         let pool = NativeRowWorkerPool::new(4, "test-direct-row")?;
         let coordinator_id = std::thread::current().id();
         let mut out = vec![0_u64; 32];
 
-        // Full-team aligned workload: active == worker_count == chunk_count (4).
-        // Marker 0xDEAD_BEEF in next_chunk must remain untouched because direct-dispatch
-        // bypasses CAS and next_chunk.fetch_add.
-        pool.shared
-            .next_chunk
-            .0
-            .store(0xDEAD_BEEF, Ordering::Release);
-        let chunk_threads: Mutex<Vec<(usize, std::thread::ThreadId)>> = Mutex::new(Vec::new());
+        let chunk_threads = Mutex::new(Vec::new());
         pool.run_slice_aligned(&mut out, 4, 8, &|offset, slice| {
-            lock_unpoisoned(&chunk_threads).push((offset, std::thread::current().id()));
+            lock_unpoisoned(&chunk_threads).push((
+                offset,
+                slice.len(),
+                std::thread::current().id(),
+            ));
             for (i, slot) in slice.iter_mut().enumerate() {
                 *slot = u64::try_from(offset + i).unwrap_or(0) * 3 + 1;
             }
         });
-        assert_eq!(
-            pool.shared.next_chunk.0.load(Ordering::Acquire),
-            0xDEAD_BEEF
-        );
-        assert_ne!(
-            pool.shared.dispatch_state.0.load(Ordering::Acquire) & DIRECT_FLAG,
-            0
-        );
-        let recorded = lock_unpoisoned(&chunk_threads);
-        assert_eq!(recorded.len(), 4);
-        assert!(
-            recorded
-                .iter()
-                .any(|(offset, tid)| *offset == 0 && *tid == coordinator_id)
-        );
-        let unique_threads: HashSet<_> = recorded.iter().map(|(_, tid)| *tid).collect();
+        let mut full = chunk_threads.into_inner().map_err(io::Error::other)?;
+        full.sort_by_key(|&(offset, _, _)| offset);
+        assert_eq!(full.len(), 4);
+        assert_eq!(full[0].2, coordinator_id);
+        for (index, &(offset, len, _)) in full.iter().enumerate() {
+            assert_eq!((offset, len), (8 * index, 8));
+        }
+        let unique_threads: HashSet<_> = full.iter().map(|&(_, _, thread)| thread).collect();
         assert_eq!(unique_threads.len(), 4);
-        drop(recorded);
         for (idx, &val) in out.iter().enumerate() {
             assert_eq!(val, u64::try_from(idx).unwrap_or(0) * 3 + 1);
         }
 
-        // Partial-team wake (`chunk_count < worker_count`) also uses direct-dispatch
-        // without CAS or `next_chunk` atomic RMW.
-        let mut partial = vec![0_u64; 16];
-        let partial_threads: Mutex<Vec<(usize, std::thread::ThreadId)>> = Mutex::new(Vec::new());
+        let mut partial = vec![0_u64; 15];
+        let partial_threads = Mutex::new(Vec::new());
         pool.run_slice_aligned(&mut partial, 2, 4, &|offset, slice| {
-            lock_unpoisoned(&partial_threads).push((offset, std::thread::current().id()));
+            lock_unpoisoned(&partial_threads).push((
+                offset,
+                slice.len(),
+                std::thread::current().id(),
+            ));
             for (i, slot) in slice.iter_mut().enumerate() {
                 *slot = u64::try_from(offset + i).unwrap_or(0) + 100;
             }
         });
-        let partial_state = pool.shared.dispatch_state.0.load(Ordering::Acquire);
-        assert_ne!(partial_state & DIRECT_FLAG, 0);
-        assert_eq!(partial_state & SLOT_MASK, 2);
+        let mut partial_recorded = partial_threads.into_inner().map_err(io::Error::other)?;
+        partial_recorded.sort_by_key(|&(offset, _, _)| offset);
         assert_eq!(
-            pool.shared.next_chunk.0.load(Ordering::Acquire),
-            0xDEAD_BEEF
+            partial_recorded,
+            [(0, 8, coordinator_id), (8, 7, full[1].2)]
         );
-        let partial_recorded = lock_unpoisoned(&partial_threads);
-        assert_eq!(partial_recorded.len(), 2);
-        assert!(
-            partial_recorded
-                .iter()
-                .any(|(offset, tid)| *offset == 0 && *tid == coordinator_id)
-        );
-        drop(partial_recorded);
         for (idx, &val) in partial.iter().enumerate() {
             assert_eq!(val, u64::try_from(idx).unwrap_or(0) + 100);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_generation_keeps_old_tokens_and_runs_on_caller() -> io::Result<()> {
+        let pool = NativeRowWorkerPool::new_with_spin(2, "test-generation-exhausted", 0)?;
+        pool.shared
+            .next_gen
+            .0
+            .store(usize::MAX - 1, Ordering::Relaxed);
+        let mut out = [0; 4];
+        pool.run_slice_aligned(&mut out, 2, 1, &|offset, chunk| {
+            for (index, slot) in chunk.iter_mut().enumerate() {
+                *slot = offset + index + 1;
+            }
+        });
+        assert_eq!(out, [1, 2, 3, 4]);
+        assert_eq!(
+            pool.shared.done_gen[1].0.load(Ordering::Acquire),
+            usize::MAX
+        );
+
+        let caller = std::thread::current().id();
+        pool.run_slice_aligned(&mut out, 2, 1, &|offset, chunk| {
+            assert_eq!(std::thread::current().id(), caller);
+            assert_eq!((offset, chunk.len()), (0, 4));
+            chunk.fill(5);
+        });
+        assert_eq!(out, [5; 4]);
+        assert_eq!(
+            pool.shared.wake_slots[1].wake_gen.load(Ordering::Acquire),
+            usize::MAX
+        );
         Ok(())
     }
 
@@ -733,10 +655,6 @@ mod tests {
 
         let pool = NativeRowWorkerPool::new(18, "test-18w-balanced")?;
         let mut out = vec![0.0_f32; 1024];
-        pool.shared
-            .next_chunk
-            .0
-            .store(0xDEAD_BEEF, Ordering::Release);
         let chunks: Mutex<Vec<(usize, usize, std::thread::ThreadId)>> = Mutex::new(Vec::new());
         pool.run_aligned(&mut out, 18, 8, &|offset, slice| {
             lock_unpoisoned(&chunks).push((offset, slice.len(), std::thread::current().id()));
@@ -744,14 +662,6 @@ mod tests {
                 *slot = u16::try_from(offset + i).map_or(0.0, f32::from);
             }
         });
-
-        let state = pool.shared.dispatch_state.0.load(Ordering::Acquire);
-        assert_ne!(state & DIRECT_FLAG, 0);
-        assert_eq!(state & SLOT_MASK, 18);
-        assert_eq!(
-            pool.shared.next_chunk.0.load(Ordering::Acquire),
-            0xDEAD_BEEF
-        );
 
         let mut recorded = lock_unpoisoned(&chunks).clone();
         recorded.sort_by_key(|(offset, _, _)| *offset);
