@@ -377,6 +377,11 @@ Retain its exact request and source-bound build identity for independent replay;
 `captureSha256` is the producer's domain-framed packet digest before insertion
 of that field, not the capture file's SHA-256. Runtime publication, multiple
 edited sites and free-generation acceptance remain pending.
+The fitter admits the producer's `Bonsai-2.5-PQ2_0` and `Bonsai-2.5-PTQ1_0`
+labels against the same variant's locked model SHA-256. The fitted source
+preserves the producer's label for exact-source replay, and geometry charges
+the packed block width of that variant. The existing legacy labels remain
+available for historical and synthetic fitting inputs.
 The separate compensated replay uses the same `captureKind` and `omittedGroups`
 plus `patchPath` pointing to a frozen schema-2 artifact. It takes factors at this same
 site and propagates the corrected branch before residual addition; it binds
@@ -499,6 +504,48 @@ retains `imports.json`, while failures retain useful diagnostics.
 
 For archived publisher startup receipts, use the producing revision's tools
 and exact [candidate inputs](../../docs/runtime-candidates/README.md).
+
+## Bonsai 2.5 calibration manifest
+
+`bonsai-tools calibration-manifest` prepares one model-free W8 capture plan.
+Both operations use schema 1 and accept at most 1 MiB of unambiguous JSON.
+
+Run `operation: "identify"` with the renderer's exact `renderedInput`
+(1 to 65,536 UTF-8 bytes) and ordered `tokenIds` (1 to 16,384 IDs in
+`0..248320`). The receipt contains `renderedInputSha256`,
+`tokenIdsSha256`, `tokenCount`, and `containsUnicode`, with no input text
+or token IDs. The digests use the respective ASCII domain strings
+`bonsai-calibration-rendered-utf8-v1` and
+`bonsai-calibration-token-ids-u32-le-v1`, a zero byte, and the exact UTF-8
+or concatenated unsigned 32-bit little-endian payload. Hold the reviewer
+packet in independent custody and transfer its bound identities; use
+protected request files or stdin for private material.
+
+Run `operation: "plan"` with these fields.
+
+| Field | Schema 1 contents |
+| --- | --- |
+| `source` | `modelSha256` from the locked Bonsai 2.5 PQ2 variant, `runtimeSha256` for the exact probe, `runtimeSourceCommit`, `templateSha256`, `tokenizerMetadataSha256`, `adapterSha256` null, `adapterScaleBits` set to `00000000`, `graphIdentity`, and `executionProfile` set to `experimental-ffn-cpu-scalar-unfused-v1` |
+| `heldOutPacketSha256` | Digest of the separately sealed reviewer packet containing the untouched input, reference and rubric bytes |
+| `cases` | Up to 96 entries with the four identity values above, `sampleId`, `groupId`, `split` (`fit`, `development`, `held-out`), `category` (`dialogue`, `creative-prose`, `instructions`), `historyTurns` (0 to 16), effective `enableThinking` and `reasoningEffort` (null, `low`, `medium`, `xhigh`) |
+| `capture` | `layer` (0 to 63), 1–16 sorted, distinct `omittedGroups` (0 to 16), and 1–16 `sequences` containing `sampleId`, `groupId`, `split`, `tokenIds`, and sorted zero-based `captureTokenIndices` in Prism's request shape |
+
+Every split covers all three categories, Unicode and both zero and nonzero
+history lengths. The plan requires unique sample IDs and one split/category
+owner per group. Identical rendered input or token identities across splits
+and shared captured token prefixes across fit/development are rejected.
+Selected sequences bind the manifest's exact token count and digest, contain
+only fit/development inputs, and charge both passes against 256 total token
+evaluations. At most 64 rows may be retained, with at least two fit and one
+development row. The manifest digest binds the typed plan including the supplied
+case and capture order. The receipt includes site and work totals. Its output
+contains neither the review packet nor any selected token sequence.
+
+The exact executable, renderer, tokenizer and graph declarations require
+independent review. The command computes byte identities and enforces the
+offline admission rules. Semantic overlap, Unicode content beyond template
+scaffolding, source-bound producer proof, and actual capture retain their
+separate review and qualification gates.
 
 ## Command boundary
 

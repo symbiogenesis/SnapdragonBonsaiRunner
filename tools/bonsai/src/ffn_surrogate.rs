@@ -23,6 +23,7 @@ const WIDTH: usize = 5_120;
 const MAX_ROWS: usize = 64;
 const MAX_RANK: usize = 16;
 const PROFILE: &str = "experimental-ffn-cpu-scalar-unfused-v1";
+const BONSAI_25_MODEL_LOCK: &str = include_str!("../../../config/bonsai-2-5-27b.lock.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -132,6 +133,27 @@ fn validate_source_identity(source: &Source) -> crate::Result<f32> {
     ))
 }
 
+pub(super) fn current_model_matches(representation: &str, sha256: &str) -> bool {
+    let variant = match representation {
+        "Bonsai-2.5-PQ2_0" => "pq2",
+        "Bonsai-2.5-PTQ1_0" => "ptq1",
+        _ => return false,
+    };
+    serde_json::from_str::<Value>(BONSAI_25_MODEL_LOCK)
+        .ok()
+        .is_some_and(|lock| {
+            let entry = &lock["variants"][variant];
+            entry["representation"] == representation && entry["sha256"] == sha256
+        })
+}
+
+fn supported_source_representation(source: &Source) -> bool {
+    matches!(
+        source.weight_representation.as_str(),
+        "PQ2_0" | "current-repacked-PTQ1_0"
+    ) || current_model_matches(&source.weight_representation, &source.model_sha256)
+}
+
 impl Request {
     fn validate(&self) -> crate::Result<()> {
         let source = &self.source;
@@ -141,10 +163,7 @@ impl Request {
             || !scale.is_finite()
             || !(0.0..=2.0).contains(&scale)
             || (source.adapter_sha256.is_none() && source.adapter_scale_bits != "00000000")
-            || !matches!(
-                source.weight_representation.as_str(),
-                "PQ2_0" | "current-repacked-PTQ1_0"
-            )
+            || !supported_source_representation(source)
             || source.execution_profile != PROFILE
             || !identifier(&source.graph_identity)
             || self.site.layer >= 64

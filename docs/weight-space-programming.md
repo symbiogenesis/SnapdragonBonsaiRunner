@@ -188,6 +188,16 @@ a fresh untouched set. The four exact prompts for Paris, 2 + 2, `H2O` and
 Jupiter stay in the [historical factual smoke](evidence/lora-weight-edit.md#storage-and-answers)
 and outside fitting, selection and all quality denominators.
 
+The native [calibration manifest](../tools/bonsai/README.md#bonsai-25-calibration-manifest)
+binds reviewed render/token identities across fit, development and untouched
+groups and admits one model-free adapter-free PQ2 W8 capture plan. The reviewer
+can compute identities privately and seal the untouched packet before sharing
+digests. The intake enforces exact duplicate and selected-prefix checks.
+Reviewers own semantic overlap, actual rendering/tokenizer proof and the larger
+W1 quality-set coverage. The plan's work bound counts both passes and captures
+one site. Capture setup, source verification, power, deadline and retention
+remain in the selected native workload's acceptance.
+
 Independently review the exact final answer bytes under blinded, balanced arm
 labels using the [0–4 rubric anchors](daily-use-review.md#creative-writing-packet).
 Score category-specific correctness, reasoning consistency, instruction

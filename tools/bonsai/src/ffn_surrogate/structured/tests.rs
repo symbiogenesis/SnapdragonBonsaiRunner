@@ -50,6 +50,35 @@ fn run_fixture(request: Value) -> crate::Result<Value> {
     super::super::run(request)
 }
 
+#[test]
+fn admits_current_prism_capture_labels_only_with_the_matching_model() -> crate::Result<()> {
+    let lock: Value = serde_json::from_str(super::super::BONSAI_25_MODEL_LOCK)
+        .map_err(|error| error.to_string())?;
+    for (variant, other, representation, omitted_bytes) in [
+        ("pq2", "ptq1", "Bonsai-2.5-PQ2_0", 8_355_840),
+        ("ptq1", "pq2", "Bonsai-2.5-PTQ1_0", 6_881_280),
+    ] {
+        let mut request = fixture()?;
+        request["source"]["weightRepresentation"] = json!(representation);
+        request["source"]["modelSha256"] = lock["variants"][variant]["sha256"].clone();
+        let result = run_fixture(request.clone())?;
+        assert_eq!(result["status"], "development-screen-passed-unqualified");
+        assert_eq!(
+            result["artifact"]["source"]["weightRepresentation"],
+            representation
+        );
+        let validated: Request =
+            serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
+        assert_eq!(
+            geometry(&validated, 16)["perSite"]["grossOmittedPackedPayloadBytes"],
+            omitted_bytes
+        );
+        request["source"]["modelSha256"] = lock["variants"][other]["sha256"].clone();
+        assert!(run_fixture(request).is_err());
+    }
+    Ok(())
+}
+
 fn number(value: &Value) -> crate::Result<f64> {
     value
         .as_f64()

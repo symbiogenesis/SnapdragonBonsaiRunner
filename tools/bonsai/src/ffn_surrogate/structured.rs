@@ -4,7 +4,9 @@ mod application;
 #[cfg(test)]
 mod tests;
 
-use super::{Controls, Site, Source, Split, WIDTH, hash, identifier, solver};
+use super::{
+    Controls, Site, Source, Split, WIDTH, hash, identifier, solver, supported_source_representation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -149,10 +151,7 @@ impl Request {
             || !scale.is_finite()
             || !(0.0..=2.0).contains(&scale)
             || (source.adapter_sha256.is_none() && source.adapter_scale_bits != "00000000")
-            || !matches!(
-                source.weight_representation.as_str(),
-                "PQ2_0" | "current-repacked-PTQ1_0"
-            )
+            || !supported_source_representation(source)
             || source.execution_profile != super::PROFILE
             || !identifier(&source.graph_identity)
             || self.student_execution.execution_profile != STUDENT_PROFILE
@@ -398,7 +397,10 @@ fn geometry(request: &Request, rank: usize) -> Value {
     let omitted = request.omission.omitted_groups.len();
     let factor_bytes = rank * WIDTH * 2 * 4;
     let factor_macs = rank * WIDTH * 2;
-    let block_bytes = if request.source.weight_representation == "PQ2_0" {
+    let block_bytes = if matches!(
+        request.source.weight_representation.as_str(),
+        "PQ2_0" | "Bonsai-2.5-PQ2_0"
+    ) {
         34
     } else {
         28
