@@ -513,6 +513,8 @@ pub(super) fn validate_native_identity_for_representation(
     };
     if model.placement.as_deref() != expected_placement
         || model.projection_backend.as_deref() != expected_backend
+        || (workers.placement == crate::inference::Placement::Vulkan
+            && model.supports_cognitive_controls == Some(true))
     {
         return Err(NativeIdentityError::Placement);
     }
@@ -1347,6 +1349,22 @@ mod tests {
             validate_native_identity_detailed(&vulkan_wire, false, vulkan_policy),
             Ok(())
         );
+        for supports in [false, true] {
+            let mut candidate = vulkan_model.clone();
+            candidate["supports_cognitive_controls"] = json!(supports);
+            assert_eq!(
+                validate_native_identity_detailed(
+                    &model_response(&candidate).map_err(|e| e.to_string())?,
+                    false,
+                    vulkan_policy,
+                ),
+                if supports {
+                    Err(NativeIdentityError::Placement)
+                } else {
+                    Ok(())
+                }
+            );
+        }
         for invalid_identity in [
             format!("adreno-vulkan-pq2-v1:{}", "ab".repeat(32)),
             format!("adreno-vulkan-batched-v1:{}", "AB".repeat(32)),
