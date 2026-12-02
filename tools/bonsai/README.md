@@ -369,6 +369,11 @@ Retain its exact request and source-bound build identity for independent replay;
 `captureSha256` is the producer's domain-framed packet digest before insertion
 of that field, not the capture file's SHA-256. Runtime publication, multiple
 edited sites and free-generation acceptance remain pending.
+The fitter admits the producer's `Bonsai-2.5-PQ2_0` and `Bonsai-2.5-PTQ1_0`
+labels against the same variant's locked model SHA-256. The fitted source
+preserves the producer's label for exact-source replay, and geometry charges
+the packed block width of that variant. The existing legacy labels remain
+available for historical and synthetic fitting inputs.
 The separate compensated replay uses the same `captureKind` and `omittedGroups`
 plus `patchPath` pointing to a frozen schema-2 artifact. It takes factors at this same
 site and propagates the corrected branch before residual addition; it binds
