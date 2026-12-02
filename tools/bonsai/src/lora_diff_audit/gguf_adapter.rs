@@ -544,7 +544,12 @@ impl StreamReader {
         String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 in GGUF string: {e}"))
     }
 
-    fn skip_value(&mut self, kind: u32, depth: u32) -> crate::Result<()> {
+    fn skip_value(
+        &mut self,
+        kind: u32,
+        depth: u32,
+        checkpoint: &mut impl FnMut() -> crate::Result<()>,
+    ) -> crate::Result<()> {
         if depth > 4 {
             return Err("GGUF metadata exceeds nesting bound.".into());
         }
@@ -560,8 +565,11 @@ impl StreamReader {
             9 => {
                 let elem_kind = self.read_u32()?;
                 let count = self.read_count(MAX_GGUF_ARRAY_LEN, "array")?;
-                for _ in 0..count {
-                    self.skip_value(elem_kind, depth + 1)?;
+                for index in 0..count {
+                    if index.is_multiple_of(256) {
+                        checkpoint()?;
+                    }
+                    self.skip_value(elem_kind, depth + 1, checkpoint)?;
                 }
                 return Ok(());
             }
@@ -865,7 +873,7 @@ fn parse_gguf_header(
             (k, 8) if k.starts_with("bonsai.") => {
                 provenance_meta.insert(k.to_owned(), reader.read_string()?);
             }
-            _ => reader.skip_value(kind, 0)?,
+            _ => reader.skip_value(kind, 0, checkpoint)?,
         }
     }
 
@@ -1390,6 +1398,33 @@ fn verify_lora_gguf_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_metadata_arrays_check_cancellation_during_nested_skip() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Adapter-Metadata")?;
+        let path = scratch.join("array.bin");
+        let mut array = Vec::new();
+        array.extend_from_slice(&9_u32.to_le_bytes());
+        array.extend_from_slice(&1_u64.to_le_bytes());
+        array.extend_from_slice(&0_u32.to_le_bytes());
+        array.extend_from_slice(&512_u64.to_le_bytes());
+        array.extend_from_slice(&[0; 512]);
+        fs::write(&path, &array).map_err(|error| error.to_string())?;
+        let file = File::open(&path).map_err(|error| error.to_string())?;
+        let mut reader =
+            StreamReader::new(file, array.len().try_into().map_err(|_| "Array size.")?);
+        let mut visited = 0;
+        let interrupted = reader.skip_value(9, 0, &mut || {
+            visited += 1;
+            if visited == 3 {
+                return Err("Metadata deadline expired.".into());
+            }
+            Ok(())
+        });
+        assert_eq!(interrupted.unwrap_err(), "Metadata deadline expired.");
+        assert_eq!(reader.position, 280);
+        Ok(())
+    }
 
     #[test]
     fn adapter_verification_checks_cancellation_during_factor_scan() -> crate::Result<()> {

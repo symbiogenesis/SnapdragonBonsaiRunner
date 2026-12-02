@@ -691,8 +691,9 @@ claiming prompt disjointness.
 
 Predeclare a single 900-second aggregate ceiling for that fixed workload. The
 2,032-token cap at a planning rate of 0.38 seconds per token reserves 773 seconds
-for generation, with 77 seconds for intake, startup, prefill, transport and
-sealing and 30 seconds for cleanup and retention. Admit the run only after a
+for generation. Allow 77 seconds for intake, startup, prefill, transport and
+sealing, 30 seconds for cleanup and retention, and 20 seconds for timing
+variation. Admit the run only after a
 source-bound prebuilt capture helper can enforce that window from intake through
 teardown and report resource use, power and cleanup. Supply `serverSha256`,
 `modelSha256`, `candidateAdapterSha256`, and the original owner clock fields
