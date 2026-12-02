@@ -11,7 +11,7 @@ use bonsai_artifacts::{VerifiedFile, open_locked_file, validate_external_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::identity::{Hasher, is_lower_hex, sha256};
+use crate::identity::{is_lower_hex, sha256};
 
 const MANIFEST: &str = "evidence-manifest.json";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
@@ -383,6 +383,7 @@ fn copy(
     // A fresh directory and create_new files preserve every existing backup.
     fs::create_dir(output).map_err(safe_error)?;
     hold_directories(output, &mut directory_guards)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
     for entry in &manifest.files {
         let mut parent = output.to_owned();
         let parts = entry.path.split('/').collect::<Vec<_>>();
@@ -402,9 +403,7 @@ fn copy(
             crate::bounded_input::open_locked_file_sequential(&directory.join(&entry.path))
                 .map_err(safe_error)?;
         let mut destination = create(&path)?;
-        let mut digest = Hasher::new()?;
         let mut remaining = entry.bytes;
-        let mut buffer = vec![0_u8; 64 * 1024];
         loop {
             let count = source.read(&mut buffer).map_err(safe_error)?;
             if count == 0 {
@@ -416,14 +415,14 @@ fn copy(
             destination
                 .write_all(&buffer[..count])
                 .map_err(safe_error)?;
-            digest.update(&buffer[..count])?;
         }
-        if remaining != 0 || digest.finalize_hex()? != entry.sha256 {
+        if remaining != 0 {
             return Err("Evidence copy differs from the selected identity.".into());
         }
         destination.sync_all().map_err(safe_error)?;
     }
-    // Check the payload inventory while holding its verified bytes and ancestors.
+    // Callers hold verified source files. Hash the flushed copies independently
+    // and check their inventory while holding the verified destination handles.
     // A failed payload copy never reaches the manifest write.
     let _copied = guards(output, manifest)?;
     inventory(output, manifest, false)?;
