@@ -775,9 +775,11 @@ Actions-temporary copy alone does not establish durable retention.
 
 The model-free packaged CLI rehearsal uses
 `cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
-It seals a losing receipt, moves the source capture before restore and rejects a
-same-length mutation of the restored file. Apply the
-[focused local check limits](../../docs/validation.md#focused-local-checks).
+It seals a synthetic rejected runtime-promotion packet and moves the source
+capture before restore. The packaged scorer reproduces the original verdict
+and input identities from the retrieved files. A same-length report mutation
+in the retrieved copy is rejected by both the scorer and a second restore.
+Apply the [focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text
 bonsai-tools --version

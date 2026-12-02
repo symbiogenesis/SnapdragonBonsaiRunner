@@ -74,60 +74,127 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         let source = scratch.join("source");
         let archive = scratch.join("archive");
         let restored = scratch.join("restored");
+        let run = |command: &str, option: &str, argument: &std::ffi::OsStr| {
+            Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+                .args([command, option])
+                .arg(argument)
+                .current_dir(&scratch)
+                .output()
+        };
+        let run_json = |command: &str, request: &Value| {
+            run(
+                command,
+                "--json",
+                std::ffi::OsStr::new(&request.to_string()),
+            )
+        };
+        let read_receipt = |output: Output| -> Result<Value, Box<dyn std::error::Error>> {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stderr.is_empty());
+            Ok(serde_json::from_slice(&output.stdout)?)
+        };
+        let revision = "a".repeat(40);
+        let plan = read_receipt(run_json(
+            "runtime-promotion",
+            &json!({
+                "operation": "plan", "runnerRevision": revision
+            }),
+        )?)?;
         let no_go = b"{\"passed\":false}\r\n";
+        let report_digest = hex::encode(Sha256::digest(no_go));
+        let report_path = "receipts/no-go.json";
+        let mut evidence = plan["evidenceTemplate"].clone();
+        evidence["gates"] = json!([{
+            "id": "runner-foundation", "status": "rejected", "note": "Synthetic no-go control.",
+            "report": {"file": report_path, "sha256": report_digest},
+            "execution": {"repository": "symbiogenesis/SwiftBonsai2Runner", "revision": revision,
+                "gitRef": "refs/heads/main", "runId": "1", "runAttempt": 1, "architecture": "ARM64",
+                "deviceModel": "synthetic", "selfHosted": false}
+        }]);
+        let evidence_bytes = serde_json::to_vec(&evidence)?;
+        let evidence_digest = hex::encode(Sha256::digest(&evidence_bytes));
+        let score = |directory: &std::path::Path| {
+            run_json(
+                "runtime-promotion",
+                &json!({
+                    "operation": "file-score", "runnerRevision": revision,
+                    "evidencePath": directory.join("promotion.json")
+                }),
+            )
+        };
+        fs::create_dir_all(source.join("receipts"))?;
+        fs::write(source.join(report_path), no_go)?;
+        fs::write(source.join("promotion.json"), &evidence_bytes)?;
+        let original_score = read_receipt(score(&source)?)?;
+        assert_eq!(original_score["status"], "rejected");
+        assert_eq!(original_score["promotionReady"], false);
+        assert_eq!(original_score["gateCounts"]["rejected"], 1);
+        assert_eq!(
+            original_score["evidenceManifest"]["sha256"],
+            evidence_digest
+        );
+
         let request_path = scratch.join("seal.json");
-        fs::create_dir(&source)?;
-        fs::write(source.join("no-go.json"), no_go)?;
         fs::write(
             &request_path,
             serde_json::to_vec(&json!({
                 "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
                 "credentialFreeSelectionReviewed": true,
-                "identities": {"result": "no-go", "repositoryRevision": "fixture"},
-                "files": [{"path": "no-go.json", "bytes": no_go.len(),
-                    "sha256": hex::encode(Sha256::digest(no_go))}]
+                "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
+                "files": [
+                    {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
+                    {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
+                ]
             }))?,
         )?;
-        let sealed = Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
-            .args(["evidence-archive", "--request"])
-            .arg(&request_path)
-            .current_dir(&scratch)
-            .output()?;
-        assert!(sealed.status.success(), "{:?}", sealed.stderr);
-        assert!(sealed.stderr.is_empty());
-        let receipt: Value = serde_json::from_slice(&sealed.stdout)?;
+        let receipt = read_receipt(run(
+            "evidence-archive",
+            "--request",
+            request_path.as_os_str(),
+        )?)?;
         let manifest = fs::read(archive.join("evidence-manifest.json"))?;
         let digest = hex::encode(Sha256::digest(&manifest));
         assert_eq!(receipt["manifestSha256"], digest);
         assert_eq!(receipt["integrityVerified"], true);
         assert_eq!(receipt["qualificationGranted"], false);
-        assert!(!String::from_utf8(sealed.stdout)?.contains("Bonsai-EvidenceCli-"));
+        assert!(!receipt.to_string().contains("Bonsai-EvidenceCli-"));
 
         fs::rename(&source, scratch.join("original-capture-unavailable"))?;
-        let run = |request: Value| {
-            Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
-                .args(["evidence-archive", "--json", &request.to_string()])
-                .current_dir(&scratch)
-                .output()
+        let restore = |directory: &std::path::Path, output: &std::path::Path| {
+            run_json(
+                "evidence-archive",
+                &json!({"operation": "restore", "directory": directory,
+                "manifestSha256": digest, "outputDirectory": output}),
+            )
         };
-        let restore = run(json!({"operation": "restore", "directory": archive,
-            "manifestSha256": digest, "outputDirectory": restored}))?;
-        assert!(restore.status.success(), "{:?}", restore.stderr);
-        assert!(restore.stderr.is_empty());
-        assert_eq!(serde_json::from_slice::<Value>(&restore.stdout)?, receipt);
-        assert_eq!(fs::read(restored.join("no-go.json"))?, no_go);
+        assert_eq!(read_receipt(restore(&archive, &restored)?)?, receipt);
+        assert_eq!(fs::read(restored.join("promotion.json"))?, evidence_bytes);
+        assert_eq!(fs::read(restored.join(report_path))?, no_go);
         assert_eq!(fs::read(restored.join("evidence-manifest.json"))?, manifest);
+        assert_eq!(read_receipt(score(&restored)?)?, original_score);
 
-        let verify =
-            json!({"operation": "verify", "directory": restored, "manifestSha256": digest});
-        let verified = run(verify.clone())?;
-        assert!(verified.status.success(), "{:?}", verified.stderr);
-        assert_eq!(serde_json::from_slice::<Value>(&verified.stdout)?, receipt);
-        fs::write(restored.join("no-go.json"), b"{\"passed\":true }\r\n")?;
-        let rejected = run(verify)?;
+        fs::write(restored.join(report_path), b"{\"passed\":true }\r\n")?;
+        let rejected_score = score(&restored)?;
+        assert!(!rejected_score.status.success());
+        assert!(rejected_score.stdout.is_empty());
+        assert!(String::from_utf8(rejected_score.stderr)?.contains("its digest does not match"));
+        let rejected_restore = scratch.join("rejected-restore");
+        let rejected = restore(&restored, &rejected_restore)?;
         assert!(!rejected.status.success());
         assert!(rejected.stdout.is_empty());
-        assert!(!String::from_utf8(rejected.stderr)?.contains("Bonsai-EvidenceCli-"));
+        let restore_error = String::from_utf8(rejected.stderr)?;
+        assert!(restore_error.contains("SHA-256 differs"));
+        assert!(!restore_error.contains("Bonsai-EvidenceCli-"));
+        assert!(!rejected_restore.exists());
+        let verify = json!({"operation": "verify", "directory": archive, "manifestSha256": digest});
+        assert_eq!(
+            read_receipt(run_json("evidence-archive", &verify)?)?,
+            receipt
+        );
         Ok(())
     })();
     let cleanup = fs::remove_dir_all(scratch);

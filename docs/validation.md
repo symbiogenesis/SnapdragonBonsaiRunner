@@ -788,6 +788,10 @@ and independent replay under the [CPU comparison contract](cpu-kernels.md#curren
    rejection behavior and retain the exact evaluator identity, checked input
    identities, replay and rejection verdicts, and any missing observations.
 
+The [packaged CLI rehearsal](../tools/bonsai/README.md#evidence-archive) exercises
+these file paths with a synthetic rejected promotion packet and a changed report.
+The real-packet rehearsal requires the original evidence and its retained evaluator.
+
 ## Promotion criteria
 
 Native Bonsai 2.5 is the owner-directed development default. A1, B25-1 and
