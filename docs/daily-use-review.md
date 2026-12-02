@@ -65,10 +65,20 @@ runner account's `%LOCALAPPDATA%\SnapdragonBonsai`, or set `BONSAI_NATIVE_DATA`
 to the admitted external data directory in the ephemeral runner's environment.
 The broker verifies installed files through its normal launch path.
 
-The original UTC and monotonic clocks start before package intake. Any earlier
-owner-managed bootstrap allowance can only shorten that budget. Retain its
-pre-setup and post-retention power observations separately from the native case
-receipts. An unavailable pre-bootstrap observation stays unknown.
+The original UTC and monotonic clocks start before setup and package intake.
+The job summary retains AC and available charge before setup and after the
+upload and cleanup steps. These PowerShell observations leave Energy Saver
+unknown. Native receipts retain their independent observations. The entire job,
+including uploads, scratch cleanup and the final power observation, shares the
+selected job cap. A cancelled job may leave the final observation unknown.
+Successful upload and cleanup remove the trial scratch. Failed or interrupted
+jobs can leave scratch for the owner to inspect after confirming teardown.
+
+If ephemeral runner registration, startup or exit adds owner-device work
+outside the job, include it in the original owner allowance and separately
+record power before that setup and after runner exit. An inherited owner
+allowance can only shorten the native case. An unavailable observation stays
+unknown.
 
 The `bonsai25-pq2-no-adapter-row4` case uses three contained owners. The first
 authenticates, streams supplied history and stops. The second streams until

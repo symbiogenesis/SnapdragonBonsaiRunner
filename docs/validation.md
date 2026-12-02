@@ -56,7 +56,8 @@ Foundation's manual owner opt-in selects only the standalone PQ2 case and
 assigns it to the ephemeral Windows ARM64 runner registered for that run.
 The job shares the non-cancelling Snapdragon device group. It uses the
 same-run attempt's hosted package and retains selected acceptance receipts and
-sanitized diagnostics under their separate artifact names.
+sanitized diagnostics under their separate artifact names. The job cap also
+covers uploads, scratch cleanup and its final AC and charge observation.
 
 Freeze one original UTC and monotonic clock before checkout and intake, charge
 the larger elapsed cost and apply an inherited shorter allowance. Preserve
