@@ -1,7 +1,7 @@
 //! File-by-file immutable source ZIP inventories; inspected bytes never execute.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ffi::OsString,
     fs::File,
     io::{Read as _, Seek},
@@ -58,17 +58,20 @@ fn inventory<R: std::io::Read + Seek>(reader: R, pin: &Pin) -> Result<serde_json
     if archive.is_empty() || archive.len() > MAX_ENTRIES || archive.offset() != 0 {
         return Err("Native source archive has invalid entry count or a prepended payload.".into());
     }
+    // The ZIP index coalesces exact duplicate central names before iteration.
+    if archive.has_duplicate_names() {
+        return Err("Native source archive has duplicate central directory entries.".into());
+    }
     let prefix = format!("{}/", pin.archive_root);
     let mut entries = BTreeMap::new();
-    let mut directories = BTreeSet::new();
-    let mut folded = BTreeSet::new();
+    let mut paths = BTreeMap::new();
     let mut total = 0_u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         let raw = entry.name().map_err(|error| error.to_string())?;
         let name = raw.strip_suffix('/').unwrap_or(&raw);
+        let directory = entry.is_dir();
         if !portable_path(name)
-            || !folded.insert(name.to_ascii_lowercase())
             || entry.is_symlink()
             || entry.encrypted()
             || !matches!(
@@ -77,18 +80,26 @@ fn inventory<R: std::io::Read + Seek>(reader: R, pin: &Pin) -> Result<serde_json
             )
             || entry.unix_mode().is_some_and(|mode| {
                 let kind = mode & 0o170_000;
-                kind != 0 && kind != if entry.is_dir() { 0o040_000 } else { 0o100_000 }
+                kind != 0 && kind != if directory { 0o040_000 } else { 0o100_000 }
             })
         {
             return Err(
                 "Native source archive has an unsafe, aliased or unsupported entry.".into(),
             );
         }
-        if entry.is_dir() {
+        // Sort each path beside its descendants, even when a sibling shares
+        // its name prefix. Keep one index entry per member.
+        let terminated = format!("{name}/");
+        if paths
+            .insert(terminated.to_ascii_lowercase(), (terminated, directory))
+            .is_some()
+        {
+            return Err("Native source archive has aliased entry names.".into());
+        }
+        if directory {
             if (name != pin.archive_root && !name.starts_with(&prefix)) || entry.size() != 0 {
                 return Err("Native source archive has an unexpected directory.".into());
             }
-            directories.insert(name.to_ascii_lowercase());
             continue;
         }
         let relative = name
@@ -129,18 +140,24 @@ fn inventory<R: std::io::Read + Seek>(reader: R, pin: &Pin) -> Result<serde_json
     if entries.is_empty() {
         return Err("Native source archive contains no source files.".into());
     }
-    let files: BTreeSet<_> = entries
-        .keys()
-        .map(|name| format!("{prefix}{name}").to_ascii_lowercase())
-        .collect();
-    // Include implicit directories when detecting file/directory collisions.
-    for name in files.iter().chain(&directories) {
-        let mut ancestor = name.as_str();
-        while let Some((parent, _)) = ancestor.rsplit_once('/') {
-            if files.contains(parent) {
-                return Err("Native source archive has a file/directory collision.".into());
-            }
-            ancestor = parent;
+    for ((left_key, (left, left_dir)), (right_key, (right, _))) in
+        paths.iter().zip(paths.iter().skip(1))
+    {
+        if !*left_dir && right_key.starts_with(left_key) {
+            return Err("Native source archive has a file/directory collision.".into());
+        }
+        // Adjacent members with a shared parent cover both explicit and
+        // implicit directories. The keys and original names are ASCII.
+        let parent_len = left_key
+            .bytes()
+            .zip(right_key.bytes())
+            .take_while(|(left, right)| left == right)
+            .enumerate()
+            .filter_map(|(index, (byte, _))| (byte == b'/').then_some(index + 1))
+            .last()
+            .unwrap_or(0);
+        if left[..parent_len] != right[..parent_len] {
+            return Err("Native source archive has aliased directory names.".into());
         }
     }
     Ok(serde_json::json!({

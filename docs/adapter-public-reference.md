@@ -83,8 +83,10 @@ raw configuration/header, exact all-48 inventory and source tensor descriptors,
 every retained A file and all 129 B factors. Its separate GGUF reader and scalar
 comparison loop check every reported metric under the unchanged bounds. Valid
 losing results remain losing results. A missing complete result cannot pass.
-The receipt hashes the exact report bytes the auditor checked. The historical
-hosted workflow retained this replay after a complete match or disagreement.
+The receipt hashes the exact report and toolchain bytes the auditor checked.
+An independently retained digest can pin either input before parsing. The
+historical hosted workflow retained this replay after a complete match or
+disagreement.
 
 The hosted producer keeps its original forty-minute aggregate allowance,
 HTTP-200-only fresh intake and thirty-second transfer idle bound. It holds the
@@ -114,11 +116,13 @@ locks and payload identities still need to match. Require the retained source bu
 line endings:
 
 ```text
-pwsh -NoLogo -NoProfile -File tools/native-reference/audit_public_reference.ps1 -EvidenceDirectory ABSOLUTE_RETAINED_DIRECTORY -Adapter VERIFIED_APPROVED_ADAPTER -Direction VERIFIED_PUBLIC_DIRECTION -ExpectedSourceRevision FULL_REVISION -ExpectedRunId RUN_ID -ExpectedRunAttempt ATTEMPT
+pwsh -NoLogo -NoProfile -File tools/native-reference/audit_public_reference.ps1 -EvidenceDirectory ABSOLUTE_RETAINED_DIRECTORY -Adapter VERIFIED_APPROVED_ADAPTER -Direction VERIFIED_PUBLIC_DIRECTION -ExpectedSourceRevision FULL_REVISION -ExpectedRunId RUN_ID -ExpectedRunAttempt ATTEMPT -ExpectedReportSha256 RETAINED_REPORT_DIGEST -ExpectedToolchainSha256 RETAINED_TOOLCHAIN_DIGEST
 ```
 
-Select the expected producer from separately authenticated artifact records;
-copying those fields from an untrusted report does not authenticate the producer.
+Select the producer and digests from separately authenticated artifact records.
+The receipt records successful comparisons as `reportPinVerified` and
+`toolchainPinVerified`. The pin parameters are optional for historical packets
+that lack a separately retained digest.
 The replay does not reopen the public model pack or independently reproduce the
 matrix reconstruction. Input tensor and candidate-matrix digests remain
 declarations tied to that separately reviewed producer. Automatic scalar replay
