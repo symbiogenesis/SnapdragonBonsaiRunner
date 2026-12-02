@@ -204,6 +204,8 @@ enum Request {
         runner_revision: String,
         #[serde(rename = "evidencePath")]
         evidence_path: PathBuf,
+        #[serde(rename = "evidenceSha256")]
+        evidence_sha256: Option<String>,
         #[serde(rename = "nativeRowWorkers", default = "default_row_workers")]
         native_row_workers: u8,
         #[serde(rename = "serviceHarnessRevision")]
@@ -750,6 +752,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Request::FileScore {
             runner_revision,
             evidence_path,
+            evidence_sha256,
             native_row_workers,
             service_harness_revision,
             weight_representation,
@@ -761,7 +764,13 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 weight_representation,
             )?;
             let manifest = read(&evidence_path, MANIFEST_LIMIT)?;
-            let value = serde_json::from_slice(&manifest).map_err(|error| error.to_string())?;
+            let digest = sha256(&manifest);
+            require(
+                !digest.is_empty() && evidence_sha256.is_none_or(|expected| expected == digest),
+                "Promotion manifest differs from its independently retained SHA-256.",
+            )?;
+            let value = crate::strict_json::decode(crate::bounded_input::strip_utf8_bom(&manifest))
+                .map_err(|error| crate::cli::bounded_json_error(&error))?;
             let mut result = score(
                 value,
                 &policy,
@@ -770,7 +779,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
                     .ok_or("Promotion evidence needs an external parent directory.")?,
             )?;
             result["evidenceManifest"] = json!({
-                "bytes": manifest.len(), "sha256": sha256(&manifest),
+                "bytes": manifest.len(), "sha256": digest,
                 "digestScope": "Exact input file bytes before JSON parsing; not a canonical JSON digest."
             });
             Ok(result)

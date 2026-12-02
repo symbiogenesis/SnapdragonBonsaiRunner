@@ -877,8 +877,10 @@ The model-free packaged CLI rehearsal uses
 `cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
 It seals a synthetic rejected runtime-promotion packet and moves the source
 capture before restore. The packaged scorer reproduces the original verdict
-and input identities from the retrieved files. A same-length report mutation
-in the retrieved copy is rejected by both the scorer and a second restore.
+and input identities from the retrieved files using the independent manifest
+digest. Removing the original manifest's UTF-8 BOM changes its digest and
+causes a pinned score to reject. A same-length report mutation in the retrieved
+copy is rejected by both the scorer and a second restore.
 Apply the [focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text

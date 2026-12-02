@@ -829,26 +829,46 @@ fn reviewed_pass_requires_report_device_main_and_human_identity() -> crate::Resu
 
 fn assert_file_score_input_identity(manifest: &Path, input: &Value) -> crate::Result<()> {
     let bytes = serde_json::to_vec(input).map_err(|error| error.to_string())?;
-    let score_file = || {
+    let digest = sha256(&bytes);
+    let score_file = |expected: Option<&str>| {
         run(
             json!({"operation": "file-score", "runnerRevision": "a".repeat(40),
-            "evidencePath": manifest}),
+            "evidencePath": manifest, "evidenceSha256": expected}),
         )
     };
-    let scored = score_file()?;
+    let scored = score_file(Some(&digest))?;
     assert_eq!(scored["promotionReady"], true);
-    assert_eq!(scored["evidenceManifest"]["sha256"], sha256(&bytes));
+    assert_eq!(scored["evidenceManifest"]["sha256"], digest);
     assert_eq!(scored["evidenceManifest"]["bytes"], bytes.len());
     assert_eq!(scored["gates"][0]["reportFile"], "report.json");
     // Equivalent JSON with different exact bytes must identify a different input.
     let mut spaced = bytes;
     spaced.push(b'\n');
     std::fs::write(manifest, &spaced).map_err(|error| error.to_string())?;
-    let rescored = score_file()?;
+    assert_eq!(
+        score_file(Some(&digest)).err().as_deref(),
+        Some("Promotion manifest differs from its independently retained SHA-256.")
+    );
+    let rescored = score_file(None)?;
     assert_eq!(rescored["gates"], scored["gates"]);
     assert_eq!(rescored["promotionReady"], true);
     assert_eq!(rescored["evidenceManifest"]["sha256"], sha256(&spaced));
     assert_eq!(rescored["evidenceManifest"]["bytes"], spaced.len());
     assert_ne!(rescored["evidenceManifest"], scored["evidenceManifest"]);
+
+    let mut prefixed = b"\xef\xbb\xbf".to_vec();
+    prefixed.extend_from_slice(&spaced);
+    std::fs::write(manifest, &prefixed).map_err(|error| error.to_string())?;
+    let prefixed_digest = sha256(&prefixed);
+    assert!(score_file(Some(&sha256(&spaced))).is_err());
+    let rescored = score_file(Some(&prefixed_digest))?;
+    assert_eq!(rescored["gates"], scored["gates"]);
+    assert_eq!(rescored["evidenceManifest"]["sha256"], prefixed_digest);
+    assert_eq!(rescored["evidenceManifest"]["bytes"], prefixed.len());
+
+    // A correct digest must not allow ambiguous keys to disappear during JSON projection.
+    let ambiguous = [&spaced[..1], b"\"schemaVersion\":1,", &spaced[1..]].concat();
+    std::fs::write(manifest, &ambiguous).map_err(|error| error.to_string())?;
+    assert!(score_file(Some(&sha256(&ambiguous))).is_err());
     Ok(())
 }
