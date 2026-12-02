@@ -924,9 +924,10 @@ derivation and held-out evidence.
   zero false rejections on held-out benign prompts. Use source-bound historical
   tooling and retain the identities required for replay.
 - [ ] **Shrink the DaisyRose LoRA by pruning weight edits that add no value.**
-  Use measured site sensitivity to propose one reduction against the locked
-  parent, preserve unmeasured sites and verify the smaller artifact preserves
-  the parent's capability gains. Follow the
+  Measure site sensitivity on diagnostic prompts and use it to propose one
+  reduction against the locked parent. Preserve unmeasured sites, require
+  reductions in factor payload and GGUF bytes, and verify the candidate
+  preserves the parent's capability gains. Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Review held-out writing across genres and formats for prose quality and
@@ -944,8 +945,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 
 - [ ] **DR-G2 — Independently review active PQ2 + DaisyRose.** Use the
   [sealed X2 Bonsai 2.5 screen](docs/evidence/bonsai-2-5-x2-vet.md) for independent
-  human review if the retained capture, responses, packet and key verify.
-  Reblind with a fresh private salt before sharing the packet. Preserve the
+  human review if an authenticated archive supplies the capture, responses,
+  packet and key missing from local staging. Verify all four independent pins
+  in the reblinding request and use a fresh private salt. Preserve the
   losing creative screen and the original runtime identity of both screens.
   If the replay inputs cannot be recovered, plan a new bounded capture with
   exact base, adapter and runtime hashes, disjoint prompts, scale `0.0`/`1.0`,
@@ -954,7 +956,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
-  edit to its parent factors, basis, rank, targets, gain and digest. Keep
+  edit to its parent factors, basis, rank, targets, gain and digest. For an
+  activation-guided edit, pin the parent and preserve untouched factors. Keep
   fit/held-out prompts disjoint, then re-verify and score the selected edit.
 - [ ] **DR-C1 — Qualify multi-rank execution on active profiles.** Bind the
   exact active PQ2 writer basis and A-factor transforms to the 128 selected
@@ -964,17 +967,19 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   supported fallback. Qualify Adreno and composite separately and include
   adapter bytes and scheduler/scratch costs. Use the
   [fixed CPU replay](tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
-  for the absent, loaded-zero and configured control from an authenticated capture.
-  Bind the replay to the independently pinned owner receipt and its three Job
-  receipts.
+  for the absent, loaded-zero and configured controls. Compare fixed-step
+  scalar- and NEON-requested logits from separate same-checker captures.
+  Bind each replay to the independently pinned owner receipt and its three
+  Job receipts, and verify effective backend use separately.
   Obtain the current source-bound checker package through owner-operated hosted
   preparation before an actual-model capture.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
   base-SHA match, local verified attachment, disable/scale, missing/corrupt
   adapter recovery, clean-install base behavior and independent X1/X2
   throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes,
-  recovery from a corrupt downloaded cache and the clean-install lifecycle
-  before considering automatic download. Follow the
+  rejection of inconsistent GGUF metadata before cache replacement, recovery
+  from a corrupt downloaded cache and the clean-install lifecycle before
+  considering automatic download. Follow the
   [packaged qualification cases](docs/daisyrose-composition.md#packaged-dr-c2-qualification).
 - [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
   authenticated licensed factors, compatible writer basis and the NPU-friendly

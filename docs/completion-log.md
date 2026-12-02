@@ -5,6 +5,36 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Added DR-G2 reblinding with independent SHA-256 pins for the capture,
+  responses, original packet and original key. The historical X2 replay
+  files were absent from the documented local staging. Independent review
+  remains open. [Review and replacement capture](daisyrose-composition.md#active-pq2-review-and-replacement-capture)
+- Added DR-C1 fixed-step logit comparison for paired scalar- and
+  NEON-requested CPU captures, with independent owner receipt pins and
+  per-arm numerical verdicts. Current-model captures, effective execution,
+  writer basis, rollback and accelerators remain open.
+  [CPU replay](../tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
+- Moved DR-C2 digest and GGUF metadata validation onto the same locked file
+  handle before cache replacement. The repair control rejects a hash-matching
+  partial whose target count disagrees with the lock and preserves both
+  files for recovery. Immutable hosting and X1/X2 packaged acceptance remain
+  open. [Packaged qualification](daisyrose-composition.md#packaged-dr-c2-qualification)
+- Added parent-pinned activation edits that preserve untouched targets and
+  a pruning gate that requires smaller factor payload and GGUF file size.
+  A measured candidate and disjoint quality verdict remain open.
+  [DaisyRose edits](daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline)
+
+The DaisyRose fan-out at `804b5675` passed the owned-language guard and all
+eight selected `bonsai-tools` library cases with offline
+`bonsai-ci rust-check` on `nightly-2026-11-29` Windows ARM64 Release.
+The exact cases covered sealed reblinding, authenticated CPU comparison,
+candidate provisioning and corrupt-cache recovery, parent-pinned folding
+and ridge realignment, and two rank-allocation controls. The command exited
+0 with no skipped cases. The workload took 42.15 seconds against a
+240-second estimate and a 300-second allowance. AC was connected at 60%
+with Energy Saver off at both aggregate and fixture-group endpoints.
+Scratch was removed. The workload used synthetic fixtures.
+
 - Prepared P3's held, source-bound PTQ1 broker case and explicit PQ2 recovery.
   The case checks typed context rejection, disconnect cleanup, fresh PTQ1
   replay, PQ2 recovery and both locked GGUF digests after teardown. Foundation's
