@@ -80,7 +80,8 @@ and runtimes remain separate downloads; computation settings are unchanged.
 
 ZIP deflate compresses new payloads. Inspection/extraction also accept retained
 stored entries, with the same fixed inventory, expanded-byte limits and SHA-256
-checks. Bundle construction and extraction check startup cancellation between
+checks. Duplicate ZIP central directory entries are rejected before extraction.
+Bundle construction and extraction check startup cancellation between
 bounded payload chunks and before publishing. The Windows `chat-bundle` command
 retains the caller's process identity so it can observe caller exit at those
 checkpoints. Use GUI-subsystem

@@ -50,6 +50,9 @@ fn archive(executable: &Path) -> crate::Result<(ZipArchive<File>, String)> {
         .filter(|digest| crate::identity::is_lower_hex(digest, 64))
         .ok_or("Invalid bundle identity.")?
         .to_owned();
+    if archive.has_duplicate_names() {
+        return Err("Duplicate bundled package central directory entries.".into());
+    }
     if archive.len() != FILES.len() + 1 {
         return Err("Unexpected bundled package inventory.".into());
     }
@@ -897,6 +900,45 @@ mod tests {
             .is_err()
         );
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn zip_bundle_rejects_duplicate_central_directory_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, directory, digest) = fixture()?;
+        let _root_guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let executable = root.join("application.exe");
+        let mut output = create_file(&executable)?;
+        output.write_all(&fs::read(directory.join("bin/bonsai-tools.exe"))?)?;
+        let mut writer = ZipWriter::new(output);
+        writer.set_comment(format!("{LAUNCHER_PROTOCOL}:{digest}"))?;
+        for name in FILES.iter().copied().chain(["package.json"]) {
+            writer.start_file(name, SimpleFileOptions::default())?;
+            writer.write_all(&fs::read(directory.join(name))?)?;
+        }
+        let extra = "NOTlCE";
+        writer.start_file(extra, SimpleFileOptions::default())?;
+        writer.write_all(&fs::read(directory.join("NOTICE"))?)?;
+        drop(writer.finish()?);
+
+        let mut bytes = fs::read(&executable)?;
+        // The ZIP index has the expected unique-name count after coalescing.
+        let central_name = bytes
+            .windows(extra.len())
+            .rposition(|name| name == extra.as_bytes())
+            .ok_or("Missing fixture central directory name.")?;
+        bytes[central_name..central_name + extra.len()].copy_from_slice(b"NOTICE");
+        let fixture_archive = ZipArchive::new(std::io::Cursor::new(&bytes))?;
+        assert!(fixture_archive.has_duplicate_names());
+        assert_eq!(fixture_archive.len(), FILES.len() + 1);
+        fs::write(&executable, bytes)?;
+
+        let expected = "Duplicate bundled package central directory entries.";
+        let installation = root.join("rejected-installation");
+        assert_eq!(inspect(&executable), Err(expected.into()));
+        assert_eq!(extract(&executable, &installation), Err(expected.into()));
+        assert!(!installation.exists());
         Ok(())
     }
 
