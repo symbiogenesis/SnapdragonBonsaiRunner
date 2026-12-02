@@ -5,6 +5,13 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Regenerating an evicted multimodal prompt reuses its exact formatted text and ordered images, including video keyframes and image-only turns.
+- Broker startup uses one readiness deadline across memory recovery attempts.
+- Broker model readiness rejects duplicate `data` fields, including equivalent escaped names.
+- Swift/Orca and PTQ1 file scorers bind original evidence and review bytes, including BOMs, to independent SHA-256 pins.
+- Publication metadata retries recheck shared server cooldown within the existing retry allowance.
+- The packaged bundle command tracks its caller's lifetime so payload copy checkpoints can observe caller exit.
+- Portable bundle inspection and extraction reject duplicate ZIP central directory entries before inventory admission.
 - Closed screening audit `#1` and retained Prism's `ClampedL2` `Q8_0` clipping and scale reference. [Quantized KV](quantized-kv.md#qualification-contract)
 - Closed DaisyRose BF16 task-vector extraction after rank 32 captured 14.26% of probe energy, below the 50% gate. [Task-vector audit](evidence/daisyrose-task-vector-audit.md)
 - Closed Swifting LoRA transfer after the tested candidates failed to improve overthinking on Bonsai 2.5 PQ2. [X2 vet](evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)

@@ -119,15 +119,16 @@ commands and evidence required to close them.
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
-  stored/deflated package compatibility, malformed compression and expansion limits
-  on the released executable.
+  stored/deflated package compatibility, duplicate ZIP entries, malformed compression
+  and expansion limits on the released executable.
   Qualify direct publication of a verified bundle extraction stage, final-path
   verification, launcher-prefix identity on cache reuse, concurrent extraction,
   competing publication to one output file and tampered-version rejection.
   Verify cancellation during payload copying and cleanup of the unpublished
-  stage in the released builder and launcher. Cover cancelled bundle activation
-  after final-path verification, preserving the previous selection and allowing
-  a later retry.
+  stage in the released builder and launcher, including caller-lifetime admission
+  at the packaged builder entry point. Cover cancelled bundle activation after
+  final-path verification, preserving the previous selection and allowing a later
+  retry.
   Measure cold bundle launch to first frame on X1.
   Verify no separately installed VC runtime or TTS inference DLL is required.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
@@ -155,9 +156,9 @@ commands and evidence required to close them.
   establish no measured binary-size, latency or throughput improvement.
 - [ ] Qualify automatic startup/15-minute release discovery, conditional metadata
   requests, compression, server-directed backoff and manual checks. Verify
-  concurrent responses preserve an active server cooldown and both cache locks
-  share the same wait allowance. Cover paginated
-  numeric/prerelease selection, incomplete/no-release/network failures, changed
+  concurrent responses preserve an active server cooldown, metadata retries honor a
+  peer's recorded cooldown and both cache locks share the same wait allowance.
+  Cover paginated numeric/prerelease selection, incomplete/no-release/network failures, changed
   publication and tampered staging/original bytes. Verify compact Settings with
   one action per update state, background download and a nonmodal restart nudge
   that preserves typing and generation. Qualify one shared confirmation only after
@@ -184,8 +185,9 @@ commands and evidence required to close them.
   model/broker shutdown, descendant teardown, empty Jobs, released listeners and
   fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
   and one shared absolute deadline in their owning controls. Cover pipe readiness
-  at expiry and its revocation after worker output closes. Verify inherited
-  owner admission against the larger UTC/monotonic elapsed cost, including
+  at expiry, memory retries within the original readiness deadline, duplicate
+  readiness `data` rejection and revocation after worker output closes. Verify
+  inherited owner admission against the larger UTC/monotonic elapsed cost, including
   fractional expiry and a shorter inherited allowance. Qualify UI Stop/Retry
   and the [verified DaisyRose broker case](docs/validation.md#verified-daisyrose-broker-service)
   separately. Qualify the recovery options under B25-1.
@@ -299,8 +301,8 @@ commands and evidence required to close them.
   completion races, eviction and capacity limits. Include visible Retry response,
   same-card unanswered retries, preserved composer/cursor, interrupted-answer
   branches and explicit Reload model without automatic resend.
-  Preserve exact image inputs when regenerating an answer after its visible
-  prompt is evicted. The current committed-history fallback omits those images.
+  Exercise exact multimodal regeneration after the visible prompt is evicted,
+  including image-only and video-keyframe inputs, vision gating and Stop recovery.
 - [ ] Qualify composer context estimates/rings and pending states through draft,
   reasoning, branch and recovery changes; preserve Extra effort first-pass scope,
   reply settings, Start fresh and authoritative broker rejection.
@@ -484,9 +486,10 @@ commands and evidence required to close them.
   [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
   producing revision and exact retained evaluator. Verify a complete real packet
   and rejection of changed inputs. Qualify the scorers' exact parsed-byte digest
-  binding and BOM-bearing admission with the original packet, including the
-  independent runtime-promotion manifest pin. Preserve the current-source X1/X2
-  comparison and its independent replay controls.
+  binding and BOM-bearing admission with the original packet, including independent
+  pins for Swift/Orca and PTQ1 evidence and human reviews and the runtime-promotion
+  manifest. Preserve the current-source X1/X2 comparison and its independent replay
+  controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
