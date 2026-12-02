@@ -701,8 +701,12 @@ impl State {
         self.setup.speech_error = Some(error.to_string());
         self.alerts
             .clear_dismissed(error_ui::AlertKind::SpeechSetup);
-        "Speech setup could not finish. Text chat is still available. Select Retry speech setup."
-            .clone_into(&mut self.speech_status);
+        let guidance = if self.setup.speech_cleanup_known() {
+            "Speech setup could not finish. Text chat is still available. Select Retry speech setup."
+        } else {
+            "Speech setup could not confirm that its processes stopped. Text chat is still available. Close Swift before trying speech setup again."
+        };
+        guidance.clone_into(&mut self.speech_status);
         Self::record_into(
             &mut self.diagnostics,
             &mut self.diagnostics_revision,
@@ -2900,6 +2904,7 @@ impl State {
     fn can_install_update(&self) -> bool {
         self.startup.is_none()
             && self.startup_request.is_none()
+            && self.setup.speech_cleanup_known()
             && (matches!(
                 self.model,
                 ModelLifecycle::Ready | ModelLifecycle::Stopped | ModelLifecycle::Retryable
@@ -2910,7 +2915,7 @@ impl State {
         if self.can_install_update() {
             return updates::InstallReadiness::Ready;
         }
-        if self.model == ModelLifecycle::Unavailable {
+        if self.model == ModelLifecycle::Unavailable || !self.setup.speech_cleanup_known() {
             updates::InstallReadiness::Blocked
         } else {
             updates::InstallReadiness::Waiting
@@ -2988,11 +2993,12 @@ impl State {
         if updates.closing() {
             return updates.installing();
         }
-        // Preparation and unknown model ownership retain ordinary shutdown.
+        // Preparation and unknown worker ownership retain ordinary shutdown.
         // A live response can stop through the same acknowledged model teardown
         // as explicit installation, preserving its usable partial reply.
         let can_stop = self.startup.is_none()
             && self.startup_request.is_none()
+            && self.setup.speech_cleanup_known()
             && (matches!(
                 self.model,
                 ModelLifecycle::Ready
@@ -3021,7 +3027,9 @@ impl State {
             return;
         };
         updates.set_repaint_ctx(ctx);
-        if self.model.can_reload() || setup_stopped {
+        if !self.setup.speech_cleanup_known() {
+            updates.finish_stop(false);
+        } else if self.model.can_reload() || setup_stopped {
             updates.finish_stop(true);
         } else if self.model == ModelLifecycle::Unavailable {
             updates.finish_stop(false);

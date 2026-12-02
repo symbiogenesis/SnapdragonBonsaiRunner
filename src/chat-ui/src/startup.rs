@@ -25,6 +25,30 @@ pub(crate) use progress::{Activity as SetupActivity, Kind as SetupKind, Status a
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
 const OUTPUT_EXCEEDED: &str = "Native startup output exceeded its bound.";
+pub(crate) const CLEANUP_UNCONFIRMED: &str = "Setup process cleanup could not be confirmed.";
+
+#[derive(Debug)]
+struct UnconfirmedCleanup(io::Error);
+
+impl std::fmt::Display for UnconfirmedCleanup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{CLEANUP_UNCONFIRMED} Close Swift before trying again. {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnconfirmedCleanup {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+fn unconfirmed_cleanup(error: io::Error) -> io::Error {
+    io::Error::other(UnconfirmedCleanup(error))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preparation {
@@ -321,10 +345,7 @@ fn execute(
         stage == "speech",
         Some((request, progress)),
     );
-    // The original request remains the replay input; stage requests are scratch.
-    let cleanup = fs::remove_file(path);
-    let output = output?;
-    cleanup?;
+    let output = finish_request(&path, output)?;
     let config = if request.prepared_output {
         prepared_configuration(&output)?
     } else {
@@ -336,6 +357,23 @@ fn execute(
         ));
     }
     Ok(config)
+}
+
+fn finish_request(path: &Path, output: io::Result<String>) -> io::Result<String> {
+    // Keep the stage request available to any child whose exit is unknown.
+    // After confirmed teardown only the original request is a replay input.
+    let cleanup = if output.as_ref().is_err_and(|error| {
+        error
+            .get_ref()
+            .is_some_and(|source| source.is::<UnconfirmedCleanup>())
+    }) {
+        Ok(())
+    } else {
+        fs::remove_file(path)
+    };
+    let output = output?;
+    cleanup?;
+    Ok(output)
 }
 
 fn capture(
@@ -352,7 +390,14 @@ fn capture(
     // Speech setup can compile native libraries while Swift verifies/loads.
     // Lower its complete owned Job's CPU priority so compiler descendants also
     // yield to model startup and text requests on smaller Snapdragon systems.
-    let child = tool_capture::start(spec, background, cancelled, cancellation)?;
+    let child =
+        tool_capture::start(spec, background, cancelled, cancellation).map_err(|error| {
+            if bonsai_windows_process::process_start_cleanup_unconfirmed(&error) {
+                unconfirmed_cleanup(error)
+            } else {
+                error
+            }
+        })?;
     let started = Instant::now();
     let mut observed = Instant::now();
     let outcome = tool_capture::poll(
@@ -398,11 +443,7 @@ fn finish_capture(
     // Every ordinary return reaches this one explicit cleanup attempt. Tool
     // ownership still closes the kill-on-close Job during unwinding; a Drop
     // wrapper must not grant another timeout after this allowance was spent.
-    stop().map_err(|error| {
-        io::Error::other(format!(
-            "Setup process cleanup could not be confirmed. Close Swift before trying again. {error}"
-        ))
-    })?;
+    stop().map_err(unconfirmed_cleanup)?;
     outcome
 }
 
@@ -594,8 +635,8 @@ impl Session {
         match self.incoming.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other(
-                "Setup process cleanup could not be confirmed. The preparation worker stopped unexpectedly. Close Swift before trying again.",
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(unconfirmed_cleanup(
+                io::Error::other("The preparation worker stopped unexpectedly."),
             ))),
         }
     }
@@ -854,6 +895,34 @@ mod tests {
         ));
         fs::create_dir(&directory)?;
         Ok(directory)
+    }
+
+    #[test]
+    fn stage_request_remains_available_only_when_setup_cleanup_is_unconfirmed() -> io::Result<()> {
+        let directory = scratch("request-cleanup")?;
+        let path = directory.join("chat-prepare-speech.json");
+        fs::write(&path, b"stage request")?;
+        let error = unconfirmed_cleanup(io::Error::other("Fixture worker"));
+        assert!(
+            finish_request(&path, Err(error))
+                .is_err_and(|error| error.to_string().contains(CLEANUP_UNCONFIRMED))
+        );
+        assert_eq!(fs::read(&path)?, b"stage request");
+
+        let error = io::Error::new(io::ErrorKind::Interrupted, "Fixture cancellation");
+        assert!(
+            finish_request(&path, Err(error))
+                .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+        );
+        assert!(!path.try_exists()?);
+
+        fs::write(&path, b"stage request")?;
+        assert_eq!(
+            finish_request(&path, Ok("stage reply".into()))?,
+            "stage reply"
+        );
+        assert!(!path.try_exists()?);
+        fs::remove_dir(directory)
     }
 
     #[test]

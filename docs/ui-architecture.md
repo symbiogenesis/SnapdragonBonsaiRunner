@@ -86,6 +86,10 @@ the established argument response. Both responses use the same native runtime,
 path and service admission before the UI starts work.
 Each preparation process receives one ten-second cleanup allowance. A failed
 explicit cleanup cannot restart that wait when its process owner is dropped.
+When a failed start or stop leaves preparation-process exit unconfirmed, Swift
+retains the stage request and requires a fresh app launch before retrying that
+setup. Unconfirmed speech setup cleanup leaves text chat available while
+blocking application replacement, including a deferred update on close.
 Speech artifact preparation uses at most two concurrent workers, preserves exact
 verification and partial-download ownership, and cancels peers on failure.
 The complete speech preparation Job, including compiler descendants, runs at

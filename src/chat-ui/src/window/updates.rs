@@ -1645,6 +1645,12 @@ mod tests {
         state.model = super::super::ModelLifecycle::Unavailable;
         assert!(!state.prepare_update_on_close());
         state.model = super::super::ModelLifecycle::Ready;
+        state.fail_speech_preparation(&io::Error::other(crate::startup::CLEANUP_UNCONFIRMED));
+        assert_eq!(state.update_install_readiness(), InstallReadiness::Blocked);
+        assert!(!state.prepare_update_on_close());
+        assert!(state.speech_status.contains("Close Swift"));
+        state.fail_speech_preparation(&io::Error::other("Speech download failed after teardown"));
+        assert_eq!(state.update_install_readiness(), InstallReadiness::Ready);
         let updates = state
             .updates
             .as_mut()

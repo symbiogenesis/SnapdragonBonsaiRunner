@@ -15,7 +15,13 @@ pub(super) struct Setup {
 }
 
 fn cleanup_known(error: &str) -> bool {
-    !error.contains("Setup process cleanup could not be confirmed.")
+    !error.contains(crate::startup::CLEANUP_UNCONFIRMED)
+}
+
+impl Setup {
+    pub(super) fn speech_cleanup_known(&self) -> bool {
+        self.speech_error.as_deref().is_none_or(cleanup_known)
+    }
 }
 
 fn preparation_title(progress: Option<&SetupStatus>, pausing: bool) -> &'static str {
@@ -164,11 +170,8 @@ impl State {
                 .updates
                 .as_ref()
                 .is_some_and(super::updates::Updates::installing)
-            && self
-                .setup
-                .speech_error
-                .as_deref()
-                .is_some_and(cleanup_known)
+            && self.setup.speech_error.is_some()
+            && self.setup.speech_cleanup_known()
             && self.setup.request.is_some()
             && self.setup.broker.is_some()
     }
