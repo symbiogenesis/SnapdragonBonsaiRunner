@@ -180,8 +180,10 @@ fn copy_and_replace(
         .map_err(|error| error.to_string())?;
     let _temporary = Temporary(temporary);
     let copied = (|| {
-        let mut input =
-            bonsai_artifacts::open_locked_file(source.path()).map_err(|error| error.to_string())?;
+        let mut input = source
+            .file()
+            .ok_or("Missing verified portable executable.")?;
+        input.rewind().map_err(|error| error.to_string())?;
         let mut buffer = vec![0; 1024 * 1024];
         let mut copied = 0_u64;
         loop {
@@ -654,6 +656,62 @@ mod tests {
                 b"new executable"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_replacement_cancelled_during_copy_keeps_original_and_cleans_copy()
+    -> crate::Result<()> {
+        let fixture = Fixture::new()?;
+        let (source, asset) = fixture.source()?;
+        let target = fixture.target()?;
+        let mut input = source
+            .file()
+            .ok_or("Missing verified fixture executable.")?;
+        let mut published = false;
+        let error = copy_and_replace(
+            &source,
+            &asset,
+            &target,
+            &crate::identity::sha256(b"old executable"),
+            |_, _| {
+                published = true;
+                Ok(())
+            },
+            |_| false,
+            &mut || {
+                if input.stream_position().map_err(|error| error.to_string())? != 0 {
+                    return Err("Cancellation after reading staged bytes.".into());
+                }
+                Ok(())
+            },
+        )
+        .err()
+        .ok_or("Published a cancelled portable replacement.")?;
+        assert_eq!(error, "Cancellation after reading staged bytes.");
+        assert!(!published);
+        assert_eq!(fixture.entries()?, 2);
+        assert_eq!(
+            fs::read(&target).map_err(|error| error.to_string())?,
+            b"old executable"
+        );
+
+        // The cancelled read advanced the verified handle. Retrying with the
+        // same source must copy the staged executable from its beginning.
+        copy_and_replace(
+            &source,
+            &asset,
+            &target,
+            &crate::identity::sha256(b"old executable"),
+            replace_open_file,
+            |_| false,
+            &mut || Ok(()),
+        )?;
+        assert_eq!(fixture.entries()?, 2);
+        assert_eq!(
+            fs::read(&target).map_err(|error| error.to_string())?,
+            b"new executable"
+        );
         Ok(())
     }
 
