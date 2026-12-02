@@ -18,12 +18,14 @@ schema 4 binds `RunnerRevision`, `RustSource`, the pinned `RustToolchain`,
 `BuildFeatures` and `CheckerFeatures` both equal to `["parallel-rows"]`,
 `SupportedRowWorkers: [1,4]`, compiler and linker identities, and a single file
 record for the checker. The `daisyrose-checker-<run>-<attempt>` artifact holds
-those two files. Select the Runner revision and `CaptureReceiptSha256` from
-the owning run and its separate `daisyrose-checker-build-<run>-<attempt>`
-receipt. Owner execution verifies the source, receipt, checker and ARM64
-architecture. The packaging job executes no model and supplies no Foundation
-suite or device verdict.
-The prebuilt maintenance tool and original owner clock are mandatory under the
+those two files. The separate `daisyrose-runner-tools-<run>-<attempt>` artifact
+holds the exact `bonsai-tools.exe` used by the build. Review the source commit,
+run and attempt, and the `daisyrose-checker-build-<run>-<attempt>` receipt.
+Check `RunnerRevision`, `CaptureReceiptSha256`, and the byte length and SHA-256
+in `MaintenanceTool` before launching the downloaded helper. Keep the helper
+outside the checker directory. Owner execution verifies the checker receipt,
+Prism source, and checker ARM64 identity. The packaging job executes no model.
+The prebuilt helper and original owner clock are mandatory under the
 [device workload rules](../../docs/validation.md).
 The current checker also implements Bonsai 2.5 request timing. The
 [source-attribution contract](../../docs/validation.md#bounded-source-request-attribution)
@@ -119,7 +121,10 @@ for the target device. The evidence directory must be fresh. Capture verifies
 the checker receipt, native ARM64 executable and
 locked artifact bytes, charges each Job and its cleanup to the original
 deadline, and records AC, saver and charge at capture entry, exit and each
-arm's endpoints. An unavailable reading remains unknown. Equal endpoints
+arm's endpoints. The native capture keeps the system awake against Windows
+idle sleep through evidence retention and records `sleepInhibitionActive`.
+Explicit sleep and lid actions remain possible. An unavailable power reading
+remains unknown. Equal endpoints
 leave continuous power stability unknown. `owner.json` binds the checker and all attempted
 arms. Each started arm keeps its supervision receipt. The comparison binds
 all retained replay inputs. Retain both absent and loaded-zero state trees
@@ -169,9 +174,11 @@ To authenticate this replay against an owner capture, also supply the absolute
 Obtain that digest from the capture owner separately from the replay files. Keep
 each arm's `supervision.json` alongside its numerical inputs. Replay matches the
 complete owner comparison, including the checker identity and all consumed file
-digests. It also verifies the three Job receipts against the owner's digests and
-requires completed execution and owned teardown. The result retains the original
-aggregate and arm-level power observations, including explicit unknown values.
+digests. It verifies the original workload allowance and matches each Job receipt
+to the checker evidence argument and retained stdout. It requires completed
+execution and owned teardown in all three Jobs. The result carries the available
+process and Job memory observations and the original aggregate and arm-level
+power observations, including explicit unknown values.
 With no owner receipt fields, replay checks the numerical controls and reports
 `captureExecutionAuthenticated: false`. Keep the original power declaration
 under the [device workload rules](../../docs/validation.md). Scalar and NEON
@@ -231,9 +238,11 @@ continuation. It checks both committed token histories, derives the continuation
 token from the retained pre-cancellation logits and matches verified hashes for
 each complete F16 logical KV, F32 convolution/recurrent and F32 logits payload.
 It binds the four snapshot manifests, checker load events, `rollback.json` and
-the owned Job receipt to the original capture. Keep these files and all their
-replay payloads, the owner receipt and the selected checker and producing build
-receipts. For a failed or interrupted capture, retain the owner and available
+the owned Job receipt to the original capture. Replay verifies the original
+workload allowance and the aggregate and arm-level power observations. Keep
+these files and all their replay payloads, the owner receipt and the selected
+checker and producing build receipts. For a failed or interrupted capture,
+retain the owner and available
 supervisor/checker receipts and the specific diagnostic files needed to explain
 the stopped phase. A successful replay covers configured source-graph rollback
 on the recorded CPU selection. Effective backend attribution, service

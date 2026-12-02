@@ -997,12 +997,19 @@ impl LaunchConfig {
         let expected_base_sha256 = self.active_base_sha256()?;
         let pinned = pinned.filter(|artifact| artifact.base_model_sha256 == expected_base_sha256);
         if let Some(explicit) = &self.daisyrose_lora {
-            if let Some(artifact) = pinned.filter(|artifact| paths_match(explicit, &artifact.path))
-            {
-                return Some(DaisyRoseSelection::Pinned {
-                    artifact: Box::new(artifact),
-                    explicitly_passed: true,
-                });
+            if let Some(mut artifact) = pinned {
+                if let Some(alternate) = artifact
+                    .alternate_pinned_cache_path(&self.data)
+                    .filter(|path| paths_match(explicit, path))
+                {
+                    artifact.path = alternate;
+                }
+                if paths_match(explicit, &artifact.path) {
+                    return Some(DaisyRoseSelection::Pinned {
+                        artifact: Box::new(artifact),
+                        explicitly_passed: true,
+                    });
+                }
             }
             return Some(DaisyRoseSelection::Explicit(explicit.clone()));
         }
@@ -3928,6 +3935,116 @@ mod tests {
             explicit_matching.resolve_daisyrose_selection_with(Some(promoted)),
             Some(super::DaisyRoseSelection::Explicit(other_path))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn daisyrose_active_cache_aliases_preserve_explicit_pin() -> std::io::Result<()> {
+        let launch_error = |error| std::io::Error::other(format!("{error:?}"));
+        let dir = crate::test_util::TempDir::new("Bonsai-daisyrose-cache-aliases")?;
+        let mut args = arguments();
+        args.extend(["--profile", "native-chat"].map(OsString::from));
+        let mut config = LaunchConfig::parse(args).map_err(launch_error)?;
+        config.data = dir.path().to_path_buf();
+
+        let revision = "1".repeat(40);
+        let hosted = config
+            .data
+            .join("adapters")
+            .join(&revision)
+            .join("hosted.gguf");
+        std::fs::create_dir_all(
+            hosted
+                .parent()
+                .ok_or_else(|| std::io::Error::other("Missing hosted adapter parent"))?,
+        )?;
+        let sha256 = build_test_daisyrose_gguf(&hosted, 4)?;
+        let bytes = std::fs::metadata(&hosted)?.len();
+        let local = config
+            .data
+            .join("adapters")
+            .join(&sha256)
+            .join("daisyrose-npu-r16-drw1.gguf");
+        std::fs::create_dir_all(
+            local
+                .parent()
+                .ok_or_else(|| std::io::Error::other("Missing SHA-keyed adapter parent"))?,
+        )?;
+        std::fs::copy(&hosted, &local)?;
+
+        let mut promoted = bonsai_cpu_policy::DaisyRoseLoraArtifact {
+            path: hosted.clone(),
+            bytes,
+            sha256: sha256.clone(),
+            base_model_sha256: bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256().into(),
+            envelope: "npu-friendly".into(),
+            dtype: "f16".into(),
+            max_rank: 4,
+            target_count: 1,
+            repository: "example/DaisyRose".into(),
+            revision: revision.clone(),
+            release: None,
+            filename: "hosted.gguf".into(),
+            url: format!(
+                "https://raw.githubusercontent.com/example/DaisyRose/{revision}/hosted.gguf"
+            ),
+            default_enabled: true,
+            default_scale_tenths: Some(10),
+        };
+
+        // The hosted destination exists, but naming the older SHA-keyed copy still uses the lock.
+        config.daisyrose_lora = Some(local.clone());
+        let pinned_local = config
+            .resolve_daisyrose_selection_with(Some(promoted.clone()))
+            .ok_or_else(|| std::io::Error::other("Missing explicit local adapter selection"))?;
+        let verified = LaunchConfig::verify_daisyrose_selection(&pinned_local)
+            .map_err(launch_error)?
+            .ok_or_else(|| std::io::Error::other("Missing verified local adapter"))?;
+        assert_eq!(verified.guard.path(), local);
+        assert_eq!(verified.guard.sha256(), sha256);
+        assert_eq!(verified.default_scale_tenths, 10);
+        assert!(!verified.sheddable);
+        drop(verified);
+
+        let mut modified = std::fs::read(&local)?;
+        modified
+            .last_chunk_mut::<32>()
+            .ok_or_else(|| std::io::Error::other("Missing final fixture tensor"))?[0] = 1;
+        std::fs::write(&local, &modified)?;
+        assert_eq!(
+            LaunchConfig::verify_daisyrose_selection(&pinned_local).err(),
+            Some(LaunchError::Adapter)
+        );
+
+        let custom = dir.path().join("custom.gguf");
+        std::fs::write(&custom, modified)?;
+        config.daisyrose_lora = Some(custom.clone());
+        let custom_selection = config
+            .resolve_daisyrose_selection_with(Some(promoted.clone()))
+            .ok_or_else(|| std::io::Error::other("Missing custom adapter selection"))?;
+        assert_eq!(
+            custom_selection,
+            super::DaisyRoseSelection::Explicit(custom)
+        );
+        assert_eq!(
+            LaunchConfig::verify_daisyrose_selection(&custom_selection)
+                .map_err(launch_error)?
+                .ok_or_else(|| std::io::Error::other("Missing verified custom adapter"))?
+                .default_scale_tenths,
+            0
+        );
+
+        // A hosted file can appear after selection resolved to the local cache path.
+        config.daisyrose_lora = Some(hosted.clone());
+        promoted.path = local;
+        let pinned_hosted = config
+            .resolve_daisyrose_selection_with(Some(promoted))
+            .ok_or_else(|| std::io::Error::other("Missing explicit hosted adapter selection"))?;
+        let verified = LaunchConfig::verify_daisyrose_selection(&pinned_hosted)
+            .map_err(launch_error)?
+            .ok_or_else(|| std::io::Error::other("Missing verified hosted adapter"))?;
+        assert_eq!(verified.guard.path(), hosted);
+        assert_eq!(verified.default_scale_tenths, 10);
         Ok(())
     }
 

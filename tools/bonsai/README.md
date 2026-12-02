@@ -191,6 +191,15 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   rejects synthetic fixtures with `defaultEnabled: true`, round-trips through
   `bonsai-cpu-policy`, and writes a candidate DaisyRose lock at fresh external
   `outputPath`. An omitted `baseModel` binds to `bonsai-2.5-pq2`.
+  To generate an enabled candidate, supply `promotionReview.scoredEvidencePath`
+  from `dr-g2-apply-reviews`, `promotionReview.applyReceiptPath` containing its
+  JSON receipt and `promotionReview.applyReceiptSha256` from an independent
+  integrity record. The receipt must record a passing result, verified review
+  input pins and a private 32-byte blind salt. The scorer replays the exact
+  scored bytes and checks the text-quality verdict against the lock's base,
+  adapter digest, rank, target count and configured scale. Bonsai 2.5 evidence
+  uses the Orca-free baseline. Hosting, runtime and package acceptance are
+  separate promotion gates.
 - `"dr-g2-plan"` / `"dr-g2-score"`: emits the canonical `DR-G2` three-way
   screen contract and template. `screenConfig.baseModel` defaults to
   `"bonsai-2.5-pq2"` and also accepts `"bonsai-2.5-ptq1"`, `"nariq-2.5bpw"`,
@@ -203,7 +212,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   across capability gain, Thinking-ON `<= 1.10x` anti-looping, Thinking-OFF
   creative/Orca non-regression, optional `Selective-RL` `multimodalPrompts`
   (`visualGroundingPreserved` / `>= 3.0` floor), split disjointness, and
-  zero-scale bit identity.
+  zero-scale bit identity. The scoring receipt includes the evidence file's
+  SHA-256.
   Set `visionPrimary: true` with `includeMultimodalChecks: true` for a vision
   donor screen. It requires a higher visual median and Thinking-ON overall
   nonregression, alongside the category, reasoning, creative, grounding and
@@ -232,6 +242,9 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `evidenceSha256` and `blindKeySha256` from the fresh blind-packet receipt and
   the `reviewSha256` recorded before key access. The operation verifies all
   three byte digests before unblinding, then records `inputPinsVerified: true`.
+  It records `privateBlindSaltUsed: true` for a key with a lowercase 64-hex
+  salt without disclosing the salt. Save the JSON receipt and record its
+  SHA-256 separately before using it for enabled lock generation.
 - `"dr-g2-capture"`: native Windows capture (`captureConfig`: `serverPath`,
   optional lowercase `serverSha256`, `modelPath`, optional lowercase `modelSha256`,
   `candidateAdapterPath`, optional lowercase `candidateAdapterSha256`,

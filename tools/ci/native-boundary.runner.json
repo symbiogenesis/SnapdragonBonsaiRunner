@@ -177,8 +177,8 @@
     },
     {
       "path": "tools/bonsai/src/build_tools/capture.rs",
-      "bytes": 8746,
-      "sha256": "eb22bbf207b3e02075280f156c450f48ec60a5a57490f7258be7a6f9221842d9",
+      "bytes": 8902,
+      "sha256": "734cef937702edbe69b9310af267ceb6d06c6f1064a7cfbebc93c3fc60a72af4",
       "family": "compiler-provisioning"
     },
     {

@@ -84,8 +84,10 @@ DaisyRose and PTQ1 retain independent gates for their own profiles.
 ### Verified DaisyRose broker service
 
 The exact-source Foundation preparation package also contains the ignored
-`bonsai25-pq2-daisyrose-row4` profile. Select it as its own workload through
-`acceptance-driver`, with both optional workload flags false. Stage the locked
+`bonsai25-pq2-daisyrose-row4` profile. Select it in a separate owner-operated
+Foundation dispatch with `run_model_acceptance=true` and
+`model_acceptance_profile=bonsai25-pq2-daisyrose-row4`. The workflow invokes
+`acceptance-driver` with both optional workload flags false. Stage the locked
 PQ2, Prism runtime and matching DaisyRose GGUF before admission and use a fresh
 evidence directory. The launcher must attach the pinned adapter through its
 normal base-matched selection, and authenticated readiness must confirm its

@@ -1297,7 +1297,7 @@ fn generate_test_adapter_is_deterministic_npu_friendly_and_self_verifies() -> cr
 }
 
 #[test]
-fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabled()
+fn generate_lock_builds_valid_opt_in_daisyrose_lock_and_requires_review_for_default_enabled()
 -> crate::Result<()> {
     let scratch = ScratchDir::new("Bonsai-GenLock")?;
     let source_meta = json!({
@@ -1347,7 +1347,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
     assert_eq!(synth_lock_res["status"], "candidate-lock-written");
     assert_eq!(synth_lock_res["lock"]["defaultEnabled"], false);
 
-    // Non-synthetic npu-friendly adapter succeeds with defaultEnabled=true and round-trips through cpu-policy.
+    // Even a non-synthetic candidate requires the pinned DR-G2 review for an enabled lock.
     let candidate_gguf = scratch.join("denoised-candidate.gguf");
     let make_pair =
         |name: &str, in_f: usize, out_f: usize, rank: usize| -> crate::Result<ExportTensorPair> {
@@ -1379,7 +1379,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
     )?;
 
     let lock_path = scratch.join("daisyrose.lock.json");
-    let lock_res = run(json!({
+    let mut lock_request = json!({
         "schemaVersion": 1,
         "operation": "generate-lock",
         "adapterPath": candidate_gguf,
@@ -1387,7 +1387,13 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
         "lockSource": source_meta,
         "defaultEnabled": true,
         "defaultScaleTenths": 10
-    }))?;
+    });
+    assert!(
+        matches!(run(lock_request.clone()), Err(error) if error.contains("requires promotionReview"))
+    );
+    assert!(!lock_path.exists());
+    lock_request["defaultEnabled"] = json!(false);
+    let lock_res = run(lock_request)?;
     assert_eq!(lock_res["status"], "candidate-lock-written");
     assert_eq!(lock_res["lock"]["sha256"], written.sha256);
     assert_eq!(lock_res["lock"]["bytes"], written.bytes);
@@ -1399,7 +1405,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
         lock_res["lock"]["baseModelSha256"],
         bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256()
     );
-    assert_eq!(lock_res["lock"]["defaultEnabled"], true);
+    assert_eq!(lock_res["lock"]["defaultEnabled"], false);
     assert_eq!(lock_res["lock"]["defaultScaleTenths"], 10);
 
     let lock_raw = fs::read_to_string(&lock_path).map_err(|e| e.to_string())?;
@@ -1414,7 +1420,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
         &lock_raw,
     )?;
     assert_eq!(artifact.sha256, written.sha256);
-    assert_eq!(artifact.effective_default_scale_tenths(), 10);
+    assert_eq!(artifact.effective_default_scale_tenths(), 0);
 
     // GitHub Release asset provenance round-trips cleanly for 66.9 MiB (r=16) and 133.3 MiB (r=32) artifacts.
     let gh_rel_source = json!({
@@ -1435,7 +1441,7 @@ fn generate_lock_builds_valid_daisyrose_lock_and_rejects_synthetic_default_enabl
         "outputPath": gh_rel_lock_path,
         "lockSource": gh_rel_source,
         "baseModel": "swift-pq2",
-        "defaultEnabled": true,
+        "defaultEnabled": false,
         "defaultScaleTenths": 10
     }))?;
     assert_eq!(gh_rel_res["status"], "candidate-lock-written");

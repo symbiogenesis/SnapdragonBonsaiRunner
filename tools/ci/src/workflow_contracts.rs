@@ -900,20 +900,30 @@ fn check_foundation_linux_cache(job: &str, cargo_step: &str, command: &str) -> R
     )
 }
 
-fn check_model_acceptance_selection(header: &str, package: &str) -> Result<()> {
+fn check_model_acceptance_selection(
+    header: &str,
+    package: &str,
+    candidate_mode: bool,
+) -> Result<()> {
     let input = header
         .split_once("      model_acceptance_profile:\n")
         .and_then(|(_, rest)| rest.split_once("      prepare_daisyrose_checker:"))
         .map(|(input, _)| input)
         .ok_or("Missing owner workload choice.")?;
+    let daisyrose_choice = has_exact_line(
+        input,
+        "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-pq2-daisyrose-row4, bonsai25-ptq1-no-adapter-row4]",
+    );
+    let prior_choices = candidate_mode
+        && has_exact_line(
+            input,
+            "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-ptq1-no-adapter-row4]",
+        );
     require(
         has_exact_line(input, "        type: choice")
-            && has_exact_line(
-                input,
-                "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-ptq1-no-adapter-row4]",
-            )
+            && (daisyrose_choice || prior_choices)
             && has_exact_line(input, "        default: bonsai25-pq2-no-adapter-row4"),
-        "Owner acceptance requires the fixed PQ2 and PTQ1 choices with PQ2 as the default.",
+        "Owner acceptance requires the fixed standalone PQ2, DaisyRose and PTQ1 choices with standalone PQ2 as the default.",
     )?;
     require_contains(
         package,
@@ -937,6 +947,18 @@ fn check_model_acceptance_selection(header: &str, package: &str) -> Result<()> {
         r#""profile=$env:PROFILE" >> $env:GITHUB_OUTPUT"#,
     ] {
         require_contains(admission, fragment, "Hosted owner workload admission")?;
+    }
+    if daisyrose_choice {
+        require_contains(
+            admission,
+            "            'bonsai25-pq2-daisyrose-row4' { 'Verified DaisyRose on PQ2 CPU with one contained owner and two four-token requests at the locked scale and explicit zero.' }",
+            "Hosted owner workload admission",
+        )?;
+    } else {
+        require(
+            !admission.contains("'bonsai25-pq2-daisyrose-row4'"),
+            "DaisyRose owner admission needs a matching dispatch choice.",
+        )?;
     }
     Ok(())
 }
@@ -971,7 +993,7 @@ fn check_model_acceptance_owner(
     {
         "      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4"
     } else {
-        check_model_acceptance_selection(header, package)?;
+        check_model_acceptance_selection(header, package, candidate_mode)?;
         "      BONSAI_NATIVE_PROFILE: ${{ needs.model-acceptance-package.outputs.owner-profile }}"
     };
     let owner = &jobs["model-acceptance-owner"];
@@ -1707,6 +1729,20 @@ pub(in crate::command) fn verify_foundation_handoff(
         ] {
             require_contains(dr, fragment, "daisyrose-checker-package")?;
         }
+        if !candidate_mode || dr.contains("Retain the Runner capture and replay helper") {
+            let upload = split_steps(dr, "\n      - ")
+                .into_iter()
+                .find(|step| step.contains("Retain the Runner capture and replay helper"))
+                .ok_or("Missing DaisyRose Runner helper handoff.")?;
+            for fragment in [
+                "uses: actions/upload-artifact@",
+                "name: daisyrose-runner-tools-${{ github.run_id }}-${{ github.run_attempt }}",
+                "path: ${{ env.BONSAI_TOOLS_PATH }}",
+                "if-no-files-found: error",
+            ] {
+                require_contains(upload, fragment, "DaisyRose Runner helper handoff")?;
+            }
+        }
         require(
             !job_dependencies(foundation_job)
                 .iter()
@@ -1801,6 +1837,25 @@ mod tests {
         );
         assert_ne!(wrong_default, workflow);
         assert!(check_model_acceptance_owner(&wrong_default, &jobs, false).is_err());
+        let missing_daisyrose = workflow.replace(", bonsai25-pq2-daisyrose-row4", "");
+        assert_ne!(missing_daisyrose, workflow);
+        assert!(check_model_acceptance_owner(&missing_daisyrose, &jobs, false).is_err());
+        assert!(check_model_acceptance_owner(&missing_daisyrose, &jobs, true).is_err());
+        let mut missing_admission = jobs.clone();
+        let package = &jobs["model-acceptance-package"];
+        let without_daisyrose = package.replace("'bonsai25-pq2-daisyrose-row4' {", "'unknown' {");
+        assert_ne!(&without_daisyrose, package);
+        missing_admission.insert("model-acceptance-package".into(), without_daisyrose);
+        assert!(check_model_acceptance_owner(&workflow, &missing_admission, true).is_err());
+        let prior_workflow = missing_daisyrose
+            .lines()
+            .filter(|line| !line.contains("'bonsai25-pq2-daisyrose-row4' {"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            check_model_acceptance_owner(&prior_workflow, &job_blocks(&prior_workflow)?, true)
+                .is_ok()
+        );
         let mut changed = jobs.clone();
         let original = &jobs["model-acceptance-package"];
         let mutated = original.replace(

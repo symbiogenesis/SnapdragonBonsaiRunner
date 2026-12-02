@@ -59,6 +59,10 @@ Use `model_acceptance_profile=bonsai25-ptq1-no-adapter-row4` in a separate run
 with its own estimate and allowance to exercise PTQ1 service and explicit PQ2
 recovery. [P3 workload and staging](validation.md#explicit-ptq1-service-and-pq2-recovery)
 
+Use `model_acceptance_profile=bonsai25-pq2-daisyrose-row4` for the separate
+verified adapter workload with one CPU owner and requests at the locked and
+zero scales. [DaisyRose workload and staging](validation.md#verified-daisyrose-broker-service)
+
 Review the successful hosted package job on the exact run and attempt before
 registering one ephemeral native Windows ARM64 runner. Assign the standard
 `self-hosted`, `Windows` and `ARM64` labels plus the single-run label

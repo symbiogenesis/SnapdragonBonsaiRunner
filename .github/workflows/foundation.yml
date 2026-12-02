@@ -36,12 +36,12 @@ on:
         type: string
         default: ''
       model_acceptance_profile:
-        description: Select the standalone PQ2 lifecycle or explicit PTQ1 service with PQ2 recovery.
+        description: Select standalone PQ2, PQ2 with DaisyRose, or explicit PTQ1 with PQ2 recovery.
         type: choice
-        options: [bonsai25-pq2-no-adapter-row4, bonsai25-ptq1-no-adapter-row4]
+        options: [bonsai25-pq2-no-adapter-row4, bonsai25-pq2-daisyrose-row4, bonsai25-ptq1-no-adapter-row4]
         default: bonsai25-pq2-no-adapter-row4
       prepare_daisyrose_checker:
-        description: Prepare the pinned Prism checker for the DaisyRose CPU controls on hosted ARM64.
+        description: Prepare the pinned Prism checker and source-bound Runner helper on hosted ARM64.
         type: boolean
         default: false
 permissions:
@@ -92,6 +92,7 @@ jobs:
           }
           $workload = switch -CaseSensitive ($env:PROFILE) {
             'bonsai25-pq2-no-adapter-row4' { 'Standalone PQ2 CPU lifecycle with three contained PQ2 owners.' }
+            'bonsai25-pq2-daisyrose-row4' { 'Verified DaisyRose on PQ2 CPU with one contained owner and two four-token requests at the locked scale and explicit zero.' }
             'bonsai25-ptq1-no-adapter-row4' { 'Explicit PTQ1 CPU service and PQ2 recovery with two PTQ1 owners, one PQ2 owner, and final verification of both locked GGUFs.' }
             default { throw 'Select a supported Bonsai 2.5 owner profile.' }
           }
@@ -309,7 +310,7 @@ jobs:
           else { 'absent' }
           "Acceptance scratch at job exit — $scratch." >> $env:GITHUB_STEP_SUMMARY
   daisyrose-checker-package:
-    name: DaisyRose CPU checker package
+    name: DaisyRose qualification tools
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && inputs.prepare_daisyrose_checker
     runs-on: windows-11-arm
     steps:
@@ -342,6 +343,13 @@ jobs:
           path: |
             ${{ runner.temp }}/DaisyRose-Checker/swift_model_check.exe
             ${{ runner.temp }}/DaisyRose-Checker/capture-tools.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retain the Runner capture and replay helper
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daisyrose-runner-tools-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.BONSAI_TOOLS_PATH }}
           if-no-files-found: error
           retention-days: 90
       - name: Retain the checker build outcome and receipt digest
