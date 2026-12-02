@@ -2686,6 +2686,119 @@ mod tests {
     }
 
     #[test]
+    fn daisyrose_lora_equal_length_corrupt_cache_fails_closed_without_mutating_bytes()
+    -> crate::Result<()> {
+        use sha2::{Digest as _, Sha256};
+
+        struct TempCleanup(std::path::PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Provision-DaisyRose-Corrupt-{}",
+            crate::startup_process::unique()
+        ));
+        let _cleanup = TempCleanup(root.clone());
+        let data = root.join("data");
+        let rev = "fedcba9876543210fedcba9876543210fedcba98";
+        let filename = "daisyrose-npu-r16-drw1.gguf";
+        let adapter_dir = data.join("adapters").join(rev);
+        fs::create_dir_all(&adapter_dir).map_err(|error| error.to_string())?;
+        let adapter_path = adapter_dir.join(filename);
+        let valid_bytes = build_synthetic_lora_gguf("blk.0.ffn_down.weight", 16);
+        fs::write(&adapter_path, &valid_bytes).map_err(|error| error.to_string())?;
+        let sha = crate::identity::hex(&Sha256::digest(&valid_bytes));
+        let pq2_sha = bonsai_cpu_policy::Bonsai25Variant::Pq2.sha256();
+        let ptq1_sha = bonsai_cpu_policy::Bonsai25Variant::Ptq1.sha256();
+
+        let make_lock = |base_sha: &str| {
+            json!({
+                "schemaVersion": 1,
+                "envelope": "npu-friendly",
+                "dtype": "f16",
+                "maxRank": 16,
+                "targetCount": 1,
+                "bytes": valid_bytes.len(),
+                "sha256": sha,
+                "baseModelSha256": base_sha,
+                "source": {
+                    "host": "huggingface",
+                    "repository": "symbiogenesis/DaisyRose-Swift-LoRA",
+                    "revision": rev,
+                    "path": format!("gguf/{filename}"),
+                    "filename": filename,
+                    "url": format!("https://huggingface.co/symbiogenesis/DaisyRose-Swift-LoRA/resolve/{rev}/gguf/{filename}"),
+                    "license": "Apache-2.0"
+                },
+                "defaultEnabled": false
+            })
+        };
+
+        let pq2_lock_path = root.join("daisyrose-pq2.lock.json");
+        fs::write(&pq2_lock_path, make_lock(pq2_sha).to_string())
+            .map_err(|error| error.to_string())?;
+
+        // 1. Seeded copy passes verifyOnly=true and verifyOnly=false (cache hit).
+        let verify_req = json!({
+            "operation": "daisyrose-lora",
+            "dataDirectory": data,
+            "lockPath": pq2_lock_path,
+            "verifyOnly": true,
+        });
+        let verified = run(verify_req.clone())?;
+        assert_eq!(verified["Status"], "verified");
+        assert_eq!(verified["BaseModelSha256"], pq2_sha);
+        assert_eq!(verified["Bytes"], valid_bytes.len());
+        assert_eq!(verified["Sha256"], sha);
+        assert_eq!(verified["MaxRank"], 16);
+        assert_eq!(verified["TargetCount"], 1);
+
+        let cache_hit = run(json!({
+            "operation": "daisyrose-lora",
+            "dataDirectory": data,
+            "lockPath": pq2_lock_path,
+            "verifyOnly": false,
+        }))?;
+        assert_eq!(cache_hit, verified);
+
+        // 2. Equal-length single-byte corruption inside final tensor payload fails closed
+        //    and preserves on-disk bytes without mutating or deleting the staged file.
+        let mut corrupt_bytes = valid_bytes.clone();
+        let tail = corrupt_bytes
+            .last_mut()
+            .ok_or("Synthetic GGUF unexpectedly empty.")?;
+        *tail ^= 0x01;
+        assert_eq!(corrupt_bytes.len(), valid_bytes.len());
+        fs::write(&adapter_path, &corrupt_bytes).map_err(|error| error.to_string())?;
+        assert!(run(verify_req.clone()).is_err());
+        assert_eq!(
+            fs::read(&adapter_path).map_err(|error| error.to_string())?,
+            corrupt_bytes
+        );
+
+        // 3. Restoring exact locked bytes passes again, while mismatched baseModelSha256 rejects.
+        fs::write(&adapter_path, &valid_bytes).map_err(|error| error.to_string())?;
+        assert_eq!(run(verify_req)?, verified);
+
+        let ptq1_lock_path = root.join("daisyrose-ptq1.lock.json");
+        fs::write(&ptq1_lock_path, make_lock(ptq1_sha).to_string())
+            .map_err(|error| error.to_string())?;
+        assert!(
+            run(json!({
+                "operation": "daisyrose-lora",
+                "dataDirectory": data,
+                "lockPath": ptq1_lock_path,
+                "verifyOnly": true,
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn nariq_model_provisioning_validates_variant_and_option_isolation() -> crate::Result<()> {
         let root = std::env::temp_dir().join(format!(
             "Bonsai-Provision-NariQ-{}",
