@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::Read as _,
     path::Path,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, TryLockError},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,11 +30,25 @@ struct CacheLock {
 }
 
 fn acquire_cache_lock_with_wait(root: &Path, wait: Duration) -> crate::Result<CacheLock> {
-    crate::startup_cancel::checkpoint()?;
-    let in_process = HTTP_CACHE_MUTEX
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let file = crate::startup_cache::lock_file_waiting(&root.join("cache.lock"), wait)?;
+    let deadline = Instant::now() + wait;
+    let in_process = loop {
+        crate::startup_cancel::checkpoint()?;
+        match HTTP_CACHE_MUTEX.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(error)) => break error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("Another worker is preparing the update metadata cache.".into());
+                }
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+        }
+    };
+    let file = crate::startup_cache::lock_file_waiting(
+        &root.join("cache.lock"),
+        deadline.saturating_duration_since(Instant::now()),
+    )?;
     Ok(CacheLock {
         _file: file,
         _in_process: in_process,
@@ -849,6 +863,26 @@ mod tests {
                     .join()
                     .map_err(|_| "HTTP cache test worker panicked.".to_owned())??;
             }
+            Ok(())
+        })?;
+
+        let local_lock = acquire_cache_lock(&root)?;
+        thread::scope(|scope| -> crate::Result<()> {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let root_ref = &root;
+            let worker = scope.spawn(move || {
+                sender.send(acquire_cache_lock_with_wait(root_ref, Duration::ZERO).map(drop))
+            });
+            let result = receiver.recv_timeout(Duration::from_secs(2));
+            drop(local_lock);
+            worker
+                .join()
+                .map_err(|_| "Local cache waiter panicked.")?
+                .map_err(|error| error.to_string())?;
+            assert_eq!(
+                result.map_err(|error| error.to_string())?,
+                Err("Another worker is preparing the update metadata cache.".into())
+            );
             Ok(())
         })?;
 
