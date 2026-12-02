@@ -235,7 +235,9 @@ clean-machine, actual-model, quality, performance or isolation acceptance.
 
 Only the publication job writes release content. It uploads the exact three-asset
 inventory to a draft and verifies remote assets and source before publication.
-The tag must identify the checked commit. Existing publications are never replaced.
+Before creating the draft, uploading a missing asset or publishing, the job
+rechecks that the remote tag and `main` both identify the reviewed commit.
+Existing publications are never replaced.
 
 Successful draft creation is confirmed by an independent API read of the returned
 release ID, without relying on immediate catalog visibility. Draft admission

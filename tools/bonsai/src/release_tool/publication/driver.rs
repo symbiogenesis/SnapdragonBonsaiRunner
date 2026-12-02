@@ -82,7 +82,6 @@ impl Publication {
     fn confirm_tag(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
-        required: bool,
     ) -> Result<()> {
         let raw = transport(
             "gh",
@@ -93,7 +92,7 @@ impl Publication {
             180,
         )?;
         let mut object = super::tag(
-            &json!({"text":raw,"tag":self.tag()?,"sourceRevision":self.revision()?,"requireExisting":required}),
+            &json!({"text":raw,"tag":self.tag()?,"sourceRevision":self.revision()?,"requireExisting":true}),
         )?;
         for depth in 1..=8 {
             if object.is_null() {
@@ -136,13 +135,20 @@ impl Publication {
         }
         Ok(())
     }
+    fn confirm_mutation_source(
+        &self,
+        transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
+    ) -> Result<()> {
+        self.confirm_tag(transport)?;
+        self.main_matches(transport)
+    }
     fn existing(
         &self,
         transport: &mut (impl FnMut(&str, &[String], u64) -> Result<String> + ?Sized),
         release: &Value,
     ) -> Result<Value> {
         self.check(release, false, 0, true)?;
-        self.confirm_tag(transport, true)?;
+        self.confirm_tag(transport)?;
         self.check(
             &self.get(transport, super::id(&release["id"])?)?,
             false,
@@ -159,6 +165,7 @@ impl Publication {
         let body = json!({"tag_name":self.tag()?,"target_commitish":self.revision()?,"name":format!("Snapdragon Bonsai Runner {}",self.tag()?),"body":self.policy["notes"],"draft":true,"prerelease":self.policy["prerelease"]});
         let input = working.join("release-create.json");
         write_json(&input, &body)?;
+        self.confirm_mutation_source(transport)?;
         let created = transport(
             "gh",
             &[
@@ -210,6 +217,7 @@ impl Publication {
             {
                 return Err("Release upload bytes changed.".into());
             }
+            self.confirm_mutation_source(transport)?;
             let failure = transport(
                 "gh",
                 &[
@@ -247,13 +255,12 @@ impl Publication {
     ) -> Result<Value> {
         let release = self.get(transport, id)?;
         self.check(&release, true, id, true)?;
-        self.confirm_tag(transport, false)?;
-        self.main_matches(transport)?;
         let input = working.join("release-publish.json");
         write_json(
             &input,
             &json!({"draft":false,"prerelease":self.policy["prerelease"],"make_latest":if self.policy["prerelease"]==true { "false" } else { "true" }}),
         )?;
+        self.confirm_mutation_source(transport)?;
         let _failure = transport(
             "gh",
             &[
@@ -268,7 +275,7 @@ impl Publication {
         )
         .err();
         self.check(&self.get(transport, id)?, false, id, true)?;
-        self.confirm_tag(transport, true)?;
+        self.confirm_tag(transport)?;
         Ok(json!(self.url()?))
     }
     fn execute(
@@ -283,8 +290,7 @@ impl Publication {
         {
             return self.existing(transport, release);
         }
-        self.main_matches(transport)?;
-        self.confirm_tag(transport, false)?;
+        self.confirm_mutation_source(transport)?;
         let root = self.repository_root.to_string_lossy().into_owned();
         let tag = self.tag()?.to_owned();
         if !transport(
@@ -402,6 +408,32 @@ pub(super) fn publish(value: &Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    fn matching_tag(tag: &str, revision: &str) -> String {
+        json!([{"ref":format!("refs/tags/{tag}"),"object":{"type":"commit","sha":revision}}])
+            .to_string()
+    }
+
+    fn creation_source(
+        publication: &Publication,
+        endpoint: &str,
+        calls: &mut Vec<&'static str>,
+    ) -> Result<Option<String>> {
+        match endpoint {
+            "repos/example/repo/git/matching-refs/tags/v0.3.2" => {
+                calls.push("tag");
+                Ok(Some(matching_tag(
+                    publication.tag()?,
+                    publication.revision()?,
+                )))
+            }
+            "repos/example/repo/commits/main" => {
+                calls.push("main");
+                Ok(Some(publication.revision()?.into()))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn creation_fixture() -> Result<(Publication, Value)> {
         let root = std::env::temp_dir().join(format!(
             "release-create-test-{}",
@@ -430,6 +462,9 @@ mod tests {
         let created = publication.create(
             &mut |command, args, _| {
                 assert_eq!(command, "gh");
+                if let Some(reply) = creation_source(&publication, &args[1], &mut calls)? {
+                    return Ok(reply);
+                }
                 if args[1] == "--method" {
                     assert_eq!(args[2], "POST");
                     assert_eq!(args[3], "repos/example/repo/releases");
@@ -447,7 +482,7 @@ mod tests {
             &publication.repository_root,
         )?;
         assert_eq!(created, draft);
-        assert_eq!(calls, ["POST", "GET by ID"]);
+        assert_eq!(calls, ["tag", "main", "POST", "GET by ID"]);
         discard_creation(&publication)
     }
 
@@ -474,6 +509,9 @@ mod tests {
             let result = publication.create(
                 &mut |command, args, _| {
                     assert_eq!(command, "gh");
+                    if let Some(reply) = creation_source(&publication, &args[1], &mut calls)? {
+                        return Ok(reply);
+                    }
                     if args[1] == "--method" {
                         assert_eq!(args[2], "POST");
                         calls.push("POST");
@@ -492,7 +530,7 @@ mod tests {
                 result.is_err(),
                 "Trusted mutation response without readback"
             );
-            assert_eq!(calls, ["POST", "GET by ID"]);
+            assert_eq!(calls, ["tag", "main", "POST", "GET by ID"]);
         }
         discard_creation(&publication)
     }
@@ -511,6 +549,9 @@ mod tests {
             let created = publication.create(
                 &mut |command, args, _| {
                     assert_eq!(command, "gh");
+                    if let Some(reply) = creation_source(&publication, &args[1], &mut calls)? {
+                        return Ok(reply);
+                    }
                     if args[1] == "--method" {
                         assert_eq!(args[2], "POST");
                         calls.push("POST");
@@ -527,7 +568,7 @@ mod tests {
                 &publication.repository_root,
             )?;
             assert_eq!(created, draft);
-            assert_eq!(calls, ["POST", "catalog", "GET by ID"]);
+            assert_eq!(calls, ["tag", "main", "POST", "catalog", "GET by ID"]);
         }
         discard_creation(&publication)
     }
@@ -564,17 +605,26 @@ mod tests {
                 return Err("Lost mutation response".into());
             }
             if endpoint.ends_with("commits/main") { return Ok(revision.clone()); }
-            if endpoint.contains("matching-refs") { return Ok(if release["draft"]==false { json!([{"ref":"refs/tags/v1.0.0","object":{"type":"commit","sha":revision}}]).to_string() } else { "[]".into() }); }
+            if endpoint.contains("matching-refs") { return Ok(matching_tag("v1.0.0", &revision)); }
             if endpoint.ends_with("?per_page=100") { return Ok(if release.is_null() { String::new() } else { json!({"id":1,"tag_name":"v1.0.0"}).to_string() }); }
             Ok(release.to_string())
         },&root)?;
         assert_eq!(mutations, ["POST", "POST", "PATCH"]);
-        publication.execute(&mut |command,args,_| {
-            assert_eq!(command,"gh"); assert_ne!(args[1],"--method"); assert!(!args[1].contains("commits/main"));
-            if args[1].contains("matching-refs") { return Ok(json!([{"ref":"refs/tags/v1.0.0","object":{"type":"commit","sha":revision}}]).to_string()); }
-            if args[1].ends_with("?per_page=100") { return Ok(json!({"id":1,"tag_name":"v1.0.0"}).to_string()); }
-            Ok(release.to_string())
-        },&root)?;
+        publication.execute(
+            &mut |command, args, _| {
+                assert_eq!(command, "gh");
+                assert_ne!(args[1], "--method");
+                assert!(!args[1].contains("commits/main"));
+                if args[1].contains("matching-refs") {
+                    return Ok(matching_tag("v1.0.0", &revision));
+                }
+                if args[1].ends_with("?per_page=100") {
+                    return Ok(json!({"id":1,"tag_name":"v1.0.0"}).to_string());
+                }
+                Ok(release.to_string())
+            },
+            &root,
+        )?;
         fs::remove_file(file)
             .and_then(|()| fs::remove_file(root.join("release-create.json")))
             .and_then(|()| fs::remove_file(root.join("release-publish.json")))
@@ -586,7 +636,16 @@ mod tests {
     #[test]
     fn release_publication_unconfirmed_mutations_and_advanced_main_never_retry_or_publish()
     -> Result<()> {
-        for stage in ["create", "upload", "publish", "readback", "advance"] {
+        for stage in [
+            "create",
+            "upload",
+            "publish",
+            "readback",
+            "advance",
+            "advance-before-upload",
+            "missing-tag",
+            "retarget-before-upload",
+        ] {
             rejected_stage(stage)?;
         }
         Ok(())
@@ -615,6 +674,7 @@ mod tests {
         let mut mutations = Vec::new();
         let mut unreadable = false;
         let mut main_reads = 0;
+        let mut tag_reads = 0;
         let result = publication.execute(
             &mut |command, args, _| {
                 if command == "git" {
@@ -627,14 +687,23 @@ mod tests {
                 }
                 if args[1].ends_with("commits/main") {
                     main_reads += 1;
-                    return Ok(if stage == "advance" && main_reads > 1 {
-                        "b".repeat(40)
-                    } else {
-                        revision.clone()
-                    });
+                    return Ok(
+                        if ["advance", "advance-before-upload"].contains(&stage) && main_reads > 1 {
+                            "b".repeat(40)
+                        } else {
+                            revision.clone()
+                        },
+                    );
                 }
                 if args[1].contains("matching-refs") {
-                    return Ok("[]".into());
+                    tag_reads += 1;
+                    if stage == "missing-tag" {
+                        return Ok("[]".into());
+                    }
+                    if stage == "retarget-before-upload" && tag_reads > 1 {
+                        return Ok(matching_tag("v1.0.0", &"b".repeat(40)));
+                    }
+                    return Ok(matching_tag("v1.0.0", &revision));
                 }
                 if args[1].ends_with("?per_page=100") {
                     return Ok(if release.is_null() {
@@ -653,7 +722,9 @@ mod tests {
         assert!(result.is_err(), "Accepted incomplete {stage}");
         let expected = match stage {
             "publish" => vec!["PATCH"],
-            "advance" => vec![],
+            "advance" | "advance-before-upload" | "missing-tag" | "retarget-before-upload" => {
+                vec![]
+            }
             _ => vec!["POST"],
         };
         assert_eq!(mutations, expected);
