@@ -215,7 +215,7 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
     std::io::copy(&mut image, &mut destination).map_err(|error| error.to_string())?;
     let mut writer = ZipWriter::new(destination);
     writer
-        .set_comment(format!("{LAUNCHER_PROTOCOL}:{digest}"))
+        .set_comment(format!("{LAUNCHER_PROTOCOL}:{}", package.manifest_sha256))
         .map_err(|error| error.to_string())?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for name in FILES.iter().copied().chain(std::iter::once("package.json")) {
@@ -514,7 +514,7 @@ mod tests {
         let (root, directory, digest) = fixture()?;
         let executable = root.join("one application.exe");
         assert_eq!(
-            create(&directory, &digest, &executable)?,
+            create(&directory, &digest.to_ascii_uppercase(), &executable)?,
             inspect(&executable)?
         );
         let installation = root.join("new installation");
