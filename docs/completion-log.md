@@ -5,6 +5,60 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- **R1 package identity.** The installed v0.3.28 GUI launcher and broker matched
+  their build digests in the cached release manifest for Runner
+  `e60c851b25ed96e35df7213a7d807e04dbc12fca`. Both contained the complete
+  tagged Prism lock text, allowing LF or CRLF. Its LF SHA-256 was
+  `ad28d8f7b7e0bc6a9246ac6cc397fd3ee45038b11c049ea8bb658b3acc26ada3`.
+  The v0.1.48 archive matched `3a1c870ba671c7ab0297489b339044e5ef5bc05e067e0ffa7ffdfb305ebf1a5f`.
+  All nine installed filenames, byte lengths and SHA-256s matched. This
+  offline inspection establishes the local package and runtime identities.
+  Effective placement and actual-model acceptance remain open. Future hosted
+  packaging compares the extracted launcher's provisioning lock digest against
+  the release checkout. [Release smoke test](releases.md#runner-publication-gates)
+- **Portable output.** The builder now publishes a completed executable with
+  a Windows move that requires an unused destination. Added a two-publisher
+  control for winner bytes and cleanup. [Bundle creation](chat-packages.md#bundle-a-package-into-one-executable)
+- **Native chat.** Added a process-bound Windows UI Automation fixture for
+  Settings focus and a composer regression covering backward selection across
+  Hebrew, a decomposed accent and a joined emoji through Delete, Undo and Redo.
+  Interactive desktop and assistive-technology acceptance remain open.
+  [Preview and editing controls](validation.md#candidate-reference-guided-controls)
+- **S2/S3.** Added offline corpus word error rate scoring with pinned
+  transcripts, exact PCM pairing and per-clip edit counts. Corrected the ASR
+  replay instructions to take the arithmetic identity from the producing
+  revision. Human transcripts and current-model scoring remain open.
+  [Speech scoring](../tools/bonsai/README.md#offline-asr-word-error-rate)
+- **U4 and P1.** Greedy replay now accounts for every logits row and exported
+  KV, convolution and recurrent state snapshot against Prism's per-arm limit.
+  Public adapter replay checks the producer toolchain against the sealed
+  source generation and hashes the exact toolchain bytes it parsed. Authentic
+  captures and independent all-48 replay remain open.
+  [Greedy replay](../tools/bonsai/README.md#free-running-greedy-divergence) ·
+  [Public replay](../tools/native-reference/README.md#public-authoring-reconstruction)
+
+The package inspection and focused-check workload at `30adadb7` closed in
+1.21 seconds against a four-minute estimate and five-minute allowance. The
+installed package and runtime inspection passed. The native supervisor
+rejected the PowerShell driver's decimal `timeoutSeconds` in all three
+compiler groups before Cargo started. Eleven tools tests, the composer case
+and the accessibility fixture compile remain unverified. Scratch was removed.
+AC was connected at 99% with Energy Saver off at both endpoints of the whole
+workload and of each group. No model ran.
+
+A separate read-only PQ2/PTQ1 tokenizer inventory selection stopped in
+0.98 seconds against a 90-second estimate and 150-second allowance. The
+digest-verified v0.3.28 package executable was the GUI launcher and rejected
+the console-only supervisor command. PQ2 did not start, PTQ1 was skipped and
+no receipt or scratch file was produced. AC was connected at 99% with Energy
+Saver off at the aggregate and attempted-arm endpoints. The tool guide now
+identifies the source-bound console build and its advertised commands.
+
+The integrated source passed the owned-language guard, workspace Rust
+formatting, Markdown lint for all eight changed guides and `git diff --check`.
+Offline Cargo metadata identified `preview_accessibility` as a chat integration
+test. The ASR contract's v5 arithmetic string matched the Rust source.
+
 - Bound DR-G2 unblinding to the frozen scores, capture and fresh key. The
   replacement capture checks the pinned exclusion inventory and records the
   requested server profile, reasoning mode and per-arm completion caps.

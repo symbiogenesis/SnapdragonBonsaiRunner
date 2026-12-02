@@ -116,15 +116,18 @@ commands and evidence required to close them.
   without writes and reject changed source, tag, metadata or asset identities.
   See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
-  Verify that the [distributed Runner package](docs/releases.md) uses the
-  exact [runtime lock](config/prism-inference.lock.json) from its Runner source.
+  The installed v0.3.28 launcher, broker, Prism archive and nine runtime files
+  matched the tagged [runtime lock](config/prism-inference.lock.json) in the
+  [offline package inspection](docs/completion-log.md#2026-12-02). Verify the
+  new full-lock digest check in the next [release smoke test](docs/releases.md).
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
   stored/deflated package compatibility, malformed compression and expansion limits.
   Qualify direct publication of a verified bundle extraction stage, final-path
-  verification, launcher-prefix identity on cache reuse, concurrent extraction
-  and tampered-version rejection. Measure cold bundle launch to first frame on X1.
+  verification, launcher-prefix identity on cache reuse, concurrent extraction,
+  competing publication to one output file and tampered-version rejection.
+  Measure cold bundle launch to first frame on X1.
   Verify no separately installed VC runtime or TTS inference DLL is required.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
   automatic model/adapter/runtime setup, interruption/resume, corruption repair,
@@ -200,10 +203,10 @@ commands and evidence required to close them.
   projector rejection, including the reported peer failure and worker joins.
 - [ ] Qualify all native UI flows at normal/minimum window sizes, display scaling,
   high contrast, keyboard/IME input and with assistive technologies under the
-  [application guide](docs/development-guide.md#native-chat-app). Extend the
+  [application guide](docs/development-guide.md#native-chat-app). Run the
   [reference-guided controls](docs/validation.md#candidate-reference-guided-controls)
-  with process-bound Windows UI Automation checks and representative cosmic-text
-  multilingual edit cases; retain manual Narrator, IME and bidirectional review.
+  for process-bound Settings focus and backward multilingual selection through
+  Delete, Undo and Redo. Complete manual Narrator, IME and bidirectional review.
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
   Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
@@ -301,7 +304,8 @@ commands and evidence required to close them.
 - [ ] Qualify encrypted conversation, window and voice-profile persistence,
   opt-out, unreadable-byte preservation, monitor/DPI changes and no automatic
   request replay, microphone capture or playback after restore.
-- [ ] Qualify Qwen3-ASR microphone permission, explicit/25-second completion,
+- [ ] Qualify Qwen3-ASR microphone permission, recording beyond 25 seconds
+  with pause-segmented recognition and explicit Finish,
   autodetection, cancellation, draft insertion and explicit chat submission. Cover
   unavailable-model drafts, late results, ASR/TTS exclusion and recorder cleanup.
 - [ ] Qualify microphone model preparation after permission and successful
@@ -652,8 +656,9 @@ commands and evidence required to close them.
   scalar fallback and cancellation. Measure X1 first audio, streaming
   supply gaps, Rust ASR model intake and long-clip encoder peak memory and latency
   with matched power. Complete compiled CI,
-  actual-model `fp64`/teacher-forced/WER/listening and X1/X2 device gates before
-  promotion.
+  actual-model `fp64`/teacher-forced/listening and X1/X2 device gates before
+  promotion. Score paired, independently pinned human and ASR transcripts with
+  the [offline word error rate scorer](tools/bonsai/README.md#offline-asr-word-error-rate).
 - [ ] Retire the remaining Windows queue ABI, Prism reference and external
   reference runtime native/DLL families
   [file by file](docs/cpp-retirement.md): replace source assertions, geometry IDs,
@@ -1038,9 +1043,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] **P1 — Run independent public adapter writer-basis replay.**
   Execute the declared all-48 A-factor [public-pack recipe](docs/adapter-public-reference.md)
   and replay retained comparisons with the schema-2 scalar auditor. Qualify the
-  compiled tolerance and exact report-byte binding controls, then independently
-  replay a complete real packet. Authenticate any selected GDN writer's own
-  source inputs under [authoring intake](docs/adapter-authoring-intake.md).
+  compiled tolerance, sealed producer toolchain and exact report-byte binding
+  controls, then independently replay a complete real packet. Authenticate any
+  selected GDN writer's own source inputs under [authoring intake](docs/adapter-authoring-intake.md).
 - [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit
   `--bonsai-2-5 ptq1`, released runtime, workers, placement and cache. Compare
   scalar/NEON logits, complete state, reset, history changes and prefix reuse.
@@ -1178,7 +1183,8 @@ schedule calibration after native daily-use acceptance.
   Qualify the [offline teacher-forced comparator](tools/bonsai/README.md#bonsai-25-teacher-forced-comparison)
   on exact common-prefix captures before using it for W2/Q1/K1. Qualify the
   [offline greedy replay](tools/bonsai/README.md#free-running-greedy-divergence)
-  on exact longer-prompt and free-running captures. Extend teacher-forced
+  on exact longer-prompt and free-running captures, including the producer's
+  cumulative logits and exported state byte counts. Extend teacher-forced
   coverage and capture complete sampled continuations. Bind prompts, rendered tokens,
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
