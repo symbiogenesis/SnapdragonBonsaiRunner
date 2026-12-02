@@ -245,6 +245,54 @@ function Add-PushCargoToPath {
         }
     }
 }
+function Get-PushReleaseToolchain([string]$RepositoryRoot) {
+    $raw = [IO.File]::ReadAllText((Join-Path $RepositoryRoot 'rust-toolchain.toml'))
+    $match = [regex]::Match($raw, '(?m)^\s*channel\s*=\s*"(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})"\s*(?:#.*)?$')
+    if (-not $match.Success) { throw 'Release bootstrap requires the repository-pinned dated nightly.' }
+    "$($match.Groups[1].Value)-aarch64-pc-windows-msvc"
+}
+function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoot,[string]$Commit,[string]$CacheTarget,[long]$BootstrapMilliseconds) {
+    $maintenanceTool = $env:BONSAI_TOOLS_PATH
+    if (-not $maintenanceTool -and $env:LOCALAPPDATA) {
+        foreach ($relative in @('SnapdragonBonsai/build/maintenance/aarch64-pc-windows-msvc/release/bonsai-tools.exe','SnapdragonBonsai/build/maintenance/release/bonsai-tools.exe')) {
+            $candidate = Join-Path $env:LOCALAPPDATA $relative
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $maintenanceTool = $candidate; break }
+        }
+    }
+    if (-not $maintenanceTool) {
+        $command = Get-Command bonsai-tools.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command) { $maintenanceTool = $command.Source }
+    }
+    if (-not $maintenanceTool -or -not [IO.Path]::IsPathFullyQualified($maintenanceTool) -or
+        [IO.Path]::GetExtension($maintenanceTool) -ine '.exe' -or
+        -not (Test-Path -LiteralPath $maintenanceTool -PathType Leaf)) {
+        throw 'Push blocked: automatic preparation requires a checked prebuilt bonsai-tools with release-tool support; select it with BONSAI_TOOLS_PATH or install it in the maintenance cache or PATH.'
+    }
+    $timeoutSeconds = [long][Math]::Min(180, [Math]::Floor((235000 - $BootstrapMilliseconds) / 1000))
+    if ($timeoutSeconds -lt 1) { throw 'Push blocked: automatic preparation cannot fit in the original push allowance.' }
+    Write-Host "Automatic preparation has at most $timeoutSeconds seconds within the original push allowance; compiler output follows when it exits."
+    $payload = @{
+        operation = 'prepare-push-helpers'
+        pwshPath = $env:BONSAI_PUSH_PWSH_PATH
+        scriptPath = (Join-Path $SourceRoot 'tools/ci/check_push_sanity.ps1')
+        root = $RepositoryRoot
+        targetDirectory = $CacheTarget
+        commit = $Commit
+        bootstrapMilliseconds = $BootstrapMilliseconds
+    } | ConvertTo-Json -Depth 4 -Compress
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        $rawResult = $payload | & $maintenanceTool release-tool --request -
+        $prepExit = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    if ($prepExit) { throw 'Push blocked: native automatic preparation failed; no retry will be attempted.' }
+    $result = $rawResult | ConvertFrom-Json
+    if ($result.stdout) { [Console]::Out.Write($result.stdout) }
+    if ($result.stderr) { [Console]::Error.Write($result.stderr) }
+}
 $updates = if (-not $Prepare -and [Console]::IsInputRedirected) { [Console]::In.ReadToEnd() } else { '' }
 if (-not $updates.Trim() -and -not $Prepare) { return }
 $started = [Diagnostics.Stopwatch]::StartNew()
@@ -287,7 +335,7 @@ try {
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('bonsai-push-bootstrap-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($scratch)
     Add-PushCargoToPath
-    $inputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'tools/ci', 'src/artifacts', 'src/windows-process', 'src/windows-credentials', 'scripts/release/Release-Common.ps1')
+    $inputs = @('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'tools/ci', 'src/artifacts', 'src/windows-process', 'src/windows-credentials')
     $revision = if ($PreparationCommit) { $PreparationCommit } else { 'HEAD' }
     $revisions = @($revision) + @($inputs | ForEach-Object { $revision + ':' + $_ })
     $resolved = @(git -C $Root rev-parse @revisions)
@@ -349,7 +397,7 @@ try {
             'tools/ci/test_source_checks.ps1',
             'tools/ci/test_support.ps1')
         if ($prepareForPush) {
-            $archiveArguments += @('tools/ci/check_push_sanity.ps1', 'tools/ci/prepare_push_helpers.ps1')
+            $archiveArguments += 'tools/ci/check_push_sanity.ps1'
         }
     }
     git @archiveArguments
@@ -364,7 +412,7 @@ try {
     if ($Prepare -or $recover) {
         if ($prepareForPush) {
             try {
-                & (Join-Path $policy 'tools/ci/prepare_push_helpers.ps1') -Root $Root -SourceRoot $policy -Commit $head -TargetDirectory $target -ScratchDirectory $scratch -BootstrapMilliseconds $started.ElapsedMilliseconds
+                Invoke-PushHelperPreparation -RepositoryRoot $Root -SourceRoot $policy -Commit $head -CacheTarget $target -BootstrapMilliseconds ([long]$started.ElapsedMilliseconds)
                 if (-not (Test-PushHelperReceipt $recoveryReceiptPath $recoveryTool $recoveryId) -or
                     -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     throw 'Push blocked: automatic preparation did not produce verified helpers for the original committed source.'
@@ -376,8 +424,7 @@ try {
                 throw
             }
         } else {
-            . (Join-Path $policy 'scripts/release/Release-Common.ps1')
-            $toolchain = Get-ReleaseToolchain $policy
+            $toolchain = Get-PushReleaseToolchain $policy
             $stableSource = [IO.Path]::TrimEndingDirectorySeparator($target) + '-source'
             $cacheLock = Lock-PushSourceCache $target $started
             try {

@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -211,6 +211,112 @@ pub(super) fn invoke(value: &Value) -> Result<Value> {
     }
 }
 
+fn quote_cmd_word(word: &str) -> Result<String> {
+    if word.is_empty()
+        || word.contains('"')
+        || word.chars().any(|ch| matches!(ch, '\r' | '\n' | '\0'))
+    {
+        return Err("Push blocked: unsupported automatic preparation argument.".into());
+    }
+    Ok(format!("\"{}\"", word.replace('%', "%%")))
+}
+
+fn push_preparation_timeout_seconds(bootstrap_milliseconds: u64) -> Result<u64> {
+    // Keep 35 seconds for checking and owned teardown inside the 270-second push budget.
+    let remaining = 235_000_u64
+        .checked_sub(bootstrap_milliseconds)
+        .ok_or("Push blocked: automatic preparation cannot fit in the original push allowance.")?;
+    let seconds = (remaining / 1000).min(180);
+    if seconds < 1 {
+        return Err(
+            "Push blocked: automatic preparation cannot fit in the original push allowance.".into(),
+        );
+    }
+    Ok(seconds)
+}
+
+pub(super) fn prepare_push_helpers(value: &Value) -> Result<Value> {
+    let pwsh = resolve(&path(value, "pwshPath")?, false, false)?;
+    let script = resolve(&path(value, "scriptPath")?, false, false)?;
+    let root = resolve(&path(value, "root")?, true, false)?;
+    let target = resolve(&path(value, "targetDirectory")?, true, true)?;
+    let commit = text(value, "commit")?;
+    if !matches!(commit.len(), 40 | 64) || !crate::identity::is_lower_hex(commit, commit.len()) {
+        return Err("Push blocked: automatic preparation requires a valid commit SHA.".into());
+    }
+    let bootstrap_ms = value["bootstrapMilliseconds"]
+        .as_u64()
+        .ok_or("Missing release integer: bootstrapMilliseconds")?;
+    let seconds = push_preparation_timeout_seconds(bootstrap_ms)?;
+
+    let raw_words = [
+        pwsh.to_str()
+            .ok_or("Push blocked: non-Unicode PowerShell path.")?,
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        script
+            .to_str()
+            .ok_or("Push blocked: non-Unicode script path.")?,
+        "-Root",
+        root.to_str()
+            .ok_or("Push blocked: non-Unicode root path.")?,
+        "-TargetDirectory",
+        target
+            .to_str()
+            .ok_or("Push blocked: non-Unicode target path.")?,
+        "-Prepare",
+        "-PreparationCommit",
+        commit,
+    ];
+    let quoted = raw_words
+        .into_iter()
+        .map(quote_cmd_word)
+        .collect::<Result<Vec<_>>>()?;
+
+    let working = std::env::temp_dir().join(format!(
+        "SwiftBonsai-Push-Prepare-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&working).map_err(|error| error.to_string())?;
+    let _cleanup = crate::fs_guard::TempDirGuard::new(working.clone());
+    let batch = working.join("prepare.cmd");
+    let batch_text = format!(
+        "@echo off\r\nchcp 65001 >nul\r\nset \"ERRORLEVEL=\"\r\n{} <nul\r\nexit /b %errorlevel%\r\n",
+        quoted.join(" ")
+    );
+    fs::write(&batch, batch_text).map_err(|error| error.to_string())?;
+
+    let system_root =
+        std::env::var_os("SystemRoot").ok_or("Push blocked: SystemRoot is unavailable.")?;
+    let cmd = PathBuf::from(system_root).join("System32/cmd.exe");
+    let log = working.join("command.log");
+    let args = vec![OsString::from("/d"), OsString::from("/c"), batch.into()];
+    let environment = BTreeMap::new();
+    let output = crate::startup_process::run(
+        cmd.as_os_str(),
+        &args,
+        &working,
+        &environment,
+        Duration::from_secs(seconds),
+        &log,
+    )?;
+    if output.code != 0 {
+        return Err(format!(
+            "Push blocked: native automatic preparation failed (exit {}): {}\nstderr: {}",
+            output.code,
+            excerpt(&output.stdout),
+            excerpt(&output.stderr)
+        ));
+    }
+    Ok(json!({
+        "timeoutSeconds": seconds,
+        "stdout": output.stdout,
+        "stderr": output.stderr,
+    }))
+}
+
 fn allowance(value: &Value, field: &str, default: u64) -> Result<u64> {
     value.get(field).map_or(Ok(default), |value| {
         value
@@ -323,6 +429,40 @@ mod tests {
             .join()
             .map_err(|_| "Fixture unlock thread failed.")?;
         assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_push_helpers_validates_timeouts_quoting_and_commit_inputs() -> Result<()> {
+        assert_eq!(push_preparation_timeout_seconds(0)?, 180);
+        assert_eq!(push_preparation_timeout_seconds(55_000)?, 180);
+        assert_eq!(push_preparation_timeout_seconds(56_000)?, 179);
+        assert_eq!(push_preparation_timeout_seconds(234_000)?, 1);
+        assert!(push_preparation_timeout_seconds(234_001).is_err());
+        assert!(push_preparation_timeout_seconds(235_000).is_err());
+
+        assert_eq!(quote_cmd_word(r"C:\tmp\%USER%")?, "\"C:\\tmp\\%%USER%%\"");
+        for bad in ["", "a\"b", "a\nb", "a\rb", "a\0b"] {
+            assert!(quote_cmd_word(bad).is_err());
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("release-prep-{}", crate::startup_process::unique()));
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(dir.clone());
+        let file = dir.join("stub.ps1");
+        fs::write(&file, "").map_err(|e| e.to_string())?;
+        assert!(
+            prepare_push_helpers(&json!({
+                "pwshPath": file,
+                "scriptPath": file,
+                "root": dir,
+                "targetDirectory": dir.join("target"),
+                "commit": "not-a-sha",
+                "bootstrapMilliseconds": 100
+            }))
+            .is_err()
+        );
         Ok(())
     }
 }

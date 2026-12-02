@@ -95,6 +95,7 @@ pub fn run(value: &Value) -> Result<Value> {
         )?)),
         "cleanup" => process::cleanup(value),
         "invoke" => process::invoke(value),
+        "prepare-push-helpers" => process::prepare_push_helpers(value),
         "assets" => assets::validate(value),
         "remote-release" => {
             publication::validate(value)?;

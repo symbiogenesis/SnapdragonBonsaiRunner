@@ -2282,7 +2282,7 @@ mod tests {
     }
 
     fn run_preparation_batch() -> Result<BTreeMap<String, std::result::Result<(), String>>> {
-        const SHARDS: [&[&str]; 7] = [
+        const SHARDS: [&[&str]; 8] = [
             &[
                 "cargo_path_fallback_discovers_cargo_and_restores_path",
                 "fresh_preparation_reaches_committed_bootstrap",
@@ -2317,6 +2317,10 @@ mod tests {
                 "failed_automatic_recovery_invalidates_existing_receipt",
                 "collection_recovery_source_triggers_preparation",
                 "collection_recovery_digest_triggers_preparation",
+            ],
+            &[
+                "push_file_retry_and_atomic_receipt_cleanup",
+                "hooks_path_rejection_restores_pwsh_env",
             ],
         ];
         let temporary = super::super::canonical_path(std::env::temp_dir())?;
@@ -2543,6 +2547,16 @@ mod tests {
     #[test]
     fn push_sanity_cargo_path_fallback_discovers_cargo_and_restores_path() -> Result<()> {
         preparation_case("cargo_path_fallback_discovers_cargo_and_restores_path")
+    }
+
+    #[test]
+    fn push_sanity_file_retry_and_atomic_receipt_cleanup() -> Result<()> {
+        preparation_case("push_file_retry_and_atomic_receipt_cleanup")
+    }
+
+    #[test]
+    fn push_sanity_hooks_path_rejection_restores_pwsh_env() -> Result<()> {
+        preparation_case("hooks_path_rejection_restores_pwsh_env")
     }
 
     #[test]
