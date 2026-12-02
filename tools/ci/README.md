@@ -672,11 +672,14 @@ summaries and malformed trailing content fail.
 The [shared native regression action](../../.github/actions/native-regressions/action.yml)
 forwards one bounded request to `bonsai-ci native-regressions --request -`.
 Rust admits the complete package, compiler, external target and typed selection
-inventory before the first Cargo invocation, contains each process tree and uses
-`native-acceptance-guard`'s output policy in-process. Exact selections require one
-pass; groups require their declared positive count or a nonempty result. Missing,
-failed, ignored, duplicate or malformed results stop the selection. Passing work
-retains no build chatter; actionable failures keep a selected diagnostic.
+inventory before the first Cargo invocation and uses
+`native-acceptance-guard`'s output policy in-process. The Windows runner
+contains each process tree and passes the checkout's Cargo configuration and
+explicit Windows ARM64 target when compiling from scratch.
+Exact selections require one pass. Groups require their declared positive count
+or a nonempty result. Missing, failed, ignored, duplicate or malformed results
+stop the selection. Passing work retains no build chatter. Actionable failures
+keep a selected diagnostic.
 `planOnly: true` returns admitted arguments without executing them.
 
 Native regression fixture tests run directly in Rust (`checks::regressions::tests`),

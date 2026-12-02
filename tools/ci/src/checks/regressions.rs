@@ -47,6 +47,40 @@ fn name(value: &str, colon: bool) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || (colon && b == b':'))
 }
+
+fn cargo_test_arguments(request: &Request) -> Result<Vec<String>> {
+    let manifest = request.root.join("Cargo.toml");
+    let mut arguments = vec![
+        format!("+{}", request.toolchain),
+        "test".into(),
+        "--locked".into(),
+        "--release".into(),
+        "--manifest-path".into(),
+        manifest
+            .to_str()
+            .ok_or("Regression source paths must be Unicode.")?
+            .into(),
+        "--package".into(),
+        request.package.clone(),
+    ];
+    #[cfg(windows)]
+    arguments.extend(super::native_target_arguments(&request.root));
+    arguments.push(format!("--{}", request.target_kind));
+    if request.target_kind != "lib" {
+        arguments.push(request.target_name.clone());
+    }
+    Ok(arguments)
+}
+
+fn compile_arguments(request: &Request) -> Result<Vec<String>> {
+    let mut arguments = cargo_test_arguments(request)?;
+    arguments.extend([
+        "--no-run".into(),
+        "--message-format=json-render-diagnostics".into(),
+    ]);
+    Ok(arguments)
+}
+
 fn plan(request: &Request) -> Result<Vec<Control>> {
     if !request.root.is_absolute()
         || !request.target_directory.is_absolute()
@@ -102,6 +136,7 @@ fn plan(request: &Request) -> Result<Vec<Control>> {
     if !(1..=128).contains(&request.selections.len()) {
         return Err("Select one to 128 explicit regression controls.".into());
     }
+    let cargo_arguments = cargo_test_arguments(request)?;
     let mut seen = BTreeSet::new();
     let mut controls = Vec::new();
     for selection in &request.selections {
@@ -112,25 +147,7 @@ fn plan(request: &Request) -> Result<Vec<Control>> {
         {
             return Err("Malformed or duplicate regression selection.".into());
         }
-        let mut arguments = vec![
-            format!("+{}", request.toolchain),
-            "test".into(),
-            "--locked".into(),
-            "--release".into(),
-            "--manifest-path".into(),
-            request
-                .root
-                .join("Cargo.toml")
-                .to_str()
-                .ok_or("Regression source paths must be Unicode.")?
-                .into(),
-            "--package".into(),
-            request.package.clone(),
-            format!("--{}", request.target_kind),
-        ];
-        if request.target_kind != "lib" {
-            arguments.push(request.target_name.clone());
-        }
+        let mut arguments = cargo_arguments.clone();
         arguments.push(selection.name.clone());
         if selection.exact {
             arguments.extend(["--".into(), "--exact".into()]);
@@ -217,36 +234,15 @@ fn compile_test_binary(
     use bonsai_windows_process::ToolProcessSpec;
     use std::fs;
 
-    let mut arguments = vec![
-        format!("+{}", request.toolchain),
-        "test".into(),
-        "--locked".into(),
-        "--release".into(),
-        "--manifest-path".into(),
-        request
-            .root
-            .join("Cargo.toml")
-            .to_str()
-            .ok_or("Regression source paths must be Unicode.")?
-            .into(),
-        "--package".into(),
-        request.package.clone(),
-        format!("--{}", request.target_kind),
-    ];
-    if request.target_kind != "lib" {
-        arguments.push(request.target_name.clone());
-    }
-    arguments.extend([
-        "--no-run".into(),
-        "--message-format=json-render-diagnostics".into(),
-    ]);
-
     let stdout = scratch.join("compile.stdout");
     let stderr = scratch.join("compile.stderr");
     let log = scratch.join("compile.log");
     let spec = ToolProcessSpec {
         executable: cargo.to_path_buf(),
-        arguments: arguments.iter().map(OsString::from).collect(),
+        arguments: compile_arguments(request)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
         working_directory: scratch.to_path_buf(),
         stdout: stdout.clone(),
         stderr: stderr.clone(),
@@ -420,32 +416,9 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
     if !request.root.join("Cargo.toml").is_file() {
         return Err("Regression execution requires a Cargo workspace root.".into());
     }
-    let mut compile_args = vec![
-        format!("+{}", request.toolchain),
-        String::from("test"),
-        String::from("--locked"),
-        String::from("--release"),
-        String::from("--manifest-path"),
-        request
-            .root
-            .join("Cargo.toml")
-            .to_str()
-            .ok_or("Regression source paths must be Unicode.")?
-            .to_owned(),
-        String::from("--package"),
-        request.package.clone(),
-        format!("--{}", request.target_kind),
-    ];
-    if request.target_kind != "lib" {
-        compile_args.push(request.target_name.clone());
-    }
-    compile_args.extend([
-        String::from("--no-run"),
-        String::from("--message-format=json-render-diagnostics"),
-    ]);
     let compiled = Command::new("cargo")
         .env("CARGO_TARGET_DIR", &request.target_directory)
-        .args(&compile_args)
+        .args(compile_arguments(request)?)
         .output()
         .map_err(|error| format!("Cannot run cargo regression build: {error}"))?;
     if !compiled.status.success() {
@@ -627,6 +600,35 @@ mod tests {
         let controls = plan(&request)?;
         assert!(controls[0].arguments.iter().any(|arg| arg == "--bin"));
         assert!(!controls[0].arguments.iter().any(|arg| arg == "--ignored"));
+        Ok(())
+    }
+    #[test]
+    fn compilation_and_plan_share_the_checkout_target_policy() -> Result<()> {
+        let request = fixture();
+        let compile = compile_arguments(&request)?;
+        let (options, suffix) = compile.split_at(compile.len() - 2);
+        assert_eq!(
+            suffix,
+            ["--no-run", "--message-format=json-render-diagnostics"]
+        );
+        for control in plan(&request)? {
+            assert!(control.arguments.starts_with(options));
+        }
+
+        let config = options
+            .array_windows::<2>()
+            .find(|pair| pair[0] == "--config")
+            .map(|pair| pair[1].as_str());
+        let target = options
+            .array_windows::<2>()
+            .find(|pair| pair[0] == "--target")
+            .map(|pair| pair[1].as_str());
+        let checkout_config = request.root.join(".cargo/config.toml");
+        let checkout_config = checkout_config
+            .to_str()
+            .ok_or("Fixture source must be Unicode.")?;
+        assert_eq!(config, cfg!(windows).then_some(checkout_config));
+        assert_eq!(target, cfg!(windows).then_some("aarch64-pc-windows-msvc"));
         Ok(())
     }
     #[test]
