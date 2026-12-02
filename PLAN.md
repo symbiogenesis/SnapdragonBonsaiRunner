@@ -446,7 +446,8 @@ commands and evidence required to close them.
   segmentation, in owning compiled checks and actual-model use.
 - [ ] Generate and independently review exact-artifact Bonsai 2.5 and NariQ
   inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
-  Compare the extracted spellings with the broker guard. Qualify native
+  Verify the compiled exact-set comparison and review both directions of the
+  reported differences against the broker's fixture-bound guard. Qualify native
   count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
   canonical request parity. Retain the existing 33-spelling Swift fixture for
@@ -468,8 +469,9 @@ commands and evidence required to close them.
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
   original runner. Follow [evidence retention](docs/validation.md#evidence-retention)
-  and retain independent reviews and losing/no-go outcomes. Use the documented
-  offline handoff and verify the packaged restore and tamper controls in owning CI.
+  and retain independent reviews and losing/no-go outcomes. Qualify the packaged
+  rejection replay and scorer/restore tamper controls in owning CI. Use the
+  original evaluator and authentic packet for the independent offline handoff.
 
 ## Runtime and correctness
 
@@ -993,11 +995,13 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   PQ2/PTQ1, cached-only and memory-selected startup, and interrupted and offline
   preparation. Verify clean install, authenticated representation and effective
   placement on X1/X2. Qualify explicit adapter-free PQ2 on CPU after a PTQ1,
-  adapter or accelerator failure, including the packaged launch's
-  `NoResidualDirection` control. Verify that a previous portable release with
-  its exact pinned runtime and model can serve with the existing data directory
-  after an engine regression. Use P2–P5 for PTQ1 and DR-G2/DR-C1/DR-C2 for
-  DaisyRose.
+  adapter or accelerator failure using the
+  [documented portable command](docs/development-guide.md#runtime-selection).
+  Verify both adapter opt-outs and reuse of the existing data directory in
+  the compiled parser and packaged launch. Verify that a previous portable
+  release with its exact pinned runtime and model can serve with the existing
+  data directory after an engine regression. Use P2–P5 for PTQ1 and
+  DR-G2/DR-C1/DR-C2 for DaisyRose.
 - [ ] **B25-2 — Screen reserved Bonsai 2.5 MTP on PQ2 first.** Establish
   source-bound native support for the single `nextn_predict_layers` draft block
   and validate the [reserved artifact](config/bonsai-2-5-27b.lock.json) against
@@ -1146,9 +1150,10 @@ schedule calibration after native daily-use acceptance.
   bind the complete policy to discovery, admission, prefix/checkpoint identity,
   reset/rollback and release gates. Consider runtime adaptation only after a
   static policy establishes useful benefit and its state-transition costs fit.
-- [ ] **U4 — Add multi-token diagnostics without replacing complete-task review.**
-  Extend W2/Q1/K1 with bounded teacher-forced top-1 agreement and distribution
-  error on common Bonsai 2.5 prefixes, plus separately identified free-running
+- [ ] **U4 — Qualify multi-token diagnostics and complete-task review.**
+  Qualify the [offline teacher-forced comparator](tools/bonsai/README.md#bonsai-25-teacher-forced-comparison)
+  on exact common-prefix captures before using it for W2/Q1/K1. Extend coverage
+  beyond its short fixed token schedule and separately capture free-running
   divergence and complete sampled continuations. Bind prompts, rendered tokens,
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
@@ -1231,7 +1236,8 @@ schedule calibration after native daily-use acceptance.
 
 - [ ] Extend checked inventory and model-free plans with independently verified
   SoC/SKU, accelerator runtime/firmware and signed backend readiness under
-  [hardware policy](docs/hardware-capabilities.md).
+  [hardware policy](docs/hardware-capabilities.md). Qualify Doctor's scoped
+  registry SKU label and compare it with independent hardware evidence.
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before

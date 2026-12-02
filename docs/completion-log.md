@@ -5,6 +5,42 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Completed the source work for exact broker spelling-set comparison in locked
+  Bonsai 2.5 and NariQ inventory reports. The report records a canonical policy
+  digest and both directions of spelling differences. CI routing and cache
+  inputs include the compile-time fixture. Owning compiled checks, actual
+  inventories and native count/generation acceptance remain open.
+  [Control-token inventory](../tools/bonsai/README.md#control-token-inventory)
+- Added U4's offline common-prefix comparison for two to sixteen supplied
+  tokens. It verifies retained stdout and full-vocabulary logits and reports
+  per-position top-1 agreement and F64 KL. Corrected log-softmax normalization
+  at large finite offsets. Compiled, actual-model, longer-prefix, free-running
+  and sampled controls remain open.
+  [Teacher-forced comparison](../tools/bonsai/README.md#bonsai-25-teacher-forced-comparison)
+- Kept each archive manifest attached to the exact locked read handle and added
+  a packaged control for replaying a rejected promotion result after source-path
+  loss and rejecting a same-length payload change. Compiled acceptance, authentic
+  historical replay and durable owner storage remain open.
+  [Evidence retention](validation.md#evidence-retention)
+- Documented B25-1's portable recovery command with explicit PQ2, CPU, both
+  adapter opt-outs and the existing data directory. Added a shared-parser
+  control. Verified the A1 owner handoff wiring in source. Compiled controls,
+  hosted preparation and X1/X2 acceptance remain open.
+  [Recovery options](development-guide.md#runtime-selection)
+- Added Doctor's scoped X1/X2 SKU observation from the Windows processor name,
+  with unknown results for missing, incompatible and ambiguous labels.
+  Independent silicon identity and accelerator readiness remain open.
+  [Hardware inventory](hardware-capabilities.md#native-cpu-observations)
+
+The fan-out selected six exact `bonsai-tools` library controls for offline
+Windows ARM64 Release with the pinned `nightly-2026-11-29` compiler. The fixed
+five-minute workload reserved 260 seconds for the supervised build and tests.
+The driver rejected the scratch directories inside the checkout and exited 1
+before Cargo started. All six test selections were skipped and no check receipt
+was produced. The trial ended after 0.18 seconds, scratch was removed and both
+AC endpoints were connected at 52% with Energy Saver off. The workload remained
+closed with no compiled verdict.
+
 - Added native control-token inventory extraction for the two Bonsai 2.5 and
   three NariQ weights in the compiled locks. The inventory binds the verified
   GGUF, exact tokenizer inputs and token IDs. Inventory extraction on real
