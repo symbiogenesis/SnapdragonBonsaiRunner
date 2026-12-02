@@ -284,12 +284,34 @@ fn current_runtime_source_and_bounded_atomic_receipts_fail_closed() -> crate::Re
 #[cfg(windows)]
 #[test]
 fn missing_or_expired_owner_allowances_reject_before_preparation() -> crate::Result<()> {
-    for seconds in [0, 241] {
-        let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":seconds})).err().ok_or("Invalid allowance accepted.")?;
-        assert!(failure.contains("remaining complete owner-job work allowance"));
+    let allowance_error = "remaining complete owner-job work allowance";
+    for (seconds, deadline, expected) in [
+        (None, None, allowance_error),
+        (Some(0), None, allowance_error),
+        (Some(241), None, allowance_error),
+        (
+            Some(240),
+            None,
+            "original monotonic owner-job work deadline",
+        ),
+        (Some(240), Some(1), "qualification budget is exhausted"),
+    ] {
+        let failure = run(json!({
+            "operation": "capture",
+            "repositoryDirectory": repository(),
+            "captureMode": "request-timing",
+            "bonsai25Variant": "pq2",
+            "adapterCondition": "no-adapter",
+            "captureToolsSha256": "a".repeat(64),
+            "workBudgetSeconds": seconds,
+            "workDeadlineTick": deadline,
+        }))
+        .err()
+        .ok_or("Invalid owner-job allowance accepted.")?;
+        assert!(
+            failure.contains(expected),
+            "Expected {expected:?}, got {failure:?}"
+        );
     }
-    let failure = run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":240})).err().ok_or("Missing deadline accepted.")?;
-    assert!(failure.contains("original monotonic owner-job work deadline"));
-    assert!(run(json!({"operation":"capture", "repositoryDirectory": repository(), "captureMode":"request-timing", "workBudgetSeconds":240, "workDeadlineTick":1})).is_err());
     Ok(())
 }
