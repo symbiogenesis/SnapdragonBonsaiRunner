@@ -1304,6 +1304,31 @@ shared mono PCM16 codec bound every listening clip to 120 seconds at 24 kHz.
 Failure receipts, phase timings, raw clips and separate process-lifetime memory
 counter differences remain available; voice quality stays pending human listening.
 
+### Offline ASR word error rate
+
+Pass `{"operation":"asr-word-error","reference":{"path":"…","sha256":"…"},"recognition":{"path":"…","sha256":"…"}}`
+to `bonsai-tools speech-evaluation`. Each pin identifies an absolute ordinary
+UTF-8 JSON file by the lowercase SHA-256 of its exact bytes. Freeze the reference
+transcripts before reviewing the recognizer's output. Retain the two files with
+the PCM and the producing model, executable and capture identities for replay.
+
+Each file has `schemaVersion: 1`, a `role` of `reference` or `recognition`,
+and a `clips` array of `{"pcmSha256":"…","text":"…"}` entries. Use the digest
+of the exact normalized 16 kHz mono F32 little-endian input for each clip.
+Both files must name the same 1–64 distinct clips. Each file can hold 2 MiB
+and each transcript can hold 32 KiB and 1,024 words. The summed products of
+the reference and recognition word counts are limited to 8,388,608.
+
+The scorer splits on Unicode whitespace and compares words literally, preserving
+case, punctuation and Unicode composition. This metric requires word-separated
+transcripts. Equal-cost alignments prefer a match, then substitution, deletion
+and insertion. The report gives counts per clip and computes corpus WER as
+total edits divided by total reference words. Silence contributes all recognized
+words as insertions. A zero denominator gives a null rate and insertions can
+raise the corpus rate above 1. The report omits transcript text. It scores the
+supplied records only. S2/S3 still require independently transcribed clips,
+actual-model capture and device qualification.
+
 ## Hexagon preparation and bounded device probes
 
 `hexagon-tools` owns preparation and probe lifetimes. Hosted-only
