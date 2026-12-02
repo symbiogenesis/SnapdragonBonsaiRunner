@@ -119,7 +119,10 @@ for the target device. The evidence directory must be fresh. Capture verifies
 the checker receipt, native ARM64 executable and
 locked artifact bytes, charges each Job and its cleanup to the original
 deadline, and records AC, saver and charge at capture entry, exit and each
-arm's endpoints. An unavailable reading remains unknown. Equal endpoints
+arm's endpoints. The native capture keeps the system awake against Windows
+idle sleep through evidence retention and records `sleepInhibitionActive`.
+Explicit sleep and lid actions remain possible. An unavailable power reading
+remains unknown. Equal endpoints
 leave continuous power stability unknown. `owner.json` binds the checker and all attempted
 arms. Each started arm keeps its supervision receipt. The comparison binds
 all retained replay inputs. Retain both absent and loaded-zero state trees

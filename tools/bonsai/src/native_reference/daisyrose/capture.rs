@@ -250,6 +250,8 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         ));
     }
     let output = root.join("owner.json");
+    let awake = bonsai_windows_process::SystemAwakeGuard::acquire()
+        .map_err(|error| format!("Inhibit idle sleep during DaisyRose capture: {error}"));
     let mut report = json!({
         "schemaVersion": 1, "status": "running", "fixedWork": workload.description,
         "operation": request.operation,
@@ -260,11 +262,13 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         "captureRunnerRevision": request.capture_runner_revision, "captureToolsSha256": request.capture_tools_sha256,
         "backend": request.backend, "rowWorkers": request.row_workers, "token": TOKEN, "kvCache": "f16",
         "powerBefore": before, "powerAfter": power::unknown_snapshot(), "arms": [],
+        "sleepInhibitionActive": awake.is_ok(),
         "captureExecutionAuthenticated": false, "performanceQualified": false,
         "writerBasisQualified": false, "rollbackQualified": false, "tiledQualified": false,
         "acceleratorQualified": false, "defaultMayChange": false,
     });
     let result = crate::native_qualification::save_report(&output, &report)
+        .and_then(|()| awake.as_ref().map(|_| ()).map_err(Clone::clone))
         .and_then(|()| capture(&request, &clock, &workload, &mut report))
         .and_then(|()| clock.reserve(2).map(|_| ()));
     report["powerAfter"] = crate::host_cpu::power_snapshot();
