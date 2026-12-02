@@ -72,6 +72,13 @@ commands and evidence required to close them.
   Windows ARM64 named-test builds with the checkout's linker and CRT settings.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
+  Compare cold dependency-audit setup and total time on matching hosted Linux
+  ARM64 images. Verify the pinned RustSec binary runs on that image and all
+  three exact lockfiles still produce independent fresh-advisory verdicts.
+  Compare Foundation's Windows lane start times and final gate time on matching
+  runner images. Verify the independent orchestration job must pass even when
+  no Windows lane is selected. Verify the merged native-reference integration
+  inventory and sealed replay cases in the Tools lane.
 - [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
   the reviewed workflow and issuer, provision the isolated check App, and
   prove a blocked and an allowed fast-forward before requiring the App's check.

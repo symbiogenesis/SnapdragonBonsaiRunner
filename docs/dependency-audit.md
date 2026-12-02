@@ -22,6 +22,9 @@ and the third-party packages in the lockfile at the exact
 fresh RustSec advisories. Vulnerabilities and yanked packages fail the job, and
 maintenance notices remain visible. The Prism checkout uses only its lockfile
 and verifies that `HEAD` matches the bundle pin before auditing it.
+The job verifies the SHA-256 of the [official Linux ARM64 cargo-audit archive](https://github.com/rustsec/rustsec/releases/tag/cargo-audit%2Fv0.22.2)
+before extracting the executable. Update the release version and reviewed
+digest together. The job fetches advisories fresh as before.
 
 ## Dependency footprint and duplication
 

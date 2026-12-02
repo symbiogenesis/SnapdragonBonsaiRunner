@@ -87,7 +87,7 @@ jobs:
             fi
           done
           exit "$failed"
-      - name: Download and verify the sole additional CI security tool
+      - name: Download and verify the pinned workflow-lock verifier
         run: |
           set -euo pipefail
           # gh-actions-lock v0.4.1 (source 04b7a1a4d00b339dd3ff903bb4d78d4066b2bac7).
@@ -327,21 +327,28 @@ jobs:
               throw "Expected an ordinary candidate dependency file at $path."
             }
           }
-      - uses: $/.github/actions/rust-toolchain
-        id: compiler
-        with:
-          toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
-          components: ''
-      - name: Cache the pinned audit tool
-        id: audit-tool
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cargo-audit
-          key: cargo-audit-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-nightly-2026-11-29-0.22.2
-      - name: Install the pinned audit tool
-        if: steps.audit-tool.outputs.cache-hit != 'true'
+      - name: Install the verified RustSec ARM64 release
+        shell: pwsh
         working-directory: ${{ runner.temp }}
-        run: cargo +nightly-2026-11-29 install cargo-audit --version 0.22.2 --locked --root "$RUNNER_TEMP/cargo-audit"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # RustSec's v0.22.2 release builds this target with --locked and default features.
+          $archiveRoot = 'cargo-audit-aarch64-unknown-linux-gnu-v0.22.2'
+          $archive = "$archiveRoot.tgz"
+          $expected = 'c6603814ddaa45e51263dafd31c0ac98808f688d26f7395804f9670b0fd599dd'
+          $bin = Join-Path $env:RUNNER_TEMP 'cargo-audit/bin'
+          try {
+            curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --retry-max-time 90 --connect-timeout 15 --proto '=https' --tlsv1.2 --max-time 60 `
+              --output $archive "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.22.2/$archive"
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'The RustSec cargo-audit archive differs from the reviewed release asset.'
+            }
+            [void][IO.Directory]::CreateDirectory($bin)
+            tar -xzf $archive -C $bin --strip-components=1 "$archiveRoot/cargo-audit"
+          } finally {
+            if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
+          }
       - name: Check the complete workspace lockfile against fresh advisories
         id: workspace-audit
         working-directory: ${{ runner.temp }}
