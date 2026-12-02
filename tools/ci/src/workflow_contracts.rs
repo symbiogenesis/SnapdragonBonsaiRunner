@@ -1034,6 +1034,9 @@ pub(in crate::command) fn verify_foundation_handoff(
     if has_model_acceptance {
         all_jobs.insert("model-acceptance-package".into());
     }
+    if has_model_acceptance_owner {
+        all_jobs.insert("model-acceptance-owner".into());
+    }
     if has_daisyrose_checker {
         all_jobs.insert("daisyrose-checker-package".into());
     }
@@ -1666,6 +1669,7 @@ mod tests {
     fn foundation_handoff_and_cache_guards_pass_and_reject_mutations() -> Result<()> {
         let root = crate::command::test_workspace_root();
         verify_foundation_handoff(&root, false)?;
+        verify_foundation_handoff(&root, true)?;
 
         let workflow = read_normalized(&root, ".github/workflows/foundation.yml")?;
         let mut jobs = job_blocks(&workflow)?;
