@@ -143,13 +143,13 @@ for its exact behavior, assets and replay limits.
 
 ### Bounded source request attribution
 
-The pinned Prism 0.1.47 checker implements `swift_model_check --bonsai-2-5
+The pinned Prism 0.1.48 checker implements `swift_model_check --bonsai-2-5
 <pq2|ptq1> request-timing` with explicit backend and row-worker selections and
 optional multi-rank adapter identity. The source-session control uses FP16 KV,
 production sampling and stops, thinking disabled, seed 42, disabled prefix reuse,
 at most 128 rendered prompt tokens and a bounded 1–16-token output reservation.
 The consumer discards text and a sampled stop can commit zero output tokens.
-[Checker selection](https://github.com/symbiogenesis/prism-inference/blob/147f101715f9fbc5cebbc23ee0f338c04ce3f89e/examples/swift_model_check.rs)
+[Checker selection](https://github.com/symbiogenesis/prism-inference/blob/1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f/examples/swift_model_check.rs)
 
 The producer writes create-new `request-timing-started.json` and
 `request-timing.json` receipts with executable and input hashes, the declared
@@ -160,7 +160,7 @@ receipt identities, successful terminal status, finite timing brackets and
 consistent operation/token counts. An incomplete final receipt leaves attempted
 work unknown. Phase counters and no-op callback brackets describe source-session
 work within this diagnostic's settings.
-[Receipt producer](https://github.com/symbiogenesis/prism-inference/blob/147f101715f9fbc5cebbc23ee0f338c04ce3f89e/examples/swift_model_check/request_timing.rs)
+[Receipt producer](https://github.com/symbiogenesis/prism-inference/blob/1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f/examples/swift_model_check/request_timing.rs)
 
 Runner's `native-qualification` selects one adapter-free Bonsai 2.5 variant
 explicitly and resolves its exact GGUF from the provisioned data directory. The
@@ -168,10 +168,11 @@ Foundation `prepare_daisyrose_checker` job produces the pinned checker and its
 schema-4 `capture-tools.json` receipt. The owner consumes that binary, the
 receipt digest from reviewed build evidence and the same Runner revision's
 source-bound maintenance package. Timing admission checks the compiler, checker
-and GGUF identities, the started receipt's fixed selection and the returned
-receipt's file hashes, explicit absent-adapter fields and 12 ordered phase
-counters. With reset-only completion, the committed output belongs to terminal
-ingestion. A sampled stop commits zero output tokens.
+and GGUF identities. The started receipt must report the fixed selection, zero
+phase work and unset generation outcomes. The returned receipt binds the file
+hashes, explicit absent-adapter fields and 12 ordered phase counters. With
+reset-only completion, the committed output belongs to terminal ingestion.
+A sampled stop commits zero output tokens.
 
 The owner handoff and compiled controls remain qualification gates. Each
 selected capture uses its original monotonic budget, a 32-second verification

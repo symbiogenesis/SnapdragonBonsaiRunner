@@ -207,17 +207,61 @@ fn timing_started_receipt_binds_producer_settings_before_file_intake() -> crate:
         "executable_sha256",
         "input_bytes_sha256",
         "diagnostic_succeeded",
+        "session_succeeded",
+        "session_milliseconds",
+        "load_milliseconds",
+        "preparation_milliseconds",
+        "prompt_tokens",
+        "reused_tokens",
+        "runtime_committed_generated_tokens",
+        "session_committed_generated_tokens",
     ] {
         started[field] = Value::Null;
     }
-    for field in ["model_loaded", "request_prepared", "runtime_entered"] {
+    for field in [
+        "model_loaded",
+        "request_prepared",
+        "runtime_entered",
+        "runtime_succeeded",
+    ] {
         started[field] = json!(false);
     }
     started["capture_status"] = json!("in-progress");
     started["stage"] = json!("started");
+    started["elapsed_milliseconds"] = json!(0.12);
+    started["runtime_milliseconds"] = json!(0.0);
+    started["phases"] = completed(0)?["phases"].clone();
+    for phase in started["phases"].as_array_mut().ok_or("Missing phases.")? {
+        for field in [
+            "milliseconds",
+            "attempted_calls",
+            "completed_calls",
+            "attempted_tokens",
+            "completed_tokens_lower_bound",
+        ] {
+            phase[field] = json!(0);
+        }
+    }
     validate_started(&started, &expected)?;
-    started["weight_representation"] = json!("Bonsai-2.5-PTQ1_0");
-    assert!(validate_started(&started, &expected).is_err());
+    for (path, invalid) in [
+        ("/weight_representation", json!("Bonsai-2.5-PTQ1_0")),
+        ("/session_succeeded", json!(true)),
+        ("/runtime_succeeded", json!(true)),
+        ("/prompt_tokens", json!(1)),
+        ("/runtime_committed_generated_tokens", json!(0)),
+        ("/elapsed_milliseconds", json!(-1)),
+        ("/runtime_milliseconds", json!(1)),
+        ("/phases/0/attempted_calls", json!(1)),
+        ("/phases/7/milliseconds", json!(1)),
+        ("/phases/7/partial_progress_unknown", json!(true)),
+        ("/phases", json!([])),
+    ] {
+        let mut changed = started.clone();
+        *changed
+            .pointer_mut(path)
+            .ok_or("Missing start mutation path.")? = invalid;
+        assert!(validate_started(&changed, &expected).is_err(), "{path}");
+    }
     assert!(validate_started(&completed(1)?, &expected).is_err());
     Ok(())
 }

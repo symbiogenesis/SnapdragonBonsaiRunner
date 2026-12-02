@@ -5,6 +5,22 @@ use serde_json::{Value, json};
 
 use super::Request;
 
+#[cfg(any(windows, test))]
+const TIMING_PHASES: [&str; 12] = [
+    "sampler-snapshot",
+    "rollback-snapshot",
+    "prefix-preparation",
+    "prefill-ingestion",
+    "prefill-evaluation",
+    "decode-evaluation",
+    "sampling",
+    "callback",
+    "completion-snapshot",
+    "rollback-restore",
+    "sampler-restore",
+    "terminal-ingestion",
+];
+
 pub(super) fn plan(request: &Request, pins: &Value, variant: Bonsai25Variant) -> Value {
     json!({"Status":"plan-only", "CaptureMode":"request-timing", "ModelProcessStarted":false,
         "Representation":variant.representation_name(), "Bonsai25Variant":variant,
@@ -132,13 +148,30 @@ pub(super) fn validate_started(receipt: &Value, expected: &Value) -> crate::Resu
         ("input_bytes_sha256", Value::Null),
         ("effective_row_workers", Value::Null),
         ("diagnostic_succeeded", Value::Null),
+        ("session_succeeded", Value::Null),
+        ("session_milliseconds", Value::Null),
+        ("load_milliseconds", Value::Null),
+        ("preparation_milliseconds", Value::Null),
         ("model_loaded", json!(false)),
         ("request_prepared", json!(false)),
         ("runtime_entered", json!(false)),
+        ("runtime_succeeded", json!(false)),
+        ("prompt_tokens", Value::Null),
+        ("reused_tokens", Value::Null),
+        ("runtime_committed_generated_tokens", Value::Null),
+        ("session_committed_generated_tokens", Value::Null),
     ] {
         identity.insert(field.into(), value);
     }
-    validate_identity(receipt, &Value::Object(identity))
+    validate_identity(receipt, &Value::Object(identity))?;
+    if receipt["runtime_milliseconds"].as_f64() != Some(0.0)
+        || receipt["elapsed_milliseconds"]
+            .as_f64()
+            .is_none_or(|ms| !ms.is_finite() || ms < 0.0)
+    {
+        return Err("Request timing start receipt contains invalid operation durations.".into());
+    }
+    validate_phases(receipt, [(0, 0); TIMING_PHASES.len()], 0.0)
 }
 
 #[cfg(any(windows, test))]
@@ -194,53 +227,6 @@ pub(super) fn validate(receipt: &Value, expected: &Value) -> crate::Result<()> {
     if receipt["runtime_committed_generated_tokens"].as_u64() != Some(output) {
         return Err("Request timing receipt has unbound prompt or committed-output counts.".into());
     }
-    validate_phases(receipt, prompt, output)
-}
-
-#[cfg(any(windows, test))]
-fn validate_phases(receipt: &Value, prompt: u64, output: u64) -> crate::Result<()> {
-    let phases = receipt["phases"]
-        .as_array()
-        .ok_or("Missing request timing phases.")?;
-    let names = [
-        "sampler-snapshot",
-        "rollback-snapshot",
-        "prefix-preparation",
-        "prefill-ingestion",
-        "prefill-evaluation",
-        "decode-evaluation",
-        "sampling",
-        "callback",
-        "completion-snapshot",
-        "rollback-restore",
-        "sampler-restore",
-        "terminal-ingestion",
-    ];
-    if phases.len() != names.len() {
-        return Err("Request timing phase inventory is incomplete.".into());
-    }
-    for (phase, name) in phases.iter().zip(names) {
-        let calls = phase["attempted_calls"].as_u64();
-        let completed = phase["completed_calls"].as_u64();
-        let tokens = phase["attempted_tokens"].as_u64();
-        let completed_tokens = phase["completed_tokens_lower_bound"].as_u64();
-        if phase["phase"] != name
-            || calls.is_none()
-            || completed.is_none()
-            || completed != calls
-            || tokens.is_none()
-            || completed_tokens.is_none()
-            || completed_tokens != tokens
-            || phase["partial_progress_unknown"] != false
-            || phase["milliseconds"]
-                .as_f64()
-                .is_none_or(|ms| !ms.is_finite() || ms < 0.0)
-        {
-            return Err(
-                "Request timing phases contain missing, inconsistent or failed work.".into(),
-            );
-        }
-    }
     // Only a fully returned successful request permits this binding. An early
     // sampled stop may commit zero tokens despite completing one selection.
     let work = [
@@ -257,21 +243,40 @@ fn validate_phases(receipt: &Value, prompt: u64, output: u64) -> crate::Result<(
         (0, 0),
         (output, output),
     ];
-    for (phase, (calls, tokens)) in phases.iter().zip(work) {
-        if phase["completed_tokens_lower_bound"] != tokens
+    validate_phases(receipt, work, duration("runtime_milliseconds"))
+}
+
+#[cfg(any(windows, test))]
+fn validate_phases(
+    receipt: &Value,
+    work: [(u64, u64); TIMING_PHASES.len()],
+    runtime_milliseconds: f64,
+) -> crate::Result<()> {
+    let phases = receipt["phases"]
+        .as_array()
+        .filter(|phases| phases.len() == TIMING_PHASES.len())
+        .ok_or("Request timing phase inventory is incomplete.")?;
+    let mut phase_milliseconds = 0.0;
+    for ((phase, name), (calls, tokens)) in phases.iter().zip(TIMING_PHASES).zip(work) {
+        let ms = phase["milliseconds"]
+            .as_f64()
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+            .ok_or("Request timing phase is missing a finite nonnegative duration.")?;
+        if phase["phase"] != name
+            || phase["attempted_calls"] != calls
             || phase["completed_calls"] != calls
-            || (calls == 0 && phase["milliseconds"].as_f64().is_none_or(|ms| ms > 0.0))
+            || phase["attempted_tokens"] != tokens
+            || phase["completed_tokens_lower_bound"] != tokens
+            || phase["partial_progress_unknown"] != false
+            || (calls == 0 && ms != 0.0)
         {
             return Err(
-                "Request timing phase units do not match successful prompt/output work.".into(),
+                "Request timing phase work does not match the reported capture state.".into(),
             );
         }
+        phase_milliseconds += ms;
     }
-    let phase_milliseconds: f64 = phases
-        .iter()
-        .map(|phase| phase["milliseconds"].as_f64().unwrap_or_default())
-        .sum();
-    if phase_milliseconds > receipt["runtime_milliseconds"].as_f64().unwrap_or_default() {
+    if phase_milliseconds > runtime_milliseconds {
         return Err("Request timing phase durations exceed the runtime bracket.".into());
     }
     Ok(())
