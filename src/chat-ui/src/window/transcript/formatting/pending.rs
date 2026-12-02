@@ -50,7 +50,14 @@ fn coalesce_delay(
     // separator starts in the previously dispatched prefix or splits CRLF.
     let paragraph_added = memchr::memchr_iter(b'\n', &bytes[tail_start..]).any(|index| {
         let before_newline = &bytes[..tail_start + index];
-        before_newline.ends_with(b"\n") || before_newline.ends_with(b"\n\r")
+        before_newline
+            .strip_suffix(b"\r")
+            .unwrap_or(before_newline)
+            .iter()
+            .rev()
+            .copied()
+            .find(|byte| !matches!(byte, b' ' | b'\t'))
+            == Some(b'\n')
     });
     if !paragraph_added {
         return Some(window - elapsed);
@@ -1046,6 +1053,29 @@ mod tests {
             delay(100, dispatched_len, &partial),
             Some(Duration::from_millis(60))
         );
+    }
+
+    #[test]
+    fn adaptive_stream_coalesce_dispatches_space_and_tab_blank_lines() {
+        let start = Instant::now();
+        let now = start + Duration::from_millis(100);
+        let mut source = "界".repeat(STREAM_COALESCE_MEDIUM_BYTES.div_ceil(3));
+        source.push_str("\r\n \t");
+        let dispatched_len = source.len();
+        for (tail, expected) in [
+            ("\r", Some(Duration::from_millis(60))),
+            ("\r\n次", None),
+            ("\n次", None),
+            ("本文\r\n", Some(Duration::from_millis(60))),
+            ("\u{a0}\r\n", Some(Duration::from_millis(60))),
+        ] {
+            source.truncate(dispatched_len);
+            source.push_str(tail);
+            assert_eq!(
+                coalesce_delay(true, Some(start), now, dispatched_len, &source),
+                expected
+            );
+        }
     }
 
     #[test]
