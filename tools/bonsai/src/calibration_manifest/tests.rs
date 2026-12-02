@@ -98,8 +98,8 @@ fn admits_one_bounded_capture_and_rejects_split_leaks() -> crate::Result<()> {
         assert!(run(unsafe_request).is_err(), "{pointer}");
     }
     let mut at_limit = request.clone();
-    for (slot, case, count) in [(0, 0, 64_u32), (1, 3, 64)] {
-        let start = u32::try_from(slot).map_err(|error| error.to_string())? * 100;
+    let count = 64_u32;
+    for (slot, case, start) in [(0_usize, 0_usize, 0_u32), (1, 3, 100)] {
         let token_ids = (start..start + count).collect::<Vec<_>>();
         at_limit["capture"]["sequences"][slot]["tokenIds"] = json!(token_ids);
         at_limit["cases"][case]["tokenCount"] = json!(count);
