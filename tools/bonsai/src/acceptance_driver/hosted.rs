@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read as _, Write as _},
     path::PathBuf,
+    process::Command,
 };
 
 const MODEL_FREE_CASES: &[&str] = &[
@@ -268,6 +269,202 @@ fn package(request: &Value) -> crate::Result<Value> {
     Ok(receipt)
 }
 
+fn check_hosted_prepare_env(get: impl Fn(&str) -> Option<String>) -> crate::Result<()> {
+    let exact = [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("RUNNER_OS", "Windows"),
+        ("RUNNER_ARCH", "ARM64"),
+        ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
+        ("GITHUB_REF", "refs/heads/main"),
+    ];
+    if exact
+        .into_iter()
+        .any(|(key, expected)| get(key).as_deref() != Some(expected))
+    {
+        return Err(
+            "Model acceptance preparation requires the main-only hosted Windows ARM64 job.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn build_workflow_contract(
+    revision: &str,
+    run_id: &str,
+    run_attempt: &str,
+    results: &[Value],
+) -> Value {
+    json!({
+        "SchemaVersion": 2,
+        "Kind": "bonsai25-acceptance-hosted-controls",
+        "Revision": revision,
+        "RunId": run_id,
+        "RunAttempt": run_attempt,
+        "ModelFreeCases": results,
+        "IgnoredCases": IGNORED_CASES,
+    })
+}
+
+fn setting(request: &Value, key: &str, env_name: &str) -> crate::Result<String> {
+    if let Some(value) = request[key].as_str().filter(|value| !value.is_empty()) {
+        return Ok(value.to_owned());
+    }
+    std::env::var(env_name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("Missing hosted acceptance setting: {key} ({env_name})"))
+}
+
+fn split_lines(bytes: &[u8]) -> crate::Result<Vec<String>> {
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    Ok(text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+        .filter(|line| !line.is_empty())
+        .collect())
+}
+
+fn prepare(request: &Value) -> crate::Result<Value> {
+    check_hosted_prepare_env(|key| std::env::var(key).ok())?;
+    let target = setting(request, "target", "ACCEPTANCE_TARGET")?;
+    let analyzers_dir = PathBuf::from(setting(
+        request,
+        "analyzersDirectory",
+        "ACCEPTANCE_ANALYZERS",
+    )?);
+    let package_dir = PathBuf::from(setting(request, "packageDirectory", "ACCEPTANCE_PACKAGE")?);
+    let tools_path = PathBuf::from(setting(request, "toolsPath", "BONSAI_TOOLS_PATH")?);
+    let ci_path = PathBuf::from(setting(request, "ciPath", "BONSAI_CI_PATH")?);
+    let tools_source_id = setting(request, "toolsSourceId", "BONSAI_TOOLS_SOURCE_ID")?;
+    let revision = setting(request, "revision", "GITHUB_SHA")?;
+    let run_id = setting(request, "runId", "GITHUB_RUN_ID")?;
+    let run_attempt = setting(request, "runAttempt", "GITHUB_RUN_ATTEMPT")?;
+
+    let analyzers = read_receipt(&analyzers_dir, "rust-checks.json")?;
+    let toolchain = text(&analyzers, "Toolchain")?;
+    let compiler_identity = text(&analyzers, "CompilerIdentity")?;
+    if !crate::identity::is_lower_hex(&tools_source_id, 64) {
+        return Err("Hosted acceptance requires a 64-hex BONSAI_TOOLS_SOURCE_ID.".into());
+    }
+
+    let cargo_output = Command::new("cargo")
+        .env("CARGO_TARGET_DIR", &target)
+        .args([
+            &format!("+{toolchain}"),
+            "test",
+            "--locked",
+            "--release",
+            "--target",
+            "aarch64-pc-windows-msvc",
+            "--no-run",
+            "--message-format=json-render-diagnostics",
+            "--package",
+            "bonsai-broker",
+            "--test",
+            "native_model",
+        ])
+        .output()
+        .map_err(|error| format!("Cannot run cargo for hosted native_model build: {error}"))?;
+    if !cargo_output.status.success() {
+        let stderr = String::from_utf8_lossy(&cargo_output.stderr);
+        return Err(format!("Hosted native_model compilation failed: {stderr}"));
+    }
+    let selected = artifact(&cargo_output.stdout)?;
+    let executable = PathBuf::from(text(&selected, "Executable")?);
+
+    let list_output = Command::new(&executable)
+        .arg("--list")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !list_output.status.success() {
+        return Err("Hosted native_model --list failed.".into());
+    }
+    let ignored_output = Command::new(&executable)
+        .args(["--list", "--ignored"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !ignored_output.status.success() {
+        return Err("Hosted native_model --list --ignored failed.".into());
+    }
+    let listed_lines = split_lines(&list_output.stdout)?;
+    let ignored_lines = split_lines(&ignored_output.stdout)?;
+    let inv = inventory(&listed_lines, &ignored_lines)?;
+    let cases = inv["ModelFreeCases"]
+        .as_array()
+        .ok_or("Missing ModelFreeCases from inventory.")?;
+
+    let mut results = Vec::with_capacity(cases.len());
+    for case_value in cases {
+        let case = case_value
+            .as_str()
+            .ok_or("Model-free case name must be a string.")?;
+        let test_output = Command::new(&executable)
+            .args([case, "--exact"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        let code = test_output
+            .status
+            .code()
+            .ok_or("Hosted acceptance test terminated by signal.")?;
+        let lines = split_lines(&test_output.stdout)?;
+        let guard_request = serde_json::to_string(&json!({
+            "operation": "test-output",
+            "output": lines,
+            "exitCode": code,
+            "expectedPassed": 1,
+        }))
+        .map_err(|error| error.to_string())?;
+        let proof_output = Command::new(&ci_path)
+            .args(["native-acceptance-guard", "--json", &guard_request])
+            .output()
+            .map_err(|error| format!("Cannot run native-acceptance-guard: {error}"))?;
+        if !proof_output.status.success() {
+            let stderr = String::from_utf8_lossy(&proof_output.stderr);
+            return Err(format!(
+                "Hosted acceptance case `{case}` failed guard verification: {stderr}"
+            ));
+        }
+        let proof: Value = serde_json::from_slice(&proof_output.stdout)
+            .map_err(|error| format!("Malformed native-acceptance-guard output: {error}"))?;
+        let passed = proof["Passed"]
+            .as_u64()
+            .ok_or("native-acceptance-guard missing Passed count.")?;
+        results.push(json!({"Name": case, "Passed": passed}));
+    }
+
+    bonsai_artifacts::validate_external_path(&package_dir).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
+    for (src, name) in [
+        (executable.as_path(), "native-model-acceptance.exe"),
+        (tools_path.as_path(), "bonsai-tools.exe"),
+        (ci_path.as_path(), "bonsai-ci.exe"),
+    ] {
+        fs::copy(src, package_dir.join(name)).map_err(|error| error.to_string())?;
+    }
+    fs::copy(
+        analyzers_dir.join("rust-checks.json"),
+        package_dir.join("strict-release-analyzers.json"),
+    )
+    .map_err(|error| error.to_string())?;
+    let contract = build_workflow_contract(&revision, &run_id, &run_attempt, &results);
+    let mut contract_bytes =
+        serde_json::to_vec_pretty(&contract).map_err(|error| error.to_string())?;
+    contract_bytes.push(b'\n');
+    crate::fs_guard::write_atomic_bytes(
+        &package_dir.join("workflow-contract.json"),
+        &contract_bytes,
+    )
+    .map_err(|error| error.to_string())?;
+
+    package(&json!({
+        "operation": "hosted-package",
+        "packageDirectory": package_dir,
+        "compilerIdentity": compiler_identity,
+        "toolsSourceId": tools_source_id,
+    }))
+}
+
 pub(super) fn run(request: &Value) -> crate::Result<Value> {
     match text(request, "operation")? {
         "hosted-artifact" => {
@@ -286,6 +483,7 @@ pub(super) fn run(request: &Value) -> crate::Result<Value> {
                 .map_err(|error| error.to_string())?,
         ),
         "hosted-package" => package(request),
+        "hosted-prepare" => prepare(request),
         _ => Err("Unknown hosted acceptance operation.".into()),
     }
 }
@@ -372,6 +570,49 @@ mod tests {
         verify_controls(&cases, &receipt)?;
         cases["ModelFreeCases"][0]["Passed"] = json!(0);
         assert!(verify_controls(&cases, &receipt).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hosted_prepare_env_guard_and_contract_builder_enforce_main_arm64() -> crate::Result<()> {
+        let valid = [
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("RUNNER_OS", "Windows"),
+            ("RUNNER_ARCH", "ARM64"),
+            ("GITHUB_REPOSITORY", "symbiogenesis/SnapdragonBonsaiRunner"),
+            ("GITHUB_REF", "refs/heads/main"),
+        ];
+        fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        }
+        check_hosted_prepare_env(lookup(&valid))?;
+        for idx in 0..valid.len() {
+            let mut mutated = valid;
+            mutated[idx].1 = "other";
+            assert!(check_hosted_prepare_env(lookup(&mutated)).is_err());
+        }
+
+        let results: Vec<_> = MODEL_FREE_CASES
+            .iter()
+            .map(|name| json!({"Name": name, "Passed": 1}))
+            .collect();
+        let contract = build_workflow_contract(&"a".repeat(40), "42", "1", &results);
+        let receipt = json!({
+            "Revision": "a".repeat(40),
+            "RunId": "42",
+            "RunAttempt": "1",
+        });
+        verify_controls(&contract, &receipt)?;
+        assert_eq!(
+            split_lines(b"first\r\n\nsecond\n")?,
+            vec!["first".to_owned(), "second".to_owned()]
+        );
         Ok(())
     }
 }

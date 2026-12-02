@@ -98,7 +98,10 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          pwsh -NoLogo -NoProfile -File tools/ci/prepare_model_acceptance.ps1
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & $env:BONSAI_TOOLS_PATH acceptance-driver --json '{"operation":"hosted-prepare"}'
       - name: Retain the source-bound package for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

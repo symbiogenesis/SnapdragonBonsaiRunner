@@ -926,6 +926,7 @@ pub(in crate::command) fn verify_foundation_handoff(
     let has_model_acceptance = !candidate_mode
         || root.join("tools/ci/prepare_model_acceptance.ps1").is_file()
         || jobs.contains_key("model-acceptance-package");
+    let has_native_hosted_prepare = !root.join("tools/ci/prepare_model_acceptance.ps1").is_file();
     let has_daisyrose_checker = !candidate_mode || workflow.contains("prepare_daisyrose_checker:");
     let tools_package_script = "tools/ci/maintenance_tools_package.ps1";
     let has_shared_tools_package = !candidate_mode || root.join(tools_package_script).is_file();
@@ -1466,6 +1467,11 @@ pub(in crate::command) fn verify_foundation_handoff(
         let package = jobs
             .get("model-acceptance-package")
             .ok_or("missing model-acceptance-package")?;
+        let prepare_step = if has_native_hosted_prepare {
+            "hosted-prepare"
+        } else {
+            "tools/ci/prepare_model_acceptance.ps1"
+        };
         for fragment in [
             "github.event_name == 'workflow_dispatch'",
             "github.ref == 'refs/heads/main'",
@@ -1474,7 +1480,7 @@ pub(in crate::command) fn verify_foundation_handoff(
             "--phase clippy --phase build",
             "owner_shutdown_",
             "owned_broker_",
-            "tools/ci/prepare_model_acceptance.ps1",
+            prepare_step,
             "native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
         ] {
             require_contains(package, fragment, "model-acceptance-package")?;
@@ -1482,9 +1488,7 @@ pub(in crate::command) fn verify_foundation_handoff(
         let check_pos = package
             .find("--phase clippy --phase build")
             .ok_or("missing clippy/build")?;
-        let prep_pos = package
-            .find("tools/ci/prepare_model_acceptance.ps1")
-            .ok_or("missing prepare script")?;
+        let prep_pos = package.find(prepare_step).ok_or("missing prepare step")?;
         let upload_pos = package
             .find("uses: actions/upload-artifact@")
             .ok_or("missing upload-artifact")?;
