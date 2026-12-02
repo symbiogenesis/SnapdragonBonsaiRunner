@@ -743,9 +743,16 @@ The current `%LOCALAPPDATA%/SnapdragonBonsai` cache contains the locked-name
 weights and adapter and the pinned Prism 0.1.47 package. The local inventory
 found neither screen's four replay inputs. Preserve Trial #3's creative loss and
 Trial #4's delegated pass with their original Prism 0.1.35 identity. If the
-originals are recovered, generate a new blind packet with a fresh private salt.
-Give the independent reviewer only the fresh packet and keep the private key
-restricted until scores are locked.
+originals are recovered, use `dr-g2-blind-packet` with `blindConfig.sealedCapture`
+and the four SHA-256 pins from the same trial record. Use separate fresh output
+paths for each trial. Generate each private `blindSalt` with
+`[System.Security.Cryptography.RandomNumberGenerator]::GetHexString(64, $true)`
+and pass the request through `--request -` or a protected request file.
+Give the independent reviewer only the fresh packet and keep the original and
+new private keys restricted until scores are locked. Before accepting
+`dr-g2-apply-reviews`, compare its `evidenceSha256` and `blindKeySha256` with
+the fresh blind-packet receipt. Retain each trial's outcome with that trial's
+original capture and new review identities.
 
 If recovery fails, prepare one X2 CPU short-answer capture against the exact
 locked PQ2 base, DaisyRose adapter and Prism runtime. Use 12 row workers, RSQ4,
