@@ -59,8 +59,10 @@ background priority; **Settings > Application** also offers a manual check (whic
 past stale local offline cooldowns while still honoring server rate limits). Discovery
 selects the highest numeric version, including prereleases, from a bounded catalog,
 excluding drafts and older versions. An incomplete catalog or invalid newest release fails
-without falling back. Conditional requests reuse unchanged metadata; failures honor
-server backoff and never count as successful checks.
+without falling back. Conditional requests reuse unchanged metadata. Manifest and
+checksum cache entries and response validators are accepted only for bytes that
+match the current catalog's published length and digest. Failed checks honor server
+backoff.
 
 Settings shows the current version, update status (with live download phase and byte
 progress, or deferred close-install status) and one relevant action without opening another
