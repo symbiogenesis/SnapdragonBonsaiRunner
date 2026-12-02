@@ -397,7 +397,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let mut site_modes: Vec<Vec<usize>> = Vec::with_capacity(loaded.pairs.len());
 
     for pair in &loaded.pairs {
-        let (mut modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
+        let (modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
         let sensitivity = sensitivity_by_target.get(pair.gguf_base_name.as_str());
         let utility = sensitivity.map_or(0.0, |s| s.weighted_utility);
         let allowed_ranks = if config.preserve_unmeasured && sensitivity.is_none() {
@@ -407,7 +407,6 @@ pub(super) fn run_reallocate_ranks_with_dims(
                     pair.gguf_base_name, pair.rank
                 ));
             }
-            modes.sort_unstable();
             std::slice::from_ref(&pair.rank)
         } else {
             candidates.as_slice()
@@ -507,8 +506,9 @@ pub(super) fn run_reallocate_ranks_with_dims(
         families_used.insert(family);
         max_allocated_rank = max_allocated_rank.max(alloc_rank);
 
-        let preserve_factors = config.preserve_unmeasured && sensitivity.is_none();
+        let preserve_factors = config.preserve_unmeasured && alloc_rank == pair.rank;
         let s1 = if preserve_factors {
+            site_modes[idx].sort_unstable();
             1.0
         } else {
             (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt()

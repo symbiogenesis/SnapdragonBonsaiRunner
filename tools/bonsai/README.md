@@ -135,6 +135,7 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   When `preserveUnmeasured` is true, the parent dtype and alpha stay fixed.
   Unmeasured targets keep their original factors and charge their full payload
   against the budget. Their source ranks must fit the configured rank bounds.
+  Measured targets that retain their original ranks also keep their factors.
 - `"fold-patch"`: folds or appends `1..=64` rank-one patches (`foldPatchConfig`:
   `mode` in `"append"` or `"fold-svd"`, `targetMaxRank`, `exportDtype`,
   `diagnosticPromptSha256s`, `patches` entries of `kind: "weight-patch-file"`

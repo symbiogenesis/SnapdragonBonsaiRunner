@@ -2198,6 +2198,7 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
     let candidate_path = scratch.join("candidate.gguf");
     let measured = "blk.0.ffn_down.weight";
     let unmeasured = "blk.1.ffn_down.weight";
+    let measured_full_rank = "blk.2.ffn_down.weight";
     let pair = |name: &str| ExportTensorPair {
         gguf_base_name: name.to_owned(),
         in_features: 2,
@@ -2211,11 +2212,12 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
         ExportDtype::F16,
         3.0,
         &[],
-        &[pair(measured), pair(unmeasured)],
+        &[pair(measured), pair(unmeasured), pair(measured_full_rank)],
     )?;
     let dims = BTreeMap::from([
         (measured.to_owned(), (2, 2, "ffn_down")),
         (unmeasured.to_owned(), (2, 2, "ffn_down")),
+        (measured_full_rank.to_owned(), (2, 2, "ffn_down")),
     ]);
     let mut request = json!({
         "schemaVersion": 1,
@@ -2225,11 +2227,14 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
         "reallocateConfig": {
             "expectedInputSha256": "11".repeat(32),
             "preserveUnmeasured": true,
-            "maxPayloadBytes": 24,
+            "maxPayloadBytes": 40,
             "maxRank": 2,
-            "candidateRanks": [0, 1],
+            "candidateRanks": [0, 1, 2],
             "diagnosticPromptSha256s": ["22".repeat(32)],
-            "siteSensitivities": [{"target": measured, "reasoningKlGap": 1.0}]
+            "siteSensitivities": [
+                {"target": measured, "reasoningKlGap": 1.0},
+                {"target": measured_full_rank, "reasoningKlGap": 2.0}
+            ]
         }
     });
     let parsed = serde_json::from_value::<Request>(request.clone()).map_err(|e| e.to_string())?;
@@ -2242,18 +2247,21 @@ fn reallocation_pins_parent_and_preserves_unmeasured_factor_order() -> crate::Re
     let receipt = super::reallocate::run_reallocate_ranks_with_dims(&parsed, &dims)?;
     assert_eq!(receipt["perSiteRanks"][measured], 1);
     assert_eq!(receipt["perSiteRanks"][unmeasured], 2);
-    assert_eq!(receipt["factorPayloadBytes"], 24);
+    assert_eq!(receipt["perSiteRanks"][measured_full_rank], 2);
+    assert_eq!(receipt["factorPayloadBytes"], 40);
     let candidate = super::gguf_adapter::read_lora_gguf_pairs_with_dims(&candidate_path, &dims)?;
     assert_eq!(candidate.alpha.to_bits(), 3.0_f32.to_bits());
     assert_eq!(candidate.dtype, ExportDtype::F16);
-    let preserved = candidate
-        .pairs
-        .iter()
-        .find(|site| site.gguf_base_name == unmeasured)
-        .ok_or("Missing unmeasured target in candidate.")?;
-    let original = pair(unmeasured);
-    assert_eq!(preserved.lora_a_f32, original.lora_a_f32);
-    assert_eq!(preserved.lora_b_f32, original.lora_b_f32);
+    for target in [unmeasured, measured_full_rank] {
+        let preserved = candidate
+            .pairs
+            .iter()
+            .find(|site| site.gguf_base_name == target)
+            .ok_or("Missing unchanged target in candidate.")?;
+        let original = pair(target);
+        assert_eq!(preserved.lora_a_f32, original.lora_a_f32);
+        assert_eq!(preserved.lora_b_f32, original.lora_b_f32);
+    }
     Ok(())
 }
 
