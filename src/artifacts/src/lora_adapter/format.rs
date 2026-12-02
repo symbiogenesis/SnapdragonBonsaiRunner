@@ -40,6 +40,13 @@ impl FactorDtype {
             Self::F16 => 2,
         }
     }
+
+    const fn lock_name(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+        }
+    }
 }
 
 struct TensorDesc {
@@ -326,6 +333,7 @@ pub(super) struct ValidatedAdapterPlan {
     pub(super) max_rank: u16,
     pub(super) target_count: usize,
     pub(super) payload_bytes: u64,
+    pub(super) uniform_factor_dtype: Option<&'static str>,
     pub(super) spans: Vec<TensorSpan>,
     pub(super) padding_ranges: Vec<(u64, u64)>,
 }
@@ -555,10 +563,16 @@ pub(super) fn validate_header_and_pairs(
         padding_ranges.push((last_end, file_len - last_end));
     }
 
+    let first_dtype = spans[0].dtype;
+    let uniform_factor_dtype = spans
+        .iter()
+        .all(|span| span.dtype == first_dtype)
+        .then(|| first_dtype.lock_name());
     Ok(ValidatedAdapterPlan {
         max_rank,
         target_count: pairs.len(),
         payload_bytes,
+        uniform_factor_dtype,
         spans,
         padding_ranges,
     })

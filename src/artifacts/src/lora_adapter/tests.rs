@@ -1065,6 +1065,7 @@ fn streaming_format_checks_preserve_hash_geometry_and_zero_padding()
     assert_eq!(plan.max_rank, 2);
     assert_eq!(plan.target_count, 1);
     assert_eq!(plan.payload_bytes, 28);
+    assert_eq!(plan.uniform_factor_dtype, Some("f16"));
     assert_eq!(plan.spans.len(), 2);
     assert!(!plan.padding_ranges.is_empty());
     drop(file);

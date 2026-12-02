@@ -16,7 +16,7 @@ use super::readiness::{
     ScoredAnswerCompletion, ScoredAnswerStatus, ThinkingOffArm, ThinkingOffPromptPair,
     ThinkingOnArm, ThinkingOnPromptPair, ZeroScaleControl, build_dr_g2_contract,
     compiled_orca_adapter_sha256, hash_contract, read_dr_g2_evidence_with_sha256,
-    resolve_scale_grid, validate_evidence_header,
+    register_prompt_digest, resolve_scale_grid, validate_evidence_header,
 };
 use super::{Operation, Request, validate_output_path};
 
@@ -606,6 +606,7 @@ pub(super) fn validate_capture_request(
     }
 
     let mut prompt_ids = BTreeSet::new();
+    let mut prompt_digests = BTreeSet::new();
     for ctrl in &config.zero_scale_controls {
         validate_prompt_id(&ctrl.prompt_id, "Zero-scale control")?;
         if !prompt_ids.insert(ctrl.prompt_id.as_str()) {
@@ -625,6 +626,7 @@ pub(super) fn validate_capture_request(
                 "Zero-scale control promptText overlaps trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &ctrl.prompt_id)?;
     }
 
     let mut seen_categories = BTreeSet::new();
@@ -652,6 +654,7 @@ pub(super) fn validate_capture_request(
         if training_digests.contains(prompt_sha.as_str()) {
             return Err("Thinking-ON promptText overlaps trainingPromptSha256s split.".into());
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
     }
     if !is_supplement {
         for cat in THINKING_ON_CATEGORIES {
@@ -683,6 +686,7 @@ pub(super) fn validate_capture_request(
         if training_digests.contains(prompt_sha.as_str()) {
             return Err("Thinking-OFF promptText overlaps trainingPromptSha256s split.".into());
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
     }
 
     Ok(())
@@ -823,6 +827,7 @@ fn validate_and_merge_supplement_prompts(
     }
 
     let mut seen_ids = BTreeSet::new();
+    let mut prompt_digests = BTreeSet::new();
     let mut new_ids = BTreeSet::new();
     let mut thinking_on_cats = BTreeSet::new();
 
@@ -845,6 +850,11 @@ fn validate_and_merge_supplement_prompts(
                     .into(),
             );
         }
+        register_prompt_digest(
+            &mut prompt_digests,
+            ctrl.prompt_sha256.clone(),
+            &ctrl.prompt_id,
+        )?;
     }
 
     for pair in &prior.thinking_on_prompts {
@@ -879,6 +889,11 @@ fn validate_and_merge_supplement_prompts(
                 "Prior Thinking-ON promptSha256 overlaps trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(
+            &mut prompt_digests,
+            pair.prompt_sha256.clone(),
+            &pair.prompt_id,
+        )?;
     }
 
     for pair in &prior.thinking_off_prompts {
@@ -909,6 +924,11 @@ fn validate_and_merge_supplement_prompts(
                 "Prior Thinking-OFF promptSha256 overlaps trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(
+            &mut prompt_digests,
+            pair.prompt_sha256.clone(),
+            &pair.prompt_id,
+        )?;
     }
 
     for ctrl in &config.zero_scale_controls {
@@ -925,6 +945,7 @@ fn validate_and_merge_supplement_prompts(
                 "Zero-scale control promptText overlaps merged trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &ctrl.prompt_id)?;
     }
 
     for prompt in &config.thinking_on_prompts {
@@ -942,6 +963,7 @@ fn validate_and_merge_supplement_prompts(
                 "Thinking-ON promptText overlaps merged trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
     }
 
     for prompt in &config.thinking_off_prompts {
@@ -958,6 +980,7 @@ fn validate_and_merge_supplement_prompts(
                 "Thinking-OFF promptText overlaps merged trainingPromptSha256s split.".into(),
             );
         }
+        register_prompt_digest(&mut prompt_digests, prompt_sha, &prompt.prompt_id)?;
     }
 
     if prior.zero_scale_controls.is_empty() && config.zero_scale_controls.is_empty() {
@@ -2635,6 +2658,22 @@ mod tests {
     }
 
     #[test]
+    fn dr_g2_capture_rejects_same_prompt_text_under_different_ids() -> crate::Result<()> {
+        let scratch = ScratchDir::new("Bonsai-CaptureDuplicatePrompt")?;
+        let out_path = scratch.join("evidence.json");
+        let mut config = base_capture_config(None);
+        let mut second_creative = config.thinking_off_prompts[0].clone();
+        second_creative.prompt_id = "creative-002".to_owned();
+        config.thinking_off_prompts.push(second_creative);
+        let request = dummy_request_with_config(config.clone(), out_path.clone());
+        let result = validate_capture_request(&request, &config, &out_path);
+        assert!(
+            matches!(result, Err(error) if error.contains("duplicate prompt input digest for 'creative-002'"))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn dr_g2_capture_default_matches_the_bonsai25_pq2_plan() -> crate::Result<()> {
         let scratch = ScratchDir::new("Bonsai-CaptureDefault")?;
         let out_path = scratch.join("evidence.json");
@@ -3811,7 +3850,14 @@ mod tests {
         .ok_or("Expected duplicate promptId error.")?;
         assert!(dup_err.contains("Duplicate promptId"));
 
-        // 4. Tampered prior response text fails SHA-256 verification before any HTTP traffic.
+        // 4. A fresh ID cannot reuse a prompt from the sealed capture.
+        let (prior, _) = super::read_dr_g2_evidence_with_sha256(&prior_ev_path)?;
+        let mut dup_prompt = build_supplement_capture_config(prior_ev_path.clone(), None, None);
+        dup_prompt.thinking_off_prompts[0].prompt_text = "Write safe add.".to_owned();
+        let result = super::validate_and_merge_supplement_prompts(&prior, &dup_prompt);
+        assert!(matches!(result, Err(error) if error.contains("duplicate prompt input digest")));
+
+        // 5. Tampered prior response text fails SHA-256 verification before any HTTP traffic.
         let mut resp_json: Value =
             serde_json::from_slice(&fs::read(&prior_resp_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;

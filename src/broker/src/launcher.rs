@@ -183,7 +183,7 @@ pub struct LaunchCheck {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum DaisyRoseSelection {
     Explicit(PathBuf),
-    Promoted {
+    Pinned {
         artifact: Box<bonsai_cpu_policy::DaisyRoseLoraArtifact>,
         explicitly_passed: bool,
     },
@@ -997,10 +997,9 @@ impl LaunchConfig {
         let expected_base_sha256 = self.active_base_sha256()?;
         let pinned = pinned.filter(|artifact| artifact.base_model_sha256 == expected_base_sha256);
         if let Some(explicit) = &self.daisyrose_lora {
-            if let Some(artifact) = pinned.filter(|artifact| {
-                artifact.default_enabled && paths_match(explicit, &artifact.path)
-            }) {
-                return Some(DaisyRoseSelection::Promoted {
+            if let Some(artifact) = pinned.filter(|artifact| paths_match(explicit, &artifact.path))
+            {
+                return Some(DaisyRoseSelection::Pinned {
                     artifact: Box::new(artifact),
                     explicitly_passed: true,
                 });
@@ -1009,7 +1008,7 @@ impl LaunchConfig {
         }
         pinned
             .filter(|artifact| artifact.default_enabled)
-            .map(|artifact| DaisyRoseSelection::Promoted {
+            .map(|artifact| DaisyRoseSelection::Pinned {
                 artifact: Box::new(artifact),
                 explicitly_passed: false,
             })
@@ -1039,7 +1038,7 @@ impl LaunchConfig {
                     sheddable: false,
                 }))
             }
-            DaisyRoseSelection::Promoted {
+            DaisyRoseSelection::Pinned {
                 artifact,
                 explicitly_passed,
             } => match Self::verify_pinned_daisyrose(artifact, *explicitly_passed) {
@@ -1080,15 +1079,16 @@ impl LaunchConfig {
         .map_err(|_| LaunchError::Adapter)?;
         if guard.bytes() != artifact.bytes
             || guard.sha256() != artifact.sha256
-            || guard.max_rank() > artifact.max_rank
+            || guard.max_rank() != artifact.max_rank
             || guard.target_count() != artifact.target_count
+            || guard.uniform_factor_dtype() != Some(artifact.dtype.as_str())
         {
             return Err(LaunchError::Adapter);
         }
         Ok(Some(VerifiedDaisyRose {
             guard,
             default_scale_tenths: artifact.effective_default_scale_tenths(),
-            sheddable: true,
+            sheddable: !explicitly_passed,
         }))
     }
 
@@ -3856,7 +3856,7 @@ mod tests {
         let base_cfg = LaunchConfig::parse(base_args)?;
 
         assert_eq!(
-            base_cfg.resolve_daisyrose_selection_with(Some(unpromoted)),
+            base_cfg.resolve_daisyrose_selection_with(Some(unpromoted.clone())),
             None
         );
         assert_eq!(
@@ -3865,7 +3865,7 @@ mod tests {
         );
         assert_eq!(
             base_cfg.resolve_daisyrose_selection_with(Some(promoted.clone())),
-            Some(super::DaisyRoseSelection::Promoted {
+            Some(super::DaisyRoseSelection::Pinned {
                 artifact: Box::new(promoted.clone()),
                 explicitly_passed: false,
             })
@@ -3885,8 +3885,15 @@ mod tests {
         ));
         assert_eq!(
             explicit_matching.resolve_daisyrose_selection_with(Some(promoted.clone())),
-            Some(super::DaisyRoseSelection::Promoted {
+            Some(super::DaisyRoseSelection::Pinned {
                 artifact: Box::new(promoted.clone()),
+                explicitly_passed: true,
+            })
+        );
+        assert_eq!(
+            explicit_matching.resolve_daisyrose_selection_with(Some(unpromoted.clone())),
+            Some(super::DaisyRoseSelection::Pinned {
+                artifact: Box::new(unpromoted),
                 explicitly_passed: true,
             })
         );
@@ -3926,7 +3933,7 @@ mod tests {
         };
 
         let verify = |artifact: bonsai_cpu_policy::DaisyRoseLoraArtifact, explicit: bool| {
-            LaunchConfig::verify_daisyrose_selection(&super::DaisyRoseSelection::Promoted {
+            LaunchConfig::verify_daisyrose_selection(&super::DaisyRoseSelection::Pinned {
                 artifact: Box::new(artifact),
                 explicitly_passed: explicit,
             })
@@ -3941,11 +3948,13 @@ mod tests {
         assert_eq!(verified.guard.bytes(), bytes);
         drop(verified);
 
-        let mutations: [fn(&mut bonsai_cpu_policy::DaisyRoseLoraArtifact); 4] = [
+        let mutations: [fn(&mut bonsai_cpu_policy::DaisyRoseLoraArtifact); 6] = [
             |a| a.sha256 = "0".repeat(64),
             |a| a.bytes = a.bytes.saturating_sub(1),
             |a| a.target_count = 2,
             |a| a.max_rank = 3,
+            |a| a.max_rank = 5,
+            |a| a.dtype = "f32".to_owned(),
         ];
         for mutate in mutations {
             let mut candidate = promoted.clone();
@@ -3961,7 +3970,7 @@ mod tests {
                 .ok_or_else(|| std::io::Error::other("Expected verified local DaisyRose"))?;
             assert_eq!(verified.default_scale_tenths, 10);
             assert_eq!(verified.guard.sha256(), sha256);
-            assert!(verified.sheddable);
+            assert_eq!(verified.sheddable, !explicit);
         }
 
         // Change a finite factor value in the final aligned tensor, retaining the file length.
@@ -3977,6 +3986,10 @@ mod tests {
         );
         assert_eq!(verify(promoted, false).err(), Some(LaunchError::Adapter));
         assert_eq!(std::fs::read(&gguf_path)?, corrupted);
+
+        // Restoring the same locked bytes makes the adapter available on the next attempt.
+        assert_eq!(build_test_daisyrose_gguf(&gguf_path, 4)?, sha256);
+        assert!(matches!(verify(local.clone(), false), Ok(Some(_))));
 
         std::fs::remove_file(&gguf_path)?;
         assert!(matches!(verify(local.clone(), false), Ok(None)));

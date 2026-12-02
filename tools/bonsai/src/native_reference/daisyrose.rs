@@ -10,6 +10,7 @@ use crate::identity::{is_lower_hex, sha256};
 mod basis;
 #[cfg(windows)]
 pub(in crate::native_reference) mod capture;
+mod owner;
 mod provenance;
 
 pub(super) fn writer_basis(request: &Value) -> crate::Result<Value> {
@@ -218,7 +219,16 @@ fn state_comparisons(
 }
 
 pub(super) fn compare(request: &Value) -> crate::Result<Value> {
-    compare_with_layout(request, &state_layout(), || Ok(()))
+    replay_with_layout(request, &state_layout())
+}
+
+fn replay_with_layout(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
+    let mut comparison = compare_with_layout(request, layout, || Ok(()))?;
+    if let Some(execution) = owner::verify(request, &comparison)? {
+        comparison["captureExecutionAuthenticated"] = json!(true);
+        comparison["ownerExecution"] = execution;
+    }
+    Ok(comparison)
 }
 
 fn compare_with_layout(

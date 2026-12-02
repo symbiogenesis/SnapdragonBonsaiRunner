@@ -14,6 +14,7 @@ use bonsai_cpu_policy::{hardware::SnapdragonFamily, power};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::owner::{JOB_FIELDS, LANES};
 use super::{
     TOKEN, checker, compare_with_layout, configured_scale, decode, directory, integer,
     is_lower_hex, read_match, require, sha256, state_layout, text,
@@ -26,7 +27,6 @@ const ARM_SUPERVISION_SECONDS: u64 = 68;
 const ARM_RESERVE_SECONDS: u64 = 70;
 const RETENTION_RESERVE_SECONDS: u64 = 30;
 const LOG_LIMIT: u64 = 65_536;
-const LANES: [&str; 3] = ["absent", "loaded-zero", "configured"];
 const FIXED_WORK: &str = "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run three fresh one-token F16 CPU forwards, compare absent and loaded-zero state and configured logits, and retain the source, power and teardown receipts under one deadline.";
 
 #[derive(Deserialize)]
@@ -365,12 +365,7 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
         if let Ok(bytes) = &supervision {
             arm["supervisionSha256"] = json!(sha256(bytes));
             if let Ok(receipt) = decode(bytes) {
-                for field in [
-                    "ModelProcessStarted",
-                    "ExitCode",
-                    "OwnedJobEmpty",
-                    "CleanupSucceeded",
-                ] {
+                for field in JOB_FIELDS {
                     arm[field] = receipt[field].clone();
                 }
             }
