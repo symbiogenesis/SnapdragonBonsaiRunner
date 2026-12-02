@@ -904,7 +904,52 @@ fn check_foundation_planner_cache(planner: &str) -> Result<()> {
     )
 }
 
-fn check_model_acceptance_owner(workflow: &str, jobs: &BTreeMap<String, String>) -> Result<()> {
+fn check_model_acceptance_selection(header: &str, package: &str) -> Result<()> {
+    let input = header
+        .split_once("      model_acceptance_profile:\n")
+        .and_then(|(_, rest)| rest.split_once("      prepare_daisyrose_checker:"))
+        .map(|(input, _)| input)
+        .ok_or("Missing owner workload choice.")?;
+    require(
+        has_exact_line(input, "        type: choice")
+            && has_exact_line(
+                input,
+                "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-ptq1-no-adapter-row4]",
+            )
+            && has_exact_line(input, "        default: bonsai25-pq2-no-adapter-row4"),
+        "Owner acceptance requires the fixed PQ2 and PTQ1 choices with PQ2 as the default.",
+    )?;
+    require_contains(
+        package,
+        "      owner-profile: ${{ steps.owner-workload.outputs.profile }}",
+        "Package must export the admitted owner profile",
+    )?;
+    let steps = split_steps(package, "\n      - ");
+    let admission = steps
+        .first()
+        .ok_or("Missing hosted owner workload admission.")?;
+    for fragment in [
+        "name: Admit and record the fixed owner workload before runner assignment",
+        "\n        id: owner-workload\n",
+        "\n        if: inputs.run_model_acceptance\n",
+        "\n          PROFILE: ${{ inputs.model_acceptance_profile }}\n",
+        "\n          $workload = switch -CaseSensitive ($env:PROFILE) {",
+        "            'bonsai25-pq2-no-adapter-row4' { 'Standalone PQ2 CPU lifecycle",
+        "            'bonsai25-ptq1-no-adapter-row4' { 'Explicit PTQ1 CPU service and PQ2 recovery",
+        "            default { throw 'Select a supported Bonsai 2.5 owner profile.' }",
+        r#"@("Fixed case ($env:PROFILE): $workload","#,
+        r#""profile=$env:PROFILE" >> $env:GITHUB_OUTPUT"#,
+    ] {
+        require_contains(admission, fragment, "Hosted owner workload admission")?;
+    }
+    Ok(())
+}
+
+fn check_model_acceptance_owner(
+    workflow: &str,
+    jobs: &BTreeMap<String, String>,
+    candidate_mode: bool,
+) -> Result<()> {
     let header = workflow_header(workflow)?;
     let input = header
         .split_once("      run_model_acceptance:\n")
@@ -921,13 +966,25 @@ fn check_model_acceptance_owner(workflow: &str, jobs: &BTreeMap<String, String>)
         "model-acceptance-owner",
         &["model-acceptance-package"],
     )?;
+    let package = jobs
+        .get("model-acceptance-package")
+        .ok_or("Missing model-acceptance-package.")?;
+    let profile = if candidate_mode
+        && !header.contains("      model_acceptance_profile:\n")
+        && !package.contains("steps.owner-workload.outputs.profile")
+    {
+        "      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4"
+    } else {
+        check_model_acceptance_selection(header, package)?;
+        "      BONSAI_NATIVE_PROFILE: ${{ needs.model-acceptance-package.outputs.owner-profile }}"
+    };
     let owner = &jobs["model-acceptance-owner"];
     for line in [
         "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.run_model_acceptance",
         r#"    runs-on: [self-hosted, Windows, ARM64, "native-acceptance-${{ github.run_id }}"]"#,
         "      group: swift-lora-snapdragon",
         "      cancel-in-progress: false",
-        "      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4",
+        profile,
         "      BONSAI_NATIVE_EXTENDED: 'false'",
         "      BONSAI_NATIVE_STALLED_CONSUMER: 'false'",
         "          name: native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
@@ -1553,7 +1610,7 @@ pub(in crate::command) fn verify_foundation_handoff(
             require_contains(package, fragment, "model-acceptance-package")?;
         }
         if has_model_acceptance_owner {
-            check_model_acceptance_owner(&workflow, &jobs)?;
+            check_model_acceptance_owner(&workflow, &jobs, candidate_mode)?;
         }
         let check_pos = package
             .find("--phase clippy --phase build")
@@ -1685,14 +1742,33 @@ mod tests {
             ),
             ("BONSAI_NATIVE_JOB_STARTED_TICK=", "OWNER_RESTARTED_TICK="),
             ("&& inputs.run_model_acceptance", "&& true"),
+            (
+                "needs.model-acceptance-package.outputs.owner-profile",
+                "inputs.model_acceptance_profile",
+            ),
         ] {
             let original = &jobs["model-acceptance-owner"];
             let mutated = original.replace(old, new);
             assert_ne!(&mutated, original, "mutation had no effect for {old}");
             let mut changed = jobs.clone();
             changed.insert("model-acceptance-owner".into(), mutated);
-            assert!(check_model_acceptance_owner(&workflow, &changed).is_err());
+            assert!(check_model_acceptance_owner(&workflow, &changed, false).is_err());
         }
+        let wrong_default = workflow.replace(
+            "default: bonsai25-pq2-no-adapter-row4",
+            "default: bonsai25-ptq1-no-adapter-row4",
+        );
+        assert_ne!(wrong_default, workflow);
+        assert!(check_model_acceptance_owner(&wrong_default, &jobs, false).is_err());
+        let mut changed = jobs.clone();
+        let original = &jobs["model-acceptance-package"];
+        let mutated = original.replace(
+            "default { throw 'Select a supported Bonsai 2.5 owner profile.' }",
+            "default { 'Unexpected workload' }",
+        );
+        assert_ne!(&mutated, original);
+        changed.insert("model-acceptance-package".into(), mutated);
+        assert!(check_model_acceptance_owner(&workflow, &changed, false).is_err());
         let foundation = &jobs["foundation"];
         let mut parts = split_steps(foundation, "\n      - ");
         let guard = parts.remove(0);

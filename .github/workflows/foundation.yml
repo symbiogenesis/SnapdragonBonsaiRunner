@@ -15,11 +15,11 @@ on:
         options: [asr, tts, core, ui, tools]
         default: asr
       prepare_model_acceptance:
-        description: Prepare the exact-source Bonsai 2.5 PQ2 lifecycle package on hosted ARM64.
+        description: Prepare the exact-source Bonsai 2.5 acceptance package on hosted ARM64.
         type: boolean
         default: false
       run_model_acceptance:
-        description: Run the standalone Bonsai 2.5 PQ2 lifecycle on the assigned owner runner after hosted preparation.
+        description: Run the selected Bonsai 2.5 case on the assigned owner runner after hosted preparation.
         type: boolean
         default: false
       model_acceptance_budget_minutes:
@@ -35,6 +35,11 @@ on:
         description: Basis for the estimate, including why the next shorter allowance cannot fit when extended.
         type: string
         default: ''
+      model_acceptance_profile:
+        description: Select the standalone PQ2 lifecycle or explicit PTQ1 service with PQ2 recovery.
+        type: choice
+        options: [bonsai25-pq2-no-adapter-row4, bonsai25-ptq1-no-adapter-row4]
+        default: bonsai25-pq2-no-adapter-row4
       prepare_daisyrose_checker:
         description: Prepare the pinned Prism checker for the DaisyRose CPU controls on hosted ARM64.
         type: boolean
@@ -61,11 +66,15 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+    outputs:
+      owner-profile: ${{ steps.owner-workload.outputs.profile }}
     steps:
       - name: Admit and record the fixed owner workload before runner assignment
+        id: owner-workload
         if: inputs.run_model_acceptance
         shell: pwsh
         env:
+          PROFILE: ${{ inputs.model_acceptance_profile }}
           ESTIMATE: ${{ inputs.model_acceptance_estimate_seconds }}
           MAXIMUM_MINUTES: ${{ inputs.model_acceptance_budget_minutes }}
           REASON: ${{ inputs.model_acceptance_budget_reason }}
@@ -81,10 +90,17 @@ jobs:
           if ($estimate -gt $maximum -or ($maximum -gt 300 -and $estimate -le ($maximum - 300))) {
             throw 'Select the smallest supported owner allowance that covers the estimate.'
           }
-          @('Fixed case: standalone Bonsai 2.5 PQ2 CPU lifecycle, four decode and prefill workers and three contained owners.',
+          $workload = switch -CaseSensitive ($env:PROFILE) {
+            'bonsai25-pq2-no-adapter-row4' { 'Standalone PQ2 CPU lifecycle with three contained PQ2 owners.' }
+            'bonsai25-ptq1-no-adapter-row4' { 'Explicit PTQ1 CPU service and PQ2 recovery with two PTQ1 owners, one PQ2 owner, and final verification of both locked GGUFs.' }
+            default { throw 'Select a supported Bonsai 2.5 owner profile.' }
+          }
+          @("Fixed case ($env:PROFILE): $workload",
+            'Each owner uses four decode and four prefill workers.',
             'The estimate includes setup, package intake, pinned artifact verification, model loads, requests, power observations, teardown and evidence retention.',
             "Conservative estimate: $estimate seconds. Whole-job maximum: $maximum seconds.",
             "Estimate basis: $env:REASON") >> $env:GITHUB_STEP_SUMMARY
+          "profile=$env:PROFILE" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -150,7 +166,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
   model-acceptance-owner:
-    name: Bonsai 2.5 PQ2 owner lifecycle
+    name: Bonsai 2.5 owner lifecycle
     needs: model-acceptance-package
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.run_model_acceptance
     # Only the ephemeral runner registered for this run may take the case.
@@ -160,7 +176,7 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: ${{ fromJSON(inputs.model_acceptance_budget_minutes) }}
     env:
-      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4
+      BONSAI_NATIVE_PROFILE: ${{ needs.model-acceptance-package.outputs.owner-profile }}
       BONSAI_NATIVE_EXTENDED: 'false'
       BONSAI_NATIVE_STALLED_CONSUMER: 'false'
       BONSAI_NATIVE_DIAGNOSTICS_READY: 'false'
