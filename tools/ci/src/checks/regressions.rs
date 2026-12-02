@@ -549,6 +549,12 @@ pub(super) fn run(arguments: &[OsString]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+    #[cfg(not(windows))]
+    const FIXTURE_TOOLCHAIN: &str = "nightly-2026-11-29";
+
     #[cfg(windows)]
     #[test]
     fn captured_stdout_preserves_whitespace_before_result_admission() -> Result<()> {
@@ -572,7 +578,7 @@ mod tests {
             root: std::env::temp_dir().join("source"),
             target_directory: std::env::temp_dir().join("compiler"),
             package: "bonsai-tools".into(),
-            toolchain: "nightly-2026-11-29-aarch64-pc-windows-msvc".into(),
+            toolchain: FIXTURE_TOOLCHAIN.into(),
             target_kind: "lib".into(),
             target_name: String::new(),
             selections: vec![
@@ -596,10 +602,10 @@ mod tests {
         assert_eq!(
             &plan[0].arguments[..4],
             [
-                "+nightly-2026-11-29-aarch64-pc-windows-msvc",
-                "test",
-                "--locked",
-                "--release"
+                format!("+{FIXTURE_TOOLCHAIN}"),
+                "test".into(),
+                "--locked".into(),
+                "--release".into()
             ]
         );
         assert_eq!(
@@ -636,6 +642,24 @@ mod tests {
         let mut request = fixture();
         request.selections[0].expected_passed = None;
         assert!(plan(&request).is_err());
+    }
+    #[test]
+    fn toolchain_pin_matches_regression_host() -> Result<()> {
+        let mut request = fixture();
+        let linux = "nightly-2026-11-29-aarch64-unknown-linux-gnu";
+        let windows = "nightly-2026-11-29-aarch64-pc-windows-msvc";
+        let (native, foreign) = if cfg!(windows) {
+            (windows, linux)
+        } else {
+            (linux, windows)
+        };
+        request.toolchain = native.into();
+        plan(&request)?;
+        for invalid in [foreign, "nightly", "stable"] {
+            request.toolchain = invalid.into();
+            assert!(plan(&request).is_err(), "admitted {invalid}");
+        }
+        Ok(())
     }
     #[test]
     fn cargo_failure_reaches_guard_and_stops() -> Result<()> {
