@@ -37,14 +37,14 @@ fn probes_keep_streams_separate_and_reject_failure_limits_and_cancellation() -> 
     let failed_spec = make_spec(&scratch, vec!["partial-failure".into()], "failed");
     std::thread::scope(|scope| -> Result<()> {
         let h_ok = scope.spawn(|| -> Result<()> {
-            let output = runtime_probe::run(&spec, 1024, "Fixture", || Ok(()))?;
+            let output = runtime_probe::run(&spec, 10, "Fixture", || Ok(()))?;
             assert_eq!(output.stdout, "output");
             assert_eq!(output.stderr, "diagnostic");
             Ok(())
         });
         let h_limit = scope.spawn(|| -> Result<()> {
             assert_eq!(
-                runtime_probe::run(&limit_spec, 1, "Fixture", || Ok(()))
+                runtime_probe::run(&limit_spec, 9, "Fixture", || Ok(()))
                     .err()
                     .as_deref(),
                 Some("Fixture probe exceeded its output bound.")

@@ -4,7 +4,8 @@
     reason = "Private maintenance modules expose only a crate-local implementation API."
 )]
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,8 +26,20 @@ fn check_output(path: &Path, maximum: u64, label: &str) -> Result<()> {
 }
 
 fn read_output(path: &Path, maximum: u64, label: &str) -> Result<String> {
-    check_output(path, maximum, label)?;
-    fs::read_to_string(path).map_err(|error| error.to_string())
+    let bound_error = || format!("{label} probe exceeded its output bound.");
+    let probe = maximum.checked_add(1).ok_or_else(bound_error)?;
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    if file.metadata().map_err(|error| error.to_string())?.len() > maximum {
+        return Err(bound_error());
+    }
+    let mut bytes = Vec::new();
+    file.take(probe)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).map_err(|_| bound_error())? > maximum {
+        return Err(bound_error());
+    }
+    String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
 pub(super) fn run(
