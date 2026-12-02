@@ -1,8 +1,8 @@
 //! Windows update process creation and system installer discovery.
 
 use std::{
-    fs::{self, File},
-    os::windows::process::CommandExt as _,
+    fs::{self, File, OpenOptions},
+    os::windows::{fs::OpenOptionsExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -11,6 +11,23 @@ use bonsai_artifacts::{VerifiedFile, validate_external_path};
 use serde_json::{Value, json};
 
 use super::Handoff;
+
+pub(super) fn check_prunable_directory(path: &Path) -> crate::Result<()> {
+    validate_external_path(path).map_err(|error| error.to_string())?;
+    // Running bundles hold ancestor handles that deny delete sharing. Request
+    // DELETE before touching any child so pruning leaves those caches intact.
+    let directory = OpenOptions::new()
+        .access_mode(0x0001_0080) // DELETE | FILE_READ_ATTRIBUTES
+        .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let metadata = directory.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_dir() || bonsai_artifacts::is_redirect(&metadata) {
+        return Err("Update cache pruning requires an ordinary directory.".into());
+    }
+    Ok(())
+}
 
 fn system_installer() -> crate::Result<PathBuf> {
     let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows directory.")?);

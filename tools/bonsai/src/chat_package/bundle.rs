@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io::{Read as _, Seek as _},
+    io::{Read, Seek as _, Write},
     path::{Path, PathBuf},
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -16,6 +16,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// Exact compatibility marker retained by the maintenance version receipt.
 pub const LAUNCHER_PROTOCOL: &str = "Bonsai executable bundle launcher protocol 1";
 const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
@@ -91,11 +92,12 @@ pub(crate) fn require_windowless(file: &mut File) -> crate::Result<()> {
 fn supports_bundle(file: &mut File) -> crate::Result<bool> {
     file.rewind().map_err(|error| error.to_string())?;
     let marker = LAUNCHER_PROTOCOL.as_bytes();
-    let mut buffer = vec![0; 65_536 + marker.len()];
+    let mut buffer = vec![0; COPY_CHUNK_BYTES + marker.len()];
     let mut overlap = 0;
     loop {
+        crate::startup_cancel::checkpoint()?;
         let count = file
-            .read(&mut buffer[overlap..overlap + 65_536])
+            .read(&mut buffer[overlap..overlap + COPY_CHUNK_BYTES])
             .map_err(|error| error.to_string())?;
         if count == 0 {
             return Ok(false);
@@ -144,27 +146,63 @@ fn verify_launcher_prefix_with(
     Ok(())
 }
 
+fn copy_payload(
+    source: impl Read,
+    destination: &mut impl Write,
+    size: u64,
+    buffer: &mut [u8],
+    mut checkpoint: impl FnMut() -> crate::Result<()>,
+) -> crate::Result<()> {
+    let mut source = source.take(size.saturating_add(1));
+    let mut remaining = size;
+    loop {
+        checkpoint()?;
+        let count = match source.read(buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        checkpoint()?;
+        if count == 0 {
+            break;
+        }
+        remaining = remaining
+            .checked_sub(u64::try_from(count).map_err(|error| error.to_string())?)
+            .ok_or("Bundled package entry length differs.")?;
+        destination
+            .write_all(&buffer[..count])
+            .map_err(|error| error.to_string())?;
+    }
+    if remaining != 0 {
+        return Err("Bundled package entry length differs.".into());
+    }
+    Ok(())
+}
+
 fn unpack(
     mut archive: ZipArchive<File>,
     digest: &str,
     directory: &Path,
 ) -> crate::Result<CheckedPackage> {
     fs::create_dir(directory.join("bin")).map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; COPY_CHUNK_BYTES];
     for index in 0..archive.len() {
         crate::startup_cancel::checkpoint()?;
-        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
         let size = entry.size();
         let mut output = create_file(
             &directory.join(entry.name().map_err(|error| error.to_string())?.as_ref()),
         )?;
-        if std::io::copy(&mut entry.by_ref().take(size + 1), &mut output)
-            .map_err(|error| error.to_string())?
-            != size
-        {
-            return Err("Bundled package entry length differs.".into());
-        }
+        copy_payload(
+            entry,
+            &mut output,
+            size,
+            &mut buffer,
+            crate::startup_cancel::checkpoint,
+        )?;
         output.sync_all().map_err(|error| error.to_string())?;
     }
+    crate::startup_cancel::checkpoint()?;
     let package = super::checked_package(directory, digest)?;
     if package.manifest.schema_version != 2 {
         return Err("Bundling requires a schema-2 package.".into());
@@ -212,24 +250,41 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
     }
     image.rewind().map_err(|error| error.to_string())?;
     let mut destination = create_file(&path)?;
-    std::io::copy(&mut image, &mut destination).map_err(|error| error.to_string())?;
+    let size = image.metadata().map_err(|error| error.to_string())?.len();
+    let mut buffer = vec![0; COPY_CHUNK_BYTES];
+    copy_payload(
+        image,
+        &mut destination,
+        size,
+        &mut buffer,
+        crate::startup_cancel::checkpoint,
+    )?;
     let mut writer = ZipWriter::new(destination);
     writer
         .set_comment(format!("{LAUNCHER_PROTOCOL}:{}", package.manifest_sha256))
         .map_err(|error| error.to_string())?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for name in FILES.iter().copied().chain(std::iter::once("package.json")) {
+        crate::startup_cancel::checkpoint()?;
+        let input = super::open(&directory.join(name))?;
+        let size = input.metadata().map_err(|error| error.to_string())?.len();
         writer
             .start_file(name, options)
             .map_err(|error| error.to_string())?;
-        std::io::copy(&mut super::open(&directory.join(name))?, &mut writer)
-            .map_err(|error| error.to_string())?;
+        copy_payload(
+            input,
+            &mut writer,
+            size,
+            &mut buffer,
+            crate::startup_cancel::checkpoint,
+        )?;
     }
     writer
         .finish()
         .and_then(|file| file.sync_all().map_err(Into::into))
         .map_err(|error| error.to_string())?;
     let mut receipt = inspect(&path)?;
+    crate::startup_cancel::checkpoint()?;
     publish_bundle(&path, output)?;
     receipt["ExecutablePath"] = json!(output);
     Ok(receipt)
@@ -280,6 +335,7 @@ fn extract_archive(
     }
     let stage = Stage::new(&installation.join("versions"))?;
     let package = unpack(archive, digest, &stage.0)?;
+    crate::startup_cancel::checkpoint()?;
     super::management::activate_staged_locked(installation, &stage, package, check)
 }
 
@@ -429,6 +485,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundle_payload_copy_checks_cancellation_before_each_write() {
+        let mut output = Vec::new();
+        let mut buffer = [0; 4];
+        let mut checkpoints = 0;
+        let result = copy_payload(
+            b"abcdefghijkl".as_slice(),
+            &mut output,
+            12,
+            &mut buffer,
+            || {
+                checkpoints += 1;
+                if checkpoints == 4 {
+                    Err("Bundle copy cancelled.".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, Err("Bundle copy cancelled.".into()));
+        assert_eq!(output, b"abcd");
+        for declared in [11, 13] {
+            assert_eq!(
+                copy_payload(
+                    b"abcdefghijkl".as_slice(),
+                    &mut Vec::new(),
+                    declared,
+                    &mut buffer,
+                    || Ok(()),
+                ),
+                Err("Bundled package entry length differs.".into())
+            );
+        }
+    }
+
+    #[test]
     fn bundle_publication_preserves_the_first_completed_output() -> crate::Result<()> {
         let root = crate::bounded_input::ScratchDir::new("bundle-create-race")?;
         let output = root.join("résumé.exe");
@@ -539,8 +630,6 @@ mod tests {
     #[test]
     fn stored_bundle_and_deflated_bundle_enforce_the_expanded_manifest_limit()
     -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::Write as _;
-
         let (root, directory, _) = fixture()?;
         let limit = usize::try_from(super::super::MAX_METADATA_BYTES)?;
         let mut manifest = fs::read(directory.join("package.json"))?;

@@ -512,6 +512,42 @@ fn obsolete_cache_pruning_preserves_http_locked_newer_and_kept_bundles() -> crat
 }
 
 #[test]
+fn obsolete_bundle_pruning_preserves_a_running_bundles_entire_cache() -> crate::Result<()> {
+    let root = crate::bounded_input::ScratchDir::new("active-bundle-pruning")?;
+    let name = "a".repeat(24);
+    let bundle = root.join(&name);
+    let bin = bundle.join("versions").join("current").join("bin");
+    fs::create_dir_all(&bin).map_err(|error| error.to_string())?;
+    drop(crate::startup_cache::lock_file(
+        &bundle.join("package.lock"),
+    )?);
+    let files = [
+        (bundle.join("active.json"), "active selection"),
+        (bundle.join("separate-receipt.json"), "separate metadata"),
+        (bin.join("bonsai-chat.exe"), "current executable"),
+    ];
+    for (path, bytes) in &files {
+        fs::write(path, bytes).map_err(|error| error.to_string())?;
+    }
+    let mut held = std::collections::BTreeMap::new();
+    // Hold the cache-root lease that a launcher takes as part of its ancestry.
+    // Leave children unlocked so enumeration order cannot hide premature deletion.
+    crate::bounded_input::hold_directory_chain(&bundle, &mut held, true, 3)?;
+
+    assert_eq!(prune_obsolete_bundles_in(&root, &[])?, 0);
+    for (path, bytes) in &files {
+        assert_eq!(
+            fs::read_to_string(path).map_err(|error| error.to_string())?,
+            *bytes
+        );
+    }
+    drop(held);
+    assert_eq!(prune_obsolete_bundles_in(&root, &[])?, 1);
+    assert!(!bundle.exists());
+    Ok(())
+}
+
+#[test]
 fn prune_locked_directory_removes_unlocked_and_skips_locked_or_redirect() -> crate::Result<()> {
     let root = std::env::temp_dir().join(format!(
         "Bonsai-Prune-LockedDir-{}",

@@ -766,6 +766,13 @@ fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
     let Ok(lock) = crate::startup_cache::lock_file(&lock_path) else {
         return false;
     };
+    #[cfg(windows)]
+    // Check existing launch handles, then close the DELETE handle before path
+    // enumeration. A new launch cannot take its directory handles while we
+    // hold package.lock.
+    if windows::check_prunable_directory(path).is_err() {
+        return false;
+    }
     let Ok(entries) = fs::read_dir(path) else {
         return false;
     };

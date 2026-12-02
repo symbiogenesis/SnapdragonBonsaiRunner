@@ -212,6 +212,9 @@ and appear only as a small inline notice in the Settings update area.
 After the download is verified, portable updates best-effort pre-extract the staged
 bundle so restarting can reuse verified cached files without redundant decompression,
 and obsolete staged updates and bundle caches are pruned best-effort when idle.
+Pruning checks directory delete access under the package lock before touching
+cache contents. A running bundle's held directory handles protect its complete
+cache.
 A nonmodal nudge offers **Restart to update** or
 **Later** without interrupting typing or generation, and transitions into a compact
 inline status strip during teardown. A pending-update badge stays
