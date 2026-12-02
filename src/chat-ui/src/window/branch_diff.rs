@@ -17,6 +17,39 @@ pub(super) const MAX_DIFF_INPUT_BYTES: usize = super::INPUT_LIMIT * 4;
 /// Maximum Myers edit distance before aborting cleanly with [`DiffError::EditLimitExceeded`].
 pub(super) const MAX_EDIT_DISTANCE: usize = 4_096;
 
+const CANCEL_TOKEN_INTERVAL: usize = 1_024;
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), DiffError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(DiffError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn verified_suffix<'a>(
+    source: &'a str,
+    span: &str,
+    check: &mut impl FnMut() -> Result<(), DiffError>,
+) -> Result<&'a str, DiffError> {
+    const VERIFY_CHUNK_BYTES: usize = 16 * 1024;
+
+    let (prefix, suffix) = source
+        .split_at_checked(span.len())
+        .ok_or(DiffError::WorkerFailed)?;
+    for (actual, expected) in prefix
+        .as_bytes()
+        .chunks(VERIFY_CHUNK_BYTES)
+        .zip(span.as_bytes().chunks(VERIFY_CHUNK_BYTES))
+    {
+        check()?;
+        if actual != expected {
+            return Err(DiffError::WorkerFailed);
+        }
+    }
+    Ok(suffix)
+}
+
 /// Classification of a contiguous span in a [`UnicodeDiff`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DiffOp {
@@ -55,23 +88,17 @@ impl UnicodeDiff {
         &self,
         mut left: &str,
         mut right: &str,
-        cancel: &AtomicBool,
+        mut check: impl FnMut() -> Result<(), DiffError>,
     ) -> Result<(), DiffError> {
         for span in &self.spans {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(DiffError::Cancelled);
-            }
             if span.op != DiffOp::Insert {
-                left = left
-                    .strip_prefix(span.text.as_str())
-                    .ok_or(DiffError::WorkerFailed)?;
+                left = verified_suffix(left, &span.text, &mut check)?;
             }
             if span.op != DiffOp::Delete {
-                right = right
-                    .strip_prefix(span.text.as_str())
-                    .ok_or(DiffError::WorkerFailed)?;
+                right = verified_suffix(right, &span.text, &mut check)?;
             }
         }
+        check()?;
         if left.is_empty() && right.is_empty() {
             Ok(())
         } else {
@@ -387,8 +414,8 @@ fn tokenize_unicode_spans<'a>(
     let bytes_len = text.len();
 
     while pos < bytes_len {
-        if tokens.len().is_multiple_of(1_024) && cancel.load(Ordering::Relaxed) {
-            return Err(DiffError::Cancelled);
+        if tokens.len().is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
         }
         let rest = &text[pos..];
         if rest.starts_with("\r\n") {
@@ -396,10 +423,16 @@ fn tokenize_unicode_spans<'a>(
             pos += 2;
             continue;
         }
-        let mut iter = rest.char_indices();
-        let Some((_, first)) = iter.next() else {
+        let mut chars = rest.char_indices();
+        let Some((_, first)) = chars.next() else {
             break;
         };
+        let remaining = chars.enumerate().map(|(index, entry)| {
+            if (index + 1).is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+                check_cancel(cancel)?;
+            }
+            Ok(entry)
+        });
         let mut end = pos + first.len_utf8();
 
         if is_line_break(first) {
@@ -409,7 +442,8 @@ fn tokenize_unicode_spans<'a>(
         }
 
         if first.is_whitespace() {
-            for (rel_idx, ch) in iter {
+            for entry in remaining {
+                let (rel_idx, ch) = entry?;
                 if !ch.is_whitespace() || is_line_break(ch) {
                     break;
                 }
@@ -421,7 +455,8 @@ fn tokenize_unicode_spans<'a>(
         }
 
         if (first.is_alphanumeric() || first == '_') && !is_cjk_or_kana(first) {
-            for (rel_idx, ch) in iter {
+            for entry in remaining {
+                let (rel_idx, ch) = entry?;
                 if !((ch.is_alphanumeric() || ch == '_' || is_combining_or_joiner(ch))
                     && !is_cjk_or_kana(ch))
                 {
@@ -436,7 +471,8 @@ fn tokenize_unicode_spans<'a>(
 
         // Single symbol, punctuation, CJK/Kana, or emoji (keeping ZWJ/combining clusters intact).
         let mut expect_zwj_next = false;
-        for (rel_idx, ch) in iter {
+        for entry in remaining {
+            let (rel_idx, ch) = entry?;
             if expect_zwj_next {
                 expect_zwj_next = false;
                 end = pos + rel_idx + ch.len_utf8();
@@ -578,6 +614,9 @@ fn myers_middle<'a>(
             while x < n && y < m && a[x] == b[y] {
                 x += 1;
                 y += 1;
+                if x.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+                    check_cancel(cancel)?;
+                }
             }
             v[k_idx] = x;
             if x >= n && y >= m {
@@ -597,6 +636,7 @@ fn myers_middle<'a>(
     let mut y = m;
 
     for d in (1..=final_d).rev() {
+        check_cancel(cancel)?;
         let prev_d = d - 1;
         let start = trace_starts[prev_d];
         let prev_v = &trace_data[start..start + d];
@@ -622,6 +662,9 @@ fn myers_middle<'a>(
         while x > prev_x && y > prev_y {
             x -= 1;
             y -= 1;
+            if x.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+                check_cancel(cancel)?;
+            }
             reverse_edits.push(TokenEdit::Equal(a[x]));
         }
         if down {
@@ -636,6 +679,9 @@ fn myers_middle<'a>(
     while x > 0 && y > 0 {
         x -= 1;
         y -= 1;
+        if x.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
         reverse_edits.push(TokenEdit::Equal(a[x]));
     }
 
@@ -681,6 +727,9 @@ fn diff_unicode_spans_inner(
     let min_len = left_tokens.len().min(right_tokens.len());
     while prefix < min_len && left_tokens[prefix] == right_tokens[prefix] {
         prefix += 1;
+        if prefix.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
     }
 
     let mut suffix = 0_usize;
@@ -689,6 +738,9 @@ fn diff_unicode_spans_inner(
             == right_tokens[right_tokens.len() - 1 - suffix]
     {
         suffix += 1;
+        if suffix.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
     }
 
     let left_mid = &left_tokens[prefix..left_tokens.len() - suffix];
@@ -700,7 +752,10 @@ fn diff_unicode_spans_inner(
     let mut deleted_tokens = 0_usize;
     let mut inserted_tokens = 0_usize;
 
-    for &tok in &left_tokens[..prefix] {
+    for (index, &tok) in left_tokens[..prefix].iter().enumerate() {
+        if index.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
         push_coalesced(
             &mut spans,
             DiffOp::Equal,
@@ -743,7 +798,10 @@ fn diff_unicode_spans_inner(
         }
     };
 
-    for edit in middle_edits {
+    for (index, edit) in middle_edits.into_iter().enumerate() {
+        if index.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
         match edit {
             TokenEdit::Equal(tok) => {
                 flush_pending(
@@ -776,7 +834,10 @@ fn diff_unicode_spans_inner(
         &mut inserted_tokens,
     );
 
-    for &tok in &left_tokens[left_tokens.len() - suffix..] {
+    for (index, &tok) in left_tokens[left_tokens.len() - suffix..].iter().enumerate() {
+        if index.is_multiple_of(CANCEL_TOKEN_INTERVAL) {
+            check_cancel(cancel)?;
+        }
         push_coalesced(
             &mut spans,
             DiffOp::Equal,
@@ -797,8 +858,8 @@ fn diff_unicode_spans_inner(
 
 /// Computes a bounded Myers O(ND) diff over Unicode word, whitespace, and newline spans.
 ///
-/// Cooperative cancellation is checked via `cancel` both before tokenization and
-/// periodically throughout the Myers search loop.
+/// Cooperative cancellation is checked throughout tokenization, Myers search,
+/// reconstruction and source verification.
 ///
 /// # Errors
 /// Returns [`DiffError::Cancelled`] if `cancel` becomes `true`,
@@ -810,7 +871,7 @@ pub(super) fn diff_unicode_spans(
     cancel: &AtomicBool,
 ) -> Result<UnicodeDiff, DiffError> {
     let diff = diff_unicode_spans_inner(left, right, MAX_EDIT_DISTANCE, cancel, |_| {})?;
-    diff.verify_sources(left, right, cancel)?;
+    diff.verify_sources(left, right, || check_cancel(cancel))?;
     Ok(diff)
 }
 
@@ -818,7 +879,8 @@ pub(super) fn diff_unicode_spans(
 mod tests {
     use super::{
         BranchDiffJob, BranchDiffOrigin, BranchDiffSource, DiffError, DiffOp, MAX_DIFF_INPUT_BYTES,
-        diff_unicode_spans, diff_unicode_spans_inner, tokenize_unicode_spans,
+        check_cancel, diff_unicode_spans, diff_unicode_spans_inner, tokenize_unicode_spans,
+        verified_suffix,
     };
     use std::{
         sync::{
@@ -891,15 +953,39 @@ mod tests {
             (left, "共通 right!"),
         ] {
             assert_eq!(
-                diff.verify_sources(wrong_left, wrong_right, &cancel),
+                diff.verify_sources(wrong_left, wrong_right, || check_cancel(&cancel)),
                 Err(DiffError::WorkerFailed)
             );
         }
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            diff.verify_sources(left, right, &cancel),
+            diff.verify_sources(left, right, || check_cancel(&cancel)),
             Err(DiffError::Cancelled)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn branch_diff_checks_cancellation_inside_a_single_large_unicode_span() -> Result<(), DiffError>
+    {
+        let source = "🌱é界".repeat(8_192);
+        let cancel = AtomicBool::new(false);
+        let original = format!("{source}tail");
+        assert_eq!(verified_suffix(&original, &source, &mut || Ok(()))?, "tail");
+
+        // Cancel after verifying the first chunk of one coalesced span.
+        let mut checks = 0;
+        assert_eq!(
+            verified_suffix(&original, &source, &mut || {
+                checks += 1;
+                if checks == 2 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                check_cancel(&cancel)
+            }),
+            Err(DiffError::Cancelled)
+        );
+        assert_eq!(checks, 2);
         Ok(())
     }
 
