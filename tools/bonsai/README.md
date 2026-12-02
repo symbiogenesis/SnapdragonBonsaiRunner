@@ -693,11 +693,15 @@ occurs. Keep failed/no-go receipts in the selection. Model/adapters, credentials
 conversations and executable payloads are excluded; the caller still reviews file
 contents, because filename checks cannot establish that arbitrary text is public.
 
-The command copies exact selected bytes and writes `evidence-manifest.json` last.
-It bounds each file to 64 MiB, the selection to 4096 files / 256 MiB and the
-manifest to 1 MiB. Existing destinations, path aliases, redirects, Git storage and
-overlapping source/destination trees reject. Failed writes leave a new incomplete
-directory for diagnosis and never replace a backup. Preserve the returned
+Use `Get-Item -LiteralPath` and `Get-FileHash -Algorithm SHA256 -LiteralPath`
+on each reviewed file to record its length and lowercase digest. Use one exact
+directory spelling across the selection, including shared parent directories.
+The command verifies the copied payload and inventory before writing
+`evidence-manifest.json`. It bounds each file to 64 MiB, the selection to
+4096 files / 256 MiB and the manifest to 1 MiB. Existing destinations, path
+aliases, redirects, Git storage and overlapping source/destination trees reject.
+Failed writes leave a new incomplete directory for diagnosis and never replace a
+backup. Preserve the returned
 `manifestSha256` **separately from the archive**, in owner-managed durable storage.
 An archive with a self-supplied replacement digest is not authenticated evidence.
 
@@ -713,6 +717,12 @@ Restore preserves manifest bytes, relative paths and identities without the
 original runner. Integrity success grants no qualification or default promotion.
 The owner chooses durable storage and retention/backup automation; a local or
 Actions-temporary copy alone does not establish durable retention.
+
+The model-free packaged CLI rehearsal uses
+`cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
+It seals a losing receipt, moves the source capture before restore and rejects a
+same-length mutation of the restored file. Apply the
+[focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text
 bonsai-tools --version
