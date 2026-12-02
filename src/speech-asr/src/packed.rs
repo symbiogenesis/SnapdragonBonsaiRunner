@@ -3174,67 +3174,49 @@ fn scatter_group_to_batch(
         if active_workers > 1 && total_quad_elems >= PARALLEL_SCATTER_WORK {
             let chunk_quads = full_quads.div_ceil(active_workers);
             let num_tasks = full_quads.div_ceil(chunk_quads);
-            let mut task_slots: [Option<std::sync::Mutex<[Option<&mut [f32]>; 4]>>;
-                crate::threads::MAX_WORKERS] = [const { None }; crate::threads::MAX_WORKERS];
-            let mut per_target: [Option<std::vec::IntoIter<&mut [f32]>>; 4] = [const { None }; 4];
+            let mut tasks: [[Option<&mut [f32]>; 4]; crate::threads::MAX_WORKERS] =
+                [const { [const { None }; 4] }; crate::threads::MAX_WORKERS];
+            let tasks = &mut tasks[..num_tasks];
             for (idx, out) in outs.iter_mut().enumerate() {
                 let output = outputs[idx];
                 if output > 0 {
                     let quad_len = full_quads * 4 * output;
                     let chunk_elems = chunk_quads * 4 * output;
-                    let chunks: Vec<&mut [f32]> = out[..quad_len].chunks_mut(chunk_elems).collect();
-                    per_target[idx] = Some(chunks.into_iter());
-                }
-            }
-            for (task_idx, slot) in task_slots.iter_mut().take(num_tasks).enumerate() {
-                let mut arr: [Option<&mut [f32]>; 4] = [const { None }; 4];
-                for idx in 0..count {
-                    if let Some(iter) = per_target[idx].as_mut() {
-                        arr[idx] = iter.next();
+                    for (task, chunk) in tasks
+                        .iter_mut()
+                        .zip(out[..quad_len].chunks_mut(chunk_elems))
+                    {
+                        task[idx] = Some(chunk);
                     }
                 }
-                let _ = task_idx;
-                *slot = Some(std::sync::Mutex::new(arr));
             }
-            let mut task_tokens = [0.0_f32; crate::threads::MAX_WORKERS];
-            row_workers::run_aligned(
-                &mut task_tokens[..num_tasks],
-                active_workers,
-                1,
-                &|start_task, slice| {
-                    for task_idx in start_task..(start_task + slice.len()) {
-                        let Some(slot) = task_slots.get(task_idx).and_then(Option::as_ref) else {
-                            continue;
-                        };
-                        let mut guard = slot
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let q_start = task_idx * chunk_quads;
-                        for idx in 0..count {
-                            if let Some(out_chunk) = guard[idx].as_deref_mut() {
-                                let output = outputs[idx];
-                                let t_base = row_offsets[idx] * row_stride;
-                                let elem_off = q_start * 4 * output;
-                                let ok = dispatch!(
-                                    level,
-                                    simd => scatter_quads_simd(
-                                        simd,
-                                        &transposed[t_base..],
-                                        row_stride,
-                                        output,
-                                        elem_off,
-                                        biases[idx],
-                                        out_chunk,
-                                    )
-                                );
-                                if !ok {
-                                    all_finite.store(false, std::sync::atomic::Ordering::Relaxed);
-                                }
+            row_workers::run_slice_aligned(tasks, active_workers, 1, &|start_task, tasks| {
+                for (local_idx, task) in tasks.iter_mut().enumerate() {
+                    let q_start = (start_task + local_idx) * chunk_quads;
+                    for (idx, chunk) in task[..count].iter_mut().enumerate() {
+                        if let Some(out_chunk) = chunk.as_deref_mut() {
+                            let output = outputs[idx];
+                            let t_base = row_offsets[idx] * row_stride;
+                            let elem_off = q_start * 4 * output;
+                            let ok = dispatch!(
+                                level,
+                                simd => scatter_quads_simd(
+                                    simd,
+                                    &transposed[t_base..],
+                                    row_stride,
+                                    output,
+                                    elem_off,
+                                    biases[idx],
+                                    out_chunk,
+                                )
+                            );
+                            if !ok {
+                                all_finite.store(false, std::sync::atomic::Ordering::Relaxed);
                             }
                         }
                     }
-                },
-            );
+                }
+            });
         } else {
             for idx in 0..count {
                 let output = outputs[idx];
@@ -7874,34 +7856,34 @@ mod tests {
 
     #[test]
     fn scatter_group_to_batch_fuses_bias_and_detects_nonfinite() {
-        let outputs = [5_usize, 1025];
-        let batch = 17_usize;
+        let outputs = [5_usize, 0, 1025];
+        let batch = 29_usize;
         let t0: Vec<f32> = (0..outputs[0] * batch)
             .map(|i| f32::from(u16::try_from(i % 23).unwrap_or(0)) * 0.25 - 2.0)
             .collect();
-        let t1: Vec<f32> = (0..outputs[1] * batch)
+        let t1: Vec<f32> = (0..outputs[2] * batch)
             .map(|i| f32::from(u16::try_from((i * 7) % 31).unwrap_or(0)) * 0.125 - 1.5)
             .collect();
         let b0: Vec<f32> = (0..outputs[0])
             .map(|i| f32::from(u16::try_from(i).unwrap_or(0)) * 0.5)
             .collect();
-        let b1: Vec<f32> = (0..outputs[1])
+        let b1: Vec<f32> = (0..outputs[2])
             .map(|i| f32::from(u16::try_from(i % 13).unwrap_or(0)) * 0.25)
             .collect();
-        let mut combined = Vec::with_capacity((outputs[0] + outputs[1]) * batch);
+        let mut combined = Vec::with_capacity((outputs[0] + outputs[2]) * batch);
         combined.extend_from_slice(&t0);
         combined.extend_from_slice(&t1);
         let mut out0 = vec![0.0_f32; batch * outputs[0]];
-        let mut out1 = vec![0.0_f32; batch * outputs[1]];
+        let mut out1 = vec![0.0_f32; batch * outputs[2]];
         let ok = super::scatter_group_to_batch(
             &combined,
-            &[0, outputs[0]],
+            &[0, outputs[0], outputs[0]],
             batch,
             &outputs,
-            &[Some(&b0), Some(&b1)],
+            &[Some(&b0), None, Some(&b1)],
             batch,
             4,
-            &mut [&mut out0, &mut out1],
+            &mut [&mut out0, &mut [], &mut out1],
         );
         assert!(ok);
         for t in 0..batch {
@@ -7911,9 +7893,9 @@ mod tests {
                     (t0[r * batch + t] + b0[r]).to_bits()
                 );
             }
-            for r in 0..outputs[1] {
+            for r in 0..outputs[2] {
                 assert_eq!(
-                    out1[t * outputs[1] + r].to_bits(),
+                    out1[t * outputs[2] + r].to_bits(),
                     (t1[r * batch + t] + b1[r]).to_bits()
                 );
             }
@@ -7921,13 +7903,13 @@ mod tests {
         combined[outputs[0] * batch + 13] = f32::NAN;
         assert!(!super::scatter_group_to_batch(
             &combined,
-            &[0, outputs[0]],
+            &[0, outputs[0], outputs[0]],
             batch,
             &outputs,
-            &[Some(&b0), Some(&b1)],
+            &[Some(&b0), None, Some(&b1)],
             batch,
             4,
-            &mut [&mut out0, &mut out1],
+            &mut [&mut out0, &mut [], &mut out1],
         ));
     }
 
