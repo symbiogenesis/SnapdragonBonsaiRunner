@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,61 @@ pub(super) fn write_lora_gguf(
     if path.parent().is_none_or(|parent| !parent.is_dir()) {
         return Err("Adapter outputPath parent directory must exist.".into());
     }
+    let file_name = path
+        .file_name()
+        .ok_or("Adapter outputPath requires a file name.")?
+        .to_string_lossy();
+    let staging = path.with_file_name(format!(
+        "{file_name}.pending-{}",
+        crate::startup_process::unique()
+    ));
+    bonsai_artifacts::validate_external_path(&staging).map_err(|e| e.to_string())?;
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(0).custom_flags(0x0020_0000);
+    }
+    let mut file = options
+        .open(&staging)
+        .map_err(|e| format!("Cannot create staged adapter GGUF: {e}"))?;
+    let _cleanup = PendingGuard(staging.clone());
+    let result =
+        emit_lora_gguf(&mut file, dtype, global_alpha, metadata_extra, pairs).and_then(|written| {
+            file.sync_all().map_err(|e| e.to_string())?;
+            Ok(written)
+        });
+    drop(file);
+    let written = result?;
+    fs::hard_link(&staging, path).map_err(|e| format!("Cannot publish adapter GGUF: {e}"))?;
+    Ok(written)
+}
+
+/// Computes the identity of the exact canonical GGUF bytes without publishing a file.
+pub(super) fn hash_lora_gguf(
+    dtype: ExportDtype,
+    global_alpha: f32,
+    metadata_extra: &[(&str, &str)],
+    pairs: &[ExportTensorPair],
+) -> crate::Result<WrittenAdapter> {
+    emit_lora_gguf(
+        &mut std::io::sink(),
+        dtype,
+        global_alpha,
+        metadata_extra,
+        pairs,
+    )
+}
+
+fn emit_lora_gguf(
+    output: &mut impl std::io::Write,
+    dtype: ExportDtype,
+    global_alpha: f32,
+    metadata_extra: &[(&str, &str)],
+    pairs: &[ExportTensorPair],
+) -> crate::Result<WrittenAdapter> {
     if pairs.is_empty() || pairs.len() * 2 > MAX_GGUF_TENSOR_COUNT {
         return Err("Adapter tensor pair count out of bounds.".into());
     }
@@ -418,53 +473,27 @@ pub(super) fn write_lora_gguf(
         .ok_or("GGUF header alignment overflow.")?;
     header.resize(header_padded, 0);
 
-    let file_name = path
-        .file_name()
-        .ok_or("Adapter outputPath requires a file name.")?
-        .to_string_lossy();
-    let staging = path.with_file_name(format!(
-        "{file_name}.pending-{}",
-        crate::startup_process::unique()
-    ));
-    bonsai_artifacts::validate_external_path(&staging).map_err(|e| e.to_string())?;
-    let _cleanup = PendingGuard(staging.clone());
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.share_mode(0).custom_flags(0x0020_0000);
-    }
-    let mut file = options
-        .open(&staging)
-        .map_err(|e| format!("Cannot create staged adapter GGUF: {e}"))?;
-
     let mut hasher = Hasher::new()?;
     let mut written_bytes = 0_u64;
-    let write_hashed =
-        |f: &mut File, h: &mut Hasher, total: &mut u64, chunk: &[u8]| -> crate::Result<()> {
-            f.write_all(chunk).map_err(|e| e.to_string())?;
-            h.update(chunk)?;
-            *total = total
-                .checked_add(u64::try_from(chunk.len()).map_err(|e| e.to_string())?)
-                .ok_or("Written GGUF byte count overflow.")?;
-            Ok(())
-        };
+    let mut write_hashed = |chunk: &[u8]| -> crate::Result<()> {
+        output.write_all(chunk).map_err(|e| e.to_string())?;
+        hasher.update(chunk)?;
+        written_bytes = written_bytes
+            .checked_add(u64::try_from(chunk.len()).map_err(|e| e.to_string())?)
+            .ok_or("Written GGUF byte count overflow.")?;
+        Ok(())
+    };
 
-    write_hashed(&mut file, &mut hasher, &mut written_bytes, &header)?;
+    write_hashed(&header)?;
     let zeros = [0_u8; GGUF_ALIGNMENT];
     for (_, _, payload) in &tensor_entries {
-        write_hashed(&mut file, &mut hasher, &mut written_bytes, payload)?;
+        write_hashed(payload)?;
         let rem = payload.len() % GGUF_ALIGNMENT;
         if rem != 0 {
             let pad = GGUF_ALIGNMENT - rem;
-            write_hashed(&mut file, &mut hasher, &mut written_bytes, &zeros[..pad])?;
+            write_hashed(&zeros[..pad])?;
         }
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    fs::hard_link(&staging, path).map_err(|e| format!("Cannot publish adapter GGUF: {e}"))?;
     let sha256 = hasher.finalize_hex()?;
 
     Ok(WrittenAdapter {
@@ -670,6 +699,7 @@ fn bytes_to_mib(bytes: u64) -> f64 {
 
 /// Exported or loaded multi-rank GGUF LoRA adapter payload.
 pub(super) struct LoadedLoraAdapter {
+    pub(super) bytes: u64,
     pub(super) sha256: String,
     pub(super) alpha: f32,
     pub(super) dtype: ExportDtype,
@@ -798,6 +828,7 @@ pub(super) fn classify_families(
 fn parse_gguf_header(
     path: &Path,
     expected_sha256: Option<&str>,
+    expected_bytes: Option<u64>,
     checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<ParsedGgufHeader> {
     checkpoint()?;
@@ -816,6 +847,9 @@ fn parse_gguf_header(
         return Err(format!(
             "Adapter GGUF length {file_len} outside 1..={MAX_ADAPTER_FILE_BYTES} bytes."
         ));
+    }
+    if expected_bytes.is_some_and(|expected| expected != file_len) {
+        return Err("Adapter GGUF length differs from its locked byte count.".into());
     }
     let (_, file_sha256) = crate::identity::hash_reader_checked(
         &mut file,
@@ -1058,7 +1092,30 @@ pub(super) fn read_lora_gguf_pairs_with_dims(
     path: &Path,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<LoadedLoraAdapter> {
-    let mut parsed = parse_gguf_header(path, None, &mut crate::startup_cancel::checkpoint)?;
+    read_lora_gguf_pairs_inner(path, base_dims, None, None)
+}
+
+pub(super) fn read_lora_gguf_verified_pairs_with_dims(
+    path: &Path,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    expected_bytes: u64,
+    expected_sha256: &str,
+) -> crate::Result<LoadedLoraAdapter> {
+    read_lora_gguf_pairs_inner(path, base_dims, Some(expected_bytes), Some(expected_sha256))
+}
+
+fn read_lora_gguf_pairs_inner(
+    path: &Path,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    expected_bytes: Option<u64>,
+    expected_sha256: Option<&str>,
+) -> crate::Result<LoadedLoraAdapter> {
+    let mut parsed = parse_gguf_header(
+        path,
+        expected_sha256,
+        expected_bytes,
+        &mut crate::startup_cancel::checkpoint,
+    )?;
     if parsed.alpha_dot.is_none() || parsed.alpha_underscore.is_none() {
         return Err(
             "Adapter GGUF must define matching adapter.lora.alpha and adapter.lora_alpha metadata."
@@ -1132,6 +1189,7 @@ pub(super) fn read_lora_gguf_pairs_with_dims(
     sort_pairs_canonically(&mut pairs);
     let (detected_envelope, _, _) = classify_families(&families_used);
     Ok(LoadedLoraAdapter {
+        bytes: parsed.file_len,
         sha256: parsed.file_sha256,
         alpha: parsed.effective_alpha,
         dtype,
@@ -1157,7 +1215,7 @@ fn read_rank_one_directions_with_dims(
     side: RankOneFactorSide,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<RankOneDirections> {
-    let mut parsed = parse_gguf_header(path, None, &mut crate::startup_cancel::checkpoint)?;
+    let mut parsed = parse_gguf_header(path, None, None, &mut crate::startup_cancel::checkpoint)?;
     let mut directions = BTreeMap::new();
     for (base_name, (maybe_a, maybe_b)) in &parsed.by_base {
         if base_name == "token_embd.weight" {
@@ -1232,7 +1290,7 @@ pub(super) fn verify_lora_gguf_with_checkpoint(
     policy: &VerifyPolicy,
     checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<Value> {
-    verify_lora_gguf_inner(path, policy, &swift_base_dims_map(), checkpoint)
+    verify_lora_gguf_inner(path, policy, &swift_base_dims_map(), None, checkpoint)
 }
 
 pub(super) fn verify_lora_gguf_with_dims(
@@ -1244,6 +1302,22 @@ pub(super) fn verify_lora_gguf_with_dims(
         path,
         policy,
         base_dims,
+        None,
+        &mut crate::startup_cancel::checkpoint,
+    )
+}
+
+pub(super) fn verify_lora_gguf_exact_with_dims(
+    path: &Path,
+    policy: &VerifyPolicy,
+    base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    expected_bytes: u64,
+) -> crate::Result<Value> {
+    verify_lora_gguf_inner(
+        path,
+        policy,
+        base_dims,
+        Some(expected_bytes),
         &mut crate::startup_cancel::checkpoint,
     )
 }
@@ -1256,6 +1330,7 @@ fn verify_lora_gguf_inner(
     path: &Path,
     policy: &VerifyPolicy,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
+    expected_bytes: Option<u64>,
     checkpoint: &mut impl FnMut() -> crate::Result<()>,
 ) -> crate::Result<Value> {
     if let Some(max_r) = policy.max_allowed_rank
@@ -1266,7 +1341,12 @@ fn verify_lora_gguf_inner(
         ));
     }
 
-    let mut parsed = parse_gguf_header(path, policy.expected_sha256.as_deref(), checkpoint)?;
+    let mut parsed = parse_gguf_header(
+        path,
+        policy.expected_sha256.as_deref(),
+        expected_bytes,
+        checkpoint,
+    )?;
     let mut families_used = BTreeSet::new();
     let mut dtypes_used = BTreeSet::new();
     let mut by_family: BTreeMap<&'static str, FamilyVerifyAccum> = BTreeMap::new();
@@ -1454,14 +1534,14 @@ mod tests {
             max_allowed_rank: Some(1),
         };
         let mut checkpoints = 0;
-        let receipt = verify_lora_gguf_inner(&path, &policy, &dims, &mut || {
+        let receipt = verify_lora_gguf_inner(&path, &policy, &dims, None, &mut || {
             checkpoints += 1;
             Ok(())
         })?;
         assert_eq!(receipt["verified"], true);
 
         let mut visited = 0;
-        let interrupted = verify_lora_gguf_inner(&path, &policy, &dims, &mut || {
+        let interrupted = verify_lora_gguf_inner(&path, &policy, &dims, None, &mut || {
             visited += 1;
             if visited == checkpoints {
                 return Err("Factor scan deadline expired.".into());

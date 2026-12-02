@@ -126,6 +126,14 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   reference and output hashes, edit settings, retained target shapes and
   ranks, configured gains and factor payload bytes. Carry its
   `trainingPromptSha256s` into DR-G2 capture with the other split exclusions.
+- `"verify-edit-replay"` verifies a frozen W2 candidate offline. Supply
+  `baseModel: "bonsai-2.5-pq2"`, the original DaisyRose GGUF at `adapterPath`,
+  the original `editConfig` including any reference paths, and `editReplay`
+  with `candidatePath`, `candidateBytes` and `candidateSha256` from the reviewed
+  edit. Omit `source` and `outputPath`. The native tool verifies the original
+  against its compiled lock, hashes the replayed canonical serialization,
+  verifies the candidate file and emits an `exact-edit-replayed` receipt.
+  The target inventory, envelope, alpha and factor dtype must match the original.
 - `"reallocate-ranks"`: performs equal-byte KL-gap and Softmax-Fisher exact
   multiple-choice knapsack variable-rank reallocation (`reallocateConfig`:
   `expectedInputSha256`, `preserveUnmeasured`,
@@ -693,11 +701,15 @@ occurs. Keep failed/no-go receipts in the selection. Model/adapters, credentials
 conversations and executable payloads are excluded; the caller still reviews file
 contents, because filename checks cannot establish that arbitrary text is public.
 
-The command copies exact selected bytes and writes `evidence-manifest.json` last.
-It bounds each file to 64 MiB, the selection to 4096 files / 256 MiB and the
-manifest to 1 MiB. Existing destinations, path aliases, redirects, Git storage and
-overlapping source/destination trees reject. Failed writes leave a new incomplete
-directory for diagnosis and never replace a backup. Preserve the returned
+Use `Get-Item -LiteralPath` and `Get-FileHash -Algorithm SHA256 -LiteralPath`
+on each reviewed file to record its length and lowercase digest. Use one exact
+directory spelling across the selection, including shared parent directories.
+The command verifies the copied payload and inventory before writing
+`evidence-manifest.json`. It bounds each file to 64 MiB, the selection to
+4096 files / 256 MiB and the manifest to 1 MiB. Existing destinations, path
+aliases, redirects, Git storage and overlapping source/destination trees reject.
+Failed writes leave a new incomplete directory for diagnosis and never replace a
+backup. Preserve the returned
 `manifestSha256` **separately from the archive**, in owner-managed durable storage.
 An archive with a self-supplied replacement digest is not authenticated evidence.
 
@@ -713,6 +725,12 @@ Restore preserves manifest bytes, relative paths and identities without the
 original runner. Integrity success grants no qualification or default promotion.
 The owner chooses durable storage and retention/backup automation; a local or
 Actions-temporary copy alone does not establish durable retention.
+
+The model-free packaged CLI rehearsal uses
+`cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
+It seals a losing receipt, moves the source capture before restore and rejects a
+same-length mutation of the restored file. Apply the
+[focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text
 bonsai-tools --version

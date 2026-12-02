@@ -771,6 +771,23 @@ complete real packet from durable storage without the original runner. Confirm
 rejection of changed inputs. Preserve current-source X1/X2 preparation, capture
 and independent replay under the [CPU comparison contract](cpu-kernels.md#current-source-comparison-admission).
 
+1. Select the complete input packet and independent reviews for one consumer.
+   Use the original invocation and producing revision to identify all required
+   bytes, including original file inventories and losing receipts. Preserve any
+   required native evaluator executable as a separately retained build artifact
+   with its length and SHA-256. The evidence archive excludes executable payloads.
+2. Record the evaluator artifact identity with the archive's capture and review
+   identities. Retain the archive's manifest digest separately. On the replay
+   machine, restore into a new local directory using that digest and verify the
+   retrieved evaluator against its independent build record before running it.
+   Place the verified evaluator at the recorded relative path when a packet
+   needs it there. Preserve the archived copy and original packet bytes.
+3. Run the consumer's recorded operation with the restored inputs and compare
+   the verdict and input identities with the original. Use a separate disposable
+   working copy for the changed-input control. Check the original consumer's
+   rejection behavior and retain the exact evaluator identity, checked input
+   identities, replay and rejection verdicts, and any missing observations.
+
 ## Promotion criteria
 
 Native Bonsai 2.5 is the owner-directed development default. A1, B25-1 and

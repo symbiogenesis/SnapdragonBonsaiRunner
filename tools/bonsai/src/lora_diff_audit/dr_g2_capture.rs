@@ -2760,6 +2760,7 @@ mod tests {
             adapter_path: None,
             input_paths: None,
             edit_config: None,
+            edit_replay: None,
             reallocate_config: None,
             fold_patch_config: None,
             realign_config: None,
