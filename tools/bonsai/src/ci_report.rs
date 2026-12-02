@@ -1,7 +1,8 @@
 //! Pure post-bootstrap report gates shared by hosted workflow adapters.
 use crate::Result;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+use std::{fs::OpenOptions, io::Write as _, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(
@@ -23,6 +24,11 @@ enum Request {
     CapturePlan {
         report: Value,
         expected_capture_mode: String,
+    },
+    TtsSummary {
+        report_path: PathBuf,
+        #[serde(default)]
+        summary_path: Option<PathBuf>,
     },
 }
 struct Record<'a>(&'a Value);
@@ -132,6 +138,77 @@ pub fn run(request: Value) -> Result<Value> {
             }
             report
         }
+        Request::TtsSummary {
+            report_path,
+            summary_path,
+        } => {
+            let file =
+                bonsai_artifacts::open_locked_file(&report_path).map_err(|e| e.to_string())?;
+            let raw = crate::bounded_input::read(file, 4 * 1024 * 1024)
+                .map_err(|error| error.into_message("TTS report exceeds its byte bound."))?;
+            let report: Value = serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+            let record = Record(&report);
+            let cpu = record.text("Cpu")?;
+            let packet = record.text("SpeechPacket")?;
+            let text_sha = record.text("TextSha256")?;
+            let verdict = record.text("QualityVerdict")?;
+            let records = report["Records"]
+                .as_array()
+                .ok_or("TTS report requires Records array.")?;
+            let projected: Vec<Value> = records
+                .iter()
+                .map(|entry| {
+                    let obj = entry
+                        .as_object()
+                        .ok_or("TTS report record must be an object.")?;
+                    let mut out = Map::new();
+                    for key in [
+                        "Quantization",
+                        "Threads",
+                        "Iteration",
+                        "PairPosition",
+                        "Phase",
+                        "ColdReadyMs",
+                        "FirstBodyMs",
+                        "InferenceMs",
+                        "AudioSeconds",
+                        "RealTimeFactor",
+                    ] {
+                        if let Some(val) = obj.get(key) {
+                            out.insert(key.to_owned(), val.clone());
+                        }
+                    }
+                    Ok(Value::Object(out))
+                })
+                .collect::<Result<_>>()?;
+            let comparisons = report
+                .get("Comparisons")
+                .ok_or("TTS report requires Comparisons field.")?;
+            let records_json =
+                serde_json::to_string_pretty(&projected).map_err(|e| e.to_string())?;
+            let comparisons_json =
+                serde_json::to_string_pretty(comparisons).map_err(|e| e.to_string())?;
+            let rendered = format!(
+                "CPU: {cpu}\n\
+                 Speech packet: {packet}; text SHA-256: {text_sha}\n\
+                 These measurements describe this runner only. Hosted ARM64 results do not qualify Snapdragon performance.\n\
+                 Q8_0 remains the default. Voice quality requires independent listening to the retained synthetic WAV clips.\n\
+                 Phase private/working-set maxima are sampled every 25 ms; the working-set and Job high-water counters cover each complete process lifetime.\n\
+                 Design and Base never coexist; their file reductions must not be added as RAM savings.\n\
+                 Quality verdict: {verdict}\n\
+                 {records_json}\n\
+                 {comparisons_json}\n"
+            );
+            if let Some(path) = summary_path.filter(|path| !path.as_os_str().is_empty()) {
+                OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                    .and_then(|mut file| file.write_all(rendered.as_bytes()))
+                    .map_err(|error| format!("Cannot append TTS step summary: {error}"))?;
+            }
+            json!({ "ReportPath": report_path, "Summary": rendered })
+        }
     };
     require(report.is_object(), "Hosted report must be an object.")?;
     Ok(report)
@@ -240,6 +317,68 @@ mod tests {
             assert!(run(request(operation, &report)).is_err());
         }
         assert!(run(json!({"operation":"admission-only","report":{}})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tts_summary_renders_projected_fields_and_appends_step_summary() -> Result<()> {
+        let scratch = std::env::temp_dir().join(format!(
+            "bonsai-tts-summary-{}",
+            crate::startup_process::unique()
+        ));
+        std::fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(scratch.clone());
+        let report_path = scratch.join("tts-evaluation.json");
+        let summary_path = scratch.join("step-summary.md");
+        let report = json!({
+            "Cpu": "Fixture ARM64",
+            "SpeechPacket": "hello",
+            "TextSha256": "a".repeat(64),
+            "QualityVerdict": "pass",
+            "Records": [{
+                "Quantization": "Q8_0",
+                "Threads": 4,
+                "Iteration": 1,
+                "PairPosition": 0,
+                "Phase": "design",
+                "ColdReadyMs": 12.0,
+                "FirstBodyMs": 5.0,
+                "InferenceMs": 42.0,
+                "AudioSeconds": 1.2,
+                "RealTimeFactor": 0.035,
+                "SecretExtraField": "omitted"
+            }],
+            "Comparisons": [{ "Speedup": 1.0 }]
+        });
+        std::fs::write(
+            &report_path,
+            serde_json::to_vec(&report).map_err(|e| e.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+
+        let rendered = run(json!({
+            "operation": "tts-summary",
+            "reportPath": report_path,
+            "summaryPath": summary_path,
+        }))?;
+        let text = rendered["Summary"]
+            .as_str()
+            .ok_or("Expected formatted Summary string.")?;
+        assert!(text.contains("CPU: Fixture ARM64"));
+        assert!(text.contains("Quality verdict: pass"));
+        assert!(text.contains("Quantization"));
+        assert!(!text.contains("SecretExtraField"));
+        assert_eq!(
+            std::fs::read_to_string(&summary_path).map_err(|error| error.to_string())?,
+            text
+        );
+        assert!(
+            run(json!({
+                "operation": "tts-summary",
+                "reportPath": scratch.join("missing.json"),
+            }))
+            .is_err()
+        );
         Ok(())
     }
 }

@@ -69,17 +69,9 @@ jobs:
             speechPacket = $env:EVALUATION_SPEECH_PACKET
           } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
           $result | ConvertTo-Json -Depth 8
-          $report = Get-Content -LiteralPath $result.ReportPath -Raw | ConvertFrom-Json
-          @('CPU: ' + $report.Cpu,
-            'Speech packet: ' + $report.SpeechPacket + '; text SHA-256: ' + $report.TextSha256,
-            'These measurements describe this runner only. Hosted ARM64 results do not qualify Snapdragon performance.',
-            'Q8_0 remains the default. Voice quality requires independent listening to the retained synthetic WAV clips.',
-            'Phase private/working-set maxima are sampled every 25 ms; the working-set and Job high-water counters cover each complete process lifetime.',
-            'Design and Base never coexist; their file reductions must not be added as RAM savings.',
-            'Quality verdict: ' + $report.QualityVerdict) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-          $report.Records | Select-Object Quantization, Threads, Iteration, PairPosition, Phase, ColdReadyMs, FirstBodyMs, InferenceMs, AudioSeconds, RealTimeFactor |
-            ConvertTo-Json | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-          $report.Comparisons | ConvertTo-Json | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          $summaryArgs = @{ operation = 'tts-summary'; reportPath = $result.ReportPath }
+          if ($env:GITHUB_STEP_SUMMARY) { $summaryArgs.summaryPath = $env:GITHUB_STEP_SUMMARY }
+          & $env:BONSAI_TOOLS_PATH ci-report --json ($summaryArgs | ConvertTo-Json -Depth 4 -Compress) | Out-Null
       - name: Retain timings and public synthetic listening clips
         if: always() && env.BONSAI_TTS_EVIDENCE != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
