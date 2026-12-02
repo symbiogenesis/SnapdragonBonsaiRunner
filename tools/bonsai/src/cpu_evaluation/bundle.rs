@@ -320,10 +320,6 @@ fn native_conditions(value: &Value, host: &Value) -> Result<Value> {
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep historical schema-2 identities and required control inventory in one auditable admission gate."
-)]
 fn validate_preparation(packet: &Value, path: &Path) -> Result<()> {
     subset(
         packet,
