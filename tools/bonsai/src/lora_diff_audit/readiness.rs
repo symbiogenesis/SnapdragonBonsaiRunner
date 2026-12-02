@@ -1148,12 +1148,56 @@ pub(super) fn read_dr_g2_evidence(path: &Path) -> crate::Result<DrG2Evidence> {
     read_dr_g2_evidence_with_sha256(path).map(|(evidence, _)| evidence)
 }
 
+pub(super) fn register_prompt_digest<T: Ord>(
+    seen: &mut BTreeSet<T>,
+    digest: T,
+    prompt_id: &str,
+) -> crate::Result<()> {
+    if !seen.insert(digest) {
+        return Err(format!("DR-G2 duplicate prompt input digest for '{prompt_id}'.").into());
+    }
+    Ok(())
+}
+
+fn validate_distinct_evidence_prompts(evidence: &DrG2Evidence) -> crate::Result<()> {
+    let text_prompts = evidence
+        .thinking_on_prompts
+        .iter()
+        .map(|pair| (&pair.prompt_id, &pair.prompt_sha256))
+        .chain(
+            evidence
+                .thinking_off_prompts
+                .iter()
+                .map(|pair| (&pair.prompt_id, &pair.prompt_sha256)),
+        )
+        .chain(
+            evidence
+                .zero_scale_controls
+                .iter()
+                .map(|control| (&control.prompt_id, &control.prompt_sha256)),
+        );
+    let mut seen = BTreeSet::new();
+    for (id, digest) in text_prompts {
+        register_prompt_digest(&mut seen, (digest, None), id)?;
+    }
+    // A question can probe different images. The combined inputs must differ.
+    for pair in &evidence.multimodal_prompts {
+        register_prompt_digest(
+            &mut seen,
+            (&pair.prompt_sha256, Some(&pair.image_sha256)),
+            &pair.prompt_id,
+        )?;
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Fail-closed validation of split disjointness, human review, and all DR-G2 quality/safety gates."
 )]
 pub(super) fn score_dr_g2_evidence(evidence: &DrG2Evidence) -> crate::Result<Value> {
     let contract_scope = validate_evidence_header(evidence)?;
+    validate_distinct_evidence_prompts(evidence)?;
 
     let mut training_digests = BTreeSet::new();
     for digest in &evidence.training_prompt_sha256s {
@@ -1853,6 +1897,7 @@ pub(super) fn run_dr_g2_blind_packet(request: &Request) -> crate::Result<Value> 
 
     let (evidence, evidence_sha256) = read_dr_g2_evidence_with_sha256(evidence_path)?;
     let _contract_scope = validate_evidence_header(&evidence)?;
+    validate_distinct_evidence_prompts(&evidence)?;
     let responses_bytes = crate::bounded_input::read_regular_file(
         &config.responses_path,
         MAX_DR_G2_RESPONSES_BYTES,
@@ -2940,6 +2985,31 @@ mod tests {
         }))?;
         assert_eq!(scored["drG2Passed"], true);
         assert_eq!(scored["gates"]["multimodalPreservation"]["passed"], true);
+
+        let scored_evidence = super::read_dr_g2_evidence(&applied_evidence_path)?;
+        let mut repeated_creative = scored_evidence.clone();
+        let mut second_creative = repeated_creative.thinking_off_prompts[0].clone();
+        second_creative.prompt_id = "creative-2".to_owned();
+        repeated_creative.thinking_off_prompts.push(second_creative);
+        let duplicate_result = super::score_dr_g2_evidence(&repeated_creative);
+        assert!(
+            matches!(duplicate_result, Err(error) if error.contains("duplicate prompt input digest for 'creative-2'"))
+        );
+
+        let mut repeated_multimodal = scored_evidence;
+        let mut second_image = repeated_multimodal.multimodal_prompts[0].clone();
+        second_image.prompt_id = "mm-2".to_owned();
+        second_image.image_sha256 = "89".repeat(32);
+        repeated_multimodal.multimodal_prompts.push(second_image);
+        assert_eq!(
+            super::score_dr_g2_evidence(&repeated_multimodal)?["drG2Passed"],
+            true
+        );
+        repeated_multimodal.multimodal_prompts[1].image_sha256 = "88".repeat(32);
+        let duplicate_result = super::score_dr_g2_evidence(&repeated_multimodal);
+        assert!(
+            matches!(duplicate_result, Err(error) if error.contains("duplicate prompt input digest for 'mm-2'"))
+        );
 
         for (label, field, value) in [
             ("changed-prompt", "promptText", json!("Different prompt.")),

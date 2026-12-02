@@ -707,6 +707,8 @@ adapter and server paths and digests, the adapter rank and target count, fresh
 evidence and response paths, the owner clock fields and the recovered
 `trainingPromptSha256s`. Check all seven UTF-8 prompt hashes against the
 authenticated exclusions before starting the capture.
+Capture and scoring require distinct text digests even when prompt IDs differ.
+For multimodal scoring, the distinct input is the text and image digest pair.
 
 ```json
 {
