@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::identity::Hasher;
 
 use super::{
-    AdapterCondition, CHANNEL, CaptureMode, Kind, LIMIT, PENDING, Request, plan, read_json,
+    AdapterCondition, CHANNEL, CaptureMode, Kind, LIMIT, Request, plan, read_json,
     remaining_seconds, request_timing, require_runtime_source, row_sample_arguments, save_report,
 };
 
@@ -55,22 +55,32 @@ fn external(path: &Path) -> crate::Result<()> {
     validate_external_path(path).map_err(|error| error.to_string())
 }
 
-fn ci_guard(kind: Kind) -> crate::Result<()> {
+fn ci_guard(request: &Request) -> crate::Result<()> {
     if !cfg!(target_arch = "aarch64") {
         return Err("Numerical qualification requires native ARM64 Windows.".into());
     }
+    let timing = request.capture_mode == CaptureMode::RequestTiming;
+    let repository = if timing {
+        "symbiogenesis/SnapdragonBonsaiRunner"
+    } else {
+        "symbiogenesis/SwiftBonsai2Runner"
+    };
     for (name, expected) in [
         ("GITHUB_ACTIONS", "true"),
         ("GITHUB_REF", "refs/heads/main"),
-        ("GITHUB_REPOSITORY", "symbiogenesis/SwiftBonsai2Runner"),
+        ("GITHUB_REPOSITORY", repository),
         ("RUNNER_ARCH", "ARM64"),
     ] {
         if std::env::var(name).as_deref() != Ok(expected) {
             return Err("Numerical qualification requires this repository main native Windows ARM64 owner CI.".into());
         }
     }
-    if kind == Kind::Rows && std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("self-hosted") {
-        return Err("Row qualification requires the self-hosted owner lane.".into());
+    if (timing || request.kind == Kind::Rows)
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("self-hosted")
+    {
+        return Err(
+            "Request timing and row qualification require the self-hosted owner lane.".into(),
+        );
     }
     let revision = std::env::var("GITHUB_SHA").unwrap_or_default();
     let run = std::env::var("GITHUB_RUN_ID").unwrap_or_default();
@@ -114,7 +124,7 @@ fn publish_evidence(path: &Path, request: &Request) -> crate::Result<()> {
         .filter(|value| !value.contains(['\r', '\n']))
         .ok_or("Evidence path must be single-line Unicode.")?;
     let name = if request.capture_mode == CaptureMode::RequestTiming {
-        "BONSAI_PTQ1_TIMING_EVIDENCE"
+        "BONSAI_BONSAI25_TIMING_EVIDENCE"
     } else {
         "BONSAI_ROW_QUALIFICATION_EVIDENCE"
     };
@@ -271,8 +281,7 @@ impl Context<'_> {
                     .into(),
             );
         }
-        crate::completion::run(
-            json!({"schemaVersion": 1, "executable": executable, "arguments": arguments,
+        let request = json!({"schemaVersion": 1, "executable": executable, "arguments": arguments,
             "workingDirectory": lane, "evidenceDirectory": lane, "artifacts": self.artifacts,
             "memoryLimitBytes": 12_348_030_976_u64,
             "requiredAvailableBytes": 16_642_998_272_u64, "physicalReserveBytes": 4_294_967_296_u64,
@@ -280,8 +289,14 @@ impl Context<'_> {
             "totalTimeoutSeconds": remaining, "stdoutLimitBytes": 65_536,
             "stderrLimitBytes": 67_108_864,
             "requireNonemptyStdout": self.request.capture_mode != CaptureMode::RequestTiming,
-            "ciOnly": false, "parentProcessId": self.parent_id, "parentCreationTimeFileTime": self.parent_creation }),
-        )
+            "ciOnly": false, "parentProcessId": self.parent_id, "parentCreationTimeFileTime": self.parent_creation });
+        if self.request.capture_mode == CaptureMode::RequestTiming {
+            let (_, frequency) =
+                bonsai_windows_process::monotonic_ticks().map_err(|error| error.to_string())?;
+            crate::completion::run_before_tick(request, self.deadline, frequency)
+        } else {
+            crate::completion::run(request)
+        }
     }
 
     fn lane(&self, name: &str) -> crate::Result<PathBuf> {
@@ -382,6 +397,12 @@ fn intake(context: &mut Context<'_>) -> crate::Result<Value> {
     }
     let receipt_path = context.bundle.join("capture-tools.json");
     let receipt_pin = context.hash_file(&receipt_path, 65_536)?;
+    let timing = context.request.capture_mode == CaptureMode::RequestTiming;
+    if timing && receipt_pin["sha256"].as_str() != context.request.capture_tools_sha256.as_deref() {
+        return Err(
+            "Hosted checker receipt differs from the independently reviewed SHA-256.".into(),
+        );
+    }
     context.hold(receipt_pin)?;
     let revision = std::env::var("GITHUB_SHA").map_err(|error| error.to_string())?;
     let receipt = read_json(&receipt_path, 65_536)?;
@@ -411,10 +432,16 @@ fn intake(context: &mut Context<'_>) -> crate::Result<Value> {
     context.hold(maintenance_pin)?;
     let maintenance = read_json(&maintenance_path, 65_536)?;
     let executable_pin = context.hash_file(&executable, 134_217_728)?;
-    if maintenance["SchemaVersion"] != 3
-        || maintenance["Revision"] != revision
-        || maintenance["Sha256"] != executable_pin["sha256"]
-    {
+    let source_matches = if timing {
+        maintenance["SchemaVersion"] == 4
+            && maintenance["Toolchain"] == CHANNEL
+            && std::env::var("BONSAI_TOOLS_SOURCE_ID").is_ok_and(|source| {
+                crate::identity::is_lower_hex(&source, 64) && maintenance["SourceId"] == source
+            })
+    } else {
+        maintenance["SchemaVersion"] == 3 && maintenance["Revision"] == revision
+    };
+    if !source_matches || maintenance["Sha256"] != executable_pin["sha256"] {
         return Err("Maintenance executable differs from the checked Runner revision.".into());
     }
     context.hold(executable_pin)?;
@@ -506,16 +533,25 @@ fn execute(context: &mut Context<'_>) -> crate::Result<()> {
     {
         return Err("Close the existing Bonsai app and project model processes before qualification; no process was interrupted.".into());
     }
-    let checked = admission(context)?;
     if context.request.capture_mode == CaptureMode::RequestTiming {
-        return timing_sample(context, &checked, &receipt);
+        return timing_sample(context, &receipt);
     }
+    let checked = admission(context)?;
     model_samples(context, &checked)?;
     context.compare()
 }
 
-fn timing_sample(context: &mut Context<'_>, checked: &Value, tools: &Value) -> crate::Result<()> {
+fn timing_sample(context: &mut Context<'_>, tools: &Value) -> crate::Result<()> {
     context.phase("request-timing-preparation")?;
+    let variant = context
+        .request
+        .bonsai25_variant
+        .ok_or("Select explicit Bonsai 2.5 weights.")?;
+    let model = bonsai_cpu_policy::bonsai25_model_artifact(&context.data, variant)?;
+    external(&model.path)?;
+    context
+        .artifacts
+        .push(json!({"path":model.path,"bytes":model.bytes,"sha256":model.sha256}));
     let lane = context.lane("request-timing")?;
     let messages = context.evidence.join("public-messages.json");
     save_report(&messages, &request_timing::messages())?;
@@ -543,19 +579,18 @@ fn timing_sample(context: &mut Context<'_>, checked: &Value, tools: &Value) -> c
     let expected = request_timing::expected(
         context.request,
         context.pins,
-        checked,
         &tool_image["Sha256"],
         &input["sha256"],
         deadline,
     )?;
     let arguments = request_timing::arguments(
         context.request,
-        checked,
+        &model.path,
         &lane,
         &messages,
         deadline,
         &context.pins["rustSource"],
-    );
+    )?;
     save_report(&lane.join("arguments.json"), &arguments)?;
     save_report(&lane.join("artifacts.json"), &json!(context.artifacts))?;
     context.report["ModelTrialsRequested"] = json!(true);
@@ -575,8 +610,15 @@ fn timing_sample(context: &mut Context<'_>, checked: &Value, tools: &Value) -> c
         context.hold(artifact.clone())?;
         artifacts.push(artifact);
     }
-    let receipt = read_json(&lane.join("request-timing.json"), 65_536)?;
-    request_timing::validate(&receipt, &expected)?;
+    let read_timing = |name| {
+        let bytes = super::read_bounded(&lane.join(name), 65_536)?;
+        crate::strict_json::decode(&bytes).map_err(|error| error.to_string())
+    };
+    let started = read_timing("request-timing-started.json")?;
+    let returned = read_timing("request-timing.json")?;
+    request_timing::validate_started(&started, &expected)?;
+    request_timing::validate(&returned, &expected)?;
+    context.checkpoint()?;
     context.report["TimingArtifacts"] = json!(artifacts);
     context.report["TimingReceiptStatus"] = json!("verified-source-session-attribution");
     context.report["TimingScope"] = json!(
@@ -604,7 +646,7 @@ pub(super) fn capture(request: &Request, pins: &Value) -> crate::Result<Value> {
         now,
         frequency,
     )?;
-    ci_guard(request.kind)?;
+    ci_guard(request)?;
     capture_sources(request, pins)?;
     let data = request
         .data_directory
@@ -633,14 +675,11 @@ pub(super) fn capture(request: &Request, pins: &Value) -> crate::Result<Value> {
     let mut report = json!({"SchemaVersion": 1, "Status": "preparing", "Phase": "capture-tool-intake", "Plan": plan,
         "CaptureMode":request.capture_mode.name(),
         "Revision": std::env::var("GITHUB_SHA").unwrap_or_default(),
-        "RunUrl": format!("https://github.com/symbiogenesis/SwiftBonsai2Runner/actions/runs/{}", std::env::var("GITHUB_RUN_ID").unwrap_or_default()),
+        "RunUrl": format!("https://github.com/{}/actions/runs/{}", std::env::var("GITHUB_REPOSITORY").unwrap_or_default(), std::env::var("GITHUB_RUN_ID").unwrap_or_default()),
         "RunAttempt": std::env::var("GITHUB_RUN_ATTEMPT").ok(), "ProcessorName": null, "WorkDeadlineTick": deadline,
         "ModelTrialsRequested": false, "WriterBasisQualified": false, "AppTpsQualified": false, "DefaultMayChange": false, "Samples": [] });
     report["powerBefore"] = crate::host_cpu::power_snapshot();
     report["powerAfter"] = Value::Null;
-    if request.kind == Kind::Ptq1 {
-        report["PendingControls"] = json!(PENDING);
-    }
     if request.capture_mode == CaptureMode::RequestTiming {
         report["TimingReceiptStatus"] = json!("pending-unverified");
         report["IncompleteTimingReceiptMeans"] =

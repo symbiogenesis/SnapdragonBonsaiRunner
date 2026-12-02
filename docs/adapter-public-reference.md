@@ -48,14 +48,15 @@ Schema-2 packets bind this exact arithmetic identity.
    enlarge a tolerance after observing results.
 
 The retired `ptq1-public-authoring-reference.yml` hosted workflow
-ran only on GitHub-hosted `windows-11-arm`, main, with no owner runner label.
-Relevant source pushes and default `run_reconstruction: false` dispatches build
-the Rust helper and check small independent math/parser/admission
-fixtures, retaining a separate preparation receipt. Set the dispatch boolean true
-for the one full public-input attempt. The auditor also enforces its lane and an
-absolute 40-minute deadline between bounded operations. It imports no downloaded model code,
-instantiates no model, executes no inference and writes no full checkpoint.
-Weights stay in external runner-temp storage and are excluded from uploads.
+ran only on GitHub-hosted `windows-11-arm` from `main`. Its default path built
+the Rust helper and checked small independent math, parser and admission
+fixtures. The `run_reconstruction` dispatch input selected the full
+public-input attempt. A fresh attempt needs a reviewed hosted producer bound
+to the source, inputs and execution lane listed here. The reconstruction
+command enforces its lane and a single absolute 40-minute deadline between
+bounded operations. It reads weights as data and leaves them in external
+runner-temp storage, excluded from uploads. It writes only the selected
+evidence and intermediate data needed for the comparison.
 
 Retained evidence includes exact source/input identities, compiler and native
 policy/helper source/executable identities, the declared normalization/reduction,
@@ -82,7 +83,8 @@ raw configuration/header, exact all-48 inventory and source tensor descriptors,
 every retained A file and all 129 B factors. Its separate GGUF reader and scalar
 comparison loop check every reported metric under the unchanged bounds. Valid
 losing results remain losing results. A missing complete result cannot pass.
-The hosted workflow retains this replay after a complete match or disagreement.
+The receipt hashes the exact report bytes the auditor checked. The historical
+hosted workflow retained this replay after a complete match or disagreement.
 
 The hosted producer keeps its original forty-minute aggregate allowance,
 HTTP-200-only fresh intake and thirty-second transfer idle bound. It holds the
@@ -128,6 +130,3 @@ provenance, authoring-to-native writer mappings and residual captures,
 loaded-zero/nonzero logits/state, human quality, performance and promotion gates
 pending. The report keeps those qualification/default flags false even on a
 numeric match. Owner-device execution is outside this hosted reconstruction lane.
-
-This workflow (`ptq1-public-authoring-reference.yml`) has been retired
-following the move to Ternary Bonsai 2.5.

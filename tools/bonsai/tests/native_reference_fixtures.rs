@@ -1845,6 +1845,10 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
     let f = PublicReplayFixture::new("replay-a")?;
     let res = f.replay(|_| Ok(()), "123")?;
     assert_eq!(res["sites"].as_array().map(Vec::len), Some(48));
+    assert_eq!(
+        res["reportSha256"],
+        sha256_file(&f.evidence.join("report.json"))?
+    );
     assert_eq!(res["all48PublicAComparisonPassed"], true);
     assert_eq!(res["retainedReplaySourceVerified"], false);
     assert_eq!(res["producerAuthenticated"], false);
@@ -1870,6 +1874,10 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
     )?;
     assert_eq!(losing_res["all48PublicAComparisonPassed"], false);
     assert_eq!(losing_res["status"], "retained-result-verified");
+    assert_eq!(
+        losing_res["reportSha256"],
+        sha256_file(&f.evidence.join("report.json"))?
+    );
     assert!(f.replay(|_| Ok(()), "123").is_err());
     fs::write(&ssm0, &orig).map_err(|e| e.to_string())?;
 

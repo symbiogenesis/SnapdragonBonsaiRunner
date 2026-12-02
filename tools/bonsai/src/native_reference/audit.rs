@@ -543,7 +543,10 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         crate::identity::is_lower_hex(revision, 40) && positive(run) && positive(attempt),
         "independent producer selection invalid",
     )?;
-    let report = read_json(&evidence.join("report.json"), 1_048_576)?;
+    let (report, report_digest) = {
+        let raw = read(&evidence.join("report.json"), 1_048_576)?;
+        (decode(&raw)?, crate::identity::sha256(&raw))
+    };
     let retained = sources(&evidence, &report, revision)?;
     let source = |relative: &str| -> crate::Result<Vec<u8>> {
         retained.as_ref().map_or_else(
@@ -828,9 +831,33 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
             && report["status"] == status,
         "retained A verdict differs",
     )?;
-    Ok(
-        json!({"schemaVersion":2,"kind":"offline-retained-public-reference-replay","status":"retained-result-verified","sourceRevision":revision,"runId":run,"runAttempt":attempt,"reportSha256":digest(&evidence.join("report.json"))?,"referencePinsSha256":crate::identity::sha256(&pins_raw),"replaySourceManifestSha256":report.get("replaySourceManifestSha256").unwrap_or(&Value::Null),"retainedReplaySourceVerified":retained.is_some(),"reviewScriptSha256":digest(&repository.join("tools/native-reference/audit_public_reference.ps1"))?,"reviewImplementation":"native-rust-v1","reviewExecutableSha256":digest(&std::env::current_exe().map_err(|error|error.to_string())?)?,"adapterSha256":pins["adapter"]["sha256"],"directionSha256":pins["direction"]["sha256"],"all48PublicAComparisonPassed":passed,"all129BComparisonsPassed":true,"sites":results,"producerAuthenticated":false,"matrixReconstructionReexecuted":false,"authorOriginalProvenanceQualified":false,"nativeWriterBasisQualified":false,"defaultMayChange":false,"modelInferenceCommands":0,"scope":"Independent retained-file and scalar A/B metric replay only. Authenticate the producer and artifact separately; no matrix reconstruction, provenance, writer-basis, logits/state, quality or promotion qualification."}),
-    )
+    Ok(json!({
+        "schemaVersion": 2,
+        "kind": "offline-retained-public-reference-replay",
+        "status": "retained-result-verified",
+        "sourceRevision": revision,
+        "runId": run,
+        "runAttempt": attempt,
+        "reportSha256": report_digest,
+        "referencePinsSha256": crate::identity::sha256(&pins_raw),
+        "replaySourceManifestSha256": report.get("replaySourceManifestSha256").unwrap_or(&Value::Null),
+        "retainedReplaySourceVerified": retained.is_some(),
+        "reviewScriptSha256": digest(&repository.join("tools/native-reference/audit_public_reference.ps1"))?,
+        "reviewImplementation": "native-rust-v1",
+        "reviewExecutableSha256": digest(&std::env::current_exe().map_err(|error|error.to_string())?)?,
+        "adapterSha256": pins["adapter"]["sha256"],
+        "directionSha256": pins["direction"]["sha256"],
+        "all48PublicAComparisonPassed": passed,
+        "all129BComparisonsPassed": true,
+        "sites": results,
+        "producerAuthenticated": false,
+        "matrixReconstructionReexecuted": false,
+        "authorOriginalProvenanceQualified": false,
+        "nativeWriterBasisQualified": false,
+        "defaultMayChange": false,
+        "modelInferenceCommands": 0,
+        "scope": "Independent retained-file and scalar A/B metric replay only. Authenticate the producer and artifact separately; no matrix reconstruction, provenance, writer-basis, logits/state, quality or promotion qualification."
+    }))
 }
 
 fn check_metrics(item: &Value, metric: &Value) -> crate::Result<()> {

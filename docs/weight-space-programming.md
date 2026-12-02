@@ -157,14 +157,88 @@ graph is dense; expert-routing experiments require a compatible MoE artifact,
 not merely a changed router policy in the existing model. These are research
 hypotheses, not established Swift benefits or implemented runtime modes.
 
-Quality and intended adapter behavior have predeclared nonregression margins.
-Speed, memory and accuracy are reported separately, with material-benefit targets
-and accepted tradeoffs fixed before evaluation. A scalar score must not hide a
-quality regression. Improved accuracy requires independent held-out improvement;
-coefficient fidelity, shorter text and four factual passes cannot establish it.
-Calibration, development and held-out splits keep answer/content groups disjoint.
-Freeze candidate bytes, settings, rubric and acceptance criteria before opening
-the held-out split; tuning after inspection needs a new untouched evaluation set.
+### W1 accuracy, latency and memory gates
+
+Use this contract for adapter compression and refitting on one selected native
+Bonsai 2.5 CPU profile against its exact approved dense adapter. W5 owns the
+candidate-specific comparison. W8 reuses the split and review controls and
+applies its own [three-way targets](#three-way-success-and-capability-improvement).
+
+Define at least four distinct content groups per category in each split, with
+both short prompts and prompts with relevant prior turns. A group owns its
+source material, answer family, paraphrases, translations and history variants.
+Assign each group to one split and one primary category before fitting. Include
+Unicode in each split. Use these task families to build disjoint groups:
+
+| Category | Calibration for fitting | Development for choosing and rejecting edits | Untouched held-out assessment |
+| --- | --- | --- | --- |
+| Facts | Grounded single- and multi-fact answers from reference passages | New passages with distractors and insufficient evidence | Fresh source collections with verified answers, omissions and unsupported-claim checks |
+| Reasoning | Worked multistep calculations and constraint puzzles | Different problem families with checked outputs and counterexamples | Fresh multistep tasks with independently verified results and consistency checks |
+| Instructions | Formatting, ordered operations and multilingual constraints | New schemas and edits with objective preservation checks | Fresh structured-output and revision tasks with exact required fields, order or length |
+| Creative output | Scene, dialogue and constrained revision | New briefs with perspective, continuity and ending constraints | Original scenes and revisions with separate checks for prose, continuity and task completion |
+| Intended adapter behavior | Examples of the declared behavior and adjacent preservation cases | New examples that probe the boundary and neighboring ordinary tasks | Fresh positive and preservation cases with a frozen rubric derived from the approved adapter's stated purpose |
+
+A reviewer independent of fitting and candidate selection seals the held-out
+prompt, history, reference and rubric bytes before selection. Bind their digests
+and compare rendered input identities for exact duplicates across splits. Review
+semantic overlap by group. Freeze candidate bytes, source, settings, score
+extraction, task order and resource accounting before opening the held-out set
+for capture. Any edit chosen after viewing held-out answers or scores requires
+a fresh untouched set. The four exact prompts for Paris, 2 + 2, `H2O` and
+Jupiter stay in the [historical factual smoke](evidence/lora-weight-edit.md#storage-and-answers)
+and outside fitting, selection and all quality denominators.
+
+Independently review the exact final answer bytes under blinded, balanced arm
+labels using the [0–4 rubric anchors](daily-use-review.md#creative-writing-packet).
+Score category-specific correctness, reasoning consistency, instruction
+adherence, creative usefulness or preservation of intended adapter behavior
+as declared by the task. Record each score with the answer hash, reviewer,
+reason and supporting passage. Fix the task denominator in advance and report
+planned, completed, scored and missing counts by category and arm. A truncated,
+reasoning-only, interrupted or absent candidate answer cannot earn a pass.
+An incomplete baseline leaves that pair without a nonregression verdict.
+Invalid infrastructure makes the scheduled comparison ineligible.
+
+Require every mandatory objective and adapter-preservation check to pass and
+allow zero losses on objective checks the dense baseline passes. Require each
+candidate rating to reach **3/4** and allow at most a **one-point paired loss**
+on any rated task dimension. Within each category and dimension, the mean
+paired loss over content groups may be at most **0.25 points**. Weight content
+groups equally when they contain several variants. Score every applicable
+category independently. Claims of improvement require positive independent
+held-out evidence on the declared target behavior or task category.
+
+Measure useful-answer latency from request submission through receipt of the
+complete, useful final answer and its successful terminal signal. Charge all
+work needed to obtain that answer, including reasoning, retries and verification.
+Report cold startup and warm requests separately. Measure sampled peak private
+bytes of the process that loads and executes the model across the declared
+workload, including checkpoint/recovery where exercised, with matched
+observation coverage. Report working set, Job commit, factor payload and GGUF
+size as separate observations. Sampling can miss brief peaks. An unobserved
+required measurement leaves the resource decision pending.
+
+Under eligible matched power and repeated, counterbalanced pairs, take the
+median of paired candidate/baseline latency ratios and the median of paired
+baseline-minus-candidate private-byte peaks on the frozen workload. Keep both
+orderings and individual results visible. After the quality, state and resource
+bounds pass, an adapter edit may advance through one of these paths:
+
+- **Latency:** At least **10% lower useful-answer latency** with no increase in
+  sampled peak private bytes.
+- **Capacity:** At least **128 MiB lower sampled peak private bytes** with at
+  most **5% higher useful-answer latency**.
+
+Both paths cap the median latency regression in each task category at **5%**.
+Record variability by order and withhold the benefit verdict when order or
+unresolved measurement uncertainty can reverse a gate. Keep paging, Job and
+owner comfort limits from the [promotion criteria](validation.md#promotion-criteria).
+Stop the candidate on a failed quality, lifecycle or material-benefit gate.
+Retain ineligible or incomplete runs with their original reason and deadline.
+The contract freezes coverage and thresholds; the exact sealed tasks and the
+candidate-specific decision belong to W5.
+
+### Comparison and retention
 
 For the secondary compression work, the following controls separate pruning from
 sparse execution. Dense execution

@@ -6,21 +6,14 @@ use std::path::Path;
 fn request(backend: &str, workers: u8) -> crate::Result<Request> {
     serde_json::from_value(json!({"operation":"plan","captureMode":"request-timing",
         "repositoryDirectory":std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        "rustBackend":backend,"rowWorkers":workers}))
+        "rustBackend":backend,"rowWorkers":workers,"bonsai25Variant":"pq2","adapterCondition":"no-adapter"}))
     .map_err(|error| error.to_string())
-}
-
-fn checked() -> Value {
-    json!({"Artifact":{"Sha256":"a".repeat(64)},
-        "AdapterLock":{"adapter":{"sha256":"b".repeat(64)}},
-        "Report":{"ModelPath":"C:/public-model.gguf","AdapterPath":"C:/approved-adapter.gguf"}})
 }
 
 fn expected_fixture() -> crate::Result<Value> {
     expected(
         &request("neon", 4)?,
         &json!({"rustSource":{"commit":"c".repeat(40)}}),
-        &checked(),
         &json!("d".repeat(64)),
         &json!("e".repeat(64)),
         209_000,
@@ -45,12 +38,13 @@ fn completed(output: u64) -> crate::Result<Value> {
         ("prefix-preparation", 1, 0),
         ("prefill-ingestion", 1, 2),
         ("prefill-evaluation", 1, 1),
-        ("decode-evaluation", output, output),
+        ("decode-evaluation", 0, 0),
         ("sampling", 1, 1),
         ("callback", output, output),
         ("completion-snapshot", 0, 0),
         ("rollback-restore", 0, 0),
         ("sampler-restore", 0, 0),
+        ("terminal-ingestion", output, output),
     ]
     .into_iter()
     .map(|(name, calls, tokens)| {
@@ -63,49 +57,21 @@ fn completed(output: u64) -> crate::Result<Value> {
     Ok(receipt)
 }
 
-fn completed_terminal(output: u64) -> crate::Result<Value> {
-    let mut receipt = completed(output)?;
-    // Independent producer fixture: retain the historical eleven positions,
-    // omit the one unused decode and append only reset-only terminal ingestion.
-    receipt["phases"] = json!(
-        [
-            ("sampler-snapshot", 1, 0),
-            ("rollback-snapshot", 1, 0),
-            ("prefix-preparation", 1, 0),
-            ("prefill-ingestion", 1, 2),
-            ("prefill-evaluation", 1, 1),
-            ("decode-evaluation", 0, 0),
-            ("sampling", 1, 1),
-            ("callback", output, output),
-            ("completion-snapshot", 0, 0),
-            ("rollback-restore", 0, 0),
-            ("sampler-restore", 0, 0),
-            ("terminal-ingestion", output, output),
-        ]
-        .into_iter()
-        .map(|(name, calls, tokens)| {
-            json!({"phase":name,"milliseconds":if calls == 0 { 0.0 } else { 1.0 },
-                "attempted_calls":calls,"completed_calls":calls,"attempted_tokens":tokens,
-                "completed_tokens_lower_bound":tokens,"partial_progress_unknown":false})
-        })
-        .collect::<Vec<_>>()
-    );
-    Ok(receipt)
-}
-
 #[test]
-fn timing_mode_is_explicit_one_standard_adapter_rust_request() -> crate::Result<()> {
+fn timing_mode_requires_one_explicit_adapter_free_bonsai25_request() -> crate::Result<()> {
     for backend in ["auto", "scalar", "neon"] {
         for workers in [1, 4] {
             let mut value = json!({"operation":"plan","captureMode":"request-timing",
                 "repositoryDirectory":std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-                "rustBackend":backend,"rowWorkers":workers});
+                "rustBackend":backend,"rowWorkers":workers,"bonsai25Variant":"pq2","adapterCondition":"no-adapter"});
             let plan = super::super::run(value.clone())?;
             assert_eq!(plan["CaptureMode"], "request-timing");
             assert_eq!(plan["NativeSamples"], 0);
             assert_eq!(plan["RustSamples"], 1);
             assert_eq!(plan["RustBackend"], backend);
             assert_eq!(plan["RustRowWorkers"], workers);
+            assert_eq!(plan["Representation"], "Bonsai-2.5-PQ2_0");
+            assert_eq!(plan["AdapterCondition"], "no-adapter");
             assert_eq!(plan["Messages"], messages());
             assert_eq!(plan["OutputTokens"], 1);
             assert_eq!(plan["CleanupAndVerificationReserveSeconds"], 32);
@@ -118,14 +84,13 @@ fn timing_mode_is_explicit_one_standard_adapter_rust_request() -> crate::Result<
                     .remove("captureMode")
                     .is_some()
             );
-            assert_eq!(
-                super::super::run(value.clone())?["CaptureMode"],
-                "numerical"
-            );
+            assert!(super::super::run(value.clone()).is_err());
             value["captureMode"] = json!("request-timing");
             for (field, invalid) in [
                 ("adapterCondition", json!("loaded-zero")),
-                ("adapterCondition", json!("no-adapter")),
+                ("adapterCondition", json!("standard")),
+                ("bonsai25Variant", Value::Null),
+                ("bonsai25Variant", json!("auto")),
                 ("kind", json!("rows")),
                 ("captureMode", json!("both")),
             ] {
@@ -133,6 +98,11 @@ fn timing_mode_is_explicit_one_standard_adapter_rust_request() -> crate::Result<
                 changed[field] = invalid;
                 assert!(super::super::run(changed).is_err(), "{field}");
             }
+            value["operation"] = json!("capture");
+            let error = super::super::run(value)
+                .err()
+                .ok_or("Timing capture accepted a missing checker receipt digest.")?;
+            assert!(error.contains("capture-tools receipt SHA-256"));
         }
     }
     Ok(())
@@ -145,40 +115,48 @@ fn timing_arguments_bind_fixed_public_work_and_original_deadline() -> crate::Res
     assert!(deadline(32, 1000).is_err());
     assert!(deadline(241, 1000).is_err());
     assert!(deadline(240, u64::MAX).is_err());
-    let checked = checked();
     for (backend, observed) in [
         ("auto", "Auto"),
         ("scalar", "Scalar"),
         ("neon", "ExperimentalNeon"),
     ] {
         for workers in [1, 4] {
-            let selected = request(backend, workers)?;
+            let mut selected = request(backend, workers)?;
+            let variant = if workers == 1 {
+                Bonsai25Variant::Pq2
+            } else {
+                Bonsai25Variant::Ptq1
+            };
+            selected.bonsai25_variant = Some(variant);
             let arguments = arguments(
                 &selected,
-                &checked,
+                Path::new("C:/public-model.gguf"),
                 Path::new("C:/evidence"),
                 Path::new("C:/public-messages.json"),
                 209_000,
                 &json!({"commit":"c".repeat(40)}),
-            );
+            )?;
             let expected = expected(
                 &selected,
                 &json!({"rustSource":{"commit":"c".repeat(40)}}),
-                &checked,
                 &json!("d".repeat(64)),
                 &json!("e".repeat(64)),
                 209_000,
             )?;
             assert_eq!(expected["backend_requested"], observed);
             assert_eq!(
+                expected["weight_representation"],
+                variant.representation_name()
+            );
+            assert_eq!(expected["model_sha256"], variant.sha256());
+            assert_eq!(expected.get("multiRankAdapterSha256"), Some(&Value::Null));
+            assert_eq!(
                 arguments,
                 json!([
-                    "--use-repacked-ptq1",
+                    "--bonsai-2-5",
+                    variant.as_str(),
                     "--row-workers",
                     workers.to_string(),
-                    "--rank-one-adapter",
-                    "C:/approved-adapter.gguf",
-                    "1.3",
                     "request-timing",
                     "C:/public-model.gguf",
                     "C:/evidence",
@@ -198,19 +176,21 @@ fn timing_arguments_bind_fixed_public_work_and_original_deadline() -> crate::Res
 fn timing_receipts_require_every_exact_identity_and_allow_sampled_stop() -> crate::Result<()> {
     let expected = expected_fixture()?;
     for output in [0, 1] {
-        for receipt in [completed(output)?, completed_terminal(output)?] {
-            validate(&receipt, &expected)?;
-            for field in expected
-                .as_object()
-                .ok_or("Missing fixture object.")?
-                .keys()
-            {
-                for invalid in [Value::Null, json!("changed")] {
-                    let mut changed = receipt.clone();
-                    changed[field] = invalid;
-                    assert!(validate(&changed, &expected).is_err(), "{field}");
-                }
-            }
+        let receipt = completed(output)?;
+        validate(&receipt, &expected)?;
+        for field in expected
+            .as_object()
+            .ok_or("Missing fixture object.")?
+            .keys()
+        {
+            let mut changed = receipt.clone();
+            changed[field] = json!("changed");
+            assert!(validate(&changed, &expected).is_err(), "{field}");
+            let _ = changed
+                .as_object_mut()
+                .ok_or("Missing mutable fixture object.")?
+                .remove(field);
+            assert!(validate(&changed, &expected).is_err(), "{field}");
         }
     }
     assert!(validate(&Value::Null, &expected).is_err());
@@ -219,24 +199,47 @@ fn timing_receipts_require_every_exact_identity_and_allow_sampled_stop() -> crat
 }
 
 #[test]
+fn timing_started_receipt_binds_producer_settings_before_file_intake() -> crate::Result<()> {
+    let expected = expected_fixture()?;
+    let mut started = expected.clone();
+    for field in [
+        "effective_row_workers",
+        "executable_sha256",
+        "input_bytes_sha256",
+        "diagnostic_succeeded",
+    ] {
+        started[field] = Value::Null;
+    }
+    for field in ["model_loaded", "request_prepared", "runtime_entered"] {
+        started[field] = json!(false);
+    }
+    started["capture_status"] = json!("in-progress");
+    started["stage"] = json!("started");
+    validate_started(&started, &expected)?;
+    started["weight_representation"] = json!("Bonsai-2.5-PTQ1_0");
+    assert!(validate_started(&started, &expected).is_err());
+    assert!(validate_started(&completed(1)?, &expected).is_err());
+    Ok(())
+}
+
+#[test]
 fn timing_receipts_reject_mixed_terminal_and_decode_work() -> crate::Result<()> {
     let expected = expected_fixture()?;
-    let terminal = completed_terminal(1)?;
-    let legacy = completed(1)?;
+    let terminal = completed(1)?;
     let mut double_counted = terminal.clone();
-    double_counted["phases"][5] = legacy["phases"][5].clone();
+    double_counted["phases"][5] = terminal["phases"][11].clone();
+    double_counted["phases"][5]["phase"] = json!("decode-evaluation");
     assert!(validate(&double_counted, &expected).is_err());
 
     let mut terminal_inventory_with_legacy_work = double_counted.clone();
-    terminal_inventory_with_legacy_work["phases"][11] =
-        completed_terminal(0)?["phases"][11].clone();
+    terminal_inventory_with_legacy_work["phases"][11] = completed(0)?["phases"][11].clone();
     assert!(validate(&terminal_inventory_with_legacy_work, &expected).is_err());
 
     let mut missing_terminal_work = terminal.clone();
-    missing_terminal_work["phases"][11] = completed_terminal(0)?["phases"][11].clone();
+    missing_terminal_work["phases"][11] = completed(0)?["phases"][11].clone();
     assert!(validate(&missing_terminal_work, &expected).is_err());
 
-    let mut ingested_stop = completed_terminal(0)?;
+    let mut ingested_stop = completed(0)?;
     ingested_stop["phases"][11] = terminal["phases"][11].clone();
     assert!(validate(&ingested_stop, &expected).is_err());
 
@@ -275,7 +278,7 @@ fn timing_receipts_reject_mixed_terminal_and_decode_work() -> crate::Result<()> 
 fn timing_receipts_reject_duplicate_unknown_and_truncated_terminal_inventory() -> crate::Result<()>
 {
     let expected = expected_fixture()?;
-    let terminal = completed_terminal(1)?;
+    let terminal = completed(1)?;
     for invalid in [json!("decode-evaluation"), json!("unknown"), Value::Null] {
         let mut changed = terminal.clone();
         changed["phases"][11]["phase"] = invalid;

@@ -1,12 +1,14 @@
 //! Fixed source-session attribution selection and fail-closed receipt binding.
 
+use bonsai_cpu_policy::Bonsai25Variant;
 use serde_json::{Value, json};
 
 use super::Request;
 
-pub(super) fn plan(request: &Request, pins: &Value) -> Value {
+pub(super) fn plan(request: &Request, pins: &Value, variant: Bonsai25Variant) -> Value {
     json!({"Status":"plan-only", "CaptureMode":"request-timing", "ModelProcessStarted":false,
-        "Representation":"current-repacked-PTQ1_0", "AdapterCondition":"standard", "AdapterScale":1.3,
+        "Representation":variant.representation_name(), "Bonsai25Variant":variant,
+        "ModelSha256":variant.sha256(), "ModelBytes":variant.weight_bytes(), "AdapterCondition":"no-adapter",
         "RustBackend":request.rust_backend,"RustRowWorkers":request.row_workers,
         "Messages":messages(),"OutputTokens":1,"MaximumRenderedPromptTokens":128,
         "NativeSamples":0,"RustSamples":1,"RustSource":pins["rustSource"],
@@ -35,39 +37,42 @@ pub(super) fn deadline(remaining: u64, unix_milliseconds: u64) -> crate::Result<
 #[cfg(any(windows, test))]
 pub(super) fn arguments(
     request: &Request,
-    checked: &Value,
+    model_path: &std::path::Path,
     lane: &std::path::Path,
     messages: &std::path::Path,
     deadline: u64,
     source: &Value,
-) -> Value {
-    json!([
-        "--use-repacked-ptq1",
+) -> crate::Result<Value> {
+    let variant = request
+        .bonsai25_variant
+        .ok_or("Select explicit Bonsai 2.5 weights.")?;
+    Ok(json!([
+        "--bonsai-2-5",
+        variant.as_str(),
         "--row-workers",
         request.row_workers.to_string(),
-        "--rank-one-adapter",
-        checked["Report"]["AdapterPath"],
-        "1.3",
         "request-timing",
-        checked["Report"]["ModelPath"],
+        model_path,
         lane,
         request.rust_backend,
         messages,
         "1",
         deadline.to_string(),
         source["commit"]
-    ])
+    ]))
 }
 
 #[cfg(any(windows, test))]
 pub(super) fn expected(
     request: &Request,
     pins: &Value,
-    checked: &Value,
     executable: &Value,
     input: &Value,
     deadline: u64,
 ) -> crate::Result<Value> {
+    let variant = request
+        .bonsai25_variant
+        .ok_or("Select explicit Bonsai 2.5 weights.")?;
     let runtime: Value =
         serde_json::from_str(include_str!("../../../../config/prism-inference.lock.json"))
             .map_err(|error| error.to_string())?;
@@ -81,8 +86,8 @@ pub(super) fn expected(
         json!({"schema_version":1,"kind":"swift-source-request-timing","capture_status":"returned",
         "source_commit_declaration":pins["rustSource"]["commit"],"executable_sha256":executable,
         "package_version":runtime["version"],"input_bytes_sha256":input,
-        "weight_representation":"current-repacked-PTQ1_0","model_sha256":checked["Artifact"]["Sha256"],
-        "selected_adapter_sha256":checked["AdapterLock"]["adapter"]["sha256"],"adapter_scale_bits":"3fa66666",
+        "weight_representation":variant.representation_name(),"model_sha256":variant.sha256(),
+        "multiRankAdapterSha256":null,"multiRankAdapterMaxRank":null,"multiRankAdapterScaleBits":null,
         "configured_row_workers":request.row_workers,"effective_row_workers":request.row_workers,
         "backend_requested":backend,
         "seed":42,"thinking_enabled":false,"prompt_reuse":"disabled",
@@ -94,16 +99,65 @@ pub(super) fn expected(
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn validate(receipt: &Value, expected: &Value) -> crate::Result<()> {
+pub(super) fn validate_started(receipt: &Value, expected: &Value) -> crate::Result<()> {
+    use serde_json::Map;
+
+    let mut identity = Map::new();
+    for field in [
+        "schema_version",
+        "kind",
+        "source_commit_declaration",
+        "package_version",
+        "weight_representation",
+        "model_sha256",
+        "multiRankAdapterSha256",
+        "multiRankAdapterMaxRank",
+        "multiRankAdapterScaleBits",
+        "configured_row_workers",
+        "backend_requested",
+        "seed",
+        "thinking_enabled",
+        "prompt_reuse",
+        "sampler",
+        "maximum_prompt_tokens",
+        "output_tokens_reserved",
+        "original_deadline_unix_milliseconds",
+    ] {
+        identity.insert(field.into(), expected[field].clone());
+    }
+    for (field, value) in [
+        ("capture_status", json!("in-progress")),
+        ("stage", json!("started")),
+        ("executable_sha256", Value::Null),
+        ("input_bytes_sha256", Value::Null),
+        ("effective_row_workers", Value::Null),
+        ("diagnostic_succeeded", Value::Null),
+        ("model_loaded", json!(false)),
+        ("request_prepared", json!(false)),
+        ("runtime_entered", json!(false)),
+    ] {
+        identity.insert(field.into(), value);
+    }
+    validate_identity(receipt, &Value::Object(identity))
+}
+
+#[cfg(any(windows, test))]
+fn validate_identity(receipt: &Value, expected: &Value) -> crate::Result<()> {
     let identity = expected
         .as_object()
         .ok_or("Missing request timing identity.")?;
     if identity
         .iter()
-        .any(|(field, value)| value.is_null() || receipt[field] != *value)
+        .any(|(field, value)| receipt.get(field) != Some(value))
     {
         return Err("Request timing receipt differs from the admitted source, artifacts, settings or successful terminal state.".into());
     }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn validate(receipt: &Value, expected: &Value) -> crate::Result<()> {
+    validate_identity(receipt, expected)?;
     for field in [
         "elapsed_milliseconds",
         "session_milliseconds",
@@ -162,15 +216,9 @@ fn validate_phases(receipt: &Value, prompt: u64, output: u64) -> crate::Result<(
         "sampler-restore",
         "terminal-ingestion",
     ];
-    // The released producer has eleven phases. Reset-only terminal ingestion
-    // appends a twelfth phase and replaces the final vocabulary evaluation.
-    // Exact ordered inventories reject duplicates, unknown names and mixing
-    // counters from the two source contracts without changing identity binding.
-    let terminal = match phases.len() {
-        11 => false,
-        12 => true,
-        _ => return Err("Request timing phase inventory is incomplete.".into()),
-    };
+    if phases.len() != names.len() {
+        return Err("Request timing phase inventory is incomplete.".into());
+    }
     for (phase, name) in phases.iter().zip(names) {
         let calls = phase["attempted_calls"].as_u64();
         let completed = phase["completed_calls"].as_u64();
@@ -195,21 +243,19 @@ fn validate_phases(receipt: &Value, prompt: u64, output: u64) -> crate::Result<(
     }
     // Only a fully returned successful request permits this binding. An early
     // sampled stop may commit zero tokens despite completing one selection.
-    let decode = if terminal { 0 } else { output };
-    let terminal_output = if terminal { output } else { 0 };
     let work = [
         (1, 0),
         (1, 0),
         (1, 0),
         ((prompt - 1).div_ceil(64), prompt - 1),
         (1, 1),
-        (decode, decode),
+        (0, 0),
         (1, 1),
         (output, output),
         (0, 0),
         (0, 0),
         (0, 0),
-        (terminal_output, terminal_output),
+        (output, output),
     ];
     for (phase, (calls, tokens)) in phases.iter().zip(work) {
         if phase["completed_tokens_lower_bound"] != tokens

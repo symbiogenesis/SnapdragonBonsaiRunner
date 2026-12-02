@@ -239,29 +239,39 @@ fn numeric(tool: &Path, arguments: &[String], work: &Path, until: Instant) -> cr
     decode(result.stdout.as_bytes())
 }
 
+fn comparison_arguments(
+    expected: &Path,
+    actual: &Path,
+    count: u64,
+    tolerance: f64,
+) -> [String; 10] {
+    let tolerance = tolerance.to_string();
+    [
+        "compare".into(),
+        expected.to_string_lossy().into(),
+        actual.to_string_lossy().into(),
+        "f32".into(),
+        "0".into(),
+        count.to_string(),
+        "4".into(),
+        tolerance.clone(),
+        tolerance,
+        "fma".into(),
+    ]
+}
+
 fn metrics(
     tool: &Path,
     expected: &Path,
     actual: &Path,
     count: u64,
-    tolerance: &str,
+    tolerance: f64,
     work: &Path,
     until: Instant,
 ) -> crate::Result<Value> {
     let metric = numeric(
         tool,
-        &[
-            "compare".into(),
-            expected.to_string_lossy().into(),
-            actual.to_string_lossy().into(),
-            "f32".into(),
-            "0".into(),
-            count.to_string(),
-            "4".into(),
-            tolerance.into(),
-            tolerance.into(),
-            "fma".into(),
-        ],
+        &comparison_arguments(expected, actual, count, tolerance),
         work,
         until,
     )?;
@@ -452,7 +462,7 @@ pub(super) fn produce(request: &Value) -> crate::Result<Value> {
                     &negative_path,
                     &factor_path,
                     5120,
-                    "0.000_001",
+                    0.000_001,
                     &work,
                     until,
                 )?;
@@ -556,7 +566,7 @@ pub(super) fn produce(request: &Value) -> crate::Result<Value> {
                     .ok_or("missing shipped factor")?,
             )?;
             fs::write(&factor_path, &shipped).map_err(|error| error.to_string())?;
-            let mut metric = metrics(&tool, &vector, &factor_path, 6144, "0.00001", &work, until)?;
+            let mut metric = metrics(&tool, &vector, &factor_path, 6144, 0.000_01, &work, until)?;
             for (key, value) in [
                 ("block", json!(block)),
                 ("publicTensorPrefix", json!(site)),
@@ -599,4 +609,29 @@ pub(super) fn produce(request: &Value) -> crate::Result<Value> {
     }
     write_json(&attempt, &report)?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, comparison_arguments};
+
+    #[test]
+    fn public_factor_comparison_arguments_preserve_numeric_bounds() {
+        for (count, tolerance) in [(5120, 0.000_001_f64), (6144, 0.000_01_f64)] {
+            let arguments = comparison_arguments(
+                Path::new("reference"),
+                Path::new("factor"),
+                count,
+                tolerance,
+            );
+            assert_eq!(arguments[5].parse(), Ok(count));
+            for argument in &arguments[7..9] {
+                assert_eq!(
+                    argument.parse::<f64>().map(f64::to_bits),
+                    Ok(tolerance.to_bits())
+                );
+            }
+            assert_eq!(arguments[9], "fma");
+        }
+    }
 }
