@@ -161,6 +161,10 @@ fn smoke(
         crate::identity::is_lower_hex(manifest, 64),
         "Invalid package manifest digest.",
     )?;
+    require(
+        inference_lock_sha256.is_none_or(|digest| crate::identity::is_lower_hex(digest, 64)),
+        "Invalid expected Prism runtime lock digest.",
+    )?;
     let executable = resolve(executable, false, false)?;
     crate::chat_package::bundle::require_windowless(&mut crate::build_tools::input_file(
         &executable,
@@ -199,10 +203,10 @@ fn smoke(
             false,
             false,
         )?;
-        let inspection = json!({"operation":"installed","installationDirectory":installation});
         if let Some(expected) = inference_lock_sha256 {
             verify_inference_lock(&command(&tool, &json!(["--version"]), 60, false)?, expected)?;
         }
+        let inspection = json!({"operation":"installed","installationDirectory":installation});
         let installed = command(
             &tool,
             &json!([
@@ -221,7 +225,23 @@ fn smoke(
     })();
     installation_guard.disarm();
     let bundle = completed(result, cleanup(&installation))?;
-    let receipt = json!({"schemaVersion":1,"version":bundle["Manifest"]["version"],"sourceRevision":bundle["Manifest"]["sourceRevision"],"manifestSha256":manifest,"executableSha256":crate::startup_cache::digest_file(&executable)?,"verifiedInferenceLockSha256":inference_lock_sha256,"guiSubsystemVerified":true,"inventoryVerified":true,"extractionVerified":true,"maintenanceExecutableStarted":true,"extractedFilesRemoved":true,"modelStarted":false,"softwareInstalled":false,"actualModelAcceptance":"pending","cleanMachineAcceptance":"pending"});
+    let receipt = json!({
+        "schemaVersion": 1,
+        "version": bundle["Manifest"]["version"],
+        "sourceRevision": bundle["Manifest"]["sourceRevision"],
+        "manifestSha256": manifest,
+        "executableSha256": crate::startup_cache::digest_file(&executable)?,
+        "verifiedInferenceLockSha256": inference_lock_sha256,
+        "guiSubsystemVerified": true,
+        "inventoryVerified": true,
+        "extractionVerified": true,
+        "maintenanceExecutableStarted": true,
+        "extractedFilesRemoved": true,
+        "modelStarted": false,
+        "softwareInstalled": false,
+        "actualModelAcceptance": "pending",
+        "cleanMachineAcceptance": "pending"
+    });
     save(&evidence.join("smoke-receipt.json"), &receipt)?;
     Ok(receipt)
 }
