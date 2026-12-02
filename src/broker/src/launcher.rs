@@ -3396,7 +3396,7 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{LaunchConfig, LaunchError, LaunchProfile, validate_health};
+    use super::{LaunchConfig, LaunchError, LaunchProfile, validate_health, validate_models_pair};
     use std::ffi::OsString;
 
     #[test]
