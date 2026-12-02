@@ -87,8 +87,19 @@ fn retry_windows_sharing<T>(
 
 /// Renames `from` to `to`, retrying on transient Windows sharing/access errors (5, 32, 33).
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with_retry_checked(from, to, || Ok(()))
+}
+
+pub(crate) fn rename_with_retry_checked(
+    from: &Path,
+    to: &Path,
+    mut checkpoint: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     retry_windows_sharing(
-        || fs::rename(from, to),
+        || {
+            checkpoint()?;
+            fs::rename(from, to)
+        },
         || {
             #[cfg(windows)]
             {

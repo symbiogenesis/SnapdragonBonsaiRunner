@@ -42,7 +42,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::{interval, sleep, timeout},
+    time::{Instant, interval, sleep, timeout, timeout_at},
 };
 
 /// Explicit containment selection is required even though the backend is owned.
@@ -3039,20 +3039,25 @@ fn owner(process: &OwnedProcess, port: u16) -> Result<(), LaunchError> {
     Ok(())
 }
 
-async fn run_startup_with_timeout<T>(
+async fn run_startup_with_timeout<T, F: Future<Output = Result<T, LaunchError>>>(
     shutdown: impl Future<Output = io::Result<()>>,
-    startup: impl Future<Output = Result<T, LaunchError>>,
+    startup: impl FnOnce(Instant) -> F,
 ) -> Result<T, LaunchError> {
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut shutdown = pin!(shutdown);
-    let mut startup = pin!(timeout(STARTUP_TIMEOUT, startup));
+    let mut startup = pin!(timeout_at(deadline, startup(deadline)));
     poll_fn(|cx| {
         if shutdown.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(LaunchError::Cancelled));
         }
-        startup
-            .as_mut()
-            .poll(cx)
-            .map(|result| result.map_err(|_| LaunchError::Backend)?)
+        if Instant::now() >= deadline {
+            return Poll::Ready(Err(LaunchError::Backend));
+        }
+        let result = startup.as_mut().poll(cx);
+        if Instant::now() >= deadline {
+            return Poll::Ready(Err(LaunchError::Backend));
+        }
+        result.map(|result| result.map_err(|_| LaunchError::Backend)?)
     })
     .await
 }
@@ -3063,7 +3068,7 @@ async fn wait_ready_models(
     key: &str,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<Vec<u8>, LaunchError> {
-    run_startup_with_timeout(shutdown, async {
+    run_startup_with_timeout(shutdown, |_| async {
         #[cfg(not(test))]
         const READINESS_POLL_BACKOFF_MS: [u64; 4] = [5, 10, 20, 50];
         #[cfg(test)]
@@ -3096,11 +3101,10 @@ async fn wait_ready_models_pipe(
     key: &str,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<Vec<u8>, LaunchError> {
-    run_startup_with_timeout(shutdown, async {
+    run_startup_with_timeout(shutdown, |deadline| async move {
         guard.check()?;
         {
-            let ready_deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
-            let mut ready = pin!(backend.wait_server_ready(ready_deadline));
+            let mut ready = pin!(backend.wait_server_ready(deadline));
             let mut tick = interval(Duration::from_millis(250));
             poll_fn(|cx| {
                 if let Poll::Ready(result) = ready.as_mut().poll(cx) {
@@ -3119,14 +3123,14 @@ async fn wait_ready_models_pipe(
             .await?;
         }
         guard.check()?;
-        let health = pipe_exchange(backend, "/health", Some(key))
+        let health = pipe_exchange(backend, "/health", Some(key), deadline)
             .await
             .and_then(|bytes| validate_health(&bytes))
             .is_ok();
         if !health {
             return Err(guard.check_or_backend());
         }
-        let models = pipe_authenticated_models(backend, key)
+        let models = pipe_authenticated_models(backend, key, deadline)
             .await
             .ok_or_else(|| guard.check_or_backend())?;
         guard.check()?;
@@ -3202,9 +3206,14 @@ async fn authenticated_models(port: u16, key: &str, process_id: u32) -> Option<V
 async fn pipe_authenticated_models(
     backend: &crate::pipe_transport::PipeBackend,
     key: &str,
+    deadline: Instant,
 ) -> Option<Vec<u8>> {
-    let denied = pipe_exchange(backend, "/v1/models", None).await.ok()?;
-    let allowed = pipe_exchange(backend, "/v1/models", Some(key)).await.ok()?;
+    let denied = pipe_exchange(backend, "/v1/models", None, deadline)
+        .await
+        .ok()?;
+    let allowed = pipe_exchange(backend, "/v1/models", Some(key), deadline)
+        .await
+        .ok()?;
     validate_models_pair(&denied, &allowed).ok()?;
     Some(allowed)
 }
@@ -3218,9 +3227,11 @@ async fn pipe_exchange(
     backend: &crate::pipe_transport::PipeBackend,
     path: &str,
     key: Option<&str>,
+    startup_deadline: Instant,
 ) -> io::Result<Vec<u8>> {
-    timeout(Duration::from_secs(2), async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = startup_deadline.min(Instant::now() + Duration::from_secs(2));
+    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "Broker-pipe readiness timed out.");
+    let result = timeout_at(deadline, async {
         let stream = backend
             .connect(deadline)
             .await
@@ -3233,8 +3244,11 @@ async fn pipe_exchange(
         )
         .await
     })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Broker-pipe readiness timed out."))?
+    .await;
+    if Instant::now() >= deadline {
+        return Err(timed_out());
+    }
+    result.map_err(|_| timed_out())?
 }
 
 struct ScrubBytes(Vec<u8>);

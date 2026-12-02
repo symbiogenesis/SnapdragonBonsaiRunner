@@ -319,8 +319,11 @@ impl State {
             output.state.cursor.set_char_range(Some(cursor));
             output.state.store(ui.ctx(), response.id);
             ui.ctx().request_repaint();
-        } else {
-            self.composer_cursor = output.cursor_range;
+        } else if let Some(cursor) = output.cursor_range {
+            self.composer_cursor = Some(cursor);
+        } else if response.changed() {
+            // A programmatic edit can change the text while the editor is unfocused.
+            self.composer_cursor = output.state.cursor.range(&output.galley);
         }
         let focus_requested = self.focus_composer && !self.has_blocking_overlay(ui.ctx());
         if focus_requested {

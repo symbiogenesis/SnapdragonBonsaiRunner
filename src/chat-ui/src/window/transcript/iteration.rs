@@ -314,11 +314,9 @@ impl Transcript {
             let Some(index) = message.history_index.filter(|&index| index < history.len()) else {
                 continue;
             };
-            if let Some(original) = source
-                .messages
-                .iter()
-                .find(|original| original.committed_index(history) == Some(index))
-            {
+            if let Some(original) = source.messages.iter().find(|original| {
+                original.history_index == Some(index) && original.matches_history(&history[index])
+            }) {
                 message.interrupted = original.interrupted;
                 message.token_limit = original.token_limit;
                 if message.role == Role::User && !original.attachments.is_empty() {
@@ -597,6 +595,32 @@ mod tests {
         transcript.remove_empty_response();
         let uncommitted = transcript.messages[4].id;
         assert_eq!(transcript.committed_index(uncommitted, &history), None);
+    }
+
+    #[test]
+    fn branch_copy_verifies_each_bound_source_once_and_ignores_stale_marks() {
+        let history = vec![
+            entry("user", "Again"),
+            entry("assistant", "Repeated answer"),
+            entry("user", "Again"),
+            entry("assistant", "Repeated answer"),
+        ];
+        let mut source = Transcript::from_committed(&history);
+        source.messages[1].interrupted = true;
+        source.messages[3].token_limit = true;
+        source.messages[3].body = std::sync::Arc::new("Replaced answer".to_owned());
+
+        let mut branch = Transcript::from_committed(&history);
+        branch.copy_interrupted_marks(&source, &history);
+
+        assert!(branch.messages[1].interrupted);
+        assert!(!branch.messages[3].token_limit);
+        assert!(
+            source
+                .messages
+                .iter()
+                .all(|message| message.history_checks.get() == 1)
+        );
     }
 
     #[test]

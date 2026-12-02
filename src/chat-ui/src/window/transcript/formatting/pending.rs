@@ -44,11 +44,15 @@ fn coalesce_delay(
     if elapsed >= window {
         return None;
     }
-    let mut tail_start = dispatched_len.saturating_sub(1).min(source.len());
-    while tail_start > 0 && !source.is_char_boundary(tail_start) {
-        tail_start -= 1;
-    }
-    if !source[tail_start..].contains("\n\n") {
+    let bytes = source.as_bytes();
+    let tail_start = dispatched_len.min(bytes.len());
+    // Only a newly received newline can complete a blank line, even when the
+    // separator starts in the previously dispatched prefix or splits CRLF.
+    let paragraph_added = memchr::memchr_iter(b'\n', &bytes[tail_start..]).any(|index| {
+        let before_newline = &bytes[..tail_start + index];
+        before_newline.ends_with(b"\n") || before_newline.ends_with(b"\n\r")
+    });
+    if !paragraph_added {
         return Some(window - elapsed);
     }
     (elapsed < STREAM_COALESCE_MIN_WINDOW).then(|| STREAM_COALESCE_MIN_WINDOW - elapsed)
@@ -1007,6 +1011,40 @@ mod tests {
                 &large_plain,
             ),
             None
+        );
+    }
+
+    #[test]
+    fn adaptive_stream_coalesce_detects_only_new_complete_crlf_paragraphs() {
+        let start = Instant::now();
+        let mut partial = "界".repeat(STREAM_COALESCE_MEDIUM_BYTES.div_ceil(3));
+        partial.push_str("\r\n\r");
+        let dispatched_len = partial.len();
+        let delay = |elapsed_ms, dispatched_len, source| {
+            coalesce_delay(
+                true,
+                Some(start),
+                start + Duration::from_millis(elapsed_ms),
+                dispatched_len,
+                source,
+            )
+        };
+        assert_eq!(
+            delay(100, dispatched_len - 1, &partial),
+            Some(Duration::from_millis(60))
+        );
+        partial.push('\n');
+        assert_eq!(
+            delay(50, dispatched_len, &partial),
+            Some(Duration::from_millis(30))
+        );
+        assert_eq!(delay(100, dispatched_len, &partial), None);
+
+        let dispatched_len = partial.len();
+        partial.push_str("新しい本文\r\n次の行");
+        assert_eq!(
+            delay(100, dispatched_len, &partial),
+            Some(Duration::from_millis(60))
         );
     }
 

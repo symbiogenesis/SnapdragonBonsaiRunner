@@ -136,6 +136,43 @@ fn background_completion_preserves_browsing_drafts_and_restores_selected_history
 }
 
 #[test]
+fn conversation_switch_restores_each_draft_selection_after_background_rejection() {
+    let (mut state, _commands, _events, owner) = background();
+    let selected = state.active_conversation;
+    state.switch_conversation(owner);
+    state.input.clear();
+    state.place_composer_cursor(0);
+    state.switch_conversation(selected);
+
+    state.input = "אב e\u{301} 🧑\u{200d}💻".into();
+    let backward = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(state.input.chars().count()),
+        egui::text::CCursor::new(1),
+    );
+    state.composer_cursor = Some(backward);
+    state.pending_cursor = None;
+
+    state.model_event(Event::Rejected {
+        message: "Rejected response".into(),
+        text: "Original question".into(),
+        retry_required: false,
+    });
+    assert_eq!(state.composer_cursor, Some(backward));
+    assert_eq!(state.pending_cursor, None);
+
+    state.switch_conversation(owner);
+    assert_eq!(state.input, "Original question");
+    let restored =
+        egui::text::CCursorRange::one(egui::text::CCursor::new(state.input.chars().count()));
+    assert_eq!(state.composer_cursor, Some(restored));
+    assert_eq!(state.pending_cursor, Some(restored));
+    state.switch_conversation(selected);
+    assert_eq!(state.input, "אב e\u{301} 🧑\u{200d}💻");
+    assert_eq!(state.composer_cursor, Some(backward));
+    assert_eq!(state.pending_cursor, Some(backward));
+}
+
+#[test]
 fn background_stop_completion_race_preserves_both_drafts_and_exact_owner_history() {
     let (mut state, commands, _events, owner) = background();
     state.model_event(Event::Text("Partial".into()));

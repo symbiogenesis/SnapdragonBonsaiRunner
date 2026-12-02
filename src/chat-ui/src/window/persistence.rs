@@ -1225,6 +1225,7 @@ fn salvage_snapshot(
         committed,
         context_history: None,
         input,
+        composer_cursor: None,
         draft_attachments,
         last_answer,
         retained_draft,

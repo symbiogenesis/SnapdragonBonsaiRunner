@@ -22,11 +22,13 @@ fn pin() -> Pin {
 fn fixture(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in entries {
-        writer.start_file(
-            *name,
-            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-        )?;
-        writer.write_all(bytes)?;
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        if name.ends_with('/') {
+            writer.add_directory(*name, options)?;
+        } else {
+            writer.start_file(*name, options)?;
+            writer.write_all(bytes)?;
+        }
     }
     Ok(writer.finish()?.into_inner())
 }
@@ -37,6 +39,7 @@ fn native_archive_inventory_covers_all_files_including_notices_and_build_inputs(
         ("source-revision/z.cpp", b"abc"),
         ("source-revision/LICENSE", b"license"),
         ("source-revision/CMakeLists.txt", b"build"),
+        ("source-revision/generated/", b""),
         ("source-revision/generated/empty.h", b""),
     ])?;
     let result = inventory(Cursor::new(bytes), &pin())?;
@@ -80,6 +83,15 @@ fn native_archive_inventory_rejects_unsafe_names_roots_and_implicit_collisions()
         vec!["source-revision/a.cpp", "source-revision/A.cpp"],
         vec!["source-revision/a", "source-revision/a/b.cpp"],
         vec!["source-revision/a/b.cpp", "source-revision/A"],
+        vec![
+            "source-revision/a",
+            "source-revision/a-other.cpp",
+            "source-revision/a/b.cpp",
+        ],
+        vec!["source-revision/a/x.cpp", "source-revision/A/y.cpp"],
+        vec!["source-revision/a/sub/x.cpp", "source-revision/a/Sub/y.cpp"],
+        vec!["source-revision/a/", "source-revision/A/x.cpp"],
+        vec!["source-revision/a/x.cpp", "source-revision/A/"],
     ] {
         let entries = names
             .iter()
@@ -90,6 +102,19 @@ fn native_archive_inventory_rejects_unsafe_names_roots_and_implicit_collisions()
             "{names:?}"
         );
     }
+
+    let first = "source-revision/a.cpp";
+    let second = "source-revision/b.cpp";
+    let mut duplicate = fixture(&[(first, b"first"), (second, b"second")])?;
+    // The second occurrence of the name belongs to the central directory.
+    let central_name = duplicate
+        .windows(second.len())
+        .rposition(|bytes| bytes == second.as_bytes())
+        .ok_or("Missing central directory name in fixture.")?;
+    duplicate[central_name..central_name + second.len()].copy_from_slice(first.as_bytes());
+    assert!(
+        matches!(inventory(Cursor::new(duplicate), &pin()), Err(error) if error.contains("duplicate central directory entries"))
+    );
     Ok(())
 }
 

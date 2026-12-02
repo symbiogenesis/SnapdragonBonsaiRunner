@@ -144,6 +144,26 @@ fn check(test: impl Future<Output = io::Result<()>>) -> io::Result<()> {
 }
 
 #[test]
+fn startup_rejects_readiness_at_the_absolute_deadline() -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()?
+        .block_on(async {
+            let started = Instant::now();
+            let result = run_startup_with_timeout(pending(), |deadline| async move {
+                assert_eq!(deadline, started + STARTUP_TIMEOUT);
+                tokio::time::sleep_until(deadline).await;
+                Ok(())
+            })
+            .await;
+            assert_eq!(result, Err(LaunchError::Backend));
+            assert!(Instant::now() >= started + STARTUP_TIMEOUT);
+        });
+    Ok(())
+}
+
+#[test]
 fn missing_native_runtime_is_distinct_from_missing_model_artifacts() -> io::Result<()> {
     let data = TempDir::new("Bonsai-NativeRuntimePreflight")?;
     let config = native_launch_config(data.path(), &[])?;
