@@ -117,6 +117,7 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
             compare_with_layout(&request, &layout)?["status"],
             result["status"]
         );
+        check_owner_replay(&root, &request, &layout)?;
 
         receipt["Files"]
             .as_array_mut()
@@ -159,6 +160,74 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
     })();
     fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     result
+}
+
+fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) -> crate::Result<()> {
+    use bonsai_cpu_policy::power;
+
+    let mut request = request.clone();
+    let comparison = compare_with_layout(&request, layout)?;
+    let ac = power::observed_snapshot(Some(true), false, Some(56));
+    let unknown = power::unknown_snapshot();
+    let job = json!({"SchemaVersion":1,"Status":"completed","ModelProcessStarted":true,
+        "ExitCode":0,"OwnedJobEmpty":true,"CleanupSucceeded":true,"WallMilliseconds":1000});
+    let mut arms = Vec::new();
+    for (lane, key, after) in [
+        ("absent", "absent", &ac),
+        ("loaded-zero", "loadedZero", &ac),
+        ("configured", "configured", &unknown),
+    ] {
+        let bytes = job.to_string();
+        write(
+            &super::path(&request, key)?.join("supervision.json"),
+            &bytes,
+        )?;
+        let mut arm = json!({"name":lane,"supervisionSha256":sha256(bytes.as_bytes()),
+            "powerBefore":ac,"powerAfter":after,"powerConditions":power::compare_endpoints(&ac,after)});
+        for field in super::owner::JOB_FIELDS {
+            arm[field] = job[field].clone();
+        }
+        arms.push(arm);
+    }
+    let mut owner = json!({"schemaVersion":1,"status":comparison["status"],
+        "captureExecutionAuthenticated":true,"comparison":comparison,"deviceModel":"Snapdragon X2 Elite Extreme",
+        "startedUtc":"2026-11-30T18:30:00.0000000Z","ownerWorkSeconds":300,"estimatedSeconds":285,
+        "powerBefore":ac,"powerAfter":unknown,"powerConditions":power::compare_endpoints(&ac,&unknown),
+        "armPowerConditions":power::compare_samples(&arms),"arms":arms});
+    let path = root.join("owner.json");
+    let publish = |request: &mut Value, owner: &Value| -> crate::Result<()> {
+        let bytes = owner.to_string();
+        write(&path, &bytes)?;
+        request["ownerReceiptSha256"] = json!(sha256(bytes.as_bytes()));
+        Ok(())
+    };
+    request["ownerReceipt"] = json!(path);
+    assert!(super::replay_with_layout(&request, layout).is_err());
+    publish(&mut request, &owner)?;
+    let result = super::replay_with_layout(&request, layout)?;
+    assert_eq!(result["captureExecutionAuthenticated"], true);
+    assert_eq!(result["performanceQualified"], false);
+    assert_eq!(result["ownerExecution"]["powerAfter"], unknown);
+    assert_eq!(
+        result["ownerExecution"]["armPowerConditions"]["status"],
+        "ineligible"
+    );
+
+    let zero = super::path(&request, "loadedZero")?.join(&layout[0].0);
+    write(&zero, (-0.0_f32).to_le_bytes())?;
+    assert!(super::replay_with_layout(&request, layout).is_err());
+    write(&zero, 0.0_f32.to_le_bytes())?;
+
+    let job_path = super::path(&request, "configured")?.join("supervision.json");
+    let mut failed = job;
+    failed["Status"] = json!("failed");
+    let bytes = failed.to_string();
+    write(&job_path, &bytes)?;
+    assert!(super::replay_with_layout(&request, layout).is_err());
+    owner["arms"][2]["supervisionSha256"] = json!(sha256(bytes.as_bytes()));
+    publish(&mut request, &owner)?;
+    assert!(super::replay_with_layout(&request, layout).is_err());
+    Ok(())
 }
 
 fn push_gguf_str(buf: &mut Vec<u8>, text: &str) -> crate::Result<()> {

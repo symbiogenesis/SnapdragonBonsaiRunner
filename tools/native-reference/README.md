@@ -164,12 +164,19 @@ logit value. A fresh optional `output` path preserves the comparison with
 all consumed stdout, logit and state hashes. A valid numerical loss gets a
 failed comparison receipt. Missing or invalid capture files reject.
 
-Authenticate the actual execution with the verified checker identity and
-supervision receipts from the source-bound owner capture. Preserve the
-trial's aggregate and per-arm power observations under the
-[device workload rules](../../docs/validation.md). Scalar and NEON selections
-report their own controls. Cross-backend parity, rollback, tiled execution,
-accelerator placement, timing qualification and promotion remain open.
+To authenticate this replay against an owner capture, also supply the absolute
+`ownerReceipt` path and the original `owner.json` digest as `ownerReceiptSha256`.
+Obtain that digest from the capture owner separately from the replay files. Keep
+each arm's `supervision.json` alongside its numerical inputs. Replay matches the
+complete owner comparison, including the checker identity and all consumed file
+digests. It also verifies the three Job receipts against the owner's digests and
+requires completed execution and owned teardown. The result retains the original
+aggregate and arm-level power observations, including explicit unknown values.
+With no owner receipt fields, replay checks the numerical controls and reports
+`captureExecutionAuthenticated: false`. Keep the original power declaration
+under the [device workload rules](../../docs/validation.md). Scalar and NEON
+selections report their own controls. Cross-backend parity, rollback, tiled
+execution, accelerator placement, timing qualification and promotion remain open.
 
 ### Writer basis
 
