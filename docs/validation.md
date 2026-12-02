@@ -52,6 +52,11 @@ The source-bound schema-2 package holds `native-model-acceptance.exe`,
 `workflow-contract.json` and `receipt.json`. Package admission checks the same
 run, revision and attempt, bounded exact inventory, file digests and ARM64 PE
 identity. The owner uses prebuilt native executables for the selected workload.
+Foundation's manual owner opt-in selects only the standalone PQ2 case and
+assigns it to the ephemeral Windows ARM64 runner registered for that run.
+The job shares the non-cancelling Snapdragon device group. It uses the
+same-run attempt's hosted package and retains selected acceptance receipts and
+sanitized diagnostics under their separate artifact names.
 
 Freeze one original UTC and monotonic clock before checkout and intake, charge
 the larger elapsed cost and apply an inherited shorter allowance. Preserve

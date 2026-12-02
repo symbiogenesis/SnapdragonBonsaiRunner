@@ -55,6 +55,7 @@ fn write_json(path: &Path, value: &Value) -> crate::Result<()> {
 fn ci_guard() -> crate::Result<()> {
     if !crate::ci_context::is_main_arm64(|key| std::env::var(key).ok())
         || env_or_empty("RUNNER_OS") != "Windows"
+        || env_or_empty("RUNNER_ENVIRONMENT") != "self-hosted"
     {
         return Err(
             "Native owner execution requires its exact main-only Windows ARM64 CI lane.".into(),
@@ -367,6 +368,7 @@ fn hold_package(test: &Path, deadline: u64, frequency: u64) -> crate::Result<Che
             crate::startup_cache::assert_arm64(&root.join(name))?;
         }
     }
+    super::hosted::verify_receipts(root, &value)?;
     Ok(CheckedPackage {
         _receipt: receipt,
         _files: held,
@@ -445,6 +447,13 @@ fn acceptance() -> crate::Result<Value> {
         }
         let selected = profile(&name, extended, stalled)?;
         let test = PathBuf::from(required_env("BONSAI_NATIVE_TEST")?);
+        let data = std::env::var("BONSAI_NATIVE_DATA")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .map_or_else(crate::data_dir::default_data_directory, |path| {
+                Ok(path.into())
+            })?;
+        check_external_path(&data)?;
         let (snapshot, frequency, limits) = calculate_job_limits("BONSAI_NATIVE", maximum)
             .inspect_err(|_| {
                 report["AggregateBudgetExpired"] = true.into();
@@ -472,6 +481,12 @@ fn acceptance() -> crate::Result<Value> {
         })?;
         apply_budget(&mut report, &limits, &budget);
         let environment = BTreeMap::from([
+            (
+                "BONSAI_NATIVE_DATA".into(),
+                data.into_os_string()
+                    .into_string()
+                    .map_err(|_| "Owner data directory must be Unicode.")?,
+            ),
             (
                 "BONSAI_NATIVE_CASE_BUDGET_SECONDS".into(),
                 budget.case_seconds.to_string(),

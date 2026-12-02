@@ -42,10 +42,33 @@ Match the revision, run and attempt in `receipt.json` and `workflow-contract.jso
 to that run. Check the strict Release analyzer, production-link and exact test
 inventory results and the package file digests under the
 [acceptance-driver contract](../tools/bonsai/README.md).
-A passing run supplies hosted producer evidence. The same-run owner job remains
-pending. Its entry point is the packaged `bonsai-tools.exe acceptance-driver`
-with `operation: acceptance`, in the exact main-only Windows ARM64 CI context,
-using the original clocks and a fresh evidence directory.
+A passing preparation-only run supplies hosted producer evidence. Once C1 passes
+and the owner has selected a feasible workload, dispatch the reviewed revision
+with the owner opt-in. For example, use these owner-supplied allowance, estimate
+and reason values for the standalone PQ2 case:
+
+```powershell
+gh workflow run foundation.yml --ref main -f run_model_acceptance=true `
+  -f model_acceptance_budget_minutes=$ownerMinutes `
+  -f model_acceptance_estimate_seconds=$wholeJobEstimateSeconds `
+  -f model_acceptance_budget_reason="$estimateBasis"
+```
+
+Review the successful hosted package job on the exact run and attempt before
+registering one ephemeral native Windows ARM64 runner. Assign the standard
+`self-hosted`, `Windows` and `ARM64` labels plus the single-run label
+`native-acceptance-<run_id>`. The owner job downloads the current run attempt's
+package and verifies its bootstrap executable before starting the native driver.
+The driver rechecks the complete held package and receipts. The owner job builds
+no code and does not check out source. Stage the exact required files in the
+runner account's `%LOCALAPPDATA%\SnapdragonBonsai`, or set `BONSAI_NATIVE_DATA`
+to the admitted external data directory in the ephemeral runner's environment.
+The broker verifies installed files through its normal launch path.
+
+The original UTC and monotonic clocks start before package intake. Any earlier
+owner-managed bootstrap allowance can only shorten that budget. Retain its
+pre-setup and post-retention power observations separately from the native case
+receipts. An unavailable pre-bootstrap observation stays unknown.
 
 The `bonsai25-pq2-no-adapter-row4` case uses three contained owners. The first
 authenticates, streams supplied history and stops. The second streams until
@@ -57,9 +80,12 @@ workloads false and stage the
 [Prism runtime](../config/prism-inference.lock.json) for that exact source.
 `acceptance.json` records each started owner's endpoints in `ownerPower` and
 retains an unknown after-observation if its verified cleanup was interrupted.
-Review the case together with `host.json` and any selected startup diagnostics.
-Select `bonsai25-pq2-daisyrose-row4` independently for the verified local adapter
-and its configured and zero-scale requests.
+Review `acceptance.json` and `host.json` from
+`native-model-acceptance-<run_id>-<attempt>` against the hosted package receipt.
+On failure, review any separately retained sanitized diagnostics in
+`native-model-startup-diagnostics-<run_id>-<attempt>`. DaisyRose requires its
+own independently selected `bonsai25-pq2-daisyrose-row4` workload for the
+verified local adapter and its configured and zero-scale requests.
 [Verified DaisyRose broker service](validation.md#verified-daisyrose-broker-service)
 The retired Swift workflow's four-token Orca stream remains historical evidence.
 A bundle-only Prism run supplies the runtime package while the owning Foundation

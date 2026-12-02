@@ -18,6 +18,23 @@ on:
         description: Prepare the exact-source Bonsai 2.5 PQ2 lifecycle package on hosted ARM64.
         type: boolean
         default: false
+      run_model_acceptance:
+        description: Run the standalone Bonsai 2.5 PQ2 lifecycle on the assigned owner runner after hosted preparation.
+        type: boolean
+        default: false
+      model_acceptance_budget_minutes:
+        description: Select the smallest supported allowance for the complete owner job.
+        type: choice
+        options: ['5', '10', '15']
+        default: '5'
+      model_acceptance_estimate_seconds:
+        description: Conservative whole-job estimate in seconds, required for owner execution.
+        type: string
+        default: ''
+      model_acceptance_budget_reason:
+        description: Basis for the estimate, including why the next shorter allowance cannot fit when extended.
+        type: string
+        default: ''
       prepare_daisyrose_checker:
         description: Prepare the pinned Prism checker for the DaisyRose CPU controls on hosted ARM64.
         type: boolean
@@ -38,13 +55,36 @@ concurrency:
 jobs:
   model-acceptance-package:
     name: Bonsai 2.5 model acceptance package
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.prepare_model_acceptance
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && (inputs.prepare_model_acceptance || inputs.run_model_acceptance)
     runs-on: windows-11-arm
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
     steps:
+      - name: Admit and record the fixed owner workload before runner assignment
+        if: inputs.run_model_acceptance
+        shell: pwsh
+        env:
+          ESTIMATE: ${{ inputs.model_acceptance_estimate_seconds }}
+          MAXIMUM_MINUTES: ${{ inputs.model_acceptance_budget_minutes }}
+          REASON: ${{ inputs.model_acceptance_budget_reason }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          if ($env:ESTIMATE -cnotmatch '^[1-9][0-9]{0,2}\z' -or
+              $env:MAXIMUM_MINUTES -cnotin @('5', '10', '15') -or
+              [string]::IsNullOrWhiteSpace($env:REASON) -or $env:REASON.Length -gt 512 -or
+              $env:REASON -match '[\x00-\x1f\x7f]') { throw 'Declare a conservative whole-job estimate and its basis before assigning the owner runner.' }
+          $maximum = [int]$env:MAXIMUM_MINUTES * 60
+          $estimate = [int]$env:ESTIMATE
+          if ($estimate -gt $maximum -or ($maximum -gt 300 -and $estimate -le ($maximum - 300))) {
+            throw 'Select the smallest supported owner allowance that covers the estimate.'
+          }
+          @('Fixed case: standalone Bonsai 2.5 PQ2 CPU lifecycle, four decode and prefill workers and three contained owners.',
+            'The estimate includes setup, package intake, pinned artifact verification, model loads, requests, power observations, teardown and evidence retention.',
+            "Conservative estimate: $estimate seconds. Whole-job maximum: $maximum seconds.",
+            "Estimate basis: $env:REASON") >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -109,9 +149,97 @@ jobs:
           path: ${{ env.ACCEPTANCE_PACKAGE }}
           if-no-files-found: error
           retention-days: 90
+  model-acceptance-owner:
+    name: Bonsai 2.5 PQ2 owner lifecycle
+    needs: model-acceptance-package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.run_model_acceptance
+    # Only the ephemeral runner registered for this run may take the case.
+    runs-on: [self-hosted, Windows, ARM64, "native-acceptance-${{ github.run_id }}"]
+    concurrency:
+      group: swift-lora-snapdragon
+      cancel-in-progress: false
+    timeout-minutes: ${{ fromJSON(inputs.model_acceptance_budget_minutes) }}
+    env:
+      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4
+      BONSAI_NATIVE_EXTENDED: 'false'
+      BONSAI_NATIVE_STALLED_CONSUMER: 'false'
+      BONSAI_NATIVE_DIAGNOSTICS_READY: 'false'
+      BONSAI_NATIVE_BUDGET_REASON: ${{ inputs.model_acceptance_budget_reason }}
+      BONSAI_NATIVE_WHOLE_JOB_SECONDS: ${{ inputs.model_acceptance_budget_minutes == '15' && 900 || inputs.model_acceptance_budget_minutes == '10' && 600 || 300 }}
+    steps:
+      - name: Record the original owner clocks before package intake
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          "BONSAI_NATIVE_JOB_STARTED_TICK=$([Diagnostics.Stopwatch]::GetTimestamp())" >> $env:GITHUB_ENV
+          "BONSAI_NATIVE_JOB_STARTED_UTC=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_ENV
+          $root = Join-Path $env:RUNNER_TEMP ('Native-Acceptance-' + [guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory((Join-Path $root 'work'))
+          [void][IO.Directory]::CreateDirectory((Join-Path $root 'evidence'))
+          "BONSAI_NATIVE_WORK=$(Join-Path $root 'work')" >> $env:GITHUB_ENV
+          "BONSAI_NATIVE_EVIDENCE=$(Join-Path $root 'evidence')" >> $env:GITHUB_ENV
+          $package = Join-Path $root 'package'
+          "BONSAI_NATIVE_PACKAGE=$package" >> $env:GITHUB_ENV
+          'Aggregate power before bootstrap and after retention is recorded by the owner. Leave unavailable observations unknown.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Download the exact prebuilt package from this run and attempt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.BONSAI_NATIVE_PACKAGE }}
+      - name: Verify the bootstrap helper and run the fixed lifecycle
+        shell: pwsh
+        working-directory: ${{ env.BONSAI_NATIVE_WORK }}
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $receipt = Get-Item -LiteralPath (Join-Path $env:BONSAI_NATIVE_PACKAGE 'receipt.json')
+          $tool = Get-Item -LiteralPath (Join-Path $env:BONSAI_NATIVE_PACKAGE 'bonsai-tools.exe')
+          foreach ($file in @($receipt, $tool)) {
+            if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Redirected or nonfile acceptance bootstrap member.' }
+          }
+          if ($receipt.Length -lt 1 -or $receipt.Length -gt 65536) { throw 'Acceptance bootstrap receipt exceeds its bound.' }
+          $package = Get-Content -LiteralPath $receipt.FullName -Raw | ConvertFrom-Json
+          if ($package.SchemaVersion -ne 2 -or $package.Revision -cne $env:GITHUB_SHA -or
+              $package.RunId -cne $env:GITHUB_RUN_ID -or $package.RunAttempt -cne $env:GITHUB_RUN_ATTEMPT -or
+              $package.Toolchain -cne 'nightly-2026-11-29-aarch64-pc-windows-msvc' -or
+              $package.ModelExecuted -ne $false) { throw 'Acceptance bootstrap source/run identity differs.' }
+          $identity = @($package.Files | Where-Object Name -CEQ 'bonsai-tools.exe')
+          if ($identity.Count -ne 1 -or $tool.Length -lt 1 -or $tool.Length -gt 134217728 -or
+              $tool.Length -ne $identity[0].Bytes -or $identity[0].Sha256 -cnotmatch '^[a-f0-9]{64}\z' -or
+              (Get-FileHash -LiteralPath $tool.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $identity[0].Sha256) {
+            throw 'Acceptance bootstrap helper digest differs.'
+          }
+          $env:BONSAI_NATIVE_TEST = Join-Path $env:BONSAI_NATIVE_PACKAGE 'native-model-acceptance.exe'
+          & $tool.FullName acceptance-driver --json '{"operation":"acceptance"}'
+      - name: Retain only selected acceptance receipts
+        if: always() && env.BONSAI_NATIVE_EVIDENCE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-model-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.BONSAI_NATIVE_EVIDENCE }}/acceptance.json
+            ${{ env.BONSAI_NATIVE_EVIDENCE }}/host.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Retain verified sanitized startup diagnostics
+        if: always() && env.BONSAI_NATIVE_DIAGNOSTICS_READY == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-model-startup-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.BONSAI_NATIVE_EVIDENCE }}/startup-diagnostics.json
+            ${{ env.BONSAI_NATIVE_EVIDENCE }}/startup-backend.stdout.txt
+            ${{ env.BONSAI_NATIVE_EVIDENCE }}/startup-backend.stderr.txt
+          if-no-files-found: error
+          retention-days: 90
   daisyrose-checker-package:
     name: DaisyRose CPU checker package
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && inputs.prepare_daisyrose_checker
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,7 +297,7 @@ jobs:
           build-only: 'true'
           build-timings: ${{ inputs.build_timings }}
   changes:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker))
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -409,7 +537,7 @@ jobs:
           affected: ${{ needs.changes.outputs.packages }}
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker))
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker))
     needs: [changes, broker, maintenance, tools-package, checked-tools, tools-references, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
