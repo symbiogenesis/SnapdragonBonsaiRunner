@@ -1020,7 +1020,7 @@ mod tests {
         let mut partial = "界".repeat(STREAM_COALESCE_MEDIUM_BYTES.div_ceil(3));
         partial.push_str("\r\n\r");
         let dispatched_len = partial.len();
-        let delay = |elapsed_ms, dispatched_len, source| {
+        let delay = |elapsed_ms, dispatched_len, source: &str| {
             coalesce_delay(
                 true,
                 Some(start),
