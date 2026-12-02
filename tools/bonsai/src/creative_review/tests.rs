@@ -67,20 +67,26 @@ fn incomplete_and_unavailable_outcomes_are_never_scored() -> crate::Result<()> {
         "infrastructure-failure",
         "missing",
     ] {
-        let result = run(json!({
-            "schemaVersion": 1,
-            "task": TIMED_TASK,
-            "baseline": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
-            "candidate": {"outcome": outcome},
-        }))?;
-        assert_eq!(result["candidate"]["outcome"], outcome);
-        assert!(result["candidate"]["schedule"].is_null());
-        assert!(result["candidate"]["wordCount"].is_null());
-        assert_eq!(result["comparison"]["schedule"], "not-comparable");
-        assert_eq!(
-            result["captureCounts"],
-            json!({"planned": 2, "completed": 1, "scored": 1, "missing": u8::from(outcome == "missing")})
-        );
+        for (task, schedule) in [
+            (TIMED_TASK, json!("not-comparable")),
+            ("scene-v1", json!(null)),
+        ] {
+            let result = run(json!({
+                "schemaVersion": 1,
+                "task": task,
+                "baseline": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
+                "candidate": {"outcome": outcome},
+            }))?;
+            assert_eq!(result["candidate"]["outcome"], outcome);
+            assert!(result["candidate"]["schedule"].is_null());
+            assert!(result["candidate"]["wordCount"].is_null());
+            assert_eq!(result["comparison"]["wordCount"], "not-comparable");
+            assert_eq!(result["comparison"]["schedule"], schedule);
+            assert_eq!(
+                result["captureCounts"],
+                json!({"planned": 2, "completed": 1, "scored": 1, "missing": u8::from(outcome == "missing")})
+            );
+        }
     }
     Ok(())
 }
