@@ -678,12 +678,8 @@ fn check_source_checks_files(source_checks: &str, foundation: &str) -> Result<()
         ("source-checks.yml", source_checks),
         ("foundation.yml", foundation),
     ] {
-        let mut after_push = None;
-        for (idx, _) in workflow.match_indices("  push:\n") {
-            after_push = Some(&workflow[idx + "  push:\n".len()..]);
-            break;
-        }
-        let rest = after_push
+        let (_, rest) = workflow
+            .split_once("  push:\n")
             .ok_or_else(|| format!("A push trigger must record {name} for release revisions."))?;
         let mut trigger_lines = Vec::new();
         for line in rest.lines() {

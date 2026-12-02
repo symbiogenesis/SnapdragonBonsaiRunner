@@ -1162,14 +1162,22 @@ fn public_pack_safetensors_and_gguf_adapter_header_validation() -> Result<()> {
             let entries = if mode == "duplicate" { 2 } else { 1 };
             for _ in 0..entries {
                 let key = b"general.type";
-                buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+                buf.extend_from_slice(
+                    &u64::try_from(key.len())
+                        .map_err(|e| e.to_string())?
+                        .to_le_bytes(),
+                );
                 buf.extend_from_slice(key);
                 buf.extend_from_slice(&8_u32.to_le_bytes());
                 if mode == "oversized-text" {
                     buf.extend_from_slice(&1_048_577_u64.to_le_bytes());
                 } else {
                     let text = b"adapter";
-                    buf.extend_from_slice(&(text.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(
+                        &u64::try_from(text.len())
+                            .map_err(|e| e.to_string())?
+                            .to_le_bytes(),
+                    );
                     buf.extend_from_slice(text);
                 }
             }
@@ -1577,9 +1585,14 @@ impl PublicReplayFixture {
 
         let adapter_path = scratch.path().join("adapter");
         let mut gguf = Vec::new();
-        let write_str = |buf: &mut Vec<u8>, text: &str| {
-            buf.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        let write_str = |buf: &mut Vec<u8>, text: &str| -> Result<()> {
+            buf.extend_from_slice(
+                &u64::try_from(text.len())
+                    .map_err(|e| e.to_string())?
+                    .to_le_bytes(),
+            );
             buf.extend_from_slice(text.as_bytes());
+            Ok(())
         };
         gguf.extend_from_slice(b"GGUF");
         gguf.extend_from_slice(&3_u32.to_le_bytes());
@@ -1590,18 +1603,19 @@ impl PublicReplayFixture {
             ("general.type", "adapter"),
             ("adapter.type", "lora"),
         ] {
-            write_str(&mut gguf, k);
+            write_str(&mut gguf, k)?;
             gguf.extend_from_slice(&8_u32.to_le_bytes());
-            write_str(&mut gguf, v);
+            write_str(&mut gguf, v)?;
         }
-        write_str(&mut gguf, "adapter.lora_alpha");
+        write_str(&mut gguf, "adapter.lora_alpha")?;
         gguf.extend_from_slice(&6_u32.to_le_bytes());
         gguf.extend_from_slice(&1.0_f32.to_le_bytes());
         let mut offset = 0_u64;
         for (key, payload) in &factor_keys {
-            write_str(&mut gguf, key);
+            write_str(&mut gguf, key)?;
             gguf.extend_from_slice(&2_u32.to_le_bytes());
-            let count = payload.len() as u64 / 4;
+            let payload_len = u64::try_from(payload.len()).map_err(|e| e.to_string())?;
+            let count = payload_len / 4;
             let (d0, d1) = if key.ends_with(".lora_b") {
                 (1_u64, 5120_u64)
             } else if key.starts_with("token_embd.") {
@@ -1613,7 +1627,7 @@ impl PublicReplayFixture {
             gguf.extend_from_slice(&d1.to_le_bytes());
             gguf.extend_from_slice(&0_u32.to_le_bytes());
             gguf.extend_from_slice(&offset.to_le_bytes());
-            offset += payload.len() as u64;
+            offset += payload_len;
         }
         while !gguf.len().is_multiple_of(32) {
             gguf.push(0);
@@ -1660,7 +1674,7 @@ impl PublicReplayFixture {
             "relativeTolerance": 0.00001,
             "normalization": "scalar-f64-sum-sqrt-rounded-f32",
             "reduction": "scalar-sequential-f32-no-fma",
-            "model": { "filename": "model.safetensors", "bytes": header_raw.len() as u64 + 8 + cursor, "sha256": "1".repeat(64), "url": "https://example.invalid/model" },
+            "model": { "filename": "model.safetensors", "bytes": u64::try_from(header_raw.len()).map_err(|e| e.to_string())? + 8 + cursor, "sha256": "1".repeat(64), "url": "https://example.invalid/model" },
             "config": { "filename": "config.json", "bytes": config.len(), "sha256": sha256_bytes(config)?, "url": "https://example.invalid/config" },
             "adapter": { "filename": "adapter.gguf", "bytes": gguf.len(), "sha256": sha256_file(&adapter_path)?, "url": "https://example.invalid/adapter" },
             "direction": { "filename": "direction.bin", "bytes": 20_480, "sha256": sha256_bytes(&direction)?, "url": "https://example.invalid/direction" },
