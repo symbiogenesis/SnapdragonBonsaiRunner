@@ -1,6 +1,6 @@
 //! Single-file distributions use the existing ZIP and verified package contracts.
 use super::{
-    FILES,
+    CheckedPackage, FILES,
     management::{Stage, create_file},
 };
 use serde::Deserialize;
@@ -114,21 +114,19 @@ fn supports_bundle(file: &mut File) -> crate::Result<bool> {
 
 fn verify_launcher_prefix_with(
     mut archive: ZipArchive<File>,
-    verified_package: &Value,
+    package: &CheckedPackage,
 ) -> crate::Result<()> {
-    let launcher = verified_package["Manifest"]["files"]
-        .as_array()
-        .and_then(|files| {
-            files
-                .iter()
-                .find(|entry| entry["name"] == "bin/bonsai-tools.exe")
-        })
+    let launcher = package
+        .manifest
+        .files
+        .iter()
+        .find(|entry| entry.name == "bin/bonsai-tools.exe")
         .ok_or("Missing verified launcher identity.")?;
     let prefix = archive
         .by_index(0)
         .map_err(|error| error.to_string())?
         .header_start();
-    if launcher["bytes"].as_u64() != Some(prefix) {
+    if launcher.bytes != prefix {
         return Err("Bundle launcher length differs.".into());
     }
     let mut image = archive.into_inner();
@@ -140,13 +138,17 @@ fn verify_launcher_prefix_with(
         None,
         &mut crate::startup_cancel::checkpoint,
     )?;
-    if launcher["sha256"] != launcher_digest {
+    if launcher.sha256 != launcher_digest {
         return Err("Bundle launcher differs from its embedded maintenance executable.".into());
     }
     Ok(())
 }
 
-fn unpack(mut archive: ZipArchive<File>, digest: &str, directory: &Path) -> crate::Result<Value> {
+fn unpack(
+    mut archive: ZipArchive<File>,
+    digest: &str,
+    directory: &Path,
+) -> crate::Result<CheckedPackage> {
     fs::create_dir(directory.join("bin")).map_err(|error| error.to_string())?;
     for index in 0..archive.len() {
         crate::startup_cancel::checkpoint()?;
@@ -163,8 +165,8 @@ fn unpack(mut archive: ZipArchive<File>, digest: &str, directory: &Path) -> crat
         }
         output.sync_all().map_err(|error| error.to_string())?;
     }
-    let package = super::checked(directory, digest)?;
-    if package["Manifest"]["schemaVersion"] != 2 {
+    let package = super::checked_package(directory, digest)?;
+    if package.manifest.schema_version != 2 {
         return Err("Bundling requires a schema-2 package.".into());
     }
     verify_launcher_prefix_with(archive, &package)?;
@@ -174,7 +176,7 @@ fn unpack(mut archive: ZipArchive<File>, digest: &str, directory: &Path) -> crat
 fn inspect(executable: &Path) -> crate::Result<Value> {
     let stage = Stage::new(&std::env::temp_dir())?;
     let (archive, digest) = archive(executable)?;
-    let mut package = unpack(archive, &digest, &stage.0)?;
+    let mut package = unpack(archive, &digest, &stage.0)?.receipt();
     package
         .as_object_mut()
         .ok_or("Invalid package receipt.")?
@@ -190,8 +192,8 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
     {
         return Err("Bundle output must use the .exe extension.".into());
     }
-    let package = super::checked(directory, digest)?;
-    if package["Manifest"]["schemaVersion"] != 2 {
+    let package = super::checked_package(directory, digest)?;
+    if package.manifest.schema_version != 2 {
         return Err("Bundling requires a schema-2 package.".into());
     }
     for name in FILES.iter().filter(|name| name.starts_with("bin/")) {
@@ -238,14 +240,18 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
 
 fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
     let (archive, digest) = archive(executable)?;
-    extract_archive(archive, &digest, installation)
+    let mut receipt =
+        extract_archive(archive, &digest, installation, super::checked_package)?.receipt();
+    receipt["InstallationDirectory"] = json!(installation);
+    Ok(receipt)
 }
 
 fn extract_archive(
     archive: ZipArchive<File>,
     digest: &str,
     installation: &Path,
-) -> crate::Result<Value> {
+    check: impl Fn(&Path, &str) -> crate::Result<CheckedPackage>,
+) -> crate::Result<CheckedPackage> {
     bonsai_artifacts::validate_external_path(installation).map_err(|error| error.to_string())?;
     fs::create_dir_all(installation).map_err(|error| error.to_string())?;
     let _guard = crate::startup_cache::lock_file_waiting(
@@ -254,18 +260,15 @@ fn extract_archive(
     )
     .map_err(|error| format!("Cannot own package installation: {error}"))?;
     if fs::exists(installation.join("active.json")).map_err(|error| error.to_string())? {
-        let mut receipt = super::installed(installation)?;
-        if receipt["ManifestSha256"] == digest {
-            verify_launcher_prefix_with(archive, &receipt)?;
-            receipt["InstallationDirectory"] = json!(installation);
-            return Ok(receipt);
+        let package = super::installed_package(installation, &check)?;
+        if package.manifest_sha256 == digest {
+            verify_launcher_prefix_with(archive, &package)?;
+            return Ok(package);
         }
     }
     let stage = Stage::new(&installation.join("versions"))?;
     let package = unpack(archive, digest, &stage.0)?;
-    let mut receipt = super::management::activate_staged_locked(installation, &stage, &package)?;
-    receipt["InstallationDirectory"] = json!(installation);
-    Ok(receipt)
+    super::management::activate_staged_locked(installation, &stage, package, check)
 }
 
 /// Pre-extracts a verified staged portable bundle into its versioned cache
@@ -278,7 +281,7 @@ pub fn preextract_staged_bundle(executable: &Path) -> crate::Result<String> {
     let installation = crate::data_dir::default_subpath("application-bundles")
         .map_err(|_| "Bundled chat requires LOCALAPPDATA.".to_owned())?
         .join(&digest[..24]);
-    extract_archive(archive, &digest, &installation)?;
+    extract_archive(archive, &digest, &installation, super::checked_package)?;
     Ok(digest)
 }
 
@@ -330,6 +333,45 @@ pub(crate) fn update_identity() -> crate::Result<(PathBuf, String)> {
     Ok((root, digest))
 }
 
+fn check_bundle_package(directory: &Path, digest: &str) -> crate::Result<CheckedPackage> {
+    crate::startup_cancel::checkpoint()?;
+    let bin = directory.join("bin");
+    bonsai_artifacts::validate_external_path(&bin).map_err(|error| error.to_string())?;
+    let mut directories = std::collections::BTreeMap::new();
+    // Deny directory replacement while allowing sibling writes, including
+    // atomic updates to active.json and extraction of other bundle versions.
+    crate::bounded_input::hold_directory_chain(&bin, &mut directories, true, 3)?;
+    let mut package = super::checked_package(directory, digest)?;
+    if package.manifest.schema_version != 2 {
+        return Err("Bundling requires a schema-2 package.".into());
+    }
+    package._directories = directories;
+    Ok(package)
+}
+
+fn launch_extracted(
+    installation: &Path,
+    package: CheckedPackage,
+    options: Value,
+    launch: impl FnOnce(Value) -> crate::Result<Value>,
+) -> crate::Result<Value> {
+    // Extraction releases the package lock. Resolve the selection again while
+    // the verified package paths and bytes are still held for the launch.
+    let selection = super::selection(installation)?;
+    if !selection
+        .active
+        .as_ref()
+        .is_some_and(|item| package.matches(item))
+    {
+        return Err("The verified installed package selection changed during launch.".into());
+    }
+    super::inventory(&package.directory, FILES)?;
+    let options = super::launch_options(&package.directory, options)?;
+    let result = launch(options);
+    drop(package);
+    result
+}
+
 /// Extracts the current distribution and enters the existing owned chat launcher.
 ///
 /// # Errors
@@ -346,14 +388,28 @@ pub fn launch(arguments: &[OsString]) -> crate::Result<Value> {
     let installation = crate::data_dir::default_subpath("application-bundles")
         .map_err(|_| "Bundled chat requires LOCALAPPDATA.".to_owned())?
         .join(&digest[..24]);
-    let mut options = vec![
-        OsString::from("--installation-directory"),
-        installation.clone().into_os_string(),
-    ];
-    options.extend_from_slice(arguments);
-    let request = crate::cli::installed_chat(&options)?;
-    extract_archive(archive, &digest, &installation)?;
-    super::run(request)
+    if !installation.is_absolute() {
+        return Err("Installation directory must be expanded and absolute.".into());
+    }
+    let options = crate::cli::installed_chat_options(arguments)?;
+    let package = extract_archive(
+        archive,
+        &digest,
+        &installation,
+        |directory, selected_digest| {
+            if selected_digest == digest {
+                check_bundle_package(directory, selected_digest)
+            } else {
+                super::checked_package(directory, selected_digest)
+            }
+        },
+    )?;
+    launch_extracted(
+        &installation,
+        package,
+        options,
+        crate::chat_launch::run_packaged,
+    )
 }
 
 #[cfg(test)]
@@ -413,6 +469,60 @@ mod tests {
         assert!(create(&directory, &digest, &executable).is_err());
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    #[test]
+    fn bundled_launch_holds_verified_paths_and_rejects_a_changed_selection() -> crate::Result<()> {
+        let (root, directory, digest) = fixture()?;
+        let executable = root.join("application.exe");
+        create(&directory, &digest, &executable)?;
+        let installation = root.join("installation");
+        let extract_for_launch = || {
+            let (archive, digest) = archive(&executable)?;
+            extract_archive(archive, &digest, &installation, check_bundle_package)
+        };
+        let first = extract_for_launch()?;
+        let directory = first.directory.clone();
+        launch_extracted(
+            &installation,
+            first,
+            json!({"NoSpeechModels": true}),
+            |options| {
+                assert_eq!(
+                    options["ChatPath"],
+                    json!(directory.join("bin/bonsai-chat.exe"))
+                );
+                #[cfg(windows)]
+                {
+                    assert!(fs::write(directory.join("NOTICE"), b"changed").is_err());
+                    assert!(fs::rename(directory.join("bin"), directory.join("moved")).is_err());
+                }
+                Ok(Value::Null)
+            },
+        )?;
+        let cached = extract_for_launch()?;
+        let mut selection = super::super::selection(&installation)?;
+        selection
+            .active
+            .as_mut()
+            .ok_or("Missing active package.")?
+            .id = format!("0.2.0-{}-{digest}", "a".repeat(40));
+        fs::write(
+            installation.join("active.json"),
+            serde_json::to_vec(&selection).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let mut launched = false;
+        let result = launch_extracted(&installation, cached, json!({}), |_| {
+            launched = true;
+            Ok(Value::Null)
+        });
+        assert!(!launched);
+        assert_eq!(
+            result,
+            Err("The verified installed package selection changed during launch.".into())
+        );
+        crate::fs_guard::remove_dir_all_with_retry(&root).map_err(|error| error.to_string())
     }
 
     #[test]

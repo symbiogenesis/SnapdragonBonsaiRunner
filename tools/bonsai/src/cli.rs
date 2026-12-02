@@ -243,6 +243,13 @@ pub fn installed_chat(arguments: &[OsString]) -> crate::Result<Value> {
     if !installation.is_absolute() {
         return Err("Installation directory must be expanded and absolute.".into());
     }
+    let options = installed_chat_options(arguments)?;
+    Ok(serde_json::json!({
+        "operation": "start", "installationDirectory": installation, "options": options
+    }))
+}
+
+pub(crate) fn installed_chat_options(arguments: &[OsString]) -> crate::Result<Value> {
     let mut options = chat_options(arguments)?;
     crate::chat_package::check_launch_option_names(&options)?;
     if !options.contains_key("DataDirectory") {
@@ -253,9 +260,7 @@ pub fn installed_chat(arguments: &[OsString]) -> crate::Result<Value> {
             serde_json::to_value(data).map_err(|error| error.to_string())?,
         );
     }
-    Ok(serde_json::json!({
-        "operation": "start", "installationDirectory": installation, "options": options
-    }))
+    Ok(Value::Object(options))
 }
 
 #[cfg(test)]

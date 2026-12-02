@@ -1,9 +1,9 @@
 //! Native package assembly, activation, rollback and verified application launch.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::Read as _,
+    io::{Read as _, Seek as _},
     path::{Path, PathBuf},
 };
 
@@ -129,6 +129,28 @@ struct PackageFile {
     sha256: String,
 }
 
+struct CheckedPackage {
+    directory: PathBuf,
+    manifest_sha256: String,
+    manifest: Manifest,
+    id: String,
+    _files: Vec<File>,
+    _directories: BTreeMap<PathBuf, File>,
+}
+
+impl CheckedPackage {
+    fn receipt(&self) -> Value {
+        json!({
+            "Directory": self.directory, "ManifestSha256": self.manifest_sha256,
+            "Manifest": self.manifest, "Id": self.id,
+        })
+    }
+
+    fn matches(&self, selected: &Selected) -> bool {
+        self.id == selected.id && self.manifest_sha256 == selected.manifest_sha256
+    }
+}
+
 fn open(path: &Path) -> crate::Result<File> {
     validate_external_path(path).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
@@ -146,8 +168,7 @@ fn open(path: &Path) -> crate::Result<File> {
     Ok(file)
 }
 
-fn metadata(path: &Path) -> crate::Result<Vec<u8>> {
-    let file = open(path)?;
+fn metadata(file: &mut File) -> crate::Result<Vec<u8>> {
     if file.metadata().map_err(|error| error.to_string())?.len() > MAX_METADATA_BYTES {
         return Err("Package metadata exceeds its byte limit.".into());
     }
@@ -191,7 +212,7 @@ fn selected(item: &Selected) -> crate::Result<()> {
     Ok(())
 }
 
-fn verify_file(directory: &Path, entry: &PackageFile) -> crate::Result<()> {
+fn verify_file(directory: &Path, entry: &PackageFile) -> crate::Result<File> {
     let limit = if entry.name.starts_with("bin/") {
         512 * 1024 * 1024
     } else {
@@ -230,28 +251,23 @@ fn verify_file(directory: &Path, entry: &PackageFile) -> crate::Result<()> {
         return Err(format!("Package SHA-256 mismatch: {}", entry.name));
     }
     if entry.name.starts_with("bin/") {
-        // Keep the deny-write handle alive while the ARM64 header is checked.
-        crate::startup_cache::assert_arm64(&path)?;
+        file.rewind().map_err(|error| error.to_string())?;
+        crate::startup_cache::assert_arm64_file(&mut file, entry.bytes)?;
     }
-    Ok(())
+    Ok(file)
 }
 
-fn verify_files_parallel(directory: &Path, files: &[PackageFile]) -> crate::Result<()> {
+fn verify_files_parallel(directory: &Path, files: &[PackageFile]) -> crate::Result<Vec<File>> {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    if files.len() <= 1 {
-        for entry in files {
-            verify_file(directory, entry)?;
-        }
-        return Ok(());
-    }
+    // Both supported schemas have a fixed inventory with at least two files.
     let workers = files.len().min(4);
     let next = AtomicUsize::new(0);
     let peer_cancelled = Arc::new(AtomicBool::new(false));
-    let worker_task = || -> Vec<(usize, crate::Result<()>)> {
+    let worker_task = || -> Vec<(usize, crate::Result<File>)> {
         crate::startup_cancel::with_peer_cancellation(&peer_cancelled, || {
             let mut local = Vec::new();
             loop {
@@ -299,7 +315,8 @@ fn verify_files_parallel(directory: &Path, files: &[PackageFile]) -> crate::Resu
         }
         results
     });
-    let mut ordered: Vec<Option<crate::Result<()>>> = vec![None; files.len()];
+    let mut ordered: [Option<crate::Result<File>>; LEGACY_FILES.len()] =
+        [const { None }; LEGACY_FILES.len()];
     for items in groups {
         for (index, result) in items {
             if let Some(slot) = ordered.get_mut(index)
@@ -321,14 +338,16 @@ fn verify_files_parallel(directory: &Path, files: &[PackageFile]) -> crate::Resu
             return Err(error.clone());
         }
     }
-    for entry in ordered {
+    let mut verified = Vec::with_capacity(files.len() + 1);
+    for entry in ordered.into_iter().take(files.len()) {
         match entry {
-            Some(Ok(())) => {}
+            Some(Ok(file)) => verified.push(file),
             Some(Err(error)) => return Err(error),
             None => return Err("Package verification was cancelled.".into()),
         }
     }
-    crate::startup_cancel::checkpoint()
+    crate::startup_cancel::checkpoint()?;
+    Ok(verified)
 }
 
 fn filenames(schema: u64) -> crate::Result<&'static [&'static str]> {
@@ -380,9 +399,9 @@ fn inventory(directory: &Path, names: &[&str]) -> crate::Result<()> {
 
 fn selection(root: &Path) -> crate::Result<Selection> {
     validate_external_path(root).map_err(|error| error.to_string())?;
-    let selection: Selection =
-        serde_json::from_slice(json_bytes(&metadata(&root.join("active.json"))?))
-            .map_err(|error| error.to_string())?;
+    let mut file = open(&root.join("active.json"))?;
+    let selection: Selection = serde_json::from_slice(json_bytes(&metadata(&mut file)?))
+        .map_err(|error| error.to_string())?;
     if selection.schema_version != 1 {
         return Err("Unsupported package selection.".into());
     }
@@ -399,27 +418,39 @@ fn selection(root: &Path) -> crate::Result<Selection> {
 }
 
 fn installed(root: &Path) -> crate::Result<Value> {
+    Ok(installed_package(root, checked_package)?.receipt())
+}
+
+fn installed_package(
+    root: &Path,
+    check: impl FnOnce(&Path, &str) -> crate::Result<CheckedPackage>,
+) -> crate::Result<CheckedPackage> {
     let active = selection(root)?
         .active
         .ok_or("An active package is required.")?;
-    let package = checked(
+    let package = check(
         &root.join("versions").join(&active.id),
         &active.manifest_sha256,
     )?;
-    if package["Id"] != active.id {
+    if !package.matches(&active) {
         return Err("Selected package identity disagrees with its manifest.".into());
     }
     Ok(package)
 }
 
 fn checked(directory: &Path, manifest_sha256: &str) -> crate::Result<Value> {
+    Ok(checked_package(directory, manifest_sha256)?.receipt())
+}
+
+fn checked_package(directory: &Path, manifest_sha256: &str) -> crate::Result<CheckedPackage> {
     let manifest_sha256 = manifest_sha256.to_ascii_lowercase();
     if !crate::identity::is_lower_hex(&manifest_sha256, 64) {
         return Err("Invalid package manifest SHA-256.".into());
     }
     let path = directory.join("package.json");
     // Hash and parse the same bounded bytes, including a BOM in the digest.
-    let bytes = metadata(&path)?;
+    let mut manifest_file = open(&path)?;
+    let bytes = metadata(&mut manifest_file)?;
     if crate::identity::sha256(&bytes) != manifest_sha256 {
         return Err("Package manifest SHA-256 mismatch.".into());
     }
@@ -444,12 +475,17 @@ fn checked(directory: &Path, manifest_sha256: &str) -> crate::Result<Value> {
             return Err("Invalid or repeated package filename.".into());
         }
     }
-    verify_files_parallel(directory, &manifest.files)?;
+    let mut files = verify_files_parallel(directory, &manifest.files)?;
     inventory(directory, names)?;
-    Ok(json!({
-        "Directory": directory, "ManifestSha256": manifest_sha256,
-        "Manifest": manifest, "Id": id,
-    }))
+    files.push(manifest_file);
+    Ok(CheckedPackage {
+        directory: directory.to_owned(),
+        manifest_sha256,
+        manifest,
+        id,
+        _files: files,
+        _directories: BTreeMap::new(),
+    })
 }
 
 /// Rejects any option outside the installed-package launch allowlist.
@@ -494,7 +530,7 @@ pub(crate) fn check_launch_option_names(
     Ok(())
 }
 
-fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
+fn launch_options(directory: &Path, options: Value) -> crate::Result<Value> {
     let Value::Object(mut options) = options else {
         return Err("Installed launch options must be an object.".into());
     };
@@ -502,11 +538,6 @@ fn launch_options(package: &Value, options: Value) -> crate::Result<Value> {
     if options.get("NativeEngine").and_then(Value::as_bool) == Some(false) {
         return Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into());
     }
-    let directory = PathBuf::from(
-        package["Directory"]
-            .as_str()
-            .ok_or("Missing verified package directory.")?,
-    );
     options.insert("RepositoryRoot".into(), json!(directory));
     for (name, executable) in [("ChatPath", "bonsai-chat"), ("BrokerPath", "bonsai-broker")] {
         options.insert(
@@ -537,14 +568,16 @@ fn checked_launch(
     options: Value,
     launch: impl FnOnce(Value) -> crate::Result<Value>,
 ) -> crate::Result<Value> {
-    let package = installed(root)?;
-    if package["Directory"].as_str().map(Path::new) != Some(expected_directory)
-        || package["Id"] != expected_id
-        || package["ManifestSha256"] != expected_manifest_sha256
+    let package = installed_package(root, checked_package)?;
+    if package.directory != expected_directory
+        || package.id != expected_id
+        || package.manifest_sha256 != expected_manifest_sha256
     {
         return Err("The verified installed package selection changed during launch.".into());
     }
-    launch(launch_options(&package, options)?)
+    let options = launch_options(&package.directory, options)?;
+    drop(package);
+    launch(options)
 }
 
 /// Assemble, inspect, install, roll back or launch a fixed native package.
@@ -579,8 +612,10 @@ pub fn run(value: Value) -> crate::Result<Value> {
             installation_directory,
             options,
         } => {
-            let package = installed(&installation_directory)?;
-            crate::chat_launch::run_packaged(launch_options(&package, options)?)
+            let package = installed_package(&installation_directory, checked_package)?;
+            let options = launch_options(&package.directory, options)?;
+            drop(package);
+            crate::chat_launch::run_packaged(options)
         }
         Request::Launch {
             installation_directory,
@@ -738,10 +773,10 @@ mod tests {
             Ok(json!({"Status": "handed-off"}))
         })?;
         assert_eq!(result["Status"], "handed-off");
-        let text_only = launch_options(&package, json!({"NoSpeechModels": true}))?;
+        let text_only = launch_options(&directory, json!({"NoSpeechModels": true}))?;
         assert!(text_only.get("AsrPath").is_none() && text_only.get("TtsPath").is_none());
         let native = launch_options(
-            &package,
+            &directory,
             json!({
                 "NoSpeechModels": true,
                 "NativeEngine": true,
@@ -773,7 +808,7 @@ mod tests {
         assert_eq!(native["CpuFamily"], "x2");
         assert_eq!(native["Placement"], "cpu");
         let recovery = launch_options(
-            &package,
+            &directory,
             json!({
                 "Bonsai25Variant": "pq2",
                 "Placement": "cpu",
@@ -788,14 +823,14 @@ mod tests {
         assert_eq!(recovery["NoResidualDirection"], true);
         assert_eq!(recovery["DataDirectory"], json!(root.join("data")));
         assert_eq!(
-            launch_options(&package, json!({"NativeEngine": false})),
+            launch_options(&directory, json!({"NativeEngine": false})),
             Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into())
         );
         for legacy in ["UseRepackedPtq1", "UseAbliterateLora", "NoAbliterateLora"] {
-            assert!(launch_options(&package, json!({ legacy: true })).is_err());
+            assert!(launch_options(&directory, json!({ legacy: true })).is_err());
         }
-        assert!(launch_options(&package, json!({"ChatPath": "outside.exe"})).is_err());
-        assert!(launch_options(&package, json!({"ForceBuild": true})).is_err());
+        assert!(launch_options(&directory, json!({"ChatPath": "outside.exe"})).is_err());
+        assert!(launch_options(&directory, json!({"ForceBuild": true})).is_err());
         for (expected_directory, expected_id, expected_digest) in [
             (root.as_path(), id, digest),
             (directory.as_path(), "changed", digest),

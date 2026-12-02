@@ -2,7 +2,7 @@
 
 use std::io::Read as _;
 
-use super::{FILES, Manifest, PackageFile, Selected, Selection, Value, fs};
+use super::{CheckedPackage, FILES, Manifest, PackageFile, Selected, Selection, Value, fs};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
@@ -155,27 +155,21 @@ pub(super) fn create(request: Create) -> crate::Result<Value> {
     let bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
     let digest = crate::identity::sha256(&bytes);
     write_new(&stage.0.join("package.json"), &bytes)?;
-    super::checked(&stage.0, &digest)?;
+    super::checked_package(&stage.0, &digest)?;
     stage.publish(&request.output_directory)?;
     super::checked(&request.output_directory, &digest)
 }
 
-fn identity(package: &Value) -> crate::Result<Selected> {
-    Ok(Selected {
-        id: package["Id"]
-            .as_str()
-            .ok_or("Missing package identity.")?
-            .into(),
-        manifest_sha256: package["ManifestSha256"]
-            .as_str()
-            .ok_or("Missing manifest digest.")?
-            .into(),
-    })
+fn identity(package: &CheckedPackage) -> Selected {
+    Selected {
+        id: package.id.clone(),
+        manifest_sha256: package.manifest_sha256.clone(),
+    }
 }
 
-fn install(root: &Path, source: &Path, digest: &str) -> crate::Result<Value> {
-    let package = super::checked(source, digest)?;
-    let selected = identity(&package)?;
+fn install(root: &Path, source: &Path, digest: &str) -> crate::Result<CheckedPackage> {
+    let package = super::checked_package(source, digest)?;
+    let selected = identity(&package);
     let versions = root.join("versions");
     external(&versions)?;
     fs::create_dir_all(&versions).map_err(|error| error.to_string())?;
@@ -183,10 +177,7 @@ fn install(root: &Path, source: &Path, digest: &str) -> crate::Result<Value> {
     external(&destination)?;
     if !fs::exists(&destination).map_err(|error| error.to_string())? {
         let stage = Stage::new(&versions)?;
-        let schema = package["Manifest"]["schemaVersion"]
-            .as_u64()
-            .ok_or("Missing manifest schema.")?;
-        for name in super::filenames(schema)?
+        for name in super::filenames(package.manifest.schema_version)?
             .iter()
             .copied()
             .chain(std::iter::once("package.json"))
@@ -201,25 +192,28 @@ fn install(root: &Path, source: &Path, digest: &str) -> crate::Result<Value> {
             };
             copy_new(&source.join(name), &path, limit)?;
         }
-        super::checked(&stage.0, &selected.manifest_sha256)?;
+        super::checked_package(&stage.0, &selected.manifest_sha256)?;
         stage.publish(&destination)?;
     }
-    super::checked(&destination, &selected.manifest_sha256)
+    super::checked_package(&destination, &selected.manifest_sha256)
 }
 
 pub(super) fn activate_staged_locked(
     root: &Path,
     stage: &Stage,
-    verified_package: &Value,
-) -> crate::Result<Value> {
+    verified_package: CheckedPackage,
+    check: impl FnOnce(&Path, &str) -> crate::Result<CheckedPackage>,
+) -> crate::Result<CheckedPackage> {
+    let selected = identity(&verified_package);
+    // The private stage must be closed before publishing its directory.
+    drop(verified_package);
     activate_locked(root, |_| {
-        let selected = identity(verified_package)?;
         let destination = root.join("versions").join(&selected.id);
         external(&destination)?;
         if !fs::exists(&destination).map_err(|error| error.to_string())? {
             stage.publish(&destination)?;
         }
-        super::checked(&destination, &selected.manifest_sha256)
+        check(&destination, &selected.manifest_sha256)
     })
 }
 
@@ -246,28 +240,29 @@ pub(super) fn activate(root: &Path, source: Option<(&Path, &str)>) -> crate::Res
         std::time::Duration::from_secs(30),
     )
     .map_err(|error| format!("Cannot own package installation: {error}"))?;
-    activate_locked(root, |old| {
+    let package = activate_locked(root, |old| {
         if let Some((directory, digest)) = source {
             return install(root, directory, digest);
         }
         let previous = old
             .and_then(|item| item.previous.as_ref())
             .ok_or("No previous package is available for rollback.")?;
-        let package = super::checked(
+        let package = super::checked_package(
             &root.join("versions").join(&previous.id),
             &previous.manifest_sha256,
         )?;
-        if package["Id"] != previous.id {
+        if !package.matches(previous) {
             return Err("Previous package identity disagrees with its manifest.".into());
         }
         Ok(package)
-    })
+    })?;
+    Ok(package.receipt())
 }
 
 fn activate_locked(
     root: &Path,
-    resolve: impl FnOnce(Option<&Selection>) -> crate::Result<Value>,
-) -> crate::Result<Value> {
+    resolve: impl FnOnce(Option<&Selection>) -> crate::Result<CheckedPackage>,
+) -> crate::Result<CheckedPackage> {
     external(root)?;
     let pointer = root.join("active.json");
     external(&pointer)?;
@@ -277,7 +272,7 @@ fn activate_locked(
         None
     };
     let package = resolve(old.as_ref())?;
-    let active = identity(&package)?;
+    let active = identity(&package);
     if old
         .as_ref()
         .and_then(|item| item.active.as_ref())
