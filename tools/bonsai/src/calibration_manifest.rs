@@ -24,7 +24,7 @@ const MAX_EVALUATED_TOKENS: usize = 256;
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
     Identify(Identify),
-    Plan(Plan),
+    Plan(Box<Plan>),
 }
 
 #[derive(Deserialize)]
