@@ -539,7 +539,7 @@ mod tests {
             .collect::<Vec<_>>();
         inventory(&valid, &ignored)?;
         assert!(inventory(&valid, &ignored[..1]).is_err());
-        let removed = valid.pop().unwrap();
+        let removed = valid.pop().ok_or("Hosted test inventory fixture is empty.")?;
         assert!(inventory(&valid, &ignored).is_err());
         valid.push(removed);
         valid.push("unexpected_case: test".into());
