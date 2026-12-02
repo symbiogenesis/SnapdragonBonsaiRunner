@@ -51,6 +51,35 @@ pub(super) struct UnicodeDiff {
 }
 
 impl UnicodeDiff {
+    fn verify_sources(
+        &self,
+        mut left: &str,
+        mut right: &str,
+        cancel: &AtomicBool,
+    ) -> Result<(), DiffError> {
+        for span in &self.spans {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(DiffError::Cancelled);
+            }
+            if span.op != DiffOp::Insert {
+                left = left
+                    .strip_prefix(span.text.as_str())
+                    .ok_or(DiffError::WorkerFailed)?;
+            }
+            if span.op != DiffOp::Delete {
+                right = right
+                    .strip_prefix(span.text.as_str())
+                    .ok_or(DiffError::WorkerFailed)?;
+            }
+        }
+        if left.is_empty() && right.is_empty() {
+            Ok(())
+        } else {
+            Err(DiffError::WorkerFailed)
+        }
+    }
+
+    #[cfg(test)]
     fn reconstruct(&self, side_op: DiffOp) -> String {
         let include = |op| op == DiffOp::Equal || op == side_op;
         let capacity: usize = self
@@ -69,12 +98,14 @@ impl UnicodeDiff {
     }
 
     /// Losslessly reconstructs the exact original left input string from the diff spans.
+    #[cfg(test)]
     #[must_use]
     pub(super) fn reconstruct_left(&self) -> String {
         self.reconstruct(DiffOp::Delete)
     }
 
     /// Losslessly reconstructs the exact original right input string from the diff spans.
+    #[cfg(test)]
     #[must_use]
     pub(super) fn reconstruct_right(&self) -> String {
         self.reconstruct(DiffOp::Insert)
@@ -96,7 +127,7 @@ pub(super) enum DiffError {
     InputTooLarge,
     /// The Myers edit distance exceeded [`MAX_EDIT_DISTANCE`].
     EditLimitExceeded,
-    /// Background diff worker exited or panicked before sending an outcome.
+    /// Background worker failed to produce a lossless comparison.
     WorkerFailed,
 }
 
@@ -778,7 +809,9 @@ pub(super) fn diff_unicode_spans(
     right: &str,
     cancel: &AtomicBool,
 ) -> Result<UnicodeDiff, DiffError> {
-    diff_unicode_spans_inner(left, right, MAX_EDIT_DISTANCE, cancel, |_| {})
+    let diff = diff_unicode_spans_inner(left, right, MAX_EDIT_DISTANCE, cancel, |_| {})?;
+    diff.verify_sources(left, right, cancel)?;
+    Ok(diff)
 }
 
 #[cfg(test)]
@@ -841,6 +874,32 @@ mod tests {
                 assert!(diff.has_changes());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn branch_diff_checks_both_complete_sources_and_observes_cancellation() -> Result<(), DiffError>
+    {
+        let cancel = AtomicBool::new(false);
+        let left = "共通 left";
+        let right = "共通 right";
+        let diff = diff_unicode_spans(left, right, &cancel)?;
+        for (wrong_left, wrong_right) in [
+            ("共通 lost", right),
+            (left, "共通 wrong"),
+            ("共通 left!", right),
+            (left, "共通 right!"),
+        ] {
+            assert_eq!(
+                diff.verify_sources(wrong_left, wrong_right, &cancel),
+                Err(DiffError::WorkerFailed)
+            );
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            diff.verify_sources(left, right, &cancel),
+            Err(DiffError::Cancelled)
+        );
         Ok(())
     }
 

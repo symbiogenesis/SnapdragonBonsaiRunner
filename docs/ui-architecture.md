@@ -579,11 +579,11 @@ whole-edit overflow rejection, cursor and undo restoration, and atomic source
 insertion. Text-engine update note: `cosmic-text` supplies
 multilingual and bidirectional editing cases rather than a selected replacement
 text engine. In `bonsai-chat` source (`window/branch_diff.rs`, `window/iteration.rs`,
-and `window.rs`), bounded Myers comparison using `similar` (`diff_unicode_spans`,
-off-thread cancellable `BranchDiffJob`, immutable `BranchDiffSource`, and
-explicit `accept_comparison_replacement`) is implemented while retaining source
-text and branch ownership without silently merging drafts; desktop interactive
-UI qualification remains open.
+and `window.rs`), `BranchDiffJob` runs Runner's bounded Myers comparison
+off-thread. The worker verifies every diff span against both immutable
+`BranchDiffSource` snapshots before publishing the result. Applying either
+snapshot requires explicit acceptance in the comparison dialog. Desktop
+interactive UI qualification remains open.
 
 Spindle's scene packets and SillyTavern's context cards motivate an optional native
 writing-context design: user-approved character/world facts, scene relevance,
