@@ -884,8 +884,7 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
                 for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
                     let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
                     let oc_base0 = oc_chunk_start * 16;
-                    let w_slice =
-                        &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
+                    let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
                     with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
                         conv_kernels::conv1d_f32_fma_multi_16oc_strided_with_scratch(
                             w_slice,

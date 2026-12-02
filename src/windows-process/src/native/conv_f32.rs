@@ -2295,13 +2295,9 @@ pub fn conv1d_f32_fma_multi_16oc_strided_with_scratch(
                 let f_len = (frames - f_start).min(max_f);
                 let span_rows = f_len + (kernel - 1) * dilation;
                 let ext_span_base = f_start * in_c;
-                let Some(packed_len) = pack_ic_panels(
-                    &ext[ext_span_base..],
-                    in_c,
-                    in_c,
-                    span_rows,
-                    panel_scratch,
-                ) else {
+                let Some(packed_len) =
+                    pack_ic_panels(&ext[ext_span_base..], in_c, in_c, span_rows, panel_scratch)
+                else {
                     conv1d_f32_fma_multi_16oc_strided(
                         w_blocks,
                         oc_blocks,

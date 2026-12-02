@@ -3427,8 +3427,7 @@ fn write_8row_tail_tokens<A>(
 ) -> bool {
     let mut all_finite = true;
     if t + 4 <= batch {
-        let acts: [&[A]; 4] =
-            std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+        let acts: [&[A]; 4] = std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
         let tile = gemm8x4(row_slices, acts);
         for k in 0..4 {
             let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
@@ -3439,8 +3438,7 @@ fn write_8row_tail_tokens<A>(
         t += 4;
     }
     if t + 2 <= batch {
-        let acts: [&[A]; 2] =
-            std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+        let acts: [&[A]; 2] = std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
         let tile = gemm8x2(row_slices, acts);
         for k in 0..2 {
             let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
@@ -3537,16 +3535,7 @@ fn run_band_8row_quant<A>(
                 t += 8;
             }
             if !write_8row_tail_tokens(
-                row_slices,
-                blocks,
-                batch,
-                t,
-                act,
-                band,
-                local_col,
-                b_slice,
-                &gemm8x4,
-                &gemm8x2,
+                row_slices, blocks, batch, t, act, band, local_col, b_slice, &gemm8x4, &gemm8x2,
                 &dot8,
             ) {
                 all_finite = false;
@@ -3622,8 +3611,7 @@ fn write_repacked_tail_tokens<A>(
 ) -> bool {
     let mut all_finite = true;
     if t + 4 <= batch {
-        let acts: [&[A]; 4] =
-            std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
+        let acts: [&[A]; 4] = std::array::from_fn(|k| &act[(t + k) * blocks..(t + k + 1) * blocks]);
         let tile = gemm_8x4(strip, acts);
         for k in 0..4 {
             let mut col = [0.0_f32; 8];
@@ -3752,19 +3740,8 @@ fn run_band_repacked8_quant<A>(
             t += 8;
         }
         if !write_repacked_tail_tokens(
-            strip,
-            blocks,
-            batch,
-            t,
-            act,
-            band,
-            local_col,
-            lane,
-            take,
-            b_slice,
-            &gemm_8x4,
-            &gemm_8x2,
-            &dot_strip,
+            strip, blocks, batch, t, act, band, local_col, lane, take, b_slice, &gemm_8x4,
+            &gemm_8x2, &dot_strip,
         ) {
             all_finite = false;
         }
@@ -8388,8 +8365,8 @@ mod tests {
                     0x3500_u16.wrapping_add(u16::try_from(blk_idx % 11).unwrap_or(0) * 0x40);
                 block[0..2].copy_from_slice(&scale_bits.to_le_bytes());
                 for (i, byte) in block[2..].iter_mut().enumerate() {
-                    let v = i8::try_from(((blk_idx * 7 + i * 5) % 63).cast_signed() - 31)
-                        .unwrap_or(0);
+                    let v =
+                        i8::try_from(((blk_idx * 7 + i * 5) % 63).cast_signed() - 31).unwrap_or(0);
                     *byte = v.cast_unsigned();
                 }
             }
@@ -8425,8 +8402,8 @@ mod tests {
                     *byte = u8::try_from((blk_idx * 19 + i * 11) % 256).unwrap_or(0);
                 }
                 for (i, byte) in block[192..208].iter_mut().enumerate() {
-                    let s = i8::try_from(((blk_idx * 5 + i * 3) % 31).cast_signed() - 15)
-                        .unwrap_or(0);
+                    let s =
+                        i8::try_from(((blk_idx * 5 + i * 3) % 31).cast_signed() - 15).unwrap_or(0);
                     *byte = s.cast_unsigned();
                 }
                 let d_bits =
@@ -8462,7 +8439,9 @@ mod tests {
 
         for batch in [8_usize, 16, 17, 23, 100] {
             let raw_in: Vec<f32> = (0..batch * input)
-                .map(|i| (f32::from(u16::try_from((i * 13 + 7) % 59).unwrap_or(0)) - 29.0) * 0.03125)
+                .map(|i| {
+                    (f32::from(u16::try_from((i * 13 + 7) % 59).unwrap_or(0)) - 29.0) * 0.03125
+                })
                 .collect();
             let mut scratch = Vec::new();
             let mut prep = PreparedBatch::new(&raw_in, batch, input);
@@ -8517,7 +8496,12 @@ mod tests {
                 let mut ref_out = vec![0.0_f32; batch * wm.output];
                 let mut single_row = vec![0.0_f32; wm.output];
                 for t in 0..batch {
-                    multiply_single_into(wm, &raw_in[t * input..(t + 1) * input], 1, &mut single_row);
+                    multiply_single_into(
+                        wm,
+                        &raw_in[t * input..(t + 1) * input],
+                        1,
+                        &mut single_row,
+                    );
                     if let Some(b) = bias_opt {
                         for (dst, (&v, &bv)) in ref_out[t * wm.output..(t + 1) * wm.output]
                             .iter_mut()
@@ -8576,7 +8560,10 @@ mod tests {
                     ));
                 }
                 assert_eq!(
-                    unaligned_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    unaligned_out
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
                     ref_bits,
                     "{label} unaligned start_row=3 batch={batch}"
                 );

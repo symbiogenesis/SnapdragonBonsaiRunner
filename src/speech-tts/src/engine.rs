@@ -1404,9 +1404,9 @@ mod quant_dispatch {
         dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_16_finite_scales_strips,
         gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_strips_into_band,
         gemm_q4_k_repacked8_8x2_finite_scales, gemm_q4_k_repacked8_8x4_finite_scales,
-        gemm_q4_k_repacked8_8x8_finite_scales, gemm_q6_k_4x2,
-        gemm_q6_k_8x_panels_strips_into_band, gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8,
-        gemm_q8_0_4x2, gemm_q8_0_8x_panels_strips_into_band, gemm_q8_0_8x2_finite_scales,
+        gemm_q4_k_repacked8_8x8_finite_scales, gemm_q6_k_4x2, gemm_q6_k_8x_panels_strips_into_band,
+        gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2,
+        gemm_q8_0_8x_panels_strips_into_band, gemm_q8_0_8x2_finite_scales,
         gemm_q8_0_8x4_finite_scales, gemm_q8_0_8x8_finite_scales,
         gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band,
         gemm_repacked_q6_k_8_8x2_finite_scales, gemm_repacked_q6_k_8_8x4_finite_scales,
@@ -2295,7 +2295,13 @@ mod quant_dispatch {
         acts: &[Act],
         panel_count: usize,
         band: &mut RowMajorBand<'_>,
-        gemm_strips_into_band: impl Fn(usize, usize, &mut RowMajorBand<'_>, usize, Option<&[f32]>) -> bool,
+        gemm_strips_into_band: impl Fn(
+            usize,
+            usize,
+            &mut RowMajorBand<'_>,
+            usize,
+            Option<&[f32]>,
+        ) -> bool,
         gemm_8x8: impl Fn([&[u8]; 8], [&[Act]; 8]) -> [[f32; 8]; 8],
         gemm_8x4: impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8],
         gemm_8x2: impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8],
@@ -2361,17 +2367,8 @@ mod quant_dispatch {
                     t += 8;
                 }
                 if !write_8row_tail_tokens(
-                    row_refs,
-                    blocks,
-                    seq_len,
-                    t,
-                    acts,
-                    band,
-                    local_col,
-                    b_slice,
-                    &gemm_8x4,
-                    &gemm_8x2,
-                    &dot_8rows,
+                    row_refs, blocks, seq_len, t, acts, band, local_col, b_slice, &gemm_8x4,
+                    &gemm_8x2, &dot_8rows,
                 ) {
                     all_finite = false;
                 }
@@ -2463,7 +2460,13 @@ mod quant_dispatch {
         acts: &[Act],
         panel_count: usize,
         band: &mut RowMajorBand<'_>,
-        gemm_strips_into_band: impl Fn(usize, usize, &mut RowMajorBand<'_>, usize, Option<&[f32]>) -> bool,
+        gemm_strips_into_band: impl Fn(
+            usize,
+            usize,
+            &mut RowMajorBand<'_>,
+            usize,
+            Option<&[f32]>,
+        ) -> bool,
         gemm_8x8: impl Fn(&[u8], [&[Act]; 8]) -> [[f32; 8]; 8],
         gemm_8x4: impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
         gemm_8x2: impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
@@ -2491,8 +2494,8 @@ mod quant_dispatch {
                     for s in 0..strip_count {
                         let s_local_col = local_col + s * 8;
                         let s_abs_row = abs_row + s * 8;
-                        let strip =
-                            &bytes[(strip_idx + s) * strip_bytes..(strip_idx + s + 1) * strip_bytes];
+                        let strip = &bytes
+                            [(strip_idx + s) * strip_bytes..(strip_idx + s + 1) * strip_bytes];
                         let b_slice = bias.map(|b| &b[s_abs_row..s_abs_row + 8]);
                         if !write_repacked_tail_tokens(
                             strip,
@@ -2536,19 +2539,8 @@ mod quant_dispatch {
                 t += 8;
             }
             if !write_repacked_tail_tokens(
-                strip,
-                blocks,
-                seq_len,
-                t,
-                acts,
-                band,
-                local_col,
-                lane,
-                take,
-                b_slice,
-                &gemm_8x4,
-                &gemm_8x2,
-                &dot_8rows,
+                strip, blocks, seq_len, t, acts, band, local_col, lane, take, b_slice, &gemm_8x4,
+                &gemm_8x2, &dot_8rows,
             ) {
                 all_finite = false;
             }
@@ -8602,7 +8594,10 @@ mod tests {
         )?;
         let mut p_rep_q8 = p_q8_src.clone();
         p_rep_q8.repack_q8_0_if_aligned();
-        assert!(matches!(p_rep_q8.weight, WeightQuantization::RepackedQ8_0_8 { .. }));
+        assert!(matches!(
+            p_rep_q8.weight,
+            WeightQuantization::RepackedQ8_0_8 { .. }
+        ));
 
         let p_q4_src = make_packed_test_proj(
             "talker.blk.0.ffn_gate.weight",
@@ -8614,7 +8609,10 @@ mod tests {
         )?;
         let mut p_rep_q4 = p_q4_src.clone();
         p_rep_q4.repack_q4_k_if_aligned();
-        assert!(matches!(p_rep_q4.weight, WeightQuantization::RepackedQ4K8 { .. }));
+        assert!(matches!(
+            p_rep_q4.weight,
+            WeightQuantization::RepackedQ4K8 { .. }
+        ));
 
         let p_q6_src = make_packed_test_proj(
             "talker.blk.0.ffn_up.weight",
@@ -8626,7 +8624,10 @@ mod tests {
         )?;
         let mut p_rep_q6 = p_q6_src.clone();
         p_rep_q6.repack_q6_k_if_aligned();
-        assert!(matches!(p_rep_q6.weight, WeightQuantization::RepackedQ6K8 { .. }));
+        assert!(matches!(
+            p_rep_q6.weight,
+            WeightQuantization::RepackedQ6K8 { .. }
+        ));
 
         let cases: [(&str, &LinearProjection, &LinearProjection); 6] = [
             ("q8_odd_biased", &p_q8_odd, &p_q8_odd),
@@ -8672,15 +8673,20 @@ mod tests {
                 // leading partial strip (`abs_row % 8 != 0`), multi-strip `*_strips_into_band`,
                 // tail tokens, and trailing `< 8` rows.
                 let mut unaligned_out = vec![0.0_f32; batch * proj.out_dim];
-                assert!(super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-                    proj,
-                    &inputs,
-                    batch,
-                    &[3, proj.out_dim - 3],
-                    &mut unaligned_out,
-                ));
+                assert!(
+                    super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                        proj,
+                        &inputs,
+                        batch,
+                        &[3, proj.out_dim - 3],
+                        &mut unaligned_out,
+                    )
+                );
                 assert_eq!(
-                    unaligned_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    unaligned_out
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .collect::<Vec<_>>(),
                     ref_bits,
                     "{label} unaligned start_row=3 batch={batch}"
                 );
@@ -8700,69 +8706,84 @@ mod tests {
 
         let mut bad_q8 = p_q8_odd;
         if let WeightQuantization::Packed { bytes, .. } = &mut bad_q8.weight {
-            let off = (10 * q8_blocks + 1) * bonsai_windows_process::quant_kernels::Q8_0_BLOCK_BYTES;
+            let off =
+                (10 * q8_blocks + 1) * bonsai_windows_process::quant_kernels::Q8_0_BLOCK_BYTES;
             bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
         }
-        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-            &bad_q8,
-            &inputs_nf,
-            batch_nf,
-            &[out_odd],
-            &mut out_odd_nf,
-        ));
+        assert!(
+            !super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                &bad_q8,
+                &inputs_nf,
+                batch_nf,
+                &[out_odd],
+                &mut out_odd_nf,
+            )
+        );
 
         let mut bad_q6 = p_q6_odd;
         if let WeightQuantization::Packed { bytes, .. } = &mut bad_q6.weight {
-            let off =
-                (11 * qk_blocks + 1) * bonsai_windows_process::quant_kernels::Q6_K_BLOCK_BYTES + 208;
+            let off = (11 * qk_blocks + 1)
+                * bonsai_windows_process::quant_kernels::Q6_K_BLOCK_BYTES
+                + 208;
             bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
         }
-        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-            &bad_q6,
-            &inputs_nf,
-            batch_nf,
-            &[out_odd],
-            &mut out_odd_nf,
-        ));
+        assert!(
+            !super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                &bad_q6,
+                &inputs_nf,
+                batch_nf,
+                &[out_odd],
+                &mut out_odd_nf,
+            )
+        );
 
         let mut bad_rep_q8 = p_rep_q8;
         if let WeightQuantization::RepackedQ8_0_8 { bytes } = &mut bad_rep_q8.weight {
-            let off = q8_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES + 4;
+            let off =
+                q8_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES + 4;
             bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
         }
-        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-            &bad_rep_q8,
-            &inputs_nf,
-            batch_nf,
-            &[out_rep],
-            &mut out_rep_nf,
-        ));
+        assert!(
+            !super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                &bad_rep_q8,
+                &inputs_nf,
+                batch_nf,
+                &[out_rep],
+                &mut out_rep_nf,
+            )
+        );
 
         let mut bad_rep_q4 = p_rep_q4;
         if let WeightQuantization::RepackedQ4K8 { bytes } = &mut bad_rep_q4.weight {
-            let off = qk_blocks * bonsai_windows_process::quant_kernels::Q4_K_REPACK8_BLOCK_BYTES + 6;
+            let off =
+                qk_blocks * bonsai_windows_process::quant_kernels::Q4_K_REPACK8_BLOCK_BYTES + 6;
             bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
         }
-        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-            &bad_rep_q4,
-            &inputs_nf,
-            batch_nf,
-            &[out_rep],
-            &mut out_rep_nf,
-        ));
+        assert!(
+            !super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                &bad_rep_q4,
+                &inputs_nf,
+                batch_nf,
+                &[out_rep],
+                &mut out_rep_nf,
+            )
+        );
 
         let mut bad_rep_q6 = p_rep_q6;
         if let WeightQuantization::RepackedQ6K8 { bytes } = &mut bad_rep_q6.weight {
-            let off = qk_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q6_K_8_BLOCK_BYTES + 6;
+            let off =
+                qk_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q6_K_8_BLOCK_BYTES + 6;
             bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
         }
-        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
-            &bad_rep_q6,
-            &inputs_nf,
-            batch_nf,
-            &[out_rep],
-            &mut out_rep_nf,
-        ));
+        assert!(
+            !super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                &bad_rep_q6,
+                &inputs_nf,
+                batch_nf,
+                &[out_rep],
+                &mut out_rep_nf,
+            )
+        );
 
         Ok(())
     }
