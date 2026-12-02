@@ -139,18 +139,26 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         );
 
         let request_path = scratch.join("seal.json");
-        fs::write(
-            &request_path,
-            serde_json::to_vec(&json!({
-                "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
-                "credentialFreeSelectionReviewed": true,
-                "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
-                "files": [
-                    {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
-                    {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
-                ]
-            }))?,
-        )?;
+        let seal_request = json!({
+            "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
+            "credentialFreeSelectionReviewed": true,
+            "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
+            "files": [
+                {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
+                {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
+            ]
+        }).to_string();
+        let ambiguous =
+            seal_request.replace(r#""result":"no-go""#, r#""result":"go","result":"no-go""#);
+        assert_ne!(ambiguous, seal_request);
+        fs::write(&request_path, ambiguous)?;
+        let rejected = run("evidence-archive", "--request", request_path.as_os_str())?;
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8(rejected.stderr)?.contains("Invalid JSON command request"));
+        assert!(!archive.exists());
+
+        fs::write(&request_path, seal_request)?;
         let receipt = read_receipt(run(
             "evidence-archive",
             "--request",

@@ -66,6 +66,12 @@ struct Manifest {
     files: Vec<Entry>,
 }
 
+fn file_objects(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|files| files.iter().all(Value::is_object))
+}
+
 fn contains_local_path_text(text: &str) -> bool {
     let bytes = text.as_bytes();
     for (index, _) in bytes.iter().enumerate() {
@@ -256,7 +262,11 @@ fn read_manifest(
     if sha256(&bytes) != digest {
         return Err("Evidence manifest differs from its independently retained identity.".into());
     }
-    let manifest = serde_json::from_slice(&bytes).map_err(|_| "Invalid evidence manifest.")?;
+    let value = crate::strict_json::decode(&bytes).map_err(|_| "Invalid evidence manifest.")?;
+    if !value.is_object() || !file_objects(&value["files"]) {
+        return Err("Evidence manifest and file entries must be objects.".into());
+    }
+    let manifest = serde_json::from_value(value).map_err(|_| "Invalid evidence manifest.")?;
     Ok((
         bytes,
         manifest,
@@ -464,6 +474,9 @@ fn receipt(digest: &str, manifest: &Manifest) -> crate::Result<Value> {
 pub fn run(request: Value) -> crate::Result<Value> {
     if !cfg!(windows) {
         return Err("Evidence archival requires Windows file and ancestor guards.".into());
+    }
+    if request["operation"] == "seal" && !file_objects(&request["files"]) {
+        return Err("Evidence selection requires an array of file objects.".into());
     }
     match serde_json::from_value(request).map_err(|error| crate::cli::bounded_json_error(&error))? {
         Request::Seal {
@@ -700,6 +713,29 @@ mod tests {
         assert!(run(request.clone()).is_err());
         fs::write(root.join("archive/empty.log"), []).map_err(|error| error.to_string())?;
         assert!(run(json!({"operation":"verify","directory":root.join("archive"),"manifestSha256":"0".repeat(64)})).is_err());
+
+        let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+        let duplicate = text.replace(r#""result":"no-go""#, r#""result":"go","result":"no-go""#);
+        assert_ne!(duplicate, text);
+        let mut positional: Value =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let first_file = &positional["files"][0];
+        positional["files"][0] = json!([
+            first_file["path"],
+            first_file["bytes"],
+            first_file["sha256"]
+        ]);
+        for changed in [duplicate, positional.to_string()] {
+            fs::write(&manifest, &changed).map_err(|error| error.to_string())?;
+            assert!(
+                run(json!({
+                    "operation":"verify", "directory":archive,
+                    "manifestSha256":sha256(changed.as_bytes())
+                }))
+                .is_err()
+            );
+        }
+
         bytes.push(b' ');
         fs::write(manifest, bytes).map_err(|error| error.to_string())?;
         assert!(run(request).is_err());

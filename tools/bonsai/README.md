@@ -841,8 +841,10 @@ scoring. A `seal` request supplies existing `sourceDirectory`, fresh
 `outputDirectory` (its parent must exist), `credentialFreeSelectionReviewed: true`,
 an `identities` object containing the exact source/build/device/run/artifact and
 review references, and `files`: explicit `{path, bytes, sha256}` records from the
-reviewed capture selection. Relative paths use `/`; no recursive source discovery
-occurs. Keep failed/no-go receipts in the selection. Model/adapters, credentials,
+reviewed capture selection. Requests and retained manifests reject duplicate JSON
+fields, including nested identities, and require named file record fields.
+Relative paths use `/`; no recursive source discovery occurs. Keep failed/no-go
+receipts in the selection. Model/adapters, credentials,
 conversations and executable payloads are excluded; the caller still reviews file
 contents, because filename checks cannot establish that arbitrary text is public.
 

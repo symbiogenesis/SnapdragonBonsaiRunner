@@ -101,7 +101,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     ) {
         return json_request_with(arguments, 1024 * 1024, crate::strict_json::decode);
     }
-    if command == "creative-review" {
+    if matches!(command, "creative-review" | "evidence-archive") {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
     let maximum = match command {
