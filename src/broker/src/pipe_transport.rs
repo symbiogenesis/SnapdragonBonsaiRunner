@@ -478,7 +478,6 @@ type ActiveRx = (u32, mpsc::Sender<io::Result<Vec<u8>>>, Arc<StreamRxStatus>);
 
 struct RxState {
     active: Option<ActiveRx>,
-    closed: bool,
     failed: bool,
 }
 
@@ -486,7 +485,6 @@ impl RxState {
     const fn new() -> Self {
         Self {
             active: None,
-            closed: false,
             failed: false,
         }
     }
@@ -653,8 +651,8 @@ impl PipeBackend {
     /// Waits for handshake acknowledgement (`SB2OKAY1`) and `KIND_SERVER_READY` before `deadline`.
     ///
     /// # Errors
-    /// Returns [`BackendError::Deadline`] on timeout or [`BackendError::Io`] if the pipe closes
-    /// or fails before readiness arrives.
+    /// Returns [`BackendError::Deadline`] on timeout or [`BackendError::Io`] if the pipe has
+    /// closed or failed.
     pub async fn wait_server_ready(&self, deadline: Instant) -> Result<(), BackendError> {
         let deadline = RequestDeadline::from(deadline);
         deadline.ensure(BackendError::Deadline)?;
@@ -701,7 +699,7 @@ impl BackendConnector for PipeBackend {
         let rx_status = Arc::new(StreamRxStatus::new());
         {
             let mut rx = lock_unpoisoned(&self.rx_state);
-            if rx.closed || rx.failed || rx.active.is_some() {
+            if rx.failed || rx.active.is_some() {
                 return Err(BackendError::Io);
             }
             rx.active = Some((stream_id, chunk_tx, Arc::clone(&rx_status)));
@@ -1273,28 +1271,8 @@ fn run_reader<R: Read>(
     tx.writer_ready.notify_one();
     loop {
         let header = match read_header(&mut reader) {
-            Ok(HeaderRead::CleanEof) => {
-                let mut rx = lock_unpoisoned(rx_state);
-                rx.closed = true;
-                if let Some((_, sender, status)) = rx.active.take() {
-                    status
-                        .terminal_error
-                        .store(RX_ERR_FAILED, Ordering::Release);
-                    let _ = sender.try_send(Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "broker-pipe failed",
-                    )));
-                }
-                drop(rx);
-                if *ready_tx.borrow() == ReadyState::Pending {
-                    let _ = ready_tx.send(ReadyState::Failed);
-                }
-                lock_unpoisoned(&tx.state).fail_and_drain(pool);
-                tx.writer_ready.notify_one();
-                break;
-            }
             Ok(HeaderRead::Frame(header)) => header,
-            Err(_) => {
+            Ok(HeaderRead::CleanEof) | Err(_) => {
                 fail_transport(tx, rx_state, ready_tx, pool);
                 break;
             }
@@ -2414,6 +2392,23 @@ mod tests {
     }
 
     #[test]
+    fn clean_eof_after_ready_revokes_pipe_readiness() -> io::Result<()> {
+        run_async(async {
+            let (backend, _reader, writer) = ready_memory_backend().await?;
+            let receiver_done = Arc::clone(&lock_unpoisoned(&backend.closer.threads).rx_done);
+            drop(writer);
+            assert!(receiver_done.wait_exited(Duration::from_secs(2)));
+            assert_eq!(
+                backend
+                    .wait_server_ready(Instant::now() + Duration::from_secs(1))
+                    .await,
+                Err(BackendError::Io),
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn thread_completion_wait_exited_times_out_cleanly_and_wakes_on_exit_guard_drop() {
         let completion = ThreadCompletion::new();
         assert!(!completion.wait_exited(Duration::from_millis(1)));
@@ -2523,7 +2518,7 @@ mod tests {
         }
         impl Read for DelayedEofReader {
             fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-                // Wait until TxCloser::drop closes the writer while `rx.closed` is still false.
+                // Wait for TxCloser::drop to close the writer before reporting EOF.
                 let _ = self.tx_dropped.recv_timeout(Duration::from_secs(2));
                 std::thread::sleep(Duration::from_millis(20));
                 self.rx_exited.store(true, Ordering::Release);
@@ -2544,7 +2539,7 @@ mod tests {
         drop(backend);
         assert!(
             rx_exited.load(Ordering::Acquire),
-            "TxCloser::drop must wait for rx_done and join rx_handle even when rx.closed was false"
+            "TxCloser::drop must wait for rx_done and join a receiver that has not seen EOF"
         );
         Ok(())
     }
