@@ -125,9 +125,15 @@ impl DiffJobCacheKey {
 
 pub(super) struct BranchComparison {
     pub(super) job: BranchDiffJob,
-    pub(super) target: ComparisonAcceptanceTarget,
+    target: ComparisonAcceptanceTarget,
+    target_revision: ComparisonTargetRevision,
     announced_ready: bool,
     cached_preview: Option<(DiffJobCacheKey, egui::text::LayoutJob, bool)>,
+}
+
+enum ComparisonTargetRevision {
+    Draft(u64),
+    History(Vec<client::Message>),
 }
 
 impl BranchComparison {
@@ -137,6 +143,31 @@ impl BranchComparison {
 
     pub(super) const fn generation(&self) -> u64 {
         self.job.generation()
+    }
+
+    fn target_is_current(
+        &self,
+        conversation: u64,
+        input_revision: u64,
+        committed: &[client::Message],
+    ) -> bool {
+        match (self.target, &self.target_revision) {
+            (
+                ComparisonAcceptanceTarget::ActiveDraft { conversation_id },
+                ComparisonTargetRevision::Draft(revision),
+            ) => conversation_id == conversation && *revision == input_revision,
+            (
+                ComparisonAcceptanceTarget::NewBranchDraft {
+                    source_conversation,
+                    history_prefix,
+                },
+                ComparisonTargetRevision::History(prefix),
+            ) => {
+                source_conversation == conversation
+                    && committed.get(..history_prefix) == Some(prefix.as_slice())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -435,6 +466,18 @@ impl State {
         target: ComparisonAcceptanceTarget,
         ctx: Option<&egui::Context>,
     ) -> bool {
+        let target_revision = match target {
+            ComparisonAcceptanceTarget::ActiveDraft { .. } => {
+                ComparisonTargetRevision::Draft(self.input_revision)
+            }
+            ComparisonAcceptanceTarget::NewBranchDraft { history_prefix, .. } => {
+                let Some(prefix) = self.committed.get(..history_prefix) else {
+                    return false;
+                };
+                // Committed payloads are immutable and shared with the snapshot.
+                ComparisonTargetRevision::History(prefix.to_vec())
+            }
+        };
         self.cancel_branch_comparison();
         self.branch_diff_generation = self.branch_diff_generation.wrapping_add(1);
         let generation = self.branch_diff_generation;
@@ -448,6 +491,7 @@ impl State {
                 self.branch_comparison = Some(BranchComparison {
                     job,
                     target,
+                    target_revision,
                     announced_ready: false,
                     cached_preview: None,
                 });
@@ -567,6 +611,11 @@ impl State {
         };
         if comparison.job.generation() != acceptance.generation
             || comparison.target != acceptance.target
+            || !comparison.target_is_current(
+                self.active_conversation,
+                self.input_revision,
+                &self.committed,
+            )
         {
             return false;
         }
@@ -587,9 +636,6 @@ impl State {
 
         match acceptance.target {
             ComparisonAcceptanceTarget::ActiveDraft { conversation_id } => {
-                if self.active_conversation != conversation_id {
-                    return false;
-                }
                 self.input = chosen_text;
                 self.input_revision = self.input_revision.wrapping_add(1);
                 self.place_composer_cursor(self.input.chars().count());
@@ -599,13 +645,8 @@ impl State {
                 self.focus_composer = true;
                 true
             }
-            ComparisonAcceptanceTarget::NewBranchDraft {
-                source_conversation,
-                history_prefix,
-            } => {
-                if self.active_conversation != source_conversation
-                    || !self.branch_history(history_prefix, "Compared")
-                {
+            ComparisonAcceptanceTarget::NewBranchDraft { history_prefix, .. } => {
+                if !self.branch_history(history_prefix, "Compared") {
                     return false;
                 }
                 self.input = chosen_text;
@@ -809,8 +850,11 @@ impl State {
         let mut accepted: Option<AcceptComparisonReplacement> = None;
         let generation = comparison.generation();
         let can_accept_branch_workspace = self.model.workspace_available();
-        let active_conversation = self.active_conversation;
-        let committed_len = self.committed.len();
+        let target_is_current = comparison.target_is_current(
+            self.active_conversation,
+            self.input_revision,
+            &self.committed,
+        );
         let BranchComparison {
             job,
             target,
@@ -896,23 +940,22 @@ impl State {
                             });
                         ui.add_space(12.0);
                         let (left_label, right_label, can_accept) = match target {
-                            ComparisonAcceptanceTarget::ActiveDraft { conversation_id } => (
+                            ComparisonAcceptanceTarget::ActiveDraft { .. } => (
                                 "Use left in draft",
                                 "Use right in draft",
-                                active_conversation == conversation_id,
+                                target_is_current,
                             ),
-                            ComparisonAcceptanceTarget::NewBranchDraft {
-                                source_conversation,
-                                history_prefix,
-                            } => (
+                            ComparisonAcceptanceTarget::NewBranchDraft { history_prefix, .. } => (
                                 "Branch with left draft",
                                 "Branch with right draft",
-                                active_conversation == source_conversation
+                                target_is_current
                                     && can_accept_branch_workspace
-                                    && history_prefix <= committed_len
                                     && history_prefix.is_multiple_of(2),
                             ),
                         };
+                        if !target_is_current {
+                            ui.label("The draft or branch changed. Open a new comparison to use either text.");
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add_enabled(can_accept, egui::Button::new(left_label))

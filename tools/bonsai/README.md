@@ -841,8 +841,10 @@ scoring. A `seal` request supplies existing `sourceDirectory`, fresh
 `outputDirectory` (its parent must exist), `credentialFreeSelectionReviewed: true`,
 an `identities` object containing the exact source/build/device/run/artifact and
 review references, and `files`: explicit `{path, bytes, sha256}` records from the
-reviewed capture selection. Relative paths use `/`; no recursive source discovery
-occurs. Keep failed/no-go receipts in the selection. Model/adapters, credentials,
+reviewed capture selection. Requests and retained manifests reject duplicate JSON
+fields, including nested identities, and require named file record fields.
+Relative paths use `/`; no recursive source discovery occurs. Keep failed/no-go
+receipts in the selection. Model/adapters, credentials,
 conversations and executable payloads are excluded; the caller still reviews file
 contents, because filename checks cannot establish that arbitrary text is public.
 
@@ -875,8 +877,10 @@ The model-free packaged CLI rehearsal uses
 `cargo test --locked -p bonsai-tools --test integration cli::evidence_archive_roundtrips_through_packaged_cli -- --exact`.
 It seals a synthetic rejected runtime-promotion packet and moves the source
 capture before restore. The packaged scorer reproduces the original verdict
-and input identities from the retrieved files. A same-length report mutation
-in the retrieved copy is rejected by both the scorer and a second restore.
+and input identities from the retrieved files using the independent manifest
+digest. Removing the original manifest's UTF-8 BOM changes its digest and
+causes a pinned score to reject. A same-length report mutation in the retrieved
+copy is rejected by both the scorer and a second restore.
 Apply the [focused local check limits](../../docs/validation.md#focused-local-checks).
 
 ```text

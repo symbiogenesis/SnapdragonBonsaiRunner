@@ -370,12 +370,7 @@ impl Transcript {
         if !history
             .iter()
             .zip(&previous[removed..])
-            .all(|(left, right)| {
-                left.role == right.role
-                    && left.content == right.content
-                    && left.reasoning_content == right.reasoning_content
-                    && left.images == right.images
-            })
+            .all(|(left, right)| left == right)
         {
             return;
         }

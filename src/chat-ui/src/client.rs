@@ -580,7 +580,7 @@ fn images_empty(images: &Arc<[Arc<str>]>) -> bool {
     images.is_empty()
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Eq, PartialEq, Serialize)]
 pub(crate) struct Message {
     pub(crate) role: &'static str,
     // Completed payloads are immutable. Pending requests, UI notifications and

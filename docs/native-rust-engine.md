@@ -294,6 +294,7 @@ independent production acceptance packet.
 
 ```powershell
 $revision = '<full Runner revision recorded for the historical candidate>'
+$independentlyRetainedEvidenceDigest = '<lowercase SHA-256 of the original manifest>'
 $plan = & $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
     operation = 'plan'; runnerRevision = $revision; nativeRowWorkers = 1
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
@@ -301,6 +302,7 @@ $plan.policy.requiredGates
 & $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
     operation = 'file-score'; runnerRevision = $revision; nativeRowWorkers = 1
     evidencePath = 'D:\Evidence\promotion.json'
+    evidenceSha256 = $independentlyRetainedEvidenceDigest
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
 # Review the four-worker candidate independently; its evidence cannot qualify one worker.
 & $env:BONSAI_TOOLS_PATH runtime-promotion --json (@{
@@ -334,8 +336,11 @@ so a retained score identifies the candidate and the work still pending. Filter
 `gates` by `status` to review pending or rejected requirements; a successful command
 with either status still leaves `promotionReady: false`.
 File scores also retain `evidenceManifest.bytes` and `evidenceManifest.sha256`
-over the exact input file bytes before parsing. This digest differs from the
-canonical JSON `policySha256`. Completed gate records include the verified
+over the exact input file bytes before parsing. Supply `evidenceSha256` from
+the independently retained manifest identity to require the original bytes.
+A UTF-8 BOM counts in the byte length and digest. Parsing accepts it and
+rejects duplicate JSON keys. The input-file digest differs from the canonical
+JSON `policySha256`. Completed gate records include the verified
 relative `reportFile` and service `harness.packageFile` for archive retrieval;
 pending attachments expose no unverified retrieval path, report digest, execution,
 runtime or reviewer provenance. Their review note remains visible. Archive the original

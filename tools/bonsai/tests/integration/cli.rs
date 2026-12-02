@@ -115,14 +115,16 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
                 "gitRef": "refs/heads/main", "runId": "1", "runAttempt": 1, "architecture": "ARM64",
                 "deviceModel": "synthetic", "selfHosted": false}
         }]);
-        let evidence_bytes = serde_json::to_vec(&evidence)?;
+        let mut evidence_bytes = b"\xef\xbb\xbf".to_vec();
+        serde_json::to_writer(&mut evidence_bytes, &evidence)?;
         let evidence_digest = hex::encode(Sha256::digest(&evidence_bytes));
         let score = |directory: &std::path::Path| {
             run_json(
                 "runtime-promotion",
                 &json!({
                     "operation": "file-score", "runnerRevision": revision,
-                    "evidencePath": directory.join("promotion.json")
+                    "evidencePath": directory.join("promotion.json"),
+                    "evidenceSha256": evidence_digest
                 }),
             )
         };
@@ -139,18 +141,26 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         );
 
         let request_path = scratch.join("seal.json");
-        fs::write(
-            &request_path,
-            serde_json::to_vec(&json!({
-                "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
-                "credentialFreeSelectionReviewed": true,
-                "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
-                "files": [
-                    {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
-                    {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
-                ]
-            }))?,
-        )?;
+        let seal_request = json!({
+            "operation": "seal", "sourceDirectory": source, "outputDirectory": archive,
+            "credentialFreeSelectionReviewed": true,
+            "identities": {"result": "no-go", "repositoryRevision": revision, "fixture": "runtime-promotion"},
+            "files": [
+                {"path": "promotion.json", "bytes": evidence_bytes.len(), "sha256": evidence_digest},
+                {"path": report_path, "bytes": no_go.len(), "sha256": report_digest}
+            ]
+        }).to_string();
+        let ambiguous =
+            seal_request.replace(r#""result":"no-go""#, r#""result":"go","result":"no-go""#);
+        assert_ne!(ambiguous, seal_request);
+        fs::write(&request_path, ambiguous)?;
+        let rejected = run("evidence-archive", "--request", request_path.as_os_str())?;
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8(rejected.stderr)?.contains("Invalid JSON command request"));
+        assert!(!archive.exists());
+
+        fs::write(&request_path, seal_request)?;
         let receipt = read_receipt(run(
             "evidence-archive",
             "--request",
@@ -176,6 +186,15 @@ fn evidence_archive_roundtrips_through_packaged_cli() -> Result<(), Box<dyn std:
         assert_eq!(fs::read(restored.join(report_path))?, no_go);
         assert_eq!(fs::read(restored.join("evidence-manifest.json"))?, manifest);
         assert_eq!(read_receipt(score(&restored)?)?, original_score);
+
+        fs::write(restored.join("promotion.json"), &evidence_bytes[3..])?;
+        let rejected_manifest = score(&restored)?;
+        assert!(!rejected_manifest.status.success());
+        assert!(rejected_manifest.stdout.is_empty());
+        assert!(
+            String::from_utf8(rejected_manifest.stderr)?.contains("independently retained SHA-256")
+        );
+        fs::write(restored.join("promotion.json"), &evidence_bytes)?;
 
         fs::write(restored.join(report_path), b"{\"passed\":true }\r\n")?;
         let rejected_score = score(&restored)?;

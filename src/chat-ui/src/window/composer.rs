@@ -274,11 +274,14 @@ impl State {
                 egui::Key::Enter,
             )))
             .show(ui);
-        let mutated = buffer.was_mutated() || output.response.changed();
-        if buffer.finish(&mut output) {
+        let mutated = buffer.was_mutated();
+        let rejected = buffer.finish(&mut output);
+        if rejected {
             self.set_status(draft_buffer::LIMIT_MESSAGE, true);
-        } else if mutated {
+        }
+        if mutated || (!rejected && output.response.changed()) {
             self.input_revision = self.input_revision.wrapping_add(1);
+            self.touch_conversation(self.active_conversation);
         }
         output
     }
@@ -309,9 +312,6 @@ impl State {
         mut output: egui::text_edit::TextEditOutput,
     ) -> (egui::Response, Option<egui::Rect>) {
         let response = output.response.response.accessible_name("Message");
-        if response.changed() {
-            self.touch_conversation(self.active_conversation);
-        }
         self.composer_id = Some(response.id);
         let pending_cursor = self.pending_cursor.take();
         let cursor = pending_cursor.or(output.cursor_range);
