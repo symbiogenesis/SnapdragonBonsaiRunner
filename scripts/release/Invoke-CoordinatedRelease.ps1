@@ -17,22 +17,14 @@ $PSNativeCommandUseErrorActionPreference = $false
 $runnerRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPath
 if (-not $PrismRoot) { $PrismRoot = Join-Path $runnerRoot '../prism-inference' }
 $resolvedPrismRoot = (Resolve-Path -LiteralPath $PrismRoot).ProviderPath
-$releaseArguments = @('coordinated-release', '--runner', $runnerRoot, '--prism', $resolvedPrismRoot, '--operation', $Operation)
-if ($AbandonReservation -and ($Publish -or $PublishPrismOnly -or $RefreshRunnerSource -or $PSBoundParameters.ContainsKey('ReusePrismFrom'))) {
-    throw 'Use AbandonReservation separately after reviewing the interrupted operation.'
-}
-if ($Publish -and $RefreshRunnerSource) { throw 'Preview the refreshed Runner source before publishing.' }
-if ($PublishPrismOnly -and ($Publish -or $RefreshRunnerSource -or $PSBoundParameters.ContainsKey('ReusePrismFrom'))) {
-    throw 'Use PublishPrismOnly separately from Publish, RefreshRunnerSource, and ReusePrismFrom.'
-}
-if ($PSBoundParameters.ContainsKey('ReusePrismFrom')) {
-    if ($Publish -or $RefreshRunnerSource) { throw 'ReusePrismFrom is for a new operation preview.' }
-    $releaseArguments += @('--reuse-prism-from', $ReusePrismFrom)
-}
-if ($Publish) { $releaseArguments += '--publish' }
-if ($PublishPrismOnly) { $releaseArguments += '--publish-prism-only' }
-if ($RefreshRunnerSource) { $releaseArguments += '--refresh-runner-source' }
-if ($AbandonReservation) { $releaseArguments += '--abandon-reservation' }
+$releaseArguments = [Collections.Generic.List[string]]@(
+    'coordinated-release', '--runner', $runnerRoot, '--prism', $resolvedPrismRoot, '--operation', $Operation
+)
+if ($PSBoundParameters.ContainsKey('ReusePrismFrom')) { $releaseArguments.AddRange([string[]]@('--reuse-prism-from', $ReusePrismFrom)) }
+if ($Publish) { $releaseArguments.Add('--publish') }
+if ($PublishPrismOnly) { $releaseArguments.Add('--publish-prism-only') }
+if ($RefreshRunnerSource) { $releaseArguments.Add('--refresh-runner-source') }
+if ($AbandonReservation) { $releaseArguments.Add('--abandon-reservation') }
 
 Push-Location -LiteralPath $runnerRoot
 $previousPushPwshPath = $env:BONSAI_PUSH_PWSH_PATH

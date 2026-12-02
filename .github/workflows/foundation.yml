@@ -510,13 +510,13 @@ jobs:
           persist-credentials: false
       - name: Use the source-bound maintenance CLI
         uses: $/.github/actions/use-bonsai-tools
-      - name: Release script syntax, adapter, notice, asset and publication controls
+      - name: Release PowerShell syntax checks
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & (Join-Path $env:GITHUB_WORKSPACE 'scripts/release/Test-ReleasePrimitives.ps1')
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools/ci/check_powershell_syntax.ps1')
       - name: Verify Qwen reference ARM64 runtime and planned server switches
         shell: pwsh
         run: |

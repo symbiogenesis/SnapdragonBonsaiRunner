@@ -1256,7 +1256,8 @@ assets and source tags. No release command runs merely by importing an adapter.
 contributor invocation without it bootstraps the pinned workspace command through
 Cargo. This fallback belongs to source tooling; device qualification launchers
 continue to require prebuilt source-bound helpers. The release identity check in
-`Release-Policy.ps1` remains a pre-Rust fan-out guard.
+`bonsai-ci release-validate` validates workspace version, tag, checkout and
+remote release collisions after CI bootstrap.
 
 `release-package` owns hosted five-lane receipt intake, portable bundle assembly,
 release manifests/checksums and model-free executable smoke. The smoke command

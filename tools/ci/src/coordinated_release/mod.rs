@@ -1,7 +1,7 @@
 //! Owner-operated publication of Prism crates followed by the Windows Runner release.
 
 mod github;
-mod manifests;
+pub(in crate::command) mod manifests;
 pub(super) mod promotion;
 mod registry_audit;
 mod runner_source;
@@ -713,23 +713,59 @@ fn deploy(
     ))
 }
 
+fn conflict_message(first: &str, second: &str) -> String {
+    match (first, second) {
+        ("--abandon-reservation", _) | (_, "--abandon-reservation") => {
+            "Use -AbandonReservation separately after reviewing the interrupted operation.".into()
+        }
+        ("--publish-prism-only", _) | (_, "--publish-prism-only") => {
+            "Use -PublishPrismOnly separately from -Publish, -RefreshRunnerSource, and -ReusePrismFrom."
+                .into()
+        }
+        ("--publish", "--refresh-runner-source") | ("--refresh-runner-source", "--publish") => {
+            "Preview the refreshed Runner source before publishing.".into()
+        }
+        ("--reuse-prism-from", _) | (_, "--reuse-prism-from") => {
+            "ReusePrismFrom is for a new operation preview.".into()
+        }
+        _ => USAGE.into(),
+    }
+}
+
 pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let mut cursor = ArgCursor::new(arguments, USAGE);
     cursor.skip_command()?;
     let runner = canonical_path(cursor.expect_path("--runner")?.to_path_buf())?;
     let prism = canonical_path(cursor.expect_path("--prism")?.to_path_buf())?;
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
-    let (action, reuse) = match cursor.next_flag()? {
-        action @ (None
-        | Some(
+    let mut action: Option<&str> = None;
+    let mut reuse: Option<String> = None;
+    while let Some(flag) = cursor.next_flag()? {
+        match flag {
             "--publish"
             | "--publish-prism-only"
             | "--refresh-runner-source"
-            | "--abandon-reservation",
-        )) => (action, None),
-        Some("--reuse-prism-from") => (None, Some(cursor.next_str()?.to_ascii_lowercase())),
-        Some(_) => return Err(USAGE.into()),
-    };
+            | "--abandon-reservation" => {
+                if let Some(previous) = action {
+                    return Err(conflict_message(previous, flag));
+                }
+                if reuse.is_some() {
+                    return Err(conflict_message("--reuse-prism-from", flag));
+                }
+                action = Some(flag);
+            }
+            "--reuse-prism-from" => {
+                if let Some(previous) = action {
+                    return Err(conflict_message(previous, flag));
+                }
+                if reuse.is_some() {
+                    return Err(USAGE.into());
+                }
+                reuse = Some(cursor.next_str()?.to_ascii_lowercase());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
     cursor.finish()?;
     if !is_valid_operation_name(&name)
         || reuse

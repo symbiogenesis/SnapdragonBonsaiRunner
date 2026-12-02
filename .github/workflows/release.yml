@@ -64,28 +64,14 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/release/Release-Policy.ps1')
-          $manifest = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'Cargo.toml') -Raw
-          $identity = Resolve-ReleaseIdentity -ManifestText $manifest -Tag $env:RELEASE_TAG
-          $env:RELEASE_TAG = $identity.Tag
-          Write-Host "Resolved release $($identity.Tag) from workspace version $($identity.Version)."
-          "tag=$($identity.Tag)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
-          $description = Join-Path $env:GITHUB_WORKSPACE 'README.md'
-          if (-not (Test-Path -LiteralPath $description -PathType Leaf)) { throw 'Reviewed README must be committed before dispatch.' }
-          $head = (git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim()
-          if ($head -cne $env:GITHUB_SHA) { throw 'Checkout differs from the dispatched source.' }
-          $releases = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
-          if ($releases -ccontains $env:RELEASE_TAG) { throw 'A draft or published release already exists for this tag.' }
-          $tags = @(git -C $env:GITHUB_WORKSPACE tag --list $env:RELEASE_TAG)
-          if ($tags.Count -gt 0) {
-            $target = (git -C $env:GITHUB_WORKSPACE rev-parse "$env:RELEASE_TAG^{commit}").Trim()
-            if ($target -cne $env:GITHUB_SHA) { throw 'Existing release tag points to different source.' }
-          }
+          $tagArguments = @(if ($env:RELEASE_TAG) { '--tag', $env:RELEASE_TAG })
+          $identity = & $env:BONSAI_CI_PATH release-validate --root $env:GITHUB_WORKSPACE @tagArguments --expected-revision $env:GITHUB_SHA --check-remote | ConvertFrom-Json
+          Write-Host "Resolved release $($identity.tag) from workspace version $($identity.version)."
   build:
     needs: validate
     name: Build production / ${{ matrix.lane }}
@@ -150,7 +136,7 @@ jobs:
               Revision = $env:GITHUB_SHA
             }
             $env:BONSAI_TOOLS_PATH = Join-Path $package 'bonsai-tools.exe'
-            & (Join-Path $env:GITHUB_WORKSPACE '.github/release/Collect-Notices.ps1') -RepositoryRoot $env:GITHUB_WORKSPACE -OutputPath (Join-Path $directory 'THIRD-PARTY-NOTICES.txt')
+            & $env:BONSAI_TOOLS_PATH release-package --json (@{ operation = 'collect-notices'; repositoryRoot = $env:GITHUB_WORKSPACE; outputPath = (Join-Path $directory 'THIRD-PARTY-NOTICES.txt') } | ConvertTo-Json -Compress)
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -185,7 +171,16 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          & (Join-Path $env:GITHUB_WORKSPACE '.github/release/Package-Release.ps1') -RepositoryRoot $env:GITHUB_WORKSPACE -InputDirectory (Join-Path $env:RUNNER_TEMP 'release-inputs') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'release-assets') -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'release-evidence') -Tag $env:RELEASE_TAG -SourceRevision $env:GITHUB_SHA
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & $env:BONSAI_TOOLS_PATH release-package --json (@{
+            operation = 'package'; repositoryRoot = $env:GITHUB_WORKSPACE
+            inputDirectory = (Join-Path $env:RUNNER_TEMP 'release-inputs')
+            outputDirectory = (Join-Path $env:RUNNER_TEMP 'release-assets')
+            evidenceDirectory = (Join-Path $env:RUNNER_TEMP 'release-evidence')
+            tag = $env:RELEASE_TAG; sourceRevision = $env:GITHUB_SHA
+          } | ConvertTo-Json -Compress)
       - name: Retain portable executable smoke evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,7 +228,15 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          $release = & (Join-Path $env:GITHUB_WORKSPACE '.github/release/Publish-Release.ps1') -RepositoryRoot $env:GITHUB_WORKSPACE -AssetDirectory (Join-Path $env:RUNNER_TEMP 'release-assets') -Tag $env:RELEASE_TAG -SourceRevision $env:GITHUB_SHA -Prerelease ($env:RELEASE_PRERELEASE -ceq 'true')
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $release = (@{
+            operation = 'publish'; repositoryRoot = $env:GITHUB_WORKSPACE
+            assetDirectory = (Join-Path $env:RUNNER_TEMP 'release-assets')
+            repository = $env:GITHUB_REPOSITORY; tag = $env:RELEASE_TAG
+            sourceRevision = $env:GITHUB_SHA; prerelease = ($env:RELEASE_PRERELEASE -ceq 'true')
+          } | ConvertTo-Json -Compress | & $env:BONSAI_TOOLS_PATH release-tool --request - | ConvertFrom-Json)
           @(
             "## Published $env:RELEASE_TAG"
             "[Download the Windows ARM64 executable]($release)"

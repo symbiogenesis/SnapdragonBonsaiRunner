@@ -71,10 +71,11 @@ owns formatting, Clippy, documentation and tests. Release's five build-only lane
 link with the same non-incremental production `[profile.release]` codegen;
 packaging and publication reuse the same-run maintenance tools.
 `build (maintenance)` collects third-party notices using its freshly built
-`bonsai-tools.exe`. `Foundation`'s `release-integration` verifies
-`Test-ReleasePrimitives.ps1` and the pinned Qwen reference runtime's server plan
-against the same-run CLI bundle. `Release` retains package validation and smoke
-checks as independent obligations.
+`bonsai-tools.exe`. `Foundation`'s `release-integration` verifies PowerShell
+syntax and the pinned Qwen reference runtime's server plan against the same-run
+CLI bundle; `checked-tools` owns the Rust release, cleanup, notice, asset and
+process controls. `Release` retains package validation and smoke checks as
+independent obligations.
 
 Hexagon runs its layout and ranking controls alongside one policy-tool producer.
 Both native builders consume that run's revision/digest-verified CLI. Policy tests,

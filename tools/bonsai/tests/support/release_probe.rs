@@ -20,6 +20,19 @@ fn main() -> ExitCode {
             format!("stderr-head{}stderr-tail", "y".repeat(12000)),
             23,
         ),
+        "echo-args" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            let Ok(encoded) = serde_json::to_string(&args) else {
+                return ExitCode::FAILURE;
+            };
+            (encoded, String::new(), 0)
+        }
+        "env-probe" => (
+            std::env::var("BONSAI_RELEASE_ENV_PROBE").unwrap_or_default(),
+            String::new(),
+            0,
+        ),
+        "exit-7" => (String::new(), String::new(), 7),
         _ => (String::new(), "Unknown probe mode".into(), 1),
     };
     if std::io::stdout()

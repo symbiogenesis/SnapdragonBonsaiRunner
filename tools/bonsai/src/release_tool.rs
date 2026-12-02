@@ -112,3 +112,30 @@ pub fn run(value: &Value) -> Result<Value> {
         _ => Err("Unknown release-tool operation.".into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_path_admission_rejects_relative_wrong_kind_missing_and_allows_missing_output()
+    -> Result<()> {
+        let scratch = std::env::temp_dir().join(format!(
+            "SwiftBonsai-ReleasePath-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        let file = scratch.join("fixture.txt");
+        fs::write(&file, b"fixture").map_err(|error| error.to_string())?;
+
+        assert!(resolve(Path::new("relative-release-path"), true, false).is_err());
+        assert!(resolve(&file, true, false).is_err());
+        assert!(resolve(&scratch.join("missing"), true, false).is_err());
+        let allowed = resolve(&scratch.join("new-output"), true, true)?;
+        assert!(allowed.ends_with("new-output"));
+
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_dir(&scratch);
+        Ok(())
+    }
+}

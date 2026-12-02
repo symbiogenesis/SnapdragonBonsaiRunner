@@ -101,7 +101,7 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn version_numbers(version: &str) -> Result<[u64; 3], String> {
+pub(in crate::command) fn version_numbers(version: &str) -> Result<[u64; 3], String> {
     let parse = |number: &str| {
         number
             .parse::<u64>()
@@ -127,8 +127,8 @@ fn next_patch(version: &str) -> Result<String, String> {
     Ok(format!("{major}.{minor}.{patch}"))
 }
 
-fn validate_runner_version(version: &str) -> Result<(), String> {
-    // Match Resolve-ReleaseIdentity in scripts/release/Release-Policy.ps1.
+pub(in crate::command) fn validate_runner_version(version: &str) -> Result<(), String> {
+    // Shared with release-validate so Runner application version bounds have one source of truth.
     let [major, minor, patch] = version_numbers(version)?;
     if major > u64::from(u8::MAX) || minor > u64::from(u8::MAX) || patch > u64::from(u16::MAX) {
         return Err(format!(

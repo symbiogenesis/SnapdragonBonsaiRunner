@@ -197,7 +197,6 @@
         "config/daisyrose-lora.lock.json",
         "config/profiles/**",
         "scripts/release/**",
-        ".github/release/**",
         "scripts/Build-WindowsExecutable.ps1",
         ".github/workflows/release.yml"
       ]
