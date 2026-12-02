@@ -649,10 +649,16 @@ historical answers retain their original identities and cannot qualify new sourc
 
 #### R3 restore and cache-hit controls
 
-The compiled Prism release lock binds the source of the fixtures below.
-Record the focused compiled verdict, complete-model comparison and any required
-resource evidence for each selected path. Keep adapter identity and scale with
-the fixture or request. Use the same numerical boundary on the fresh control.
+The [Prism release lock](../config/prism-inference.lock.json) binds the source
+of the fixtures below. In the owning compiled lane, select
+`-p prism-inference --lib` for split-and-resume and folded suffix,
+`-p prism-inference --test swift` for reasoning edits and tool history,
+`-p prism-inference --test graph` for tiled prefill and sampled suffix, and
+`-p bonsai-hexagon-native --lib` for the fake guarded queue. Verify each named
+test ran. Record the compiled verdict, complete-model comparison and any
+required resource evidence for each selected path. Keep adapter identity and
+scale with the fixture or request and use the same numerical boundary on the
+fresh control.
 
 | Path | Independent control |
 | --- | --- |
