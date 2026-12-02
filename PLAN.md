@@ -123,7 +123,9 @@ commands and evidence required to close them.
   Complete native Bonsai 2.5 model, state, resource, quality and device acceptance.
 - [ ] Qualify the single-executable builder from a checkout and on a clean
   Windows ARM64 installation: double-click launch, visible native startup errors,
-  stored/deflated package compatibility, malformed compression and expansion limits.
+  stored/deflated package compatibility, malformed compression and expansion limits
+  on the released executable. The local manifest-boundary control passed for
+  both ZIP methods. [Package checks](docs/completion-log.md#2026-12-02)
   Qualify direct publication of a verified bundle extraction stage, final-path
   verification, launcher-prefix identity on cache reuse, concurrent extraction,
   competing publication to one output file and tampered-version rejection.
@@ -365,8 +367,8 @@ commands and evidence required to close them.
   matches, prefix-boundary matches, query changes and cached source coordinates.
   Cover Find/sidebar query synchronization, Unicode, long and title-only
   results, Clear/Close, focus and preserved local Find edits/navigation across
-  live changes. Include the `#50` streaming Markdown prefix in owning compiled
-  checks and actual-model use.
+  live changes. Verify the `#50` streaming Markdown prefix and paragraph dispatch
+  across the minimum and adaptive delays in owning checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -376,17 +378,14 @@ commands and evidence required to close them.
   [native editing contract](docs/ui-architecture.md#candidate-native-improvements).
   Cover block comparisons and changed-span replacement, equal-block and Unicode
   boundaries, empty replacements, exact context estimation, bounded retained
-  undo bytes, atomic oversized-edit rollback, IME composition, selection/cursor
-  restoration and complete undo/redo recovery. Attribute draft edit work and
-  measure keystroke-to-frame latency with matched power.
-- [ ] Qualify bounded native comparison of alternate replies/drafts using the
-  [similar reference](docs/research-register.md#native-application-and-writing-references)
-  (`bonsai-chat` `window/branch_diff.rs` now implements `diff_unicode_spans`,
-  cancellable off-thread `BranchDiffJob`, immutable `BranchDiffSource`, and
-  explicit `accept_comparison_replacement` in source; pending hosted CI and
-  interactive desktop review). Keep Unicode-aware diff work cancellable and
-  off the event loop; preserve immutable branch identities and require explicit
-  acceptance of any replacement.
+  undo bytes, atomic oversized-edit rollback at the scratch limit, IME composition,
+  selection/cursor restoration and undo/redo recovery, including Undo with Paste
+  in the same input frame.
+  Attribute draft edit work and measure keystroke-to-frame latency with matched power.
+- [ ] Qualify [native branch comparison](docs/ui-architecture.md#candidate-native-improvements)
+  in owning CI and interactive desktop use. Exercise cancellation during Unicode
+  comparison and source verification, immutable branch identities, stale results
+  and explicit replacement of the selected draft.
 
 ### Isolation, transport and recovery
 
@@ -715,8 +714,8 @@ commands and evidence required to close them.
   [Recursive Self-Aggregation (RSA)](docs/research-register.md#decoding-samplers-and-test-time-scaling)
   (iterative multi-draft synthesis for open-ended prose/planning) alongside current 3-stage
   [Extra effort](docs/inference-defaults.md#experimental-extra-effort-mode).
-  Use the [paired timed-schedule checks](docs/daily-use-review.md#paired-objective-checks-for-extra-effort)
-  to compare objective fixes and regressions with the independent human review.
+  Compare [paired word counts and timed schedules](docs/daily-use-review.md#paired-objective-checks-for-extra-effort)
+  on the captured writing tasks alongside independent human review.
 - [ ] Qualify Q8/Q4 speech and thread choices, punctuation/live read-aloud,
   sampling/accent/reference changes and boundary smoothing. Distinguish retained
   PCM continuity from audible continuity under [speech measurement](docs/performance-expectations.md).
@@ -872,8 +871,8 @@ derivation and held-out evidence.
 - [ ] **W2 — Prepare a native evaluator that separates weight and kernel effects.**
   Use the [prepared offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
   to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
-  Add active-compatible Prism multi-rank research loading for the same edited
-  GGUF with dense and sparse execution, then compare original-dense,
+  Reuse the pinned verified dense multi-rank loader. Add a research selection for
+  coefficient-sparse A execution on the same edited GGUF, then compare original-dense,
   edited-dense and edited-sparse at identical scale/settings. Bind the exact
   build, final factors and execution profile. Reuse native completion supervision;
   enforce aggregate budgets, arm order/cache policy, power eligibility, scoring
@@ -1193,8 +1192,9 @@ schedule calibration after native daily-use acceptance.
   owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
   outcomes and source-bound useful-answer latency/resources.
 - [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
-  the current paired creative scorer's compiled exact-answer hash, capture
-  denominator and ambiguous-record rejection controls.
+  the compiled paired creative scorer across the four writing prompts and the
+  timed companion. Verify prompt and answer identities, applicable checks,
+  denominators and ambiguous-record rejection against independent captures.
   For additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
   truncated, reasoning-only and infrastructure-failure controls. Report fixed
   planned/completed/scored denominators and missing outcomes, and distinguish
@@ -1511,8 +1511,9 @@ backend's existing acceptance sequence govern when to run them.
 ## Adreno Vulkan
 
 - [ ] Qualify Runner's explicit Vulkan launch profile against the pinned worker
-  on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion and batched
-  graph readiness. Qualify the source-bound `vulkan-serving-access-v1` prebuilt
+  on X1-85 and X2-90. Verify F16 KV admission, CPU-option exclusion, fixed
+  sampler capabilities and effective batched-graph placement. Qualify the
+  source-bound `vulkan-serving-access-v1` prebuilt
   workflow and verify ICD access, mitigation and teardown under both desktop
   PSEC and direct headless launch policies on each family before model loading.
   Retain losing outcomes.

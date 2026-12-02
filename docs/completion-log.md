@@ -5,6 +5,41 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- **Native chat.** Fixed the streaming Markdown panic when a paragraph break
+  arrives after the minimum delay but before the adaptive delay. Draft replacement
+  now checks the scratch space for both undo records before mutating text. A
+  paste delivered in the same input frame as Undo starts a new undo branch.
+  The comparison worker verifies both source texts before offering a branch
+  replacement. [Native editing and comparison](ui-architecture.md#candidate-native-improvements)
+- **Broker readiness.** Explicit Vulkan and composite launches reject a worker
+  reporting effective CPU placement. Vulkan also rejects advertised per-request
+  sampling controls that the pinned executor cannot serve. [Adreno](adreno.md)
+- **Portable bundles.** Bundle creation writes the lowercase digest of the
+  verified manifest, including when the caller supplied uppercase hex. The
+  Windows ARM64 fixture accepted a 32 KiB manifest through inspection,
+  extraction and installation verification for both stored and deflated entries.
+  Both formats rejected one additional expanded byte before creating an
+  installation. [Package format](chat-packages.md#bundle-a-package-into-one-executable)
+- **Q1/U5.** The paired scorer checks the word ranges for Scene, Continuity,
+  Revision and Practical ideation. The timed companion keeps its schedule check.
+  Receipts identify the scorer source, applicable checks and captured prompt
+  hashes when supplied. All five prompt hashes matched the published text.
+  [Writing packet](daily-use-review.md#paired-objective-checks-for-extra-effort)
+
+The local offline Windows ARM64 Release selection at `dfd3d7f4` passed two of
+14 planned regressions. The broker's explicit Vulkan/composite readiness case
+and the stored/deflated manifest-boundary case passed. The next bundle roundtrip
+recompiled dependencies and `bonsai-tools` under a fresh temporary directory.
+Its deadline stopped the owned process tree before the test produced output.
+Eleven cases were skipped. The supervisor executable matched its v0.3.28
+producer and cache receipt after an initial check against the candidate's
+different source tree stopped before invoking Cargo. The original clock covered
+both admission steps. Total time was 320.21 seconds against a 345-second
+estimate and 390-second allowance. AC was connected at 99% at all observed
+endpoints. Energy Saver was unknown at initial intake and off at each attempted
+case endpoint and final cleanup. Scratch was removed. The full UI and scoring
+regressions, device acceptance and independent human reviews remain open.
+
 - **R1 package identity.** The installed v0.3.28 GUI launcher and broker matched
   their build digests in the cached release manifest for Runner
   `e60c851b25ed96e35df7213a7d807e04dbc12fca`. Both contained the complete
