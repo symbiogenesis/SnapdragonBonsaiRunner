@@ -217,6 +217,12 @@ pub(crate) enum Attachment {
 }
 
 impl Attachment {
+    pub(crate) fn from_committed_images(images: &Arc<[Arc<str>]>) -> Option<Self> {
+        (!images.is_empty()).then(|| Self::CommittedImages {
+            images: Arc::clone(images),
+        })
+    }
+
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Text { name, .. } | Self::Image { name, .. } | Self::Video { name, .. } => name,

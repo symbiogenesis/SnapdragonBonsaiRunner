@@ -1,6 +1,7 @@
 //! Bind visible messages to exact committed positions before allowing iteration.
 use super::{Message, Role, Transcript};
 use crate::{
+    attachment_import::Attachment,
     client,
     window::iteration::{IterationTarget, MessageOptions},
 };
@@ -53,13 +54,17 @@ impl Message {
         {
             return false;
         }
-        if self.role == Role::User && !self.attachments.is_empty() {
-            let (expected_text, expected_images) =
-                crate::attachment_import::format_user_turn(&self.body, &self.attachments);
-            expected_text == message.content.as_ref()
-                && expected_images.as_ref() == message.images.as_ref()
-        } else {
-            message.images.is_empty() && self.body.as_str() == message.content.as_ref()
+        match (self.role, self.attachments.as_slice()) {
+            (Role::User, [Attachment::CommittedImages { images }]) => {
+                self.body.as_str() == message.content.as_ref() && images == &message.images
+            }
+            (Role::User, attachments) if !attachments.is_empty() => {
+                let (expected_text, expected_images) =
+                    crate::attachment_import::format_user_turn(&self.body, attachments);
+                expected_text == message.content.as_ref()
+                    && expected_images.as_ref() == message.images.as_ref()
+            }
+            _ => message.images.is_empty() && self.body.as_str() == message.content.as_ref(),
         }
     }
 
@@ -419,7 +424,10 @@ impl Transcript {
             } else {
                 Role::Assistant
             };
-            transcript.push(role, message.content.to_string());
+            let attachments = Attachment::from_committed_images(&message.images)
+                .into_iter()
+                .collect();
+            transcript.push_with_attachments(role, message.content.to_string(), attachments);
             if let Some(visible) = transcript.messages.last_mut() {
                 visible.history_index = Some(index);
                 visible.pending = false;
