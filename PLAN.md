@@ -112,6 +112,7 @@ commands and evidence required to close them.
   run without creating replacement publications. Cover same-run recovery from
   partial drafts and ambiguous API responses, verify exact completed releases
   without writes and reject changed source, tag, metadata or asset identities.
+  Exercise a missing or retargeted tag and an advancing `main` before asset upload.
   See the [release recovery contract](docs/releases.md#runner-publication-gates).
 - [ ] **R1 — Qualify the current Runner release with its pinned Prism bundle.**
   Verify the full-lock digest check in the next
@@ -158,8 +159,9 @@ commands and evidence required to close them.
   requests, compression, server-directed backoff and manual checks. Verify
   concurrent responses preserve an active server cooldown, metadata retries honor a
   peer's recorded cooldown and both cache locks share the same wait allowance.
-  Cover paginated numeric/prerelease selection, incomplete/no-release/network failures, changed
-  publication and tampered staging/original bytes. Verify compact Settings with
+  Cover paginated numeric/prerelease selection, incomplete/no-release/network failures,
+  changed publication with cached manifest and checksum validators, and tampered
+  staging/original bytes. Verify compact Settings with
   one action per update state, background download and a nonmodal restart nudge
   that preserves typing and generation. Qualify one shared confirmation only after
   initiating restart, cancellation without approval, Later and the Settings badge,
@@ -303,6 +305,7 @@ commands and evidence required to close them.
   branches and explicit Reload model without automatic resend.
   Exercise exact multimodal regeneration after the visible prompt is evicted,
   including image-only and video-keyframe inputs, vision gating and Stop recovery.
+  Cover reconstructed branch prompt cards and their committed image bindings.
 - [ ] Qualify composer context estimates/rings and pending states through draft,
   reasoning, branch and recovery changes; preserve Extra effort first-pass scope,
   reply settings, Start fresh and authoritative broker rejection.
@@ -376,8 +379,8 @@ commands and evidence required to close them.
   Cover Find/sidebar query synchronization, Unicode, long and title-only
   results, Clear/Close, focus and preserved local Find edits/navigation across
   live changes. Verify the `#50` streaming Markdown prefix and paragraph dispatch
-  across the minimum and adaptive delays, including a split CRLF, in owning checks
-  and actual-model use.
+  across the minimum and adaptive delays, including split CRLF and blank lines
+  containing spaces or tabs, in owning checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
   license notices, clean-machine prerequisites, installation, upgrades and rollback.
 
@@ -495,9 +498,9 @@ commands and evidence required to close them.
   before artifact expiry and rehearse digest-verified retrieval without the
   original runner. Follow [evidence retention](docs/validation.md#evidence-retention)
   and retain independent reviews and losing/no-go outcomes. Qualify the packaged
-  rejection replay, ambiguous archive input rejection and scorer/restore tamper
-  controls in owning CI. Use the original evaluator and authentic packet for the
-  independent offline handoff.
+  rejection replay, ambiguous archive input, slash-form UNC path rejection and
+  scorer/restore tamper controls in owning CI. Use the original evaluator and
+  authentic packet for the independent offline handoff.
 
 ## Runtime and correctness
 
@@ -1060,6 +1063,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   and replay retained comparisons with the schema-2 scalar auditor. Qualify the
   compiled tolerance, sealed producer toolchain and independent pins for exact
   report and toolchain bytes, then independently replay a complete real packet.
+  Cover duplicate and unknown fields in the replay request.
   Authenticate any selected GDN writer's own source inputs under
   [authoring intake](docs/adapter-authoring-intake.md).
 - [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit

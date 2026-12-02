@@ -5,6 +5,14 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Foundation verifies that current DaisyRose candidates retain the same-run Runner helper with an unconditional upload.
+- Release publication rechecks the exact tag and reviewed remote `main` before draft creation, asset upload and publication.
+- Update discovery authenticates cached manifest and checksum bytes against the current asset digests before reuse or replacement.
+- Rebuilt native branch cards retain committed image and video-keyframe attachments and preserve their history bindings.
+- Streamed Markdown applies the paragraph dispatch floor to completed blank lines containing spaces or tabs.
+- Public reference replay rejects duplicate and unknown request fields so misspelled digest pins cannot pass silently.
+- Bonsai 2.5 calibration plans require named object fields throughout their source, case, capture and sequence records.
+- Evidence archive admission and error redaction cover forward-slash and mixed-slash UNC paths.
 - Regenerating an evicted multimodal prompt reuses its exact formatted text and ordered images, including video keyframes and image-only turns.
 - Broker startup uses one readiness deadline across memory recovery attempts.
 - Broker model readiness rejects duplicate `data` fields, including equivalent escaped names.
