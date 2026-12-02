@@ -88,8 +88,9 @@ complete streams have four-token caps. Select the case with both optional
 workloads false and stage the
 [locked PQ2 weights](../config/bonsai-2-5-27b.lock.json) and
 [Prism runtime](../config/prism-inference.lock.json) for that exact source.
-`acceptance.json` records each started owner's endpoints in `ownerPower` and
-retains an unknown after-observation if its verified cleanup was interrupted.
+`acceptance.json` records each started owner's endpoints in `ownerPower`.
+It retains the after-observation when a returned listener probe is rejected.
+An interrupted or unavailable observation stays unknown.
 Review `acceptance.json` and `host.json` from
 `native-model-acceptance-<run_id>-<attempt>` against the hosted package receipt.
 On failure, review any separately retained sanitized diagnostics in

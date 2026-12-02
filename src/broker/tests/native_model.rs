@@ -129,8 +129,12 @@ fn cleanup_observation(
     };
     // LaunchedService::run returns success only after confirming the owned Job
     // empty. Only a refused connection verifies release of the frontend listener.
-    let refusal = listener_probe.expect_err("Owner listener still accepts connections.");
-    assert_eq!(refusal.kind(), io::ErrorKind::ConnectionRefused);
+    assert!(
+        listener_probe
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused),
+        "Owner listener release requires connection refusal. Observed {listener_probe:?}."
+    );
     json!({"exit":exit, "completedOperations":report.completed,
         "failedOperations":report.failed, "peakInFlight":report.peak_in_flight,
         "backendResources":backend_resource_observation(report.backend_resources),
@@ -518,13 +522,11 @@ async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let stopped_report = timeout(STOP_WAIT, running).await.unwrap().unwrap().unwrap();
-    let cleanup = cleanup_observation(
-        &stopped_report,
-        RunExit::Shutdown,
-        TcpStream::connect(("127.0.0.1", port)).await,
-    );
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][INITIAL]);
-    report["initialCleanup"] = cleanup;
+    save_acceptance_report(evidence, report);
+    report["initialCleanup"] =
+        cleanup_observation(&stopped_report, RunExit::Shutdown, listener_probe);
     save_acceptance_report(evidence, report);
 
     report["stalledConsumerWorkload"] = skipped_workload();
@@ -552,13 +554,11 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     save_acceptance_report(evidence, report);
     drop(client);
     let abandoned_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
-    let cleanup = cleanup_observation(
-        &abandoned_report,
-        RunExit::AdmissionClosed,
-        TcpStream::connect(("127.0.0.1", port)).await,
-    );
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][ABANDONED]);
-    report["abandonmentCleanup"] = cleanup;
+    save_acceptance_report(evidence, report);
+    report["abandonmentCleanup"] =
+        cleanup_observation(&abandoned_report, RunExit::AdmissionClosed, listener_probe);
     save_acceptance_report(evidence, report);
 
     // Fresh ownership after a cancelled generation must work without replay.
@@ -582,13 +582,11 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let completed_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
-    let cleanup = cleanup_observation(
-        &completed_report,
-        RunExit::Shutdown,
-        TcpStream::connect(("127.0.0.1", port)).await,
-    );
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][FRESH]);
-    report["freshOwnerCleanup"] = cleanup;
+    save_acceptance_report(evidence, report);
+    report["freshOwnerCleanup"] =
+        cleanup_observation(&completed_report, RunExit::Shutdown, listener_probe);
     save_acceptance_report(evidence, report);
 }
 
@@ -654,15 +652,13 @@ async fn daisyrose_service(
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let stopped = timeout(STOP_WAIT, running).await.unwrap().unwrap().unwrap();
-    report["cleanup"] = cleanup_observation(
-        &stopped,
-        RunExit::Shutdown,
-        TcpStream::connect(("127.0.0.1", port)).await,
-    );
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
+    power::finish(report);
+    save_acceptance_report(evidence, report);
+    report["cleanup"] = cleanup_observation(&stopped, RunExit::Shutdown, listener_probe);
     report["phase"] = json!("completed");
     report["allRequestedWorkloadsPassed"] = json!(true);
     report["passed"] = json!(true);
-    power::finish(report);
     save_acceptance_report(evidence, report);
 }
 
