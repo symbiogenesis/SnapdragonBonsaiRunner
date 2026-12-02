@@ -804,8 +804,9 @@ A verified exact-input executable cache avoids repeated bootstrap compilation an
 Rust setup. Its receipt binds source, toolchain, runner image/OS, build overrides,
 Cargo-home configuration and the native ARM64 executable digest; it never supplies
 test or acceptance results. Changed inputs use the incremental target fallback and
-build again. Invalid receipts or executable bytes fail before selection. The shared
-toolchain action skips duplicate cache extraction/installation only for the same
+build again. Invalid receipts or executable bytes fail before selection. The host
+key distinguishes one multiline override from multiple separate overrides. The
+shared toolchain action skips duplicate cache extraction/installation only for the same
 request already verified in that job, and rechecks compiler, sysroot and components
 on every invocation. Only the coordinator's own bootstrap build disables LLVM
 optimization and uses 256 code generation units to reduce cold startup work.

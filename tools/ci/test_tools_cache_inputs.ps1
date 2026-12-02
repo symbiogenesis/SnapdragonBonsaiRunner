@@ -300,6 +300,13 @@ $cases=[ordered]@{
     foreach ($variable in @('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTC_BOOTSTRAP','CARGO_INCREMENTAL','CARGO_BUILD_RUSTFLAGS','CARGO_PROFILE_RELEASE_LTO','CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{$variable='changed'}}); Assert-Ci ($values[0] -cne $values[1]) $variable }
     foreach ($filename in @('config','config.toml')) { $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{};$filename="[build]`njobs = 2`n"},@{environment=@{};$filename="[build]`njobs = 4`n"}); Assert-CiEqual @($values | Sort-Object -Unique).Count 3 }
  }
+ multiline_override_cannot_alias_separate_build_settings={
+    $values=Invoke-ToolsEnvironmentFixture @(
+        @{environment=@{CARGO_BUILD_RUSTFLAGS="first`nCARGO_INCREMENTAL=0"}},
+        @{environment=@{CARGO_BUILD_RUSTFLAGS='first';CARGO_INCREMENTAL='0'}}
+    )
+    Assert-Ci ($values[0] -cne $values[1]) 'Distinct build environments shared a cache identity.'
+ }
  mixed_case_names_have_same_build_identity={
     foreach ($pair in @(@('RUSTFLAGS','RustFlags'),@('CARGO_PROFILE_RELEASE_LTO','Cargo_Profile_Release_Lto'))) {
         # Hash literals reject case variants even on Linux. The transition must

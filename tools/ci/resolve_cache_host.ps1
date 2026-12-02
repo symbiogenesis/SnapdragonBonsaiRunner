@@ -27,8 +27,10 @@ foreach ($name in @('config', 'config.toml')) {
     }
     $buildInputs += "cargo-home-$name=$digest"
 }
+# Environment values may contain newlines. NUL cannot appear in an environment
+# entry or a configuration digest, so record boundaries remain unambiguous.
 $environmentId = [Convert]::ToHexString(
-    [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($buildInputs -join "`n")))
+    [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($buildInputs -join [char]0)))
 ).ToLowerInvariant()
 "${Prefix}_CACHE_HOST=$env:ImageOS-$env:ImageVersion-$([Environment]::OSVersion.Version)-$environmentId" >> $env:GITHUB_ENV
 "${Prefix}_SOURCE_ID=$SourceId" >> $env:GITHUB_ENV
