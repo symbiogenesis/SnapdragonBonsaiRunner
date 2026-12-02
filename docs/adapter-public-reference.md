@@ -98,8 +98,8 @@ qualification allowance:
 
 ```powershell
 cargo test --offline -p bonsai-tools --lib native_reference::
-cargo test --offline -p bonsai-tools --test native_reference_fixtures public_pack::
-cargo test --offline -p bonsai-tools --test native_reference_fixtures public_audit::
+cargo test --offline -p bonsai-tools --test integration native_reference::public_pack_
+cargo test --offline -p bonsai-tools --test integration native_reference::public_audit_
 ```
 
 The compatibility fixtures create finite synthetic inputs and call native policy;

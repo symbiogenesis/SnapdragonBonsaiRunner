@@ -1,5 +1,4 @@
 //! Model-free native reference, row-parallel, public-pack, and replay fixture tests.
-#![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1940,16 +1939,19 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
 
 #[test]
 fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
+    // The cases only mutate their own evidence or checkout inputs. Restore each
+    // mutation before the next case so every replay verifies the same sealed fixture.
+    let f = PublicReplayFixture::new("sealed")?;
+    let binding = f.save_sealed_source()?;
+    let bundle = f.evidence.join("replay-source");
+
     // 1. Sealed source succeeds even when checkout bytes differ
     {
-        let f = PublicReplayFixture::new("sealed-ok")?;
-        let binding = f.save_sealed_source()?;
-        fs::write(
-            f.source
-                .join("tools/native-reference/public_pack_formats.ps1"),
-            b"changed reviewer checkout",
-        )
-        .map_err(|e| e.to_string())?;
+        let checkout = f
+            .source
+            .join("tools/native-reference/public_pack_formats.ps1");
+        let original = fs::read(&checkout).map_err(|e| e.to_string())?;
+        fs::write(&checkout, b"changed reviewer checkout").map_err(|e| e.to_string())?;
         let res = f.replay(
             |r| {
                 for (k, v) in binding.as_object().ok_or("binding")? {
@@ -1961,16 +1963,17 @@ fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
         )?;
         assert_eq!(res["retainedReplaySourceVerified"], true);
         assert_eq!(res["producerAuthenticated"], false);
+        fs::write(&checkout, original).map_err(|e| e.to_string())?;
     }
 
     // 2. Sealed source losing result preserves verdict
     {
-        let f = PublicReplayFixture::new("sealed-losing")?;
-        let binding = f.save_sealed_source()?;
-        let mut losing = vec![0_u8; 24_576];
+        let vector = f.evidence.join("ssm-00.f32le");
+        let original = fs::read(&vector).map_err(|e| e.to_string())?;
+        let mut losing = original.clone();
         losing[..4].copy_from_slice(&1.0_f32.to_le_bytes());
         let losing_sha = sha256_bytes(&losing)?;
-        fs::write(f.evidence.join("ssm-00.f32le"), &losing).map_err(|e| e.to_string())?;
+        fs::write(&vector, &losing).map_err(|e| e.to_string())?;
         let res = f.replay(
             |r| {
                 for (k, v) in binding.as_object().ok_or("binding")? {
@@ -1987,13 +1990,11 @@ fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
         )?;
         assert_eq!(res["retainedReplaySourceVerified"], true);
         assert_eq!(res["all48PublicAComparisonPassed"], false);
+        fs::write(&vector, original).map_err(|e| e.to_string())?;
     }
 
     // 3. Sealed source rejects missing/extra/changed/wrong-type/unbound entries
     {
-        let f = PublicReplayFixture::new("sealed-entries")?;
-        let binding = f.save_sealed_source()?;
-        let bundle = f.evidence.join("replay-source");
         let target = bundle.join("tools/native-reference/public_pack_reference.ps1");
         let orig = fs::read(&target).map_err(|e| e.to_string())?;
         for mode in [
@@ -2039,7 +2040,7 @@ fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
             };
             assert!(attempt.is_err(), "{mode}");
             if let Some(p) = extra {
-                let _ = fs::remove_file(p);
+                fs::remove_file(p).map_err(|e| e.to_string())?;
             }
             if target.is_dir() {
                 fs::remove_dir(&target).map_err(|e| e.to_string())?;
@@ -2050,9 +2051,6 @@ fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
 
     // 4. Sealed source rejects manifest tampering and approved-lock substitution
     {
-        let f = PublicReplayFixture::new("sealed-manifest")?;
-        let binding = f.save_sealed_source()?;
-        let bundle = f.evidence.join("replay-source");
         let manifest_path = bundle.join("source-manifest.json");
         let orig_manifest = fs::read(&manifest_path).map_err(|e| e.to_string())?;
         for mode in [
@@ -2131,9 +2129,6 @@ fn public_audit_sealed_source_replay_and_tamper_controls() -> Result<()> {
 
     // 5. Sealed source rejects recipe substitution despite consistent report/manifest
     {
-        let f = PublicReplayFixture::new("sealed-recipe")?;
-        let binding = f.save_sealed_source()?;
-        let bundle = f.evidence.join("replay-source");
         let pin_rel = "tools/native-reference/public-authoring-pins.json";
         let pin_path = bundle.join(pin_rel);
         let manifest_path = bundle.join("source-manifest.json");

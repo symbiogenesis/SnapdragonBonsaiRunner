@@ -8,6 +8,8 @@ mod credentials;
 #[cfg(all(windows, target_arch = "aarch64"))]
 #[path = "integration/maintenance.rs"]
 mod maintenance;
+#[path = "integration/native_reference.rs"]
+mod native_reference;
 #[cfg(windows)]
 #[path = "integration/provisioning.rs"]
 mod provisioning;
