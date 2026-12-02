@@ -770,7 +770,8 @@ bonsai-ci rust-check --root $PWD --package bonsai-chat --test-kind bin --test-ta
 ```
 
 Execution requires expanded absolute external `--target` and new `--evidence`
-directories that do not overlap. Both `rust-check` and `native-regressions`
+directories that do not overlap. Place both outside every Git checkout, including
+the primary checkout when checking a linked worktree. Both `rust-check` and `native-regressions`
 set `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` to their selected target
 directory, so inherited Cargo settings cannot redirect intermediate artifacts.
 The target path cannot contain Cargo build-directory template braces.

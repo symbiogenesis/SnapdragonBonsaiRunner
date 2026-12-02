@@ -5,6 +5,38 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- **Native chat.** Branch comparison now checks cancellation inside long Unicode
+  spans and during source verification. Acceptance requires the captured draft
+  revision or committed history prefix. Later appends preserve an intact prefix.
+  A successful Undo or Redo still records the draft revision and recovery change
+  when a subsequent paste in the same frame exceeds the edit limit.
+  [Native editing and comparison](ui-architecture.md#candidate-native-improvements)
+- **Portable delivery.** Bundle creation and extraction check cancellation
+  between bounded payload reads and writes and before publication or activation.
+  Cache pruning checks the package directory's delete access before touching
+  its contents, preserving the complete cache of a running bundle.
+  [Bundle format](chat-packages.md#bundle-a-package-into-one-executable)
+- **Evidence replay.** Archive intake rejects duplicate JSON fields and
+  positional file entries. Historical runtime-promotion replay can require an
+  independently pinned manifest SHA-256 and hashes the original bytes, including
+  any UTF-8 BOM. [Archive and replay commands](../tools/bonsai/README.md)
+- **Native tools.** Request-timing start receipts now require zero work across
+  all 12 phases and unset generation outcomes. Model-free probe output is read
+  through a byte limit after Job teardown, with a control for a stream exactly
+  at the cap and one byte over it.
+  [Source request attribution](validation.md#bounded-source-request-attribution)
+
+The offline Windows ARM64 `bonsai-ci rust-check` workload at `5bad3183`
+selected five `bonsai-tools` library regressions for bundle pruning and copy
+cancellation, timing receipt intake, archive ambiguity and promotion replay.
+The prebuilt supervisor matched the v0.3.28 producer and receipt. It rejected
+the selected Cargo target inside the primary checkout, exited 1 before Cargo
+started and produced no test receipt or standard output. All five cases were
+skipped. Total time was 0.70 seconds against a 240-second estimate and 300-second
+allowance. AC was connected at 99% at every endpoint. Energy Saver was unknown
+initially and off at both group endpoints and the final aggregate observation.
+Scratch was removed. Compiled, device and independent replay verdicts remain open.
+
 - **Native chat.** Fixed the streaming Markdown panic when a paragraph break
   arrives after the minimum delay but before the adaptive delay. Draft replacement
   now checks the scratch space for both undo records before mutating text. A

@@ -129,6 +129,8 @@ commands and evidence required to close them.
   Qualify direct publication of a verified bundle extraction stage, final-path
   verification, launcher-prefix identity on cache reuse, concurrent extraction,
   competing publication to one output file and tampered-version rejection.
+  Verify cancellation during payload copying and cleanup of the unpublished
+  stage in the released builder and launcher.
   Measure cold bundle launch to first frame on X1.
   Verify no separately installed VC runtime or TTS inference DLL is required.
 - [ ] **D1 — Qualify portable setup, repair and updates.** Cover fresh/custom data folders,
@@ -164,8 +166,9 @@ commands and evidence required to close them.
   deferred replacement on close without reopening, explicit replacement/restart,
   close during download or generation, renamed executables, original options,
   read-only targets, sharing exhaustion, restart failure, data preservation and
-  rollback; source and preview
-  launches must stay silent. See [update behavior](docs/releases.md#update-and-remove).
+  rollback. Verify that obsolete cache pruning preserves the entire cache of a
+  concurrently running bundle. Source and preview launches must stay silent.
+  See [update behavior](docs/releases.md#update-and-remove).
 
 ## Application and daily service
 
@@ -380,12 +383,14 @@ commands and evidence required to close them.
   boundaries, empty replacements, exact context estimation, bounded retained
   undo bytes, atomic oversized-edit rollback at the scratch limit, IME composition,
   selection/cursor restoration and undo/redo recovery, including Undo with Paste
-  in the same input frame.
+  in the same input frame and preservation of successful Undo or Redo when a
+  later paste in that frame exceeds the limit.
   Attribute draft edit work and measure keystroke-to-frame latency with matched power.
 - [ ] Qualify [native branch comparison](docs/ui-architecture.md#candidate-native-improvements)
-  in owning CI and interactive desktop use. Exercise cancellation during Unicode
-  comparison and source verification, immutable branch identities, stale results
-  and explicit replacement of the selected draft.
+  in owning CI and interactive desktop use. Exercise cancellation inside long
+  Unicode spans and source verification. Verify that composer edits and changed
+  history prefixes disable acceptance, append-only history retains its valid
+  prefix, and replacement requires an explicit action.
 
 ### Isolation, transport and recovery
 
@@ -476,16 +481,18 @@ commands and evidence required to close them.
   scorers, rehearse retrieval and replay for the
   [inventoried consumers](docs/validation.md#historical-scorer-replay) with the
   producing revision and exact retained evaluator. Verify a complete real packet
-  and rejection of changed inputs. Qualify the scorer's exact parsed-byte
-  digest binding and BOM-bearing admission with the original packet. Preserve
-  the current-source X1/X2 comparison and its independent replay controls.
+  and rejection of changed inputs. Qualify the scorers' exact parsed-byte digest
+  binding and BOM-bearing admission with the original packet, including the
+  independent runtime-promotion manifest pin. Preserve the current-source X1/X2
+  comparison and its independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
   original runner. Follow [evidence retention](docs/validation.md#evidence-retention)
   and retain independent reviews and losing/no-go outcomes. Qualify the packaged
-  rejection replay and scorer/restore tamper controls in owning CI. Use the
-  original evaluator and authentic packet for the independent offline handoff.
+  rejection replay, ambiguous archive input rejection and scorer/restore tamper
+  controls in owning CI. Use the original evaluator and authentic packet for the
+  independent offline handoff.
 
 ## Runtime and correctness
 
@@ -1066,7 +1073,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 - [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
   for explicit adapter-free Bonsai 2.5 PQ2 and PTQ1. Qualify Runner's
   prebuilt-checker intake, arguments and started/final receipt verification in
-  their owning compiled controls and owner handoff. Run one bounded
+  their owning compiled controls and owner handoff, including zero phase work
+  and unset generation outcomes in the started receipt. Run one bounded
   source-session capture per selected profile. Keep the historical Swift/Orca
   contract tied to its producing source.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
@@ -1269,6 +1277,7 @@ schedule calibration after native daily-use acceptance.
   SoC/SKU, accelerator runtime/firmware and signed backend readiness under
   [hardware policy](docs/hardware-capabilities.md). Qualify Doctor's scoped
   registry SKU label and compare it with independent hardware evidence.
+  Verify the final model-free probe output bound after Job teardown.
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before
