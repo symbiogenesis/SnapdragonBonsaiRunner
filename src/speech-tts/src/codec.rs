@@ -43,17 +43,23 @@ fn with_multi_acc_scratch<R>(len: usize, f: impl FnOnce(&mut [[f32; 16]]) -> R) 
     })
 }
 
-fn with_ic_panel_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+fn with_ic_panel_scratch_vec<R>(f: impl FnOnce(&mut Vec<f32>) -> R) -> R {
     IC_PANEL_SCRATCH.with(|slot| {
         if let Ok(mut buf) = slot.try_borrow_mut() {
-            if buf.len() < len {
-                buf.resize(len, 0.0_f32);
-            }
-            f(&mut buf[..len])
+            f(&mut buf)
         } else {
-            let mut buf = vec![0.0_f32; len];
+            let mut buf = Vec::new();
             f(&mut buf)
         }
+    })
+}
+
+fn with_ic_panel_scratch<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+    with_ic_panel_scratch_vec(|buf| {
+        if buf.len() < len {
+            buf.resize(len, 0.0_f32);
+        }
+        f(&mut buf[..len])
     })
 }
 
@@ -871,73 +877,77 @@ fn conv1d_oc_outer_time_first_simd<S: Simd>(
         || (num_frames >= 2 && stride.saturating_mul(in_c) >= conv_kernels::IC_PANEL_TILE);
     if num_frames >= 2 && oc_blocks16 >= 2 && pack_or_large_input {
         let w_blk_stride = k_in_c * 16;
-        for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
-            let f_len = (num_frames - f_start).min(CONV_F_PANEL);
-            let ext_base = (first_frame + f_start) * stride * in_c;
-            for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
-                let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
-                let oc_base0 = oc_chunk_start * 16;
-                let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
-                with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
-                    conv_kernels::conv1d_f32_fma_multi_16oc_strided(
-                        w_slice,
-                        oc_chunk,
-                        w_blk_stride,
-                        &ext[ext_base..],
-                        in_c,
-                        kernel,
-                        stride,
-                        dilation,
-                        f_len,
-                        acc_buf,
-                        f_len,
-                    );
-                    for local_blk in 0..oc_chunk {
-                        let oc_base = (oc_chunk_start + local_blk) * 16;
-                        let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
-                        let snake_16 =
-                            snake_ctx.map(|(sc, a, ib)| snake_16_vecs(simd, sc, a, ib, oc_base));
-                        store_16oc_time_first(
-                            simd,
-                            &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
-                            bias_vec,
-                            residual,
-                            snake_16,
+        with_ic_panel_scratch_vec(|panel_scratch| {
+            for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+                let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+                let ext_base = (first_frame + f_start) * stride * in_c;
+                for oc_chunk_start in (0..oc_blocks16).step_by(OC_MULTI_CHUNK) {
+                    let oc_chunk = (oc_blocks16 - oc_chunk_start).min(OC_MULTI_CHUNK);
+                    let oc_base0 = oc_chunk_start * 16;
+                    let w_slice =
+                        &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
+                    with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                        conv_kernels::conv1d_f32_fma_multi_16oc_strided_with_scratch(
+                            w_slice,
+                            oc_chunk,
+                            w_blk_stride,
+                            &ext[ext_base..],
+                            in_c,
+                            kernel,
+                            stride,
+                            dilation,
+                            f_len,
+                            acc_buf,
+                            f_len,
+                            panel_scratch,
+                        );
+                        for local_blk in 0..oc_chunk {
+                            let oc_base = (oc_chunk_start + local_blk) * 16;
+                            let bias_vec = bias_vec_16(simd, bias_rows, oc_base);
+                            let snake_16 = snake_ctx
+                                .map(|(sc, a, ib)| snake_16_vecs(simd, sc, a, ib, oc_base));
+                            store_16oc_time_first(
+                                simd,
+                                &acc_buf[local_blk * f_len..(local_blk + 1) * f_len],
+                                bias_vec,
+                                residual,
+                                snake_16,
+                                f_start,
+                                num_rows,
+                                oc_base,
+                                out,
+                            );
+                        }
+                    });
+                }
+                if oc_blocks16 < oc_blocks {
+                    let oc_base = oc_blocks16 * 16;
+                    let lane_w = num_rows - oc_base;
+                    let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
+                    conv1d_tail_oc_f_range_time_first_simd(
+                        simd,
+                        w_blk,
+                        bias_rows,
+                        residual,
+                        snake_ctx,
+                        ext,
+                        (
+                            first_frame,
                             f_start,
+                            f_start + f_len,
+                            stride,
+                            in_c,
+                            kernel,
+                            dilation,
                             num_rows,
                             oc_base,
-                            out,
-                        );
-                    }
-                });
+                            lane_w,
+                        ),
+                        out,
+                    );
+                }
             }
-            if oc_blocks16 < oc_blocks {
-                let oc_base = oc_blocks16 * 16;
-                let lane_w = num_rows - oc_base;
-                let w_blk = &w_packed[oc_base * k_in_c..(oc_base + lane_w) * k_in_c];
-                conv1d_tail_oc_f_range_time_first_simd(
-                    simd,
-                    w_blk,
-                    bias_rows,
-                    residual,
-                    snake_ctx,
-                    ext,
-                    (
-                        first_frame,
-                        f_start,
-                        f_start + f_len,
-                        stride,
-                        in_c,
-                        kernel,
-                        dilation,
-                        num_rows,
-                        oc_base,
-                        lane_w,
-                    ),
-                    out,
-                );
-            }
-        }
+        });
         return;
     }
 
@@ -1082,60 +1092,63 @@ fn conv1d_oc_bands_multi_simd<S: Simd>(
     let k_in_c = kernel * in_c;
     let w_blk_stride = k_in_c * 16;
     let snake_sc = post_snake.map(|_| SnakeBetaConsts::new(simd));
-    for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
-        let f_len = (num_frames - f_start).min(CONV_F_PANEL);
-        let ext_base = f_start * stride * in_c;
-        for band_chunk in bands.chunks_mut(OC_MULTI_CHUNK) {
-            let oc_chunk = band_chunk.len();
-            let oc_base0 = band_chunk[0].col_start();
-            let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
-            with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
-                conv_kernels::conv1d_f32_fma_multi_16oc_strided(
-                    w_slice,
-                    oc_chunk,
-                    w_blk_stride,
-                    &ext[ext_base..],
-                    in_c,
-                    kernel,
-                    stride,
-                    dilation,
-                    f_len,
-                    acc_buf,
-                    f_len,
-                );
-                for (local_blk, band) in band_chunk.iter_mut().enumerate() {
-                    let oc_base = band.col_start();
-                    let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
-                    let acc_tile = &acc_buf[local_blk * f_len..(local_blk + 1) * f_len];
-                    if let (Some(snake), Some(sc)) = (post_snake, snake_sc.as_ref()) {
-                        scatter_16oc_snake_time_first_simd(
-                            simd,
-                            sc,
-                            acc_tile,
-                            bias_blk,
-                            residual,
-                            (
-                                &snake.a[oc_base..oc_base + 16],
-                                &snake.inv_b[oc_base..oc_base + 16],
-                            ),
-                            (total_out_c, oc_base, f_start),
-                            band,
-                        );
-                    } else {
-                        conv_kernels::scatter_16oc_time_first(
-                            acc_tile,
-                            bias_blk,
-                            residual,
-                            total_out_c,
-                            oc_base,
-                            f_start,
-                            band,
-                        );
+    with_ic_panel_scratch_vec(|panel_scratch| {
+        for f_start in (0..num_frames).step_by(CONV_F_PANEL) {
+            let f_len = (num_frames - f_start).min(CONV_F_PANEL);
+            let ext_base = f_start * stride * in_c;
+            for band_chunk in bands.chunks_mut(OC_MULTI_CHUNK) {
+                let oc_chunk = band_chunk.len();
+                let oc_base0 = band_chunk[0].col_start();
+                let w_slice = &w_packed[oc_base0 * k_in_c..(oc_base0 + oc_chunk * 16) * k_in_c];
+                with_multi_acc_scratch(oc_chunk * f_len, |acc_buf| {
+                    conv_kernels::conv1d_f32_fma_multi_16oc_strided_with_scratch(
+                        w_slice,
+                        oc_chunk,
+                        w_blk_stride,
+                        &ext[ext_base..],
+                        in_c,
+                        kernel,
+                        stride,
+                        dilation,
+                        f_len,
+                        acc_buf,
+                        f_len,
+                        panel_scratch,
+                    );
+                    for (local_blk, band) in band_chunk.iter_mut().enumerate() {
+                        let oc_base = band.col_start();
+                        let bias_blk = bias_rows.map(|b| &b[oc_base..oc_base + 16]);
+                        let acc_tile = &acc_buf[local_blk * f_len..(local_blk + 1) * f_len];
+                        if let (Some(snake), Some(sc)) = (post_snake, snake_sc.as_ref()) {
+                            scatter_16oc_snake_time_first_simd(
+                                simd,
+                                sc,
+                                acc_tile,
+                                bias_blk,
+                                residual,
+                                (
+                                    &snake.a[oc_base..oc_base + 16],
+                                    &snake.inv_b[oc_base..oc_base + 16],
+                                ),
+                                (total_out_c, oc_base, f_start),
+                                band,
+                            );
+                        } else {
+                            conv_kernels::scatter_16oc_time_first(
+                                acc_tile,
+                                bias_blk,
+                                residual,
+                                total_out_c,
+                                oc_base,
+                                f_start,
+                                band,
+                            );
+                        }
                     }
-                }
-            });
+                });
+            }
         }
-    }
+    });
 }
 
 #[expect(

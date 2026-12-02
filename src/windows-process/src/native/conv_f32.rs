@@ -2030,6 +2030,47 @@ fn conv1d_f32_fma_multi_16oc_strided_packed_large(
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bounds validator mirrors the strided multi-block Conv1D kernel signature."
+)]
+fn validate_conv1d_multi_bounds(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    ext: &[f32],
+    in_c: usize,
+    kernel: usize,
+    stride: usize,
+    dilation: usize,
+    frames: usize,
+    acc_blocks: &[[f32; 16]],
+    acc_blk_stride: usize,
+) -> Option<usize> {
+    let k_in_c = kernel.checked_mul(in_c)?;
+    let expected_w = k_in_c.checked_mul(16)?;
+    let last_w_off = oc_blocks.checked_sub(1)?.checked_mul(w_blk_stride)?;
+    let needed_w = last_w_off.checked_add(expected_w)?;
+    let last_acc_off = oc_blocks.checked_sub(1)?.checked_mul(acc_blk_stride)?;
+    let needed_acc = last_acc_off.checked_add(frames)?;
+    let max_f = frames.checked_sub(1)?.checked_mul(stride)?;
+    let max_k = kernel.checked_sub(1)?.checked_mul(dilation)?;
+    let needed_ext = max_f
+        .checked_add(max_k)?
+        .checked_add(1)?
+        .checked_mul(in_c)?;
+    if in_c == 0
+        || w_blk_stride < expected_w
+        || acc_blk_stride < frames
+        || w_blocks.len() < needed_w
+        || acc_blocks.len() < needed_acc
+        || ext.len() < needed_ext
+    {
+        return None;
+    }
+    Some(expected_w)
+}
+
 /// Accumulates a strided/dilated 1D convolution across `oc_blocks` packed `[kernel, in_c, 16]`
 /// weight blocks (spaced by `w_blk_stride` elements), packing each `(f_panel = 20, k, ic_tile = 256)`
 /// micro-panel once and reusing it across all `oc_blocks` in exact sequential `(k, ic)` FMA order.
@@ -2054,52 +2095,21 @@ pub fn conv1d_f32_fma_multi_16oc_strided(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
-    let Some(k_in_c) = kernel.checked_mul(in_c) else {
+    let Some(expected_w) = validate_conv1d_multi_bounds(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
         return;
     };
-    let Some(expected_w) = k_in_c.checked_mul(16) else {
-        return;
-    };
-    let Some(last_w_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(w_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
-        return;
-    };
-    let Some(last_acc_off) = oc_blocks
-        .checked_sub(1)
-        .and_then(|last| last.checked_mul(acc_blk_stride))
-    else {
-        return;
-    };
-    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
-        return;
-    };
-    let Some(max_f) = frames.checked_sub(1).and_then(|f| f.checked_mul(stride)) else {
-        return;
-    };
-    let Some(max_k) = kernel.checked_sub(1).and_then(|k| k.checked_mul(dilation)) else {
-        return;
-    };
-    let Some(needed_ext) = max_f
-        .checked_add(max_k)
-        .and_then(|p| p.checked_add(1))
-        .and_then(|p| p.checked_mul(in_c))
-    else {
-        return;
-    };
-    if in_c == 0
-        || w_blk_stride < expected_w
-        || acc_blk_stride < frames
-        || w_blocks.len() < needed_w
-        || acc_blocks.len() < needed_acc
-        || ext.len() < needed_ext
-    {
-        return;
-    }
 
     if oc_blocks == 1 {
         conv1d_f32_fma_16oc_strided(
@@ -2112,6 +2122,24 @@ pub fn conv1d_f32_fma_multi_16oc_strided(
             frames,
             &mut acc_blocks[..frames],
         );
+        return;
+    }
+
+    if stride == 1 && in_c <= STRIDED_IC_TILE && ic_panel_stride(in_c) == in_c {
+        let w_k_stride = in_c * 16;
+        let max_f = STRIDED_F_PANEL.min(frames);
+        for f_start in (0..frames).step_by(max_f) {
+            let f_len = (frames - f_start).min(max_f);
+            for k in 0..kernel {
+                let ext_k = &ext[(f_start + k * dilation) * in_c..];
+                let w_k_off = k * w_k_stride;
+                for b in 0..oc_blocks {
+                    let w_sub = &w_blocks[b * w_blk_stride + w_k_off..][..w_k_stride];
+                    let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_start..][..f_len];
+                    gemm_f32_fma_16oc_strided_pass(w_sub, ext_k, in_c, in_c, acc_sub);
+                }
+            }
+        }
         return;
     }
 
@@ -2195,6 +2223,171 @@ pub fn conv1d_f32_fma_multi_16oc_strided(
     acc_blocks: &mut [[f32; 16]],
     acc_blk_stride: usize,
 ) {
+    conv1d_f32_fma_multi_16oc_strided_portable(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    );
+}
+
+/// Accumulates a strided/dilated 1D convolution across `oc_blocks` packed `[kernel, in_c, 16]`
+/// weight blocks using a caller-supplied `panel_scratch` buffer (capped at `131_072` floats =
+/// 512 KiB) to hoist full-span `[ic_tile][span_rows][ic_panel_stride]` packing once per
+/// `f_panel` when `stride == 1 && kernel > 1 && frames >= 2 && in_c > 256`, preserving exact
+/// `(k, ic)` sequential FMA summation order.
+///
+/// Falls back to [`conv1d_f32_fma_multi_16oc_strided`] for all other shapes.
+#[cfg(target_arch = "aarch64")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block strided Conv1D entry point mirrors explicit convolution geometry plus caller scratch."
+)]
+pub fn conv1d_f32_fma_multi_16oc_strided_with_scratch(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    ext: &[f32],
+    in_c: usize,
+    kernel: usize,
+    stride: usize,
+    dilation: usize,
+    frames: usize,
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
+    panel_scratch: &mut Vec<f32>,
+) {
+    const MAX_SCRATCH_PANEL_ELEMS: usize = 131_072;
+    let Some(_) = validate_conv1d_multi_bounds(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    ) else {
+        return;
+    };
+
+    if oc_blocks >= 2 && stride == 1 && kernel > 1 && frames >= 2 && in_c > STRIDED_IC_TILE {
+        let max_f = STRIDED_F_PANEL.min(frames);
+        let max_span_rows = max_f + (kernel - 1) * dilation;
+        if let Some(max_panel_elems) = ic_panel_total_len(max_span_rows, in_c)
+            && max_panel_elems <= MAX_SCRATCH_PANEL_ELEMS
+        {
+            if panel_scratch.len() < max_panel_elems {
+                panel_scratch.resize(max_panel_elems, 0.0_f32);
+            }
+            let w_k_stride = in_c * 16;
+            for f_start in (0..frames).step_by(max_f) {
+                let f_len = (frames - f_start).min(max_f);
+                let span_rows = f_len + (kernel - 1) * dilation;
+                let ext_span_base = f_start * in_c;
+                let Some(packed_len) = pack_ic_panels(
+                    &ext[ext_span_base..],
+                    in_c,
+                    in_c,
+                    span_rows,
+                    panel_scratch,
+                ) else {
+                    conv1d_f32_fma_multi_16oc_strided(
+                        w_blocks,
+                        oc_blocks,
+                        w_blk_stride,
+                        ext,
+                        in_c,
+                        kernel,
+                        stride,
+                        dilation,
+                        frames,
+                        acc_blocks,
+                        acc_blk_stride,
+                    );
+                    return;
+                };
+                let panel = &panel_scratch[..packed_len];
+                for k in 0..kernel {
+                    let w_k_off = k * w_k_stride;
+                    let k_row_off = k * dilation;
+                    let mut tile_off = 0_usize;
+                    for ic_base in (0..in_c).step_by(STRIDED_IC_TILE) {
+                        let ic_len = (in_c - ic_base).min(STRIDED_IC_TILE);
+                        let panel_stride = ic_panel_stride(ic_len);
+                        let panel_k = &panel[tile_off + k_row_off * panel_stride..];
+                        for b in 0..oc_blocks {
+                            let w_sub = &w_blocks[b * w_blk_stride + w_k_off + ic_base * 16..]
+                                [..ic_len * 16];
+                            let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_start..][..f_len];
+                            gemm_f32_fma_16oc_strided_pass(
+                                w_sub,
+                                panel_k,
+                                panel_stride,
+                                ic_len,
+                                acc_sub,
+                            );
+                        }
+                        tile_off += span_rows * panel_stride;
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    conv1d_f32_fma_multi_16oc_strided(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        ext,
+        in_c,
+        kernel,
+        stride,
+        dilation,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    );
+}
+
+/// Accumulates a strided/dilated 1D convolution across `oc_blocks` packed `[kernel, in_c, 16]`
+/// weight blocks using a caller-supplied `panel_scratch` buffer (capped at `131_072` floats =
+/// 512 KiB) to hoist full-span `[ic_tile][span_rows][ic_panel_stride]` packing once per
+/// `f_panel` when `stride == 1 && kernel > 1 && frames >= 2 && in_c > 256`, preserving exact
+/// `(k, ic)` sequential FMA summation order.
+///
+/// Falls back to [`conv1d_f32_fma_multi_16oc_strided`] for all other shapes.
+#[cfg(not(target_arch = "aarch64"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block strided Conv1D entry point mirrors explicit convolution geometry plus caller scratch."
+)]
+pub fn conv1d_f32_fma_multi_16oc_strided_with_scratch(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    ext: &[f32],
+    in_c: usize,
+    kernel: usize,
+    stride: usize,
+    dilation: usize,
+    frames: usize,
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
+    panel_scratch: &mut Vec<f32>,
+) {
+    let _ = panel_scratch;
     conv1d_f32_fma_multi_16oc_strided_portable(
         w_blocks,
         oc_blocks,

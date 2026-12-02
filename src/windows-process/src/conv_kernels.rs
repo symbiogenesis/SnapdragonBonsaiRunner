@@ -4,10 +4,10 @@
 
 pub use crate::native::conv_f32::{
     TimeFirstBand, conv1d_f32_fma_16oc_strided, conv1d_f32_fma_multi_16oc_strided,
-    gemm_f32_fma_8oc_8f, gemm_f32_fma_16oc, gemm_f32_fma_16oc_frames, gemm_f32_fma_16oc_ic_panels,
-    gemm_f32_fma_16oc_strided, gemm_f32_fma_multi_16oc_strided, ic_panel_stride,
-    ic_panel_total_len, pack_ic_panels, scatter_16oc_time_first, split_phase_time_first_bands,
-    split_time_first_bands,
+    conv1d_f32_fma_multi_16oc_strided_with_scratch, gemm_f32_fma_8oc_8f, gemm_f32_fma_16oc,
+    gemm_f32_fma_16oc_frames, gemm_f32_fma_16oc_ic_panels, gemm_f32_fma_16oc_strided,
+    gemm_f32_fma_multi_16oc_strided, ic_panel_stride, ic_panel_total_len, pack_ic_panels,
+    scatter_16oc_time_first, split_phase_time_first_bands, split_time_first_bands,
 };
 
 /// Input-channel tile width (`256`) used by IC-tiled micro-panels.
@@ -562,6 +562,115 @@ mod tests {
                                     acc_nat[f].map(f32::to_bits),
                                     acc_prt[f].map(f32::to_bits),
                                     "conv1d_strided kblock 0-ULP mismatch in_c={in_c} k={kernel} s={stride} d={dilation} frames={frames} f={f}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dac_dilated_k7_multi_16oc_and_scratch_match_portable_bit_exact() {
+        const IN_CS: [usize; 4] = [768, 384, 192, 96];
+        const KERNEL: usize = 7;
+        const DILATIONS: [usize; 3] = [1, 3, 9];
+        const OC_BLOCKS: [usize; 5] = [1, 6, 12, 24, 48];
+        const FRAMES: [usize; 5] = [1, 5, 20, 27, 64];
+
+        let max_oc_blocks = 48_usize;
+        let max_in_c = 768_usize;
+        let max_frames = 64_usize;
+        let max_ext_frames = (max_frames - 1) + (KERNEL - 1) * 9 + 1;
+        let max_w_blk_stride = KERNEL * max_in_c * 16;
+
+        let w_pool = make_edge_f32(max_oc_blocks * max_w_blk_stride, 701);
+        let ext_pool = make_edge_f32(max_ext_frames * max_in_c, 907);
+        let init_pool: Vec<[f32; 16]> = (0..max_oc_blocks * max_frames)
+            .map(|i| {
+                let v = make_edge_f32(16, 1201 + i);
+                std::array::from_fn(|oc| v[oc])
+            })
+            .collect();
+
+        let mut panel_scratch = Vec::new();
+        let mut acc_multi = Vec::new();
+        let mut acc_scratch = Vec::new();
+        let mut acc_prt = Vec::new();
+
+        for &in_c in &IN_CS {
+            let w_blk_stride = KERNEL * in_c * 16;
+            for &dilation in &DILATIONS {
+                for &oc_blocks in &OC_BLOCKS {
+                    let w_used = &w_pool[..oc_blocks * w_blk_stride];
+                    for &frames in &FRAMES {
+                        let ext_frames = frames + (KERNEL - 1) * dilation;
+                        let ext = &ext_pool[..ext_frames * in_c];
+                        let total_acc = oc_blocks * frames;
+                        let init = &init_pool[..total_acc];
+
+                        acc_multi.clear();
+                        acc_multi.extend_from_slice(init);
+                        acc_scratch.clear();
+                        acc_scratch.extend_from_slice(init);
+                        acc_prt.clear();
+                        acc_prt.extend_from_slice(init);
+
+                        conv1d_f32_fma_multi_16oc_strided(
+                            w_used,
+                            oc_blocks,
+                            w_blk_stride,
+                            ext,
+                            in_c,
+                            KERNEL,
+                            1,
+                            dilation,
+                            frames,
+                            &mut acc_multi,
+                            frames,
+                        );
+                        conv1d_f32_fma_multi_16oc_strided_with_scratch(
+                            w_used,
+                            oc_blocks,
+                            w_blk_stride,
+                            ext,
+                            in_c,
+                            KERNEL,
+                            1,
+                            dilation,
+                            frames,
+                            &mut acc_scratch,
+                            frames,
+                            &mut panel_scratch,
+                        );
+                        assert!(
+                            panel_scratch.len() <= 131_072,
+                            "panel_scratch exceeded 131_072 floats: {}",
+                            panel_scratch.len()
+                        );
+
+                        for b in 0..oc_blocks {
+                            let w_blk = &w_used[b * w_blk_stride..(b + 1) * w_blk_stride];
+                            let acc_blk = &mut acc_prt[b * frames..(b + 1) * frames];
+                            conv1d_f32_fma_16oc_strided_portable(
+                                w_blk, ext, in_c, KERNEL, 1, dilation, frames, acc_blk,
+                            );
+                        }
+
+                        for b in 0..oc_blocks {
+                            for f in 0..frames {
+                                let idx = b * frames + f;
+                                let want = acc_prt[idx].map(f32::to_bits);
+                                assert_eq!(
+                                    acc_multi[idx].map(f32::to_bits),
+                                    want,
+                                    "multi 0-ULP mismatch in_c={in_c} d={dilation} oc_blocks={oc_blocks} frames={frames} b={b} f={f}"
+                                );
+                                assert_eq!(
+                                    acc_scratch[idx].map(f32::to_bits),
+                                    want,
+                                    "scratch 0-ULP mismatch in_c={in_c} d={dilation} oc_blocks={oc_blocks} frames={frames} b={b} f={f}"
                                 );
                             }
                         }
