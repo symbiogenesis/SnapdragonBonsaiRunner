@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod checks;
+mod control_inventory;
 
 const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
 const SWIFT: &str = include_str!("../../../config/swift-assessment.lock.json");
@@ -24,6 +25,7 @@ const PRISM: &str = "Prism-73bfe6cc485554822f80c473a3c0c4f25e80f41b";
 enum Request {
     Inspect(Inspect),
     ExportPtq1(Export),
+    ControlInventory(control_inventory::Request),
     Check(checks::Request),
 }
 
@@ -295,8 +297,8 @@ fn execute(
     decode(&invoke(&tool.path, arguments, &work, seconds)?)
 }
 
-/// Inspect verified metadata, count pinned PQ2 symbols, export the pinned Swift
-/// artifact or execute explicit hosted synthetic integration controls.
+/// Inspect verified metadata, inventory locked control tokens, count pinned PQ2
+/// symbols, export the pinned Swift artifact or run hosted synthetic controls.
 ///
 /// # Errors
 /// Rejects incomplete identities, unsafe paths, unsupported dialects, existing
@@ -323,6 +325,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             result["SourceRevision"] = pin(SWIFT)?["model"]["revision"].clone();
             Ok(result)
         }
+        Request::ControlInventory(request) => control_inventory::run(&request),
         Request::Check(request) => checks::run(&request),
     }
 }

@@ -680,6 +680,7 @@ dependencies = [
  "bonsai-artifacts",
  "bonsai-audio",
  "bonsai-cpu-policy",
+ "bonsai-gguf",
  "bonsai-native-hash",
  "bonsai-windows-credentials",
  "bonsai-windows-process",

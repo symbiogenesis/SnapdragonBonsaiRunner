@@ -62,6 +62,7 @@ base64.workspace = true
 bonsai-artifacts.workspace = true
 bonsai-audio.workspace = true
 bonsai-cpu-policy.workspace = true
+bonsai-gguf.workspace = true
 flate2.workspace = true
 hex.workspace = true
 httparse.workspace = true

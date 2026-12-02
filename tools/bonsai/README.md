@@ -942,6 +942,31 @@ all 256 packed-byte patterns, invalid scales, buffer-boundary payloads, the PTQ1
 wire oracle and failed-publication controls remain outside the released codec.
 Ordinary Rust unit tests cover command policy without requiring that release.
 
+#### Control-token inventory
+
+`gguf` operation `control-inventory` takes an expanded absolute `modelPath`
+and one explicit `profile`. Accepted profiles are `bonsai25-pq2`,
+`bonsai25-ptq1`, `nariq-2.0bpw`, `nariq-2.5bpw` and `nariq-3.0bpw`.
+The operation verifies the complete artifact against the compiled byte length
+and SHA-256, then reads its GGUF metadata under a 128 MiB retention limit. The
+receipt binds the source repository, revision, variant, artifact, Prism policy
+revision and ascending token IDs for all GGUF type-3 and type-4 spellings.
+
+`tokenizerSha256` uses `bonsai-chat-tokenizer-v1`. In order, hash the UTF-8
+domain followed by a NUL, the tokenizer model name, pretokenizer and chat
+template, the token count and each INT32 type with its spelling in token-ID
+order, then the merge count and ordered merges. Counts and UTF-8 string byte
+lengths are unsigned 64-bit little-endian values. Types are signed 32-bit
+little-endian values. The whole-file digest additionally binds all serialized
+metadata and tensor bytes. The historical Swift fixture uses its original raw
+metadata digest definition.
+
+Use a source-bound prebuilt tool. For owner-device use, supervise the whole
+command under the predeclared aggregate deadline and record the required power
+endpoints. Budget for reading every byte of the selected artifact even though
+the operation loads no inference graph. The receipt contains no input paths or
+chat samples.
+
 `inference-lock` reviews independently selected Prism release and source ZIPs.
 It retains read-only input handles, checks bounded inventories, file hashes,
 ARM64 headers, source package versions and the compiler pin, then writes a new

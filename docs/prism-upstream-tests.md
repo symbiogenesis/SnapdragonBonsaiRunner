@@ -45,10 +45,18 @@ byte-parity contract.
 ## Chat, parser and tokenizer contracts
 
 Use upstream source contracts for template analysis, parser/capability schedules,
-tokenizers, grammar and reasoning/tool conversions. Runner separately requires
-independent exact-token/template checks for the pinned Swift artifact, including
-forged role markers, literal lookalikes and malformed inputs. Preserve legitimate
-user text and the broker's supported subset.
+tokenizers, grammar and reasoning/tool conversions. Runner requires independent
+exact-token and template controls for each native chat artifact. Preserve the
+33-entry historical Swift fixture under its own artifact and raw tokenizer
+metadata identities. Keep the Qwen comparison vocabulary independent.
+
+Use [`gguf` control-inventory](../tools/bonsai/README.md#control-token-inventory)
+to produce one inventory for each reviewed locked Bonsai 2.5 or NariQ variant.
+Compare the extracted spellings against the broker's exact-match policy before
+qualifying native count and generation sessions. Exercise escaped and split
+text, history and reasoning, accepted lookalikes, fixed-400 recovery and equality
+of the canonical count and generation bodies. The inventory operation reads
+metadata and does not exercise a service or change its request policy.
 
 ## Acquisition, model and session contracts
 
