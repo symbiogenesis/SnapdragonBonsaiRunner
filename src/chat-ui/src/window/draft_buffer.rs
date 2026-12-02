@@ -497,7 +497,7 @@ impl<'a> Buffer<'a> {
 
         let history = Arc::clone(&self.history);
         if let Ok(mut guard) = history.lock() {
-            if !self.tx_ops.is_empty() && !self.history_applied {
+            if !self.tx_ops.is_empty() {
                 self.commit_to_history(
                     &mut guard,
                     self.previous.cursor.char_range(),
@@ -1478,6 +1478,50 @@ mod tests {
             Some(13.0),
         );
         assert_eq!(text, "Switched draft ");
+    }
+
+    #[test]
+    fn draft_undo_followed_by_paste_in_one_frame_replaces_the_redo_branch() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("undo-then-paste");
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut text = String::new();
+        let (rejected, _) = drive_text_edit_events(
+            &ctx,
+            id,
+            &mut text,
+            100,
+            0.0,
+            vec![egui::Event::Paste("first".into())],
+        );
+        assert!(!rejected);
+        assert_eq!(text, "first");
+        let (rejected, _) = drive_text_edit_events(
+            &ctx,
+            id,
+            &mut text,
+            100,
+            1.0,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste("second 🌱".into()),
+            ],
+        );
+        assert!(!rejected);
+        assert_eq!(text, "second 🌱");
+        let redo = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        assert!(!edit_history(&ctx, id, &mut text, 100, redo).0);
+        assert_eq!(text, "second 🌱");
+        assert!(!edit_history(&ctx, id, &mut text, 100, egui::Modifiers::COMMAND).0);
+        assert!(text.is_empty());
+        assert!(!edit_history(&ctx, id, &mut text, 100, redo).0);
+        assert_eq!(text, "second 🌱");
     }
 
     #[test]
