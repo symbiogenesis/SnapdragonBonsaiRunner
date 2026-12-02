@@ -5,6 +5,18 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+The DaisyRose readiness source at `798ad043` passed six named offline
+`bonsai-ci rust-check` cases on Windows ARM64 Release using
+`nightly-2026-11-29-aarch64-pc-windows-msvc`. The five `bonsai-tools` cases
+covered pinned review and enabled-lock generation, forward and rollback replay,
+and candidate provisioning. The broker case covered both pinned cache paths.
+The `bonsai-ci` workflow fixture was selected on the binary target and did not
+run. Automatic approval review declined a corrected invocation under the
+closed owner-device allowance. The workload took 155.59 seconds within
+300 seconds and removed its scratch. AC was connected at the aggregate and
+each group endpoint. Charge was 84% at intake, 83% at exit, and Energy Saver
+was unknown. The checks used synthetic fixtures.
+
 - Exposed the verified PQ2 DaisyRose broker case as a separate Foundation owner
   workload and added the source-bound Runner helper to the hosted checker handoff.
   The offline workflow startup check and 16 staged-index fixtures passed.
