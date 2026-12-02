@@ -525,6 +525,32 @@ pub(super) fn sources(
     Ok(Some(sources))
 }
 
+fn producer_toolchain(toolchain: &Value, native_sources: bool) -> crate::Result<()> {
+    if native_sources {
+        return require(
+            toolchain["producerImplementation"] == "native-rust-v1"
+                && crate::identity::is_lower_hex(text(toolchain, "policyExecutableSha256")?, 64),
+            "native producer source/executable binding missing",
+        );
+    }
+    require(
+        toolchain.get("producerImplementation").is_none()
+            && toolchain.get("policyExecutableSha256").is_none(),
+        "producer toolchain differs from the historical source selection",
+    )?;
+    let version = text(toolchain, "powershell")?
+        .split('.')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    require(
+        (2..=4).contains(&version.len())
+            && version.iter().all(|part| *part <= i32::MAX.unsigned_abs())
+            && version.as_slice() >= [7, 6].as_slice(),
+        "retained producer PowerShell differs",
+    )
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "The independent finite packet replay retains all original identity, source, descriptor, metric and no-promotion gates in review order."
@@ -620,7 +646,8 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         report["ownerDeviceTrials"] == 0 && report["modelInferenceCommands"] == 0,
         "retained execution scope differs",
     )?;
-    let toolchain = read_json(&evidence.join("toolchain.json"), 1_048_576)?;
+    let toolchain_raw = read(&evidence.join("toolchain.json"), 1_048_576)?;
+    let toolchain = decode(&toolchain_raw)?;
     for (field, name) in [
         ("referenceScriptSha256", "public_pack_reference.ps1"),
         ("formatScriptSha256", "public_pack_formats.ps1"),
@@ -632,27 +659,12 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
             "retained producer source differs from reviewer source",
         )?;
     }
-    if toolchain["producerImplementation"] == "native-rust-v1" {
-        require(
-            retained
-                .as_ref()
-                .is_some_and(|s| NATIVE_SOURCES.iter().all(|name| s.contains_key(*name)))
-                && crate::identity::is_lower_hex(text(&toolchain, "policyExecutableSha256")?, 64),
-            "native producer source/executable binding missing",
-        )?;
-    } else {
-        let version = text(&toolchain, "powershell")?
-            .split('.')
-            .map(str::parse::<u32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        require(
-            (2..=4).contains(&version.len())
-                && version.iter().all(|part| *part <= i32::MAX.unsigned_abs())
-                && version.as_slice() >= [7, 6].as_slice(),
-            "retained producer PowerShell differs",
-        )?;
-    }
+    let native_sources = retained.as_ref().is_some_and(|sources| {
+        NATIVE_SOURCES
+            .iter()
+            .all(|name| sources.contains_key(*name))
+    });
+    producer_toolchain(&toolchain, native_sources)?;
     require(
         toolchain["threads"] == 1
             && toolchain["reduction"] == pins["reduction"]
@@ -839,6 +851,7 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         "runId": run,
         "runAttempt": attempt,
         "reportSha256": report_digest,
+        "toolchainSha256": crate::identity::sha256(&toolchain_raw),
         "referencePinsSha256": crate::identity::sha256(&pins_raw),
         "replaySourceManifestSha256": report.get("replaySourceManifestSha256").unwrap_or(&Value::Null),
         "retainedReplaySourceVerified": retained.is_some(),
@@ -872,4 +885,33 @@ fn check_metrics(item: &Value, metric: &Value) -> crate::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{json, producer_toolchain};
+
+    #[test]
+    fn producer_toolchain_must_match_the_sealed_source_generation() -> crate::Result<()> {
+        let historical = json!({"powershell": "7.6.0"});
+        let native = json!({
+            "producerImplementation": "native-rust-v1",
+            "policyExecutableSha256": "a".repeat(64)
+        });
+        producer_toolchain(&historical, false)?;
+        producer_toolchain(&native, true)?;
+        assert!(producer_toolchain(&historical, true).is_err());
+        assert!(producer_toolchain(&native, false).is_err());
+        for ambiguous in [
+            json!({"powershell":"7.6.0","producerImplementation":"unknown"}),
+            json!({"powershell":"7.6.0","policyExecutableSha256":"a".repeat(64)}),
+            json!({"powershell":"7.6.0","producerImplementation":"native-rust-v1"}),
+            json!({"powershell":"7.6.0","producerImplementation":"native-rust-v1","policyExecutableSha256":"invalid"}),
+        ] {
+            for native_sources in [false, true] {
+                assert!(producer_toolchain(&ambiguous, native_sources).is_err());
+            }
+        }
+        Ok(())
+    }
 }

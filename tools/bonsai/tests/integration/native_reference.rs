@@ -1848,6 +1848,10 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
         res["reportSha256"],
         sha256_file(&f.evidence.join("report.json"))?
     );
+    assert_eq!(
+        res["toolchainSha256"],
+        sha256_file(&f.evidence.join("toolchain.json"))?
+    );
     assert_eq!(res["all48PublicAComparisonPassed"], true);
     assert_eq!(res["retainedReplaySourceVerified"], false);
     assert_eq!(res["producerAuthenticated"], false);
