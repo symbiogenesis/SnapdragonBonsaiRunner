@@ -791,6 +791,65 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_bundle_activation_preserves_the_active_selection() -> crate::Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let (root, directory, digest) = fixture()?;
+        let _root_guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let executable = root.join("application.exe");
+        create(&directory, &digest, &executable)?;
+        let installation = root.join("installation");
+        let original = extract(&executable, &installation)?;
+        let active = installation.join("active.json");
+        let original_selection = fs::read(&active).map_err(|error| error.to_string())?;
+
+        let manifest = directory.join("package.json");
+        let mut bytes = fs::read(&manifest).map_err(|error| error.to_string())?;
+        bytes.push(b' ');
+        fs::write(&manifest, &bytes).map_err(|error| error.to_string())?;
+        let replacement = root.join("replacement.exe");
+        create(&directory, &crate::identity::sha256(&bytes), &replacement)?;
+        let (archive, replacement_digest) = archive(&replacement)?;
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let result = crate::startup_cancel::with_peer_cancellation(&cancelled, || {
+            extract_archive(
+                archive,
+                &replacement_digest,
+                &installation,
+                |path, digest| {
+                    let checked = super::super::checked_package(path, digest)?;
+                    if digest == replacement_digest {
+                        cancelled.store(true, Ordering::Release);
+                    }
+                    Ok(checked)
+                },
+            )
+        });
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Startup operation cancelled after a peer failed.")
+        );
+        assert_eq!(
+            fs::read(&active).map_err(|error| error.to_string())?,
+            original_selection
+        );
+        assert_eq!(
+            super::super::installed(&installation)?["Id"],
+            original["Id"]
+        );
+        assert_no_extraction_stage(&installation)?;
+        assert_eq!(
+            extract(&replacement, &installation)?["ManifestSha256"],
+            replacement_digest
+        );
+        Ok(())
+    }
+
+    #[test]
     fn zip_bundle_rejects_corruption_truncation_and_unsafe_inventory() -> crate::Result<()> {
         let (root, directory, digest) = fixture()?;
         let executable = root.join("application.exe");

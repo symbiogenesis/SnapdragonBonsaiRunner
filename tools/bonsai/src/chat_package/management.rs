@@ -211,6 +211,7 @@ pub(super) fn activate_staged_locked(
         let destination = root.join("versions").join(&selected.id);
         external(&destination)?;
         if !fs::exists(&destination).map_err(|error| error.to_string())? {
+            crate::startup_cancel::checkpoint()?;
             stage.publish(&destination)?;
         }
         check(&destination, &selected.manifest_sha256)
@@ -218,6 +219,7 @@ pub(super) fn activate_staged_locked(
 }
 
 fn write_selection(root: &Path, selection: &Selection) -> crate::Result<()> {
+    crate::startup_cancel::checkpoint()?;
     let pointer = root.join("active.json");
     external(&pointer)?;
     let temporary = root.join(format!(
@@ -227,7 +229,10 @@ fn write_selection(root: &Path, selection: &Selection) -> crate::Result<()> {
     let mut guard = crate::fs_guard::TempFileGuard::new(temporary.clone());
     let bytes = serde_json::to_vec(selection).map_err(|error| error.to_string())?;
     write_new(&temporary, &bytes)?;
-    crate::fs_guard::rename_with_retry(&temporary, &pointer).map_err(|error| error.to_string())?;
+    crate::fs_guard::rename_with_retry_checked(&temporary, &pointer, || {
+        crate::startup_cancel::checkpoint().map_err(std::io::Error::other)
+    })
+    .map_err(|error| error.to_string())?;
     guard.disarm();
     Ok(())
 }
