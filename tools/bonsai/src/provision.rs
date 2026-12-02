@@ -1679,7 +1679,7 @@ pub fn artifact_run(value: Value) -> crate::Result<Value> {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(super) fn build_synthetic_lora_gguf(target_base: &str, rank: u64) -> Vec<u8> {
     let mut out = Vec::new();
     let push_str = |buf: &mut Vec<u8>, s: &str| {
