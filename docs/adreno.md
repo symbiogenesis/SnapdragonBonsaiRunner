@@ -24,6 +24,9 @@ coopmat1 and integer-dot paths. Device execution requires its own evidence.
 
 Explicit Vulkan uses the pinned whole-graph executor with FP16 KV and text-only
 inputs. Runner requires its `adreno-vulkan-batched-v1:<sha256>` startup identity.
+Both explicit accelerator profiles reject an effective CPU startup observation.
+The pinned Vulkan graph uses its fixed sampler. A Vulkan readiness response
+that advertises per-request cognitive controls fails broker startup.
 Desktop and source chat disable Win32k system calls in native containment. The
 direct development broker also disables them through its headless process
 profile. Both serving routes need their own ICD access proof. The graphics
