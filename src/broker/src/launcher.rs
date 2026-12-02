@@ -3191,12 +3191,15 @@ async fn health_exchange(port: u16, key: &str, process_id: u32) -> io::Result<()
 }
 
 fn validate_models_pair(denied: &[u8], allowed: &[u8]) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Models {
+        #[serde(rename = "data")]
+        _data: Vec<serde_json::Value>,
+    }
+
     validate_response(denied, 401)?;
     let body = validate_response(allowed, 200)?;
-    let models: serde_json::Value = serde_json::from_slice(body).map_err(io::Error::other)?;
-    if !models.get("data").is_some_and(serde_json::Value::is_array) {
-        return Err(io::Error::other("Backend authentication probe failed."));
-    }
+    let _: crate::Object<Models> = serde_json::from_slice(body).map_err(io::Error::other)?;
     Ok(())
 }
 
@@ -4764,6 +4767,26 @@ mod tests {
             assert!(validate_health(message.as_bytes()).is_err());
         }
         assert!(validate_health(&vec![b' '; 20 * 1024 + 1]).is_err());
+    }
+
+    #[test]
+    fn model_readiness_requires_one_data_array_and_denied_unauthenticated_probe() {
+        let denied = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        let allowed = response(r#"{"object":"list","data":[{"id":"reference"}]}"#);
+        assert!(validate_models_pair(denied, &allowed).is_ok());
+        assert!(validate_models_pair(&allowed, &allowed).is_err());
+        for body in [
+            r#"{"object":"list"}"#,
+            r#"{"data":null}"#,
+            r#"{"data":{},"data":[]}"#,
+            r#"{"data":[],"d\u0061ta":[]}"#,
+            r#"[[{"id":"reference"}]]"#,
+        ] {
+            assert!(
+                validate_models_pair(denied, &response(body)).is_err(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
