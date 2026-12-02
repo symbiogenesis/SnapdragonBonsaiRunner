@@ -5,6 +5,34 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Added native control-token inventory extraction for the two Bonsai 2.5 and
+  three NariQ weights in the compiled locks. The inventory binds the verified
+  GGUF, exact tokenizer inputs and token IDs. Inventory extraction on real
+  artifacts and broker policy parity remain open.
+  [Control-token inventory](../tools/bonsai/README.md#control-token-inventory)
+- Completed W2's offline replay of frozen edits. It binds the locked PQ2 and
+  DaisyRose inputs, recomputes the canonical edited GGUF identity and checks
+  the candidate bytes. Active Prism multi-rank dense/sparse loading and the
+  three-arm evaluator remain open. [W2 replay](weight-space-programming.md#comparison-and-retention)
+- Added U1's model-free canonical input identity and manifest admission with
+  split-leak rejection and one bounded PQ2 capture. Updated the W8 fitter to
+  accept the pinned collector's Bonsai 2.5 labels with their locked model
+  digests and packed sizes. Corpus review, native capture and compiled
+  acceptance remain open. [U1 manifest](../tools/bonsai/README.md#bonsai-25-calibration-manifest)
+- Corrected archive path alias admission, moved payload verification before
+  manifest publication and documented the offline handoff for historical
+  scoring. Durable storage, packaged compiled checks and complete real-packet
+  replay remain open. [Evidence retention](validation.md#evidence-retention)
+
+The fan-out selected five named `bonsai-tools` library cases with offline
+`bonsai-ci rust-check` on `nightly-2026-11-29` Windows ARM64 Release. The fixed
+five-minute workload reserved 260 seconds for the owned build and checks.
+Cargo exited 101 on a calibration fixture type-inference error before any case
+ran. Four later selections were skipped. The fixture was corrected in
+`1732d8c3` after the workload ended. Aggregate elapsed time was 98.6 seconds,
+scratch was removed and both AC endpoints were connected at 41% with Energy
+Saver off. No compiled test verdict was produced.
+
 - Froze the W1 adapter-edit decision contract. It defines disjoint evaluation
   groups, independent review, quality margins and useful-answer latency and
   sampled peak private-byte gates. W5 owns the candidate-specific sealed tasks

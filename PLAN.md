@@ -444,8 +444,10 @@ commands and evidence required to close them.
   Stop/recovery, task latency and peak memory. Include `#8` `Worker::settled_within`
   and the `speech-tts` cooperative `CancelHook`, plus `#50` incremental TTS
   segmentation, in owning compiled checks and actual-model use.
-- [ ] Bind control-token inventories to the current model tokenizer identities.
-  Qualify native Bonsai 2.5 and NariQ count/generation sessions for escaped and
+- [ ] Generate and independently review exact-artifact Bonsai 2.5 and NariQ
+  inventories with [`gguf` control-inventory](tools/bonsai/README.md#control-token-inventory).
+  Compare the extracted spellings with the broker guard. Qualify native
+  count/generation sessions for escaped and
   split text, history and reasoning, accepted lookalikes, fixed-400 recovery and
   canonical request parity. Retain the existing 33-spelling Swift fixture for
   its bound tokenizer and keep the Qwen reference vocabulary controls independent.
@@ -466,7 +468,8 @@ commands and evidence required to close them.
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
   original runner. Follow [evidence retention](docs/validation.md#evidence-retention)
-  and retain independent reviews and losing/no-go outcomes.
+  and retain independent reviews and losing/no-go outcomes. Use the documented
+  offline handoff and verify the packaged restore and tamper controls in owning CI.
 
 ## Runtime and correctness
 
@@ -811,6 +814,8 @@ held-out complete answers, composition, state and resources before serving.
   `<= 256`-byte scalar-free JSON parse errors and `evidence_archive` path guards) before
   running device calibration captures. Qualify live calibration and probe receipts
   on X1/X2 with actual weights under the selected bounded workloads.
+  Verify the Prism collector handoff with the exact locked Bonsai 2.5 label,
+  digest and representation-specific packed geometry.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and add selective packed-payload loading with
   a distinct loading identity as needed. Verify graph identity, surviving adapter
@@ -847,10 +852,12 @@ supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
 - [ ] **W2 — Prepare a native evaluator that separates weight and kernel effects.**
-  Add explicit research loading/helper support for the same edited GGUF with
-  dense execution, then compare original-dense, edited-dense and edited-sparse
-  at identical scale/settings. Bind exact build/artifact/derivation identities,
-  final factors and execution profile. Reuse native completion supervision;
+  Use the [prepared offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
+  to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
+  Add active-compatible Prism multi-rank research loading for the same edited
+  GGUF with dense and sparse execution, then compare original-dense,
+  edited-dense and edited-sparse at identical scale/settings. Bind the exact
+  build, final factors and execution profile. Reuse native completion supervision;
   enforce aggregate budgets, arm order/cache policy, power eligibility, scoring
   and minimal replay evidence in Rust before selecting device work.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
@@ -1096,17 +1103,17 @@ quantization recipe. Use the exact unchanged Bonsai 2.5 graph as the teacher
 for execution approximations. Preserve the packed base and defaults, and
 schedule calibration after native daily-use acceptance.
 
-- [ ] **U1 — Prepare representative Bonsai 2.5 calibration.** Reuse W1/W2
-  and W8 capture intake to define a bounded native manifest with canonical rendered
-  token/template identities, adapter/scale, effective Thinking/effort, activation
-  basis, graph/profile, token positions and content-group ownership. Cover dialogue,
-  creative prose, instructions, Unicode and selected history lengths; keep fit,
-  development and untouched complete-answer evaluation groups separate. Reject
-  exact duplicate inputs crossing splits regardless of declared IDs, and review
-  semantic overlap separately. Retain finite second moments/counts, coverage,
-  outliers and explicit missing observations only when a selected consumer needs
-  them. Choose one bounded capture and keep retained data specific to the
-  selected model and consumer.
+- [ ] **U1 — Freeze and review representative Bonsai 2.5 calibration.** Use the
+  [native calibration manifest](tools/bonsai/README.md#bonsai-25-calibration-manifest)
+  and the W1/W2 and W8 contracts to bind rendered inputs, token and template
+  identities, effective
+  Thinking/effort, activation basis, graph/profile and the selected token positions.
+  Independently review the tokenization and semantic split boundaries for dialogue,
+  creative prose, instructions, Unicode and selected history lengths across fit,
+  development and untouched complete-answer groups. After daily-use acceptance,
+  freeze one bounded adapter-free PQ2 capture with the reviewed inputs and a
+  selected consumer. Retain finite second moments/counts, coverage, outliers and
+  explicit missing observations only where that consumer needs them.
 - [ ] **U2 — Allocate approximation and recovery by measured sensitivity.** Extend
   W8.1 with a bounded one-site-at-a-time screen using U1 and the same normalized
   inputs: activation-weighted branch error, local output/logit effects and
