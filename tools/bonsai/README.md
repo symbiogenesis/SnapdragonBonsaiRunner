@@ -239,7 +239,8 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `workDeadlineTick`, `responsesOutputPath`, optional
   `supplementEvidencePath` / `supplementResponsesPath` to extend a partial
   capture under matching contract/adapter headers without re-running completed
-  arms, `trainingPromptSha256s`, `zeroScaleControls`, `thinkingOnPrompts`,
+  arms, `trainingPromptSha256s`, optional `trainingPromptInventorySha256` pin,
+  `zeroScaleControls`, `thinkingOnPrompts`,
   `thinkingOffPrompts`) that acquires a thread-local
   `bonsai_windows_process::SystemAwakeGuard` (`SetThreadExecutionState`
   `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` restored to `ES_CONTINUOUS` on drop) to
@@ -257,6 +258,12 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   lifetime peaks include both adapter scales. Use `serverSha256`,
   `modelSha256`, and `candidateAdapterSha256` from the authenticated runtime and
   artifact locks for a source-bound run.
+  The receipt records requested server arguments as strings in
+  `serverLaunchSettings`, and the completion cap and thinking mode for each
+  returned arm in `promptTimings`. To authenticate the supplied prompt
+  exclusion list, pin the SHA-256 of its sorted distinct lowercase digests
+  joined by LF with no trailing LF. The verified request pin is recorded as
+  `requestTrainingPromptInventorySha256`.
   For a fresh `bonsai-2.5-pq2` image capture, supply `mmprojPath` and
   `multimodalPrompts` together, with `visionPrimary: true` for the donor
   objective. Each image prompt takes `promptId`, `category`, `promptText`,

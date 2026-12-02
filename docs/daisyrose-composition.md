@@ -784,9 +784,11 @@ teardown and report resource use, power and cleanup. Supply `serverSha256`,
 (`ownerStartedTick`, `ownerStartedUtc`, `ownerClockFrequency`) from the locks
 and predeclared start. Record `helperIdentity`, `modelIdentity`, adapter and
 runtime hashes, aggregate and per-arm AC, charge and battery saver, and process
-and Job peaks for the absent and loaded servers. Incomplete or length-capped
-scored answers leave this screen unqualified. Report the short-answer profile
-and its limits independently of the historical timing and quality results.
+and Job peaks for the absent and loaded servers. Verify both
+`serverLaunchSettings` sets and the completion caps and thinking mode in
+`promptTimings` against the frozen profile. Incomplete or length-capped scored
+answers leave this screen unqualified. Report the short-answer profile and its
+limits independently of the historical timing and quality results.
 
 #### Frozen short-answer prompts and review criteria
 
@@ -794,8 +796,13 @@ Use the following fields in the replacement request's `captureConfig`. Copy
 the `promptText` values verbatim. Complete the request with the locked model,
 adapter and server paths and digests, the adapter rank and target count, fresh
 evidence and response paths, the owner clock fields and the recovered
-`trainingPromptSha256s`. Check all seven UTF-8 prompt hashes against the
-authenticated exclusions before starting the capture.
+`trainingPromptSha256s`. Supply `trainingPromptInventorySha256` from the
+independently authenticated exclusion inventory. Canonicalize by sorting
+the distinct lowercase digests lexicographically, joining them with LF
+and hashing the UTF-8 bytes without a trailing LF. The capture rejects a pin
+that does not match the supplied inventory, then checks all seven prompt
+hashes for overlap before starting the servers. Retain the independent
+inventory pin with the capture receipt's `requestTrainingPromptInventorySha256`.
 Capture and scoring require distinct text digests even when prompt IDs differ.
 For multimodal scoring, the distinct input is the text and image digest pair.
 

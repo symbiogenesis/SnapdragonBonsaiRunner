@@ -159,11 +159,37 @@ pub(super) fn build_server_arguments(
     Ok(args)
 }
 
+pub(super) fn capture_settings(arguments: &[OsString]) -> serde_json::Value {
+    let settings: serde_json::Map<_, _> = [
+        ("--seed", "seed"),
+        ("--row-workers", "rowWorkers"),
+        ("--kv-cache", "kvCache"),
+        ("--placement", "requestedPlacement"),
+        ("--admission-policy", "admissionPolicy"),
+        ("--context-tokens", "contextTokens"),
+        ("--memory-limit-bytes", "memoryLimitBytes"),
+        ("--cpu-prefill-tokens", "cpuPrefillTokens"),
+        ("--cpu-prefill-scratch-bytes", "cpuPrefillScratchBytes"),
+        ("--cpu-prefill-gdn", "cpuPrefillGdn"),
+        ("--image-max-tokens", "imageMaxTokens"),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name)| {
+        arguments
+            .windows(2)
+            .find(|w| w[0] == flag)
+            .and_then(|w| w[1].to_str())
+            .map(|value| (name.to_owned(), serde_json::Value::String(value.to_owned())))
+    })
+    .collect();
+    serde_json::Value::Object(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::{DrG2CaptureConfig, Path, build_server_arguments};
+    use super::{DrG2CaptureConfig, Path, build_server_arguments, capture_settings};
 
     #[test]
     fn vision_capture_passes_the_same_projector_and_base_limit_to_both_servers() -> crate::Result<()>
@@ -175,6 +201,11 @@ mod tests {
             "selectedScale": 1.0,
             "baseModel": "bonsai-2.5-pq2",
             "contextTokens": 4608,
+            "rowWorkers": 12,
+            "placement": "cpu",
+            "kvCache": "rsq4",
+            "cpuPrefillTokens": 16,
+            "cpuPrefillGdn": "wy-f32",
         }))
         .map_err(|error| error.to_string())?;
         let mut vision_config = text_config.clone();
@@ -209,6 +240,19 @@ mod tests {
                 vision.windows(2).find(|w| w[0] == "--memory-limit-bytes"),
                 text_limit
             );
+            let settings = capture_settings(&vision);
+            assert_eq!(settings["rowWorkers"], "12");
+            assert_eq!(settings["requestedPlacement"], "cpu");
+            assert_eq!(settings["kvCache"], "rsq4");
+            assert_eq!(settings["contextTokens"], "4608");
+            assert_eq!(settings["cpuPrefillTokens"], "16");
+            assert_eq!(settings["cpuPrefillGdn"], "wy-f32");
+            assert_eq!(settings["imageMaxTokens"], "1024");
+            assert_eq!(settings["seed"], "42");
+            let encoded = settings.to_string();
+            for private_value in ["18080", "key", "bonsai-pq2.gguf", "candidate.gguf"] {
+                assert!(!encoded.contains(private_value));
+            }
         }
         Ok(())
     }
