@@ -465,8 +465,8 @@ fn prepare(request: &Value) -> crate::Result<Value> {
     }))
 }
 
-pub(super) fn run(request: &Value) -> crate::Result<Value> {
-    match text(request, "operation")? {
+pub(super) fn run(operation: &str, request: &Value) -> crate::Result<Value> {
+    match operation {
         "hosted-artifact" => {
             let path = PathBuf::from(text(request, "messagesPath")?);
             let file = File::open(path).map_err(|error| error.to_string())?;
@@ -484,7 +484,7 @@ pub(super) fn run(request: &Value) -> crate::Result<Value> {
         ),
         "hosted-package" => package(request),
         "hosted-prepare" => prepare(request),
-        _ => Err("Unknown hosted acceptance operation.".into()),
+        _ => Err("Unknown acceptance-driver operation.".into()),
     }
 }
 
