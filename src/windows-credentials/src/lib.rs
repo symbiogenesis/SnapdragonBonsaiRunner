@@ -21,6 +21,8 @@ use zeroize::Zeroize as _;
 )]
 mod native;
 
+pub use native::rename_external_noreplace;
+
 #[allow(
     unsafe_code,
     reason = "Audited user-scoped Windows data-protection boundary with owned, scrubbed output buffers."

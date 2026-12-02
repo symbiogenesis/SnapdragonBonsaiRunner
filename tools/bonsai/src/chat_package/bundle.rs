@@ -230,12 +230,24 @@ fn create(directory: &Path, digest: &str, output: &Path) -> crate::Result<Value>
         .and_then(|file| file.sync_all().map_err(Into::into))
         .map_err(|error| error.to_string())?;
     let mut receipt = inspect(&path)?;
-    if fs::exists(output).map_err(|error| error.to_string())? {
-        return Err("Executable bundle output already exists.".into());
-    }
-    fs::rename(&path, output).map_err(|error| error.to_string())?;
+    publish_bundle(&path, output)?;
     receipt["ExecutablePath"] = json!(output);
     Ok(receipt)
+}
+
+fn publish_bundle(staged: &Path, output: &Path) -> crate::Result<()> {
+    #[cfg(windows)]
+    let published = bonsai_windows_credentials::rename_external_noreplace(staged, output);
+    // The private Stage removes the original staging name after publication.
+    #[cfg(not(windows))]
+    let published = fs::hard_link(staged, output);
+    published.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "Executable bundle output already exists.".into()
+        } else {
+            error.to_string()
+        }
+    })
 }
 
 fn extract(executable: &Path, installation: &Path) -> crate::Result<Value> {
@@ -415,6 +427,59 @@ pub fn launch(arguments: &[OsString]) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_publication_preserves_the_first_completed_output() -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("bundle-create-race")?;
+        let output = root.join("résumé.exe");
+        let first = Stage::new(&root)?;
+        let second = Stage::new(&root)?;
+        let paths = [
+            first.0.join("application.exe"),
+            second.0.join("application.exe"),
+        ];
+        let contents: [&[u8]; 2] = [b"first complete image", b"second complete image"];
+        for (path, bytes) in paths.iter().zip(contents) {
+            fs::write(path, bytes).map_err(|error| error.to_string())?;
+        }
+        let ready = std::sync::Barrier::new(2);
+        let publish = |path: &Path| {
+            ready.wait();
+            publish_bundle(path, &output)
+        };
+        let results = std::thread::scope(|scope| -> crate::Result<_> {
+            let first = scope.spawn(|| publish(&paths[0]));
+            let second = publish(&paths[1]);
+            Ok([
+                first.join().map_err(|_| "bundle publisher panicked")?,
+                second,
+            ])
+        })?;
+        let successful = results
+            .iter()
+            .position(Result::is_ok)
+            .ok_or("No bundle published.")?;
+        assert_eq!(
+            results[1 - successful].as_ref().err().map(String::as_str),
+            Some("Executable bundle output already exists.")
+        );
+        assert_eq!(
+            fs::read(&paths[1 - successful]).map_err(|error| error.to_string())?,
+            contents[1 - successful]
+        );
+        drop((first, second));
+        assert_eq!(
+            fs::read(&output).map_err(|error| error.to_string())?,
+            contents[successful]
+        );
+        assert_eq!(
+            fs::read_dir(&root)
+                .map_err(|error| error.to_string())?
+                .count(),
+            1
+        );
+        Ok(())
+    }
 
     fn fixture() -> crate::Result<(PathBuf, PathBuf, String)> {
         let root = super::super::tests::fixture()?;
