@@ -7687,18 +7687,13 @@ fn dot_f16_pair_two_rows_neon(
     ]
 }
 
-/// Scores two queries against strided, validated finite binary16 key rows
-/// and returns the maximum score per query. Each row uses the same reduction
-/// as [`dot_f16_pair_f32_finite`] before scaling. The first key row starts at
-/// offset zero and both score slices define the row count. Invalid geometry
-/// leaves scores untouched and returns two negative infinities.
-#[must_use]
-pub fn score_f16_pair_f32_rows_finite(
+#[inline]
+fn score_f16_pair_f32_rows_finite_with(
     queries: [&[f32]; 2],
     keys: &[u16],
     stride: usize,
-    scale: f32,
     scores: [&mut [f32]; 2],
+    map_dot: impl Fn(f32) -> f32,
 ) -> [f32; 2] {
     let [q0, q1] = queries;
     let [scores0, scores1] = scores;
@@ -7719,7 +7714,7 @@ pub fn score_f16_pair_f32_rows_finite(
     }
 
     let mut record = |out0: &mut f32, out1: &mut f32, (d0, d1): (f32, f32)| {
-        let scores = [d0 * scale, d1 * scale];
+        let scores = [map_dot(d0), map_dot(d1)];
         *out0 = scores[0];
         *out1 = scores[1];
         for (maximum, score) in maxima.iter_mut().zip(scores) {
@@ -7757,6 +7752,38 @@ pub fn score_f16_pair_f32_rows_finite(
         record(out0, out1, dot_f16_pair_f32_finite(q0, q1, &key[..width]));
     }
     maxima
+}
+
+/// Scores two queries against strided, validated finite binary16 key rows
+/// and returns the maximum score per query. Each row uses the same reduction
+/// as [`dot_f16_pair_f32_finite`] before scaling (`dot * scale`). The first key row starts at
+/// offset zero and both score slices define the row count. Invalid geometry
+/// leaves scores untouched and returns two negative infinities.
+#[must_use]
+pub fn score_f16_pair_f32_rows_finite(
+    queries: [&[f32]; 2],
+    keys: &[u16],
+    stride: usize,
+    scale: f32,
+    scores: [&mut [f32]; 2],
+) -> [f32; 2] {
+    score_f16_pair_f32_rows_finite_with(queries, keys, stride, scores, |d| d * scale)
+}
+
+/// Scores two queries against strided, validated finite binary16 key rows
+/// and returns the maximum score per query. Each row uses the same reduction
+/// as [`dot_f16_pair_f32_finite`] followed by exact division (`dot / divisor`, `0-ULP`).
+/// The first key row starts at offset zero and both score slices define the row count.
+/// Invalid geometry leaves scores untouched and returns two negative infinities.
+#[must_use]
+pub fn score_f16_pair_f32_rows_div_finite(
+    queries: [&[f32]; 2],
+    keys: &[u16],
+    stride: usize,
+    divisor: f32,
+    scores: [&mut [f32]; 2],
+) -> [f32; 2] {
+    score_f16_pair_f32_rows_finite_with(queries, keys, stride, scores, |d| d / divisor)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -8144,6 +8171,161 @@ pub fn axpy_4x4_f32_fma(out: &mut [&mut [f32]; 4], v: [&[f32]; 4], weights: [[f3
     #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
     {
         axpy_4x4_f32_fma_portable(out, v, weights);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[target_feature(enable = "neon")]
+fn axpy_4x_rows_f32_fma_neon(
+    out: &mut [&mut [f32]; 4],
+    values: &[f32],
+    stride: usize,
+    weights: [&[f32]; 4],
+) {
+    let width = out[0].len();
+    let rows = weights[0].len();
+    let strips8 = width / 8;
+    for s8 in 0..strips8 {
+        let d = s8 * 8;
+        let mut acc_lo = [vdupq_n_f32(0.0_f32); 4];
+        let mut acc_hi = [vdupq_n_f32(0.0_f32); 4];
+        for g in 0..4 {
+            let [lo, hi] = out[g][d..d + 8].as_chunks::<4>().0 else {
+                unreachable!("Eight-element output strip has two 4-element chunks.");
+            };
+            acc_lo[g] = load_f32x4(lo);
+            acc_hi[g] = load_f32x4(hi);
+        }
+        for t in 0..rows {
+            let v_strip = &values[t * stride + d..t * stride + d + 8];
+            let [v_lo_arr, v_hi_arr] = v_strip.as_chunks::<4>().0 else {
+                unreachable!("Eight-element value strip has two 4-element chunks.");
+            };
+            let v_lo = load_f32x4(v_lo_arr);
+            let v_hi = load_f32x4(v_hi_arr);
+            for g in 0..4 {
+                let w = vdupq_n_f32(weights[g][t]);
+                acc_lo[g] = vfmaq_f32(acc_lo[g], w, v_lo);
+                acc_hi[g] = vfmaq_f32(acc_hi[g], w, v_hi);
+            }
+        }
+        for g in 0..4 {
+            let [lo, hi] = out[g][d..d + 8].as_chunks_mut::<4>().0 else {
+                unreachable!("Eight-element output strip has two 4-element chunks.");
+            };
+            store_f32x4(acc_lo[g], lo);
+            store_f32x4(acc_hi[g], hi);
+        }
+    }
+
+    let d4 = strips8 * 8;
+    if d4 + 4 <= width {
+        let mut acc = [vdupq_n_f32(0.0_f32); 4];
+        for g in 0..4 {
+            let Some(quad) = out[g][d4..d4 + 4].as_chunks::<4>().0.first() else {
+                unreachable!("Four-element output tail has one 4-element chunk.");
+            };
+            acc[g] = load_f32x4(quad);
+        }
+        for t in 0..rows {
+            let Some(v_arr) = values[t * stride + d4..t * stride + d4 + 4]
+                .as_chunks::<4>()
+                .0
+                .first()
+            else {
+                unreachable!("Four-element value tail has one 4-element chunk.");
+            };
+            let vv = load_f32x4(v_arr);
+            for g in 0..4 {
+                let w = vdupq_n_f32(weights[g][t]);
+                acc[g] = vfmaq_f32(acc[g], w, vv);
+            }
+        }
+        for g in 0..4 {
+            let Some(quad) = out[g][d4..d4 + 4].as_chunks_mut::<4>().0.first_mut() else {
+                unreachable!("Four-element output tail has one 4-element chunk.");
+            };
+            store_f32x4(acc[g], quad);
+        }
+    }
+
+    let tail_start = (width / 4) * 4;
+    for d in tail_start..width {
+        for g in 0..4 {
+            let mut acc = out[g][d];
+            for t in 0..rows {
+                acc = weights[g][t].mul_add(values[t * stride + d], acc);
+            }
+            out[g][d] = acc;
+        }
+    }
+}
+
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
+pub(crate) fn axpy_4x_rows_f32_fma_portable(
+    out: &mut [&mut [f32]; 4],
+    values: &[f32],
+    stride: usize,
+    weights: [&[f32]; 4],
+) {
+    let width = out[0].len();
+    let rows = weights[0].len();
+    if width == 0
+        || rows == 0
+        || out.iter().any(|s| s.len() != width)
+        || weights.iter().any(|w| w.len() != rows)
+        || stride < width
+        || (rows - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(width))
+            .is_none_or(|extent| extent > values.len())
+    {
+        return;
+    }
+    for d in 0..width {
+        for g in 0..4 {
+            let mut acc = out[g][d];
+            for t in 0..rows {
+                acc = weights[g][t].mul_add(values[t * stride + d], acc);
+            }
+            out[g][d] = acc;
+        }
+    }
+}
+
+/// Accumulates 4 output rows `out[g][d] += sum_{t=0..rows} weights[g][t] * values[t * stride + d]`
+/// using an outer 8-float channel strip with 8 NEON accumulators and exact sequential `t` FMA
+/// order (`0-ULP` vs repeated per-row scalar FMA), writing each output strip once.
+///
+/// No-ops if `width == 0`, `rows == 0`, or any slice/extent validation fails.
+pub fn axpy_4x_rows_f32_fma(
+    out: &mut [&mut [f32]; 4],
+    values: &[f32],
+    stride: usize,
+    weights: [&[f32]; 4],
+) {
+    let width = out[0].len();
+    let rows = weights[0].len();
+    if width == 0
+        || rows == 0
+        || out.iter().any(|s| s.len() != width)
+        || weights.iter().any(|w| w.len() != rows)
+        || stride < width
+        || (rows - 1)
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(width))
+            .is_none_or(|extent| extent > values.len())
+    {
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: Baseline NEON is enabled and the validated extent covers all `rows` strided rows.
+        unsafe { axpy_4x_rows_f32_fma_neon(out, values, stride, weights) }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        axpy_4x_rows_f32_fma_portable(out, values, stride, weights);
     }
 }
 

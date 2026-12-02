@@ -5276,6 +5276,68 @@ enum AttnOutputTarget<'a, 'b> {
     Band(&'a mut bonsai_windows_process::quant_kernels::RowMajorBand<'b>),
 }
 
+#[inline]
+fn reduce_dot_4lanes<S: Simd>(sum: f32x4<S>) -> f32 {
+    let mut lanes = [0.0_f32; 4];
+    sum.store_slice(&mut lanes);
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "The attention dispatch supplies the SIMD target features."
+)]
+#[inline(always)]
+fn f32_dot_4_simd<S: Simd>(simd: S, q: [&[f32]; 4], k: &[f32]) -> [f32; 4] {
+    let (q0_c, q0_t) = q[0].as_chunks::<8>();
+    let (q1_c, q1_t) = q[1].as_chunks::<8>();
+    let (q2_c, q2_t) = q[2].as_chunks::<8>();
+    let (q3_c, q3_t) = q[3].as_chunks::<8>();
+    let (k_c, k_t) = k.as_chunks::<8>();
+    let zero = f32x4::splat(simd, 0.0);
+    let mut first = [zero; 4];
+    let mut second = [zero; 4];
+    for (idx, key) in k_c.iter().enumerate() {
+        let k0 = f32x4::from_slice(simd, &key[..4]);
+        let k1 = f32x4::from_slice(simd, &key[4..]);
+        let qs = [&q0_c[idx], &q1_c[idx], &q2_c[idx], &q3_c[idx]];
+        for i in 0..4 {
+            first[i] = f32x4::from_slice(simd, &qs[i][..4]).mul_add(k0, first[i]);
+            second[i] = f32x4::from_slice(simd, &qs[i][4..]).mul_add(k1, second[i]);
+        }
+    }
+    let (q0_v, q0_tail) = q0_t.as_chunks::<4>();
+    let (q1_v, q1_tail) = q1_t.as_chunks::<4>();
+    let (q2_v, q2_tail) = q2_t.as_chunks::<4>();
+    let (q3_v, q3_tail) = q3_t.as_chunks::<4>();
+    let (k_v, k_tail) = k_t.as_chunks::<4>();
+    if let (Some(q0), Some(q1), Some(q2), Some(q3), Some(key)) = (
+        q0_v.first(),
+        q1_v.first(),
+        q2_v.first(),
+        q3_v.first(),
+        k_v.first(),
+    ) {
+        let key = f32x4::from_slice(simd, key);
+        for (i, q_arr) in [q0, q1, q2, q3].into_iter().enumerate() {
+            first[i] = f32x4::from_slice(simd, q_arr).mul_add(key, first[i]);
+        }
+    }
+    let mut totals = [
+        reduce_dot_4lanes(first[0] + second[0]),
+        reduce_dot_4lanes(first[1] + second[1]),
+        reduce_dot_4lanes(first[2] + second[2]),
+        reduce_dot_4lanes(first[3] + second[3]),
+    ];
+    for (idx, &key) in k_tail.iter().enumerate() {
+        totals[0] = q0_tail[idx].mul_add(key, totals[0]);
+        totals[1] = q1_tail[idx].mul_add(key, totals[1]);
+        totals[2] = q2_tail[idx].mul_add(key, totals[2]);
+        totals[3] = q3_tail[idx].mul_add(key, totals[3]);
+    }
+    totals
+}
+
 // Consume the same causal prefix for both query heads while their scores,
 // softmax and output reductions remain independent.
 fn attend_f32_pair<S: Simd>(
@@ -5307,19 +5369,147 @@ fn attend_f32_pair<S: Simd>(
     }
     let inv0 = softmax_row_simd(simd, scores0, maxima[0]);
     let inv1 = softmax_row_simd(simd, scores1, maxima[1]);
-    let (out0, out1) = output.split_at_mut(head_dim);
-    for ((&s0, &s1), value) in scores0
-        .iter()
-        .zip(scores1.iter())
-        .zip(values.chunks_exact(head_dim))
-    {
-        axpy_pair_simd(
-            simd,
-            [s0 * inv0, s1 * inv1],
-            value,
-            [&mut *out0, &mut *out1],
-        );
+    for s in scores0.iter_mut() {
+        *s *= inv0;
     }
+    for s in scores1.iter_mut() {
+        *s *= inv1;
+    }
+    let (out0, out1) = output.split_at_mut(head_dim);
+    let (o0_8, o0_tail) = out0.as_chunks_mut::<8>();
+    let (o1_8, o1_tail) = out1.as_chunks_mut::<8>();
+    for (strip, (dst0, dst1)) in o0_8.iter_mut().zip(o1_8.iter_mut()).enumerate() {
+        let d_off = strip * 8;
+        let (d0_lo, d0_hi) = dst0.split_at_mut(4);
+        let (d1_lo, d1_hi) = dst1.split_at_mut(4);
+        let mut a0_lo = f32x4::from_slice(simd, d0_lo);
+        let mut a0_hi = f32x4::from_slice(simd, d0_hi);
+        let mut a1_lo = f32x4::from_slice(simd, d1_lo);
+        let mut a1_hi = f32x4::from_slice(simd, d1_hi);
+        for ((&w0, &w1), value) in scores0
+            .iter()
+            .zip(scores1.iter())
+            .zip(values.chunks_exact(head_dim))
+        {
+            let v_lo = f32x4::from_slice(simd, &value[d_off..d_off + 4]);
+            let v_hi = f32x4::from_slice(simd, &value[d_off + 4..d_off + 8]);
+            let w0v = f32x4::splat(simd, w0);
+            let w1v = f32x4::splat(simd, w1);
+            a0_lo = w0v.mul_add(v_lo, a0_lo);
+            a0_hi = w0v.mul_add(v_hi, a0_hi);
+            a1_lo = w1v.mul_add(v_lo, a1_lo);
+            a1_hi = w1v.mul_add(v_hi, a1_hi);
+        }
+        a0_lo.store_slice(d0_lo);
+        a0_hi.store_slice(d0_hi);
+        a1_lo.store_slice(d1_lo);
+        a1_hi.store_slice(d1_hi);
+    }
+    if !o0_tail.is_empty() {
+        let tail_off = o0_8.len() * 8;
+        for ((&w0, &w1), value) in scores0
+            .iter()
+            .zip(scores1.iter())
+            .zip(values.chunks_exact(head_dim))
+        {
+            axpy_pair_simd(simd, [w0, w1], &value[tail_off..], [o0_tail, o1_tail]);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "2-pos query-tiled GQA=2 F32 attention shares K/V loads and keeps V accumulators register-resident."
+)]
+#[inline(always)]
+fn attend_f32_pair_2pos<S: Simd>(
+    simd: S,
+    q_a: &[f32],
+    q_b: &[f32],
+    keys: &[f32],
+    values: &[f32],
+    len_a: usize,
+    scale: f32,
+    scores: &mut [f32],
+    out_a: &mut [f32],
+    out_b: &mut [f32],
+) {
+    let head_dim = q_a.len() / 2;
+    let len_b = len_a + 1;
+    let (qa0, qa1) = q_a.split_at(head_dim);
+    let (qb0, qb1) = q_b.split_at(head_dim);
+    let (sa_slice, sb_rest) = scores[..2 * (len_a + len_b)].split_at_mut(2 * len_a);
+    let (sa0, sa1) = sa_slice.split_at_mut(len_a);
+    let (sb0, sb1) = sb_rest.split_at_mut(len_b);
+
+    let mut max_a0 = f32::NEG_INFINITY;
+    let mut max_a1 = f32::NEG_INFINITY;
+    let mut max_b0 = f32::NEG_INFINITY;
+    let mut max_b1 = f32::NEG_INFINITY;
+    for s_pos in 0..len_a {
+        let k_vec = &keys[s_pos * head_dim..(s_pos + 1) * head_dim];
+        let dots = f32_dot_4_simd(simd, [qa0, qa1, qb0, qb1], k_vec);
+        let s0 = dots[0] * scale;
+        let s1 = dots[1] * scale;
+        let s2 = dots[2] * scale;
+        let s3 = dots[3] * scale;
+        sa0[s_pos] = s0;
+        sa1[s_pos] = s1;
+        sb0[s_pos] = s2;
+        sb1[s_pos] = s3;
+        if s0 > max_a0 {
+            max_a0 = s0;
+        }
+        if s1 > max_a1 {
+            max_a1 = s1;
+        }
+        if s2 > max_b0 {
+            max_b0 = s2;
+        }
+        if s3 > max_b1 {
+            max_b1 = s3;
+        }
+    }
+    let k_last = &keys[len_a * head_dim..(len_a + 1) * head_dim];
+    let dots_last = f32_dot_pair_simd(simd, [qb0, qb1], k_last);
+    let s2_last = dots_last[0] * scale;
+    let s3_last = dots_last[1] * scale;
+    sb0[len_a] = s2_last;
+    sb1[len_a] = s3_last;
+    if s2_last > max_b0 {
+        max_b0 = s2_last;
+    }
+    if s3_last > max_b1 {
+        max_b1 = s3_last;
+    }
+
+    let inv_a0 = softmax_row_simd(simd, sa0, max_a0);
+    let inv_a1 = softmax_row_simd(simd, sa1, max_a1);
+    let inv_b0 = softmax_row_simd(simd, sb0, max_b0);
+    let inv_b1 = softmax_row_simd(simd, sb1, max_b1);
+    for s in sa0.iter_mut() {
+        *s *= inv_a0;
+    }
+    for s in sa1.iter_mut() {
+        *s *= inv_a1;
+    }
+    for s in sb0.iter_mut() {
+        *s *= inv_b0;
+    }
+    for s in sb1.iter_mut() {
+        *s *= inv_b1;
+    }
+
+    let (oa0, oa1) = out_a.split_at_mut(head_dim);
+    let (ob0, ob1) = out_b.split_at_mut(head_dim);
+    bonsai_windows_process::quant_kernels::axpy_4x_rows_f32_fma(
+        &mut [oa0, oa1, ob0, ob1],
+        values,
+        head_dim,
+        [sa0, sa1, &sb0[..len_a], &sb1[..len_a]],
+    );
+    let v_last = &values[len_a * head_dim..(len_a + 1) * head_dim];
+    axpy_pair_simd(simd, [sb0[len_a], sb1[len_a]], v_last, [ob0, ob1]);
 }
 
 #[expect(
@@ -5349,7 +5539,14 @@ fn attend_kv_head_range_f32(
         AttnOutputTarget::Band(band) => (None, 0, Some(band)),
     };
     let mut stack_group = [0.0_f32; 512];
+    let mut stack_group_b = [0.0_f32; 512];
+    let need_band_pair = band_opt.is_some() && gqa_ratio == 2 && (t_end - t_start) >= 2;
     let mut heap_group = if band_opt.is_some() && group_width > stack_group.len() {
+        vec![0.0_f32; group_width]
+    } else {
+        Vec::new()
+    };
+    let mut heap_group_b = if need_band_pair && group_width > stack_group_b.len() {
         vec![0.0_f32; group_width]
     } else {
         Vec::new()
@@ -5361,21 +5558,66 @@ fn attend_kv_head_range_f32(
     } else {
         &mut []
     };
+    let group_buf_b: &mut [f32] = if group_width <= stack_group_b.len() {
+        &mut stack_group_b[..group_width]
+    } else if !heap_group_b.is_empty() {
+        &mut heap_group_b[..group_width]
+    } else {
+        &mut []
+    };
     if gqa_ratio <= 8 {
         dispatch!(level, simd => {
-            for t in t_start..t_end {
-                let total_seq_t = initial_seq + t + 1;
-                let q_tok = &q_all[t * query_width..(t + 1) * query_width];
-                let out_group: &mut [f32] = match dst_slice.as_deref_mut() {
-                    Some(dst) => {
-                        let out_off = (t - t_start) * dst_stride;
-                        &mut dst[out_off..out_off + group_width]
+            if gqa_ratio == 2 {
+                let q_start = qh_base * head_dim;
+                let mut t = t_start;
+                while t + 1 < t_end {
+                    let len_a = initial_seq + t + 1;
+                    let len_b = len_a + 1;
+                    if scores.len() < 2 * (len_a + len_b) {
+                        break;
                     }
-                    None => group_buf,
-                };
-                out_group.fill(0.0);
-                if gqa_ratio == 2 {
-                    let q_start = qh_base * head_dim;
+                    let q_a = &q_all[t * query_width + q_start..][..group_width];
+                    let q_b = &q_all[(t + 1) * query_width + q_start..][..group_width];
+                    match dst_slice.as_deref_mut() {
+                        Some(dst) => {
+                            let off_a = (t - t_start) * dst_stride;
+                            let off_b = (t + 1 - t_start) * dst_stride;
+                            let (head_a, tail_b) = dst[off_a..].split_at_mut(off_b - off_a);
+                            let out_a = &mut head_a[..group_width];
+                            let out_b = &mut tail_b[..group_width];
+                            out_a.fill(0.0);
+                            out_b.fill(0.0);
+                            attend_f32_pair_2pos(
+                                simd, q_a, q_b, k_head, v_head, len_a, scale, scores, out_a, out_b,
+                            );
+                        }
+                        None => {
+                            let out_a = &mut group_buf[..group_width];
+                            let out_b = &mut group_buf_b[..group_width];
+                            out_a.fill(0.0);
+                            out_b.fill(0.0);
+                            attend_f32_pair_2pos(
+                                simd, q_a, q_b, k_head, v_head, len_a, scale, scores, out_a, out_b,
+                            );
+                            if let Some(band) = band_opt.as_deref_mut() {
+                                let _ = band.write_token_slice_biased(t, 0, out_a, None);
+                                let _ = band.write_token_slice_biased(t + 1, 0, out_b, None);
+                            }
+                        }
+                    }
+                    t += 2;
+                }
+                while t < t_end {
+                    let total_seq_t = initial_seq + t + 1;
+                    let q_tok = &q_all[t * query_width..(t + 1) * query_width];
+                    let out_group: &mut [f32] = match dst_slice.as_deref_mut() {
+                        Some(dst) => {
+                            let out_off = (t - t_start) * dst_stride;
+                            &mut dst[out_off..out_off + group_width]
+                        }
+                        None => group_buf,
+                    };
+                    out_group.fill(0.0);
                     let kv_end = total_seq_t * head_dim;
                     attend_f32_pair(
                         simd,
@@ -5389,8 +5631,21 @@ fn attend_kv_head_range_f32(
                     if let Some(band) = band_opt.as_deref_mut() {
                         let _ = band.write_token_slice_biased(t, 0, out_group, None);
                     }
-                    continue;
+                    t += 1;
                 }
+                return;
+            }
+            for t in t_start..t_end {
+                let total_seq_t = initial_seq + t + 1;
+                let q_tok = &q_all[t * query_width..(t + 1) * query_width];
+                let out_group: &mut [f32] = match dst_slice.as_deref_mut() {
+                    Some(dst) => {
+                        let out_off = (t - t_start) * dst_stride;
+                        &mut dst[out_off..out_off + group_width]
+                    }
+                    None => group_buf,
+                };
+                out_group.fill(0.0);
                 let mut max_scores = [f32::NEG_INFINITY; 8];
                 for s_pos in 0..total_seq_t {
                     let k_vec = &k_head[s_pos * head_dim..(s_pos + 1) * head_dim];
@@ -5404,20 +5659,52 @@ fn attend_kv_head_range_f32(
                         }
                     }
                 }
-                let mut inv_sums = [0.0_f32; 8];
                 for g in 0..gqa_ratio {
-                    inv_sums[g] = softmax_row_simd(
-                        simd,
-                        &mut scores[g * total_seq_t..(g + 1) * total_seq_t],
-                        max_scores[g],
-                    );
+                    let head_scores = &mut scores[g * total_seq_t..(g + 1) * total_seq_t];
+                    let inv_sum = softmax_row_simd(simd, head_scores, max_scores[g]);
+                    for s in head_scores.iter_mut() {
+                        *s *= inv_sum;
+                    }
                 }
-                for s_pos in 0..total_seq_t {
-                    let v_vec = &v_head[s_pos * head_dim..(s_pos + 1) * head_dim];
-                    for (g, &inv_sum) in inv_sums[..gqa_ratio].iter().enumerate() {
-                        let w = scores[g * total_seq_t + s_pos] * inv_sum;
-                        let out_head = &mut out_group[g * head_dim..(g + 1) * head_dim];
-                        axpy_simd(simd, w, v_vec, out_head);
+                let quads = head_dim / 4;
+                for q4 in 0..quads {
+                    let d_off = q4 * 4;
+                    let mut acc = [f32x4::splat(simd, 0.0); 8];
+                    for (g, slot) in acc[..gqa_ratio].iter_mut().enumerate() {
+                        *slot = f32x4::from_slice(
+                            simd,
+                            &out_group[g * head_dim + d_off..g * head_dim + d_off + 4],
+                        );
+                    }
+                    for s_pos in 0..total_seq_t {
+                        let vv = f32x4::from_slice(
+                            simd,
+                            &v_head[s_pos * head_dim + d_off..s_pos * head_dim + d_off + 4],
+                        );
+                        for (g, slot) in acc[..gqa_ratio].iter_mut().enumerate() {
+                            let wv = f32x4::splat(simd, scores[g * total_seq_t + s_pos]);
+                            *slot = wv.mul_add(vv, *slot);
+                        }
+                    }
+                    for (g, &slot) in acc[..gqa_ratio].iter().enumerate() {
+                        slot.store_slice(
+                            &mut out_group[g * head_dim + d_off..g * head_dim + d_off + 4],
+                        );
+                    }
+                }
+                let tail_start = quads * 4;
+                if tail_start < head_dim {
+                    for s_pos in 0..total_seq_t {
+                        let v_vec =
+                            &v_head[s_pos * head_dim + tail_start..(s_pos + 1) * head_dim];
+                        for g in 0..gqa_ratio {
+                            let w = scores[g * total_seq_t + s_pos];
+                            let out_head =
+                                &mut out_group[g * head_dim + tail_start..(g + 1) * head_dim];
+                            for (dst, &vv) in out_head.iter_mut().zip(v_vec) {
+                                *dst = w.mul_add(vv, *dst);
+                            }
+                        }
                     }
                 }
                 if let Some(band) = band_opt.as_deref_mut() {
@@ -5559,7 +5846,9 @@ fn attend_batch_f16(
     let query_width = num_q_heads * head_dim;
     let group_width = gqa_ratio * head_dim;
     let max_seq = initial_seq + seq_len;
-    let max_needed = if gqa_ratio <= 8 {
+    let max_needed = if gqa_ratio == 2 && seq_len >= 2 {
+        4 * max_seq
+    } else if gqa_ratio <= 8 {
         gqa_ratio * max_seq
     } else {
         max_seq

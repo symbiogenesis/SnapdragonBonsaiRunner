@@ -3,16 +3,16 @@
 
 pub use crate::native::quant_q8::{
     Q8_0ActPanel8, Q8_KActPanel8, REPACKED_Q6_K_8_BLOCK_BYTES, REPACKED_Q8_0_8_BLOCK_BYTES,
-    RowMajorBand, axpy_4x4_f32_fma, axpy_f16_pair_f32, axpy_f16_pair_f32_finite,
-    axpy_f16_pair_f32_rows_finite, dot_4x4_f32_fma, dot_f16_pair_f32, dot_f16_pair_f32_finite,
-    dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales, dot_q4_k_repacked8_finite_scales_strips,
-    dot_q4_k_repacked16_finite_scales_strips, dot_q6_k_8rows, dot_q6_k_8rows_finite_scales,
-    dot_q6_k_8rows_finite_scales_strips, dot_q8_0_8rows, dot_q8_0_8rows_finite_scales,
-    dot_q8_0_8rows_finite_scales_strips, dot_q8_0_16rows_finite_scales_strips,
-    dot_repacked_q6_k_8_finite_scales, dot_repacked_q6_k_8_finite_scales_strips,
-    dot_repacked_q6_k_16_finite_scales_strips, dot_repacked_q8_0_8_finite_scales,
-    dot_repacked_q8_0_8_finite_scales_strips, dot_repacked_q8_0_16_finite_scales_strips,
-    gemm_f32_nonfma_4x16, gemm_q4_k_repacked8_8x_panels,
+    RowMajorBand, axpy_4x_rows_f32_fma, axpy_4x4_f32_fma, axpy_f16_pair_f32,
+    axpy_f16_pair_f32_finite, axpy_f16_pair_f32_rows_finite, dot_4x4_f32_fma, dot_f16_pair_f32,
+    dot_f16_pair_f32_finite, dot_q4_k_repacked8, dot_q4_k_repacked8_finite_scales,
+    dot_q4_k_repacked8_finite_scales_strips, dot_q4_k_repacked16_finite_scales_strips,
+    dot_q6_k_8rows, dot_q6_k_8rows_finite_scales, dot_q6_k_8rows_finite_scales_strips,
+    dot_q8_0_8rows, dot_q8_0_8rows_finite_scales, dot_q8_0_8rows_finite_scales_strips,
+    dot_q8_0_16rows_finite_scales_strips, dot_repacked_q6_k_8_finite_scales,
+    dot_repacked_q6_k_8_finite_scales_strips, dot_repacked_q6_k_16_finite_scales_strips,
+    dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_8_finite_scales_strips,
+    dot_repacked_q8_0_16_finite_scales_strips, gemm_f32_nonfma_4x16, gemm_q4_k_repacked8_8x_panels,
     gemm_q4_k_repacked8_8x_panels_finite_scales, gemm_q4_k_repacked8_8x_panels_into_band,
     gemm_q4_k_repacked8_8x_panels_scatter_biased, gemm_q4_k_repacked8_8x_panels_strips_into_band,
     gemm_q4_k_repacked8_8x2_finite_scales, gemm_q4_k_repacked8_8x4,
@@ -34,7 +34,7 @@ pub use crate::native::quant_q8::{
     gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band, gemm_repacked_q8_0_8_8x2,
     gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8, pack_q8_0_act_panels8,
     pack_q8_k_act_panels8, repack_q6_k_8rows, repack_q8_0_8rows, repack_q8_0_8rows_into,
-    score_f16_pair_f32_rows_finite, split_row_major_bands,
+    score_f16_pair_f32_rows_div_finite, score_f16_pair_f32_rows_finite, split_row_major_bands,
 };
 pub use bonsai_neon_dot::kquants::{
     Arm64QuantCaps, Q4_K_BLOCK_BYTES, Q4_K_REPACK8_BLOCK_BYTES, Q6_K_BLOCK_BYTES, Q8_0_BLOCK_BYTES,
@@ -2764,5 +2764,169 @@ mod tests {
                 Some(&bias_nan)
             )
         );
+    }
+
+    #[test]
+    fn score_f16_pair_rows_div_and_axpy_4x_rows_match_portable_bit_exact() {
+        let half = [
+            0_u16, 0x8000, 1, 0x8001, 0x3555, 0x3c00, 0xbc00, 0x7bff, 0xfbff,
+        ];
+        let divisor = 11.313_708_f32;
+        for width in [1_usize, 7, 8, 64, 128, 133] {
+            for rows in [1_usize, 2, 3, 4, 7, 8, 17, 65] {
+                let q0: Vec<_> = (0..width)
+                    .map(|i| f32::from(i16::try_from((i * 11) % 37).unwrap_or(0) - 18) * 0.03125)
+                    .collect();
+                let q1: Vec<_> = (0..width)
+                    .map(|i| f32::from(i16::try_from((i * 17) % 41).unwrap_or(0) - 20) * 0.0625)
+                    .collect();
+                let stride = width + 11;
+                let keys: Vec<_> = (0..(rows - 1) * stride + width)
+                    .map(|i| half[(i * 5 + i / stride) % half.len()])
+                    .collect();
+                let mut scores0 = vec![f32::NAN; rows];
+                let mut scores1 = vec![f32::NAN; rows];
+                let maxima = score_f16_pair_f32_rows_div_finite(
+                    [&q0, &q1],
+                    &keys,
+                    stride,
+                    divisor,
+                    [&mut scores0, &mut scores1],
+                );
+                let mut expected_max = [f32::NEG_INFINITY; 2];
+                for row in 0..rows {
+                    let k_row = &keys[row * stride..row * stride + width];
+                    let (d0, d1) = dot_f16_pair_f32_finite(&q0, &q1, k_row);
+                    let e0 = d0 / divisor;
+                    let e1 = d1 / divisor;
+                    assert_eq!(
+                        scores0[row].to_bits(),
+                        e0.to_bits(),
+                        "div s0 width={width} rows={rows} row={row}"
+                    );
+                    assert_eq!(
+                        scores1[row].to_bits(),
+                        e1.to_bits(),
+                        "div s1 width={width} rows={rows} row={row}"
+                    );
+                    if e0 > expected_max[0] {
+                        expected_max[0] = e0;
+                    }
+                    if e1 > expected_max[1] {
+                        expected_max[1] = e1;
+                    }
+                }
+                assert_eq!(maxima.map(f32::to_bits), expected_max.map(f32::to_bits));
+
+                // axpy_4x_rows_f32_fma vs portable & axpy_4x4 + scalar tail.
+                let values: Vec<f32> = (0..(rows - 1) * stride + width)
+                    .map(|i| {
+                        let m = i16::try_from((i * 19 + 3) % 53).unwrap_or(0) - 26;
+                        f32::from(m) * 0.03125
+                    })
+                    .collect();
+                let weights: [Vec<f32>; 4] = std::array::from_fn(|g| {
+                    (0..rows)
+                        .map(|t| {
+                            let m = i16::try_from((t * 13 + g * 7) % 31).unwrap_or(0) - 15;
+                            f32::from(m) * 0.0625
+                        })
+                        .collect()
+                });
+                let init: [Vec<f32>; 4] = std::array::from_fn(|g| {
+                    (0..width)
+                        .map(|d| {
+                            let m = i16::try_from((d * 7 + g * 5) % 23).unwrap_or(0) - 11;
+                            f32::from(m) * 0.125
+                        })
+                        .collect()
+                });
+                let mut got = init.clone();
+                let mut prt = init;
+                {
+                    let [o0, o1, o2, o3] = &mut got;
+                    axpy_4x_rows_f32_fma(
+                        &mut [o0, o1, o2, o3],
+                        &values,
+                        stride,
+                        [&weights[0], &weights[1], &weights[2], &weights[3]],
+                    );
+                }
+                {
+                    let [o0, o1, o2, o3] = &mut prt;
+                    crate::native::quant_q8::axpy_4x_rows_f32_fma_portable(
+                        &mut [o0, o1, o2, o3],
+                        &values,
+                        stride,
+                        [&weights[0], &weights[1], &weights[2], &weights[3]],
+                    );
+                }
+                for g in 0..4 {
+                    for d in 0..width {
+                        assert_eq!(
+                            got[g][d].to_bits(),
+                            prt[g][d].to_bits(),
+                            "axpy_4x_rows width={width} rows={rows} g={g} d={d}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Invalid / zero / overflow bounds must no-op safely.
+        let mut s0 = [-0.0_f32; 2];
+        let mut s1 = [0.5_f32; 2];
+        let q = [1.0_f32; 4];
+        let max_bad = score_f16_pair_f32_rows_div_finite(
+            [&q, &q[..3]],
+            &[0x3c00; 8],
+            4,
+            2.0,
+            [&mut s0, &mut s1],
+        );
+        assert_eq!(max_bad.map(f32::to_bits), [f32::NEG_INFINITY.to_bits(); 2]);
+        assert_eq!(s0.map(f32::to_bits), [(-0.0_f32).to_bits(); 2]);
+        assert_eq!(s1.map(f32::to_bits), [0.5_f32.to_bits(); 2]);
+
+        let mut g0 = [1.25_f32; 4];
+        let mut g1 = [-2.5_f32; 4];
+        let mut g2 = [3.75_f32; 4];
+        let mut g3 = [-0.0_f32; 4];
+        let vals = [1.0_f32; 8];
+        let ws = [1.0_f32; 2];
+        axpy_4x_rows_f32_fma(
+            &mut [&mut g0, &mut g1, &mut g2, &mut g3],
+            &vals,
+            3,
+            [&ws, &ws, &ws, &ws],
+        );
+        axpy_4x_rows_f32_fma(
+            &mut [&mut g0, &mut g1, &mut g2, &mut g3[..3]],
+            &vals,
+            4,
+            [&ws, &ws, &ws, &ws],
+        );
+        axpy_4x_rows_f32_fma(
+            &mut [&mut g0, &mut g1, &mut g2, &mut g3],
+            &vals,
+            4,
+            [&ws, &ws, &ws, &ws[..1]],
+        );
+        axpy_4x_rows_f32_fma(
+            &mut [&mut g0, &mut g1, &mut g2, &mut g3],
+            &vals[..7],
+            4,
+            [&ws, &ws, &ws, &ws],
+        );
+        axpy_4x_rows_f32_fma(
+            &mut [&mut g0, &mut g1, &mut g2, &mut g3],
+            &vals,
+            usize::MAX,
+            [&ws, &ws, &ws, &ws],
+        );
+        assert_eq!(g0.map(f32::to_bits), [1.25_f32.to_bits(); 4]);
+        assert_eq!(g1.map(f32::to_bits), [(-2.5_f32).to_bits(); 4]);
+        assert_eq!(g2.map(f32::to_bits), [3.75_f32.to_bits(); 4]);
+        assert_eq!(g3.map(f32::to_bits), [(-0.0_f32).to_bits(); 4]);
     }
 }

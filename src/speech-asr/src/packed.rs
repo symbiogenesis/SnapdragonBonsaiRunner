@@ -5305,8 +5305,8 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
     keys: &[f32],
     values: &[f32],
     win_len: usize,
-    hidden: usize,
-    offset: usize,
+    kv_stride: usize,
+    kv_head_base: usize,
     head_dim: usize,
     divisor: f32,
     scores: &mut [f32],
@@ -5317,10 +5317,13 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
     for quad in 0..full_quads {
         let r = quad * 4;
         let k_refs = [
-            &keys[r * hidden + offset..r * hidden + offset + head_dim],
-            &keys[(r + 1) * hidden + offset..(r + 1) * hidden + offset + head_dim],
-            &keys[(r + 2) * hidden + offset..(r + 2) * hidden + offset + head_dim],
-            &keys[(r + 3) * hidden + offset..(r + 3) * hidden + offset + head_dim],
+            &keys[kv_head_base + r * kv_stride..kv_head_base + r * kv_stride + head_dim],
+            &keys
+                [kv_head_base + (r + 1) * kv_stride..kv_head_base + (r + 1) * kv_stride + head_dim],
+            &keys
+                [kv_head_base + (r + 2) * kv_stride..kv_head_base + (r + 2) * kv_stride + head_dim],
+            &keys
+                [kv_head_base + (r + 3) * kv_stride..kv_head_base + (r + 3) * kv_stride + head_dim],
         ];
         if N == 4 {
             let q4 = [q_tile[0], q_tile[1], q_tile[2], q_tile[3]];
@@ -5337,7 +5340,7 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
         }
     }
     for r in (full_quads * 4)..win_len {
-        let k = &keys[r * hidden + offset..r * hidden + offset + head_dim];
+        let k = &keys[kv_head_base + r * kv_stride..kv_head_base + r * kv_stride + head_dim];
         for g in 0..N {
             scores[g * win_len + r] = dot_row_fma_scalar(q_tile[g], k, divisor);
         }
@@ -5353,33 +5356,22 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
     for out in &mut out_tile {
         out.fill(0.0);
     }
-    for quad in 0..full_quads {
-        let r = quad * 4;
-        let v_refs = [
-            &values[r * hidden + offset..r * hidden + offset + head_dim],
-            &values[(r + 1) * hidden + offset..(r + 1) * hidden + offset + head_dim],
-            &values[(r + 2) * hidden + offset..(r + 2) * hidden + offset + head_dim],
-            &values[(r + 3) * hidden + offset..(r + 3) * hidden + offset + head_dim],
-        ];
-        if let [o0, o1, o2, o3] = out_tile.as_mut_slice() {
-            let weights: [[f32; 4]; 4] = std::array::from_fn(|g| {
-                let s = &scores[g * win_len + r..g * win_len + r + 4];
-                [s[0], s[1], s[2], s[3]]
-            });
-            quant_kernels::axpy_4x4_f32_fma(&mut [o0, o1, o2, o3], v_refs, weights);
-        } else {
+    if let [o0, o1, o2, o3] = out_tile.as_mut_slice() {
+        let (s0, rest) = scores[..4 * win_len].split_at(win_len);
+        let (s1, rest) = rest.split_at(win_len);
+        let (s2, s3) = rest.split_at(win_len);
+        quant_kernels::axpy_4x_rows_f32_fma(
+            &mut [o0, o1, o2, o3],
+            &values[kv_head_base..],
+            kv_stride,
+            [s0, s1, s2, s3],
+        );
+    } else {
+        for r in 0..win_len {
+            let v = &values[kv_head_base + r * kv_stride..kv_head_base + r * kv_stride + head_dim];
             for g in 0..N {
-                let s = &scores[g * win_len + r..g * win_len + r + 4];
-                for (ki, v_ref) in v_refs.iter().enumerate() {
-                    axpy_row_fma_scalar(out_tile[g], v_ref, s[ki]);
-                }
+                axpy_row_fma_scalar(out_tile[g], v, scores[g * win_len + r]);
             }
-        }
-    }
-    for r in (full_quads * 4)..win_len {
-        let v = &values[r * hidden + offset..r * hidden + offset + head_dim];
-        for g in 0..N {
-            axpy_row_fma_scalar(out_tile[g], v, scores[g * win_len + r]);
         }
     }
     Ok(())
@@ -5389,7 +5381,7 @@ fn attend_q_tile_head_simd<S: Simd, const N: usize>(
     clippy::too_many_arguments,
     reason = "Evaluates all encoder attention heads for a tile of 1..=4 query rows under one SIMD dispatch."
 )]
-pub(super) fn attend_q_rows_bidirectional_f32(
+fn attend_q_rows_bidirectional_inner_f32(
     q_rows: &[f32],
     keys: &[f32],
     values: &[f32],
@@ -5398,6 +5390,7 @@ pub(super) fn attend_q_rows_bidirectional_f32(
     heads: usize,
     head_dim: usize,
     divisor: f32,
+    head_major_kv: bool,
     scores: &mut [f32],
     out_rows: &mut [f32],
     invalid: fn() -> std::io::Error,
@@ -5412,10 +5405,16 @@ pub(super) fn attend_q_rows_bidirectional_f32(
     {
         return Err(invalid());
     }
+    let kv_stride = if head_major_kv { head_dim } else { hidden };
     let level = simd_level();
     dispatch!(level, simd => {
         for head in 0..heads {
             let offset = head * head_dim;
+            let kv_head_base = if head_major_kv {
+                head * win_len * head_dim
+            } else {
+                offset
+            };
             match tile_rows {
                 4 => {
                     let q_tile = [
@@ -5433,8 +5432,8 @@ pub(super) fn attend_q_rows_bidirectional_f32(
                         keys,
                         values,
                         win_len,
-                        hidden,
-                        offset,
+                        kv_stride,
+                        kv_head_base,
                         head_dim,
                         divisor,
                         scores,
@@ -5461,8 +5460,8 @@ pub(super) fn attend_q_rows_bidirectional_f32(
                         keys,
                         values,
                         win_len,
-                        hidden,
-                        offset,
+                        kv_stride,
+                        kv_head_base,
                         head_dim,
                         divisor,
                         scores,
@@ -5486,8 +5485,8 @@ pub(super) fn attend_q_rows_bidirectional_f32(
                         keys,
                         values,
                         win_len,
-                        hidden,
-                        offset,
+                        kv_stride,
+                        kv_head_base,
                         head_dim,
                         divisor,
                         scores,
@@ -5505,8 +5504,8 @@ pub(super) fn attend_q_rows_bidirectional_f32(
                         keys,
                         values,
                         win_len,
-                        hidden,
-                        offset,
+                        kv_stride,
+                        kv_head_base,
                         head_dim,
                         divisor,
                         scores,
@@ -5518,6 +5517,53 @@ pub(super) fn attend_q_rows_bidirectional_f32(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Evaluates all encoder attention heads for a tile of 1..=4 query rows under one SIMD dispatch."
+)]
+pub(super) fn attend_q_rows_bidirectional_f32(
+    q_rows: &[f32],
+    keys: &[f32],
+    values: &[f32],
+    win_len: usize,
+    hidden: usize,
+    heads: usize,
+    head_dim: usize,
+    divisor: f32,
+    scores: &mut [f32],
+    out_rows: &mut [f32],
+    invalid: fn() -> std::io::Error,
+) -> std::io::Result<()> {
+    attend_q_rows_bidirectional_inner_f32(
+        q_rows, keys, values, win_len, hidden, heads, head_dim, divisor, false, scores, out_rows,
+        invalid,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Evaluates all encoder attention heads for a tile of 1..=4 query rows against head-major K/V windows."
+)]
+pub(super) fn attend_q_rows_bidirectional_head_major_f32(
+    q_rows: &[f32],
+    keys_hm: &[f32],
+    values_hm: &[f32],
+    win_len: usize,
+    hidden: usize,
+    heads: usize,
+    head_dim: usize,
+    divisor: f32,
+    scores: &mut [f32],
+    out_rows: &mut [f32],
+    invalid: fn() -> std::io::Error,
+) -> std::io::Result<()> {
+    attend_q_rows_bidirectional_inner_f32(
+        q_rows, keys_hm, values_hm, win_len, hidden, heads, head_dim, divisor, true, scores,
+        out_rows, invalid,
+    )
 }
 
 #[expect(
@@ -5852,16 +5898,24 @@ pub(super) fn attend_kv_group_f16(
         }
         let level = simd_level();
         dispatch!(level, simd => {
-            for row in 0..history_rows {
-                let start = row * row_width + offset;
-                let k_row = &keys[start..start + head_dim];
+            if history_rows > 0 {
                 let mut g_base = 0_usize;
                 while g_base < gqa_group {
                     let q0 = &q_group[g_base * head_dim..(g_base + 1) * head_dim];
                     let q1 = &q_group[(g_base + 1) * head_dim..(g_base + 2) * head_dim];
-                    let (d0, d1) = quant_kernels::dot_f16_pair_f32_finite(q0, q1, k_row);
-                    scores[g_base * total_rows + row] = d0 / divisor;
-                    scores[(g_base + 1) * total_rows + row] = d1 / divisor;
+                    let (s0_region, s1_region) =
+                        scores[g_base * total_rows..(g_base + 2) * total_rows]
+                            .split_at_mut(total_rows);
+                    let _ = quant_kernels::score_f16_pair_f32_rows_div_finite(
+                        [q0, q1],
+                        &keys[offset..],
+                        row_width,
+                        divisor,
+                        [
+                            &mut s0_region[..history_rows],
+                            &mut s1_region[..history_rows],
+                        ],
+                    );
                     g_base += 2;
                 }
             }
@@ -5885,16 +5939,22 @@ pub(super) fn attend_kv_group_f16(
                 softmax_scores_simd(simd, head_scores, max, invalid)?;
             }
             out_group.fill(0.0);
-            for row in 0..history_rows {
-                let start = row * row_width + offset;
-                let v_row = &values[start..start + head_dim];
+            if history_rows > 0 {
                 let mut g_base = 0_usize;
                 while g_base < gqa_group {
-                    let w0 = scores[g_base * total_rows + row];
-                    let w1 = scores[(g_base + 1) * total_rows + row];
+                    let s0 = &scores[g_base * total_rows..g_base * total_rows + history_rows];
+                    let s1 =
+                        &scores[(g_base + 1) * total_rows..(g_base + 1) * total_rows + history_rows];
                     let (o0, o1) =
                         out_group[g_base * head_dim..(g_base + 2) * head_dim].split_at_mut(head_dim);
-                    quant_kernels::axpy_f16_pair_f32_finite(w0, w1, v_row, o0, o1);
+                    quant_kernels::axpy_f16_pair_f32_rows_finite(
+                        &values[offset..],
+                        row_width,
+                        [s0, s1],
+                        [1.0_f32, 1.0_f32],
+                        o0,
+                        o1,
+                    );
                     g_base += 2;
                 }
             }
@@ -6015,58 +6075,33 @@ fn attend_kv_group_2pos_f32_simd<S: Simd>(
 
     out_group_a.fill(0.0);
     out_group_b.fill(0.0);
-    for quad in 0..shared_quads {
-        let r = quad * 4;
-        let v_refs = [
-            &values_hm[r * head_dim..(r + 1) * head_dim],
-            &values_hm[(r + 1) * head_dim..(r + 2) * head_dim],
-            &values_hm[(r + 2) * head_dim..(r + 3) * head_dim],
-            &values_hm[(r + 3) * head_dim..(r + 4) * head_dim],
-        ];
-        let weights_a = |g: usize| -> [f32; 4] {
-            let s = &scores_a[g * len_a + r..g * len_a + r + 4];
-            [s[0], s[1], s[2], s[3]]
-        };
-        let weights_b = |g: usize| -> [f32; 4] {
-            let s = &scores_b[g * len_b + r..g * len_b + r + 4];
-            [s[0], s[1], s[2], s[3]]
-        };
+    if len_a > 0 {
         let mut g_base = 0_usize;
         while g_base + 1 < gqa_group {
             let (oa0, oa1) =
                 out_group_a[g_base * head_dim..(g_base + 2) * head_dim].split_at_mut(head_dim);
             let (ob0, ob1) =
                 out_group_b[g_base * head_dim..(g_base + 2) * head_dim].split_at_mut(head_dim);
-            quant_kernels::axpy_4x4_f32_fma(
+            let sa0 = &scores_a[g_base * len_a..(g_base + 1) * len_a];
+            let sa1 = &scores_a[(g_base + 1) * len_a..(g_base + 2) * len_a];
+            let sb0 = &scores_b[g_base * len_b..g_base * len_b + len_a];
+            let sb1 = &scores_b[(g_base + 1) * len_b..(g_base + 1) * len_b + len_a];
+            quant_kernels::axpy_4x_rows_f32_fma(
                 &mut [oa0, oa1, ob0, ob1],
-                v_refs,
-                [
-                    weights_a(g_base),
-                    weights_a(g_base + 1),
-                    weights_b(g_base),
-                    weights_b(g_base + 1),
-                ],
+                values_hm,
+                head_dim,
+                [sa0, sa1, sb0, sb1],
             );
             g_base += 2;
         }
         if g_base < gqa_group {
             let oa0 = &mut out_group_a[g_base * head_dim..(g_base + 1) * head_dim];
             let ob0 = &mut out_group_b[g_base * head_dim..(g_base + 1) * head_dim];
-            let wa = weights_a(g_base);
-            let wb = weights_b(g_base);
-            for (ki, v_ref) in v_refs.iter().enumerate() {
-                axpy_row_fma_scalar(oa0, v_ref, wa[ki]);
-                axpy_row_fma_scalar(ob0, v_ref, wb[ki]);
+            for row in 0..len_a {
+                let v = &values_hm[row * head_dim..(row + 1) * head_dim];
+                axpy_row_fma_scalar(oa0, v, scores_a[g_base * len_a + row]);
+                axpy_row_fma_scalar(ob0, v, scores_b[g_base * len_b + row]);
             }
-        }
-    }
-    for row in (shared_quads * 4)..len_a {
-        let v = &values_hm[row * head_dim..(row + 1) * head_dim];
-        for g in 0..gqa_group {
-            let oa = &mut out_group_a[g * head_dim..(g + 1) * head_dim];
-            let ob = &mut out_group_b[g * head_dim..(g + 1) * head_dim];
-            axpy_row_fma_scalar(oa, v, scores_a[g * len_a + row]);
-            axpy_row_fma_scalar(ob, v, scores_b[g * len_b + row]);
         }
     }
     {

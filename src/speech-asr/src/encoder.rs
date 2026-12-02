@@ -1696,6 +1696,29 @@ fn with_score_scratch<R>(
     })
 }
 
+#[inline]
+fn pack_window_head_major(
+    k_src: &[f32],
+    v_src: &[f32],
+    k_dst: &mut [f32],
+    v_dst: &mut [f32],
+    heads: usize,
+    head_dim: usize,
+    hidden: usize,
+) {
+    let win_len = k_dst.len() / hidden;
+    for h in 0..heads {
+        let src_off = h * head_dim;
+        let dst_base = h * win_len * head_dim;
+        for r in 0..win_len {
+            let s_start = r * hidden + src_off;
+            let d_start = dst_base + r * head_dim;
+            k_dst[d_start..d_start + head_dim].copy_from_slice(&k_src[s_start..s_start + head_dim]);
+            v_dst[d_start..d_start + head_dim].copy_from_slice(&v_src[s_start..s_start + head_dim]);
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Reuses flat encoder transformer buffers across layers with zero per-layer allocations."
@@ -1750,6 +1773,60 @@ fn transform_block(
     let divisor = scalar(head_dim).sqrt();
     let window_rows = window_rows.max(1);
     let score_needed = 4 * window_rows.min(num_rows).max(1);
+
+    // Pack each attention window's K/V into contiguous head-major `[head, win_len, head_dim]`
+    // in the otherwise-idle `norm_buf` (K) and `proj` (V) buffers to eliminate 4 KB VIPT L1D
+    // aliasing across rows when `c.hidden` is a 4 KB multiple.
+    let win_elems = window_rows * c.hidden;
+    let mut win_tasks: Vec<(usize, &mut [f32], &mut [f32])> = norm_buf
+        .chunks_mut(win_elems)
+        .zip(proj.chunks_mut(win_elems))
+        .enumerate()
+        .map(|(w, (kd, vd))| (w * window_rows, kd, vd))
+        .collect();
+    if workers > 1 && win_tasks.len() >= 2 {
+        row_workers::run_slice_aligned(&mut win_tasks, workers, 1, &|_, worker_wins| {
+            for (win_start, k_dst, v_dst) in worker_wins {
+                let win_len = k_dst.len() / c.hidden;
+                let k_src = &k_ref[*win_start * c.hidden..(*win_start + win_len) * c.hidden];
+                let v_src = &v_ref[*win_start * c.hidden..(*win_start + win_len) * c.hidden];
+                pack_window_head_major(k_src, v_src, k_dst, v_dst, c.heads, head_dim, c.hidden);
+            }
+        });
+    } else if win_tasks.len() == 1 && workers > 1 && c.heads >= 2 && num_rows >= 8 {
+        let (_, k_dst, v_dst) = &mut win_tasks[0];
+        let win_len = num_rows;
+        let head_elems = win_len * head_dim;
+        let mut head_tasks: Vec<(usize, &mut [f32], &mut [f32])> = k_dst
+            .chunks_mut(head_elems)
+            .zip(v_dst.chunks_mut(head_elems))
+            .enumerate()
+            .map(|(h, (kh, vh))| (h, kh, vh))
+            .collect();
+        row_workers::run_slice_aligned(&mut head_tasks, workers, 1, &|_, worker_heads| {
+            for (h, kh, vh) in worker_heads {
+                let src_off = *h * head_dim;
+                for r in 0..win_len {
+                    let s_start = r * c.hidden + src_off;
+                    let d_start = r * head_dim;
+                    kh[d_start..d_start + head_dim]
+                        .copy_from_slice(&k_ref[s_start..s_start + head_dim]);
+                    vh[d_start..d_start + head_dim]
+                        .copy_from_slice(&v_ref[s_start..s_start + head_dim]);
+                }
+            }
+        });
+    } else {
+        for (win_start, k_dst, v_dst) in win_tasks {
+            let win_len = k_dst.len() / c.hidden;
+            let k_src = &k_ref[win_start * c.hidden..(win_start + win_len) * c.hidden];
+            let v_src = &v_ref[win_start * c.hidden..(win_start + win_len) * c.hidden];
+            pack_window_head_major(k_src, v_src, k_dst, v_dst, c.heads, head_dim, c.hidden);
+        }
+    }
+
+    let k_hm_ref: &[f32] = norm_buf;
+    let v_hm_ref: &[f32] = proj;
     row_workers::try_run_aligned(attn_out, workers, c.hidden, &|elem_off, slice| {
         let start_row = elem_off / c.hidden;
         let rows_here = slice.len() / c.hidden;
@@ -1762,10 +1839,10 @@ fn transform_block(
                 let win_len = win_end - win_start;
                 let tile_rows = (win_end - row_idx).min(rows_here - local_idx).min(4);
                 let q_tile = &q_ref[row_idx * c.hidden..(row_idx + tile_rows) * c.hidden];
-                let k_win = &k_ref[win_start * c.hidden..win_end * c.hidden];
-                let v_win = &v_ref[win_start * c.hidden..win_end * c.hidden];
+                let k_win = &k_hm_ref[win_start * c.hidden..win_end * c.hidden];
+                let v_win = &v_hm_ref[win_start * c.hidden..win_end * c.hidden];
                 let out_tile = &mut slice[local_idx * c.hidden..(local_idx + tile_rows) * c.hidden];
-                packed::attend_q_rows_bidirectional_f32(
+                packed::attend_q_rows_bidirectional_head_major_f32(
                     q_tile,
                     k_win,
                     v_win,
