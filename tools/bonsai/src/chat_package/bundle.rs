@@ -537,6 +537,64 @@ mod tests {
     }
 
     #[test]
+    fn stored_bundle_and_deflated_bundle_enforce_the_expanded_manifest_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+
+        let (root, directory, _) = fixture()?;
+        let limit = usize::try_from(super::super::MAX_METADATA_BYTES)?;
+        let mut manifest = fs::read(directory.join("package.json"))?;
+        assert!(manifest.len() < limit);
+        for (format, method) in [
+            ("stored", CompressionMethod::Stored),
+            ("deflated", CompressionMethod::Deflated),
+        ] {
+            for length in [limit, limit + 1] {
+                manifest.resize(length, b' ');
+                let digest = crate::identity::sha256(&manifest);
+                let executable = root.join(format!("{format}-{length}.exe"));
+                let mut output = create_file(&executable)?;
+                output.write_all(&fs::read(directory.join("bin/bonsai-tools.exe"))?)?;
+                let mut writer = ZipWriter::new(output);
+                writer.set_comment(format!("{LAUNCHER_PROTOCOL}:{digest}"))?;
+                let options = SimpleFileOptions::default().compression_method(method);
+                for name in FILES {
+                    writer.start_file(*name, options)?;
+                    writer.write_all(&fs::read(directory.join(name))?)?;
+                }
+                writer.start_file("package.json", options)?;
+                writer.write_all(&manifest)?;
+                drop(writer.finish()?);
+
+                let installation = root.join(format!("install-{format}-{length}"));
+                if length == limit {
+                    assert_eq!(inspect(&executable)?["ManifestSha256"], digest);
+                    assert_eq!(
+                        extract(&executable, &installation)?["ManifestSha256"],
+                        digest
+                    );
+                    assert_eq!(
+                        super::super::installed(&installation)?["ManifestSha256"],
+                        digest
+                    );
+                } else {
+                    assert_eq!(
+                        inspect(&executable),
+                        Err("Invalid bundled package entry.".into())
+                    );
+                    assert_eq!(
+                        extract(&executable, &installation),
+                        Err("Invalid bundled package entry.".into())
+                    );
+                    assert!(!installation.exists());
+                }
+            }
+        }
+        crate::fs_guard::remove_dir_all_with_retry(&root)?;
+        Ok(())
+    }
+
+    #[test]
     fn bundled_launch_holds_verified_paths_and_rejects_a_changed_selection() -> crate::Result<()> {
         let (root, directory, digest) = fixture()?;
         let executable = root.join("application.exe");
