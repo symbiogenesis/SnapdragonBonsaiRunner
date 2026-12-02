@@ -174,8 +174,9 @@ fn decoded(bytes: &[u8], encoding: Option<&str>) -> crate::Result<Vec<u8>> {
 
 const MAX_COOLDOWN_SECONDS: u64 = 86_400;
 
-fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -> u64 {
+fn server_cooldown_until(headers: &BTreeMap<String, String>, now: u64) -> u64 {
     let retry = headers.get("retry-after").and_then(|value| {
+        let value = value.trim();
         value
             .parse::<u64>()
             .ok()
@@ -189,12 +190,15 @@ fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -
                 .and_then(|value| value.parse::<u64>().ok())
         })
         .flatten();
+    retry.unwrap_or(0).max(reset.unwrap_or(0))
+}
+
+fn cooldown_delay(headers: &BTreeMap<String, String>, now: u64, failures: u32) -> u64 {
     // No immediate retries. Repeated failures grow from 15 minutes to six hours,
     // and server-supplied horizons remain capped to 24 hours.
     let default = now.saturating_add(900_u64.saturating_mul(1_u64 << failures.min(5)).min(21_600));
     default
-        .max(retry.unwrap_or(0))
-        .max(reset.unwrap_or(0))
+        .max(server_cooldown_until(headers, now))
         .min(now.saturating_add(MAX_COOLDOWN_SECONDS))
 }
 
@@ -286,20 +290,38 @@ fn cooldown_error(cooldown: &Cooldown) -> String {
     cooldown_error_at(cooldown, now())
 }
 
-fn record_failure(
-    root: &Path,
+fn cooldown_after_failure(
     headers: &BTreeMap<String, String>,
     previous: &Cooldown,
+    now: u64,
     offline: bool,
-) -> crate::Result<()> {
-    store_cooldown(
-        root,
-        &Cooldown {
-            until: cooldown_delay(headers, now(), previous.failures),
+) -> Cooldown {
+    let hard_cooldown = cooldown_blocked(previous, now, true);
+    if hard_cooldown && offline {
+        return Cooldown {
+            until: previous.until,
             failures: previous.failures.saturating_add(1),
-            offline,
-        },
-    )
+            offline: false,
+        };
+    }
+    let mut until = cooldown_delay(headers, now, previous.failures);
+    if hard_cooldown {
+        until = until.max(previous.until);
+    }
+    Cooldown {
+        until,
+        failures: previous.failures.saturating_add(1),
+        offline,
+    }
+}
+
+fn clear_cooldown_after_success(root: &Path, cooldown: &Cooldown) -> crate::Result<()> {
+    // A request already in flight may succeed after another worker receives a
+    // server failure. Its response cannot clear the active cooldown.
+    if (cooldown.failures != 0 || cooldown.until != 0) && !cooldown_blocked(cooldown, now(), true) {
+        store_cooldown(root, &Cooldown::default())?;
+    }
+    Ok(())
 }
 
 fn response_body(
@@ -316,8 +338,9 @@ fn response_body(
     decoded(&response.body, content_encoding(&response.headers)?)
 }
 
-fn is_resilient_retry_status(status: u16) -> bool {
-    matches!(status, 408 | 500 | 502 | 503 | 504)
+fn is_resilient_retry_response(response: &Response, now: u64) -> bool {
+    matches!(response.status, 408 | 500 | 502 | 503 | 504)
+        && server_cooldown_until(&response.headers, now) <= now
 }
 
 fn wait_resilient_backoff(delay: Duration, deadline: Instant) -> crate::Result<bool> {
@@ -357,7 +380,7 @@ fn fetch_metadata_resilient(url: &str, headers: &[(String, String)]) -> Transpor
         let result = crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA);
         let retry = attempt < RETRIES
             && match &result {
-                Ok(response) => is_resilient_retry_status(response.status),
+                Ok(response) => is_resilient_retry_response(response, now()),
                 Err(error) => error.is_offline() || error.kind == FailureKind::Truncated,
             };
         if !retry {
@@ -380,7 +403,8 @@ fn fetch_metadata_resilient(url: &str, headers: &[(String, String)]) -> Transpor
 fn record_failure_best_effort(root: &Path, headers: &BTreeMap<String, String>, offline: bool) {
     if let Ok(_lock) = acquire_cache_lock(root) {
         let latest_cooldown = load_cooldown(root);
-        let _ = record_failure(root, headers, &latest_cooldown, offline);
+        let cooldown = cooldown_after_failure(headers, &latest_cooldown, now(), offline);
+        let _ = store_cooldown(root, &cooldown);
     }
 }
 
@@ -441,9 +465,7 @@ pub(in super::super) fn metadata_with_policy(
     let _lock = acquire_cache_lock(&root)?;
     let latest_cooldown = load_cooldown(&root);
     if response.status == 304 {
-        if latest_cooldown.failures != 0 || latest_cooldown.until != 0 {
-            store_cooldown(&root, &Cooldown::default())?;
-        }
+        clear_cooldown_after_success(&root, &latest_cooldown)?;
         return Ok(body);
     }
     let descriptor = Cached {
@@ -465,9 +487,7 @@ pub(in super::super) fn metadata_with_policy(
         &root.join(format!("{slot}.json")),
         &serde_json::to_vec(&descriptor).map_err(|error| error.to_string())?,
     )?;
-    if latest_cooldown.failures != 0 || latest_cooldown.until != 0 {
-        store_cooldown(&root, &Cooldown::default())?;
-    }
+    clear_cooldown_after_success(&root, &latest_cooldown)?;
     Ok(body)
 }
 
@@ -588,6 +608,64 @@ mod tests {
             cooldown_delay(&dated, before_leap_day, 0),
             before_leap_day + 900
         );
+    }
+
+    #[test]
+    fn resilient_update_requests_do_not_retry_past_server_backoff() {
+        let now = 100;
+        let mut response = Response {
+            status: 503,
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        assert!(is_resilient_retry_response(&response, now));
+        response.headers.insert("retry-after".into(), " 4 ".into());
+        assert!(!is_resilient_retry_response(&response, now));
+        response.headers.insert("retry-after".into(), "0".into());
+        assert!(is_resilient_retry_response(&response, now));
+        response
+            .headers
+            .insert("x-ratelimit-remaining".into(), "0".into());
+        response
+            .headers
+            .insert("x-ratelimit-reset".into(), "11000".into());
+        assert!(!is_resilient_retry_response(&response, now));
+        assert!(is_resilient_retry_response(&response, 11000));
+    }
+
+    #[test]
+    fn concurrent_responses_preserve_an_active_server_cooldown() -> crate::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "Bonsai-Cooldown-Concurrent-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let _root_guard = crate::fs_guard::TempDirGuard::new(root.clone());
+        let now = now();
+        let original = cooldown_after_failure(
+            &BTreeMap::from([("retry-after".into(), "7200".into())]),
+            &Cooldown::default(),
+            now,
+            false,
+        );
+        let offline = cooldown_after_failure(&BTreeMap::new(), &original, now, true);
+        assert_eq!(offline.until, original.until);
+        assert!(cooldown_blocked(&offline, now, true));
+        let later_server = cooldown_after_failure(&BTreeMap::new(), &offline, now, false);
+        assert_eq!(later_server.until, original.until);
+        store_cooldown(&root, &later_server)?;
+        clear_cooldown_after_success(&root, &load_cooldown(&root))?;
+        assert_eq!(load_cooldown(&root).until, original.until);
+
+        let expired = Cooldown {
+            until: now,
+            ..later_server
+        };
+        store_cooldown(&root, &expired)?;
+        clear_cooldown_after_success(&root, &load_cooldown(&root))?;
+        assert_eq!(load_cooldown(&root).until, 0);
+        assert_eq!(load_cooldown(&root).failures, 0);
+        Ok(())
     }
 
     #[test]
