@@ -103,7 +103,7 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     }
     if matches!(
         command,
-        "creative-review" | "evidence-archive" | "runtime-promotion"
+        "creative-review" | "evidence-archive" | "native-reference" | "runtime-promotion"
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
@@ -413,6 +413,18 @@ mod tests {
         assert!(error.len() <= MAX_JSON_PARSE_ERROR_BYTES);
         assert!(!error.contains("SUPER_SECRET_SCALAR_VALUE_DO_NOT_ECHO"));
         assert!(error.contains("line 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_reference_cli_rejects_duplicate_replay_pins() -> crate::Result<()> {
+        let valid = r#"{"operation":"public-replay","expectedReportSha256":"pin"}"#;
+        assert_eq!(
+            request("native-reference", &["--json".into(), valid.into()])?["expectedReportSha256"],
+            "pin"
+        );
+        let duplicate = r#"{"operation":"public-replay","expectedReportSha256":"pin","expected\u0052eportSha256":"other"}"#;
+        assert!(request("native-reference", &["--json".into(), duplicate.into()]).is_err());
         Ok(())
     }
 

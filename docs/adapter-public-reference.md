@@ -122,7 +122,8 @@ pwsh -NoLogo -NoProfile -File tools/native-reference/audit_public_reference.ps1 
 Select the producer and digests from separately authenticated artifact records.
 The receipt records successful comparisons as `reportPinVerified` and
 `toolchainPinVerified`. The pin parameters are optional for historical packets
-that lack a separately retained digest.
+that lack a separately retained digest. Replay rejects duplicate request fields
+and unrecognized field names so a misspelled pin cannot silently go unchecked.
 The replay does not reopen the public model pack or independently reproduce the
 matrix reconstruction. Input tensor and candidate-matrix digests remain
 declarations tied to that separately reviewed producer. Automatic scalar replay

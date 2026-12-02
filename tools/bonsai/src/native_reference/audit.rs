@@ -570,6 +570,27 @@ fn replay_record(
     reason = "The independent finite packet replay retains all original identity, source, descriptor, metric and no-promotion gates in review order."
 )]
 pub(super) fn replay(request: &Value) -> crate::Result<Value> {
+    require(
+        request.as_object().is_some_and(|fields| {
+            fields.keys().all(|field| {
+                matches!(
+                    field.as_str(),
+                    "operation"
+                        | "evidenceDirectory"
+                        | "adapter"
+                        | "direction"
+                        | "expectedSourceRevision"
+                        | "expectedRunId"
+                        | "expectedRunAttempt"
+                        | "repository"
+                        | "expectedReportSha256"
+                        | "expectedToolchainSha256"
+                        | "output"
+                )
+            })
+        }),
+        "Invalid public replay request fields.",
+    )?;
     let evidence = path(request, "evidenceDirectory")?;
     let adapter_path = path(request, "adapter")?;
     let direction_path = path(request, "direction")?;
