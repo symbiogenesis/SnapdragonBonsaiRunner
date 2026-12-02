@@ -73,8 +73,8 @@ Pass a JSON request on stdin to `bonsai-tools cpu-evaluation --request -`:
 }
 ```
 
-The current-source protocol is independent of `cpu_bundle.ps1`. The source
-contract is [source_comparison.rs](../bonsai/src/cpu_evaluation/source_comparison.rs)
+The current-source protocol is implemented natively in Rust by
+[source_comparison.rs](../bonsai/src/cpu_evaluation/source_comparison.rs)
 and its [focused fixtures](../bonsai/src/cpu_evaluation/source_comparison/tests.rs).
 All envelopes reject unknown fields, all nested evidence rejects duplicate JSON
 fields, and every retained member has a confined relative path and SHA-256.
@@ -205,10 +205,9 @@ ABBA set, source/artifact identities, outputs, original deadline, host/power,
 resources and cleanup. Hosted preparation and device acceptance remain separate.
 
 A focused local check is
-`pwsh -NoLogo -NoProfile -File tools/cpu-bundle/test_cpu_bundle.ps1 -Test archive`.
-The full inventory belongs to the owning workflow. This entry invokes named
-Rust fixtures; `-Test` selects an exact documented Rust test name and rejects
-unknown selectors. No fixture loads models or opens a device.
+`cargo test --locked -p bonsai-tools --lib cpu_evaluation::bundle::tests::archive -- --exact`.
+The full inventory belongs to the owning workflow. No fixture loads models or
+opens a device.
 
 Historical owner receipts retain the original ten-minute deadline, aggregate and
 per-arm power, and verified Job cleanup between arms. The archived job checked its

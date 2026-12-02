@@ -1,35 +1,34 @@
 # Hexagon packed-weight audit
 
-`pq2_bridge.ps1` forwards to a bounded, model-free Rust audit for the first Hexagon
-projection experiment. It never loads an inference engine, opens a device or
-rewrites a GGUF file. Native inference kernels and device ownership belong in
-Prism; this tool prepares an independent layout control.
+`bonsai-tools hexagon-policy` implements a bounded, model-free Rust audit for
+the first Hexagon projection experiment. It never loads an inference engine,
+opens a device or rewrites a GGUF file. Native inference kernels and device
+ownership belong in Prism; this tool prepares an independent layout control.
 
-Run the inventory audit with PowerShell 7.6 or later:
+Run the inventory audit via native `bonsai-tools` (`--request -`):
 
 ```powershell
-pwsh -NoProfile -File tools/hexagon/pq2_bridge.ps1
+'{"operation":"audit","request":{"operation":"pq2-bridge","repositoryDirectory":"."}}' |
+  bonsai-tools hexagon-policy --request -
 ```
 
 The complete regression suite runs on hosted CI through
 [Hexagon prerequisites](../../.github/workflows/hexagon-qualification.yml) and
 Foundation. A focused local case is
-`pwsh -NoProfile -File tools/hexagon/test_pq2_bridge.ps1 -Test test_known_byte_fixture_splits_at_element_64_and_keeps_fourth_symbol`.
+`cargo test --locked -p bonsai-tools --lib hexagon_policy::audit::tests::test_known_byte_fixture_splits_at_element_64_and_keeps_fourth_symbol -- --exact`.
 Follow the [local-check and device-budget policy](../../docs/validation.md).
 
-These compatibility entry points require the checked native `bonsai-tools`
-executable through `BONSAI_TOOLS_PATH` or PATH. They do not compile inside an
-owner workload. `hexagon-policy`'s `audit` request owns PQ2 binary conversion,
+`hexagon-policy`'s `audit` request owns PQ2 binary conversion,
 strict inventory admission, retained independent packed-fixture verification,
 checked integer operation/traffic/resident accounting, binary16 counterexamples
-and VTCM solver policy. `test_pq2_bridge.ps1 -Test NAME` and
-`test_k_tiling_and_reduction_audit.ps1 -Test NAME` select native fixtures from the
-same checked executable. The Rust harness also exercises these fixtures in CI.
+and VTCM solver policy. The `hexagon_policy::audit::tests::` Rust test module
+and `bonsai-tools hexagon-policy` `regression` operation cover these fixtures in CI.
 Generate the current traffic, budget and resident reports together with
-`pwsh -NoProfile -File tools/hexagon/verify_operation_ledgers.ps1 -Emit`.
+`{"operation":"audit","request":{"operation":"operation-ledgers","repositoryDirectory":".","emit":true}}`
+piped to `bonsai-tools hexagon-policy --request -`.
 The derivation reads the
 [historical operation inventory](../../docs/evidence/hexagon-swift-operation-ledger.json)
-and current source inputs. The separate report adapters also accept `-Emit`.
+and current source inputs.
 
 [Hexagon qualification](../../.github/workflows/hexagon-qualification.yml) owns
 current native fixture preparation, model-free policy controls and the independent
@@ -57,7 +56,7 @@ not an entire model. JSON inventory inputs are individually capped at 1 MiB;
 all reads enforce the limit even if the file grows. The tool prints JSON to
 stdout and writes no converted weights.
 
-`sdk_inventory.ps1` forwards to the standalone Rust package in `sdk-reader/`.
+`bonsai-tools hexagon-tools --operation sdk-inventory` invokes the standalone Rust package in `sdk-reader/`.
 Rust owns the pinned XZ/tar inventory, strict JSON and identity validation,
 C/IDL lexical and declaration analysis, CMake token review, legal text decoding,
 bounded excerpts and final receipt. Its separate exact dependency lock uses a pure Rust XZ decoder, with a
@@ -102,9 +101,8 @@ unknown; equal endpoints do not establish continuity or qualify a performance
 comparison. No clock restart, workload retry, suite dispatch or device execution
 occurs during source/fixture verification.
 
-The SDK lexical fixtures live in `sdk-reader/src/functional.rs`; the historical
-`test_sdk_functional_review.ps1 -Test NAME` command selects the corresponding
-Rust test. SDK metadata still establishes no license grant, SDK/public ABI
+The SDK lexical fixtures live in `sdk-reader/src/functional.rs` and run via
+`cargo test --locked --manifest-path tools/hexagon/sdk-reader/Cargo.toml functional::tests::`. SDK metadata still establishes no license grant, SDK/public ABI
 equivalence, Windows compatibility or device invocation authority.
 
 Inventory JSON has a 64-container nesting limit and rejects duplicate names and

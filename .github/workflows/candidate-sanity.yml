@@ -125,8 +125,7 @@ jobs:
           $head = (& git -C $source rev-parse HEAD | Out-String).Trim()
           if ($head -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
           & cargo "+$env:CANDIDATE_TOOLCHAIN" test --locked --manifest-path (Join-Path $source 'Cargo.toml') --package bonsai-ci
-          $cpuBundle = Join-Path $env:GITHUB_WORKSPACE 'tools/cpu-bundle/test_cpu_bundle.ps1'
-          & pwsh -NoLogo -NoProfile -File $cpuBundle -Root $source -Toolchain $env:CANDIDATE_TOOLCHAIN -CompileOnly
+          & cargo "+$env:CANDIDATE_TOOLCHAIN" test --locked --manifest-path (Join-Path $source 'Cargo.toml') -p bonsai-tools --lib --no-run
       - name: Check the candidate orchestration fixtures
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -221,8 +220,11 @@ jobs:
           if ((git -C $source rev-parse HEAD) -cne $env:CANDIDATE_SHA) { throw 'Candidate checkout changed.' }
           $target = Join-Path $env:RUNNER_TEMP 'Bonsai-Candidate-Hexagon'
           & cargo "+$env:CANDIDATE_TOOLCHAIN" build --locked --release --target aarch64-pc-windows-msvc --target-dir $target --manifest-path (Join-Path $source 'Cargo.toml') --config (Join-Path $source '.cargo/config.toml') --package bonsai-tools --bin bonsai-tools
-          $env:BONSAI_TOOLS_PATH = Join-Path $target 'aarch64-pc-windows-msvc/release/bonsai-tools.exe'
-          & (Join-Path $source 'tools/hexagon/verify_operation_ledgers.ps1')
+          $toolsExe = Join-Path $target 'aarch64-pc-windows-msvc/release/bonsai-tools.exe'
+          @{ operation = 'audit'; request = @{ operation = 'operation-ledgers'; repositoryDirectory = $source } } |
+            ConvertTo-Json -Depth 16 -Compress |
+            & $toolsExe hexagon-policy --request -
+          if ($LASTEXITCODE -ne 0) { throw "Native Hexagon operation-ledgers failed (exit $LASTEXITCODE)." }
   verdict:
     name: Candidate verdict
     if: always()

@@ -415,6 +415,74 @@ fn audit(request: Request) -> Result<Value> {
     )
 }
 
+fn self_check() -> Result<Value> {
+    let root = std::env::temp_dir().join(format!(
+        "pe-closure-self-check-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+    let bundle_directory = root.join("bundle");
+    let system_directory = root.join("system");
+    fs::create_dir(&bundle_directory).map_err(|error| error.to_string())?;
+    fs::create_dir(&system_directory).map_err(|error| error.to_string())?;
+
+    let put16 = |data: &mut [u8], offset: usize, value: u16| {
+        data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    };
+    let put32 = |data: &mut [u8], offset: usize, value: u32| {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    let write_image = |path: &Path, normal: &[&str]| -> Result<()> {
+        let mut data = vec![0_u8; 0x1400];
+        data[..2].copy_from_slice(b"MZ");
+        put32(&mut data, 60, 0x80);
+        put32(&mut data, 0x80, 0x4550);
+        put16(&mut data, 0x84, 0xaa64);
+        put16(&mut data, 0x86, 1);
+        put16(&mut data, 0x94, 240);
+        put16(&mut data, 0x98, 0x20b);
+        put32(&mut data, 0x98 + 108, 16);
+        data[0x188..0x18e].copy_from_slice(b".rdata");
+        for offset in [0x190, 0x194, 0x198] {
+            put32(&mut data, offset, 0x1000);
+        }
+        put32(&mut data, 0x19c, 0x400);
+        if !normal.is_empty() {
+            put32(&mut data, 0x98 + 120, 0x1000);
+            put32(
+                &mut data,
+                0x98 + 124,
+                u32::try_from((normal.len() + 1) * 20).map_err(|e| e.to_string())?,
+            );
+            for (index, name) in normal.iter().enumerate() {
+                let record = 0x400 + index * 20;
+                let rva = 0x1100 + u32::try_from(index * 80).map_err(|e| e.to_string())?;
+                put32(&mut data, record + 12, rva);
+                let raw_offset =
+                    usize::try_from(rva - 0x1000 + 0x400).map_err(|e| e.to_string())?;
+                data[raw_offset..raw_offset + name.len()].copy_from_slice(name.as_bytes());
+            }
+        }
+        fs::write(path, data).map_err(|error| error.to_string())
+    };
+    write_image(&bundle_directory.join("candidate.exe"), &["common.dll"])?;
+    write_image(&bundle_directory.join("common.dll"), &["kernel32.dll"])?;
+    write_image(&system_directory.join("kernel32.dll"), &[])?;
+
+    let report = audit(Request {
+        bundle_directory,
+        system_directory,
+        aliases: Some(Aliases::new()),
+    })?;
+    if report["modelExecuted"] != false
+        || report["status"] != "candidate-and-mandatory-named-import-closure-gui-free"
+    {
+        return Err("PE closure self-check report differed.".into());
+    }
+    Ok(json!({ "passed": true, "modules": report["modules"].as_array().map_or(0, Vec::len) }))
+}
+
 /// Inspect candidate normal/delay imports and recursive system normal imports.
 ///
 /// An omitted or null `aliases` reads the system's API-set namespace. Explicit
@@ -424,6 +492,9 @@ fn audit(request: Request) -> Result<Value> {
 /// Rejects malformed requests, redirected inputs, unsupported images, extent or
 /// inventory bounds, unresolved dependencies and mandatory GUI imports.
 pub fn run(request: Value) -> Result<Value> {
+    if request.get("operation").and_then(Value::as_str) == Some("self-check") {
+        return self_check();
+    }
     audit(serde_json::from_value(request).map_err(|error| error.to_string())?)
 }
 

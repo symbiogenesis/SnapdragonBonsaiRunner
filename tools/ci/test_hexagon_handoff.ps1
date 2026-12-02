@@ -20,7 +20,8 @@ $cases=[ordered]@{
     foreach ($name in @('controls','artifact-binder','session-probe','inventory','dispatch')) { Assert-Ci ($jobs[$name].Contains('uses: $/.github/actions/use-bonsai-tools')) }
  }
  all_layout_and_ranking_checks_selected={
-    foreach ($script in @('test_pq2_bridge','pq2_bridge','verify_packed_fixture','verify_operation_ledgers')) { Assert-Ci ($jobs['layout-controls'].Contains("tools/hexagon/$script.ps1")) $script }
+    foreach ($op in @('regression','pq2-bridge','operation-ledgers')) { Assert-Ci ($jobs['layout-controls'].Contains("'$op'")) $op }
+    Assert-Ci ($jobs['layout-controls'].Contains('tools/hexagon/verify_packed_fixture.ps1')) 'verify_packed_fixture'
     foreach ($path in @('docs/evidence/hexagon-swift-operation-ledger.json','docs/evidence/hexagon-k-tiling-and-reduction-audit.json')) { Assert-Ci ($workflow.Contains("      - $path")) $path }
     Assert-Ci ($jobs['layout-controls'].Contains('inputs.reference_initialization && !inputs.run_session_probe')); foreach ($fragment in @('hardware::ranking::tests','--all-targets -- -D warnings','-- --check')) { Assert-Ci ($jobs['ranking-controls'].Contains($fragment)) }; Assert-Ci ($jobs['ranking-controls'] -cnotmatch 'if:.*cache-hit')
  }
@@ -35,7 +36,6 @@ $cases=[ordered]@{
         'cargo +nightly-2026-11-29-aarch64-pc-windows-msvc fmt --manifest-path $manifest -- --check'
         'cargo +nightly-2026-11-29-aarch64-pc-windows-msvc clippy --locked --release --manifest-path $manifest --target-dir $target --all-targets -- -D warnings'
         'cargo +nightly-2026-11-29-aarch64-pc-windows-msvc test --locked --release --manifest-path $manifest --target-dir $target'
-        'tools/hexagon/test_sdk_functional_review.ps1'
     )) { Assert-Ci ($block.Contains($fragment)) $fragment }
     Assert-Ci (-not $block.Contains('self-hosted'))
  }

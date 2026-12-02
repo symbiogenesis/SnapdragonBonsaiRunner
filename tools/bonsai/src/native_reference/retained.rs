@@ -1150,4 +1150,240 @@ mod tests {
         assert_eq!(err_server.join().map_err(|_| "err server panicked")??, 9);
         Ok(())
     }
+
+    fn write_zip_fixture(archive: &Path, entries: &[(&str, &[u8], u32)]) -> crate::Result<()> {
+        {
+            let file = File::create(archive).map_err(|error| error.to_string())?;
+            let mut writer = zip::ZipWriter::new(file);
+            for &(name, data, mode) in entries {
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .unix_permissions(mode);
+                writer
+                    .start_file(name, options)
+                    .map_err(|error| error.to_string())?;
+                writer.write_all(data).map_err(|error| error.to_string())?;
+            }
+            writer.finish().map_err(|error| error.to_string())?;
+        }
+        let mut bytes = fs::read(archive).map_err(|error| error.to_string())?;
+        let eocd = bytes
+            .len()
+            .checked_sub(22)
+            .ok_or("Fixture ZIP missing EOCD.")?;
+        use crate::pe_format::{u16_at, u32_at};
+        require(
+            u32_at(&bytes, eocd)? == 0x0605_4b50,
+            "Fixture ZIP EOCD mismatch",
+        )?;
+        let mut pos = usize::try_from(u32_at(&bytes, eocd + 16)?).map_err(|_| "offset")?;
+        for &(_, _, mode) in entries {
+            require(
+                u32_at(&bytes, pos)? == 0x0201_4b50,
+                "Fixture ZIP central header mismatch",
+            )?;
+            bytes[pos + 38..pos + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+            let name_len = usize::from(u16_at(&bytes, pos + 28)?);
+            let extra_len = usize::from(u16_at(&bytes, pos + 30)?);
+            let comment_len = usize::from(u16_at(&bytes, pos + 32)?);
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        fs::write(archive, &bytes).map_err(|error| error.to_string())
+    }
+
+    fn expected_records(names: &[&str]) -> Value {
+        let sha = crate::identity::sha256(b"{}");
+        let mut map = serde_json::Map::new();
+        for name in names {
+            map.insert(
+                (*name).to_owned(),
+                json!({ "path": name, "bytes": 2, "sha256": sha }),
+            );
+        }
+        Value::Object(map)
+    }
+
+    fn run_extract_fixture(
+        scratch: &Path,
+        entries: &[(&str, &[u8], u32)],
+        expected: &Value,
+    ) -> crate::Result<Value> {
+        let lane = scratch.join(format!("lane-{}", crate::startup_process::unique()));
+        fs::create_dir(&lane).map_err(|error| error.to_string())?;
+        let archive = lane.join("test.zip");
+        write_zip_fixture(&archive, entries)?;
+        extract(&archive, &lane.join("output"), expected)
+    }
+
+    #[test]
+    fn retained_inexact_producer_artifact_and_job_reject() -> crate::Result<()> {
+        let make = || {
+            let artifact_name = format!("native-ptq1-numerics-{RUN}-1");
+            let label = format!("ptq1-numerics-{RUN}");
+            (
+                json!({
+                    "id": RUN, "head_sha": REVISION, "head_branch": "main",
+                    "event": "workflow_dispatch", "run_attempt": 1, "path": WORKFLOW,
+                    "status": "completed", "conclusion": "success",
+                    "repository": { "full_name": REPOSITORY, "id": 1 }
+                }),
+                json!({
+                    "id": ARTIFACT, "name": artifact_name, "size_in_bytes": ARCHIVE_BYTES,
+                    "expired": false, "digest": format!("sha256:{ARCHIVE_SHA}"),
+                    "workflow_run": { "id": RUN, "head_sha": REVISION, "head_branch": "main", "repository_id": 1 }
+                }),
+                json!({
+                    "total_count": 2,
+                    "jobs": [
+                        { "name": "prepare", "status": "completed", "conclusion": "success", "run_id": RUN, "head_sha": REVISION, "labels": [label.clone()] },
+                        { "name": "numerics", "status": "completed", "conclusion": "success", "run_id": RUN, "head_sha": REVISION, "labels": [label] }
+                    ]
+                }),
+            )
+        };
+        let (run, artifact, jobs) = make();
+        producer(&run, &artifact, &jobs)?;
+
+        for (target, field, value) in [
+            (0_usize, "id", json!(1)),
+            (0, "head_sha", json!("0".repeat(40))),
+            (0, "head_branch", json!("branch")),
+            (0, "event", json!("pull_request")),
+            (0, "run_attempt", json!(2)),
+            (0, "path", json!("different.yml")),
+            (0, "conclusion", json!("failure")),
+            (1, "id", json!(1)),
+            (1, "name", json!("different")),
+            (1, "size_in_bytes", json!(1)),
+            (1, "expired", json!(true)),
+            (1, "digest", json!(format!("sha256:{}", "0".repeat(64)))),
+        ] {
+            let (mut run, mut artifact, jobs) = make();
+            if target == 0 {
+                run[field] = value;
+            } else {
+                artifact[field] = value;
+            }
+            assert!(producer(&run, &artifact, &jobs).is_err(), "{field}");
+        }
+
+        for mode in ["repository", "artifact-source", "job", "label"] {
+            let (mut run, mut artifact, mut jobs) = make();
+            match mode {
+                "repository" => run["repository"]["full_name"] = json!("different/repository"),
+                "artifact-source" => artifact["workflow_run"]["head_sha"] = json!("0".repeat(40)),
+                "job" => jobs["jobs"][1]["conclusion"] = json!("failure"),
+                _ => jobs["jobs"][1]["labels"] = json!(["self-hosted"]),
+            }
+            assert!(producer(&run, &artifact, &jobs).is_err(), "{mode}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_archive_extraction_enforces_manifest_traversal_symlink_and_digest()
+    -> crate::Result<()> {
+        let scratch = std::env::temp_dir().join(format!(
+            "bonsai-retained-extract-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(scratch.clone());
+
+        let expected = expected_records(&["safe.json", "native/state.native-seq"]);
+        let observed = run_extract_fixture(
+            &scratch,
+            &[
+                ("safe.json", b"{}", 0x81a4),
+                ("native/state.native-seq", b"{}", 0x81a4),
+            ],
+            &expected,
+        )?;
+        let observed_array = observed.as_array().ok_or("Expected array manifest.")?;
+        assert_eq!(observed_array.len(), 2);
+        assert_eq!(observed_array[0]["path"], "native/state.native-seq");
+
+        for unsafe_name in [
+            "../escape.json",
+            "/escape.json",
+            "a/../escape.json",
+            "a//escape.json",
+            "C:/escape.json",
+            "a\\escape.json",
+        ] {
+            assert!(
+                run_extract_fixture(
+                    &scratch,
+                    &[(unsafe_name, b"{}", 0x8000)],
+                    &expected_records(&[unsafe_name]),
+                )
+                .is_err(),
+                "{unsafe_name}"
+            );
+        }
+
+        // Symlink mode (0xa1ff) and duplicate entry rejection.
+        assert!(
+            run_extract_fixture(
+                &scratch,
+                &[("safe.json", b"{}", 0xa1ff)],
+                &expected_records(&["safe.json"]),
+            )
+            .is_err()
+        );
+        assert!(
+            run_extract_fixture(
+                &scratch,
+                &[("safe.json", b"{}", 0x8000), ("safe.json", b"{}", 0x8000)],
+                &expected_records(&["safe.json", "other.json"]),
+            )
+            .is_err()
+        );
+
+        // Missing, unexpected, extent mismatch, and hash mismatch rejection.
+        assert!(run_extract_fixture(&scratch, &[], &expected_records(&["safe.json"])).is_err());
+        assert!(
+            run_extract_fixture(
+                &scratch,
+                &[("other.json", b"{}", 0x8000)],
+                &expected_records(&["safe.json"]),
+            )
+            .is_err()
+        );
+        for (field, bad_value) in [("bytes", json!(3)), ("sha256", json!("0".repeat(64)))] {
+            let mut modified = expected_records(&["safe.json"]);
+            modified["safe.json"][field] = bad_value;
+            assert!(
+                run_extract_fixture(&scratch, &[("safe.json", b"{}", 0x8000)], &modified).is_err(),
+                "{field}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_comparator_identity_and_redirect_validation_enforce_boundaries() -> crate::Result<()>
+    {
+        let scratch = std::env::temp_dir().join(format!(
+            "bonsai-retained-replay-{}",
+            crate::startup_process::unique()
+        ));
+        fs::create_dir(&scratch).map_err(|error| error.to_string())?;
+        let _guard = crate::fs_guard::TempDirGuard::new(scratch.clone());
+
+        let comparator = scratch.join("comparator.source");
+        fs::write(&comparator, b"This source must never execute")
+            .map_err(|error| error.to_string())?;
+        assert!(replay(&scratch.join("absent-capture"), &comparator).is_err());
+
+        redirect("https://test.blob.core.windows.net/evidence?signature=synthetic")?;
+        for invalid in [
+            "http://test.blob.core.windows.net/evidence",
+            "https://example.com/evidence",
+            "https://user:password@test.blob.core.windows.net/evidence",
+        ] {
+            assert!(redirect(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
 }

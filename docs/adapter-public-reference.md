@@ -96,11 +96,8 @@ qualification allowance:
 
 ```powershell
 cargo test --offline -p bonsai-tools --lib native_reference::
-$env:BONSAI_TOOLS_PATH = (Resolve-Path target/debug/bonsai-tools.exe).Path
-$env:BONSAI_REFERENCE_NUMERIC_TOOL = (Resolve-Path target/debug/bonsai-reference-numerics.exe).Path
-pwsh -NoProfile -File tools/native-reference/test_public_pack_reference.ps1 -Name test_safetensors_checks_every_extent_dtype_and_payload_tail
-pwsh -NoProfile -File tools/native-reference/test_audit_public_reference.ps1 -Name test_complete_scalar_replay_retains_qualification_boundaries
-pwsh -NoProfile -File tools/native-reference/test_audit_public_reference.ps1 -Name test_sealed_source_preserves_a_verified_losing_result
+cargo test --offline -p bonsai-tools --test native_reference_fixtures public_pack::
+cargo test --offline -p bonsai-tools --test native_reference_fixtures public_audit::
 ```
 
 The compatibility fixtures create finite synthetic inputs and call native policy;

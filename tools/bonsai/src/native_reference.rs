@@ -318,6 +318,157 @@ pub(super) fn capture_daisyrose(request: Value) -> crate::Result<Value> {
     daisyrose::capture::run(request)
 }
 
+fn self_check() -> crate::Result<Value> {
+    let root = std::env::temp_dir().join(format!(
+        "native-reference-self-check-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+
+    let numeric_tool = std::env::var_os("BONSAI_REFERENCE_NUMERIC_TOOL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or("Missing BONSAI_REFERENCE_NUMERIC_TOOL for native-reference self-check.")?;
+    let output = std::process::Command::new(&numeric_tool)
+        .arg("self-check")
+        .output()
+        .map_err(|error| format!("Failed to launch reference numerics self-check: {error}"))?;
+    require(
+        output.status.success(),
+        "reference numerics self-check failed",
+    )?;
+    let numeric_report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    require(
+        numeric_report["passed"] == true
+            && numeric_report["binary16Roundtrips"] == 63_488
+            && numeric_report["affineCases"] == 184_320,
+        "reference numerics self-check counts differed",
+    )?;
+
+    // Minimal .native-seq fixture + compare check.
+    let mut seq = Vec::new();
+    seq.extend_from_slice(&0xaf14_3cd8_u32.to_le_bytes());
+    seq.extend_from_slice(&0_i32.to_le_bytes());
+    seq.extend_from_slice(&1_u32.to_le_bytes());
+    seq.extend_from_slice(&2_u32.to_le_bytes());
+    for token in [0_i32, 1] {
+        seq.extend_from_slice(&token.to_le_bytes());
+        seq.extend_from_slice(&1_u32.to_le_bytes());
+        seq.extend_from_slice(&token.to_le_bytes());
+        seq.extend_from_slice(&token.to_le_bytes());
+        seq.extend_from_slice(&0_i32.to_le_bytes());
+    }
+    seq.extend_from_slice(&1_u32.to_le_bytes());
+    seq.extend_from_slice(&1_u32.to_le_bytes());
+    seq.extend_from_slice(&1_i32.to_le_bytes());
+    seq.extend_from_slice(&4_u64.to_le_bytes());
+    for bits in [0x3c00_u16, 0x4000, 0x4200, 0x4400] {
+        seq.extend_from_slice(&bits.to_le_bytes());
+    }
+    seq.extend_from_slice(&1_i32.to_le_bytes());
+    seq.extend_from_slice(&2_u32.to_le_bytes());
+    seq.extend_from_slice(&2_u32.to_le_bytes());
+    for bits in [0x4500_u16, 0x4700, 0x4600, 0x4800] {
+        seq.extend_from_slice(&bits.to_le_bytes());
+    }
+    seq.extend_from_slice(&1_u32.to_le_bytes());
+    seq.extend_from_slice(&1_i32.to_le_bytes());
+    seq.extend_from_slice(&0_u32.to_le_bytes());
+    seq.extend_from_slice(&0_u32.to_le_bytes());
+    seq.extend_from_slice(&4_u32.to_le_bytes());
+    for values in [&[9.0_f32, 10.0, 11.0][..], &[12.0_f32, 13.0, 14.0, 15.0]] {
+        seq.extend_from_slice(&0_i32.to_le_bytes());
+        seq.extend_from_slice(
+            &(u64::try_from(values.len() * 4).map_err(|e| e.to_string())?).to_le_bytes(),
+        );
+        for value in values {
+            seq.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let state_path = root.join("state.native-seq");
+    fs::write(&state_path, &seq).map_err(|error| error.to_string())?;
+    let components_req = json!({
+        "layers": 4,
+        "width": 2,
+        "convolution": 3,
+        "matrix": 4,
+        "attention": [3],
+        "recurrent": [0]
+    });
+    let components = native::components(&state_path, 1, &components_req)?;
+    let component = components
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["path"] == "block-3-key-0.f32le")
+        })
+        .ok_or("Missing block-3-key-0.f32le component in self-check.")?;
+    let actual_path = root.join("actual.f32le");
+    let mut actual_bytes = Vec::new();
+    for v in [1.0_f32, 2.0] {
+        actual_bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fs::write(&actual_path, &actual_bytes).map_err(|error| error.to_string())?;
+    let cmp_out = std::process::Command::new(&numeric_tool)
+        .args([
+            "compare",
+            state_path.to_str().ok_or("non-UTF-8 state path")?,
+            actual_path.to_str().ok_or("non-UTF-8 actual path")?,
+            text(component, "code")?,
+            &integer(component, "offset")?.to_string(),
+            &integer(component, "elements")?.to_string(),
+            &integer(component, "stride")?.to_string(),
+            "0.001",
+            "0.001",
+            "plain",
+        ])
+        .output()
+        .map_err(|error| format!("Failed to invoke reference numerics compare: {error}"))?;
+    require(
+        cmp_out.status.success(),
+        "reference numerics compare failed",
+    )?;
+    let cmp_json: Value =
+        serde_json::from_slice(&cmp_out.stdout).map_err(|error| error.to_string())?;
+    require(
+        cmp_json["byteExact"] == true,
+        "native-seq compare was not byteExact",
+    )?;
+
+    // Minimal retained ZIP extraction check.
+    let zip_path = root.join("retained.zip");
+    {
+        let file = File::create(&zip_path).map_err(|error| error.to_string())?;
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file(
+                "safe.json",
+                zip::write::SimpleFileOptions::default().unix_permissions(0x81a4),
+            )
+            .map_err(|error| error.to_string())?;
+        std::io::Write::write_all(&mut writer, b"{}").map_err(|error| error.to_string())?;
+        writer.finish().map_err(|error| error.to_string())?;
+    }
+    let expected = json!({
+        "safe.json": { "path": "safe.json", "bytes": 2, "sha256": crate::identity::sha256(b"{}") }
+    });
+    let extracted = retained::extract(&zip_path, &root.join("extracted"), &expected)?;
+    require(
+        extracted.as_array().is_some_and(|a| a.len() == 1),
+        "retained self-check extract failed",
+    )?;
+
+    Ok(json!({
+        "passed": true,
+        "binary16Roundtrips": numeric_report["binary16Roundtrips"],
+        "affineCases": numeric_report["affineCases"],
+        "byteExact": cmp_json["byteExact"],
+    }))
+}
+
 /// Execute a model-free bounded reference operation.
 ///
 /// # Errors
@@ -340,6 +491,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         })
         .transpose()?;
     let report = match text(request, "operation")? {
+        "self-check" => self_check()?,
         "daisyrose-compare" => daisyrose::compare(request)?,
         "daisyrose-writer-basis" => daisyrose::writer_basis(request)?,
         "native-compare" => native::compare(request)?,

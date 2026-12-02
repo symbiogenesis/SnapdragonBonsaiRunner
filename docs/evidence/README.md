@@ -28,7 +28,7 @@ consumers below without installing or executing the recorded Python tools.
 | `hexagon-public-qaic-41169481882/provenance.json` | Supplemental template notices referenced by the current [QAIC provenance](hexagon-public-qaic-41171859264/provenance.json) |
 | [Hexagon operation inventory](hexagon-swift-operation-ledger.json) and [K-tiling audit](hexagon-k-tiling-and-reduction-audit.json) | [Static policy verifiers](../../tools/hexagon/README.md) and [current traffic, budget and resident derivation](../../tools/hexagon/resident-host.md) |
 | Hexagon signed-package, projection-binding, FD/session and advance-control records | [Experiment lock](../../config/hexagon-experiment.lock.json), [signed-Q2 lock](../../config/hexagon-signed-q2-candidate.lock.json) and their archive manifest |
-| `hexagon-adapter-session-20261103/model-device-request.json` | Request template consumed by [model-control preparation](../../tools/hexagon/prepare_model_control.ps1) |
+| `hexagon-adapter-session-20261103/model-device-request.json` | Request template for native `bonsai-tools hexagon-tools --operation model-device` preparation |
 
 Preserve required replay bytes, notices and integrity records. Supplemental
 QAIC provenance supplies template notices, not missing payloads or an independent

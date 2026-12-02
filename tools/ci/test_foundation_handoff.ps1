@@ -172,14 +172,14 @@ $cases=[ordered]@{
     )) { Assert-CiReject { Assert-FoundationPlannerCache ($jobs.changes.Replace($pair[0],$pair[1])) } }
  }
  cpu_policy_fixtures_run_on_hosted_source_lane={
-    $planner=$jobs.changes; Assert-Ci ($planner.Contains('runs-on: ubuntu-24.04-arm')); Assert-Ci ($planner.Contains('pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/cpu-bundle/test_cpu_bundle.ps1"')); Assert-Ci (-not $planner.Contains('run_device')); Assert-FoundationPlannerCache $planner; Assert-Ci ('tools/native-reference/reference_numerics.rs' -cin $config.package_inputs['bonsai-tools'])
+    $planner=$jobs.changes; Assert-Ci ($planner.Contains('runs-on: ubuntu-24.04-arm')); Assert-Ci ($planner.Contains('cpu_evaluation::bundle::tests::')); Assert-Ci (-not $planner.Contains('run_device')); Assert-FoundationPlannerCache $planner; Assert-Ci ('tools/native-reference/reference_numerics.rs' -cin $config.package_inputs['bonsai-tools'])
  }
  independent_reference_and_pe_fixtures_gate_the_same_run_package={
     $checks=$jobs[$referenceJob]
     $step='Check independent numerical references and static PE closure without models'
     Assert-Ci ($checks.IndexOf('uses: $/.github/actions/use-bonsai-tools') -lt $checks.IndexOf($step)); Assert-Ci (-not $jobs['tools-package'].Contains($step))
-    foreach ($fragment in @('runs-on: windows-11-arm','SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe','$env:BONSAI_REFERENCE_NUMERIC_TOOL = $numeric','tools/native-reference/test_compare.ps1','tools/native-reference/test_audit_retained.ps1',"'tools/row-parallel/test_compare.ps1') -ToolPath `$numeric",'tools/runtime-candidates/test_pe_closure.ps1')) { Assert-Ci ($checks.Contains($fragment)) $fragment }
-    Assert-Ci ($checks.Contains("'tools/runtime-candidates/test_pe_closure.ps1') -ToolPath (Join-Path `$env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe')")) 'PE fixtures must consume the same-run source-bound native CLI.'
+    foreach ($fragment in @('runs-on: windows-11-arm','SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe','& $numeric self-check','native-reference --json','pe-closure --json')) { Assert-Ci ($checks.Contains($fragment)) $fragment }
+    Assert-Ci ($checks.Contains("SwiftBonsai-CheckedTools/bonsai-tools.exe")) 'PE fixtures must consume the same-run source-bound native CLI.'
     $selection=($checks -split [regex]::Escape($step),2)[1] -split '      - name:',2; Assert-Ci ($selection[0] -cnotmatch '(?m)^\s+if:')
  }
  release_checks_qwen_reference_without_provisioning_swift={

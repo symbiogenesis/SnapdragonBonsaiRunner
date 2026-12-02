@@ -222,7 +222,7 @@ jobs:
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_native_ci_cache.ps1" >"$log_dir/2.log" 2>&1 & pids+=($!)
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_tools_cache_inputs.ps1" >"$log_dir/3.log" 2>&1 & pids+=($!)
           pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/ci/test_rust_toolchain.ps1" >"$log_dir/4.log" 2>&1 & pids+=($!)
-          pwsh -NoProfile -File "$GITHUB_WORKSPACE/tools/cpu-bundle/test_cpu_bundle.ps1" >"$log_dir/5.log" 2>&1 & pids+=($!)
+          cargo +nightly-2026-11-29 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p bonsai-tools --lib cpu_evaluation::bundle::tests:: -- --nocapture >"$log_dir/5.log" 2>&1 & pids+=($!)
           failed=0
           for i in "${!pids[@]}"; do
             status=0
@@ -373,11 +373,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $numeric = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe'
-          $env:BONSAI_REFERENCE_NUMERIC_TOOL = $numeric
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/native-reference/test_compare.ps1')
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/native-reference/test_audit_retained.ps1')
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/row-parallel/test_compare.ps1') -ToolPath $numeric
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools/runtime-candidates/test_pe_closure.ps1') -ToolPath (Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe')
+          $toolsExe = Join-Path $env:RUNNER_TEMP 'SwiftBonsai-CheckedTools/bonsai-tools.exe'
+          & $numeric self-check
+          & $toolsExe native-reference --json '{"operation":"self-check"}'
+          & $toolsExe pe-closure --json '{"operation":"self-check"}'
   speech:
     name: speech / asr
     if: needs.changes.outputs.speech == 'true' && contains(fromJSON(needs.changes.outputs.speech_lanes), 'asr')
@@ -461,8 +460,12 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          & tools/hexagon/test_pq2_bridge.ps1
-          & tools/hexagon/pq2_bridge.ps1
+          foreach ($op in @('regression', 'pq2-bridge')) {
+            @{ operation = 'audit'; request = @{ operation = $op; repositoryDirectory = $env:GITHUB_WORKSPACE } } |
+              ConvertTo-Json -Depth 16 -Compress |
+              & $env:BONSAI_TOOLS_PATH hexagon-policy --request -
+            if ($LASTEXITCODE -ne 0) { throw "Native Hexagon $op failed (exit $LASTEXITCODE)." }
+          }
       - name: Released GGUF command integration
         shell: pwsh
         working-directory: ${{ runner.temp }}

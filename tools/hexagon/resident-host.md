@@ -21,7 +21,8 @@ cache metadata, scale storage and temporary packing need explicit admission in
 addition to the original model and graph. The two cache limits account for
 different resources and must not be substituted for one another.
 
-Run `pwsh -NoProfile -File tools/hexagon/verify_operation_ledgers.ps1 -Emit` to
+Pass `{"operation":"audit","request":{"operation":"operation-ledgers","repositoryDirectory":".","emit":true}}`
+on stdin to `bonsai-tools hexagon-policy --request -` to
 generate the traffic, operation-budget and resident reports from the checkout.
 The resident report includes SHA-256 digests of the exact generated traffic and
 budget reports, serialized as compact UTF-8 JSON with sorted object keys. The

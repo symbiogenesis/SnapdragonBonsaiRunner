@@ -193,7 +193,7 @@ independently of Clippy. [Rustdoc lint reference](https://doc.rust-lang.org/rust
 
 ### Remove duplicated inputs and verify caches at consumption
 
-The [Hexagon ledger command](../../tools/hexagon/verify_operation_ledgers.ps1)
+The native `hexagon-policy` `operation-ledgers` command
 derives the current traffic, budget and resident reports in one Rust
 invocation. The resident report binds the canonical generated traffic and
 budget digests. Route changes to the historical operation inventory,
