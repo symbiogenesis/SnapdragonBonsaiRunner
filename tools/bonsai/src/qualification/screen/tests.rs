@@ -125,11 +125,14 @@ fn screen_file_score_pins_raw_json_and_supports_unpinned_history() -> Result<()>
     assert_eq!(scored["EvidenceFile"]["pinVerified"], true);
     assert_eq!(scored["Status"], unpinned["Status"]);
     std::fs::write(&path, &bytes[3..]).map_err(|error| error.to_string())?;
-    let error = crate::qualification::run(pinned.clone()).expect_err("Changed input was admitted.");
+    let error = crate::qualification::run(pinned.clone())
+        .err()
+        .ok_or("Changed input was admitted.")?;
     assert!(error.contains("independently retained SHA-256"));
     pinned["reviewSha256"] = json!(sha256);
-    let error =
-        crate::qualification::run(pinned).expect_err("A review pin without a file was admitted.");
+    let error = crate::qualification::run(pinned)
+        .err()
+        .ok_or("A review pin without a file was admitted.")?;
     assert!(error.contains("requires a review path"));
     Ok(())
 }
