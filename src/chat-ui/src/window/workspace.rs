@@ -1,6 +1,6 @@
 //! Bounded conversation workspace. Locally identified interrupted replies are
 //! retained as context without replaying their original requests.
-use super::{Command, State, Transcript, client, history_search};
+use super::{Command, State, Transcript, client, egui, history_search};
 use std::sync::{Arc, OnceLock};
 
 mod dialogs;
@@ -23,6 +23,8 @@ pub(super) struct ConversationSnapshot {
     #[serde(skip)]
     pub(super) context_history: Option<usize>,
     pub(super) input: String,
+    #[serde(skip)]
+    pub(super) composer_cursor: Option<egui::text::CCursorRange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) draft_attachments: Vec<crate::attachment_import::Attachment>,
     pub(super) last_answer: String,
@@ -195,6 +197,7 @@ impl State {
             committed: std::mem::take(&mut self.committed),
             context_history: self.context_history.take(),
             input: std::mem::take(&mut self.input),
+            composer_cursor: self.composer_cursor,
             draft_attachments: std::mem::take(&mut self.draft_attachments),
             last_answer: std::mem::take(&mut self.last_answer),
             retained_draft: std::mem::take(&mut self.retained_draft),
@@ -307,7 +310,12 @@ impl State {
             }
         }
         self.stage = snapshot.stage;
-        self.place_composer_cursor(self.input.chars().count());
+        if let Some(cursor) = snapshot.composer_cursor {
+            self.composer_cursor = Some(cursor);
+            self.pending_cursor = Some(cursor);
+        } else {
+            self.place_composer_cursor(self.input.chars().count());
+        }
         self.focus_composer = true;
     }
 
@@ -352,11 +360,7 @@ impl State {
         let Some(mut saved) = self.conversations[index].saved.take() else {
             return;
         };
-        let cursor = (
-            self.composer_cursor,
-            self.pending_cursor,
-            self.focus_composer,
-        );
+        let cursor = (self.pending_cursor.take(), self.focus_composer);
         let draft_revisions = (self.input_revision, self.draft_attachments_revision);
         self.swap_conversation(&mut saved);
         let previous = (
@@ -390,11 +394,7 @@ impl State {
             conversation.saved = Some(saved);
             conversation.invalidate_json_cache();
         }
-        (
-            self.composer_cursor,
-            self.pending_cursor,
-            self.focus_composer,
-        ) = cursor;
+        (self.pending_cursor, self.focus_composer) = cursor;
         (self.input_revision, self.draft_attachments_revision) = draft_revisions;
         if let Some((status, warning, detail)) = global_status {
             self.status = status;
@@ -431,6 +431,7 @@ impl State {
         std::mem::swap(&mut self.committed, &mut saved.committed);
         std::mem::swap(&mut self.context_history, &mut saved.context_history);
         std::mem::swap(&mut self.input, &mut saved.input);
+        std::mem::swap(&mut self.composer_cursor, &mut saved.composer_cursor);
         self.input_revision = self.input_revision.wrapping_add(1);
         std::mem::swap(&mut self.draft_attachments, &mut saved.draft_attachments);
         self.draft_attachments_revision = self.draft_attachments_revision.wrapping_add(1);
