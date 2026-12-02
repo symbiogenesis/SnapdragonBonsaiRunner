@@ -661,6 +661,104 @@ fn branch_comparison_requires_explicit_acceptance_for_draft_and_new_branch() {
 }
 
 #[test]
+fn branch_comparison_cannot_replace_draft_updated_after_capture() {
+    let mut chat = harness([1180.0, 860.0]);
+    let conversation_id = chat.state().app.active_conversation;
+    let answer_id = chat.state().app.transcript.messages[1].id;
+    let ctx = chat.ctx.clone();
+    assert!(
+        chat.state_mut()
+            .app
+            .compare_message_with_draft(answer_id, Some(&ctx))
+    );
+    wait_for_branch_diff(&mut chat);
+
+    assert!(chat.state_mut().app.insert_dictation("New dictation 🌱"));
+    let current_draft = chat.state().app.input.clone();
+    chat.run();
+    assert!(
+        chat.get_by_role_and_label(egui::Role::Button, "Use left in draft")
+            .is_disabled()
+    );
+    let generation = chat
+        .state()
+        .app
+        .branch_comparison
+        .as_ref()
+        .map_or(0, iteration::BranchComparison::generation);
+    assert!(!chat.state_mut().app.accept_comparison_replacement(
+        iteration::AcceptComparisonReplacement {
+            generation,
+            side: iteration::ComparisonSide::Left,
+            target: iteration::ComparisonAcceptanceTarget::ActiveDraft { conversation_id },
+        }
+    ));
+    assert_eq!(chat.state().app.input, current_draft);
+    assert!(chat.state().commands.try_recv().is_err());
+}
+
+#[test]
+fn branch_comparison_rejects_a_replaced_committed_prefix() {
+    let mut chat = harness([1180.0, 860.0]);
+    let source_conversation = chat.state().app.active_conversation;
+    let target = iteration::ComparisonAcceptanceTarget::NewBranchDraft {
+        source_conversation,
+        history_prefix: 2,
+    };
+    let ctx = chat.ctx.clone();
+    let snapshot = |text: &str| branch_diff::BranchDiffSource {
+        origin: branch_diff::BranchDiffOrigin::Snapshot {
+            conversation_id: source_conversation,
+            label: text.to_owned(),
+        },
+        title: text.to_owned(),
+        text: text.to_owned(),
+    };
+    assert!(chat.state_mut().app.start_branch_comparison(
+        snapshot("Original 🌱"),
+        snapshot("Edited 🚀"),
+        target,
+        Some(&ctx),
+    ));
+    wait_for_branch_diff(&mut chat);
+
+    // Appending a turn keeps the captured prefix valid.
+    let repeat_turn = chat.state().app.committed.clone();
+    chat.state_mut().app.committed.extend(repeat_turn);
+    chat.run();
+    assert!(
+        !chat
+            .get_by_role_and_label(egui::Role::Button, "Branch with left draft")
+            .is_disabled()
+    );
+
+    // A same-length change to the prefix, including reasoning, blocks acceptance.
+    chat.state_mut().app.committed[1].reasoning_content = Some("New reasoning".into());
+    chat.run();
+    assert!(
+        chat.get_by_role_and_label(egui::Role::Button, "Branch with left draft")
+            .is_disabled()
+    );
+    let generation = chat
+        .state()
+        .app
+        .branch_comparison
+        .as_ref()
+        .map_or(0, iteration::BranchComparison::generation);
+    assert!(!chat.state_mut().app.accept_comparison_replacement(
+        iteration::AcceptComparisonReplacement {
+            generation,
+            side: iteration::ComparisonSide::Left,
+            target,
+        }
+    ));
+    assert_eq!(chat.state().app.active_conversation, source_conversation);
+    assert_eq!(chat.state().app.conversations.len(), 1);
+    assert_eq!(chat.state().app.input, "Keep my next draft 🌱");
+    assert!(chat.state().commands.try_recv().is_err());
+}
+
+#[test]
 fn branch_comparison_oversized_error_offers_no_acceptance_and_keeps_draft_intact() {
     let mut chat = harness([1180.0, 860.0]);
     let original = chat.state().app.active_conversation;
