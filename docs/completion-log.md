@@ -5,6 +5,41 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Bound DR-G2 unblinding to the frozen scores, capture and fresh key. The
+  replacement capture checks the pinned exclusion inventory and records the
+  requested server profile, reasoning mode and per-arm completion caps.
+  Authenticated inputs and independent human scoring remain open.
+  [Review and replacement capture](daisyrose-composition.md#active-pq2-review-and-replacement-capture)
+- Added a bounded configured-scale DR-C1 rollback capture and independent
+  replay of four complete state snapshots, logits and token histories. Replay
+  binds the source checker, owner and Job receipts. Actual-model rollback,
+  effective backend and writer-basis verdicts remain open.
+  [Rollback replay](../tools/native-reference/README.md#replay-configured-daisyrose-source-graph-rollback)
+- Prepared DR-C2 for candidate promotion. Setup can reuse the existing SHA-keyed
+  cache when the hosted destination is absent. Repair verifies the locked bytes,
+  and a missing hosted adapter fails broker handoff. Added first-run, Retry and
+  opt-out controls. Immutable hosting, compiled acceptance and matched-power
+  X1/X2 packaged qualification remain open.
+  [Packaged qualification](daisyrose-composition.md#packaged-dr-c2-qualification)
+
+The integrated source at `70204605` passed the owned-language guard and
+Markdown lint for four changed guides. The offline `bonsai-ci rust-check`
+workload selected six Windows ARM64 fixtures across `bonsai-tools`,
+`bonsai-broker` and `bonsai-cpu-policy`. Each invocation exited 1 before
+compilation because the explicit nightly argument omitted
+`-aarch64-pc-windows-msvc`. All six cases were skipped and no check receipts
+were written. The run closed and removed scratch in 0.96 seconds, against a
+175-second estimate and 230-second allowance. AC was connected at 62% with
+Energy Saver off at the aggregate and each group endpoint.
+
+The DR-C1 worker ran `cargo test --locked --offline -p bonsai-tools --lib
+daisyrose_` at `a60eafee` source after a shared build-directory access error
+stopped the initial invocation before compilation. Using an existing separate
+build directory, compilation took 63 seconds. Eight synthetic cases passed,
+including the new rollback replay. Two provisioning cases failed Windows
+folder ACL checks and the generated-fixture lock case failed the artifact path
+guard. Power is unknown. Neither run executed a model.
+
 - Added DR-G2 reblinding with independent SHA-256 pins for the capture,
   responses, original packet and original key. The historical X2 replay
   files were absent from the documented local staging. Independent review

@@ -949,10 +949,12 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   packet and key missing from local staging. Verify all four independent pins
   in the reblinding request and use a fresh private salt. Preserve the
   losing creative screen and the original runtime identity of both screens.
-  If the replay inputs cannot be recovered, plan a new bounded capture with
-  exact base, adapter and runtime hashes, disjoint prompts, scale `0.0`/`1.0`,
-  loaded-zero/absent adapter identity and measured resources. Score capability
-  gain, reasoning/loop behavior, creative nonregression and zero-scale identity.
+  If the replay inputs cannot be recovered, obtain the authenticated exclusions
+  and the source-bound helper for the prepared bounded replacement capture.
+  Bind exact runtime, base, adapter, launch profile, prompts, resource use and
+  absent/loaded-zero controls. Freeze completed human scores and verify their
+  digest with the capture and fresh key before unblinding. Score capability gain,
+  reasoning/loop behavior, creative nonregression and zero-scale identity.
   Follow the [DR-G2 review and replacement capture contract](docs/daisyrose-composition.md#active-pq2-review-and-replacement-capture).
 - [ ] **DR-W1 — Consider a new factor edit after a diagnosed DR-G2 loss.**
   Keep the packed base and NPU-friendly envelope fixed. Bind one measured
@@ -971,6 +973,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   scalar- and NEON-requested logits from separate same-checker captures.
   Bind each replay to the independently pinned owner receipt and its three
   Job receipts, and verify effective backend use separately.
+  Capture and independently replay the separate configured-scale cancellation
+  control with its owner and Job receipt, all four complete snapshots and
+  committed tokens. [Rollback replay](tools/native-reference/README.md#replay-configured-daisyrose-source-graph-rollback)
   Obtain the current source-bound checker package through owner-operated hosted
   preparation before an actual-model capture.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
@@ -978,8 +983,10 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   adapter recovery, clean-install base behavior and independent X1/X2
   throughput, memory and quality. Verify immutable HTTPS hosting, pinned bytes,
   rejection of inconsistent GGUF metadata before cache replacement, recovery
-  from a corrupt downloaded cache and the clean-install lifecycle before
-  considering automatic download. Follow the
+  from a corrupt downloaded cache and the opt-in hosting checks. Before
+  shipping automatic download, qualify clean setup, Retry and reuse of the
+  existing SHA-keyed cache on the exact compiled enablement candidate.
+  Follow the
   [packaged qualification cases](docs/daisyrose-composition.md#packaged-dr-c2-qualification).
 - [ ] **DR-Alt — Audit another donor for a measured quality gap.** Require
   authenticated licensed factors, compatible writer basis and the NPU-friendly
