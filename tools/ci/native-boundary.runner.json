@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "9dd6a0394750605d7b75c43394b70ca052f1385b",
+  "sourceRevision": "e5d9a0e723985f364490f8fa8a0ac78429283a17",
   "exclusions": [
     {
       "path": ".git",
@@ -93,8 +93,8 @@
     },
     {
       "path": ".github/workflows/foundation.yml",
-      "bytes": 27409,
-      "sha256": "8b7ba73a752cce6673be4f1651174b2a1b42bb876fc109a1dfd9029a8615d98c",
+      "bytes": 38994,
+      "sha256": "8a28b45c5b3a7852bbb5bce32172c7b21f2cf5d2005bec93bc8a186df602b930",
       "family": "compiler-provisioning"
     },
     {
@@ -219,14 +219,14 @@
     },
     {
       "path": "tools/bonsai/src/native_qualification.rs",
-      "bytes": 10720,
-      "sha256": "1aaf3531b04da2da081555a9cde87f4a92d40c62988eaca92715e9f415622ac7",
+      "bytes": 11460,
+      "sha256": "0a5668d63dd90625728a4a9bae467c5c9b1d33b49f3a605c14a34072c71c9a7d",
       "family": "publisher-runtime"
     },
     {
       "path": "tools/bonsai/src/native_qualification/windows.rs",
-      "bytes": 29033,
-      "sha256": "3227bd268a2b90b152a978c38c296a5dff33d381912950d2e85e26be6f64a9e5",
+      "bytes": 30824,
+      "sha256": "b5c343d40c943f428efd610c2330bfed2790bd14e76b4efebf140002d707ebf5",
       "family": "publisher-runtime"
     },
     {
