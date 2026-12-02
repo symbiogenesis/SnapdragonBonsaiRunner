@@ -380,38 +380,53 @@ fn wait_resilient_backoff(delay: Duration, deadline: Instant) -> crate::Result<b
     }
 }
 
-fn fetch_metadata_resilient(url: &str, headers: &[(String, String)]) -> TransportResult<Response> {
+fn fetch_metadata_resilient(
+    root: &Path,
+    mut fetch: impl FnMut(Duration) -> TransportResult<Response>,
+) -> crate::Result<TransportResult<Response>> {
     const RETRIES: usize = 2;
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last_error = None;
-    for attempt in 0..=RETRIES {
-        crate::startup_cancel::checkpoint()?;
+    crate::startup_cancel::checkpoint()?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(
+            "GitHub update request exceeded its retry allowance. Your installed app is unchanged."
+                .into(),
+        );
+    }
+    let mut result = fetch(remaining.min(Duration::from_secs(10)));
+    for attempt in 0..RETRIES {
+        let retry = match &result {
+            Ok(response) => is_resilient_retry_response(response, now()),
+            Err(error) => error.is_offline() || error.kind == FailureKind::Truncated,
+        };
+        if !retry {
+            break;
+        }
+        let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
+        if !wait_resilient_backoff(delay, deadline)? {
+            break;
+        }
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _lock = acquire_cache_lock_with_wait(root, remaining.min(CACHE_LOCK_WAIT))?;
+            let cooldown = load_cooldown(root);
+            if cooldown_blocked(&cooldown, now(), true) {
+                // Another helper may have received a server backoff while
+                // this request was in flight. The pause is not a new failure.
+                return Err(cooldown_error(&cooldown));
+            }
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let timeout = remaining.min(Duration::from_secs(10));
-        let result = crate::https_transfer::metadata(url, headers, timeout, MAX_METADATA);
-        let retry = attempt < RETRIES
-            && match &result {
-                Ok(response) => is_resilient_retry_response(response, now()),
-                Err(error) => error.is_offline() || error.kind == FailureKind::Truncated,
-            };
-        if !retry {
-            return result;
-        }
-        let delay = Duration::from_millis(250_u64 * (1_u64 << attempt));
-        if !wait_resilient_backoff(delay, deadline)? {
-            return result;
-        }
-        if let Err(error) = result {
-            last_error = Some(error);
-        }
+        result = fetch(remaining.min(Duration::from_secs(10)));
     }
-    Err(last_error.unwrap_or_else(|| {
-        "GitHub update request exceeded its retry allowance. Your installed app is unchanged."
-            .into()
-    }))
+    Ok(result)
 }
 
 fn record_failure_best_effort(root: &Path, headers: &BTreeMap<String, String>, offline: bool) {
@@ -455,7 +470,9 @@ pub(in super::super) fn metadata_with_policy(
 
     let headers = request_headers(cached.as_ref().map(|(entry, _)| entry));
     let result = if policy.retry_transient && !policy.conditional {
-        fetch_metadata_resilient(url, &headers)
+        fetch_metadata_resilient(&root, |timeout| {
+            crate::https_transfer::metadata(url, &headers, timeout, MAX_METADATA)
+        })?
     } else {
         crate::https_transfer::metadata(url, &headers, Duration::from_secs(10), MAX_METADATA)
     };
@@ -645,6 +662,45 @@ mod tests {
             .insert("x-ratelimit-reset".into(), "11000".into());
         assert!(!is_resilient_retry_response(&response, now));
         assert!(is_resilient_retry_response(&response, 11000));
+    }
+
+    #[test]
+    fn resilient_update_rechecks_shared_cooldown_before_retry() -> crate::Result<()> {
+        let root = crate::bounded_input::ScratchDir::new("update-retry-cooldown")?;
+        for offline in [false, true] {
+            let mut attempts = 0;
+            let result = fetch_metadata_resilient(&root, |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    let _lock = acquire_cache_lock(&root)?;
+                    store_cooldown(
+                        &root,
+                        &Cooldown {
+                            until: now() + 3600,
+                            failures: 1,
+                            offline,
+                        },
+                    )?;
+                }
+                Ok(Response {
+                    status: if attempts == 1 { 503 } else { 200 },
+                    headers: BTreeMap::new(),
+                    body: Vec::new(),
+                })
+            });
+            if offline {
+                assert_eq!(result??.status, 200);
+                assert_eq!(attempts, 2);
+            } else {
+                let error = result
+                    .err()
+                    .ok_or("Server cooldown did not stop the retry.")?;
+                assert!(error.starts_with("GitHub update requests are paused"));
+                assert_eq!(attempts, 1);
+            }
+            assert_eq!(load_cooldown(&root).failures, 1);
+        }
+        Ok(())
     }
 
     #[test]

@@ -970,7 +970,7 @@ impl State {
             );
             return;
         }
-        let text = self.input.trim().to_owned();
+        let text = self.input.clone();
         let attachments = if retry.is_some() {
             self.draft_attachments.clone()
         } else {
@@ -996,10 +996,18 @@ impl State {
         attachments: Vec<crate::attachment_import::Attachment>,
         retry: Option<u64>,
     ) -> Result<(), Vec<crate::attachment_import::Attachment>> {
-        let text = if retry.is_some() {
+        let text = if attachments.iter().any(|attachment| {
+            matches!(
+                attachment,
+                crate::attachment_import::Attachment::CommittedImages { .. }
+            )
+        }) {
+            // A history-backed prompt already contains its formatted wire text.
             text
+        } else if retry.is_some() {
+            text.trim().to_owned()
         } else {
-            crate::prompt_compact::compact_prompt_text(&text)
+            crate::prompt_compact::compact_prompt_text(text.trim())
         };
         if text.is_empty() && attachments.is_empty() {
             return Err(attachments);

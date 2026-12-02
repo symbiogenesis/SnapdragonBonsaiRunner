@@ -236,7 +236,16 @@ impl State {
                 // Use the visible prompt when available to keep attachments separate
                 // from their formatted history representation.
                 let (text, attachments) = prompt.map_or_else(
-                    || (self.committed[prompt_index].content.to_string(), Vec::new()),
+                    || {
+                        let committed = &self.committed[prompt_index];
+                        let attachments = (!committed.images.is_empty())
+                            .then(|| Attachment::CommittedImages {
+                                images: std::sync::Arc::clone(&committed.images),
+                            })
+                            .into_iter()
+                            .collect();
+                        (committed.content.to_string(), attachments)
+                    },
                     |prompt| (prompt.body.as_str().to_owned(), prompt.attachments.clone()),
                 );
                 if self.branch_history(prompt_index, "Regenerated") {
@@ -1239,6 +1248,76 @@ mod tests {
         let regenerated_prompt = &state.transcript.messages[2];
         assert_eq!(regenerated_prompt.body.as_str(), "Same question");
         assert_eq!(regenerated_prompt.attachments.len(), 1);
+    }
+
+    #[test]
+    fn regeneration_preserves_committed_images_after_prompt_eviction() {
+        use std::sync::Arc;
+
+        for (wire_text, vision_available) in [
+            ("", false),
+            (
+                "File: notes.txt\n```\nFirst line\n\n\nLast line\n```\n\nVideo: clip.mp4 (2 keyframes: 0.0s, 1.5s)\n\nCompare 🌱",
+                true,
+            ),
+        ] {
+            let (mut state, commands) = fixture();
+            state.vision_available = vision_available;
+            let source = state.active_conversation;
+            let prompt_id = state.transcript.messages[2].id;
+            let answer_id = state.transcript.messages[3].id;
+            let prefix = state.committed[..2].to_vec();
+            let images: Arc<[Arc<str>]> = [
+                Arc::from("data:image/png;base64,AAAA"),
+                Arc::from("data:image/png;base64,BBBB"),
+                Arc::from("data:image/png;base64,CCCC"),
+            ]
+            .into();
+            state.committed[2].content = wire_text.into();
+            state.committed[2].images = Arc::clone(&images);
+            for _ in 1..super::super::transcript::MAX_MESSAGES {
+                state
+                    .transcript
+                    .push(super::super::Role::User, "Other prompt".into());
+            }
+            assert_eq!(state.transcript.messages[0].id, answer_id);
+            assert!(
+                state
+                    .transcript
+                    .messages
+                    .iter()
+                    .all(|msg| msg.id != prompt_id)
+            );
+
+            state.message_action(MessageAction::Regenerate(answer_id));
+            assert_ne!(state.active_conversation, source);
+            assert!(
+                matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history == prefix)
+            );
+            if !vision_available {
+                assert!(commands.try_recv().is_err());
+                assert_eq!(state.input, wire_text);
+                assert!(state.has_unsent_or_history_media());
+
+                state.vision_available = true;
+                state.submit();
+            }
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Send { text, images: sent, .. })
+                    if text == wire_text && Arc::ptr_eq(&sent, &images)
+            ));
+            assert!(commands.try_recv().is_err());
+
+            state.model_event(client::Event::Text("Partial response".into()));
+            state.model_event(client::Event::Stopping(wire_text.into()));
+            assert_eq!(state.committed[2].content.as_ref(), wire_text);
+            assert!(Arc::ptr_eq(&state.committed[2].images, &images));
+            assert!(state.conversations[1].saved.as_ref().is_some_and(|saved| {
+                saved.input == "Unsent source draft 🌱"
+                    && Arc::ptr_eq(&saved.committed[2].images, &images)
+            }));
+        }
     }
 
     #[test]

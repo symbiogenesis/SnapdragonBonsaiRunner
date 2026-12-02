@@ -107,8 +107,14 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
+    if command == "qualification" {
+        return json_request_with(
+            arguments,
+            MAX_QUALIFICATION_REQUEST_BYTES,
+            crate::strict_json::decode,
+        );
+    }
     let maximum = match command {
-        "qualification" => MAX_QUALIFICATION_REQUEST_BYTES,
         "weight-patch" => MAX_WEIGHT_PATCH_REQUEST_BYTES,
         _ => MAX_REQUEST_BYTES,
     };

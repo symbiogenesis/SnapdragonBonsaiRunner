@@ -5,11 +5,9 @@ mod score;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-
 use serde_json::{Map, Value, json};
 
-use super::{decode, digest, policy, read_json, require, take};
+use super::{decode, digest, policy, require, score_files, take};
 use crate::Result;
 
 const REPRESENTATIONS: [&str; 2] = ["PQ2_0", "current-repacked-PTQ1_0"];
@@ -107,18 +105,9 @@ pub(super) fn run(operation: &str, mut request: Map<String, Value>) -> Result<Va
             let review: Option<Value> = take(&mut request, "review")?;
             score::score(&evidence, review.as_ref())?
         }
-        "screen-file-score" => {
-            let evidence: String = take(&mut request, "evidencePath")?;
-            let review: Option<String> = take(&mut request, "reviewPath")?;
-            score::score(
-                &read_json(Path::new(&evidence))?,
-                review
-                    .as_deref()
-                    .map(|path| read_json(Path::new(path)))
-                    .transpose()?
-                    .as_ref(),
-            )?
-        }
+        "screen-file-score" => score_files(&mut request, |evidence, review| {
+            score::score(&evidence, review.as_ref())
+        })?,
         _ => return Err("Unknown representation screen operation.".into()),
     };
     require(

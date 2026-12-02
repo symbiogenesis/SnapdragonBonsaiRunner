@@ -15,8 +15,6 @@ mod tests;
 pub(crate) use basis::linear_a_ranges;
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -434,18 +432,9 @@ pub fn run(request: Value) -> Result<Value> {
             take(&mut request, "review")?,
             &policy,
         )?,
-        "file-score" => {
-            let evidence: String = take(&mut request, "evidencePath")?;
-            let review: Option<String> = take(&mut request, "reviewPath")?;
-            score::score(
-                read_json(Path::new(&evidence))?,
-                review
-                    .as_deref()
-                    .map(|path| read_json(Path::new(path)))
-                    .transpose()?,
-                &policy,
-            )?
-        }
+        "file-score" => score_files(&mut request, |evidence, review| {
+            score::score(evidence, review, &policy)
+        })?,
         _ => return Err("Unknown qualification operation.".into()),
     };
     require(
@@ -455,32 +444,57 @@ pub fn run(request: Value) -> Result<Value> {
     Ok(result)
 }
 
-fn read_json(path: &Path) -> Result<Value> {
+fn score_files(
+    request: &mut Map<String, Value>,
+    score: impl FnOnce(Value, Option<Value>) -> Result<Value>,
+) -> Result<Value> {
+    let evidence: String = take(request, "evidencePath")?;
+    let review: Option<String> = take(request, "reviewPath")?;
+    let evidence_pin = request
+        .remove("evidenceSha256")
+        .map(decode::<String>)
+        .transpose()?;
+    let review_pin = request
+        .remove("reviewSha256")
+        .map(decode::<String>)
+        .transpose()?;
+    require(
+        review.is_some() || review_pin.is_none(),
+        "A qualification review SHA-256 requires a review path.",
+    )?;
+    let (evidence, evidence_identity) = read_json(Path::new(&evidence), evidence_pin.as_deref())?;
+    let review = review
+        .as_deref()
+        .map(|path| read_json(Path::new(path), review_pin.as_deref()))
+        .transpose()?;
+    let (review, review_identity) = review.map_or((None, Value::Null), |(value, identity)| {
+        (Some(value), identity)
+    });
+    let mut result = score(evidence, review)?;
+    result["EvidenceFile"] = evidence_identity;
+    result["ReviewFile"] = review_identity;
+    Ok(result)
+}
+
+fn read_json(path: &Path, expected_sha256: Option<&str>) -> Result<(Value, Value)> {
     let path = validate_path(path)?;
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.share_mode(1); // FILE_SHARE_READ denies writers and renames.
-    }
-    let file: File = options.open(path).map_err(|error| error.to_string())?;
-    require(
-        file.metadata().map_err(|error| error.to_string())?.len() <= JSON_LIMIT,
+    let bytes = crate::bounded_input::read_regular_file(
+        &path,
+        JSON_LIMIT,
         "Qualification JSON exceeds its bounded input size.",
     )?;
-    let mut bytes = Vec::new();
-    file.take(JSON_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    let digest = sha256(&bytes);
     require(
-        u64::try_from(bytes.len()).map_err(|error| error.to_string())? <= JSON_LIMIT,
-        "Qualification JSON exceeds its bounded input size.",
+        !digest.is_empty() && expected_sha256.is_none_or(|expected| expected == digest),
+        "Qualification JSON differs from its independently retained SHA-256.",
     )?;
+    let identity = json!({
+        "bytes": bytes.len(), "sha256": digest, "pinVerified": expected_sha256.is_some()
+    });
     let text = decode_text(bytes)?;
     let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     bounded_depth(&value, 32)?;
-    Ok(value)
+    Ok((value, identity))
 }
 
 fn bounded_depth(value: &Value, remaining: usize) -> Result<()> {
@@ -567,7 +581,7 @@ fn validate_path(path: &Path) -> Result<PathBuf> {
 fn decode_text(mut bytes: Vec<u8>) -> Result<String> {
     // StreamReader uses strict UTF-8 initially, but BOM detection selects the
     // standard UTF-8/UTF-16/UTF-32 decoders with replacement fallback. Preserve that
-    // behavior: hashes bind the resulting text, including replacement chars.
+    // behavior for embedded response identity, including replacement chars.
     if bytes.starts_with(&[0xff, 0xfe, 0, 0]) || bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
         let little = bytes[0] == 0xff;
         let (units, trailing) = bytes[4..].as_chunks::<4>();

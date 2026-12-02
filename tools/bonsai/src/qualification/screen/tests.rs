@@ -100,6 +100,41 @@ fn fixed_prefix_screen_never_promotes_or_claims_quality() -> Result<()> {
 }
 
 #[test]
+fn screen_file_score_pins_raw_json_and_supports_unpinned_history() -> Result<()> {
+    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-ScreenReplay")?;
+    let path = scratch.join("screen.json");
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    serde_json::to_writer(&mut bytes, &evidence()?).map_err(|error| error.to_string())?;
+    std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+    let sha256 = crate::identity::sha256(&bytes);
+    let request =
+        json!({"operation": "screen-file-score", "evidencePath": path, "reviewPath": null});
+    let unpinned = crate::qualification::run(request.clone())?;
+    assert_eq!(unpinned["Status"], "continue");
+    assert_eq!(unpinned["ReviewFile"], Value::Null);
+    assert_eq!(
+        unpinned["EvidenceFile"],
+        json!({
+            "bytes": bytes.len(), "sha256": sha256, "pinVerified": false
+        })
+    );
+
+    let mut pinned = request;
+    pinned["evidenceSha256"] = json!(sha256);
+    let scored = crate::qualification::run(pinned.clone())?;
+    assert_eq!(scored["EvidenceFile"]["pinVerified"], true);
+    assert_eq!(scored["Status"], unpinned["Status"]);
+    std::fs::write(&path, &bytes[3..]).map_err(|error| error.to_string())?;
+    let error = crate::qualification::run(pinned.clone()).expect_err("Changed input was admitted.");
+    assert!(error.contains("independently retained SHA-256"));
+    pinned["reviewSha256"] = json!(sha256);
+    let error =
+        crate::qualification::run(pinned).expect_err("A review pin without a file was admitted.");
+    assert!(error.contains("requires a review path"));
+    Ok(())
+}
+
+#[test]
 fn x2_screen_requires_matching_observation_and_retains_device_scope() -> Result<()> {
     let mut evidence = evidence()?;
     evidence["execution"]["deviceModel"] = json!("Snapdragon X2 Elite Extreme");

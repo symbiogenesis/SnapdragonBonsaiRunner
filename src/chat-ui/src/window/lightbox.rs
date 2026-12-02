@@ -114,6 +114,28 @@ impl Lightbox {
                     },
                 })
             }
+            Attachment::CommittedImages { .. } => {
+                if urls.is_empty() {
+                    return None;
+                }
+                let frames = urls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, url)| {
+                        let label = format!("Image {} / {total}", index + 1);
+                        let hash = super::fnv1a64(url.as_bytes());
+                        (label, url, hash)
+                    })
+                    .collect();
+                Some(Self {
+                    intrinsic_size: Vec2::ZERO,
+                    content: Content::Media {
+                        title: attachment.name().to_owned(),
+                        frames,
+                        current: 0,
+                    },
+                })
+            }
         }
     }
 

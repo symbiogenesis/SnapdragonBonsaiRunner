@@ -370,7 +370,7 @@ fn legacy_external_path_policy_preserves_unc_percent_and_normalization() -> Resu
     let evidence = directory.join("50%.json");
     std::fs::write(&evidence, br#"{"ok":true}"#).map_err(|error| error.to_string())?;
     assert_eq!(validate_path(&evidence)?, evidence);
-    assert_eq!(read_json(&evidence)?, json!({"ok":true}));
+    assert_eq!(read_json(&evidence, None)?.0, json!({"ok":true}));
     assert!(expanded_path(&directory.join("%UNEXPANDED%/evidence.json")).is_err());
     assert!(validate_path(&directory.join("100%%.json")).is_ok());
     #[cfg(windows)]
