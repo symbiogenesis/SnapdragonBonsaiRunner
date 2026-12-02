@@ -573,12 +573,7 @@ impl State {
         let Some(outcome) = comparison.job.poll() else {
             return false;
         };
-        let Ok(diff) = outcome.result.as_ref() else {
-            return false;
-        };
-        if diff.reconstruct_left() != outcome.left_source.text
-            || diff.reconstruct_right() != outcome.right_source.text
-        {
+        if outcome.result.is_err() {
             return false;
         }
         let chosen_text = match acceptance.side {
