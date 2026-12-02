@@ -210,17 +210,25 @@ pub(crate) enum Attachment {
         #[serde(with = "base64_bytes")]
         thumbnail_png: PrehashedPng,
     },
+    /// The ordered model inputs of a committed turn whose original card is gone.
+    CommittedImages {
+        images: Arc<[Arc<str>]>,
+    },
 }
 
 impl Attachment {
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Text { name, .. } | Self::Image { name, .. } | Self::Video { name, .. } => name,
+            Self::CommittedImages { .. } => "Images from history",
         }
     }
 
     pub(crate) const fn is_media(&self) -> bool {
-        matches!(self, Self::Image { .. } | Self::Video { .. })
+        matches!(
+            self,
+            Self::Image { .. } | Self::Video { .. } | Self::CommittedImages { .. }
+        )
     }
 
     pub(crate) fn image_count(&self) -> usize {
@@ -228,12 +236,13 @@ impl Attachment {
             Self::Text { .. } => 0,
             Self::Image { .. } => 1,
             Self::Video { frames, .. } => frames.len(),
+            Self::CommittedImages { images } => images.len(),
         }
     }
 
     pub(crate) fn thumbnail_png(&self) -> Option<&PrehashedPng> {
         match self {
-            Self::Text { .. } => None,
+            Self::Text { .. } | Self::CommittedImages { .. } => None,
             Self::Image { thumbnail_png, .. } | Self::Video { thumbnail_png, .. } => {
                 Some(thumbnail_png)
             }
@@ -248,6 +257,7 @@ impl Attachment {
                 .iter()
                 .map(|frame| Arc::clone(&frame.data_url))
                 .collect(),
+            Self::CommittedImages { images } => images.to_vec(),
         }
     }
 
@@ -258,7 +268,7 @@ impl Attachment {
     pub(crate) fn text_bytes(&self) -> usize {
         match self {
             Self::Text { text, .. } => text.len(),
-            Self::Image { .. } | Self::Video { .. } => 0,
+            Self::Image { .. } | Self::Video { .. } | Self::CommittedImages { .. } => 0,
         }
     }
 }
@@ -268,8 +278,12 @@ pub(crate) fn format_user_turn(
     caption: &str,
     attachments: &[Attachment],
 ) -> (String, Arc<[Arc<str>]>) {
-    if attachments.is_empty() {
-        return (caption.to_owned(), Arc::default());
+    match attachments {
+        [] => return (caption.to_owned(), Arc::default()),
+        [Attachment::CommittedImages { images }] => {
+            return (caption.to_owned(), Arc::clone(images));
+        }
+        _ => {}
     }
     let mut sections = Vec::new();
     let mut images = Vec::new();
@@ -286,6 +300,9 @@ pub(crate) fn format_user_turn(
             }
             Attachment::Image { data_url, .. } => {
                 images.push(Arc::clone(data_url));
+            }
+            Attachment::CommittedImages { images: committed } => {
+                images.extend(committed.iter().cloned());
             }
             Attachment::Video { name, frames, .. } => {
                 let mut timestamps = Vec::with_capacity(frames.len());

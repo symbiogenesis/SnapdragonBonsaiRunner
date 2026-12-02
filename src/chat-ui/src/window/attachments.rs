@@ -449,6 +449,8 @@ pub(super) fn attachment_summary(attachment: &Attachment) -> String {
                 (duration_ms % 1000) / 100
             )
         }
+        Attachment::CommittedImages { images } if images.len() == 1 => "1 image".to_owned(),
+        Attachment::CommittedImages { images } => format!("{} images", images.len()),
     }
 }
 

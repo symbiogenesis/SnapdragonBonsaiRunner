@@ -1060,6 +1060,11 @@ pub(super) fn valid_attachments(attachments: &[crate::attachment_import::Attachm
         {
             return false;
         }
+        if let crate::attachment_import::Attachment::CommittedImages { images } = attachment
+            && images.is_empty()
+        {
+            return false;
+        }
     }
     true
 }
