@@ -1,4 +1,4 @@
-//! Paired TTS scheduling and bounded, separately supervised memory observations.
+//! Paired TTS resource evaluation and offline ASR transcript scoring.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,10 +8,13 @@ mod evaluate;
 mod http;
 #[cfg(windows)]
 mod windows;
+mod word_error;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Request {
+    #[serde(rename = "asr-word-error")]
+    AsrWordError(word_error::Request),
     #[serde(rename = "host-plan")]
     HostPlan { repetitions: u8 },
     #[serde(rename = "evaluate")]
@@ -101,7 +104,7 @@ fn validate_context(
     Ok(())
 }
 
-/// Plans paired trials, evaluates the hosted matrix, or supervises one TTS session.
+/// Scores retained ASR transcripts, plans paired trials, or evaluates hosted TTS sessions.
 ///
 /// Planning is model-free. Sessions require this repository's Windows ARM64 main
 /// hosted CI lane, retain verified artifacts, and use fixed speech resource guards.
@@ -114,6 +117,7 @@ fn validate_context(
 /// changed artifacts, unsafe paths, caller death or resource/capture failures.
 pub fn run(request: Value) -> crate::Result<Value> {
     match serde_json::from_value(request).map_err(|error| error.to_string())? {
+        Request::AsrWordError(request) => word_error::score(&request),
         Request::HostPlan { repetitions } => {
             let available = std::thread::available_parallelism()
                 .map_err(|error| error.to_string())?

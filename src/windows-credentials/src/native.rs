@@ -30,7 +30,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetDriveTypeW,
-    READ_CONTROL,
+    MoveFileExW, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
@@ -375,6 +375,31 @@ fn verify_descriptors(expected: &Allocation, actual: &Allocation) -> io::Result<
 
 fn nul_terminated_utf16_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// Move a staged external path to an unused name on the same local volume.
+///
+/// # Errors
+/// Returns an error for an inadmissible path, occupied destination or failed move.
+pub fn rename_external_noreplace(source: &Path, destination: &Path) -> io::Result<()> {
+    let extended = |path: &Path| -> io::Result<Vec<u16>> {
+        super::validate_external_path(path)?;
+        let text = path
+            .to_str()
+            .ok_or_else(|| super::invalid("Invalid local path."))?;
+        // Validation admits expanded drive paths only. Verbatim Win32 paths
+        // support long filenames and require backslashes even between components.
+        let name = format!(r"\\?\{}", text.replace('/', r"\"));
+        Ok(nul_terminated_utf16_path(Path::new(&name)))
+    };
+    let source = extended(source)?;
+    let destination = extended(destination)?;
+    // SAFETY: both validated, NUL-terminated buffers live through the call.
+    // Zero flags prohibit replacement and cross-volume copy emulation.
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) fn validate_local_drive(root: &Path) -> io::Result<()> {

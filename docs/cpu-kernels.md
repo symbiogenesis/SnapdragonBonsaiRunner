@@ -1232,15 +1232,18 @@ pending; source parallelism supplies no measured acceleration verdict.
   (caller as worker 0), and read-only `MappedFile` (`CreateFileMappingW` + `MapViewOfFile` +
   `PrefetchVirtualMemory`), allowing `bonsai-speech-tts` and `bonsai-speech-asr` crate roots
   to keep `#![forbid(unsafe_code)]`.
-- **Speech arithmetic identities and graph lifts**: `bonsai-speech-tts` uses
-  `rust-tts-sdot-i8mm-v3-f16-kv-snake-rfft` (zero-copy mmap weight slices, packed `codec_embd`,
+- **Speech arithmetic identities and graph lifts.** The TTS graph includes
+  zero-copy mmap weight slices, packed `codec_embd`,
   lazy Mimi encoder, `gate+up`/QKV fusion, batched Talker prefill, `u16` F16 KV, vectorized
   `SnakeBeta`, `col2im_1d` `CausalTransConv1d`, tail-12 priming, dyadic `1 -> 2 -> 4 -> 8`
-  streaming ramp, warm cancel, and 1024-pt real FFT speaker encoder). `bonsai-speech-asr`
-  uses `rust-asr-sdot-i8mm-v3-f16-kv-minimax-gelu` (mapped model intake,
-  `Q4_K`/`Q6_K` + `Q8_0` kernels, QKV fusion, `u16` F16 KV, `f32x4` minimax `erf`-GELU,
+  streaming ramp, warm cancel, and a 1024-pt real FFT speaker encoder. The ASR graph
+  includes mapped model intake, `Q4_K`/`Q6_K` + `Q8_0` kernels, QKV fusion,
+  `u16` F16 KV, `f32x4` minimax `erf`-GELU,
   radix-2/5 400-pt FFT, `cu_seqlens` windowed encoder, 8s incremental `LiveCapture` prefill,
-  short-clip language hints, and repetition trimming).
+  short-clip language hints, and repetition trimming. Bind each capture to its
+  producing revision's arithmetic identity.
+  [TTS observation identity](../src/speech-tts/src/observation.rs) ·
+  [ASR graph identity](../src/speech-asr/rust-engine.json)
 - **Prism direct 8-lane `kquants::dot`**: `prism-inference/src/kernels/kquants.rs` evaluates
   8-lane `i32` block dots directly from packed `Q2_K`–`Q6_K` bytes without temporary block
   unpacking, preserving bit-exact binary32 parity with `unpack()` across all five K-quant kinds.
