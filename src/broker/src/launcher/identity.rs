@@ -249,7 +249,7 @@ fn startup_projection_matches(
             && identity.bytes().all(|byte| byte.is_ascii_graphic())
     });
     match &*startup.effective {
-        "cpu" => startup.identity.is_none() && no_residency,
+        "cpu" => matches!(requested, "auto" | "cpu") && startup.identity.is_none() && no_residency,
         "hexagon-native-q2" => {
             requested == "auto"
                 && workers.cpu_speculation.is_none()
@@ -1373,7 +1373,7 @@ mod tests {
             ),
             Err(NativeIdentityError::Placement)
         );
-        let mut bad_vulkan_meta = vulkan_model;
+        let mut bad_vulkan_meta = vulkan_model.clone();
         bad_vulkan_meta["startup_projection"]["host_metadata_bytes"] = json!(1);
         assert_eq!(
             validate_native_identity_detailed(
@@ -1406,6 +1406,22 @@ mod tests {
             validate_native_identity_detailed(&composite_wire, false, composite_policy),
             Ok(())
         );
+        for (model, policy) in [
+            (&vulkan_model, vulkan_policy),
+            (&composite_model, composite_policy),
+        ] {
+            let mut candidate = model.clone();
+            candidate["startup_projection"] = projection_startup("cpu");
+            candidate["startup_projection"]["requested"] = model["placement"].clone();
+            assert_eq!(
+                validate_native_identity_detailed(
+                    &model_response(&candidate).map_err(|e| e.to_string())?,
+                    false,
+                    policy,
+                ),
+                Err(NativeIdentityError::StartupProjection)
+            );
+        }
         for (prefix, digest) in [
             ("adreno-vulkan-pq2-v1:", "ab".repeat(32)),
             ("composite-projection-v1:", "a".repeat(63)),
