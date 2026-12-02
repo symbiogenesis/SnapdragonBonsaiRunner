@@ -836,17 +836,30 @@ a separate exact-source review of K4/V3 with the complete
 
 For a PTQ1, adapter or accelerator failure, close the window and explicitly
 launch standalone Bonsai 2.5 PQ2 on CPU. Use the existing data directory.
+Set `$runnerExecutable` to the verified portable executable's path and
+`$existingDataDirectory` to your current data directory.
 
 ```powershell
-bonsai-tools chat --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora --no-residual-direction
+& $runnerExecutable bundled-chat --bonsai-2-5 pq2 --placement cpu `
+  --no-daisyrose-lora --no-residual-direction --data-directory $existingDataDirectory
 ```
 
-For installed JSON, select `Bonsai25Variant: "pq2"`, `Placement: "cpu"`,
-`NoDaisyRoseLora: true` and `NoResidualDirection: true`. For a Prism engine
-regression, restore the previous
-verified portable executable and its matching available runtime and model
-artifacts. See [manual replacement](releases.md#update-and-remove). Current-source
-X1/X2 recovery acceptance remains in [PLAN.md](../PLAN.md).
+From a source checkout, use the same options with `bonsai-tools chat`.
+
+```powershell
+bonsai-tools chat --bonsai-2-5 pq2 --placement cpu `
+  --no-daisyrose-lora --no-residual-direction --data-directory $existingDataDirectory
+```
+
+For a checked-directory launch, select `Bonsai25Variant: "pq2"`, `Placement: "cpu"`,
+`NoDaisyRoseLora: true` and `NoResidualDirection: true`, and set `DataDirectory`
+to the current data directory. See the
+[launch JSON](chat-packages.md#launch-without-a-checkout).
+
+For a Prism engine regression, restore the previous verified portable executable
+and its matching available runtime and model artifacts. See
+[manual replacement](releases.md#update-and-remove).
+Current-source X1/X2 recovery acceptance remains in [PLAN.md](../PLAN.md).
 
 Native Rust defaults to eight row workers on Snapdragon X1/X2 (four when host
 family is unknown). `--native-row-workers 1` explicitly selects one worker.

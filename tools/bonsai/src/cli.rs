@@ -499,6 +499,32 @@ mod tests {
     }
 
     #[test]
+    fn portable_cpu_recovery_options_preserve_the_existing_data_directory() -> crate::Result<()> {
+        let data = std::env::temp_dir().join("Bonsai existing data");
+        let options = installed_chat_options(&[
+            "--bonsai-2-5".into(),
+            "pq2".into(),
+            "--placement".into(),
+            "cpu".into(),
+            "--no-daisyrose-lora".into(),
+            "--no-residual-direction".into(),
+            "--data-directory".into(),
+            data.clone().into_os_string(),
+        ])?;
+        assert_eq!(
+            options,
+            serde_json::json!({
+                "Bonsai25Variant": "pq2",
+                "Placement": "cpu",
+                "NoDaisyRoseLora": true,
+                "NoResidualDirection": true,
+                "DataDirectory": data
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn engine_options_reject_retired_publisher_and_preserve_explicit_native_selection()
     -> crate::Result<()> {
         assert!(chat_options(&[])?.get("NativeEngine").is_none());
