@@ -230,10 +230,15 @@ fn validate(manifest: &Manifest) -> crate::Result<u64> {
     Ok(total)
 }
 
+struct ManifestGuard {
+    _file: VerifiedFile,
+    _directories: BTreeMap<PathBuf, File>,
+}
+
 fn read_manifest(
     directory: &Path,
     digest: &str,
-) -> crate::Result<(Vec<u8>, Manifest, SelectionGuards)> {
+) -> crate::Result<(Vec<u8>, Manifest, ManifestGuard)> {
     if !is_lower_hex(digest, 64) {
         return Err("The independently retained manifest SHA-256 is required.".into());
     }
@@ -256,8 +261,8 @@ fn read_manifest(
     Ok((
         bytes,
         manifest,
-        SelectionGuards {
-            _files: vec![guard],
+        ManifestGuard {
+            _file: guard,
             _directories: directories,
         },
     ))
@@ -305,12 +310,14 @@ fn inventory(directory: &Path, manifest: &Manifest, sealed: bool) -> crate::Resu
     Ok(())
 }
 
-struct SelectionGuards {
-    _files: Vec<VerifiedFile>,
+struct SelectionGuards<'a> {
+    directory: &'a Path,
+    manifest: &'a Manifest,
+    files: Vec<VerifiedFile>,
     _directories: BTreeMap<PathBuf, File>,
 }
 
-fn guards(directory: &Path, manifest: &Manifest) -> crate::Result<SelectionGuards> {
+fn guards<'a>(directory: &'a Path, manifest: &'a Manifest) -> crate::Result<SelectionGuards<'a>> {
     let mut directories = BTreeMap::new();
     hold_directories(directory, &mut directories)?;
     let mut files = Vec::new();
@@ -323,7 +330,9 @@ fn guards(directory: &Path, manifest: &Manifest) -> crate::Result<SelectionGuard
         files.push(VerifiedFile::verify(&path, entry.bytes, &entry.sha256).map_err(safe_error)?);
     }
     Ok(SelectionGuards {
-        _files: files,
+        directory,
+        manifest,
+        files,
         _directories: directories,
     })
 }
@@ -360,12 +369,13 @@ fn separate_trees(source: &Path, output: &Path) -> bool {
 }
 
 fn copy(
-    directory: &Path,
+    selection: &SelectionGuards<'_>,
     output: &Path,
     bytes: &[u8],
     digest: &str,
-    manifest: &Manifest,
 ) -> crate::Result<()> {
+    let directory = selection.directory;
+    let manifest = selection.manifest;
     external(directory)?;
     external(output)?;
     let parent = output.parent().ok_or("Missing output parent.")?;
@@ -384,7 +394,7 @@ fn copy(
     fs::create_dir(output).map_err(safe_error)?;
     hold_directories(output, &mut directory_guards)?;
     let mut buffer = vec![0_u8; 64 * 1024];
-    for entry in &manifest.files {
+    for (entry, verified) in manifest.files.iter().zip(&selection.files) {
         let mut parent = output.to_owned();
         let parts = entry.path.split('/').collect::<Vec<_>>();
         for part in &parts[..parts.len() - 1] {
@@ -399,9 +409,8 @@ fn copy(
             hold_directories(&parent, &mut directory_guards)?;
         }
         let path = output.join(&entry.path);
-        let mut source =
-            crate::bounded_input::open_locked_file_sequential(&directory.join(&entry.path))
-                .map_err(safe_error)?;
+        // Verification rewinds this handle and retains it for the full copy.
+        let mut source = verified.file().ok_or("Missing verified evidence file.")?;
         let mut destination = create(&path)?;
         let mut remaining = entry.bytes;
         loop {
@@ -479,9 +488,9 @@ pub fn run(request: Value) -> crate::Result<Value> {
             {
                 return Err("Evidence manifest exceeds its byte bound.".into());
             }
-            let _guards = guards(&source, &manifest)?;
+            let selection = guards(&source, &manifest)?;
             let digest = sha256(&bytes);
-            copy(&source, &output, &bytes, &digest, &manifest)?;
+            copy(&selection, &output, &bytes, &digest)?;
             receipt(&digest, &manifest)
         }
         Request::Verify { directory, digest } => {
@@ -498,9 +507,9 @@ pub fn run(request: Value) -> crate::Result<Value> {
         } => {
             let (bytes, manifest, _manifest_guard) = read_manifest(&directory, &digest)?;
             validate(&manifest)?;
-            let _guards = guards(&directory, &manifest)?;
+            let selection = guards(&directory, &manifest)?;
             inventory(&directory, &manifest, true)?;
-            copy(&directory, &output, &bytes, &digest, &manifest)?;
+            copy(&selection, &output, &bytes, &digest)?;
             receipt(&digest, &manifest)
         }
     }
