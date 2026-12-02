@@ -1816,7 +1816,11 @@ impl PublicReplayFixture {
         ref_run(
             &json!({ "operation": "write-json", "path": self.evidence.join("attempt.json"), "value": report }),
         )?;
-        ref_run(&json!({
+        ref_run(&self.replay_request(run_id))
+    }
+
+    fn replay_request(&self, run_id: &str) -> Value {
+        json!({
             "operation": "public-replay",
             "evidenceDirectory": self.evidence,
             "adapter": self.adapter,
@@ -1825,7 +1829,7 @@ impl PublicReplayFixture {
             "expectedRunId": run_id,
             "expectedRunAttempt": "1",
             "repository": self.source,
-        }))
+        })
     }
 
     fn save_sealed_source(&self) -> Result<Value> {
@@ -1856,6 +1860,26 @@ fn public_audit_replay_complete_losing_and_metric_mutation_controls() -> Result<
     assert_eq!(res["retainedReplaySourceVerified"], false);
     assert_eq!(res["producerAuthenticated"], false);
     assert_eq!(res["defaultMayChange"], false);
+
+    let mut pinned = f.replay_request("123");
+    pinned["expectedReportSha256"] = res["reportSha256"].clone();
+    pinned["expectedToolchainSha256"] = res["toolchainSha256"].clone();
+    let pinned_replay = ref_run(&pinned)?;
+    assert_eq!(pinned_replay["reportPinVerified"], true);
+    assert_eq!(pinned_replay["toolchainPinVerified"], true);
+    assert_eq!(pinned_replay["producerAuthenticated"], false);
+    for (file, diagnostic) in [
+        ("report.json", "Retained report differs"),
+        ("toolchain.json", "Retained toolchain differs"),
+    ] {
+        let path = f.evidence.join(file);
+        let original = fs::read(&path).map_err(|e| e.to_string())?;
+        let mut changed = original.clone();
+        changed.push(b' ');
+        fs::write(&path, changed).map_err(|e| e.to_string())?;
+        assert!(matches!(ref_run(&pinned), Err(error) if error.contains(diagnostic)));
+        fs::write(&path, original).map_err(|e| e.to_string())?;
+    }
 
     // Valid losing result preserved without relabelling
     let ssm0 = f.evidence.join("ssm-00.f32le");

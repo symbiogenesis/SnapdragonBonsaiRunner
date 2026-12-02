@@ -551,6 +551,20 @@ fn producer_toolchain(toolchain: &Value, native_sources: bool) -> crate::Result<
     )
 }
 
+fn replay_record(
+    path: &Path,
+    expected: Option<&Value>,
+    mismatch: &str,
+) -> crate::Result<(Value, String)> {
+    let raw = read(path, 1_048_576)?;
+    let digest = crate::identity::sha256(&raw);
+    require(
+        expected.is_none_or(|pin| pin.as_str() == Some(digest.as_str())),
+        mismatch,
+    )?;
+    Ok((decode(&raw)?, digest))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "The independent finite packet replay retains all original identity, source, descriptor, metric and no-promotion gates in review order."
@@ -569,10 +583,18 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         crate::identity::is_lower_hex(revision, 40) && positive(run) && positive(attempt),
         "independent producer selection invalid",
     )?;
-    let (report, report_digest) = {
-        let raw = read(&evidence.join("report.json"), 1_048_576)?;
-        (decode(&raw)?, crate::identity::sha256(&raw))
-    };
+    let report_pin = request.get("expectedReportSha256");
+    let toolchain_pin = request.get("expectedToolchainSha256");
+    let (report, report_digest) = replay_record(
+        &evidence.join("report.json"),
+        report_pin,
+        "Retained report differs from its independently selected SHA-256.",
+    )?;
+    let (toolchain, toolchain_digest) = replay_record(
+        &evidence.join("toolchain.json"),
+        toolchain_pin,
+        "Retained toolchain differs from its independently selected SHA-256.",
+    )?;
     let retained = sources(&evidence, &report, revision)?;
     let source = |relative: &str| -> crate::Result<Vec<u8>> {
         retained.as_ref().map_or_else(
@@ -646,8 +668,6 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         report["ownerDeviceTrials"] == 0 && report["modelInferenceCommands"] == 0,
         "retained execution scope differs",
     )?;
-    let toolchain_raw = read(&evidence.join("toolchain.json"), 1_048_576)?;
-    let toolchain = decode(&toolchain_raw)?;
     for (field, name) in [
         ("referenceScriptSha256", "public_pack_reference.ps1"),
         ("formatScriptSha256", "public_pack_formats.ps1"),
@@ -851,7 +871,9 @@ pub(super) fn replay(request: &Value) -> crate::Result<Value> {
         "runId": run,
         "runAttempt": attempt,
         "reportSha256": report_digest,
-        "toolchainSha256": crate::identity::sha256(&toolchain_raw),
+        "toolchainSha256": toolchain_digest,
+        "reportPinVerified": report_pin.is_some(),
+        "toolchainPinVerified": toolchain_pin.is_some(),
         "referencePinsSha256": crate::identity::sha256(&pins_raw),
         "replaySourceManifestSha256": report.get("replaySourceManifestSha256").unwrap_or(&Value::Null),
         "retainedReplaySourceVerified": retained.is_some(),

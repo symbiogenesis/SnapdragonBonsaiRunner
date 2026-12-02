@@ -289,8 +289,11 @@ comparison command directly, without a PowerShell process between Rust tools.
 Public replay selects the producer toolchain from the verified source inventory.
 The native source manifest requires the producer's `native-rust-v1` identity
 and policy executable SHA-256. Historical packets use their recorded PowerShell
-version. The receipt includes `reportSha256` and `toolchainSha256` for the exact
-bytes parsed. Match these to the independently retained producer records.
+version. Supply `expectedReportSha256` and `expectedToolchainSha256` from
+independently retained producer records to require the exact bytes before
+parsing. The receipt includes both observed digests and records which pins
+were verified. The historical unpinned invocation still returns the observed
+digests for comparison.
 
 Set `BONSAI_TOOLS_PATH` to the checked maintenance command and
 `BONSAI_REFERENCE_NUMERIC_TOOL` to its numerical companion, or pass `-ToolPath`
