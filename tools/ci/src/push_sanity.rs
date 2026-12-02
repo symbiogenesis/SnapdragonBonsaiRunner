@@ -193,8 +193,7 @@ fn select_checks(paths: &[String]) -> Selection {
                 ".github/actions/use-bonsai-tools/action.yml",
                 "tools/ci/maintenance_tools_package.ps1",
                 "tools/ci/src/checks/mod.rs",
-                "tools/ci/test_foundation_handoff.ps1",
-                "tools/ci/test_support.ps1",
+                "tools/ci/src/workflow_contracts.rs",
             ]
             .contains(&path.as_str())
         }),
@@ -419,12 +418,7 @@ mod tests {
         assert!(plan.cache_closures && plan.ci_bootstrap_cache);
         let plan = select_checks(&["tools/ci/test_support.ps1".into()]);
         assert_eq!(plan.cache_actions, ["bonsai-tools", "ci-tool"]);
-        assert!(
-            plan.source_fixture
-                && plan.foundation_handoff
-                && plan.ci_bootstrap_cache
-                && plan.rust_toolchain_fixture
-        );
+        assert!(plan.source_fixture && plan.ci_bootstrap_cache && plan.rust_toolchain_fixture);
         let plan = select_checks(&[".github/workflows/source-checks.yml".into()]);
         assert!(plan.workflows && plan.source_fixture);
         assert_eq!(plan.cache_actions, Vec::<&str>::new());

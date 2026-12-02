@@ -154,36 +154,7 @@ $cases = [ordered]@{
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main lock_named_doc) $false $true $false
     }
     main_push_always_records_source_verdict = {
-        foreach ($name in @('source-checks.yml', 'foundation.yml')) {
-            $workflow = [IO.File]::ReadAllText((Join-Path $repository ".github/workflows/$name"))
-            $trigger = [regex]::Match($workflow, '(?ms)^  push:\r?\n(.*?)(?=^  [a-z_]+:)').Groups[1].Value
-            Assert-Ci (-not [string]::IsNullOrWhiteSpace($trigger)) "A push trigger must record $name for release revisions."
-            Assert-Ci ($trigger -cnotmatch '(?m)^    paths(?:-ignore)?:') "Path filtering must not leave a release revision without a $name verdict."
-        }
         Assert-SourceSelection (Invoke-SourceSelection push refs/heads/main source) $false $false $false
-    }
-    every_workspace_lock_is_audited_after_root_failure = {
-        $workflow = [IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml'))
-
-        $audit = (Get-CiJobBlocks $workflow)['audit']
-        $commands = [regex]::Matches($audit, 'audit --file "\$AUDIT_ROOT/([^\"]+)" --deny yanked')
-        Assert-CiSet @($commands | ForEach-Object { $_.Groups[1].Value }) @('Cargo.lock', 'tools/hexagon/sdk-reader/Cargo.lock')
-        Assert-Ci ($audit.Contains('        id: workspace-audit')) 'The first audit must expose its outcome.'
-        Assert-Ci ($audit.Contains("        if: `${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}")) 'The independent audit must run after either workspace-audit result.'
-        $expectedPrism = @(
-            'config/prism-inference.lock.json',
-            'repository: symbiogenesis/prism-inference',
-            'ref: ${{ steps.prism-source.outputs.revision }}',
-            'sparse-checkout: /Cargo.lock',
-            "if: `${{ !cancelled() && steps.prism-source.outcome == 'success' }}",
-            "if: `${{ !cancelled() && steps.prism-checkout.outcome == 'success' }}",
-            '$head -cne $env:PRISM_REVISION',
-            "audit --file (Join-Path `$source 'Cargo.lock') --deny yanked"
-        )
-        foreach ($fragment in $expectedPrism) {
-            Assert-Ci ($audit.Contains($fragment)) "The distributed Prism audit must retain $fragment."
-        }
-        Assert-Ci (-not $audit.Contains('continue-on-error: true')) 'Audit failures must still fail the job.'
     }
     unknown_ranges_fail_closed = {
         foreach ($range in @('invalid', 'missing')) {
@@ -222,22 +193,6 @@ $cases = [ordered]@{
             Assert-CiEqual $LASTEXITCODE 0
         } finally {
             Remove-CiScratch $fixture
-        }
-    }
-    handoff_preserves_incremental_push_coverage = {
-        $jobs = Get-CiJobBlocks ([IO.File]::ReadAllText((Join-Path $repository '.github/workflows/source-checks.yml')))
-        Assert-CiSet $jobs.Keys @('actions-lock', 'portable', 'markdown', 'audit')
-        $preflight = $jobs['actions-lock']
-        Assert-Ci ($preflight.Contains('"pwsh -NoProfile -File tools/ci/check_powershell_syntax.ps1"')) 'Hosted preflight must reject syntax errors in tracked PowerShell source.'
-        Assert-Ci ($preflight.Contains("github.event_name == 'pull_request' && 'latest' || github.run_id")) 'Incremental push preflights must keep independent handoffs.'
-        Assert-Ci ($preflight.Contains("cancel-in-progress: `${{ github.event_name == 'pull_request' }}")) 'Only cumulative PR preflights may supersede each other.'
-        Assert-Ci ($preflight.Contains('fetch-depth: 0'))
-        foreach ($name in @('portable', 'markdown', 'audit')) {
-            Assert-CiEqual @(Get-CiDependencies $jobs[$name]) @('actions-lock')
-            Assert-Ci ($jobs[$name].Contains("needs.actions-lock.result != 'success'")) "Failed preflight cannot silently skip $name."
-            Assert-Ci ($jobs[$name].Contains('          exit 1'))
-            Assert-Ci ($jobs[$name].Contains("github.event_name == 'pull_request' && 'latest' || github.run_id")) "An older push preflight must not supersede a newer $name check."
-            Assert-Ci ($jobs[$name].Contains("cancel-in-progress: `${{ github.event_name == 'pull_request' }}")) "Only cumulative PR checks may supersede $name."
         }
     }
 }

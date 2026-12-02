@@ -679,9 +679,9 @@ failed, ignored, duplicate or malformed results stop the selection. Passing work
 retains no build chatter; actionable failures keep a selected diagnostic.
 `planOnly: true` returns admitted arguments without executing them.
 
-`tools/ci/test_native_regressions.ps1` runs six named Rust fixtures with injected
-command outcomes. Foundation has the separate `test_foundation_handoff.ps1`
-pre-bootstrap structural controls. Hosted/device acceptance remains pending.
+Native regression fixture tests run directly in Rust (`checks::regressions::tests`),
+and Foundation handoff/cache/workflow contracts run via `bonsai-ci workflow-contracts`
+and `cargo test --package bonsai-ci`. Hosted/device acceptance remains pending.
 [Source checks](../../.github/workflows/source-checks.yml) run separate portable,
 Markdown and dependency-audit jobs on hosted Linux ARM64. Pull requests to `main`
 select portable checks for changes outside documentation: workspace formatting,

@@ -548,16 +548,7 @@ impl PushCheckSession {
         if plan.hexagon_locks {
             verify_hexagon_locks(source, paths)?;
         }
-        if plan.device_concurrency
-            && source
-                .join(".github/workflows/sandbox-qualification.yml")
-                .is_file()
-            && source
-                .join(".github/workflows/tts-evaluation.yml")
-                .is_file()
-        {
-            super::super::workflow_contracts::verify_device_concurrency(source)?;
-        }
+        Self::native_adapter_checks(source, &plan)?;
         let mut calls = vec![ScriptCall {
             script: "check_owned_languages.ps1",
             parameters: BTreeMap::from([("Root", serde_json::json!(source))]),
@@ -1417,6 +1408,18 @@ impl PushCheckSession {
                 &[("Case", "main_push_always_records_source_verdict")],
             );
         }
+        if plan.rust_toolchain_fixture
+            && source
+                .join(".github/actions/rust-toolchain/action.yml")
+                .is_file()
+        {
+            add("test_rust_toolchain.ps1", &[]);
+        }
+        calls
+    }
+
+    fn native_adapter_checks(source: &Path, plan: &Selection) -> Result<()> {
+        let has_files = |paths: &[&str]| paths.iter().all(|path| source.join(path).is_file());
         if plan.foundation_handoff
             && has_files(&[
                 ".github/workflows/foundation.yml",
@@ -1428,25 +1431,28 @@ impl PushCheckSession {
                 "tools/ci/src/checks/mod.rs",
             ])
         {
-            add("test_foundation_handoff.ps1", &[]);
+            super::super::workflow_contracts::verify_foundation_handoff(source, true)?;
         }
-        if plan.ci_bootstrap_cache && source.join(ci_tool).is_file() {
-            add(
-                "test_native_ci_cache.ps1",
-                &[(
-                    "Case",
-                    "bootstrap_codegen_overrides_stay_in_coordinator_build",
-                )],
-            );
-        }
-        if plan.rust_toolchain_fixture
-            && source
-                .join(".github/actions/rust-toolchain/action.yml")
-                .is_file()
+        if plan.device_concurrency
+            && has_files(&[
+                ".github/workflows/sandbox-qualification.yml",
+                ".github/workflows/tts-evaluation.yml",
+            ])
         {
-            add("test_rust_toolchain.ps1", &[]);
+            super::super::workflow_contracts::verify_device_concurrency(source)?;
         }
-        calls
+        if plan.ci_bootstrap_cache && source.join(".github/actions/ci-tool/action.yml").is_file() {
+            super::super::workflow_contracts::verify_ci_bootstrap_codegen(source)?;
+        }
+        if plan.source_fixture
+            && has_files(&[
+                ".github/workflows/source-checks.yml",
+                ".github/workflows/foundation.yml",
+            ])
+        {
+            super::super::workflow_contracts::verify_source_checks_workflow(source)?;
+        }
+        Ok(())
     }
 
     #[cfg(not(test))]
@@ -1728,6 +1734,7 @@ impl PushCheckSession {
 
     #[cfg(test)]
     fn adapter_checks(&mut self, policy: &Path, source: &Path, plan: &Selection) -> Result<()> {
+        Self::native_adapter_checks(source, plan)?;
         self.script_calls(policy, source, &Self::adapter_calls(source, plan))
     }
 }

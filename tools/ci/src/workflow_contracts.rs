@@ -5,9 +5,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::Result;
 
-const USAGE: &str = "Usage: bonsai-ci workflow-contracts [--root PATH] [--suite all|device-concurrency|hexagon-handoff]";
+const USAGE: &str = "Usage: bonsai-ci workflow-contracts [--root PATH] [--suite all|device-concurrency|hexagon-handoff|foundation-handoff|ci-bootstrap|source-checks]";
 
 pub(in crate::command) fn run(arguments: &[OsString]) -> Result<String> {
     let mut cursor = crate::command::ArgCursor::new(arguments, USAGE);
@@ -26,7 +28,10 @@ pub(in crate::command) fn run(arguments: &[OsString]) -> Result<String> {
         "all" => {
             verify_device_concurrency(&root)?;
             verify_hexagon_handoff(&root)?;
-            Ok("Verified device concurrency and Hexagon handoff contracts.".into())
+            verify_foundation_handoff(&root, false)?;
+            verify_ci_bootstrap_codegen(&root)?;
+            verify_source_checks_workflow(&root)?;
+            Ok("Verified all workflow, cache, concurrency and handoff contracts.".into())
         }
         "device-concurrency" => {
             verify_device_concurrency(&root)?;
@@ -35,6 +40,18 @@ pub(in crate::command) fn run(arguments: &[OsString]) -> Result<String> {
         "hexagon-handoff" => {
             verify_hexagon_handoff(&root)?;
             Ok("Verified Hexagon qualification handoff contracts.".into())
+        }
+        "foundation-handoff" => {
+            verify_foundation_handoff(&root, false)?;
+            Ok("Verified Foundation handoff workflow contracts.".into())
+        }
+        "ci-bootstrap" => {
+            verify_ci_bootstrap_codegen(&root)?;
+            Ok("Verified CI bootstrap codegen contracts.".into())
+        }
+        "source-checks" => {
+            verify_source_checks_workflow(&root)?;
+            Ok("Verified source-checks workflow contracts.".into())
         }
         _ => Err(USAGE.into()),
     }
@@ -576,6 +593,955 @@ fn check_hexagon_workflow(workflow: &str) -> Result<()> {
     Ok(())
 }
 
+fn split_steps<'a>(block: &'a str, marker: &str) -> Vec<&'a str> {
+    let mut steps = Vec::new();
+    let mut rest = if let Some(first) = block.strip_prefix(&marker[1..]) {
+        first
+    } else if let Some(pos) = block.find(marker) {
+        &block[pos + marker.len()..]
+    } else {
+        return steps;
+    };
+    loop {
+        if let Some(next) = rest.find(marker) {
+            steps.push(&rest[..next]);
+            rest = &rest[next + marker.len()..];
+        } else {
+            steps.push(rest);
+            break;
+        }
+    }
+    steps
+}
+
+fn action_steps(text: &str) -> Result<BTreeMap<String, String>> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let stripped = line.strip_suffix('\n').unwrap_or(line);
+        if let Some(name) = stripped.strip_prefix("    - name: ") {
+            starts.push((name.to_owned(), offset + line.len(), offset));
+        }
+        offset += line.len();
+    }
+    let mut map = BTreeMap::new();
+    for (idx, (name, start, _)) in starts.iter().enumerate() {
+        let end = starts
+            .get(idx + 1)
+            .map_or(text.len(), |(_, _, line_start)| *line_start);
+        map.insert(name.clone(), text[*start..end].to_owned());
+    }
+    Ok(map)
+}
+
+fn check_ci_bootstrap_action(action: &str) -> Result<()> {
+    let steps = action_steps(action)?;
+    let build = steps
+        .get("Build the CI executable only after its inputs change")
+        .ok_or("ci-tool action missing build step.")?;
+    for fragment in [
+        "CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'",
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256'",
+        "--release --manifest-path",
+        "--package bonsai-ci --bin bonsai-ci --target-dir",
+    ] {
+        require_contains(build, fragment, "ci-tool build step")?;
+    }
+    require_contains(
+        action,
+        "'.github/actions/ci-tool/**'",
+        "The exact source identity must bind coordinator build settings",
+    )?;
+    let outside = action.replace(build, "");
+    require(
+        !outside.contains("CARGO_PROFILE_RELEASE_OPT_LEVEL:")
+            && !outside.contains("CARGO_PROFILE_RELEASE_CODEGEN_UNITS:"),
+        "Coordinator settings cannot escape their build step.",
+    )?;
+    for forbidden in ["GITHUB_ENV", "setx", "SetEnvironmentVariable"] {
+        require(
+            !build.contains(forbidden),
+            "Coordinator settings cannot persist into application checks.",
+        )?;
+    }
+    Ok(())
+}
+
+/// Verify `ci-tool` coordinator build codegen overrides remain scoped to bootstrap.
+pub(in crate::command) fn verify_ci_bootstrap_codegen(root: &Path) -> Result<()> {
+    let action = read_normalized(root, ".github/actions/ci-tool/action.yml")?;
+    check_ci_bootstrap_action(&action)
+}
+
+fn check_source_checks_files(source_checks: &str, foundation: &str) -> Result<()> {
+    for (name, workflow) in [
+        ("source-checks.yml", source_checks),
+        ("foundation.yml", foundation),
+    ] {
+        let mut after_push = None;
+        for (idx, _) in workflow.match_indices("  push:\n") {
+            after_push = Some(&workflow[idx + "  push:\n".len()..]);
+            break;
+        }
+        let rest = after_push
+            .ok_or_else(|| format!("A push trigger must record {name} for release revisions."))?;
+        let mut trigger_lines = Vec::new();
+        for line in rest.lines() {
+            if let Some(after) = line.strip_prefix("  ")
+                && after
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_')
+            {
+                break;
+            }
+            trigger_lines.push(line);
+        }
+        let trigger = trigger_lines.join("\n");
+        require(
+            !trigger.trim().is_empty(),
+            format!("A push trigger must record {name} for release revisions."),
+        )?;
+        require(
+            !has_line_matching(&trigger, |line| {
+                line.starts_with("    paths:") || line.starts_with("    paths-ignore:")
+            }),
+            format!("Path filtering must not leave a release revision without a {name} verdict."),
+        )?;
+    }
+
+    let jobs = job_blocks(source_checks)?;
+    let actual_jobs: BTreeSet<&str> = jobs.keys().map(String::as_str).collect();
+    let expected_jobs: BTreeSet<&str> = ["actions-lock", "portable", "markdown", "audit"].into();
+    require(
+        actual_jobs == expected_jobs,
+        format!("source-checks jobs mismatch: {actual_jobs:?} != {expected_jobs:?}"),
+    )?;
+    let preflight = jobs.get("actions-lock").ok_or("missing actions-lock")?;
+    require_contains(
+        preflight,
+        "\"pwsh -NoProfile -File tools/ci/check_powershell_syntax.ps1\"",
+        "Hosted preflight must reject syntax errors in tracked PowerShell source",
+    )?;
+    require_contains(
+        preflight,
+        "github.event_name == 'pull_request' && 'latest' || github.run_id",
+        "Incremental push preflights must keep independent handoffs",
+    )?;
+    require_contains(
+        preflight,
+        "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        "Only cumulative PR preflights may supersede each other",
+    )?;
+    require_contains(preflight, "fetch-depth: 0", "actions-lock checkout")?;
+    for name in ["portable", "markdown", "audit"] {
+        let block = jobs.get(name).ok_or("missing source-checks job")?;
+        require(
+            job_dependencies(block) == ["actions-lock"],
+            format!("source-checks `{name}` must depend only on actions-lock."),
+        )?;
+        for fragment in [
+            "needs.actions-lock.result != 'success'",
+            "          exit 1",
+            "github.event_name == 'pull_request' && 'latest' || github.run_id",
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        ] {
+            require_contains(block, fragment, name)?;
+        }
+    }
+
+    let audit = jobs.get("audit").ok_or("missing audit job")?;
+    let mut locks = BTreeSet::new();
+    let prefix = "audit --file \"$AUDIT_ROOT/";
+    let suffix = "\" --deny yanked";
+    let mut search = audit.as_str();
+    while let Some(pos) = search.find(prefix) {
+        let after = &search[pos + prefix.len()..];
+        if let Some(end) = after.find(suffix) {
+            locks.insert(&after[..end]);
+            search = &after[end + suffix.len()..];
+        } else {
+            break;
+        }
+    }
+    let expected_locks: BTreeSet<&str> =
+        ["Cargo.lock", "tools/hexagon/sdk-reader/Cargo.lock"].into();
+    require(
+        locks == expected_locks,
+        format!("source-checks audit locks mismatch: {locks:?} != {expected_locks:?}"),
+    )?;
+    for fragment in [
+        "        id: workspace-audit",
+        "        if: ${{ !cancelled() && (steps.workspace-audit.outcome == 'success' || steps.workspace-audit.outcome == 'failure') }}",
+        "config/prism-inference.lock.json",
+        "repository: symbiogenesis/prism-inference",
+        "ref: ${{ steps.prism-source.outputs.revision }}",
+        "sparse-checkout: /Cargo.lock",
+        "if: ${{ !cancelled() && steps.prism-source.outcome == 'success' }}",
+        "if: ${{ !cancelled() && steps.prism-checkout.outcome == 'success' }}",
+        "$head -cne $env:PRISM_REVISION",
+        "audit --file (Join-Path $source 'Cargo.lock') --deny yanked",
+    ] {
+        require_contains(audit, fragment, "audit job")?;
+    }
+    require(
+        !audit.contains("continue-on-error: true"),
+        "Audit failures must still fail the job.",
+    )
+}
+
+/// Verify workflow contracts for `.github/workflows/source-checks.yml` and push triggers.
+pub(in crate::command) fn verify_source_checks_workflow(root: &Path) -> Result<()> {
+    let source_checks = read_normalized(root, ".github/workflows/source-checks.yml")?;
+    let foundation = read_normalized(root, ".github/workflows/foundation.yml")?;
+    check_source_checks_files(&source_checks, &foundation)
+}
+
+fn check_foundation_planner_guard(job: &str) -> Result<()> {
+    let steps = split_steps(job, "\n      - ");
+    require(
+        steps.len() >= 3,
+        "Foundation must reject planner failure before checking out or downloading artifacts.",
+    )?;
+    let guard = steps[0];
+    require(
+        has_exact_line(guard, "        if: needs.changes.result != 'success'"),
+        "The first Foundation step must reject every unsuccessful planner result.",
+    )?;
+    require(
+        has_exact_line(guard, "        shell: pwsh"),
+        "The planner rejection must execute in PowerShell.",
+    )?;
+    require(
+        has_line_matching(guard, |line| line.starts_with("          throw ")),
+        "Planner rejection must fail the required Foundation check.",
+    )?;
+    for line in guard.lines() {
+        if let Some(raw) = line.strip_prefix("        continue-on-error:") {
+            let trimmed = raw.trim();
+            let before_comment = trimmed.split([' ', '\t']).next().unwrap_or_default();
+            require(
+                before_comment == "false",
+                "Planner rejection cannot permit failure.",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn check_foundation_planner_cache(planner: &str) -> Result<()> {
+    let steps = split_steps(planner, "\n      - ");
+    let restore: Vec<_> = steps
+        .iter()
+        .copied()
+        .filter(|step| has_line_matching(step, |line| line.trim_end() == "        id: cargo-cache"))
+        .collect();
+    let checks: Vec<_> = steps
+        .iter()
+        .copied()
+        .filter(|step| {
+            has_line_matching(step, |line| line.trim_end() == "        id: ci-regressions")
+        })
+        .collect();
+    let save: Vec<_> = steps
+        .iter()
+        .copied()
+        .filter(|step| step.starts_with("name: Preserve planner compiler outputs after checks"))
+        .collect();
+    require(
+        restore.len() == 1 && checks.len() == 1 && save.len() == 1,
+        "Planner cache step counts differ.",
+    )?;
+    require_contains(
+        restore[0],
+        "uses: actions/cache/restore@",
+        "planner restore",
+    )?;
+    require_contains(
+        checks[0],
+        "cargo +nightly-2026-11-29 test --locked",
+        "planner ci-regressions",
+    )?;
+    require(
+        !checks[0].contains("pwsh -NoProfile"),
+        "Fixture failures must precede and skip the Cargo step.",
+    )?;
+    for step in steps {
+        if !step.starts_with("name: Preserve planner compiler outputs after checks") {
+            require(
+                !has_line_matching(step, |line| line.starts_with("        if:")),
+                "A cache hit must never skip planner checks, selection or publication.",
+            )?;
+        }
+    }
+    let expected = "        if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.ci-regressions.outcome == 'success' || steps.ci-regressions.outcome == 'failure') }}";
+    require_contains(
+        save[0],
+        expected,
+        "Save only after Cargo ran, with a usable non-exact restore and no cancellation",
+    )?;
+    require(
+        has_line_matching(save[0], |line| {
+            line.trim_end() == "        continue-on-error: true"
+        }),
+        "Optional cache publication cannot change the check verdict.",
+    )?;
+    require_contains(save[0], "uses: actions/cache/save@", "planner save")?;
+    require_contains(
+        save[0],
+        "key: ${{ steps.cargo-cache.outputs.cache-primary-key }}",
+        "planner save key",
+    )?;
+    let extract_paths = |block: &str| -> Result<String> {
+        block
+            .split("          path: |\n")
+            .nth(1)
+            .and_then(|rest| rest.split("          key:").next())
+            .map(str::to_owned)
+            .ok_or_else(|| "Planner cache step missing path/key.".into())
+    };
+    let restore_paths = extract_paths(restore[0])?;
+    let save_paths = extract_paths(save[0])?;
+    require(
+        !restore_paths.trim().is_empty() && save_paths == restore_paths,
+        "Planner restore and save cache paths must match.",
+    )
+}
+
+/// Verify Foundation orchestration, handoff, release, and lane contracts.
+pub(in crate::command) fn verify_foundation_handoff(
+    root: &Path,
+    candidate_mode: bool,
+) -> Result<()> {
+    let workflow = read_normalized(root, ".github/workflows/foundation.yml")?;
+    let release = read_normalized(root, ".github/workflows/release.yml")?;
+    let check_rust = read_normalized(root, ".github/actions/check-rust/action.yml")?;
+    let use_tools = read_normalized(root, ".github/actions/use-bonsai-tools/action.yml")?;
+    let checks_mod = read_normalized(root, "tools/ci/src/checks/mod.rs")?;
+    let impact_raw = read_normalized(root, ".github/ci/impact.json")?;
+    let config: Value = serde_json::from_str(&impact_raw)
+        .map_err(|error| format!("Invalid impact.json: {error}"))?;
+    let jobs = job_blocks(&workflow)?;
+
+    let has_model_acceptance = !candidate_mode
+        || root.join("tools/ci/prepare_model_acceptance.ps1").is_file()
+        || jobs.contains_key("model-acceptance-package");
+    let has_daisyrose_checker = !candidate_mode || workflow.contains("prepare_daisyrose_checker:");
+    let tools_package_script = "tools/ci/maintenance_tools_package.ps1";
+    let has_shared_tools_package = !candidate_mode || root.join(tools_package_script).is_file();
+    let config_foundation = config["workflows"]["foundation"]
+        .as_object()
+        .ok_or("impact.json missing workflows.foundation")?;
+    let has_independent_tools_references =
+        !candidate_mode || config_foundation.contains_key("tools-references");
+    let reference_job = if has_independent_tools_references {
+        "tools-references"
+    } else {
+        "checked-tools"
+    };
+    let receipt_revision_check = if has_shared_tools_package {
+        "Revision = $env:GITHUB_SHA"
+    } else {
+        "$receipt.Revision -cne $env:GITHUB_SHA"
+    };
+
+    // 1. Planner guard
+    let foundation_job = jobs.get("foundation").ok_or("missing foundation job")?;
+    check_foundation_planner_guard(foundation_job)?;
+    check_foundation_planner_guard(&foundation_job.replacen(
+        "        shell: pwsh",
+        "        continue-on-error: false\n        shell: pwsh",
+        1,
+    ))?;
+
+    // 2. Consumers and checks overlap after source-bound CLI
+    for name in [reference_job, "foundation-tests", "release-integration"] {
+        assert_job_deps(&jobs, name, &["changes", "tools-package"])?;
+    }
+    let mut planner_only = vec!["tools-package", "maintenance", "speech", "speech-tts"];
+    if has_independent_tools_references {
+        planner_only.push("checked-tools");
+    }
+    for name in planner_only {
+        assert_job_deps(&jobs, name, &["changes"])?;
+    }
+    let mut expected_foundation: Vec<String> = config_foundation.keys().cloned().collect();
+    expected_foundation.push("changes".into());
+    let expected_foundation_refs: Vec<&str> =
+        expected_foundation.iter().map(String::as_str).collect();
+    assert_job_deps(&jobs, "foundation", &expected_foundation_refs)?;
+    let mut all_jobs: BTreeSet<String> = expected_foundation.into_iter().collect();
+    all_jobs.insert("foundation".into());
+    all_jobs.insert("build-timings".into());
+    if has_model_acceptance {
+        all_jobs.insert("model-acceptance-package".into());
+    }
+    if has_daisyrose_checker {
+        all_jobs.insert("daisyrose-checker-package".into());
+    }
+    let actual_job_keys: BTreeSet<String> = jobs.keys().cloned().collect();
+    require(
+        actual_job_keys == all_jobs,
+        format!("Foundation job inventory mismatch: {actual_job_keys:?} != {all_jobs:?}"),
+    )?;
+    require(is_acyclic(&jobs), "Foundation workflow contains a cycle.")?;
+
+    // 3. Lanes use policy and preserve affected or complete scope
+    for fragment in [
+        "LANE_SCOPE: ${{ inputs.github-release == 'true' && 'release' || (inputs.build-timings != 'off' && 'complete' || 'affected') }}",
+        "--lane-scope $env:LANE_SCOPE",
+    ] {
+        require_contains(&check_rust, fragment, "check-rust")?;
+    }
+    for name in [
+        "broker",
+        "maintenance",
+        "tools-package",
+        "checked-tools",
+        "speech",
+        "speech-tts",
+    ] {
+        let block = jobs.get(name).ok_or("missing lane job")?;
+        require_contains(
+            block,
+            "affected: ${{ needs.changes.outputs.packages }}",
+            name,
+        )?;
+        require(
+            !has_line_matching(block, |line| {
+                let trimmed = line.trim_start_matches(' ');
+                line.starts_with(' ') && trimmed.starts_with("packages:")
+            }),
+            format!("{name} must not pass legacy packages input."),
+        )?;
+    }
+    let timings = jobs.get("build-timings").ok_or("missing build-timings")?;
+    assert_job_deps(&jobs, "build-timings", &[])?;
+    require(
+        !has_line_matching(timings, |line| {
+            let trimmed = line.trim_start_matches(' ');
+            line.starts_with(' ')
+                && (trimmed.starts_with("packages:") || trimmed.starts_with("affected:"))
+        }),
+        "build-timings must not select package subsets.",
+    )?;
+    for fragment in [
+        "lane: ${{ inputs.timing_lane }}",
+        "profile: ${{ inputs.timing_lane == 'asr' && 'Native' || 'Foundation' }}",
+        "build-timings: ${{ inputs.build_timings }}",
+        "build-only: 'true'",
+    ] {
+        require_contains(timings, fragment, "build-timings")?;
+    }
+
+    // 4. CLI built before publication and fully checked independently
+    let producer = jobs.get("tools-package").ok_or("missing tools-package")?;
+    let build_pos = producer
+        .find("uses: $/.github/actions/check-rust")
+        .ok_or("tools-package missing check-rust")?;
+    let stage_pos = producer
+        .find("Stage the source-bound maintenance CLI")
+        .ok_or("tools-package missing stage step")?;
+    require(
+        build_pos < stage_pos,
+        "tools-package must build before staging.",
+    )?;
+    for fragment in [
+        "lane: tools",
+        "build-only: 'true'",
+        "SchemaVersion = 3",
+        "Revision = $env:GITHUB_SHA",
+        "name: bonsai-tools-windows-arm64-${{ github.sha }}",
+    ] {
+        require_contains(producer, fragment, "tools-package")?;
+    }
+    let checks = jobs.get("checked-tools").ok_or("missing checked-tools")?;
+    require_contains(
+        checks,
+        "uses: $/.github/actions/check-rust",
+        "checked-tools",
+    )?;
+    require(
+        !checks.contains("build-only:"),
+        "checked-tools cannot be build-only.",
+    )?;
+    require(
+        !has_line_matching(checks, |line| {
+            line.starts_with("        continue-on-error:")
+        }),
+        "checked-tools cannot allow continue-on-error.",
+    )?;
+    if has_independent_tools_references {
+        require_contains(checks, "checks-only: 'true'", "checked-tools")?;
+        require(
+            !checks.contains("uses: $/.github/actions/use-bonsai-tools"),
+            "checked-tools must not download itself.",
+        )?;
+        require(
+            !producer.contains("checks-only:"),
+            "tools-package must not use checks-only.",
+        )?;
+        for name in ["tools-package", "checked-tools", "tools-references"] {
+            let block = jobs.get(name).ok_or("missing tools job")?;
+            require(
+                has_line_matching(block, |line| {
+                    line.trim_end() == "    if: needs.changes.outputs.tools == 'true'"
+                }),
+                format!("{name} missing tools gate."),
+            )?;
+            require(
+                !has_line_matching(block, |line| {
+                    line.trim_start().starts_with("continue-on-error:")
+                }),
+                format!("{name} cannot set continue-on-error."),
+            )?;
+            require(
+                config_foundation.get(name).and_then(Value::as_str) == Some("tools"),
+                format!("impact.json workflows.foundation.{name} must be tools."),
+            )?;
+        }
+        require_contains(
+            &check_rust,
+            "CHECKS_ONLY: ${{ inputs.checks-only }}",
+            "check-rust",
+        )?;
+        let checks_only_block = check_rust
+            .split("if ($env:CHECKS_ONLY -ceq 'true') {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n        } else {").next())
+            .ok_or("check-rust missing checks-only branch.")?;
+        require(
+            checks_only_block
+                .trim_end()
+                .ends_with("$phaseArguments = @('--full-tests')"),
+            "check-rust checks-only branch must select `--full-tests`.",
+        )?;
+    } else {
+        require_contains(
+            checks,
+            "uses: $/.github/actions/use-bonsai-tools",
+            "checked-tools",
+        )?;
+    }
+
+    let consumer_steps: Vec<_> = split_steps(&use_tools, "\n    - ")
+        .into_iter()
+        .filter(|step| step.starts_with("name: Download the producer job's source-bound CLI"))
+        .collect();
+    require(
+        consumer_steps.len() == 1,
+        "Expected 1 download step in use-bonsai-tools.",
+    )?;
+    require_contains(
+        consumer_steps[0],
+        "name: bonsai-tools-windows-arm64-${{ github.sha }}",
+        "use-bonsai-tools",
+    )?;
+    require(
+        !has_line_matching(consumer_steps[0], |line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("run-id:") || trimmed.starts_with("github-token:")
+        }),
+        "use-bonsai-tools must stay bound to the same run.",
+    )?;
+    require_contains(&use_tools, receipt_revision_check, "use-bonsai-tools")?;
+    if has_shared_tools_package {
+        require(
+            producer.contains(tools_package_script)
+                && producer.contains("Write-MaintenanceToolsPackage"),
+            "tools-package must use maintenance_tools_package.ps1.",
+        )?;
+        require(
+            use_tools.contains(tools_package_script)
+                && use_tools.contains("Use-MaintenanceToolsPackage"),
+            "use-bonsai-tools must use maintenance_tools_package.ps1.",
+        )?;
+    }
+
+    // 5. Router, gate, and speech lanes
+    require(
+        config_foundation["tools-package"] == "tools",
+        "tools-package group",
+    )?;
+    require(
+        config_foundation["checked-tools"] == "tools",
+        "checked-tools group",
+    )?;
+    require(
+        config_foundation["maintenance"] == "maintenance",
+        "maintenance group",
+    )?;
+    require(
+        config["groups"]["maintenance"]
+            .get("groups")
+            .and_then(Value::as_array)
+            .is_none_or(|arr| !arr.iter().any(|v| v == "tools")),
+        "maintenance must exclude tools group.",
+    )?;
+    let maint_exclude = config["groups"]["maintenance"]["exclude_packages"]
+        .as_array()
+        .ok_or("maintenance exclude_packages")?;
+    require(
+        maint_exclude.iter().any(|v| v == "bonsai-tools"),
+        "maintenance must exclude bonsai-tools.",
+    )?;
+    let rust_lane_groups = config["groups"]["rust_lanes"]["groups"]
+        .as_array()
+        .ok_or("rust_lanes groups")?;
+    require(
+        rust_lane_groups.iter().any(|v| v == "tools"),
+        "rust_lanes must include tools.",
+    )?;
+    let tools_groups: BTreeSet<&str> = config["groups"]["tools"]["groups"]
+        .as_array()
+        .ok_or("tools groups")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    require(
+        tools_groups == ["integration", "release"].into(),
+        "tools groups must equal {integration, release}.",
+    )?;
+    for (job_name, lane) in [("speech", "asr"), ("speech-tts", "tts")] {
+        let block = jobs.get(job_name).ok_or("missing speech job")?;
+        for fragment in [
+            format!("contains(fromJSON(needs.changes.outputs.speech_lanes), '{lane}')"),
+            format!("lane: {lane}"),
+            "uses: $/.github/actions/check-rust".into(),
+        ] {
+            require_contains(block, &fragment, job_name)?;
+        }
+        require(
+            config_foundation[job_name] == format!("speech_{lane}"),
+            format!("impact.json {job_name} mapping mismatch."),
+        )?;
+        for forbidden in ["bonsai-tools", "strategy:", "build-only:", "profile:"] {
+            require(
+                !block.contains(forbidden),
+                format!("{job_name} cannot contain `{forbidden}`."),
+            )?;
+        }
+    }
+    require_contains(&check_rust, "'--full-tests', '--build'", "check-rust")?;
+    for forbidden in ["speech-build", "native-speech", "NATIVE_SPEECH"] {
+        require(
+            !check_rust.contains(forbidden),
+            format!("check-rust cannot contain `{forbidden}`."),
+        )?;
+    }
+    require_contains(&checks_mod, "--all-targets", "tools/ci/src/checks/mod.rs")?;
+
+    // 6. Release ASR and planner caches
+    let release_jobs = job_blocks(&release)?;
+    let release_build = release_jobs
+        .get("build")
+        .ok_or("release missing build job")?;
+    for fragment in [
+        "lane: asr",
+        "executable: bonsai-speech-asr.exe",
+        "lane: ${{ matrix.lane }}",
+        "profile: ${{ matrix.lane == 'asr' && 'Native' || 'Foundation' }}",
+        "github-release: 'true'",
+        "build-only: 'true'",
+    ] {
+        require_contains(release_build, fragment, "release build")?;
+    }
+    require(
+        !has_line_matching(release_build, |line| {
+            let trimmed = line.trim_start_matches(' ');
+            line.starts_with(' ')
+                && (trimmed.starts_with("packages:") || trimmed.starts_with("affected:"))
+        }),
+        "release build must not select package subsets.",
+    )?;
+    require(
+        !release_build.contains("uses: $/.github/actions/bonsai-tools")
+            && !release_build.contains("uses: $/.github/actions/use-bonsai-tools"),
+        "release build must not use bonsai-tools action.",
+    )?;
+    require(
+        has_exact_line(
+            &release,
+            "          & $env:BONSAI_CI_PATH release-prerequisites --revision $env:GITHUB_SHA",
+        ),
+        "release missing release-prerequisites check.",
+    )?;
+    assert_job_deps(&release_jobs, "build", &["validate"])?;
+    if has_shared_tools_package {
+        for fragment in [
+            tools_package_script,
+            "Write-MaintenanceToolsPackage",
+            "SchemaVersion = 3",
+            "Revision = $env:GITHUB_SHA",
+        ] {
+            require_contains(release_build, fragment, "release build tools package")?;
+        }
+    }
+    require(
+        !has_line_matching(&use_tools, |line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("continue-on-error:")
+                || trimmed.starts_with("artifact-ids:")
+                || trimmed.starts_with("run-id:")
+        }),
+        "use-bonsai-tools cannot weaken artifact identity.",
+    )?;
+
+    let planner = jobs.get("changes").ok_or("missing changes job")?;
+    for fragment in [
+        "id: compiler",
+        "restore-keys:",
+        "ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
+        "~/.cargo/registry/cache",
+        "'rust-toolchain.toml', '.cargo/**'",
+        "'tools/bonsai/**'",
+        "cargo +nightly-2026-11-29 test --locked",
+        "test_native_ci_cache.ps1",
+        "test_tools_cache_inputs.ps1",
+        "test_rust_toolchain.ps1",
+        "runs-on: ubuntu-24.04-arm",
+        "cpu_evaluation::bundle::tests::",
+    ] {
+        require_contains(planner, fragment, "foundation changes job")?;
+    }
+    require(
+        !planner.contains("env.ImageOS") && !planner.contains("env.ImageVersion"),
+        "Runner OS environment variables are not in GitHub expression env context unless exported.",
+    )?;
+    require(
+        !planner.contains("run_device"),
+        "Planner cannot run devices.",
+    )?;
+    check_foundation_planner_cache(planner)?;
+    let bonsai_tools_inputs = config["package_inputs"]["bonsai-tools"]
+        .as_array()
+        .ok_or("package_inputs.bonsai-tools")?;
+    require(
+        bonsai_tools_inputs
+            .iter()
+            .any(|v| v == "tools/native-reference/reference_numerics.rs"),
+        "package_inputs.bonsai-tools missing reference_numerics.rs.",
+    )?;
+
+    // 7. Tools references, Qwen runtime, Release codegen, timing & packages
+    let ref_block = jobs.get(reference_job).ok_or("missing reference job")?;
+    let step_title = "Check independent numerical references and static PE closure without models";
+    let use_pos = ref_block
+        .find("uses: $/.github/actions/use-bonsai-tools")
+        .ok_or("reference job missing use-bonsai-tools")?;
+    let step_pos = ref_block
+        .find(step_title)
+        .ok_or("reference job missing PE step")?;
+    require(
+        use_pos < step_pos,
+        "use-bonsai-tools must precede reference checks.",
+    )?;
+    require(
+        !producer.contains(step_title),
+        "tools-package cannot run reference step.",
+    )?;
+    for fragment in [
+        "runs-on: windows-11-arm",
+        "SwiftBonsai-CheckedTools/bonsai-reference-numerics.exe",
+        "& $numeric self-check",
+        "native-reference --json",
+        "pe-closure --json",
+        "SwiftBonsai-CheckedTools/bonsai-tools.exe",
+    ] {
+        require_contains(ref_block, fragment, "tools-references")?;
+    }
+    let after_step = ref_block.split(step_title).nth(1).unwrap_or_default();
+    let step_body = after_step
+        .split("\n      - name:")
+        .next()
+        .unwrap_or_default();
+    require(
+        !has_line_matching(step_body, |line| line.trim_start().starts_with("if:")),
+        "Reference check step cannot be conditional.",
+    )?;
+
+    let rel_int = jobs
+        .get("release-integration")
+        .ok_or("missing release-integration")?;
+    let qwen_steps: Vec<_> = split_steps(rel_int, "\n      - ")
+        .into_iter()
+        .filter(|step| step.starts_with("name: Verify Qwen reference ARM64 runtime"))
+        .collect();
+    require(qwen_steps.len() == 1, "Expected 1 Qwen verification step.")?;
+    for fragment in [
+        "provision --json (@{ operation = 'engine'; dataDirectory = $data }",
+        "server-plan --json (@{ dataDirectory = $data; verification = 'runtime' }",
+        "operation = 'runtime-server-plan'",
+    ] {
+        require_contains(qwen_steps[0], fragment, "Qwen step")?;
+    }
+    require(
+        !has_line_matching(qwen_steps[0], |line| {
+            line.starts_with("        if:") || line.starts_with("        continue-on-error:")
+        }),
+        "Qwen step cannot be conditional or continue-on-error.",
+    )?;
+    for forbidden in [
+        "swift-assessment.lock",
+        "swift-pq2-assessment",
+        "useAbliterateLora",
+        "useRepackedPtq1",
+    ] {
+        require(
+            !rel_int.contains(forbidden),
+            format!("release-integration cannot contain `{forbidden}`."),
+        )?;
+    }
+    require(
+        config["groups"]["release"]["paths"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v == "config/runtime.lock.json")),
+        "release group missing config/runtime.lock.json.",
+    )?;
+
+    require(
+        !has_line_matching(&check_rust, |line| line.trim() == "incremental:"),
+        "check-rust must not expose an incremental Release input.",
+    )?;
+    require_contains(
+        &check_rust,
+        "$env:CARGO_INCREMENTAL = '0'",
+        "check-rust CARGO_INCREMENTAL",
+    )?;
+    require_contains(
+        &check_rust,
+        "$env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'",
+        "check-rust non-incremental Release",
+    )?;
+    require(
+        !check_rust.contains("$env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'"),
+        "check-rust cannot enable incremental Release.",
+    )?;
+    require(
+        !has_line_matching(&workflow, |line| {
+            line.trim_start().starts_with("incremental:")
+        }),
+        "Foundation must use the production Release codegen profile.",
+    )?;
+
+    for fragment in [
+        "github.event_name == 'workflow_dispatch'",
+        "github.ref == 'refs/heads/main'",
+        "runs-on: windows-11-arm",
+        "build-only: 'true'",
+        "build-timings: ${{ inputs.build_timings }}",
+    ] {
+        require_contains(timings, fragment, "timing dispatch")?;
+    }
+    let gate = if has_daisyrose_checker {
+        "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker)"
+    } else if has_model_acceptance {
+        "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance)"
+    } else {
+        "github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"
+    };
+    require_contains(planner, gate, "changes dispatch gate")?;
+    require_contains(foundation_job, gate, "foundation dispatch gate")?;
+    require(
+        !job_dependencies(foundation_job)
+            .iter()
+            .any(|dep| dep == "build-timings"),
+        "foundation cannot depend on build-timings.",
+    )?;
+    for fragment in [
+        "inputs.build-timings != 'cold'",
+        "SwiftBonsai-Broker-Cold-",
+        "steps.cargo-cache.outputs.cache-matched-key",
+        "'--build-timings'",
+    ] {
+        require_contains(&check_rust, fragment, "check-rust timing cache")?;
+    }
+
+    if !has_model_acceptance {
+        require(
+            !jobs.contains_key("model-acceptance-package"),
+            "Unexpected model-acceptance-package job.",
+        )?;
+    } else {
+        let package = jobs
+            .get("model-acceptance-package")
+            .ok_or("missing model-acceptance-package")?;
+        for fragment in [
+            "github.event_name == 'workflow_dispatch'",
+            "github.ref == 'refs/heads/main'",
+            "runs-on: windows-11-arm",
+            "inputs.build_timings == 'off' && inputs.prepare_model_acceptance",
+            "--phase clippy --phase build",
+            "owner_shutdown_",
+            "owned_broker_",
+            "tools/ci/prepare_model_acceptance.ps1",
+            "native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
+        ] {
+            require_contains(package, fragment, "model-acceptance-package")?;
+        }
+        let check_pos = package
+            .find("--phase clippy --phase build")
+            .ok_or("missing clippy/build")?;
+        let prep_pos = package
+            .find("tools/ci/prepare_model_acceptance.ps1")
+            .ok_or("missing prepare script")?;
+        let upload_pos = package
+            .find("uses: actions/upload-artifact@")
+            .ok_or("missing upload-artifact")?;
+        require(
+            check_pos < prep_pos && prep_pos < upload_pos,
+            "model-acceptance-package step order invalid.",
+        )?;
+        require(
+            !package.contains("self-hosted") && !package.contains("continue-on-error"),
+            "model-acceptance-package must stay hosted and fail-closed.",
+        )?;
+        require(
+            !job_dependencies(foundation_job)
+                .iter()
+                .any(|dep| dep == "model-acceptance-package"),
+            "foundation cannot depend on model-acceptance-package.",
+        )?;
+    }
+
+    if has_daisyrose_checker {
+        require_contains(
+            &workflow,
+            "      prepare_daisyrose_checker:\n",
+            "prepare_daisyrose_checker input",
+        )?;
+        let dr = jobs
+            .get("daisyrose-checker-package")
+            .ok_or("missing daisyrose-checker-package")?;
+        let expected_if = "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker";
+        require(
+            has_exact_line(dr, expected_if),
+            "daisyrose-checker-package condition mismatch.",
+        )?;
+        assert_job_deps(&jobs, "daisyrose-checker-package", &[])?;
+        for fragment in [
+            "runs-on: windows-11-arm",
+            "uses: $/.github/actions/bonsai-tools",
+            "build-tools --json",
+            "operation = 'ptq1-capture'",
+            "name: daisyrose-checker-${{ github.run_id }}-${{ github.run_attempt }}",
+            "/DaisyRose-Checker/swift_model_check.exe",
+            "/DaisyRose-Checker/capture-tools.json",
+            "/build-receipt.json",
+        ] {
+            require_contains(dr, fragment, "daisyrose-checker-package")?;
+        }
+        require(
+            !job_dependencies(foundation_job)
+                .iter()
+                .any(|dep| dep == "daisyrose-checker-package"),
+            "foundation cannot depend on daisyrose-checker-package.",
+        )?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +1584,112 @@ mod tests {
         let mut cyclic = job_blocks(&workflow)?;
         cyclic.insert("checked-policy".into(), "\n    needs: controls\n".into());
         assert!(!is_acyclic(&cyclic));
+        Ok(())
+    }
+
+    #[test]
+    fn foundation_handoff_and_cache_guards_pass_and_reject_mutations() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        verify_foundation_handoff(&root, false)?;
+
+        let workflow = read_normalized(&root, ".github/workflows/foundation.yml")?;
+        let mut jobs = job_blocks(&workflow)?;
+        let foundation = &jobs["foundation"];
+        let mut parts = split_steps(foundation, "\n      - ");
+        let guard = parts.remove(0);
+        let prefix = foundation.split("\n      - ").next().unwrap_or_default();
+        assert!(
+            check_foundation_planner_guard(&format!(
+                "{prefix}\n      - {}",
+                parts.join("\n      - ")
+            ))
+            .is_err()
+        );
+        assert!(
+            check_foundation_planner_guard(&foundation.replace(
+                "needs.changes.result != 'success'",
+                "needs.changes.result == 'failure'"
+            ))
+            .is_err()
+        );
+        assert!(
+            check_foundation_planner_guard(
+                &foundation.replace("          throw ", "          Write-Output ")
+            )
+            .is_err()
+        );
+        for value in ["true", "${{ false }}"] {
+            assert!(
+                check_foundation_planner_guard(&foundation.replace(
+                    "        shell: pwsh",
+                    &format!("        continue-on-error: {value}\n        shell: pwsh")
+                ))
+                .is_err()
+            );
+        }
+        let _ = guard;
+
+        let changes = &jobs["changes"];
+        for (old, new) in [
+            ("!cancelled()", "always()"),
+            ("steps.cargo-cache.outputs.cache-hit != 'true'", "true"),
+            ("steps.cargo-cache.outcome == 'success'", "true"),
+            (
+                "steps.ci-regressions.outcome == 'failure'",
+                "steps.ci-regressions.outcome == 'skipped'",
+            ),
+            (
+                "        continue-on-error: true",
+                "        continue-on-error: false",
+            ),
+        ] {
+            let mutated = changes.replace(old, new);
+            assert_ne!(&mutated, changes, "mutation had no effect for {old}");
+            assert!(check_foundation_planner_cache(&mutated).is_err());
+        }
+
+        jobs.remove("tools-package");
+        assert!(!is_acyclic(&jobs));
+        let mut cyclic = job_blocks(&workflow)?;
+        cyclic.insert(
+            "tools-package".into(),
+            "\n    needs: tools-references\n".into(),
+        );
+        assert!(!is_acyclic(&cyclic));
+        Ok(())
+    }
+
+    #[test]
+    fn ci_bootstrap_and_source_checks_contracts_pass_and_reject_mutations() -> Result<()> {
+        let root = crate::command::test_workspace_root();
+        verify_ci_bootstrap_codegen(&root)?;
+        verify_source_checks_workflow(&root)?;
+
+        let ci_tool = read_normalized(&root, ".github/actions/ci-tool/action.yml")?;
+        let escaped = ci_tool.replacen(
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'",
+            "CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'",
+            1,
+        );
+        assert!(check_ci_bootstrap_action(&escaped).is_err());
+
+        let source_checks = read_normalized(&root, ".github/workflows/source-checks.yml")?;
+        let foundation = read_normalized(&root, ".github/workflows/foundation.yml")?;
+        let filtered = foundation.replacen(
+            "  push:\n    branches: [main]\n",
+            "  push:\n    branches: [main]\n    paths: ['src/**']\n",
+            1,
+        );
+        if filtered != foundation {
+            assert!(check_source_checks_files(&source_checks, &filtered).is_err());
+        }
+        assert!(
+            check_source_checks_files(
+                &source_checks.replace("          exit 1", "          exit 0"),
+                &foundation
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

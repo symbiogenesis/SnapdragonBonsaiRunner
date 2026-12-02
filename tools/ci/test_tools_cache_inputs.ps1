@@ -285,4 +285,33 @@ $cases=[ordered]@{
  }
  metadata_and_override_paths_do_not_partition={ $values=Invoke-ToolsEnvironmentFixture @(@{environment=@{}},@{environment=@{GITHUB_RUN_ID='new-run';CARGO_TARGET_DIR='different-target';CARGO_BUILD_FINGERPRINT='mtime'}}); Assert-CiEqual $values[0] $values[1] }
 }
+if (-not $CandidateRoot) {
+    $cases.maintenance_receipts_bind_exact_identity_and_all_images = {
+        . (Join-Path $PSScriptRoot 'maintenance_tools_package.ps1')
+        $scratch = New-CiScratch 'bonsai-maintenance-package-'
+        try {
+            $source = Join-Path $scratch 'source'
+            $package = Join-Path $scratch 'package'
+            $names = @('bonsai-tools.exe', 'bonsai-reference-numerics.exe', 'bonsai-completion-test-probe.exe')
+            foreach ($name in $names) { Write-CiFixture $source $name $name }
+            foreach ($identity in @(
+                @{ SchemaVersion = 3; Revision = 'source-revision' },
+                @{ SchemaVersion = 4; HostId = 'host'; SourceId = 'source'; Toolchain = 'compiler' }
+            )) {
+                Write-MaintenanceToolsPackage $source $package $identity
+                Confirm-MaintenanceToolsReceipt $package $identity 'Wrong receipt'
+                foreach ($field in $identity.Keys) {
+                    $changed = $identity.Clone()
+                    $changed[$field] = 'changed'
+                    Assert-CiReject { Confirm-MaintenanceToolsReceipt $package $changed 'Wrong receipt' }
+                }
+                foreach ($name in $names) {
+                    Write-CiFixture $package $name 'changed'
+                    Assert-CiReject { Confirm-MaintenanceToolsReceipt $package $identity 'Wrong receipt' } 'Wrong receipt'
+                    Write-CiFixture $package $name $name
+                }
+            }
+        } finally { Remove-CiScratch $scratch }
+    }
+}
 Invoke-CiCases $cases $Case
