@@ -900,6 +900,44 @@ fn check_foundation_linux_cache(job: &str, cargo_step: &str, command: &str) -> R
     )
 }
 
+const DAISYROSE_ACCEPTANCE_CHOICES: &str = "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-pq2-daisyrose-row4, bonsai25-ptq1-no-adapter-row4]";
+const DAISYROSE_HELPER_STEP: &str = "name: Retain the Runner capture and replay helper";
+
+fn check_daisyrose_helper_upload(workflow: &str, job: &str, candidate_mode: bool) -> Result<()> {
+    let mut uploads = split_steps(job, "\n      - ")
+        .into_iter()
+        .filter(|step| step.lines().next() == Some(DAISYROSE_HELPER_STEP));
+    let upload = uploads.next();
+    if candidate_mode && !has_exact_line(workflow, DAISYROSE_ACCEPTANCE_CHOICES) && upload.is_none()
+    {
+        return Ok(());
+    }
+    let upload = upload.ok_or("Missing DaisyRose Runner helper handoff.")?;
+    require(
+        uploads.next().is_none()
+            && !has_line_matching(upload, |line| {
+                line.starts_with("        if:") || line.starts_with("        continue-on-error:")
+            }),
+        "The DaisyRose Runner helper requires one unconditional upload step.",
+    )?;
+    require_contains(
+        upload,
+        "        uses: actions/upload-artifact@",
+        "DaisyRose Runner helper handoff",
+    )?;
+    for line in [
+        "          name: daisyrose-runner-tools-${{ github.run_id }}-${{ github.run_attempt }}",
+        "          path: ${{ env.BONSAI_TOOLS_PATH }}",
+        "          if-no-files-found: error",
+    ] {
+        require(
+            has_exact_line(upload, line),
+            format!("DaisyRose Runner helper handoff is missing `{line}`."),
+        )?;
+    }
+    Ok(())
+}
+
 fn check_model_acceptance_selection(
     header: &str,
     package: &str,
@@ -910,10 +948,7 @@ fn check_model_acceptance_selection(
         .and_then(|(_, rest)| rest.split_once("      prepare_daisyrose_checker:"))
         .map(|(input, _)| input)
         .ok_or("Missing owner workload choice.")?;
-    let daisyrose_choice = has_exact_line(
-        input,
-        "        options: [bonsai25-pq2-no-adapter-row4, bonsai25-pq2-daisyrose-row4, bonsai25-ptq1-no-adapter-row4]",
-    );
+    let daisyrose_choice = has_exact_line(input, DAISYROSE_ACCEPTANCE_CHOICES);
     let prior_choices = candidate_mode
         && has_exact_line(
             input,
@@ -1729,20 +1764,7 @@ pub(in crate::command) fn verify_foundation_handoff(
         ] {
             require_contains(dr, fragment, "daisyrose-checker-package")?;
         }
-        if !candidate_mode || dr.contains("Retain the Runner capture and replay helper") {
-            let upload = split_steps(dr, "\n      - ")
-                .into_iter()
-                .find(|step| step.contains("Retain the Runner capture and replay helper"))
-                .ok_or("Missing DaisyRose Runner helper handoff.")?;
-            for fragment in [
-                "uses: actions/upload-artifact@",
-                "name: daisyrose-runner-tools-${{ github.run_id }}-${{ github.run_attempt }}",
-                "path: ${{ env.BONSAI_TOOLS_PATH }}",
-                "if-no-files-found: error",
-            ] {
-                require_contains(upload, fragment, "DaisyRose Runner helper handoff")?;
-            }
-        }
+        check_daisyrose_helper_upload(&workflow, dr, candidate_mode)?;
         require(
             !job_dependencies(foundation_job)
                 .iter()
@@ -1856,6 +1878,21 @@ mod tests {
             check_model_acceptance_owner(&prior_workflow, &job_blocks(&prior_workflow)?, true)
                 .is_ok()
         );
+        let checker = &jobs["daisyrose-checker-package"];
+        let helper_title = format!("      - {DAISYROSE_HELPER_STEP}");
+        let disabled_helper =
+            checker.replace(&helper_title, &format!("{helper_title}\n        if: false"));
+        assert_ne!(&disabled_helper, checker);
+        assert!(check_daisyrose_helper_upload(&workflow, &disabled_helper, true).is_err());
+        let (before_helper, rest) = checker
+            .split_once(&helper_title)
+            .ok_or("Missing helper upload.")?;
+        let (_, after_helper) = rest
+            .split_once("\n      - ")
+            .ok_or("Missing checker receipt upload.")?;
+        let missing_helper = format!("{before_helper}      - {after_helper}");
+        assert!(check_daisyrose_helper_upload(&workflow, &missing_helper, true).is_err());
+        assert!(check_daisyrose_helper_upload(&prior_workflow, &missing_helper, true).is_ok());
         let mut changed = jobs.clone();
         let original = &jobs["model-acceptance-package"];
         let mutated = original.replace(
