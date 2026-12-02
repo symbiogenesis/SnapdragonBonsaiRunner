@@ -18,12 +18,14 @@ schema 4 binds `RunnerRevision`, `RustSource`, the pinned `RustToolchain`,
 `BuildFeatures` and `CheckerFeatures` both equal to `["parallel-rows"]`,
 `SupportedRowWorkers: [1,4]`, compiler and linker identities, and a single file
 record for the checker. The `daisyrose-checker-<run>-<attempt>` artifact holds
-those two files. Select the Runner revision and `CaptureReceiptSha256` from
-the owning run and its separate `daisyrose-checker-build-<run>-<attempt>`
-receipt. Owner execution verifies the source, receipt, checker and ARM64
-architecture. The packaging job executes no model and supplies no Foundation
-suite or device verdict.
-The prebuilt maintenance tool and original owner clock are mandatory under the
+those two files. The separate `daisyrose-runner-tools-<run>-<attempt>` artifact
+holds the exact `bonsai-tools.exe` used by the build. Review the source commit,
+run and attempt, and the `daisyrose-checker-build-<run>-<attempt>` receipt.
+Check `RunnerRevision`, `CaptureReceiptSha256`, and the byte length and SHA-256
+in `MaintenanceTool` before launching the downloaded helper. Keep the helper
+outside the checker directory. Owner execution verifies the checker receipt,
+Prism source, and checker ARM64 identity. The packaging job executes no model.
+The prebuilt helper and original owner clock are mandatory under the
 [device workload rules](../../docs/validation.md).
 The current checker also implements Bonsai 2.5 request timing. The
 [source-attribution contract](../../docs/validation.md#bounded-source-request-attribution)

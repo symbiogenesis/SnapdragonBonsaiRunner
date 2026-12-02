@@ -112,6 +112,10 @@ pub(super) fn build(repository: &Path, output: &Path, ptq1: bool) -> crate::Resu
         "CheckerFeatures":["parallel-rows"], "SupportedRowWorkers":[1,4], "BuildFeatures":["parallel-rows"],
         "Phase":"download", "Status":"running", "ModelProcessStarted":false,
         "DescendantOwnership":"kill-on-close-job; complete-tree-cleanup-before-result"});
+    if ptq1 {
+        let helper = std::env::current_exe().map_err(|error| error.to_string())?;
+        receipt["MaintenanceTool"] = image(&helper)?;
+    }
     save_evidence(&working, &evidence, &receipt, LOGS)?;
     let result: crate::Result<Value> = (|| {
         let archive = working.join("source.zip");
