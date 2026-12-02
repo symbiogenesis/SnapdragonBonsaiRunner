@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::owner::{JOB_FIELDS, LANES};
+use super::rollback;
 use super::{
     TOKEN, checker, compare_with_layout, configured_scale, decode, directory, integer,
     is_lower_hex, read_match, require, sha256, state_layout, text,
@@ -22,12 +23,43 @@ use super::{
 
 const BUDGET_SECONDS: u64 = 300;
 const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
-const ARM_EXECUTION_SECONDS: u64 = 55;
-const ARM_SUPERVISION_SECONDS: u64 = 68;
-const ARM_RESERVE_SECONDS: u64 = 70;
-const RETENTION_RESERVE_SECONDS: u64 = 30;
 const LOG_LIMIT: u64 = 65_536;
-const FIXED_WORK: &str = "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run three fresh one-token F16 CPU forwards, compare absent and loaded-zero state and configured logits, and retain the source, power and teardown receipts under one deadline.";
+const ROLLBACK_CAPTURE: &str = "daisyrose-rollback-capture";
+
+struct Workload {
+    mode: &'static str,
+    description: &'static str,
+    execution_seconds: u64,
+    retention_seconds: u64,
+}
+
+impl Workload {
+    fn for_operation(operation: &str) -> Option<Self> {
+        match operation {
+            "daisyrose-cpu-capture" => Some(Self {
+                mode: "forward",
+                description: "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run three fresh one-token F16 CPU forwards, compare absent and loaded-zero state and configured logits, and retain the source, power and teardown receipts under one deadline.",
+                execution_seconds: 55,
+                retention_seconds: 30,
+            }),
+            ROLLBACK_CAPTURE => Some(Self {
+                mode: "rollback",
+                description: "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run one configured-scale F16 CPU cancellation and fresh-continuation check, replay four complete snapshots, and retain the source, power and teardown receipts under one deadline.",
+                execution_seconds: 180,
+                retention_seconds: 35,
+            }),
+            _ => None,
+        }
+    }
+
+    const fn supervision_seconds(&self) -> u64 {
+        self.execution_seconds + 13
+    }
+
+    const fn reserve(&self, remaining_arms: u64) -> u64 {
+        remaining_arms * (self.supervision_seconds() + 2) + self.retention_seconds
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -126,8 +158,13 @@ impl Clock {
         )
     }
 
-    fn verify(&self, path: &Path, bytes: u64, hash: &str) -> crate::Result<VerifiedFile> {
-        let reserve = ARM_RESERVE_SECONDS * 3 + RETENTION_RESERVE_SECONDS;
+    fn verify(
+        &self,
+        path: &Path,
+        bytes: u64,
+        hash: &str,
+        reserve: u64,
+    ) -> crate::Result<VerifiedFile> {
         VerifiedFile::verify_with(path, bytes, hash, || {
             self.reserve(reserve)
                 .map(|_| ())
@@ -138,7 +175,12 @@ impl Clock {
 }
 
 impl Request {
-    fn arguments(&self, directory: &Path, scale: Option<f32>) -> crate::Result<Vec<String>> {
+    fn arguments(
+        &self,
+        mode: &str,
+        directory: &Path,
+        scale: Option<f32>,
+    ) -> crate::Result<Vec<String>> {
         let argument = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -157,7 +199,7 @@ impl Request {
             ]);
         }
         args.extend([
-            "forward".into(),
+            mode.into(),
             argument(&self.model_path)?,
             argument(directory)?,
             self.backend.clone(),
@@ -173,17 +215,22 @@ impl Request {
             "rowWorkers": self.row_workers, "absent": self.evidence_directory.join(LANES[0]),
             "loadedZero": self.evidence_directory.join(LANES[1]),
             "configured": self.evidence_directory.join(LANES[2]),
+            "rollback": self.evidence_directory.join(rollback::LANE),
         })
     }
 }
 
 pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
     let request: Request = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let workload =
+        Workload::for_operation(&request.operation).ok_or("Unsupported DaisyRose CPU workload.")?;
+    let rollback = request.operation == ROLLBACK_CAPTURE;
+    let arm_count = if rollback { 1 } else { 3 };
     require(
         cfg!(target_arch = "aarch64")
-            && request.operation == "daisyrose-cpu-capture"
             && request.workload_predeclared
-            && (241..=BUDGET_SECONDS).contains(&request.estimated_seconds)
+            && (workload.reserve(arm_count) + 1..=BUDGET_SECONDS)
+                .contains(&request.estimated_seconds)
             && ["scalar", "neon"].contains(&request.backend.as_str())
             && [1, 4].contains(&request.row_workers)
             && is_lower_hex(&request.capture_runner_revision, 40)
@@ -204,7 +251,8 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
     }
     let output = root.join("owner.json");
     let mut report = json!({
-        "schemaVersion": 1, "status": "running", "fixedWork": FIXED_WORK,
+        "schemaVersion": 1, "status": "running", "fixedWork": workload.description,
+        "operation": request.operation,
         "maximumBudgetSeconds": BUDGET_SECONDS, "estimatedSeconds": request.estimated_seconds,
         "ownerWorkSeconds": request.owner_work_seconds, "inheritedDeadlineTick": request.work_deadline_tick,
         "clockFrequency": clock.frequency, "startedTick": clock.started,
@@ -217,7 +265,7 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         "acceleratorQualified": false, "defaultMayChange": false,
     });
     let result = crate::native_qualification::save_report(&output, &report)
-        .and_then(|()| capture(&request, &clock, &mut report))
+        .and_then(|()| capture(&request, &clock, &workload, &mut report))
         .and_then(|()| clock.reserve(2).map(|_| ()));
     report["powerAfter"] = crate::host_cpu::power_snapshot();
     report["effectiveDeadlineTick"] = json!(clock.effective_deadline.get());
@@ -253,7 +301,12 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
     Ok(report)
 }
 
-fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Result<()> {
+fn capture(
+    request: &Request,
+    clock: &Clock,
+    workload: &Workload,
+    report: &mut Value,
+) -> crate::Result<()> {
     let host = bonsai_windows_process::native_build_host().map_err(|error| error.to_string())?;
     let device = SnapdragonFamily::from_processor_name(&host.processor_name)
         .ok_or("DaisyRose owner capture requires Snapdragon X Elite or X2 Elite Extreme.")?;
@@ -294,22 +347,38 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
         &request.capture_runner_revision,
         request.row_workers,
     )?;
+    let scale = configured_scale(&adapter)?;
+    let forward_arms = [
+        (LANES[0], None),
+        (LANES[1], Some(0.0)),
+        (LANES[2], Some(scale)),
+    ];
+    let rollback_arms = [(rollback::LANE, Some(scale))];
+    let arms: &[(&str, Option<f32>)] = if request.operation == ROLLBACK_CAPTURE {
+        &rollback_arms
+    } else {
+        &forward_arms
+    };
+    let reserve = workload.reserve(u64::try_from(arms.len()).map_err(|error| error.to_string())?);
     let executable = request.capture_tools.with_file_name(text(&image, "Name")?);
     let _checker = clock.verify(
         &executable,
         integer(&image, "Bytes")?,
         text(&image, "Sha256")?,
+        reserve,
     )?;
     crate::startup_cache::assert_arm64(&executable)?;
     let _model = clock.verify(
         &request.model_path,
         integer(model, "bytes")?,
         text(model, "sha256")?,
+        reserve,
     )?;
     let _adapter = clock.verify(
         &request.adapter_path,
         integer(&adapter, "bytes")?,
         text(&adapter, "sha256")?,
+        reserve,
     )?;
     report["checker"] = image;
     report["prismSource"] = receipt["RustSource"].clone();
@@ -317,19 +386,15 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
     report["adapterSha256"] = adapter["sha256"].clone();
     let parent_creation = bonsai_windows_process::current_process_creation_time()
         .map_err(|error| error.to_string())?;
-    let scale = configured_scale(&adapter)?;
-    for (index, (lane, scale)) in LANES
-        .into_iter()
-        .zip([None, Some(0.0), Some(scale)])
-        .enumerate()
-    {
-        let remaining = u64::try_from(LANES.len() - index).map_err(|error| error.to_string())?;
-        clock.reserve(remaining * ARM_RESERVE_SECONDS + RETENTION_RESERVE_SECONDS)?;
+    for (index, &(lane, scale)) in arms.iter().enumerate() {
+        let remaining = u64::try_from(arms.len() - index).map_err(|error| error.to_string())?;
+        let reserve = workload.reserve(remaining);
+        clock.reserve(reserve)?;
         let directory = request.evidence_directory.join(lane);
         fs::create_dir(&directory).map_err(|error| error.to_string())?;
-        let arguments = request.arguments(&directory, scale)?;
+        let arguments = request.arguments(workload.mode, &directory, scale)?;
         let start = clock.reserve(1)?;
-        let deadline = start + ARM_EXECUTION_SECONDS * clock.frequency;
+        let deadline = start + workload.execution_seconds * clock.frequency;
         let before = crate::host_cpu::power_snapshot();
         let arm = json!({
             "name": lane, "arguments": arguments, "startedTick": start, "executionDeadlineTick": deadline,
@@ -343,14 +408,14 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
             &request.evidence_directory.join("owner.json"),
             report,
         )?;
-        clock.reserve(remaining * ARM_RESERVE_SECONDS + RETENTION_RESERVE_SECONDS)?;
+        clock.reserve(reserve)?;
         let result = crate::completion::run_before_tick(
             json!({
                 "schemaVersion": 1, "executable": executable, "arguments": arguments,
                 "workingDirectory": directory, "evidenceDirectory": directory,
                 "artifacts": [], "memoryLimitBytes": 12_884_901_888_u64,
                 "requiredAvailableBytes": 17_179_869_184_u64, "physicalReserveBytes": 4_294_967_296_u64,
-                "timeoutSeconds": ARM_EXECUTION_SECONDS, "totalTimeoutSeconds": ARM_SUPERVISION_SECONDS,
+                "timeoutSeconds": workload.execution_seconds, "totalTimeoutSeconds": workload.supervision_seconds(),
                 "stdoutLimitBytes": LOG_LIMIT, "stderrLimitBytes": LOG_LIMIT, "requireNonemptyStdout": true,
                 "ciOnly": false, "parentProcessId": std::process::id(), "parentCreationTimeFileTime": parent_creation,
             }),
@@ -388,7 +453,12 @@ fn capture(request: &Request, clock: &Clock, report: &mut Value) -> crate::Resul
         )?;
     }
 
-    let layout = state_layout();
+    if request.operation == ROLLBACK_CAPTURE {
+        report["comparison"] =
+            rollback::compare(&request.compare_request(), || clock.reserve(5).map(|_| ()))?;
+        return Ok(());
+    }
+    let layout = state_layout("state-0/");
     let comparison = compare_with_layout(&request.compare_request(), &layout, || {
         clock.reserve(5).map(|_| ())
     })?;

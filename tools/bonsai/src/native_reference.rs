@@ -427,6 +427,7 @@ pub fn run(request: &Value) -> crate::Result<Value> {
         "self-check" => self_check()?,
         "daisyrose-compare" => daisyrose::compare(request)?,
         "daisyrose-compare-backends" => daisyrose::compare_backends(request)?,
+        "daisyrose-compare-rollback" => daisyrose::compare_rollback(request)?,
         "daisyrose-writer-basis" => daisyrose::writer_basis(request)?,
         "native-compare" => native::compare(request)?,
         "row-compare" => row::compare(request)?,

@@ -111,7 +111,7 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
         assert_eq!(result["status"], "passed-fixed-step-cpu-replay");
         assert_eq!(result["writerBasisQualified"], false);
         assert_eq!(result["captureExecutionAuthenticated"], false);
-        assert_eq!(state_layout().len(), 128);
+        assert_eq!(state_layout("state-0/").len(), 128);
 
         receipt["SchemaVersion"] = json!(4);
         receipt["RustToolchain"] = json!(crate::native_qualification::CHANNEL);

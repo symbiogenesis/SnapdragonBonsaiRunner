@@ -13,9 +13,14 @@ mod basis;
 pub(in crate::native_reference) mod capture;
 mod owner;
 mod provenance;
+mod rollback;
 
 pub(super) fn writer_basis(request: &Value) -> crate::Result<Value> {
     basis::verify(request)
+}
+
+pub(super) fn compare_rollback(request: &Value) -> crate::Result<Value> {
+    rollback::replay(request)
 }
 
 const TOKEN: u64 = 248_045;
@@ -74,7 +79,7 @@ struct Arm {
     logits: Vec<u8>,
 }
 
-fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> crate::Result<Arm> {
+fn read_stdout(root: &Path) -> crate::Result<(Vec<Value>, String)> {
     crate::bounded_input::validate_plain_absolute(root)?;
     directory(root)?;
     let stdout = read(&root.join("stdout.txt"), 65_536)?;
@@ -83,30 +88,51 @@ fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> c
         .lines()
         .map(|line| decode(line.as_bytes()))
         .collect::<crate::Result<Vec<_>>>()?;
+    Ok((records, sha256(&stdout)))
+}
+
+fn verify_loaded_weights(weights: &Value, model: &Value) -> crate::Result<()> {
+    require(
+        weights["event"] == "weights-loaded"
+            && weights["model_sha256"] == model["sha256"]
+            && weights["model_bytes"] == model["bytes"]
+            && weights["weight_representation"] == model["representation"],
+        "DaisyRose replay requires the active Bonsai 2.5 PQ2 weight identity",
+    )
+}
+
+fn verify_loaded_adapter(
+    loaded: &Value,
+    model: &Value,
+    adapter: &Value,
+    bits: &str,
+) -> crate::Result<()> {
+    require(
+        loaded["event"] == "multi-rank-adapter-loaded"
+            && loaded["model_sha256"] == model["sha256"]
+            && loaded["weight_representation"] == model["representation"]
+            && loaded["multi_rank_adapter_sha256"] == adapter["sha256"]
+            && loaded["multi_rank_target_pairs"] == adapter["targetCount"]
+            && loaded["multi_rank_max_rank"] == adapter["maxRank"]
+            && loaded["multi_rank_scale_bits"] == bits,
+        "DaisyRose attached artifact, target coverage or scale differs",
+    )
+}
+
+fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> crate::Result<Arm> {
+    let (records, stdout_sha256) = read_stdout(root)?;
     let (weights, adapter, step) = match (records.as_slice(), scale_bits) {
         ([weights, step], None) => (weights, None, step),
         ([weights, adapter, step], Some(bits)) => (weights, Some((adapter, bits)), step),
         _ => return Err("Expected one complete DaisyRose forward-step receipt".into()),
     };
-    require(
-        weights["event"] == "weights-loaded"
-            && weights["model_sha256"] == contract.model["sha256"]
-            && weights["model_bytes"] == contract.model["bytes"]
-            && weights["weight_representation"] == contract.model["representation"],
-        "DaisyRose replay requires the active Bonsai 2.5 PQ2 weight identity",
-    )?;
+    verify_loaded_weights(weights, contract.model)?;
     let base_identity = format!("{}:{GRAPH_CONTRACT}", text(contract.model, "sha256")?);
     let identity = text(step, "identity")?;
     let adapter_execution_identity = if let Some((adapter, bits)) = adapter {
+        verify_loaded_adapter(adapter, contract.model, contract.adapter, bits)?;
         require(
-            adapter["event"] == "multi-rank-adapter-loaded"
-                && adapter["model_sha256"] == contract.model["sha256"]
-                && adapter["weight_representation"] == contract.model["representation"]
-                && adapter["multi_rank_adapter_sha256"] == contract.adapter["sha256"]
-                && adapter["multi_rank_target_pairs"] == contract.adapter["targetCount"]
-                && adapter["multi_rank_max_rank"] == contract.adapter["maxRank"]
-                && adapter["multi_rank_scale_bits"] == bits
-                && step["multiRankAdapterSha256"] == contract.adapter["sha256"]
+            step["multiRankAdapterSha256"] == contract.adapter["sha256"]
                 && step["multiRankAdapterMaxRank"] == contract.adapter["maxRank"]
                 && step["multiRankAdapterScaleBits"] == bits,
             "DaisyRose attached artifact, target coverage or scale differs",
@@ -161,7 +187,7 @@ fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> c
     let greedy_token = integer(step, "greedy_token")?;
     native::validate_greedy(&logits, greedy_token)?;
     Ok(Arm {
-        stdout_sha256: sha256(&stdout),
+        stdout_sha256,
         graph_identity: identity.to_owned(),
         adapter_execution_identity,
         greedy_token,
@@ -170,7 +196,7 @@ fn read_arm(root: &Path, contract: &Contract<'_>, scale_bits: Option<&str>) -> c
     })
 }
 
-fn state_layout() -> Vec<(String, u64)> {
+fn state_layout(prefix: &str) -> Vec<(String, u64)> {
     (0..64)
         .flat_map(|block| {
             let components = if block % 4 == 3 {
@@ -178,8 +204,9 @@ fn state_layout() -> Vec<(String, u64)> {
             } else {
                 [("convolution", 30_720), ("recurrent", 786_432)]
             };
-            components
-                .map(|(name, elements)| (format!("state-0/block-{block}-{name}.f32le"), elements))
+            components.map(move |(name, elements)| {
+                (format!("{prefix}block-{block}-{name}.f32le"), elements)
+            })
         })
         .collect()
 }
@@ -225,11 +252,11 @@ fn state_comparisons(
 }
 
 pub(super) fn compare(request: &Value) -> crate::Result<Value> {
-    replay_with_layout(request, &state_layout())
+    replay_with_layout(request, &state_layout("state-0/"))
 }
 
 pub(super) fn compare_backends(request: &Value) -> crate::Result<Value> {
-    backends::compare(request, &state_layout())
+    backends::compare(request, &state_layout("state-0/"))
 }
 
 struct Replay {
