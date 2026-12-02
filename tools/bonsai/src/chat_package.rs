@@ -464,6 +464,7 @@ pub(crate) fn check_launch_option_names(
                 | "NoTts"
                 | "DaisyRoseLora"
                 | "NoDaisyRoseLora"
+                | "NoResidualDirection"
                 | "NoMmproj"
                 | "NariqVariant"
                 | "Bonsai25Variant"
@@ -771,6 +772,21 @@ mod tests {
         assert_eq!(native["DraftMax"], 6);
         assert_eq!(native["CpuFamily"], "x2");
         assert_eq!(native["Placement"], "cpu");
+        let recovery = launch_options(
+            &package,
+            json!({
+                "Bonsai25Variant": "pq2",
+                "Placement": "cpu",
+                "NoDaisyRoseLora": true,
+                "NoResidualDirection": true,
+                "DataDirectory": root.join("data")
+            }),
+        )?;
+        assert_eq!(recovery["Bonsai25Variant"], "pq2");
+        assert_eq!(recovery["Placement"], "cpu");
+        assert_eq!(recovery["NoDaisyRoseLora"], true);
+        assert_eq!(recovery["NoResidualDirection"], true);
+        assert_eq!(recovery["DataDirectory"], json!(root.join("data")));
         assert_eq!(
             launch_options(&package, json!({"NativeEngine": false})),
             Err(crate::chat_launch::PUBLISHER_ENGINE_RETIRED.into())

@@ -94,7 +94,7 @@ fn execute(extra: Option<&ExtraCommands>) -> bonsai_tools::Result<Value> {
         return Ok(serde_json::json!({
             "Usage": "bonsai-tools COMMAND --request ABSOLUTE_JSON_PATH | --request - | --json JSON_OBJECT; bonsai-tools chat [--repository-root PATH] [--data-directory PATH] [--native-engine] [--bonsai-2-5 pq2|ptq1] [--no-speech-models]; bonsai-tools installed-chat [--installation-directory PATH] [--data-directory PATH] [--no-speech-models]; SnapdragonBonsaiRunner.exe [bundled-chat [--data-directory PATH] [--no-speech-models]]",
             "Commands": commands,
-            "Chat": "Native Rust chat selects Bonsai 2.5 PQ2 or PTQ1 using cached artifacts and available memory. Use --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora for explicit CPU recovery. Full release qualification is pending. See tools/bonsai/README.md."
+            "Chat": "Native Rust chat selects Bonsai 2.5 PQ2 or PTQ1 using cached artifacts and available memory. Use --bonsai-2-5 pq2 --placement cpu --no-daisyrose-lora --no-residual-direction for explicit CPU recovery. Full release qualification is pending. See tools/bonsai/README.md."
         }));
     }
     let command = arguments
