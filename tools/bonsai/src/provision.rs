@@ -36,9 +36,11 @@ mod daisyrose_windows {
             envelope,
         )
         .map_err(|error| format!("DaisyRose GGUF verification failed ({error:?})."))?;
-        if verified.sha256() != selected.sha256
-            || verified.max_rank() > selected.max_rank
+        if verified.bytes() != selected.bytes
+            || verified.sha256() != selected.sha256
+            || verified.max_rank() != selected.max_rank
             || verified.target_count() != selected.target_count
+            || verified.uniform_factor_dtype() != Some(selected.dtype.as_str())
         {
             return Err(
                 "DaisyRose GGUF metadata disagrees with the supplied lock identity.".into(),
@@ -2491,6 +2493,7 @@ mod tests {
         out
     }
 
+    #[cfg(windows)]
     #[test]
     fn daisyrose_lora_provisioning_rejects_unpinned_default_and_verifies_candidate_locks()
     -> crate::Result<()> {
@@ -2640,24 +2643,28 @@ mod tests {
         assert_eq!(gh_rel_receipt["Release"], gh_rel_tag);
         assert_eq!(gh_rel_receipt["Sha256"], sha);
 
-        // Reject targetCount mismatch against the verified GGUF.
-        let mut wrong_count_lock = candidate_lock.clone();
-        wrong_count_lock["targetCount"] = json!(2);
-        let wrong_count_path = root.join("daisyrose-wrong-count.lock.json");
-        fs::write(
-            &wrong_count_path,
-            serde_json::to_vec(&wrong_count_lock).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        assert!(
-            run(json!({
+        // Reject lock metadata mismatches even when length and digest match.
+        let wrong_metadata_path = root.join("daisyrose-wrong-metadata.lock.json");
+        for (field, value) in [
+            ("targetCount", json!(2)),
+            ("maxRank", json!(5)),
+            ("dtype", json!("f32")),
+        ] {
+            let mut wrong_metadata = candidate_lock.clone();
+            wrong_metadata["baseModelSha256"] = json!(pq2_sha256);
+            wrong_metadata[field] = value;
+            fs::write(&wrong_metadata_path, wrong_metadata.to_string())
+                .map_err(|error| error.to_string())?;
+            let error = run(json!({
                 "operation": "daisyrose-lora",
                 "dataDirectory": data,
-                "lockPath": wrong_count_path,
+                "lockPath": wrong_metadata_path,
                 "verifyOnly": true,
             }))
-            .is_err()
-        );
+            .err()
+            .ok_or("Expected DaisyRose lock metadata mismatch to reject.")?;
+            assert!(error.contains("GGUF metadata disagrees"), "{error}");
+        }
 
         // Reject ffn_gate target under npu-friendly envelope even when file hash/bytes match lock.
         let gate_bytes = build_synthetic_lora_gguf("blk.0.ffn_gate.weight", 4);
@@ -2779,10 +2786,19 @@ mod tests {
             corrupt_bytes
         );
 
-        // 3. Restoring exact locked bytes passes again, while mismatched baseModelSha256 rejects.
-        fs::write(&adapter_path, &valid_bytes).map_err(|error| error.to_string())?;
-        assert_eq!(run(verify_req)?, verified);
+        // A completed partial from an interrupted publication repairs this cache without transfer.
+        let partial_path = adapter_path.with_added_extension("partial");
+        fs::write(&partial_path, &valid_bytes).map_err(|error| error.to_string())?;
+        let mut repair_req = verify_req;
+        repair_req["verifyOnly"] = json!(false);
+        assert_eq!(run(repair_req)?, verified);
+        assert_eq!(
+            fs::read(&adapter_path).map_err(|error| error.to_string())?,
+            valid_bytes
+        );
+        assert!(!partial_path.exists());
 
+        // A mismatched baseModelSha256 still rejects the verified adapter.
         let ptq1_lock_path = root.join("daisyrose-ptq1.lock.json");
         fs::write(&ptq1_lock_path, make_lock(ptq1_sha).to_string())
             .map_err(|error| error.to_string())?;

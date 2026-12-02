@@ -80,6 +80,7 @@ pub(super) fn verify(
         max_rank: plan.max_rank,
         target_count: plan.target_count,
         payload_bytes: plan.payload_bytes,
+        uniform_factor_dtype: plan.uniform_factor_dtype,
         envelope,
         _handles: handles,
     })

@@ -1079,8 +1079,9 @@ impl LaunchConfig {
         .map_err(|_| LaunchError::Adapter)?;
         if guard.bytes() != artifact.bytes
             || guard.sha256() != artifact.sha256
-            || guard.max_rank() > artifact.max_rank
+            || guard.max_rank() != artifact.max_rank
             || guard.target_count() != artifact.target_count
+            || guard.uniform_factor_dtype() != Some(artifact.dtype.as_str())
         {
             return Err(LaunchError::Adapter);
         }
@@ -3947,11 +3948,13 @@ mod tests {
         assert_eq!(verified.guard.bytes(), bytes);
         drop(verified);
 
-        let mutations: [fn(&mut bonsai_cpu_policy::DaisyRoseLoraArtifact); 4] = [
+        let mutations: [fn(&mut bonsai_cpu_policy::DaisyRoseLoraArtifact); 6] = [
             |a| a.sha256 = "0".repeat(64),
             |a| a.bytes = a.bytes.saturating_sub(1),
             |a| a.target_count = 2,
             |a| a.max_rank = 3,
+            |a| a.max_rank = 5,
+            |a| a.dtype = "f32".to_owned(),
         ];
         for mutate in mutations {
             let mut candidate = promoted.clone();

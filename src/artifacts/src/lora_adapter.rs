@@ -30,6 +30,7 @@ pub struct VerifiedMultiRankAdapter {
     max_rank: u16,
     target_count: usize,
     payload_bytes: u64,
+    uniform_factor_dtype: Option<&'static str>,
     envelope: MultiRankEnvelope,
     _handles: Vec<File>,
 }
@@ -69,6 +70,12 @@ impl VerifiedMultiRankAdapter {
     #[must_use]
     pub const fn payload_bytes(&self) -> u64 {
         self.payload_bytes
+    }
+
+    /// Lowercase storage type shared by all tensors, when every factor uses one type.
+    #[must_use]
+    pub const fn uniform_factor_dtype(&self) -> Option<&'static str> {
+        self.uniform_factor_dtype
     }
 
     /// Policy envelope enforced during verification.
