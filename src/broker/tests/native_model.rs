@@ -112,7 +112,11 @@ fn stream_observation(summary: &StreamSummary, cap: u32) -> Value {
         "reportedCompletionTokens":summary.completion_tokens})
 }
 
-fn cleanup_observation(report: &RunReport, expected: RunExit) -> Value {
+fn cleanup_observation(
+    report: &RunReport,
+    expected: RunExit,
+    listener_probe: io::Result<TcpStream>,
+) -> Value {
     assert_eq!(report.exit, expected);
     assert!(matches!(
         expected,
@@ -124,7 +128,13 @@ fn cleanup_observation(report: &RunReport, expected: RunExit) -> Value {
         "admission-closed"
     };
     // LaunchedService::run returns success only after confirming the owned Job
-    // empty. Callers separately verify the frontend listener is released.
+    // empty. Only a refused connection verifies release of the frontend listener.
+    assert!(
+        listener_probe
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused),
+        "Owner listener release requires connection refusal. Observed {listener_probe:?}."
+    );
     json!({"exit":exit, "completedOperations":report.completed,
         "failedOperations":report.failed, "peakInFlight":report.peak_in_flight,
         "backendResources":backend_resource_observation(report.backend_resources),
@@ -176,7 +186,11 @@ fn native_owned_resource_receipt_preserves_scopes_and_missing_queries() {
         peak_in_flight: 1,
         backend_resources: Some(resources),
     };
-    let retained = cleanup_observation(&report, RunExit::Shutdown);
+    let retained = cleanup_observation(
+        &report,
+        RunExit::Shutdown,
+        Err(io::ErrorKind::ConnectionRefused.into()),
+    );
     let observed = &retained["backendResources"];
     assert_eq!(observed["successfulGuardSamples"], 2);
     assert_eq!(observed["sampledPeakRootPrivateBytes"], 40);
@@ -508,10 +522,11 @@ async fn acceptance(data: &Path, evidence: &Path, report: &mut Value) {
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let stopped_report = timeout(STOP_WAIT, running).await.unwrap().unwrap().unwrap();
-    assert_eq!(stopped_report.exit, RunExit::Shutdown);
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][INITIAL]);
-    report["initialCleanup"] = cleanup_observation(&stopped_report, RunExit::Shutdown);
+    save_acceptance_report(evidence, report);
+    report["initialCleanup"] =
+        cleanup_observation(&stopped_report, RunExit::Shutdown, listener_probe);
     save_acceptance_report(evidence, report);
 
     report["stalledConsumerWorkload"] = skipped_workload();
@@ -539,10 +554,11 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     save_acceptance_report(evidence, report);
     drop(client);
     let abandoned_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
-    assert_eq!(abandoned_report.exit, RunExit::AdmissionClosed);
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][ABANDONED]);
-    report["abandonmentCleanup"] = cleanup_observation(&abandoned_report, RunExit::AdmissionClosed);
+    save_acceptance_report(evidence, report);
+    report["abandonmentCleanup"] =
+        cleanup_observation(&abandoned_report, RunExit::AdmissionClosed, listener_probe);
     save_acceptance_report(evidence, report);
 
     // Fresh ownership after a cancelled generation must work without replay.
@@ -566,10 +582,11 @@ async fn fresh_owner_recovery(data: &Path, evidence: &Path, report: &mut Value) 
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let completed_report = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
-    assert_eq!(completed_report.exit, RunExit::Shutdown);
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
     power::finish(&mut report["ownerPower"][FRESH]);
-    report["freshOwnerCleanup"] = cleanup_observation(&completed_report, RunExit::Shutdown);
+    save_acceptance_report(evidence, report);
+    report["freshOwnerCleanup"] =
+        cleanup_observation(&completed_report, RunExit::Shutdown, listener_probe);
     save_acceptance_report(evidence, report);
 }
 
@@ -635,12 +652,13 @@ async fn daisyrose_service(
     save_acceptance_report(evidence, report);
     stop.send(()).unwrap();
     let stopped = timeout(STOP_WAIT, running).await.unwrap().unwrap().unwrap();
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
-    report["cleanup"] = cleanup_observation(&stopped, RunExit::Shutdown);
+    let listener_probe = TcpStream::connect(("127.0.0.1", port)).await;
+    power::finish(report);
+    save_acceptance_report(evidence, report);
+    report["cleanup"] = cleanup_observation(&stopped, RunExit::Shutdown, listener_probe);
     report["phase"] = json!("completed");
     report["allRequestedWorkloadsPassed"] = json!(true);
     report["passed"] = json!(true);
-    power::finish(report);
     save_acceptance_report(evidence, report);
 }
 
@@ -783,21 +801,42 @@ fn native_lifecycle_observations_separate_generation_usage_and_owned_cleanup() {
         peak_in_flight: 1,
         backend_resources: None,
     };
-    let cleanup = cleanup_observation(&abandoned, RunExit::AdmissionClosed);
+    let refused = || Err(io::ErrorKind::ConnectionRefused.into());
+    let cleanup = cleanup_observation(&abandoned, RunExit::AdmissionClosed, refused());
     assert_eq!(cleanup["exit"], "admission-closed");
     assert_eq!(cleanup["completedOperations"], 0);
     assert_eq!(cleanup["failedOperations"], 1);
     assert_eq!(cleanup["ownedJobEmpty"], true);
     assert_eq!(cleanup["listenerReleased"], true);
     assert!(
-        std::panic::catch_unwind(|| cleanup_observation(&abandoned, RunExit::Shutdown)).is_err()
+        std::panic::catch_unwind(|| cleanup_observation(&abandoned, RunExit::Shutdown, refused()))
+            .is_err()
     );
+    for kind in [
+        io::ErrorKind::TimedOut,
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| cleanup_observation(
+                &abandoned,
+                RunExit::AdmissionClosed,
+                Err(kind.into())
+            ))
+            .is_err()
+        );
+    }
     let failed = RunReport {
         exit: RunExit::AcceptFailure,
         ..abandoned
     };
     assert!(
-        std::panic::catch_unwind(|| cleanup_observation(&failed, RunExit::AcceptFailure)).is_err()
+        std::panic::catch_unwind(|| cleanup_observation(
+            &failed,
+            RunExit::AcceptFailure,
+            refused()
+        ))
+        .is_err()
     );
 }
 
