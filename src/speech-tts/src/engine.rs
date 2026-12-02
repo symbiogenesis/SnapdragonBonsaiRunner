@@ -1402,15 +1402,16 @@ mod quant_dispatch {
         dot_q8_0_4rows, dot_q8_0_8rows_finite_scales, dot_q8_0_16rows_finite_scales_strips,
         dot_q8_0_row, dot_repacked_q6_k_8_finite_scales, dot_repacked_q6_k_16_finite_scales_strips,
         dot_repacked_q8_0_8_finite_scales, dot_repacked_q8_0_16_finite_scales_strips,
-        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_into_band,
+        gemm_q4_k_4x2, gemm_q4_k_repacked8_8x_panels_strips_into_band,
         gemm_q4_k_repacked8_8x2_finite_scales, gemm_q4_k_repacked8_8x4_finite_scales,
-        gemm_q4_k_repacked8_8x8_finite_scales, gemm_q6_k_4x2, gemm_q6_k_8x_panels_into_band,
-        gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8, gemm_q8_0_4x2, gemm_q8_0_8x_panels_into_band,
-        gemm_q8_0_8x2_finite_scales, gemm_q8_0_8x4_finite_scales, gemm_q8_0_8x8_finite_scales,
-        gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band,
+        gemm_q4_k_repacked8_8x8_finite_scales, gemm_q6_k_4x2,
+        gemm_q6_k_8x_panels_strips_into_band, gemm_q6_k_8x2, gemm_q6_k_8x4, gemm_q6_k_8x8,
+        gemm_q8_0_4x2, gemm_q8_0_8x_panels_strips_into_band, gemm_q8_0_8x2_finite_scales,
+        gemm_q8_0_8x4_finite_scales, gemm_q8_0_8x8_finite_scales,
+        gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band,
         gemm_repacked_q6_k_8_8x2_finite_scales, gemm_repacked_q6_k_8_8x4_finite_scales,
         gemm_repacked_q6_k_8_8x8_finite_scales,
-        gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band, gemm_repacked_q8_0_8_8x2,
+        gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band, gemm_repacked_q8_0_8_8x2,
         gemm_repacked_q8_0_8_8x4, gemm_repacked_q8_0_8_8x8, pack_q8_0_act_panels8,
         pack_q8_k_act_panels8, quantize_row_q8_0, quantize_row_q8_k, split_row_major_bands,
     };
@@ -2180,9 +2181,10 @@ mod quant_dispatch {
         gemm_4x2: impl Fn([&[u8]; 4], &[Act], &[Act]) -> [[f32; 2]; 4],
         dot_4rows: impl Fn([&[u8]; 4], &[Act]) -> [f32; 4],
         dot_row: impl Fn(&[u8], &[Act]) -> f32,
-    ) {
+    ) -> bool {
         let start_row = band.col_start();
         let rows_here = band.col_len();
+        let mut all_finite = true;
         while local_col + 4 <= rows_here {
             let abs_row = start_row + local_col;
             let row_refs = four_rows(bytes, abs_row, row_bytes);
@@ -2195,14 +2197,20 @@ mod quant_dispatch {
                 let tile = gemm_4x2(row_refs, a0, a1);
                 let c0: [f32; 4] = std::array::from_fn(|r| tile[r][0]);
                 let c1: [f32; 4] = std::array::from_fn(|r| tile[r][1]);
-                let _ = band.write_token_slice_biased(t, local_col, &c0, b_slice);
-                let _ = band.write_token_slice_biased(t + 1, local_col, &c1, b_slice);
+                if !band.write_token_slice_biased(t, local_col, &c0, b_slice) {
+                    all_finite = false;
+                }
+                if !band.write_token_slice_biased(t + 1, local_col, &c1, b_slice) {
+                    all_finite = false;
+                }
                 t += 2;
             }
             if t < seq_len {
                 let a0 = &acts[t * blocks..(t + 1) * blocks];
                 let col = dot_4rows(row_refs, a0);
-                let _ = band.write_token_slice_biased(t, local_col, &col, b_slice);
+                if !band.write_token_slice_biased(t, local_col, &col, b_slice) {
+                    all_finite = false;
+                }
             }
             local_col += 4;
         }
@@ -2213,10 +2221,64 @@ mod quant_dispatch {
             let b_slice = b1.as_ref().map(|a| a.as_slice());
             for t in 0..seq_len {
                 let val = dot_row(w_row, &acts[t * blocks..(t + 1) * blocks]);
-                let _ = band.write_token_slice_biased(t, local_col, &[val], b_slice);
+                if !band.write_token_slice_biased(t, local_col, &[val], b_slice) {
+                    all_finite = false;
+                }
             }
             local_col += 1;
         }
+        all_finite
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Writes the remaining 0..7 tail tokens for an 8-row unaligned/row-major strip into a RowMajorBand."
+    )]
+    fn write_8row_tail_tokens<Act>(
+        row_refs: [&[u8]; 8],
+        blocks: usize,
+        seq_len: usize,
+        mut t: usize,
+        acts: &[Act],
+        band: &mut RowMajorBand<'_>,
+        local_col: usize,
+        b_slice: Option<&[f32]>,
+        gemm_8x4: &impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8],
+        gemm_8x2: &impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8],
+        dot_8rows: &impl Fn([&[u8]; 8], &[Act]) -> [f32; 8],
+    ) -> bool {
+        let mut all_finite = true;
+        if t + 4 <= seq_len {
+            let tile_acts: [&[Act]; 4] =
+                std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+            let tile = gemm_8x4(row_refs, tile_acts);
+            for k in 0..4 {
+                let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
+                if !band.write_token_slice_biased(t + k, local_col, &col, b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 4;
+        }
+        if t + 2 <= seq_len {
+            let tile_acts: [&[Act]; 2] =
+                std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+            let tile = gemm_8x2(row_refs, tile_acts);
+            for k in 0..2 {
+                let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
+                if !band.write_token_slice_biased(t + k, local_col, &col, b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 2;
+        }
+        if t < seq_len {
+            let col = dot_8rows(row_refs, &acts[t * blocks..(t + 1) * blocks]);
+            if !band.write_token_slice_biased(t, local_col, &col, b_slice) {
+                all_finite = false;
+            }
+        }
+        all_finite
     }
 
     #[expect(
@@ -2233,12 +2295,7 @@ mod quant_dispatch {
         acts: &[Act],
         panel_count: usize,
         band: &mut RowMajorBand<'_>,
-        mut gemm_panels_into_band: impl FnMut(
-            [&[u8]; 8],
-            &mut RowMajorBand<'_>,
-            usize,
-            Option<[f32; 8]>,
-        ) -> bool,
+        gemm_strips_into_band: impl Fn(usize, usize, &mut RowMajorBand<'_>, usize, Option<&[f32]>) -> bool,
         gemm_8x8: impl Fn([&[u8]; 8], [&[Act]; 8]) -> [[f32; 8]; 8],
         gemm_8x4: impl Fn([&[u8]; 8], [&[Act]; 4]) -> [[f32; 4]; 8],
         gemm_8x2: impl Fn([&[u8]; 8], [&[Act]; 2]) -> [[f32; 2]; 8],
@@ -2246,65 +2303,150 @@ mod quant_dispatch {
         gemm_4x2: impl Fn([&[u8]; 4], &[Act], &[Act]) -> [[f32; 2]; 4],
         dot_4rows: impl Fn([&[u8]; 4], &[Act]) -> [f32; 4],
         dot_row: impl Fn(&[u8], &[Act]) -> f32,
-    ) {
+    ) -> bool {
         let blocks = in_dim / block_elems;
         let row_bytes = blocks * elem_bytes;
         let start_row = band.col_start();
         let rows_here = band.col_len();
         let mut local_col = 0_usize;
-        while local_col + 8 <= rows_here {
-            let abs_row = start_row + local_col;
-            let row_refs = eight_rows(bytes, abs_row, row_bytes);
-            let b8 = bias.map(|b| std::array::from_fn(|r| b[abs_row + r]));
-            let b_slice = b8.as_ref().map(|a| a.as_slice());
-            let mut t = 0_usize;
-            if panel_count > 0 {
-                let _ = gemm_panels_into_band(row_refs, band, local_col, b8);
-                t = panel_count * 8;
-            } else {
+        let mut all_finite = true;
+        if panel_count > 0 && rows_here >= 8 {
+            let strip_count = rows_here / 8;
+            let strip_rows = strip_count * 8;
+            let strip_bias = bias.map(|b| &b[start_row..start_row + strip_rows]);
+            if !gemm_strips_into_band(start_row, strip_count, band, 0, strip_bias) {
+                all_finite = false;
+            }
+            let t_panel_end = panel_count * 8;
+            if t_panel_end < seq_len {
+                for s in 0..strip_count {
+                    let s_local_col = s * 8;
+                    let abs_row = start_row + s_local_col;
+                    let row_refs = eight_rows(bytes, abs_row, row_bytes);
+                    let b_slice = bias.map(|b| &b[abs_row..abs_row + 8]);
+                    if !write_8row_tail_tokens(
+                        row_refs,
+                        blocks,
+                        seq_len,
+                        t_panel_end,
+                        acts,
+                        band,
+                        s_local_col,
+                        b_slice,
+                        &gemm_8x4,
+                        &gemm_8x2,
+                        &dot_8rows,
+                    ) {
+                        all_finite = false;
+                    }
+                }
+            }
+            local_col = strip_rows;
+        } else {
+            while local_col + 8 <= rows_here {
+                let abs_row = start_row + local_col;
+                let row_refs = eight_rows(bytes, abs_row, row_bytes);
+                let b_slice = bias.map(|b| &b[abs_row..abs_row + 8]);
+                let mut t = 0_usize;
                 while t + 8 <= seq_len {
                     let tile_acts: [&[Act]; 8] =
                         std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
                     let tile = gemm_8x8(row_refs, tile_acts);
                     for k in 0..8 {
                         let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
-                        let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
+                        if !band.write_token_slice_biased(t + k, local_col, &col, b_slice) {
+                            all_finite = false;
+                        }
                     }
                     t += 8;
                 }
-            }
-            if t + 4 <= seq_len {
-                let tile_acts: [&[Act]; 4] =
-                    std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
-                let tile = gemm_8x4(row_refs, tile_acts);
-                for k in 0..4 {
-                    let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
-                    let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
+                if !write_8row_tail_tokens(
+                    row_refs,
+                    blocks,
+                    seq_len,
+                    t,
+                    acts,
+                    band,
+                    local_col,
+                    b_slice,
+                    &gemm_8x4,
+                    &gemm_8x2,
+                    &dot_8rows,
+                ) {
+                    all_finite = false;
                 }
-                t += 4;
+                local_col += 8;
             }
-            if t + 2 <= seq_len {
-                let tile_acts: [&[Act]; 2] =
-                    std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
-                let tile = gemm_8x2(row_refs, tile_acts);
-                for k in 0..2 {
-                    let col: [f32; 8] = std::array::from_fn(|r| tile[r][k]);
-                    let _ = band.write_token_slice_biased(t + k, local_col, &col, b_slice);
-                }
-                t += 2;
-            }
-            if t < seq_len {
-                let col = dot_8rows(row_refs, &acts[t * blocks..(t + 1) * blocks]);
-                let _ = band.write_token_slice_biased(t, local_col, &col, b_slice);
-            }
-            local_col += 8;
         }
-        if local_col < rows_here {
-            run_band_4row_quant(
+        if local_col < rows_here
+            && !run_band_4row_quant(
                 bytes, row_bytes, blocks, seq_len, bias, acts, band, local_col, gemm_4x2,
                 dot_4rows, dot_row,
-            );
+            )
+        {
+            all_finite = false;
         }
+        all_finite
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Writes the remaining 0..7 tail tokens for a repacked 8-row strip into a RowMajorBand."
+    )]
+    fn write_repacked_tail_tokens<Act>(
+        strip: &[u8],
+        blocks: usize,
+        seq_len: usize,
+        mut t: usize,
+        acts: &[Act],
+        band: &mut RowMajorBand<'_>,
+        local_col: usize,
+        lane: usize,
+        take: usize,
+        b_slice: Option<&[f32]>,
+        gemm_8x4: &impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
+        gemm_8x2: &impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
+        dot_8rows: &impl Fn(&[u8], &[Act]) -> [f32; 8],
+    ) -> bool {
+        let mut all_finite = true;
+        if t + 4 <= seq_len {
+            let tile_acts: [&[Act]; 4] =
+                std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
+            let tile = gemm_8x4(strip, tile_acts);
+            for k in 0..4 {
+                let mut col = [0.0_f32; 8];
+                for r in 0..take {
+                    col[r] = tile[lane + r][k];
+                }
+                if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 4;
+        }
+        if t + 2 <= seq_len {
+            let a0 = &acts[t * blocks..(t + 1) * blocks];
+            let a1 = &acts[(t + 1) * blocks..(t + 2) * blocks];
+            let tile = gemm_8x2(strip, [a0, a1]);
+            for k in 0..2 {
+                let mut col = [0.0_f32; 8];
+                for r in 0..take {
+                    col[r] = tile[lane + r][k];
+                }
+                if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                    all_finite = false;
+                }
+            }
+            t += 2;
+        }
+        if t < seq_len {
+            let a0 = &acts[t * blocks..(t + 1) * blocks];
+            let col = dot_8rows(strip, a0);
+            if !band.write_token_slice_biased(t, local_col, &col[lane..lane + take], b_slice) {
+                all_finite = false;
+            }
+        }
+        all_finite
     }
 
     #[expect(
@@ -2321,84 +2463,98 @@ mod quant_dispatch {
         acts: &[Act],
         panel_count: usize,
         band: &mut RowMajorBand<'_>,
-        mut gemm_panels_into_band: impl FnMut(
-            &[u8],
-            &mut RowMajorBand<'_>,
-            usize,
-            Option<[f32; 8]>,
-        ) -> bool,
+        gemm_strips_into_band: impl Fn(usize, usize, &mut RowMajorBand<'_>, usize, Option<&[f32]>) -> bool,
         gemm_8x8: impl Fn(&[u8], [&[Act]; 8]) -> [[f32; 8]; 8],
         gemm_8x4: impl Fn(&[u8], [&[Act]; 4]) -> [[f32; 4]; 8],
         gemm_8x2: impl Fn(&[u8], [&[Act]; 2]) -> [[f32; 2]; 8],
         dot_8rows: impl Fn(&[u8], &[Act]) -> [f32; 8],
-    ) {
+    ) -> bool {
         let blocks = in_dim / block_elems;
         let strip_bytes = blocks * strip_block_bytes;
         let start_row = band.col_start();
         let rows_here = band.col_len();
         let mut local_col = 0_usize;
+        let mut all_finite = true;
         while local_col < rows_here {
             let abs_row = start_row + local_col;
             let strip_idx = abs_row / 8;
             let lane = abs_row % 8;
+            if panel_count > 0 && lane == 0 && rows_here - local_col >= 8 {
+                let strip_count = (rows_here - local_col) / 8;
+                let strip_rows = strip_count * 8;
+                let strip_bias = bias.map(|b| &b[abs_row..abs_row + strip_rows]);
+                if !gemm_strips_into_band(strip_idx, strip_count, band, local_col, strip_bias) {
+                    all_finite = false;
+                }
+                let t_panel_end = panel_count * 8;
+                if t_panel_end < seq_len {
+                    for s in 0..strip_count {
+                        let s_local_col = local_col + s * 8;
+                        let s_abs_row = abs_row + s * 8;
+                        let strip =
+                            &bytes[(strip_idx + s) * strip_bytes..(strip_idx + s + 1) * strip_bytes];
+                        let b_slice = bias.map(|b| &b[s_abs_row..s_abs_row + 8]);
+                        if !write_repacked_tail_tokens(
+                            strip,
+                            blocks,
+                            seq_len,
+                            t_panel_end,
+                            acts,
+                            band,
+                            s_local_col,
+                            0,
+                            8,
+                            b_slice,
+                            &gemm_8x4,
+                            &gemm_8x2,
+                            &dot_8rows,
+                        ) {
+                            all_finite = false;
+                        }
+                    }
+                }
+                local_col += strip_rows;
+                continue;
+            }
             let take = (8 - lane).min(rows_here - local_col);
             let strip = &bytes[strip_idx * strip_bytes..(strip_idx + 1) * strip_bytes];
             let b_slice = bias.map(|b| &b[abs_row..abs_row + take]);
             let mut t = 0_usize;
-            if panel_count > 0 && lane == 0 && take == 8 {
-                let b8: Option<[f32; 8]> = b_slice.map(|bs| std::array::from_fn(|r| bs[r]));
-                let _ = gemm_panels_into_band(strip, band, local_col, b8);
-                t = panel_count * 8;
-            } else {
-                while t + 8 <= seq_len {
-                    let tile_acts: [&[Act]; 8] =
-                        std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
-                    let tile = gemm_8x8(strip, tile_acts);
-                    for k in 0..8 {
-                        let mut col = [0.0_f32; 8];
-                        for r in 0..take {
-                            col[r] = tile[lane + r][k];
-                        }
-                        let _ =
-                            band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
-                    }
-                    t += 8;
-                }
-            }
-            if t + 4 <= seq_len {
-                let tile_acts: [&[Act]; 4] =
+            while t + 8 <= seq_len {
+                let tile_acts: [&[Act]; 8] =
                     std::array::from_fn(|k| &acts[(t + k) * blocks..(t + k + 1) * blocks]);
-                let tile = gemm_8x4(strip, tile_acts);
-                for k in 0..4 {
+                let tile = gemm_8x8(strip, tile_acts);
+                for k in 0..8 {
                     let mut col = [0.0_f32; 8];
                     for r in 0..take {
                         col[r] = tile[lane + r][k];
                     }
-                    let _ = band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
-                }
-                t += 4;
-            }
-            if t + 2 <= seq_len {
-                let a0 = &acts[t * blocks..(t + 1) * blocks];
-                let a1 = &acts[(t + 1) * blocks..(t + 2) * blocks];
-                let tile = gemm_8x2(strip, [a0, a1]);
-                for k in 0..2 {
-                    let mut col = [0.0_f32; 8];
-                    for r in 0..take {
-                        col[r] = tile[lane + r][k];
+                    if !band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice) {
+                        all_finite = false;
                     }
-                    let _ = band.write_token_slice_biased(t + k, local_col, &col[..take], b_slice);
                 }
-                t += 2;
+                t += 8;
             }
-            if t < seq_len {
-                let a0 = &acts[t * blocks..(t + 1) * blocks];
-                let col = dot_8rows(strip, a0);
-                let _ =
-                    band.write_token_slice_biased(t, local_col, &col[lane..lane + take], b_slice);
+            if !write_repacked_tail_tokens(
+                strip,
+                blocks,
+                seq_len,
+                t,
+                acts,
+                band,
+                local_col,
+                lane,
+                take,
+                b_slice,
+                &gemm_8x4,
+                &gemm_8x2,
+                &dot_8rows,
+            ) {
+                all_finite = false;
             }
             local_col += take;
         }
+        all_finite
     }
 
     #[expect(
@@ -2418,7 +2574,7 @@ mod quant_dispatch {
         qk_panels: &[Q8_KActPanel8],
         qk_panel_count: usize,
         band: &mut RowMajorBand<'_>,
-    ) {
+    ) -> bool {
         match kind {
             GroupKind::Packed {
                 ggml_type: 8,
@@ -2440,17 +2596,19 @@ mod quant_dispatch {
                     q8_act,
                     q8_panel_count,
                     band,
-                    |r, b, local_col, b8| {
+                    |start_row, strip_count, b, local_col, bias_slice| {
                         // Q8_0 scales are validated finite at load time via weights::validate_packed_parallel.
-                        gemm_q8_0_8x_panels_into_band::<true>(
+                        gemm_q8_0_8x_panels_strips_into_band::<true>(
                             caps,
-                            r,
+                            bytes,
+                            start_row,
+                            strip_count,
                             panels,
                             q8_panel_count,
                             blocks,
                             b,
                             local_col,
-                            b8,
+                            bias_slice,
                         )
                     },
                     |r, a| gemm_q8_0_8x8_finite_scales(caps, r, a),
@@ -2460,7 +2618,7 @@ mod quant_dispatch {
                     |r, a0, a1| gemm_q8_0_4x2(caps, r, a0, a1),
                     |r, a0| dot_q8_0_4rows(caps, r, a0),
                     |r, a0| dot_q8_0_row(caps, r, a0),
-                );
+                )
             }
             GroupKind::Packed {
                 ggml_type: 12,
@@ -2479,7 +2637,7 @@ mod quant_dispatch {
                     |r, a0, a1| gemm_q4_k_4x2(caps, r, a0, a1),
                     |r, a0| dot_q4_k_4rows(caps, r, a0),
                     |r, a0| dot_q4_k_row(caps, r, a0),
-                );
+                )
             }
             GroupKind::Packed { bytes, .. } => {
                 let blocks = in_dim / QK_K;
@@ -2498,17 +2656,19 @@ mod quant_dispatch {
                     qk_act,
                     qk_panel_count,
                     band,
-                    |r, b, local_col, b8| {
+                    |start_row, strip_count, b, local_col, bias_slice| {
                         // Q6_K scales are validated finite at load time via weights::validate_packed_parallel.
-                        gemm_q6_k_8x_panels_into_band::<true>(
+                        gemm_q6_k_8x_panels_strips_into_band::<true>(
                             caps,
-                            r,
+                            bytes,
+                            start_row,
+                            strip_count,
                             panels,
                             qk_panel_count,
                             blocks,
                             b,
                             local_col,
-                            b8,
+                            bias_slice,
                         )
                     },
                     |r, a| gemm_q6_k_8x8(caps, r, a),
@@ -2518,7 +2678,7 @@ mod quant_dispatch {
                     |r, a0, a1| gemm_q6_k_4x2(caps, r, a0, a1),
                     |r, a0| dot_q6_k_4rows(caps, r, a0),
                     |r, a0| dot_q6_k_row(caps, r, a0),
-                );
+                )
             }
             GroupKind::RepackedQ4K8(bytes) => {
                 let blocks = in_dim / QK_K;
@@ -2537,24 +2697,26 @@ mod quant_dispatch {
                     qk_act,
                     qk_panel_count,
                     band,
-                    |strip, b, local_col, b8| {
+                    |start_strip, strip_count, b, local_col, bias_slice| {
                         // RepackedQ4K8 scales are validated finite at load time via repack_q4_k_8rows.
-                        gemm_q4_k_repacked8_8x_panels_into_band::<true>(
+                        gemm_q4_k_repacked8_8x_panels_strips_into_band::<true>(
                             caps,
-                            strip,
+                            bytes,
+                            start_strip,
+                            strip_count,
                             panels,
                             qk_panel_count,
                             blocks,
                             b,
                             local_col,
-                            b8,
+                            bias_slice,
                         )
                     },
                     |strip, a| gemm_q4_k_repacked8_8x8_finite_scales(caps, strip, a),
                     |strip, a| gemm_q4_k_repacked8_8x4_finite_scales(caps, strip, a),
                     |strip, a| gemm_q4_k_repacked8_8x2_finite_scales(caps, strip, a),
                     |strip, a| dot_q4_k_repacked8_finite_scales(caps, strip, a),
-                );
+                )
             }
             GroupKind::RepackedQ6K8(bytes) => {
                 let blocks = in_dim / QK_K;
@@ -2573,24 +2735,26 @@ mod quant_dispatch {
                     qk_act,
                     qk_panel_count,
                     band,
-                    |strip, b, local_col, b8| {
+                    |start_strip, strip_count, b, local_col, bias_slice| {
                         // RepackedQ6K8 scales are validated finite at load time via repack_q6_k_8rows.
-                        gemm_repacked_q6_k_8_8x_panels_finite_scales_into_band(
+                        gemm_repacked_q6_k_8_8x_panels_finite_scales_strips_into_band(
                             caps,
-                            strip,
+                            bytes,
+                            start_strip,
+                            strip_count,
                             panels,
                             qk_panel_count,
                             blocks,
                             b,
                             local_col,
-                            b8,
+                            bias_slice,
                         )
                     },
                     |strip, a| gemm_repacked_q6_k_8_8x8_finite_scales(caps, strip, a),
                     |strip, a| gemm_repacked_q6_k_8_8x4_finite_scales(caps, strip, a),
                     |strip, a| gemm_repacked_q6_k_8_8x2_finite_scales(caps, strip, a),
                     |strip, a| dot_repacked_q6_k_8_finite_scales(caps, strip, a),
-                );
+                )
             }
             GroupKind::RepackedQ8_0_8(bytes) => {
                 let blocks = in_dim / Q8_0_BLOCK_ELEMENTS;
@@ -2609,24 +2773,26 @@ mod quant_dispatch {
                     q8_act,
                     q8_panel_count,
                     band,
-                    |strip, b, local_col, b8| {
+                    |start_strip, strip_count, b, local_col, bias_slice| {
                         // RepackedQ8_0_8 scales are validated finite at repack time via repack_q8_0_8rows.
-                        gemm_repacked_q8_0_8_8x_panels_finite_scales_into_band(
+                        gemm_repacked_q8_0_8_8x_panels_finite_scales_strips_into_band(
                             caps,
-                            strip,
+                            bytes,
+                            start_strip,
+                            strip_count,
                             panels,
                             q8_panel_count,
                             blocks,
                             b,
                             local_col,
-                            b8,
+                            bias_slice,
                         )
                     },
                     |strip, a| gemm_repacked_q8_0_8_8x8(caps, strip, a),
                     |strip, a| gemm_repacked_q8_0_8_8x4(caps, strip, a),
                     |strip, a| gemm_repacked_q8_0_8_8x2(caps, strip, a),
                     |strip, a| dot_repacked_q8_0_8_finite_scales(caps, strip, a),
-                );
+                )
             }
         }
     }
@@ -2785,7 +2951,7 @@ mod quant_dispatch {
                     &|_, worker_tasks| {
                         for (seg_idx, band) in worker_tasks {
                             let seg = &segments[*seg_idx];
-                            run_band_quant(
+                            let _ = run_band_quant(
                                 seg.kind,
                                 seg.bias,
                                 seg.in_dim,
@@ -2902,7 +3068,7 @@ mod quant_dispatch {
                     1,
                     &|_, worker_bands| {
                         for band in worker_bands {
-                            run_band_quant(
+                            let _ = run_band_quant(
                                 kind,
                                 bias,
                                 in_dim,
@@ -2922,6 +3088,107 @@ mod quant_dispatch {
             },
         );
         Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_band_quant_with_band_cols_for_test(
+        proj: &LinearProjection,
+        inputs: &[f32],
+        seq_len: usize,
+        band_cols: &[usize],
+        out: &mut [f32],
+    ) -> bool {
+        let caps = Arm64QuantCaps::detect();
+        let Some(kind) = classify_group_proj(proj) else {
+            return false;
+        };
+        let in_dim = proj.in_dim;
+        let out_dim = proj.out_dim;
+        let bias = proj.bias.as_deref();
+        let is_q8 = matches!(
+            kind,
+            GroupKind::Packed { ggml_type: 8, .. } | GroupKind::RepackedQ8_0_8(_)
+        );
+        let q8_blocks_per_tok = in_dim / Q8_0_BLOCK_ELEMENTS;
+        let qk_blocks_per_tok = in_dim / QK_K;
+        let panel_count = seq_len / 8;
+        let q8_blocks = if is_q8 {
+            seq_len * q8_blocks_per_tok
+        } else {
+            0
+        };
+        let qk_blocks = if is_q8 {
+            0
+        } else {
+            seq_len * qk_blocks_per_tok
+        };
+        let q8_panel_count =
+            if is_q8 && caps.i8mm && panel_count > 0 && out_dim >= 8 && q8_blocks_per_tok > 0 {
+                panel_count
+            } else {
+                0
+            };
+        let qk_panel_count = if matches!(
+            kind,
+            GroupKind::RepackedQ4K8(_)
+                | GroupKind::RepackedQ6K8(_)
+                | GroupKind::Packed { ggml_type: 14, .. }
+        ) && caps.i8mm
+            && panel_count > 0
+            && out_dim >= 8
+            && qk_blocks_per_tok > 0
+        {
+            panel_count
+        } else {
+            0
+        };
+        let Some(mut bands) = split_row_major_bands(out, seq_len, out_dim, band_cols) else {
+            return false;
+        };
+        let mut all_finite = true;
+        with_batch_act_workspace(
+            q8_blocks,
+            q8_panel_count * q8_blocks_per_tok,
+            qk_blocks,
+            qk_panel_count * qk_blocks_per_tok,
+            |q8_buf, q8_panels_buf, qk_buf, qk_panels_buf| {
+                prepare_batch_acts(
+                    inputs,
+                    in_dim,
+                    seq_len,
+                    1,
+                    is_q8,
+                    q8_blocks_per_tok,
+                    q8_panel_count,
+                    q8_buf,
+                    q8_panels_buf,
+                    !is_q8,
+                    qk_blocks_per_tok,
+                    qk_panel_count,
+                    qk_buf,
+                    qk_panels_buf,
+                );
+                for band in &mut bands {
+                    if !run_band_quant(
+                        kind,
+                        bias,
+                        in_dim,
+                        seq_len,
+                        caps,
+                        q8_buf,
+                        q8_panels_buf,
+                        q8_panel_count,
+                        qk_buf,
+                        qk_panels_buf,
+                        qk_panel_count,
+                        band,
+                    ) {
+                        all_finite = false;
+                    }
+                }
+            },
+        );
+        all_finite
     }
 }
 
@@ -8288,5 +8555,215 @@ mod tests {
             let mut inf_scores = [0.0_f32; 5];
             assert!(super::softmax_row_simd(simd, &mut inf_scores, f32::NEG_INFINITY).is_nan());
         });
+    }
+
+    #[test]
+    fn strips_into_band_multi_strip_parity_and_nonfinite_propagation() -> std::io::Result<()> {
+        let caps = bonsai_windows_process::quant_kernels::Arm64QuantCaps::detect();
+        if !caps.dotprod {
+            return Ok(());
+        }
+        let in_dim = 512_usize;
+        let out_odd = 29_usize;
+        let out_rep = 32_usize;
+        let bias_odd: Vec<f32> = (0..out_odd)
+            .map(|i| (super::usize_to_f32(i % 13) - 6.0) * 0.125)
+            .collect();
+        let bias_rep: Vec<f32> = (0..out_rep)
+            .map(|i| (super::usize_to_f32(i % 11) - 5.0) * 0.0625)
+            .collect();
+
+        let p_q8_odd = make_packed_test_proj(
+            "talker.blk.0.attn_q.weight",
+            8,
+            in_dim,
+            out_odd,
+            17,
+            Some(bias_odd.clone()),
+        )?;
+        let p_q8_odd_nobias =
+            make_packed_test_proj("talker.blk.0.attn_k.weight", 8, in_dim, out_odd, 23, None)?;
+        let p_q6_odd = make_packed_test_proj(
+            "talker.blk.0.ffn_down.weight",
+            14,
+            in_dim,
+            out_odd,
+            29,
+            Some(bias_odd.clone()),
+        )?;
+
+        let p_q8_src = make_packed_test_proj(
+            "code_pred.blk.0.attn_q.weight",
+            8,
+            in_dim,
+            out_rep,
+            31,
+            Some(bias_rep.clone()),
+        )?;
+        let mut p_rep_q8 = p_q8_src.clone();
+        p_rep_q8.repack_q8_0_if_aligned();
+        assert!(matches!(p_rep_q8.weight, WeightQuantization::RepackedQ8_0_8 { .. }));
+
+        let p_q4_src = make_packed_test_proj(
+            "talker.blk.0.ffn_gate.weight",
+            12,
+            in_dim,
+            out_rep,
+            37,
+            Some(bias_rep.clone()),
+        )?;
+        let mut p_rep_q4 = p_q4_src.clone();
+        p_rep_q4.repack_q4_k_if_aligned();
+        assert!(matches!(p_rep_q4.weight, WeightQuantization::RepackedQ4K8 { .. }));
+
+        let p_q6_src = make_packed_test_proj(
+            "talker.blk.0.ffn_up.weight",
+            14,
+            in_dim,
+            out_rep,
+            41,
+            Some(bias_rep.clone()),
+        )?;
+        let mut p_rep_q6 = p_q6_src.clone();
+        p_rep_q6.repack_q6_k_if_aligned();
+        assert!(matches!(p_rep_q6.weight, WeightQuantization::RepackedQ6K8 { .. }));
+
+        let cases: [(&str, &LinearProjection, &LinearProjection); 6] = [
+            ("q8_odd_biased", &p_q8_odd, &p_q8_odd),
+            ("q8_odd_nobias", &p_q8_odd_nobias, &p_q8_odd_nobias),
+            ("q6k_odd_biased", &p_q6_odd, &p_q6_odd),
+            ("repacked_q8_biased", &p_rep_q8, &p_q8_src),
+            ("repacked_q4k_biased", &p_rep_q4, &p_q4_src),
+            ("repacked_q6k_biased", &p_rep_q6, &p_q6_src),
+        ];
+
+        for batch in [8_usize, 16, 17, 23, 100] {
+            let inputs: Vec<f32> = (0..batch * in_dim)
+                .map(|i| f32::from(i16::try_from((i * 13 + 7) % 59).unwrap_or(0) - 29) * 0.03125)
+                .collect();
+
+            for (label, proj, ref_proj) in cases {
+                let mut ref_out = vec![0.0_f32; batch * ref_proj.out_dim];
+                let mut row_scratch = Vec::with_capacity(ref_proj.out_dim);
+                for t in 0..batch {
+                    ref_proj.forward_vec_into(
+                        &inputs[t * in_dim..(t + 1) * in_dim],
+                        None,
+                        None,
+                        1,
+                        &mut row_scratch,
+                    )?;
+                    ref_out[t * ref_proj.out_dim..(t + 1) * ref_proj.out_dim]
+                        .copy_from_slice(&row_scratch);
+                }
+                let ref_bits: Vec<u32> = ref_out.iter().map(|v| v.to_bits()).collect();
+
+                for threads in [1_usize, 4] {
+                    let mut got = Vec::new();
+                    proj.forward_batch_into(&inputs, batch, None, threads, &mut got)?;
+                    assert_eq!(
+                        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        ref_bits,
+                        "{label} batch={batch} threads={threads}"
+                    );
+                }
+
+                // Unaligned start row (`start_row = 3`, `rows_here = out_dim - 3`) exercises
+                // leading partial strip (`abs_row % 8 != 0`), multi-strip `*_strips_into_band`,
+                // tail tokens, and trailing `< 8` rows.
+                let mut unaligned_out = vec![0.0_f32; batch * proj.out_dim];
+                assert!(super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+                    proj,
+                    &inputs,
+                    batch,
+                    &[3, proj.out_dim - 3],
+                    &mut unaligned_out,
+                ));
+                assert_eq!(
+                    unaligned_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    ref_bits,
+                    "{label} unaligned start_row=3 batch={batch}"
+                );
+            }
+        }
+
+        // Non-finite scale propagation through all 5 `*_strips_into_band` kernels.
+        let batch_nf = 17_usize;
+        let inputs_nf: Vec<f32> = (0..batch_nf * in_dim)
+            .map(|i| f32::from(i16::try_from((i * 7 + 3) % 41).unwrap_or(0) - 20) * 0.03125)
+            .collect();
+
+        let q8_blocks = in_dim / bonsai_windows_process::quant_kernels::Q8_0_BLOCK_ELEMENTS;
+        let qk_blocks = in_dim / bonsai_windows_process::quant_kernels::QK_K;
+        let mut out_odd_nf = vec![0.0_f32; batch_nf * out_odd];
+        let mut out_rep_nf = vec![0.0_f32; batch_nf * out_rep];
+
+        let mut bad_q8 = p_q8_odd;
+        if let WeightQuantization::Packed { bytes, .. } = &mut bad_q8.weight {
+            let off = (10 * q8_blocks + 1) * bonsai_windows_process::quant_kernels::Q8_0_BLOCK_BYTES;
+            bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        }
+        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+            &bad_q8,
+            &inputs_nf,
+            batch_nf,
+            &[out_odd],
+            &mut out_odd_nf,
+        ));
+
+        let mut bad_q6 = p_q6_odd;
+        if let WeightQuantization::Packed { bytes, .. } = &mut bad_q6.weight {
+            let off =
+                (11 * qk_blocks + 1) * bonsai_windows_process::quant_kernels::Q6_K_BLOCK_BYTES + 208;
+            bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        }
+        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+            &bad_q6,
+            &inputs_nf,
+            batch_nf,
+            &[out_odd],
+            &mut out_odd_nf,
+        ));
+
+        let mut bad_rep_q8 = p_rep_q8;
+        if let WeightQuantization::RepackedQ8_0_8 { bytes } = &mut bad_rep_q8.weight {
+            let off = q8_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q8_0_8_BLOCK_BYTES + 4;
+            bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        }
+        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+            &bad_rep_q8,
+            &inputs_nf,
+            batch_nf,
+            &[out_rep],
+            &mut out_rep_nf,
+        ));
+
+        let mut bad_rep_q4 = p_rep_q4;
+        if let WeightQuantization::RepackedQ4K8 { bytes } = &mut bad_rep_q4.weight {
+            let off = qk_blocks * bonsai_windows_process::quant_kernels::Q4_K_REPACK8_BLOCK_BYTES + 6;
+            bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        }
+        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+            &bad_rep_q4,
+            &inputs_nf,
+            batch_nf,
+            &[out_rep],
+            &mut out_rep_nf,
+        ));
+
+        let mut bad_rep_q6 = p_rep_q6;
+        if let WeightQuantization::RepackedQ6K8 { bytes } = &mut bad_rep_q6.weight {
+            let off = qk_blocks * bonsai_windows_process::quant_kernels::REPACKED_Q6_K_8_BLOCK_BYTES + 6;
+            bytes[off..off + 2].copy_from_slice(&0x7e00_u16.to_le_bytes());
+        }
+        assert!(!super::quant_dispatch::run_band_quant_with_band_cols_for_test(
+            &bad_rep_q6,
+            &inputs_nf,
+            batch_nf,
+            &[out_rep],
+            &mut out_rep_nf,
+        ));
+
+        Ok(())
     }
 }
