@@ -177,7 +177,7 @@ fn test_owner_receipt(request: &Value, layout: &[(String, u64)]) -> crate::Resul
     let comparison = compare_with_layout(request, layout)?;
     let ac = power::observed_snapshot(Some(true), false, Some(56));
     let unknown = power::unknown_snapshot();
-    let job = json!({"SchemaVersion":1,"Status":"completed","ModelProcessStarted":true,
+    let mut job = json!({"SchemaVersion":1,"Status":"completed","ModelProcessStarted":true,
         "ExitCode":0,"OwnedJobEmpty":true,"CleanupSucceeded":true,"WallMilliseconds":1000});
     let mut arms = Vec::new();
     for (lane, key, after) in [
@@ -185,20 +185,31 @@ fn test_owner_receipt(request: &Value, layout: &[(String, u64)]) -> crate::Resul
         ("loaded-zero", "loadedZero", &ac),
         ("configured", "configured", &unknown),
     ] {
+        let path = super::path(request, key)?;
+        job["EvidenceDirectory"] = json!(path);
         let bytes = job.to_string();
-        write(&super::path(request, key)?.join("supervision.json"), &bytes)?;
+        write(&path.join("supervision.json"), &bytes)?;
+        let stdout_bytes = fs::metadata(path.join("stdout.txt"))
+            .map_err(|error| error.to_string())?
+            .len();
         let mut arm = json!({"name":lane,"supervisionSha256":sha256(bytes.as_bytes()),
+            "arguments":[path,request["backend"],TOKEN.to_string()],"stdoutBytes":stdout_bytes,
             "powerBefore":ac,"powerAfter":after,"powerConditions":power::compare_endpoints(&ac,after)});
         for field in super::owner::JOB_FIELDS {
             arm[field] = job[field].clone();
         }
         arms.push(arm);
     }
-    Ok(json!({"schemaVersion":1,"status":comparison["status"],
+    Ok(
+        json!({"schemaVersion":1,"status":comparison["status"],"operation":super::owner::FORWARD_CAPTURE,
         "captureExecutionAuthenticated":true,"comparison":comparison,"deviceModel":"Snapdragon X2 Elite Extreme",
+        "captureRunnerRevision":request["captureRunnerRevision"],"captureToolsSha256":request["captureToolsSha256"],
+        "checker":comparison["checker"],"clockFrequency":1000,"startedTick":100,
+        "maximumBudgetSeconds":300,"deadlineTick":300100,"effectiveDeadlineTick":299100,
         "startedUtc":"2026-11-30T18:30:00.0000000Z","ownerWorkSeconds":300,"estimatedSeconds":285,
         "powerBefore":ac,"powerAfter":unknown,"powerConditions":power::compare_endpoints(&ac,&unknown),
-        "armPowerConditions":power::compare_samples(&arms),"arms":arms}))
+        "armPowerConditions":power::compare_samples(&arms),"arms":arms}),
+    )
 }
 
 fn pin_owner(request: &mut Value, owner: &Value) -> crate::Result<()> {
@@ -217,6 +228,11 @@ fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) ->
     let result = super::replay_with_layout(&request, layout)?;
     assert_eq!(result["captureExecutionAuthenticated"], true);
     assert_eq!(result["performanceQualified"], false);
+    assert_eq!(result["ownerExecution"]["clock"]["deadlineTick"], 300100);
+    assert_eq!(
+        result["ownerExecution"]["arms"][2]["stdoutSha256"],
+        result["configured"]["stdoutSha256"]
+    );
     assert_eq!(
         result["ownerExecution"]["powerAfter"],
         bonsai_cpu_policy::power::unknown_snapshot()
@@ -225,6 +241,28 @@ fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) ->
         result["ownerExecution"]["armPowerConditions"]["status"],
         "ineligible"
     );
+
+    for (key, changed) in [
+        ("operation", json!(super::owner::ROLLBACK_CAPTURE)),
+        ("deviceModel", json!("unknown")),
+        ("deadlineTick", json!(300101)),
+        ("checker", Value::Null),
+    ] {
+        let mut altered = owner.clone();
+        altered[key] = changed;
+        pin_owner(&mut request, &altered)?;
+        assert!(super::replay_with_layout(&request, layout).is_err());
+    }
+    for (key, changed) in [
+        ("stdoutBytes", json!(0)),
+        ("arguments", json!(["unrelated", "scalar", "248045"])),
+    ] {
+        let mut altered = owner.clone();
+        altered["arms"][2][key] = changed;
+        pin_owner(&mut request, &altered)?;
+        assert!(super::replay_with_layout(&request, layout).is_err());
+    }
+    pin_owner(&mut request, &owner)?;
 
     let zero = super::path(&request, "loadedZero")?.join(&layout[0].0);
     write(&zero, (-0.0_f32).to_le_bytes())?;

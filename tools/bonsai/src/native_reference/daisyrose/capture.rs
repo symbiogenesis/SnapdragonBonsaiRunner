@@ -14,17 +14,15 @@ use bonsai_cpu_policy::{hardware::SnapdragonFamily, power};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::owner::{JOB_FIELDS, LANES};
+use super::owner::{BUDGET_SECONDS, FORWARD_CAPTURE, JOB_FIELDS, LANES, ROLLBACK_CAPTURE};
 use super::rollback;
 use super::{
     TOKEN, checker, compare_with_layout, configured_scale, decode, directory, integer,
     is_lower_hex, read_match, require, sha256, state_layout, text,
 };
 
-const BUDGET_SECONDS: u64 = 300;
 const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
 const LOG_LIMIT: u64 = 65_536;
-const ROLLBACK_CAPTURE: &str = "daisyrose-rollback-capture";
 
 struct Workload {
     mode: &'static str,
@@ -36,7 +34,7 @@ struct Workload {
 impl Workload {
     fn for_operation(operation: &str) -> Option<Self> {
         match operation {
-            "daisyrose-cpu-capture" => Some(Self {
+            FORWARD_CAPTURE => Some(Self {
                 mode: "forward",
                 description: "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run three fresh one-token F16 CPU forwards, compare absent and loaded-zero state and configured logits, and retain the source, power and teardown receipts under one deadline.",
                 execution_seconds: 55,
@@ -250,6 +248,8 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         ));
     }
     let output = root.join("owner.json");
+    let awake = bonsai_windows_process::SystemAwakeGuard::acquire()
+        .map_err(|error| format!("Inhibit idle sleep during DaisyRose capture: {error}"));
     let mut report = json!({
         "schemaVersion": 1, "status": "running", "fixedWork": workload.description,
         "operation": request.operation,
@@ -260,11 +260,13 @@ pub(in crate::native_reference) fn run(value: Value) -> crate::Result<Value> {
         "captureRunnerRevision": request.capture_runner_revision, "captureToolsSha256": request.capture_tools_sha256,
         "backend": request.backend, "rowWorkers": request.row_workers, "token": TOKEN, "kvCache": "f16",
         "powerBefore": before, "powerAfter": power::unknown_snapshot(), "arms": [],
+        "sleepInhibitionActive": awake.is_ok(),
         "captureExecutionAuthenticated": false, "performanceQualified": false,
         "writerBasisQualified": false, "rollbackQualified": false, "tiledQualified": false,
         "acceleratorQualified": false, "defaultMayChange": false,
     });
     let result = crate::native_qualification::save_report(&output, &report)
+        .and_then(|()| awake.as_ref().map(|_| ()).map_err(Clone::clone))
         .and_then(|()| capture(&request, &clock, &workload, &mut report))
         .and_then(|()| clock.reserve(2).map(|_| ()));
     report["powerAfter"] = crate::host_cpu::power_snapshot();

@@ -121,7 +121,10 @@ for the target device. The evidence directory must be fresh. Capture verifies
 the checker receipt, native ARM64 executable and
 locked artifact bytes, charges each Job and its cleanup to the original
 deadline, and records AC, saver and charge at capture entry, exit and each
-arm's endpoints. An unavailable reading remains unknown. Equal endpoints
+arm's endpoints. The native capture keeps the system awake against Windows
+idle sleep through evidence retention and records `sleepInhibitionActive`.
+Explicit sleep and lid actions remain possible. An unavailable power reading
+remains unknown. Equal endpoints
 leave continuous power stability unknown. `owner.json` binds the checker and all attempted
 arms. Each started arm keeps its supervision receipt. The comparison binds
 all retained replay inputs. Retain both absent and loaded-zero state trees
@@ -171,9 +174,11 @@ To authenticate this replay against an owner capture, also supply the absolute
 Obtain that digest from the capture owner separately from the replay files. Keep
 each arm's `supervision.json` alongside its numerical inputs. Replay matches the
 complete owner comparison, including the checker identity and all consumed file
-digests. It also verifies the three Job receipts against the owner's digests and
-requires completed execution and owned teardown. The result retains the original
-aggregate and arm-level power observations, including explicit unknown values.
+digests. It verifies the original workload allowance and matches each Job receipt
+to the checker evidence argument and retained stdout. It requires completed
+execution and owned teardown in all three Jobs. The result carries the available
+process and Job memory observations and the original aggregate and arm-level
+power observations, including explicit unknown values.
 With no owner receipt fields, replay checks the numerical controls and reports
 `captureExecutionAuthenticated: false`. Keep the original power declaration
 under the [device workload rules](../../docs/validation.md). Scalar and NEON
@@ -233,9 +238,11 @@ continuation. It checks both committed token histories, derives the continuation
 token from the retained pre-cancellation logits and matches verified hashes for
 each complete F16 logical KV, F32 convolution/recurrent and F32 logits payload.
 It binds the four snapshot manifests, checker load events, `rollback.json` and
-the owned Job receipt to the original capture. Keep these files and all their
-replay payloads, the owner receipt and the selected checker and producing build
-receipts. For a failed or interrupted capture, retain the owner and available
+the owned Job receipt to the original capture. Replay verifies the original
+workload allowance and the aggregate and arm-level power observations. Keep
+these files and all their replay payloads, the owner receipt and the selected
+checker and producing build receipts. For a failed or interrupted capture,
+retain the owner and available
 supervisor/checker receipts and the specific diagnostic files needed to explain
 the stopped phase. A successful replay covers configured source-graph rollback
 on the recorded CPU selection. Effective backend attribution, service

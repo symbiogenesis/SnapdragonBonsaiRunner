@@ -2,8 +2,6 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use bonsai_cpu_policy::hardware::SnapdragonFamily;
-
 use super::{
     TOKEN, VOCABULARY, Value, checker, configured_scale, decode, integer, inventory, is_lower_hex,
     json, native, owner, path, read, read_match, read_stdout, require, sha256, state_layout, text,
@@ -123,35 +121,20 @@ fn replay_with_layouts(
         "Invalid DaisyRose rollback owner digest",
     )?;
     let receipt = decode(&read_match(&owner_path, RECEIPT_BYTES, None, Some(hash))?)?;
-    let arm = &receipt["arms"][0];
-    let family = text(&receipt, "deviceModel")?;
+    let arms = receipt["arms"]
+        .as_array()
+        .filter(|arms| arms.len() == 1)
+        .ok_or("DaisyRose rollback owner receipt requires one completed arm")?;
+    let arm = &arms[0];
     require(
-        receipt["schemaVersion"] == 1
-            && receipt["operation"] == "daisyrose-rollback-capture"
-            && receipt["captureExecutionAuthenticated"] == true
-            && receipt["arms"]
-                .as_array()
-                .is_some_and(|arms| arms.len() == 1)
-            && arm["name"] == LANE
-            && [SnapdragonFamily::XElite, SnapdragonFamily::X2EliteExtreme]
-                .iter()
-                .any(|device| device.device_model() == family),
-        "DaisyRose rollback does not match its independently pinned owner capture",
+        arm["name"] == LANE,
+        "Invalid DaisyRose rollback owner arm name",
     )?;
-    let job = owner::verify_job(arm, &root.join("supervision.json"))?;
-    let power_conditions = owner::verify_power(&receipt)?;
     let mut report = compare_with_layouts(request, layouts, || Ok(()))?;
-    require(
-        receipt["status"] == report["status"] && receipt["comparison"] == report,
-        "DaisyRose rollback replay differs from the complete owner comparison",
-    )?;
-    report["ownerExecution"] = json!({
-        "receiptSha256":hash,"deviceModel":family,"startedUtc":receipt["startedUtc"],
-        "ownerWorkSeconds":receipt["ownerWorkSeconds"],"estimatedSeconds":receipt["estimatedSeconds"],
-        "arm":job,
-        "powerBefore":receipt["powerBefore"],"powerAfter":receipt["powerAfter"],
-        "powerConditions":power_conditions,
-    });
+    let mut execution = owner::verify_capture(&receipt, &report, hash, owner::ROLLBACK_CAPTURE)?;
+    execution["armPowerConditions"] = owner::verify_arm_power(&receipt, arms)?;
+    execution["arm"] = owner::verify_job(arm, &root, &report["stdoutSha256"])?;
+    report["ownerExecution"] = execution;
     report["captureExecutionAuthenticated"] = json!(true);
     report["configuredSourceGraphRollbackVerified"] =
         json!(report["status"] == "passed-configured-source-graph-rollback");
