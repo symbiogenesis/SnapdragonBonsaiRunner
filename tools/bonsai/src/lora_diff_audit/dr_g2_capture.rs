@@ -1,5 +1,6 @@
 //! Pure-Rust sleep-inhibited `dr-g2-capture` runner against local `prism-inference-server` instances.
 
+#[cfg(any(windows, test))]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader, Read as _, Write as _};
@@ -29,6 +30,7 @@ use windows::run_capture;
 const MIN_TIME_BUDGET_SECONDS: u64 = 30;
 const MAX_TIME_BUDGET_SECONDS: u64 = 900;
 const CLEANUP_RESERVE_SECONDS: u64 = 30;
+#[cfg(any(windows, test))]
 const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
 const MAX_OWNER_CLOCK_FREQUENCY: u64 = 1_000_000_000_000;
 const SERVER_READY_POLL_MS: u64 = 100;
@@ -140,6 +142,60 @@ struct CandidateAdapterMeta {
     target_count: Option<usize>,
 }
 
+fn validate_owner_clock_config_fields(
+    config: &DrG2CaptureConfig,
+    budget_seconds: u64,
+) -> crate::Result<Option<(u64, u64, u64, u64)>> {
+    match (
+        config.owner_started_tick,
+        &config.owner_started_utc,
+        config.owner_clock_frequency,
+    ) {
+        (None, None, None) => {
+            if config.work_deadline_tick.is_some() {
+                return Err(
+                    "captureConfig.workDeadlineTick requires ownerStartedTick, ownerStartedUtc, and ownerClockFrequency."
+                        .into(),
+                );
+            }
+            Ok(None)
+        }
+        (Some(started_tick), Some(started_utc_raw), Some(frequency)) => {
+            if !(1..=MAX_OWNER_CLOCK_FREQUENCY).contains(&frequency) {
+                return Err(
+                    "captureConfig.ownerClockFrequency must be in 1..=1_000_000_000_000."
+                        .into(),
+                );
+            }
+            let started_utc = crate::native_acceptance_budget::utc_ticks(started_utc_raw)?;
+            let span = budget_seconds
+                .checked_mul(frequency)
+                .ok_or("captureConfig owner deadline overflowed.")?;
+            let unclipped = started_tick
+                .checked_add(span)
+                .ok_or("captureConfig owner deadline overflowed.")?;
+            let deadline_tick = unclipped.min(config.work_deadline_tick.unwrap_or(u64::MAX));
+            if deadline_tick <= started_tick {
+                return Err("captureConfig owner allowance is already expired.".into());
+            }
+            Ok(Some((started_tick, started_utc, frequency, deadline_tick)))
+        }
+        _ => Err(
+            "captureConfig ownerStartedTick, ownerStartedUtc, and ownerClockFrequency must all be supplied together."
+                .into(),
+        ),
+    }
+}
+
+fn validate_owner_clock_config(
+    config: &DrG2CaptureConfig,
+    budget_seconds: u64,
+) -> crate::Result<()> {
+    let _ = validate_owner_clock_config_fields(config, budget_seconds)?;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
 #[derive(Clone, Debug)]
 pub(super) struct OwnerClockBudget {
     started_tick: u64,
@@ -151,58 +207,30 @@ pub(super) struct OwnerClockBudget {
     effective_deadline: Cell<u64>,
 }
 
+#[cfg(any(windows, test))]
 impl OwnerClockBudget {
     pub(super) fn from_config(
         config: &DrG2CaptureConfig,
         budget_seconds: u64,
     ) -> crate::Result<Option<Self>> {
-        match (
-            config.owner_started_tick,
-            &config.owner_started_utc,
-            config.owner_clock_frequency,
-        ) {
-            (None, None, None) => {
-                if config.work_deadline_tick.is_some() {
-                    return Err(
-                        "captureConfig.workDeadlineTick requires ownerStartedTick, ownerStartedUtc, and ownerClockFrequency."
-                            .into(),
-                    );
-                }
-                Ok(None)
-            }
-            (Some(started_tick), Some(started_utc_raw), Some(frequency)) => {
-                if !(1..=MAX_OWNER_CLOCK_FREQUENCY).contains(&frequency) {
-                    return Err(
-                        "captureConfig.ownerClockFrequency must be in 1..=1_000_000_000_000."
-                            .into(),
-                    );
-                }
-                let started_utc = crate::native_acceptance_budget::utc_ticks(started_utc_raw)?;
-                let span = budget_seconds
-                    .checked_mul(frequency)
-                    .ok_or("captureConfig owner deadline overflowed.")?;
-                let unclipped = started_tick
-                    .checked_add(span)
-                    .ok_or("captureConfig owner deadline overflowed.")?;
-                let deadline_tick = unclipped.min(config.work_deadline_tick.unwrap_or(u64::MAX));
-                if deadline_tick <= started_tick {
-                    return Err("captureConfig owner allowance is already expired.".into());
-                }
-                Ok(Some(Self {
-                    started_tick,
-                    started_utc_raw: started_utc_raw.clone(),
-                    started_utc,
-                    frequency,
-                    inherited_deadline_tick: config.work_deadline_tick,
-                    deadline_tick,
-                    effective_deadline: Cell::new(deadline_tick),
-                }))
-            }
-            _ => Err(
-                "captureConfig ownerStartedTick, ownerStartedUtc, and ownerClockFrequency must all be supplied together."
-                    .into(),
-            ),
-        }
+        let Some((started_tick, started_utc, frequency, deadline_tick)) =
+            validate_owner_clock_config_fields(config, budget_seconds)?
+        else {
+            return Ok(None);
+        };
+        let started_utc_raw = config
+            .owner_started_utc
+            .clone()
+            .ok_or("captureConfig ownerStartedUtc is required.")?;
+        Ok(Some(Self {
+            started_tick,
+            started_utc_raw,
+            started_utc,
+            frequency,
+            inherited_deadline_tick: config.work_deadline_tick,
+            deadline_tick,
+            effective_deadline: Cell::new(deadline_tick),
+        }))
     }
 
     pub(super) const fn frequency(&self) -> u64 {
@@ -391,7 +419,7 @@ pub(super) fn validate_capture_request(
             "captureConfig.candidateAdapterSha256 must be a lowercase SHA-256 digest.".into(),
         );
     }
-    let _owner_clock = OwnerClockBudget::from_config(config, budget)?;
+    validate_owner_clock_config(config, budget)?;
     let scale_grid = resolve_scale_grid(config.scale_grid.as_ref())?;
     if !config.selected_scale.is_finite()
         || config.selected_scale <= 0.0
@@ -3889,6 +3917,7 @@ mod tests {
 
         let clock =
             OwnerClockBudget::from_config(&cfg, 900)?.ok_or("Expected OwnerClockBudget.")?;
+        assert_eq!(clock.frequency(), 1_000);
         assert_eq!(clock.receipt_json()["deadlineTick"], 400_000);
 
         // Future monotonic/UTC ticks reject.
