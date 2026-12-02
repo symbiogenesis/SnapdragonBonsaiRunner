@@ -251,7 +251,7 @@ function Get-PushReleaseToolchain([string]$RepositoryRoot) {
     if (-not $match.Success) { throw 'Release bootstrap requires the repository-pinned dated nightly.' }
     "$($match.Groups[1].Value)-aarch64-pc-windows-msvc"
 }
-function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoot,[string]$Commit,[string]$CacheTarget,[long]$BootstrapMilliseconds) {
+function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoot,[string]$Commit,[string]$CacheTarget,[string]$ScratchDirectory,[long]$BootstrapMilliseconds) {
     $maintenanceTool = $env:BONSAI_TOOLS_PATH
     if (-not $maintenanceTool -and $env:LOCALAPPDATA) {
         foreach ($relative in @('SnapdragonBonsai/build/maintenance/aarch64-pc-windows-msvc/release/bonsai-tools.exe','SnapdragonBonsai/build/maintenance/release/bonsai-tools.exe')) {
@@ -268,22 +268,36 @@ function Invoke-PushHelperPreparation([string]$RepositoryRoot,[string]$SourceRoo
         -not (Test-Path -LiteralPath $maintenanceTool -PathType Leaf)) {
         throw 'Push blocked: automatic preparation requires a checked prebuilt bonsai-tools with release-tool support; select it with BONSAI_TOOLS_PATH or install it in the maintenance cache or PATH.'
     }
+    # Reserve 35 seconds for checks and teardown before the 270-second work deadline.
     $timeoutSeconds = [long][Math]::Min(180, [Math]::Floor((235000 - $BootstrapMilliseconds) / 1000))
     if ($timeoutSeconds -lt 1) { throw 'Push blocked: automatic preparation cannot fit in the original push allowance.' }
+    $words = @(
+        $env:BONSAI_PUSH_PWSH_PATH, '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+        (Join-Path $SourceRoot 'tools/ci/check_push_sanity.ps1'), '-Root', $RepositoryRoot,
+        '-TargetDirectory', $CacheTarget, '-Prepare', '-PreparationCommit', $Commit
+    ) | ForEach-Object {
+        if (-not $_ -or $_.Contains('"') -or $_.IndexOfAny([char[]]"`r`n`0") -ge 0) {
+            throw 'Push blocked: unsupported automatic preparation argument.'
+        }
+        '"' + $_.Replace('%', '%%') + '"'
+    }
+    # CMD starts packaged PowerShell normally inside the native Job.
+    $batch = Join-Path $ScratchDirectory 'prepare.cmd'
+    "@echo off`r`nchcp 65001 >nul`r`nset `"ERRORLEVEL=`"`r`n$($words -join ' ') <nul`r`nexit /b %errorlevel%`r`n" | Set-Content -LiteralPath $batch -Encoding utf8NoBOM
+    $request = Join-Path $ScratchDirectory 'prepare.json'
+    # Independently installed maintenance tools expose this stable request.
+    @{
+        operation = 'invoke'
+        filePath = Join-Path $env:SystemRoot 'System32/cmd.exe'
+        arguments = @('/d', '/c', $batch)
+        timeoutSeconds = $timeoutSeconds
+        buildCommand = $false
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $request -Encoding utf8NoBOM
     Write-Host "Automatic preparation has at most $timeoutSeconds seconds within the original push allowance; compiler output follows when it exits."
-    $payload = @{
-        operation = 'prepare-push-helpers'
-        pwshPath = $env:BONSAI_PUSH_PWSH_PATH
-        scriptPath = (Join-Path $SourceRoot 'tools/ci/check_push_sanity.ps1')
-        root = $RepositoryRoot
-        targetDirectory = $CacheTarget
-        commit = $Commit
-        bootstrapMilliseconds = $BootstrapMilliseconds
-    } | ConvertTo-Json -Depth 4 -Compress
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $PSNativeCommandUseErrorActionPreference = $false
     try {
-        $rawResult = $payload | & $maintenanceTool release-tool --request -
+        $rawResult = & $maintenanceTool release-tool --request $request
         $prepExit = $LASTEXITCODE
     } finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
@@ -379,7 +393,7 @@ try {
         }
     }
     # A valid checker needs only committed checking policy. Automatic preparation
-    # also needs its launch scripts. Its supervised child extracts the full tree.
+    # also needs the committed preparation adapter. Its child extracts the full tree.
     $archive = Join-Path $scratch 'policy.zip'
     $policy = Join-Path $scratch 'source'
     $archiveArguments = @('-C', $Root, 'archive', '--format=zip', '-0', "--output=$archive", $head)
@@ -413,7 +427,7 @@ try {
     if ($Prepare -or $recover) {
         if ($prepareForPush) {
             try {
-                Invoke-PushHelperPreparation -RepositoryRoot $Root -SourceRoot $policy -Commit $head -CacheTarget $target -BootstrapMilliseconds ([long]$started.ElapsedMilliseconds)
+                Invoke-PushHelperPreparation -RepositoryRoot $Root -SourceRoot $policy -Commit $head -CacheTarget $target -ScratchDirectory $scratch -BootstrapMilliseconds ([long]$started.ElapsedMilliseconds)
                 if (-not (Test-PushHelperReceipt $recoveryReceiptPath $recoveryTool $recoveryId) -or
                     -not (Test-PushHelperReceipt $receiptPath $tool $sourceId $sourceTreeId)) {
                     throw 'Push blocked: automatic preparation did not produce verified helpers for the original committed source.'

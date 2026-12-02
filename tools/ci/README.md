@@ -1000,8 +1000,8 @@ work.
 
 Pushes with a valid checker resolve its ordered input identities in one Git command
 and extract only the committed checking-policy scripts and their support.
-Full automatic preparation also extracts its two launch scripts and passes the
-captured commit to the supervised preparation process. The complete source
+Full automatic preparation also extracts the committed preparation adapter and
+passes the captured commit to the supervised process. The complete source
 archive is extracted once in that process. Bootstrap ZIPs use storage mode.
 Preparation and checker-only recovery synchronize the committed source
 under `<target>-source` (coordinated via an exclusive `.bonsai-source.lock` file lock)
@@ -1073,8 +1073,8 @@ hook automatically prepares them through an independently trusted prebuilt
 `aarch64-pc-windows-msvc/release/bonsai-tools.exe` or `release/bonsai-tools.exe`
 under `%LOCALAPPDATA%\SnapdragonBonsai\build\maintenance`, then `bonsai-tools.exe` on
 PATH. This maintenance executable is a provisioning
-prerequisite with the required `release-tool` capability; it is not required to
-match current `HEAD` source. An unavailable or unsupported maintenance executable
+prerequisite with the existing `release-tool invoke` capability and can come from
+an earlier source revision. An unavailable or unsupported maintenance executable
 fails closed; automatic bootstrap compilation is not attempted.
 
 Explicit preparation remains available. It builds both `bonsai-ci.exe` and

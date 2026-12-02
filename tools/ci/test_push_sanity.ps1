@@ -90,7 +90,7 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
         $repository = $template.Repo
         $head = $template.Head
         $identities = $template.Identities
-        $target = if ($CheckerState -ceq 'absent-target') { Join-Path $scratch 'absent/cache/target' } else { Join-Path $scratch 'target' }
+        $target = if ($CheckerState -ceq 'absent-target') { Join-Path $scratch 'absent/cache %fixture%/target' } else { Join-Path $scratch 'target' }
         $checker = Join-Path $target 'aarch64-pc-windows-msvc/debug/bonsai-ci.exe'
         $recovery = Join-Path $target 'aarch64-pc-windows-msvc/debug/bonsai-push-recovery.exe'
         if ($CheckerState -cne 'absent-target') {
@@ -140,7 +140,26 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
             Invoke-RedirectedStdin "refs/heads/main $head refs/heads/main $head`n" {
                 $PSNativeCommandUseErrorActionPreference = $true
                 $global:BonsaiPushRecoveryArchiveCalls = 0
-                $global:BonsaiPushPreparationState = $PreparationState
+                $global:BonsaiPushPreparationRequests = 0
+                function Set-Content([string]$LiteralPath, [string]$Encoding) {
+                    $input | Microsoft.PowerShell.Management\Set-Content -LiteralPath $LiteralPath -Encoding $Encoding
+                    if ([IO.Path]::GetFileName($LiteralPath) -cne 'prepare.json') { return }
+                    $global:BonsaiPushPreparationRequests++
+                    $request = Get-Content -LiteralPath $LiteralPath -Raw | ConvertFrom-Json
+                    $prepScratch = Split-Path $LiteralPath -Parent
+                    $batch = Join-Path $prepScratch 'prepare.cmd'
+                    Assert-CiEqual $request.operation 'invoke'
+                    Assert-CiEqual $request.filePath (Join-Path $env:SystemRoot 'System32/cmd.exe')
+                    Assert-CiEqual $request.arguments @('/d', '/c', $batch)
+                    Assert-CiEqual $request.buildCommand $false
+                    Assert-CiEqual $request.timeoutSeconds 180
+                    $archivedAdapter = Join-Path $prepScratch 'source/tools/ci/check_push_sanity.ps1'
+                    Assert-CiEqual ([IO.File]::ReadAllText($archivedAdapter)) 'Committed preparation adapter.'
+                    $escapedTarget = $target.Replace('%', '%%')
+                    $command = (Get-Content -LiteralPath $batch)[3]
+                    Assert-Ci ($command.Contains('"-NonInteractive" "-File" "' + $archivedAdapter.Replace('%', '%%') + '"')) 'Preparation did not launch the committed adapter.'
+                    Assert-Ci ($command.EndsWith('"-Root" "' + $repository.Replace('%', '%%') + '" "-TargetDirectory" "' + $escapedTarget + '" "-Prepare" "-PreparationCommit" "' + $head + '" <nul')) 'Preparation did not pass the original root, target and commit with redirected input.'
+                }
                 function git {
                     & $gitPath @args
                     if ($LASTEXITCODE) { throw 'Fixture Git command failed.' }
@@ -177,6 +196,7 @@ function Invoke-PushRecoveryFixture([string]$CheckerState, [string]$RecoveryStat
                 if ($RecoveryState -cne 'valid') {
                     Assert-CiEqual $global:BonsaiPushRecoveryArchiveCalls 1
                     if ($PreparationState -ceq 'handoff') {
+                        Assert-CiEqual $global:BonsaiPushPreparationRequests 1
                         Assert-Ci ($failure.Contains('native automatic preparation failed')) $failure
                     } elseif ($PreparationState -ceq 'invalid-output') {
                         Assert-Ci ($failure.Contains('prebuilt bonsai-tools')) $failure
