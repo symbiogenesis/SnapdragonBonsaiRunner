@@ -51,7 +51,7 @@ fn coalesce_delay(
     if !source[tail_start..].contains("\n\n") {
         return Some(window - elapsed);
     }
-    (elapsed < STREAM_COALESCE_MIN_WINDOW).then_some(STREAM_COALESCE_MIN_WINDOW - elapsed)
+    (elapsed < STREAM_COALESCE_MIN_WINDOW).then(|| STREAM_COALESCE_MIN_WINDOW - elapsed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -974,16 +974,18 @@ mod tests {
             ),
             Some(Duration::from_millis(30))
         );
-        assert_eq!(
-            coalesce_delay(
-                true,
-                Some(start),
-                start + Duration::from_millis(80),
-                STREAM_COALESCE_MEDIUM_BYTES,
-                &medium_break,
-            ),
-            None
-        );
+        for elapsed_ms in [80, 81, 159] {
+            assert_eq!(
+                coalesce_delay(
+                    true,
+                    Some(start),
+                    start + Duration::from_millis(elapsed_ms),
+                    STREAM_COALESCE_MEDIUM_BYTES,
+                    &medium_break,
+                ),
+                None
+            );
+        }
 
         let large_plain = "界".repeat(STREAM_COALESCE_LARGE_BYTES / 3 + 1);
         assert_eq!(
