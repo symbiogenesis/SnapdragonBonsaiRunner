@@ -289,8 +289,11 @@ pub fn log_softmax_f64(logits: &[f64]) -> Result<Vec<f64>> {
     if !sum_exp.is_finite() || sum_exp <= 0.0 {
         return Err("log_softmax normalizer must be positive and finite".to_owned());
     }
-    let log_z = max_logit + sum_exp.ln();
-    Ok(logits.iter().map(|&value| value - log_z).collect())
+    let shifted_log_z = sum_exp.ln();
+    Ok(logits
+        .iter()
+        .map(|&value| (value - max_logit) - shifted_log_z)
+        .collect())
 }
 
 /// Forward KL divergence `KL(teacher || student)` computed in `f64` from raw logits.
@@ -1468,6 +1471,17 @@ pub fn deepconf_weighted_vote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_softmax_preserves_large_uniform_logit_normalization() -> Result<()> {
+        let large = f64::from(f32::MAX);
+        for row in [[large, large], [-large, -large]] {
+            assert_eq!(log_softmax_f64(&row)?, vec![-std::f64::consts::LN_2; 2]);
+            let expected_kl = 1.0_f64.cosh().ln();
+            assert!((kl_divergence_from_logits(&row, &[0.0, 2.0])? - expected_kl).abs() <= 1e-12);
+        }
+        Ok(())
+    }
 
     #[test]
     fn kl_divergence_and_softmax_fisher_handle_identical_shifted_and_peaked_logits() -> Result<()> {
