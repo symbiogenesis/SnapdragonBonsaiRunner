@@ -231,7 +231,7 @@ fn validate(manifest: &Manifest) -> crate::Result<u64> {
 }
 
 struct ManifestGuard {
-    _file: VerifiedFile,
+    _file: File,
     _directories: BTreeMap<PathBuf, File>,
 }
 
@@ -245,24 +245,23 @@ fn read_manifest(
     let mut directories = BTreeMap::new();
     hold_directories(directory, &mut directories)?;
     let path = directory.join(MANIFEST);
-    let input = open_locked_file(&path).map_err(safe_error)?;
-    let bytes = crate::bounded_input::read(input, MANIFEST_LIMIT).map_err(|error| match error {
-        crate::bounded_input::Error::Bound => {
-            "Evidence manifest differs from its independently retained identity.".into()
-        }
-        crate::bounded_input::Error::Io(error) => safe_error(error),
-    })?;
-    let length = u64::try_from(bytes.len()).map_err(|_| "Evidence manifest length overflow.")?;
+    let mut input = open_locked_file(&path).map_err(safe_error)?;
+    let bytes =
+        crate::bounded_input::read(&mut input, MANIFEST_LIMIT).map_err(|error| match error {
+            crate::bounded_input::Error::Bound => {
+                "Evidence manifest differs from its independently retained identity.".into()
+            }
+            crate::bounded_input::Error::Io(error) => safe_error(error),
+        })?;
     if sha256(&bytes) != digest {
         return Err("Evidence manifest differs from its independently retained identity.".into());
     }
-    let guard = VerifiedFile::verify(&path, length, digest).map_err(safe_error)?;
     let manifest = serde_json::from_slice(&bytes).map_err(|_| "Invalid evidence manifest.")?;
     Ok((
         bytes,
         manifest,
         ManifestGuard {
-            _file: guard,
+            _file: input,
             _directories: directories,
         },
     ))
@@ -679,7 +678,17 @@ mod tests {
     fn evidence_archive_rejects_changed_missing_extra_and_unanchored_bytes() -> crate::Result<()> {
         let root = crate::bounded_input::ScratchDir::new("Bonsai-Evidence")?;
         let report = seal(root.path())?;
-        let request = json!({"operation":"verify","directory":root.join("archive"),"manifestSha256":report["manifestSha256"]});
+        let archive = root.join("archive");
+        let digest = report["manifestSha256"]
+            .as_str()
+            .ok_or("Missing manifest digest.")?;
+        let request = json!({"operation":"verify","directory":archive,"manifestSha256":digest});
+        let manifest = archive.join(MANIFEST);
+        let (mut bytes, _manifest, guard) = read_manifest(&archive, digest)?;
+        assert!(fs::write(&manifest, &bytes).is_err());
+        assert!(fs::rename(&manifest, archive.join("rename.json")).is_err());
+        assert!(fs::rename(&archive, root.join("renamed-archive")).is_err());
+        drop(guard);
         let path = root.join("archive/observations/no-go.json");
         fs::write(&path, b"{\"passed\":true }\r\n").map_err(|error| error.to_string())?;
         assert!(run(request.clone()).is_err());
@@ -691,8 +700,6 @@ mod tests {
         assert!(run(request.clone()).is_err());
         fs::write(root.join("archive/empty.log"), []).map_err(|error| error.to_string())?;
         assert!(run(json!({"operation":"verify","directory":root.join("archive"),"manifestSha256":"0".repeat(64)})).is_err());
-        let manifest = root.join("archive").join(MANIFEST);
-        let mut bytes = fs::read(&manifest).map_err(|error| error.to_string())?;
         bytes.push(b' ');
         fs::write(manifest, bytes).map_err(|error| error.to_string())?;
         assert!(run(request).is_err());
