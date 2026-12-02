@@ -75,6 +75,38 @@ impl SnapdragonFamily {
         }
     }
 
+    /// Extract a reviewed SKU spelling from a Windows processor-name observation.
+    ///
+    /// Recognizes the scoped `X1E-78-100`, `X2E-94-100` and `X2E-96-100` labels in
+    /// compact or dashed form. A missing, ambiguous or opposing SKU stays
+    /// unknown. This is a registry label, with no independent SKU verification.
+    #[must_use]
+    pub fn observed_processor_sku(name: &str) -> Option<&'static str> {
+        let family = Self::from_processor_name(name)?;
+        let mut candidates = name
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+            .map(|word| word.trim_matches('-'))
+            .filter(|word| {
+                word.get(..3).is_some_and(|prefix| {
+                    (prefix.eq_ignore_ascii_case("x1e") || prefix.eq_ignore_ascii_case("x2e"))
+                        && word
+                            .as_bytes()
+                            .get(3)
+                            .is_some_and(|byte| *byte == b'-' || byte.is_ascii_digit())
+                })
+            });
+        let sku = candidates.next()?.to_ascii_uppercase();
+        if candidates.next().is_some() {
+            return None;
+        }
+        match (family, sku.as_str()) {
+            (Self::XElite, "X1E78100" | "X1E-78-100") => Some("X1E-78-100"),
+            (Self::X2EliteExtreme, "X2E94100" | "X2E-94-100") => Some("X2E-94-100"),
+            (Self::X2EliteExtreme, "X2E96100" | "X2E-96-100") => Some("X2E-96-100"),
+            _ => None,
+        }
+    }
+
     /// Conservative default `(decode, prefill)` CPU thread budget for this family.
     ///
     /// Snapdragon X Elite uses `8` decode threads across two Oryon clusters to avoid

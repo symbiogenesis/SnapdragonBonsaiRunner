@@ -55,6 +55,13 @@ execution or deployment trust; emulated-process ISA cannot qualify a native runt
 CIM facts; the native Doctor labels its current
 registry/CPU-set sources explicitly.
 
+Doctor's `SnapdragonSkuObservation` normalizes an explicit processor registry
+label for X1E-78-100, X2E-94-100 or X2E-96-100. It accepts compact and dashed
+spellings when exactly one SKU agrees with the observed target family. Missing,
+unsupported or conflicting labels yield `status: unknown` and `sku: null`.
+`independently_verified` is always false. Independent silicon identification and
+backend readiness remain separate qualification inputs.
+
 | Observation | Contract |
 | --- | --- |
 | CPU sets | Group-relative topology, raw efficiency/scheduling classes and current-process allocation/parking; static topology/live availability remain separate |

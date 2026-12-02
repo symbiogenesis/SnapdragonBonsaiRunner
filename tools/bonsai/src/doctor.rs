@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bonsai_artifacts::validate_external_path;
+use bonsai_cpu_policy::hardware::SnapdragonFamily;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -280,6 +281,23 @@ fn capabilities(cpu: &Value, memory: &Value, device_inventory: &Value) -> crate:
     Ok(projected)
 }
 
+fn snapdragon_sku_observation(cpu: &Value) -> Value {
+    let host = &cpu["host_identity"];
+    let sku = if host["status"] == "observed" {
+        host["processor_name"]
+            .as_str()
+            .and_then(SnapdragonFamily::observed_processor_sku)
+    } else {
+        None
+    };
+    json!({
+        "status": if sku.is_some() { "observed" } else { "unknown" },
+        "source": "NativeCpuObservations.host_identity.processor_name",
+        "sku": sku,
+        "independently_verified": false
+    })
+}
+
 /// Collect native CPU/memory observations and bounded tool versions without setup.
 ///
 /// `nativeGraphics` explicitly requests the separately owned Vulkan/OpenCL probes.
@@ -316,6 +334,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
     let device_inventory =
         json!({"Display": devices("Display"), "ComputeAccelerator": devices("ComputeAccelerator")});
     let capabilities = capabilities(&cpu, &memory, &device_inventory)?;
+    let snapdragon_sku = snapdragon_sku_observation(&cpu);
     let identity = crate::host_capabilities::run(
         &json!({"operation": "identity", "capabilities": capabilities}),
     )?;
@@ -365,6 +384,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
             "IsNativeProcess": capabilities["process"]["is_native"], "Implementation": "native Rust"},
         "Processors": capabilities["cpu"]["identities"], "Graphics": capabilities["gpu"]["devices"],
         "NativeCpuObservations": cpu, "NativeGpuObservations": gpu, "NativeOpenClObservations": opencl,
+        "SnapdragonSkuObservation": snapdragon_sku,
         "Memory": memory, "Computer": computer(), "NativeDeviceObservations": device_inventory,
         "CpuCompatibilityIdentity": identity, "Tools": tools,
         "Storage": {"Selected": request.data_path.is_some(), "Path": request.data_path, "AvailableBytes": available_disk},
@@ -379,6 +399,23 @@ pub fn run(value: Value) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_sku_label_requires_an_observed_registry_identity() {
+        let mut cpu = json!({"host_identity": {
+            "status": "observed", "processor_name": "Snapdragon X2 Elite Extreme - X2E94100"
+        }});
+        let result = snapdragon_sku_observation(&cpu);
+        assert_eq!(result["status"], "observed");
+        assert_eq!(result["sku"], "X2E-94-100");
+        assert_eq!(result["independently_verified"], false);
+
+        cpu["host_identity"]["status"] = json!("unknown");
+        let result = snapdragon_sku_observation(&cpu);
+        assert_eq!(result["status"], "unknown");
+        assert!(result["sku"].is_null());
+        assert_eq!(result["independently_verified"], false);
+    }
 
     #[test]
     fn native_driver_dates_reject_invalid_calendar_values_and_keep_utc_transport_form() {

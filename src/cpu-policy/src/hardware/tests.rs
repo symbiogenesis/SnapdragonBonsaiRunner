@@ -92,6 +92,39 @@ fn snapdragon_evidence_preserves_x2_extreme_and_rejects_family_relabeling() {
     );
 }
 
+#[test]
+fn snapdragon_processor_sku_requires_one_scoped_family_match() {
+    for (name, sku) in [
+        ("Snapdragon(R) X Elite - X1E78100", "X1E-78-100"),
+        ("Qualcomm Snapdragon X Elite - x1e-78-100", "X1E-78-100"),
+        ("Snapdragon X2 Elite Extreme - X2E94100", "X2E-94-100"),
+        (
+            "Qualcomm(R) Snapdragon(R) X2 Elite(TM) Extreme - X2E-96-100 - Oryon(TM) CPU",
+            "X2E-96-100",
+        ),
+    ] {
+        assert_eq!(SnapdragonFamily::observed_processor_sku(name), Some(sku));
+    }
+    for name in [
+        "Snapdragon X Elite",
+        "Snapdragon X2 Elite Extreme",
+        "Snapdragon X Elite - X2E-94-100",
+        "Snapdragon X2 Elite - X2E-94-100",
+        "Snapdragon X2 Elite Extreme - X2E-88-100",
+        "Snapdragon X2 Elite Extreme - X2E-96-100 / X2E-94-100",
+        "Snapdragon X2 Elite Extreme - X2E-94-100 / X2E-99-100",
+        "Snapdragon X2 Elite Extreme - X2E-94-100-extra",
+        "Snapdragon X2 Elite Extreme - X2E-94-100\n",
+        "X2E-94-100",
+    ] {
+        assert_eq!(
+            SnapdragonFamily::observed_processor_sku(name),
+            None,
+            "{name}"
+        );
+    }
+}
+
 fn key() -> Value {
     json!({
         "schema_version": 1,
