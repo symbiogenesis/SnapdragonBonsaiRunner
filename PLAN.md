@@ -323,6 +323,9 @@ commands and evidence required to close them.
   Cover projector suppression with suffix speculation and text-only profiles,
   composer loading state, draft staging during model preparation and encrypted
   attachment persistence.
+  Use repeatable PQ2 visual-reasoning misses with the required details still
+  visible in Runner's normalized images to decide whether `DR-Alt` is warranted.
+  [ZwZ2 baseline procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] Qualify full selected context/output, long histories, speech, offline
   restart, memory pressure and recovery. Independently exercise requested
   `bounded_history` and `stalled_consumer` workloads under the acceptance contract.
@@ -969,6 +972,14 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   before runtime work. The [high-rank extraction](docs/evidence/daisyrose-task-vector-audit.md)
   and [Swifting transfer](docs/evidence/bonsai-2-5-x2-vet.md#swifting-bonsai-25-exploration-no-go)
   trials remain closed.
+  Advance the ZwZ2 Qwen3.8 vision donor after a measured gap in the PQ2 image
+  baseline. Confirm the raw donor's license and exact upstream revision, then
+  check whether compatible language-model targets can carry the visual gain.
+  Compare the standalone candidate against plain PQ2 and the locked DaisyRose
+  profile on matched held-out images. Require visual
+  improvement, text nonregression and bit-exact zero-scale behavior before
+  testing composition with DaisyRose.
+  [ZwZ2 donor procedure](docs/daisyrose-composition.md#zwz2-vision-donor-screen)
 - [ ] **NQ-1 — Qualify opt-in NariQ trellis on native CPU.** Bind each locked
   `2.0bpw`, `2.5bpw` and `3.0bpw` representation, compatible adapter state
   and cache. Verify text-only admission and unsupported-placement rejection.

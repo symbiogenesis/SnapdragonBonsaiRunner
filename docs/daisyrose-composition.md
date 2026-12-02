@@ -411,6 +411,78 @@ match `MultiRankAdapter` without retraining Swift's ternary base:
   anti-overthinking edit; fit residual adapters against Swift's own rollouts (`OnQ`/`Recover-LoRA`)
   or project updates orthogonal to Swift's anti-overthinking subspace.
 
+### ZwZ2 vision donor screen
+
+ZwZ2-27B-Qwen3.8 is a conditional `DR-Alt` donor for connecting evidence across
+regions of one image. The research benchmarks used the older Qwen3.6-based 27B
+model. The Qwen3.8 checkpoint uses the same training recipe. Local exact-model
+inference, quality and low-rank transfer remain unmeasured.
+[Paper](https://arxiv.org/abs/2610.37037) ·
+[Pinned Qwen3.8 checkpoint](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0)
+
+1. **Establish the PQ2 image baseline.** During the planned X1/X2 projector
+   qualification, use plain PQ2 with the locked projector and Runner's normal
+   image path. Freeze representative screenshots, charts, and diagrams where
+   answering requires comparing or combining details from distinct regions.
+   Verify that the expected evidence is still visible in the normalized PNG
+   (longest edge at most 1,280 px). Record the expected answer, supporting
+   regions, exact prompt and image digests, and repeatable misses. Use those
+   misses to choose the task and keep the cases separate from the final
+   held-out set. [Projector qualification](../PLAN.md#actual-model-acceptance) ·
+   [Image normalization](ui-architecture.md#speech-input-and-output)
+2. **Resolve donor provenance before extraction.** The pinned raw checkpoint
+   names `Qwen/Qwen3.8-27B` as its base without an immutable upstream revision.
+   Its README refers to the accompanying weights license, and the pinned raw
+   tree lacks a license file and explicit license metadata. Confirm the raw
+   weight terms and exact upstream identity. The official Apache-2.0 GGUF
+   release lists the complete Q4 language model and matching Q4 projector at
+   about 17 GB combined. Use it as a separate reference if the planned
+   workload warrants it. [Raw donor files](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8/tree/9bc0f2dd8b14ed19f3192dd841b5e4306db8d8c0) ·
+   [Official GGUF release](https://huggingface.co/inclusionAI/ZwZ2-27B-Qwen3.8-GGUF/tree/b4ecd78c5feb90cb26cb3d70f09f9e9bc5ac2dc5)
+3. **Measure transfer into the PQ2 writer basis.** Begin with immutable indexes
+   and tensor headers. Compared with the Qwen revision used for DaisyRose,
+   the ZwZ2 index shares 1,184 names, including 333 visual names, and omits
+   15 MTP names. Verify shape, dtype, tokenizer semantics, and the exact writer
+   mapping. Inspect vision encoder and projector deltas separately. Probe
+   coherent low-rank signal in the allowed language writers before exporting
+   F16 factors against the authenticated upstream checkpoint. Start with
+   `ffn_down` and full-attention `attn_output` in the PQ2 Hadamard basis.
+   Keep the locked Bonsai projector in the candidate capture. This envelope
+   leaves all 64 fused Hexagon FFN chains eligible and targets language-model
+   weights. Advance the candidate only if these targets carry a coherent signal.
+   [Comparison checkpoint](https://huggingface.co/Qwen/Qwen3.8-27B/tree/37561816e66b5b9153b1b64c10968c18c1e6f4a0) ·
+   [Target envelopes](#staged-npu-friendly-target-envelopes)
+4. **Blind the held-out comparison.** Compare plain PQ2 plus the locked
+   projector with DaisyRose and with the standalone candidate using the same
+   image bytes, prompts, runtime, placement, sampling and completion caps.
+   In `dr-g2-capture`, supply `mmprojPath`, `multimodalPrompts`, and
+   `visionPrimary: true`. Each image case carries `promptId`, `category`,
+   `promptText`, `imagePath`,
+   `imageSha256`, and optional `maxCompletionTokens`. Give the reviewer the
+   exact hash-matched PNG and the frozen answer rubric with the blinded
+   packet. Score complete answers for correctness and visual grounding.
+   Require a higher held-out visual score than both baselines while preserving
+   visual grounding. Require text capability and creative quality at least as
+   strong as plain PQ2, and equal absent and loaded-zero response digests. The
+   vision-primary scorer requires a higher visual median and text nonregression
+   against plain PQ2. Compare the blinded visual scores to DaisyRose on those
+   same cases. Establish bit-exact zero-scale logits and rollback state in
+   `DR-C1`.
+   [Capture and review inputs](../tools/bonsai/README.md#packaged-use) ·
+   [Shared gates](#shared-acceptance-gates-dr-g2-dr-c1-dr-c2)
+5. **Qualify resources and composition.** Predeclare one fixed workload, a
+   conservative estimate and a single aggregate allowance covering intake,
+   load, all comparison arms, cleanup and retention. The owner-device default
+   is five minutes, with a justified dedicated allowance up to fifteen minutes.
+   Record wall time, latency, peak memory, and AC status before and after the
+   workload and each arm, with battery charge and saver when observable.
+   Qualify performance only under matched known power. Preserve the selected
+   PNGs and integrity records needed for independent review. After a standalone
+   visual win, compare a bounded composition with DaisyRose alone and with the
+   standalone vision candidate. Require that the combination preserves the
+   demonstrated text and image gains, zero-scale behavior and the NPU-friendly
+   writer envelope before serving integration. [Validation and retention](validation.md#evidence-retention)
+
 ## GGUF multi-rank adapter contract
 
 To remain compatible with both `--publisher-engine` (`llama.cpp`) and future
