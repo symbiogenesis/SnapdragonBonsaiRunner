@@ -2126,18 +2126,16 @@ pub fn conv1d_f32_fma_multi_16oc_strided(
     }
 
     if stride == 1 && in_c <= STRIDED_IC_TILE && ic_panel_stride(in_c) == in_c {
-        let w_k_stride = in_c * 16;
         let max_f = STRIDED_F_PANEL.min(frames);
         for f_start in (0..frames).step_by(max_f) {
             let f_len = (frames - f_start).min(max_f);
-            for k in 0..kernel {
-                let ext_k = &ext[(f_start + k * dilation) * in_c..];
-                let w_k_off = k * w_k_stride;
-                for b in 0..oc_blocks {
-                    let w_sub = &w_blocks[b * w_blk_stride + w_k_off..][..w_k_stride];
-                    let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_start..][..f_len];
-                    gemm_f32_fma_16oc_strided_pass(w_sub, ext_k, in_c, in_c, acc_sub);
-                }
+            let ext_sub = &ext[f_start * in_c..];
+            for b in 0..oc_blocks {
+                let w_blk = &w_blocks[b * w_blk_stride..b * w_blk_stride + expected_w];
+                let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_start..][..f_len];
+                conv1d_f32_fma_16oc_strided_pass(
+                    w_blk, ext_sub, in_c, kernel, 1, dilation, acc_sub,
+                );
             }
         }
         return;
