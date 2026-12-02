@@ -183,9 +183,11 @@ and SHA-256 independently. Pins and manifests do not authorize downloads or CI.
 The command checks original archive length/digest before parsing the same open
 file. On Windows it denies archive writers and rename/delete until completion.
 
-The output records every regular member, including optional backends, build
-inputs, generators, binary fixtures and notices, by root-relative path, byte
-length and SHA-256. It preserves the original archive/source/pin identities.
+Each directory must have one exact spelling throughout the ZIP, including
+parents without an explicit directory entry. The output records every regular
+member, including optional backends, build inputs, generators, binary fixtures
+and notices, by root-relative path, byte length and SHA-256. It preserves the
+original archive/source/pin identities.
 Missing submodule contents remain outside that archive and require their own
 pinned inventory. A source archive inventory cannot establish a selected
 compiled/preprocessed/generated-input or linked-library closure.
