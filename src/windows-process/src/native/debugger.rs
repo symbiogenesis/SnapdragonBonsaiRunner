@@ -255,18 +255,24 @@ fn write_dump(
     // SAFETY: The current debug event has stopped this exact live thread.
     let thread =
         owned(unsafe { OpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, thread_id) })?;
-    let mut context = CONTEXT {
+    // The Windows SDK requires 16-byte alignment for ARM64_NT_CONTEXT.
+    // The windows-sys CONTEXT binding does not carry that alignment.
+    #[repr(C, align(16))]
+    struct AlignedContext(CONTEXT);
+
+    let mut context = AlignedContext(CONTEXT {
         ContextFlags: CONTEXT_FULL_ARM64,
         ..CONTEXT::default()
-    };
-    // SAFETY: The retained suspended thread is in the ARM64 debuggee and the
-    // requested context fits the aligned stack destination.
-    check_win32_bool(unsafe { GetThreadContext(thread.as_raw_handle(), &raw mut context) })?;
+    });
+    let context = &raw mut context.0;
+    // SAFETY: The retained ARM64 thread is suspended at its debug event,
+    // and the destination has the SDK's required alignment.
+    check_win32_bool(unsafe { GetThreadContext(thread.as_raw_handle(), context) })?;
     // The record is local. Do not follow any nested addresses in target memory.
     exception.ExceptionRecord = null_mut();
     let mut pointers = EXCEPTION_POINTERS {
         ExceptionRecord: &raw mut exception,
-        ContextRecord: &raw mut context,
+        ContextRecord: context,
     };
     let information = MINIDUMP_EXCEPTION_INFORMATION {
         ThreadId: thread_id,
