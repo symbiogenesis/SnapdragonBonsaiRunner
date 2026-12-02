@@ -30,6 +30,7 @@ const STAGE2_Q: f64 = 0.500_327_037_323_877_3;
 const TRUE_PEAK_HALF_TAPS: usize = 6;
 const TRUE_PEAK_PHASE_TAPS: usize = TRUE_PEAK_HALF_TAPS * 2;
 const TRUE_PEAK_KAISER_BETA: f64 = 7.0;
+const PCM16_STEP: f64 = 1.0 / 32_768.0;
 
 /// Loudness, loudness-range, and peak measurements over a finite mono audio buffer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +60,7 @@ pub struct LoudnessMatchedListeningWav {
     pub wav_bytes: Vec<u8>,
     /// Exact gain in dB applied to produce `wav_bytes`.
     pub applied_gain_db: f64,
-    /// `true` when `target_lufs - integrated_lufs` was reduced to respect `true_peak_ceiling_dbtp`.
+    /// `true` when the requested gain was reduced to fit the true-peak ceiling or PCM16 range.
     pub true_peak_clamped: bool,
 }
 
@@ -740,7 +741,8 @@ pub fn measure_loudness_mono_pcm16_wav(
 /// Builds a separate, attested canonical mono PCM16 listening WAV matched to
 /// `target_lufs` while clamping gain so 4x true peak never exceeds `true_peak_ceiling_dbtp`.
 ///
-/// The original `samples` buffer is borrowed immutably and never modified.
+/// The gain leaves headroom for PCM16 rounding without clipping individual samples.
+/// A ceiling below the rounding headroom yields a silent listening copy.
 ///
 /// # Errors
 /// Returns [`LoudnessError::InvalidTargetLufs`] or [`LoudnessError::InvalidTruePeakCeiling`]
@@ -767,14 +769,23 @@ pub fn build_loudness_matched_listening_wav(
     let true_peak_dbtp = observation
         .true_peak_dbtp
         .ok_or(LoudnessError::BelowLoudnessGate)?;
+    let sample_peak_dbfs = observation
+        .sample_peak_dbfs
+        .ok_or(LoudnessError::BelowLoudnessGate)?;
 
     let desired_gain_db = target_lufs - integrated_lufs;
-    let max_safe_gain_db = true_peak_ceiling_dbtp - true_peak_dbtp;
-    let (applied_gain_db, true_peak_clamped) = if desired_gain_db > max_safe_gain_db {
-        (max_safe_gain_db, true)
-    } else {
-        (desired_gain_db, false)
-    };
+    let ceiling_linear = 10.0_f64.powf(true_peak_ceiling_dbtp / 20.0).min(f64::MAX);
+    // PCM16 encoding scales by 32767 and decoding by 1/32768. One code bounds
+    // the rounding error relative to that attenuated signal. The FIR phase
+    // L1 norm bounds how far interpolation can amplify the error.
+    let rounding_headroom = PCM16_STEP * true_peak_kernel().l1_bound;
+    let max_safe_gain_db = amplitude_to_db(ceiling_linear - rounding_headroom).map_or_else(
+        // With no room for the error bound, stay below half a PCM16 code.
+        || 20.0 * (PCM16_STEP / 4.0).log10() - sample_peak_dbfs,
+        |guarded_ceiling| (guarded_ceiling - true_peak_dbtp).min(-sample_peak_dbfs),
+    );
+    let applied_gain_db = desired_gain_db.min(max_safe_gain_db);
+    let true_peak_clamped = applied_gain_db < desired_gain_db;
     if !applied_gain_db.is_finite() {
         return Err(LoudnessError::InvalidTruePeakCeiling);
     }
@@ -1090,10 +1101,7 @@ mod tests {
             .observation
             .true_peak_dbtp
             .ok_or(LoudnessError::BelowLoudnessGate)?;
-        assert!(
-            (input_tp + listening.applied_gain_db - (-1.0)).abs() <= 1.0e-9,
-            "clamped gain must land exactly on true-peak ceiling"
-        );
+        assert!((-1.01..-1.0).contains(&(input_tp + listening.applied_gain_db)));
 
         let output_obs = measure_loudness_mono_pcm16_wav(
             &listening.wav_bytes,
@@ -1104,7 +1112,7 @@ mod tests {
             .true_peak_dbtp
             .ok_or(LoudnessError::BelowLoudnessGate)?;
         assert!(
-            out_tp <= -0.95,
+            out_tp <= -1.0,
             "decoded listening WAV true peak {out_tp} dBTP exceeded -1.0 dBTP ceiling"
         );
 
@@ -1140,6 +1148,33 @@ mod tests {
             build_loudness_matched_listening_wav(&silence, 16_000, -18.0, -1.0),
             Err(LoudnessError::BelowLoudnessGate)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn listening_copy_accounts_for_pcm16_rounding_at_the_ceiling() -> Result<(), LoudnessError> {
+        let mut samples = [0.124_99_f32; 8_000];
+        for frame in samples.chunks_exact_mut(4) {
+            frame[2] = -frame[2];
+            frame[3] = -frame[3];
+        }
+        let observation = measure_loudness_f32(&samples, 8_000)?;
+        let ceiling = observation
+            .true_peak_dbtp
+            .ok_or(LoudnessError::BelowLoudnessGate)?;
+        let copy = build_loudness_matched_listening_wav(&samples, 8_000, -10.0, ceiling)?;
+        let measured = measure_loudness_mono_pcm16_wav(&copy.wav_bytes, 8_000, 8_000)?;
+        let peak = measured
+            .true_peak_dbtp
+            .ok_or(LoudnessError::BelowLoudnessGate)?;
+        assert!(peak <= ceiling);
+        assert!(peak > ceiling - 0.01);
+        assert!(copy.true_peak_clamped);
+
+        let silent = build_loudness_matched_listening_wav(&samples, 8_000, -10.0, -100.0)?;
+        let measured = measure_loudness_mono_pcm16_wav(&silent.wav_bytes, 8_000, 8_000)?;
+        assert_eq!(measured.true_peak_dbtp, None);
+        assert!(silent.true_peak_clamped);
         Ok(())
     }
 
