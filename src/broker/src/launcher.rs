@@ -1833,8 +1833,12 @@ impl LaunchConfig {
             1
         };
         let mut frontend_reservation: Option<tokio::net::TcpSocket> = None;
+        let readiness_deadline = Instant::now() + STARTUP_TIMEOUT;
 
         for attempt in 0..max_attempts {
+            if Instant::now() >= readiness_deadline {
+                return Err(LaunchError::Backend);
+            }
             if attempt > 0 {
                 if poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_ready())).await {
                     return Err(LaunchError::Cancelled);
@@ -1941,6 +1945,9 @@ impl LaunchConfig {
                 broker_pipe,
             )?;
             validate_external_path(&specification.executable).map_err(|_| LaunchError::Path)?;
+            if Instant::now() >= readiness_deadline {
+                return Err(LaunchError::Backend);
+            }
             drop(reservation);
             if attempt == 0 {
                 startup_timing.phase(StartupPhase::ProcessCreation);
@@ -2010,6 +2017,7 @@ impl LaunchConfig {
                     process_guard,
                     pipe_backend,
                     credentials.backend_key(),
+                    readiness_deadline,
                     shutdown.as_mut(),
                 )
                 .await
@@ -2018,6 +2026,7 @@ impl LaunchConfig {
                     process_guard,
                     self.backend_port,
                     credentials.backend_key(),
+                    readiness_deadline,
                     shutdown.as_mut(),
                 )
                 .await
@@ -3040,12 +3049,12 @@ fn owner(process: &OwnedProcess, port: u16) -> Result<(), LaunchError> {
 }
 
 async fn run_startup_with_timeout<T, F: Future<Output = Result<T, LaunchError>>>(
+    deadline: Instant,
     shutdown: impl Future<Output = io::Result<()>>,
-    startup: impl FnOnce(Instant) -> F,
+    startup: F,
 ) -> Result<T, LaunchError> {
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut shutdown = pin!(shutdown);
-    let mut startup = pin!(timeout_at(deadline, startup(deadline)));
+    let mut startup = pin!(timeout_at(deadline, startup));
     poll_fn(|cx| {
         if shutdown.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(LaunchError::Cancelled));
@@ -3066,9 +3075,10 @@ async fn wait_ready_models(
     guard: ProcessGuard<'_>,
     port: u16,
     key: &str,
+    deadline: Instant,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<Vec<u8>, LaunchError> {
-    run_startup_with_timeout(shutdown, |_| async {
+    run_startup_with_timeout(deadline, shutdown, async {
         #[cfg(not(test))]
         const READINESS_POLL_BACKOFF_MS: [u64; 4] = [5, 10, 20, 50];
         #[cfg(test)]
@@ -3099,9 +3109,10 @@ async fn wait_ready_models_pipe(
     guard: ProcessGuard<'_>,
     backend: &crate::pipe_transport::PipeBackend,
     key: &str,
+    deadline: Instant,
     shutdown: impl Future<Output = io::Result<()>>,
 ) -> Result<Vec<u8>, LaunchError> {
-    run_startup_with_timeout(shutdown, |deadline| async move {
+    run_startup_with_timeout(deadline, shutdown, async move {
         guard.check()?;
         {
             let mut ready = pin!(backend.wait_server_ready(deadline));
@@ -3157,6 +3168,7 @@ async fn wait_ready(
         },
         port,
         key,
+        Instant::now() + STARTUP_TIMEOUT,
         shutdown,
     )
     .await

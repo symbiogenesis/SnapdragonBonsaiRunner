@@ -150,15 +150,41 @@ fn startup_rejects_readiness_at_the_absolute_deadline() -> io::Result<()> {
         .start_paused(true)
         .build()?
         .block_on(async {
-            let started = Instant::now();
-            let result = run_startup_with_timeout(pending(), |deadline| async move {
-                assert_eq!(deadline, started + STARTUP_TIMEOUT);
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            let result = run_startup_with_timeout(deadline, pending(), async {
                 tokio::time::sleep_until(deadline).await;
                 Ok(())
             })
             .await;
             assert_eq!(result, Err(LaunchError::Backend));
-            assert!(Instant::now() >= started + STARTUP_TIMEOUT);
+            assert!(Instant::now() >= deadline);
+        });
+    Ok(())
+}
+
+#[test]
+fn memory_retry_uses_only_remaining_startup_time() -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()?
+        .block_on(async {
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            let retry_at = deadline - Duration::from_secs(1);
+            let first_attempt = run_startup_with_timeout(deadline, pending(), async {
+                tokio::time::sleep_until(retry_at).await;
+                Err::<(), _>(LaunchError::Memory)
+            })
+            .await;
+            assert_eq!(first_attempt, Err(LaunchError::Memory));
+            let retry = run_startup_with_timeout(deadline, pending(), async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(())
+            })
+            .await;
+            assert_eq!(retry, Err(LaunchError::Backend));
+            assert!(Instant::now() >= deadline);
+            assert!(Instant::now() < retry_at + Duration::from_secs(2));
         });
     Ok(())
 }
@@ -669,6 +695,7 @@ fn broker_pipe_launched_service_serves_cancels_resets_and_avoids_backend_key_fil
             },
             &pipe_backend,
             credentials.backend_key(),
+            Instant::now() + STARTUP_TIMEOUT,
             pending(),
         )
         .await

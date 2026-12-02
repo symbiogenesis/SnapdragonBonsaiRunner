@@ -454,8 +454,10 @@ and accept the generated key. The independent Qwen reference has public
 `/health` and retains authenticated model readiness. TCP readiness, count and generation check that the
 listener PID matches the owned process. Probes have bounded headers/body,
 strict framing and short absolute I/O deadlines. Pipe readiness and subsequent
-probes share the startup deadline. Readiness at expiry is rejected and worker
-output closure revokes it. Same-user/admin interference
+probes share the startup deadline. The clock starts before the first worker
+attempt, after artifact verification and credential setup. Memory recovery
+attempts use the time remaining on that clock. Readiness at expiry is rejected
+and worker output closure revokes it. Same-user/admin interference
 remains outside this development assurance.
 
 Startup and serving monitor process exit, private bytes, working set and the
