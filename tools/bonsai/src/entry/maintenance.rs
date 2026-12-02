@@ -71,6 +71,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         }
         "qualification" => bonsai_tools::qualification::run(request),
         "creative-review" => bonsai_tools::creative_review::run(request),
+        "calibration-manifest" => bonsai_tools::calibration_manifest::run(request),
         "weight-patch" => bonsai_tools::weight_patch::run(request),
         "ffn-plan" => bonsai_tools::ffn_plan::run(request),
         "ffn-surrogate" => bonsai_tools::ffn_surrogate::run(request),

@@ -32,6 +32,7 @@ pub const COMMANDS: &[&str] = &[
     "completion",
     "qualification",
     "creative-review",
+    "calibration-manifest",
     "weight-patch",
     "ffn-plan",
     "ffn-surrogate",
@@ -124,6 +125,8 @@ pub mod qualification;
 /// Offline, source-bound research fitting for independent rank-one FFN patches.
 pub mod weight_patch;
 
+/// Offline intake and split admission for a bounded Bonsai 2.5 calibration capture.
+pub mod calibration_manifest;
 /// Scaled floating-point calibration, directional alignment and dispersion metrics.
 pub mod calibration_metrics;
 
