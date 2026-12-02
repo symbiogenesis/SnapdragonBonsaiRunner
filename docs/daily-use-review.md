@@ -254,6 +254,12 @@ and preserve losing/no-go outcomes. Keep private writing local.
 
 ### Paired objective checks for Extra effort
 
+The four writing tasks above use the paired scorer with task IDs `scene-v1`,
+`continuity-v1`, `revision-v1` and `practical-ideation-v1`, respectively.
+Each checks its own inclusive word range. The original Practical ideation
+prompt leaves schedule formatting open, so the reviewer checks its duration.
+The fenced schedule check below applies to the companion prompt.
+
 Use `timed-skill-exchange-v1` as a companion to the Practical ideation prompt above.
 Freeze these exact prompt bytes for both arms before capture. Use the same prompt,
 model, settings and resource allowance except for the effort choice under review.
@@ -281,6 +287,10 @@ Set each `outcome` from the capture record. Supported values are `complete`,
 `interrupted` or `infrastructure-failure`, include partial answer bytes when
 available. Omit `answer` for `reasoning-only` and `missing`. The scorer caps each
 answer at 768 KiB, and emits SHA-256 for the supplied bytes without echoing them.
+When a capture records its user prompt, supply its `promptSha256` in that
+arm's capture object. Hash the exact UTF-8 user message, excluding Markdown
+table or quote delimiters. A supplied digest must match the fixed prompt. An
+omitted capture digest appears as `null` in the arm's report.
 
 The word count uses Unicode whitespace across the complete answer, including the
 schedule and its fence delimiters. The schedule check reports `pass` for exactly
@@ -288,9 +298,11 @@ schedule and its fence delimiters. The schedule check reports `pass` for exactly
 block is absent, ambiguous, or contains an invalid duration or row. A claimed
 total elsewhere in the answer supplies no duration. The comparison reports
 `fixed`, `regressed`, `unchanged-pass`, `unchanged-fail`, or `not-comparable` for
-each check. Incomplete and unavailable captures have no check scores.
+each applicable check. For the four original tasks, `schedule` is `null`
+in both arm scores and the comparison. Incomplete and unavailable captures
+have no check scores.
 The `captureCounts` report fixes `planned` at two, counts valid complete
-captures in `completed` and captures with both objective checks in `scored`,
+captures in `completed` and captures with all applicable automated checks in `scored`,
 and counts explicit `missing` outcomes separately. A failed objective check
 still counts as scored. Both captures must be JSON objects. Duplicate fields
 and malformed capture records reject the pair.
@@ -300,8 +312,11 @@ hashes, fixed denominators for incomplete or unavailable arms, and rejection
 of ambiguous capture records in
 [`integration/cli.rs`](../tools/bonsai/tests/integration/cli.rs).
 
-Bind the scorer and prompt identities to the review record and use the returned
-hashes to match the answers seen by the blind reviewer. The reviewer still
+The report's `objectivePolicy` records the fixed prompt digest, the SHA-256 of
+the scorer's compiled-in `tools/bonsai/src/creative_review.rs` source bytes,
+the word-count rule and inclusive bounds, and the applicable schedule target.
+Bind the executable and toolchain to the review record. Match the original
+prompt and blind reviewer's answer to their hashes. The reviewer still
 checks whether the schedule represents the full plan and scores prose,
 feasibility and usefulness. Use the original Practical ideation prompt and its
 human review for the original packet. Keep objective changes alongside the paired

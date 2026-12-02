@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{TASK, run, total_schedule_minutes};
+use super::{TIMED_TASK, run, total_schedule_minutes};
 
 #[test]
 fn duration_counts_only_complete_unambiguous_schedule_rows() {
@@ -36,7 +36,7 @@ fn assessment_counts_unicode_whitespace_and_reports_independent_changes() -> cra
     let body = "Practice\u{00a0}".repeat(115);
     let result = run(json!({
         "schemaVersion": 1,
-        "task": TASK,
+        "task": TIMED_TASK,
         "baseline": {"outcome": "complete", "answer": format!("{body}\n```schedule\n119 | Practice will work\n```")},
         "candidate": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
     }))?;
@@ -69,7 +69,7 @@ fn incomplete_and_unavailable_outcomes_are_never_scored() -> crate::Result<()> {
     ] {
         let result = run(json!({
             "schemaVersion": 1,
-            "task": TASK,
+            "task": TIMED_TASK,
             "baseline": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
             "candidate": {"outcome": outcome},
         }))?;
@@ -99,7 +99,7 @@ fn malformed_capture_rejects_the_pair() {
         assert!(
             run(json!({
                 "schemaVersion": 1,
-                "task": TASK,
+                "task": TIMED_TASK,
                 "baseline": {"outcome": "complete", "answer": "```schedule\n120 | Practice\n```"},
                 "candidate": invalid,
             }))

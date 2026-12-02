@@ -17,6 +17,9 @@ tools/native-reference/swift_ptq1_reference.rs text eol=lf
 docs/evidence/hexagon-public-qaic-41169481882/** -text -whitespace
 docs/evidence/hexagon-public-qaic-41171859264/** -text -whitespace
 
+# Keep the source digest in creative review receipts reproducible across checkouts.
+tools/bonsai/src/creative_review.rs text eol=lf
+
 # Keep public queue/wire control sources and pins portable.
 tools/hexagon/public-qaic-wire.expected.json text eol=lf
 tools/hexagon/public_idl_control.rs text eol=lf
