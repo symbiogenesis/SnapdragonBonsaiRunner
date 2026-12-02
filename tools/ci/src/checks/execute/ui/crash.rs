@@ -102,6 +102,31 @@ struct Fault {
     dump_error: Option<String>,
 }
 
+fn validate_debug_working_directory(
+    path: &Path,
+    request_directory: &Path,
+    workspace: Option<&Path>,
+) -> Result<()> {
+    let package = workspace.map(|root| root.join("src/chat-ui"));
+    if path != request_directory && package.as_deref() != Some(path) {
+        return Err("UI debugger working directory differs from its fixture or package.".into());
+    }
+    if !path.is_absolute()
+        || !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+        )
+    {
+        return Err("UI debugger working directory must use an absolute local drive path.".into());
+    }
+    crate::command::native_source_inventory::plain_ancestors(path)?;
+    if !path.is_dir() {
+        return Err("UI debugger working directory must be an existing directory.".into());
+    }
+    Ok(())
+}
+
 pub(in crate::command) fn run_worker(arguments: &[OsString]) -> Result<String> {
     if !hosted() {
         return Err("The UI dump worker is confined to hosted Windows ARM64 CI.".into());
@@ -131,9 +156,17 @@ pub(in crate::command) fn run_worker(arguments: &[OsString]) -> Result<String> {
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(request.timeout_millis))
         .ok_or("Hosted debugger deadline overflowed.")?;
+    let request_directory = request_path
+        .parent()
+        .ok_or("UI debugger request directory is missing.")?;
+    let workspace = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from);
+    validate_debug_working_directory(
+        &request.working_directory,
+        request_directory,
+        workspace.as_deref(),
+    )?;
     for path in [
         &request.executable,
-        &request.working_directory,
         &request.stdout,
         &request.stderr,
         &request.dump,
@@ -503,4 +536,29 @@ fn copy_bound(
     .map(hex::encode)
     .map_err(|error| error.to_string())?;
     Ok(json!({"Name": name, "Bytes": expected, "Sha256": sha256}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debugger_preserves_the_package_working_directory_and_external_artifact_policy() -> Result<()>
+    {
+        let scratch = crate::impact::workspace::ScratchDir::new("BonsaiUiDebuggerPaths")?;
+        let workspace = scratch.0.join("workspace");
+        let package = workspace.join("src/chat-ui");
+        let request = scratch.0.join("request");
+        fs::create_dir_all(&package).map_err(|error| error.to_string())?;
+        fs::create_dir(workspace.join(".git")).map_err(|error| error.to_string())?;
+        fs::create_dir(&request).map_err(|error| error.to_string())?;
+
+        assert!(validate_external_output_path(&package).is_err());
+        validate_debug_working_directory(&package, &request, Some(&workspace))?;
+        validate_debug_working_directory(&request, &request, None)?;
+        assert!(validate_debug_working_directory(&workspace, &request, Some(&workspace)).is_err());
+        assert!(validate_debug_working_directory(&package, &request, None).is_err());
+        assert!(validate_external_output_path(&package.join("untrusted.dmp")).is_err());
+        validate_external_output_path(&request.join("fixture.dmp"))
+    }
 }
