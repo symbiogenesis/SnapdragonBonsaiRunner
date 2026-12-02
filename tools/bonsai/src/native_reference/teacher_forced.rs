@@ -14,6 +14,9 @@ const LOGIT_BYTES: u64 = LOGIT_COUNT * 4;
 const MAX_TOKENS: usize = 16;
 const MAX_STDOUT_BYTES: u64 = 65_536;
 
+mod trajectory;
+pub use trajectory::compare as compare_greedy_trajectory;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -24,6 +27,7 @@ struct Request {
     tokenizer_metadata_sha256: String,
     template_sha256: String,
     token_ids: Vec<u32>,
+    greedy_steps: Option<usize>,
     reference: Arm,
     candidate: Arm,
 }
@@ -67,6 +71,22 @@ struct Capture {
     steps: Vec<Value>,
 }
 
+const FORWARD_ADAPTER_KEYS: [&str; 3] = [
+    "multiRankAdapterSha256",
+    "multiRankAdapterScaleBits",
+    "multiRankAdapterMaxRank",
+];
+const ADAPTER_KEYS: [&str; 3] = ["sha256", "scaleBits", "maxRank"];
+
+fn bind_adapter(record: &Value, adapter: &Value, keys: [&str; 3]) -> crate::Result<()> {
+    require(
+        keys.into_iter()
+            .zip(ADAPTER_KEYS)
+            .all(|(field, key)| record.get(field) == adapter.get(key)),
+        "Forward step adapter identity differs from the loaded adapter.",
+    )
+}
+
 fn adapter_receipt(record: Option<&Value>, model: &Value) -> crate::Result<Value> {
     let Some(record) = record else {
         return Ok(Value::Null);
@@ -89,7 +109,7 @@ fn adapter_receipt(record: Option<&Value>, model: &Value) -> crate::Result<Value
 }
 
 impl Arm {
-    fn capture(&self, model: &Value, tokens: &[u32]) -> crate::Result<Capture> {
+    fn records(&self, limit: u64) -> crate::Result<Vec<Value>> {
         require(
             is_lower_hex(&self.stdout_sha256, 64)
                 && is_lower_hex(&self.checker_sha256, 64)
@@ -100,22 +120,26 @@ impl Arm {
         super::directory(&self.directory)?;
         let stdout = read_match(
             &self.directory.join("stdout.txt"),
-            MAX_STDOUT_BYTES,
+            limit,
             None,
             Some(&self.stdout_sha256),
         )?;
-        let mut records = std::str::from_utf8(&stdout)
+        std::str::from_utf8(&stdout)
             .map_err(|_| "Forward capture stdout must be UTF-8.")?
             .lines()
             .map(|line| {
                 decode(line.as_bytes()).map_err(|_| "Malformed forward capture record.".into())
             })
-            .collect::<crate::Result<Vec<_>>>()?;
-        require(
-            matches!(records.len().checked_sub(tokens.len()), Some(1 | 2)),
-            "Forward capture has missing or unexpected records.",
-        )?;
-        let steps = records.split_off(records.len() - tokens.len());
+            .collect()
+    }
+
+    fn bind_capture(
+        &self,
+        model: &Value,
+        records: &[Value],
+        steps: Vec<Value>,
+        adapter_keys: [&str; 3],
+    ) -> crate::Result<Capture> {
         let weights = &records[0];
         let adapter = adapter_receipt(records.get(1), model)?;
         require(
@@ -139,27 +163,15 @@ impl Arm {
                 && (1..=18).contains(&workers),
             "Unsupported forward graph identity, CPU backend or row-worker count.",
         )?;
-        for (position, (&token, step)) in tokens.iter().zip(&steps).enumerate() {
+        for step in &steps {
             require(
-                step["event"] == "forward-step"
-                    && step["position"] == position
-                    && step["input_token"] == token
-                    && step["logit_count"] == LOGIT_COUNT
+                step["logit_count"] == LOGIT_COUNT
                     && step["identity"] == graph
                     && step["backend_requested"] == backend
                     && step["row_workers"] == workers,
-                "Forward capture token order, graph or CPU controls differ.",
+                "Forward capture vocabulary, graph or CPU controls differ.",
             )?;
-            for (field, key) in [
-                ("multiRankAdapterSha256", "sha256"),
-                ("multiRankAdapterScaleBits", "scaleBits"),
-                ("multiRankAdapterMaxRank", "maxRank"),
-            ] {
-                require(
-                    step.get(field) == adapter.get(key),
-                    "Forward step adapter identity differs from the loaded adapter.",
-                )?;
-            }
+            bind_adapter(step, &adapter, adapter_keys)?;
         }
         let graph_sha256 = sha256(graph.as_bytes());
         require(
@@ -178,6 +190,24 @@ impl Arm {
             "adapter": adapter,
         });
         Ok(Capture { receipt, steps })
+    }
+
+    fn capture(&self, model: &Value, tokens: &[u32]) -> crate::Result<Capture> {
+        let mut records = self.records(MAX_STDOUT_BYTES)?;
+        require(
+            matches!(records.len().checked_sub(tokens.len()), Some(1 | 2)),
+            "Forward capture has missing or unexpected records.",
+        )?;
+        let steps = records.split_off(records.len() - tokens.len());
+        for (position, (&token, step)) in tokens.iter().zip(&steps).enumerate() {
+            require(
+                step["event"] == "forward-step"
+                    && step["position"] == position
+                    && step["input_token"] == token,
+                "Forward capture token order differs.",
+            )?;
+        }
+        self.bind_capture(model, &records, steps, FORWARD_ADAPTER_KEYS)
     }
 
     fn logits(&self, step: &Value, position: usize) -> crate::Result<Vec<f64>> {
@@ -207,29 +237,42 @@ impl Arm {
     }
 }
 
+impl Request {
+    fn validate_identities(&self) -> crate::Result<()> {
+        require(
+            self.schema_version == 1
+                && (1..=128).contains(&self.sample_id.len())
+                && self
+                    .sample_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+                && [
+                    &self.rendered_input_sha256,
+                    &self.tokenizer_metadata_sha256,
+                    &self.template_sha256,
+                ]
+                .iter()
+                .all(|digest| is_lower_hex(digest, 64)),
+            "Comparison requires schema 1 and canonical input identities.",
+        )
+    }
+}
+
 /// Compares exact retained `swift_model_check forward` rows on one common token sequence.
 ///
 /// # Errors
 /// Rejects invalid or oversized inputs, gapped or mismatched captures, and changed logits.
 pub fn compare(request: Value) -> crate::Result<Value> {
+    require(
+        request.get("greedySteps").is_none(),
+        "Teacher-forced comparison requires an explicit common token sequence.",
+    )?;
     let request: Request = serde_json::from_value(request)
         .map_err(|_| "Invalid teacher-forced comparison request.")?;
+    request.validate_identities()?;
     require(
-        request.schema_version == 1
-            && (2..=MAX_TOKENS).contains(&request.token_ids.len())
-            && (1..=128).contains(&request.sample_id.len())
-            && request
-                .sample_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            && [
-                &request.rendered_input_sha256,
-                &request.tokenizer_metadata_sha256,
-                &request.template_sha256,
-            ]
-            .iter()
-            .all(|digest| is_lower_hex(digest, 64)),
-        "Teacher-forced comparison requires schema 1, 2–16 tokens and canonical input identities.",
+        (2..=MAX_TOKENS).contains(&request.token_ids.len()),
+        "Teacher-forced comparison requires 2–16 tokens.",
     )?;
     let tokens_sha256 = crate::calibration_manifest::token_digest(&request.token_ids)?;
     let model_lock: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;

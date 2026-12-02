@@ -15,7 +15,7 @@ mod retained;
 mod row;
 mod teacher_forced;
 
-pub use teacher_forced::compare as teacher_forced_compare;
+pub use teacher_forced::{compare as teacher_forced_compare, compare_greedy_trajectory};
 
 const MODEL: &str = "e658f0f0736a03a4549535a439f9b07254ebf8ab88ae27cbe6e52d098ca5d1f5";
 const ADAPTER: &str = "f1669534803d340a496015f5c45125f3437b4d13ec764f40e34488ce83967f42";

@@ -579,9 +579,26 @@ logit rows, plus the independent build and capture receipts.
 
 Bind each checker digest and source revision to its producing build and capture.
 The replay checks the declared identities and measured bytes. Use a separate
-control for changed-prefix or raw greedy trajectories. Reasoning-inclusive
-sampled runs, finish reasons, full-answer review and actual device acceptance
-have their own evidence requirements.
+control for changed-prefix comparisons.
+
+### Free-running greedy divergence
+
+`bonsai-tools greedy-trajectory-compare` uses the same request fields and adds
+`greedySteps` from 1 to 16. Here `tokenIds` supplies the entire common prompt,
+with at least one token and up to `8192 - greedySteps` tokens. Give that same
+JSON token array to both pinned Prism `swift_model_check trajectory` arms.
+Each arm retains its exact stdout and one full-vocabulary snapshot at the
+last prompt token and each generated position. The checker runs a fixed number
+of steps, includes special token IDs and keeps the final next-token preview.
+
+The replay verifies both prompt declarations, each arm's independent greedy
+feedback and every logit row. `firstDivergentGeneratedIndex` is zero-based and
+omits the final preview. Each position retains the two snapshot hashes. KL is
+computed through the first divergent choice, while both rows still have the
+same input history. Later positions have null KL even if their top tokens
+agree again. The receipt hashes each generated sequence and omits token IDs.
+Reasoning-inclusive sampling, finish reasons, complete answers and actual
+device acceptance remain separate gates.
 
 ## Command boundary
 

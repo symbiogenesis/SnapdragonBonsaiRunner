@@ -18,6 +18,22 @@ fn stdout(arm: &mut Value, root: &Path, records: &[Value]) -> crate::Result<()> 
     Ok(())
 }
 
+fn snapshot(root: &Path, position: usize, diverges: bool) -> crate::Result<Value> {
+    let name = format!("logits-{position}.f32le");
+    let vocabulary = usize::try_from(LOGIT_COUNT).map_err(|error| error.to_string())?;
+    let mut logits = (-100.0_f32).to_le_bytes().repeat(vocabulary);
+    logits[..4].copy_from_slice(&(-0.0_f32).to_le_bytes());
+    let other = if diverges { 4.0_f32 } else { 0.0_f32 };
+    logits[4..8].copy_from_slice(&other.to_le_bytes());
+    write(&root.join(&name), &logits)?;
+    Ok(json!({
+        "role": "logits-snapshot",
+        "name": name,
+        "bytes": LOGIT_BYTES,
+        "sha256": sha256(&logits),
+    }))
+}
+
 fn capture(root: &Path, model: &Value, attached: bool) -> crate::Result<Vec<Value>> {
     fs::create_dir(root).map_err(|error| error.to_string())?;
     let mut records = vec![json!({
@@ -37,14 +53,7 @@ fn capture(root: &Path, model: &Value, attached: bool) -> crate::Result<Vec<Valu
         }));
     }
     for (position, token) in [248_045_u32, 22].into_iter().enumerate() {
-        let name = format!("logits-{position}.f32le");
         let diverges = attached && position == 1;
-        let vocabulary = usize::try_from(LOGIT_COUNT).map_err(|error| error.to_string())?;
-        let mut logits = (-100.0_f32).to_le_bytes().repeat(vocabulary);
-        logits[..4].copy_from_slice(&(-0.0_f32).to_le_bytes());
-        let other = if diverges { 4.0_f32 } else { 0.0_f32 };
-        logits[4..8].copy_from_slice(&other.to_le_bytes());
-        write(&root.join(&name), &logits)?;
         let mut step = json!({
             "event": "forward-step",
             "position": position,
@@ -54,12 +63,7 @@ fn capture(root: &Path, model: &Value, attached: bool) -> crate::Result<Vec<Valu
             "identity": format!("{}:fixture", text(model, "sha256")?),
             "backend_requested": "scalar",
             "row_workers": 1,
-            "logits": {
-                "role": "logits-snapshot",
-                "name": name,
-                "bytes": LOGIT_BYTES,
-                "sha256": sha256(&logits),
-            },
+            "logits": snapshot(root, position, diverges)?,
         });
         if attached {
             step["multiRankAdapterSha256"] = json!("9".repeat(64));
@@ -154,5 +158,106 @@ fn teacher_forced_comparison_binds_steps_and_derives_metrics_from_retained_rows(
         )
         .is_err()
     );
+    Ok(())
+}
+
+fn trajectory_capture(
+    root: &Path,
+    model: &Value,
+    prompt: &[u32],
+    generated: [u32; 2],
+) -> crate::Result<Vec<Value>> {
+    fs::create_dir(root).map_err(|error| error.to_string())?;
+    let mut records = vec![
+        json!({
+            "event": "trajectory-start", "prompt_token_ids": prompt, "prompt_tokens": prompt.len(),
+            "greedy_steps": 2, "snapshot_count": 3, "context_tokens": 8192,
+            "maximum_snapshot_payload_bytes": 8_589_934_592_u64,
+            "stop_policy": "fixed-step raw greedy; special IDs are included",
+        }),
+        json!({
+            "event": "weights-loaded", "model_sha256": model["sha256"],
+            "weight_representation": model["representation"], "model_bytes": model["bytes"],
+        }),
+    ];
+    let first = prompt.len() - 1;
+    for (step, (input, next)) in [prompt[first], generated[0], generated[1]]
+        .into_iter()
+        .zip([generated[0], generated[1], 0])
+        .enumerate()
+    {
+        let position = first + step;
+        records.push(json!({
+            "event": "trajectory-step", "step": step, "position": position,
+            "kind": if step == 0 { "prefix" } else { "generated" },
+            "input_token": input, "greedy_token": next, "logit_count": LOGIT_COUNT,
+            "identity": format!("{}:fixture", text(model, "sha256")?),
+            "backend_requested": "scalar", "row_workers": 1,
+            "logits": snapshot(root, position, next == 1)?,
+            "snapshot_payload_bytes_written": u64::try_from(step + 1).map_err(|e| e.to_string())? * LOGIT_BYTES,
+        }));
+    }
+    records.push(json!({
+        "event": "trajectory-complete", "prompt_token_ids": prompt, "prompt_tokens": prompt.len(),
+        "generated_token_ids": generated, "generated_tokens": 2, "snapshot_payload_bytes_written": 3 * LOGIT_BYTES,
+    }));
+    Ok(records)
+}
+
+#[test]
+fn greedy_trajectory_binds_long_prompt_and_stops_kl_after_feedback_diverges() -> crate::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "bonsai-greedy-{}",
+        crate::startup_process::unique()
+    ));
+    fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let _guard = crate::fs_guard::TempDirGuard::new(root.clone());
+    let reference = root.join("reference");
+    let candidate = root.join("candidate");
+    let model: Value = serde_json::from_str(MODEL_LOCK).map_err(|error| error.to_string())?;
+    let prompt = vec![248_045_u32; 8190];
+    let reference_records =
+        trajectory_capture(&reference, &model["variants"]["pq2"], &prompt, [0, 0])?;
+    let mut candidate_records =
+        trajectory_capture(&candidate, &model["variants"]["ptq1"], &prompt, [1, 0])?;
+    let arm = |root: &Path, variant: &str| {
+        json!({
+            "directory": root, "checkerSha256": "a".repeat(64), "prismSourceCommit": "b".repeat(40),
+            "variant": variant,
+        })
+    };
+    let mut request = json!({
+        "schemaVersion": 1, "sampleId": "u4.greedy", "category": "instructions",
+        "renderedInputSha256": "c".repeat(64), "tokenizerMetadataSha256": "d".repeat(64),
+        "templateSha256": "e".repeat(64), "tokenIds": prompt, "greedySteps": 2,
+        "reference": arm(&reference, "pq2"), "candidate": arm(&candidate, "ptq1"),
+    });
+    stdout(&mut request["reference"], &reference, &reference_records)?;
+    stdout(&mut request["candidate"], &candidate, &candidate_records)?;
+    let observed = compare_greedy_trajectory(request.clone())?;
+    assert_eq!(observed["promptTokens"], 8190);
+    assert_eq!(observed["firstDivergentGeneratedIndex"], 0);
+    assert_eq!(observed["commonPrefixLogitRows"], 1);
+    assert_eq!(observed["positions"][0]["position"], 8189);
+    assert!(
+        observed["positions"][0]["klNats"]
+            .as_f64()
+            .is_some_and(|kl| kl > 0.0)
+    );
+    assert_eq!(observed["positions"][1]["top1Agrees"], true);
+    assert!(observed["positions"][1]["klNats"].is_null());
+    assert!(observed["positions"][2]["klNats"].is_null());
+    assert!(observed.get("tokenIds").is_none());
+
+    let final_logits = candidate.join("logits-8191.f32le");
+    write(&final_logits, &[0; 4])?;
+    assert!(compare_greedy_trajectory(request.clone()).is_err());
+    snapshot(&candidate, 8191, false)?;
+
+    candidate_records[3]["input_token"] = json!(0);
+    stdout(&mut request["candidate"], &candidate, &candidate_records)?;
+    assert!(compare_greedy_trajectory(request.clone()).is_err());
+    request["greedySteps"] = json!(3);
+    assert!(compare_greedy_trajectory(request).is_err());
     Ok(())
 }
