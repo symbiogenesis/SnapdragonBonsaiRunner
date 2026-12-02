@@ -134,11 +134,14 @@ fn external(path: &Path) -> crate::Result<()> {
 }
 
 fn safe_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 240 || name.eq_ignore_ascii_case(MANIFEST) {
+    if name.is_empty() || name.len() > 240 {
         return false;
     }
     let parts = name.split('/').collect::<Vec<_>>();
     parts.len() <= 16
+        && parts
+            .first()
+            .is_some_and(|part| !part.eq_ignore_ascii_case(MANIFEST))
         && parts.iter().all(|part| {
             let stem = part
                 .split('.')
@@ -207,11 +210,20 @@ fn validate(manifest: &Manifest) -> crate::Result<u64> {
     if total > TOTAL_LIMIT {
         return Err("Evidence selection exceeds the aggregate byte bound.".into());
     }
-    // A file cannot also be the ancestor of another selected file.
-    for path in &paths {
-        for (index, _) in path.match_indices('/') {
-            if paths.contains(&path[..index]) {
+    // Directory components use one spelling across the complete selection.
+    let mut directories = BTreeMap::new();
+    for entry in &manifest.files {
+        for (index, _) in entry.path.match_indices('/') {
+            let directory = &entry.path[..index];
+            let key = directory.to_ascii_lowercase();
+            if paths.contains(&key) {
                 return Err("Evidence file and directory names conflict.".into());
+            }
+            if directories
+                .insert(key, directory)
+                .is_some_and(|previous| previous != directory)
+            {
+                return Err("Evidence directory spelling differs across selected files.".into());
             }
         }
     }
@@ -251,8 +263,11 @@ fn read_manifest(
     ))
 }
 
-fn inventory(directory: &Path, manifest: &Manifest) -> crate::Result<()> {
-    let mut expected = BTreeSet::from([MANIFEST.to_owned()]);
+fn inventory(directory: &Path, manifest: &Manifest, sealed: bool) -> crate::Result<()> {
+    let mut expected = BTreeSet::new();
+    if sealed {
+        expected.insert(MANIFEST.to_owned());
+    }
     for entry in &manifest.files {
         expected.insert(entry.path.clone());
         for (index, _) in entry.path.match_indices('/') {
@@ -344,7 +359,13 @@ fn separate_trees(source: &Path, output: &Path) -> bool {
     !source.starts_with(&output) && !output.starts_with(&source)
 }
 
-fn copy(directory: &Path, output: &Path, bytes: &[u8], manifest: &Manifest) -> crate::Result<()> {
+fn copy(
+    directory: &Path,
+    output: &Path,
+    bytes: &[u8],
+    digest: &str,
+    manifest: &Manifest,
+) -> crate::Result<()> {
     external(directory)?;
     external(output)?;
     let parent = output.parent().ok_or("Missing output parent.")?;
@@ -402,10 +423,16 @@ fn copy(directory: &Path, output: &Path, bytes: &[u8], manifest: &Manifest) -> c
         }
         destination.sync_all().map_err(safe_error)?;
     }
-    // Publish the success marker last. Failed copies remain unsealed for diagnosis.
+    // Check the payload inventory while holding its verified bytes and ancestors.
+    // A failed payload copy never reaches the manifest write.
+    let _copied = guards(output, manifest)?;
+    inventory(output, manifest, false)?;
     let mut destination = create(&output.join(MANIFEST))?;
     destination.write_all(bytes).map_err(safe_error)?;
-    destination.sync_all().map_err(safe_error)
+    destination.sync_all().map_err(safe_error)?;
+    drop(destination);
+    let (_bytes, _manifest, _manifest_guard) = read_manifest(output, digest)?;
+    inventory(output, manifest, true)
 }
 
 fn receipt(digest: &str, manifest: &Manifest) -> crate::Result<Value> {
@@ -454,18 +481,15 @@ pub fn run(request: Value) -> crate::Result<Value> {
                 return Err("Evidence manifest exceeds its byte bound.".into());
             }
             let _guards = guards(&source, &manifest)?;
-            copy(&source, &output, &bytes, &manifest)?;
-            inventory(&output, &manifest)?;
-            let _copied = guards(&output, &manifest)?;
             let digest = sha256(&bytes);
-            let (_bytes, _manifest, _manifest_guard) = read_manifest(&output, &digest)?;
+            copy(&source, &output, &bytes, &digest, &manifest)?;
             receipt(&digest, &manifest)
         }
         Request::Verify { directory, digest } => {
             let (_bytes, manifest, _manifest_guard) = read_manifest(&directory, &digest)?;
             validate(&manifest)?;
             let _guards = guards(&directory, &manifest)?;
-            inventory(&directory, &manifest)?;
+            inventory(&directory, &manifest, true)?;
             receipt(&digest, &manifest)
         }
         Request::Restore {
@@ -476,11 +500,8 @@ pub fn run(request: Value) -> crate::Result<Value> {
             let (bytes, manifest, _manifest_guard) = read_manifest(&directory, &digest)?;
             validate(&manifest)?;
             let _guards = guards(&directory, &manifest)?;
-            inventory(&directory, &manifest)?;
-            copy(&directory, &output, &bytes, &manifest)?;
-            let _copied = guards(&output, &manifest)?;
-            inventory(&output, &manifest)?;
-            let (_bytes, _manifest, _copied_manifest_guard) = read_manifest(&output, &digest)?;
+            inventory(&directory, &manifest, true)?;
+            copy(&directory, &output, &bytes, &digest, &manifest)?;
             receipt(&digest, &manifest)
         }
     }
@@ -504,6 +525,7 @@ mod tests {
             "a/COM1.log",
             "evidence-manifest.json",
             "EVIDENCE-MANIFEST.JSON",
+            "Evidence-Manifest.json/payload.json",
             "a./b",
             "keys/private.json",
             "conversations/a.json",
@@ -513,7 +535,12 @@ mod tests {
         ] {
             assert!(!safe_name(name), "{name}");
         }
-        for names in [vec!["a.json", "A.json"], vec!["a", "a/b.json"]] {
+        for names in [
+            ["a.json", "A.json"],
+            ["a", "A/b.json"],
+            ["Observations/a.json", "observations/b.json"],
+            ["observations/First/a.json", "observations/first/b.json"],
+        ] {
             let manifest = Manifest {
                 schema_version: 1,
                 kind: "bonsai-qualification-evidence".into(),
@@ -605,14 +632,14 @@ mod tests {
         assert_eq!(report["qualificationGranted"], false);
         assert_eq!(report["files"], 2);
         assert!(!root.join("archive/not-selected.txt").exists());
+        // Retrieval starts after the original capture directory is gone.
+        fs::rename(root.join("source"), root.join("unavailable-source"))
+            .map_err(|error| error.to_string())?;
         let restored = run(
             json!({"operation":"restore","directory":root.join("archive"),
             "manifestSha256":digest,"outputDirectory":root.join("retrieved")}),
         )?;
         assert_eq!(restored["identities"], report["identities"]);
-        // The independently retained digest works after the source capture is gone.
-        fs::rename(root.join("source"), root.join("unavailable-source"))
-            .map_err(|error| error.to_string())?;
         assert_eq!(
             run(
                 json!({"operation":"verify","directory":root.join("retrieved"),
