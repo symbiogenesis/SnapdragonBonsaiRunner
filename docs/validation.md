@@ -814,7 +814,7 @@ retained evaluator and its digest, and the original input files.
 | Retained consumer | Inputs and invocation |
 | --- | --- |
 | Swift/Orca paired qualification | The `qualification` operation `file-score` reads the captured evidence and independent review for `standard-scale-one` or `app-scale-1.3`. Preserve the exact profile and its contract digest. [Paired qualification](swift-lora.md#standard-profile-qualification) |
-| Original Swift PTQ1 prefix screen | The `qualification` operation `screen-file-score` reads the captured screen evidence and its optional review. Preserve the fixed fourteen-process schedule and original resource/power observations. [Decision screen](swift-memory.md#bounded-decision-screen-interface) |
+| Original Swift PTQ1 prefix screen | The `qualification` operation `screen-file-score` reads the captured screen evidence with `reviewPath: null`. Preserve the fixed fourteen-process schedule and original resource/power observations. [Decision screen](swift-memory.md#bounded-decision-screen-interface) |
 | Original Swift runtime promotion | The `runtime-promotion` operation `file-score` reads the original evidence manifest with the recorded Runner revision, row-worker count, representation and applicable service harness revision. [Promotion scoring](native-rust-engine.md#default-runtime-promotion) |
 | Registry CPU comparison | The `cpu-evaluation` operation `bundle-evaluate` reads the preparation and owner packets. Retain the bound evaluator and exact files from their inventories so the original hashes and ABBA samples can be verified. [Registry replay](../tools/cpu-bundle/README.md#historical-registry-bundle-replay) |
 
@@ -822,6 +822,12 @@ Before removing current-checkout scorers, use the retained evaluator to replay a
 complete real packet from durable storage without the original runner. Confirm
 rejection of changed inputs. Preserve current-source X1/X2 preparation, capture
 and independent replay under the [CPU comparison contract](cpu-kernels.md#current-source-comparison-admission).
+
+The current paired and prefix `qualification` file scorers report the length and
+SHA-256 of the exact input bytes before decoding, including any original BOM.
+When independent capture or review digests exist, supply `evidenceSha256` and,
+for paired review, `reviewSha256` to reject altered files before scoring. The
+retained evaluator still follows its own recorded invocation and contract.
 
 1. Select the complete input packet and independent reviews for one consumer.
    Use the original invocation and producing revision to identify all required

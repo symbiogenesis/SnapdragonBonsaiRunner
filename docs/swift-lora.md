@@ -307,8 +307,13 @@ After external human review, score the capture without loading a model:
 & $env:BONSAI_TOOLS_PATH qualification --json (@{
     operation = 'file-score'; qualificationProfile = 'standard-scale-one'
     evidencePath = 'C:/external/evidence.json'; reviewPath = 'C:/external/review.json'
+    evidenceSha256 = $independentlyRetainedEvidenceDigest
+    reviewSha256 = $independentlyRetainedReviewDigest
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
 ```
+
+The current evaluator accepts optional pins from the independently retained
+capture and review records. Its receipt binds the exact original file bytes.
 
 Supply a genuine review of every sample in this form:
 

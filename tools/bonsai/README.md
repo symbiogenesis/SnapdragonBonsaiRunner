@@ -1254,6 +1254,14 @@ Original Swift/Orca paired LoRA and PTQ1 prefix-screen capture is retired.
 Current `qualification` rejects `run`, `capture`, `screen-run` and `screen-capture`
 before preparation. Its `plan` and `screen-plan` operations inspect the frozen
 contracts, and `file-score` and `screen-file-score` admit retained evidence.
+Those file operations report exact original byte lengths and SHA-256 digests in
+`EvidenceFile` and `ReviewFile`. `ReviewFile` is null when `reviewPath` is null.
+Supply an independently retained lowercase `evidenceSha256` and, for a paired
+review file, `reviewSha256`. A mismatch rejects before parsing the affected file.
+The digests cover an original BOM and line endings before decoding.
+`pinVerified` records whether each digest was checked against a supplied pin.
+Historical invocations may omit the pins. File-score requests reject duplicate
+fields and a review pin without a review path.
 Use the producing revision to inspect the original capture implementation.
 The [paired comparison](../../docs/swift-lora.md#capture-on-the-target-device)
 and [prefix screen](../../docs/swift-memory.md#bounded-decision-screen-interface)

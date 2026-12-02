@@ -611,6 +611,93 @@ fn large_legacy_in_memory_evidence_remains_accepted()
 }
 
 #[test]
+fn qualification_file_score_binds_original_evidence_and_review_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/lora-qualification-v1.json"
+    ))?;
+    let scenario = &golden["scenarios"][0];
+    let mut evidence = b"\xef\xbb\xbf".to_vec();
+    serde_json::to_writer(&mut evidence, &scenario["evidence"])?;
+    let mut review = serde_json::to_vec(&scenario["review"])?;
+    review.extend_from_slice(b"\r\n");
+    let evidence_digest = hex::encode(Sha256::digest(&evidence));
+    let review_digest = hex::encode(Sha256::digest(&review));
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let scratch = std::env::temp_dir().join(format!(
+        "Bonsai-QualificationReplay-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&scratch)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let evidence_path = scratch.join("evidence.json");
+        let review_path = scratch.join("review.json");
+        fs::write(&evidence_path, &evidence)?;
+        fs::write(&review_path, &review)?;
+        let request = json!({
+            "operation": "file-score", "evidencePath": evidence_path, "reviewPath": review_path,
+            "evidenceSha256": evidence_digest, "reviewSha256": review_digest
+        });
+        let run = |request: &str| {
+            Command::new(env!("CARGO_BIN_EXE_bonsai-tools"))
+                .args(["qualification", "--json", request])
+                .current_dir(&scratch)
+                .output()
+        };
+        let output = run(&request.to_string())?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty());
+        let mut score: Value = serde_json::from_slice(&output.stdout)?;
+        let fields = score
+            .as_object_mut()
+            .ok_or("Expected a file score object.")?;
+        assert_eq!(
+            fields.remove("EvidenceFile"),
+            Some(json!({
+                "bytes": evidence.len(), "sha256": evidence_digest, "pinVerified": true
+            }))
+        );
+        assert_eq!(
+            fields.remove("ReviewFile"),
+            Some(json!({
+                "bytes": review.len(), "sha256": review_digest, "pinVerified": true
+            }))
+        );
+        assert_eq!(score, scenario["expected"]);
+
+        for (path, original, changed) in [
+            (&evidence_path, evidence.as_slice(), &evidence[3..]),
+            (&review_path, review.as_slice(), &review[..review.len() - 2]),
+        ] {
+            fs::write(path, changed)?;
+            let rejected = run(&request.to_string())?;
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+            assert!(String::from_utf8(rejected.stderr)?.contains("independently retained SHA-256"));
+            fs::write(path, original)?;
+        }
+
+        let ambiguous = format!(
+            r#"{{"evidenceSha256":"other",{}"#,
+            &request.to_string()[1..]
+        );
+        let rejected = run(&ambiguous)?;
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8(rejected.stderr)?.contains("Invalid JSON command request"));
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(scratch);
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+#[test]
 fn inline_and_stdin_json_preserve_native_promotion_roundtrip()
 -> Result<(), Box<dyn std::error::Error>> {
     let payload = json!({"operation": "plan", "runnerRevision": "a".repeat(40),

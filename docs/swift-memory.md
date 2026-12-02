@@ -456,8 +456,12 @@ Inspect a capture offline:
 ```powershell
 & $env:BONSAI_TOOLS_PATH qualification --json (@{
     operation = 'screen-file-score'; evidencePath = 'C:/external/screen-evidence.json'; reviewPath = $null
+    evidenceSha256 = $independentlyRetainedEvidenceDigest
 } | ConvertTo-Json -Depth 64 -Compress) | ConvertFrom-Json -AsHashtable
 ```
+
+The current evaluator accepts an optional pin from the independently retained
+capture record and reports the exact input length and digest.
 
 The screen verifies artifacts/resources, retains failures and compares median decode
 throughput. Schema 2 retains native CPU identity, topology and power observations
