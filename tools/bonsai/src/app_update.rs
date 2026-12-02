@@ -766,6 +766,10 @@ fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
     let Ok(lock) = crate::startup_cache::lock_file(&lock_path) else {
         return false;
     };
+    #[cfg(windows)]
+    let Ok(deletion_guard) = windows::open_prunable_directory(path) else {
+        return false;
+    };
     let Ok(entries) = fs::read_dir(path) else {
         return false;
     };
@@ -801,6 +805,8 @@ fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
     if fs::remove_file(&lock_path).is_err() {
         return false;
     }
+    #[cfg(windows)]
+    drop(deletion_guard);
     fs::remove_dir(path).is_ok()
 }
 
