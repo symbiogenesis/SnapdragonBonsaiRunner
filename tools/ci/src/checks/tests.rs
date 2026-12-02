@@ -12,6 +12,18 @@ fn fixture(name: &str, restricted: bool) -> Package {
 }
 
 #[test]
+fn cargo_target_environment_keeps_intermediate_and_final_outputs_together() -> Result<()> {
+    let target = std::env::temp_dir().join("External Cargo Target");
+    let environment = cargo_target_environment(&target)?;
+    let target_path = target.to_str().ok_or("Fixture target must be Unicode.")?;
+    assert_eq!(environment["CARGO_TARGET_DIR"], target_path);
+    assert_eq!(environment["CARGO_BUILD_BUILD_DIR"], target_path);
+    assert!(cargo_target_environment(&target.join("{workspace-root}")).is_err());
+    assert!(cargo_target_environment(&target.join("target}")).is_err());
+    Ok(())
+}
+
+#[test]
 fn timing_plans_preserve_production_arguments_and_require_build_only() -> Result<()> {
     let mut command = ["rust-plan", "--phase", "build"]
         .map(OsString::from)

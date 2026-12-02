@@ -303,7 +303,6 @@ fn selected(
 fn execute(request: &Request, controls: &[Control]) -> Result<String> {
     use bonsai_windows_process::ToolProcessSpec;
     use std::{
-        collections::BTreeMap,
         fs,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
@@ -313,6 +312,11 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
             "Native regression execution requires Windows ARM64 and a source workspace.".into(),
         );
     }
+    let mut environment = super::cargo_target_environment(&request.target_directory)?;
+    environment.extend([
+        ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
+        ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
+    ]);
     let cargo = std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH unavailable.")?)
         .filter(|path| path.is_absolute())
         .map(|path| path.join("cargo.exe"))
@@ -334,18 +338,6 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
     } else {
         Some(Duration::from_mins(15))
     };
-    let environment = BTreeMap::from([
-        (
-            "CARGO_TARGET_DIR".into(),
-            request
-                .target_directory
-                .to_str()
-                .ok_or("Regression target must be Unicode.")?
-                .into(),
-        ),
-        ("CARGO_UNSTABLE_CHECKSUM_FRESHNESS".into(), "true".into()),
-        ("CARGO_BUILD_FINGERPRINT".into(), "content".into()),
-    ]);
     let result = (|| -> Result<String> {
         let test_binary = compile_test_binary(&cargo, request, &scratch, &environment, allowance)?;
         selected(controls, |control| {
@@ -417,7 +409,7 @@ fn execute(request: &Request, controls: &[Control]) -> Result<String> {
         return Err("Regression execution requires a Cargo workspace root.".into());
     }
     let compiled = Command::new("cargo")
-        .env("CARGO_TARGET_DIR", &request.target_directory)
+        .envs(super::cargo_target_environment(&request.target_directory)?)
         .args(compile_arguments(request)?)
         .output()
         .map_err(|error| format!("Cannot run cargo regression build: {error}"))?;

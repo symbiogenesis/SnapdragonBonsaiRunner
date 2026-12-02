@@ -767,8 +767,12 @@ bonsai-ci rust-check --root $PWD --package bonsai-chat --test-kind bin --test-ta
 ```
 
 Execution requires expanded absolute external `--target` and new `--evidence`
-directories that do not overlap. Logs and the schema-v2 `rust-checks.json`
-receipt retain command arguments, selected packages, source/lock/registry
+directories that do not overlap. Both `rust-check` and `native-regressions`
+set `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` to their selected target
+directory, so inherited Cargo settings cannot redirect intermediate artifacts.
+The target path cannot contain Cargo build-directory template braces.
+The schema-v2 `rust-checks.json` receipt and logs retain command arguments,
+selected packages, source/lock/registry
 SHA-256 values, compiler identity, elapsed time and failures. Synthetic test
 temporary files remain in a separate retained system-temp directory and are not
 uploaded with evidence. Child environment overlays preserve inherited Windows
