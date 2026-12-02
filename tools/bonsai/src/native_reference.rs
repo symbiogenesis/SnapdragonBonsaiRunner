@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 mod audit;
@@ -26,72 +25,6 @@ fn require(condition: bool, message: &str) -> crate::Result<()> {
     }
 }
 
-// serde_json::Value alone accepts duplicate keys. Every reference intake uses this
-// visitor before deserialization so an identity cannot depend on key precedence.
-struct StrictJson(Value);
-impl<'de> serde::Deserialize<'de> for StrictJson {
-    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = StrictJson;
-            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                out.write_str("unambiguous finite JSON")
-            }
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(StrictJson(value.into()))
-            }
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(StrictJson(value.into()))
-            }
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(StrictJson(value.into()))
-            }
-            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                serde_json::Number::from_f64(value)
-                    .map(|n| StrictJson(n.into()))
-                    .ok_or_else(|| E::custom("nonfinite JSON number"))
-            }
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(StrictJson(value.into()))
-            }
-            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-                Ok(StrictJson(value.into()))
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictJson(Value::Null))
-            }
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictJson(Value::Null))
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(StrictJson(value)) = sequence.next_element()? {
-                    values.push(value);
-                }
-                Ok(StrictJson(values.into()))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut entries: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = serde_json::Map::new();
-                while let Some((key, StrictJson(value))) =
-                    entries.next_entry::<String, StrictJson>()?
-                {
-                    if values.insert(key, value).is_some() {
-                        return Err(serde::de::Error::custom("duplicate JSON key"));
-                    }
-                }
-                Ok(StrictJson(Value::Object(values)))
-            }
-        }
-        decoder.deserialize_any(Visitor)
-    }
-}
-
 fn check_json_depth(value: &Value, depth: usize) -> crate::Result<()> {
     require(depth <= 64, "reference JSON nesting exceeds depth 64")?;
     match value {
@@ -106,10 +39,7 @@ fn check_json_depth(value: &Value, depth: usize) -> crate::Result<()> {
 }
 
 fn decode(bytes: &[u8]) -> crate::Result<Value> {
-    let mut decoder = serde_json::Deserializer::from_slice(bytes);
-    let StrictJson(value) =
-        StrictJson::deserialize(&mut decoder).map_err(|error| error.to_string())?;
-    decoder.end().map_err(|error| error.to_string())?;
+    let value = crate::strict_json::decode(bytes).map_err(|error| error.to_string())?;
     // Preserve Assert-JsonElement's root-zero limit for every value, including
     // unused metadata and scalar leaves, before any semantic field selection.
     check_json_depth(&value, 0)?;

@@ -157,6 +157,9 @@ fn change(baseline: Option<bool>, candidate: Option<bool>) -> &'static str {
 /// # Errors
 /// Rejects unsupported tasks, malformed requests, invalid captures and hashing failures.
 pub fn run(request: Value) -> crate::Result<Value> {
+    if !request["baseline"].is_object() || !request["candidate"].is_object() {
+        return Err("Creative review requires baseline and candidate capture objects.".into());
+    }
     let request: Request = serde_json::from_value(request)
         .map_err(|_| "Invalid creative review request or capture fields.")?;
     if request.schema_version != 1 || request.task != TASK {

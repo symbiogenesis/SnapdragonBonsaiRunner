@@ -230,7 +230,13 @@ each check. Incomplete and unavailable captures have no check scores.
 The `captureCounts` report fixes `planned` at two, counts valid complete
 captures in `completed` and captures with both objective checks in `scored`,
 and counts explicit `missing` outcomes separately. A failed objective check
-still counts as scored. Malformed capture records reject the pair.
+still counts as scored. Both captures must be JSON objects. Duplicate fields
+and malformed capture records reject the pair.
+
+Foundation's maintenance CLI integration tests exercise exact final-answer
+hashes, fixed denominators for incomplete or unavailable arms, and rejection
+of ambiguous capture records in
+[`integration/cli.rs`](../tools/bonsai/tests/integration/cli.rs).
 
 Bind the scorer and prompt identities to the review record and use the returned
 hashes to match the answers seen by the blind reviewer. The reviewer still

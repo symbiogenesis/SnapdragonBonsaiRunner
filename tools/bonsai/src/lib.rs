@@ -270,4 +270,5 @@ mod runtime_probe;
 mod startup_cache;
 mod startup_download;
 mod startup_process;
+mod strict_json;
 mod zip_entry;
