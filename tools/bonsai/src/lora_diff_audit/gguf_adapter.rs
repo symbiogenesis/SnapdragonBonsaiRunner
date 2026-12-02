@@ -258,15 +258,8 @@ fn push_kv_f32(buf: &mut Vec<u8>, key: &str, value: f32) -> crate::Result<()> {
     Ok(())
 }
 
-fn encode_tensor_bytes(values: &[f32], dtype: ExportDtype) -> crate::Result<Vec<u8>> {
-    let width = dtype.byte_width();
-    let total_bytes = values
-        .len()
-        .checked_mul(width)
-        .ok_or("Tensor byte count overflow.")?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total_bytes)
-        .map_err(|e| format!("Cannot allocate tensor serialization buffer: {e}"))?;
+fn encode_tensor_bytes(values: &[f32], dtype: ExportDtype, out: &mut Vec<u8>) -> crate::Result<()> {
+    out.clear();
     match dtype {
         ExportDtype::F32 => {
             for &v in values {
@@ -282,7 +275,7 @@ fn encode_tensor_bytes(values: &[f32], dtype: ExportDtype) -> crate::Result<Vec<
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 struct PendingGuard(std::path::PathBuf);
@@ -372,7 +365,7 @@ fn emit_lora_gguf(
     }
 
     let mut seen_bases = BTreeSet::new();
-    let mut tensor_entries: Vec<(String, [u64; 2], Vec<u8>)> = Vec::with_capacity(pairs.len() * 2);
+    let mut tensor_entries = Vec::with_capacity(pairs.len() * 2);
     for pair in pairs {
         if !seen_bases.insert(pair.gguf_base_name.as_str()) {
             return Err(format!(
@@ -397,17 +390,15 @@ fn emit_lora_gguf(
         let in_u64 = u64::try_from(pair.in_features).map_err(|e| e.to_string())?;
         let out_u64 = u64::try_from(pair.out_features).map_err(|e| e.to_string())?;
         let r_u64 = u64::try_from(pair.rank).map_err(|e| e.to_string())?;
-        let a_bytes = encode_tensor_bytes(&pair.lora_a_f32, dtype)?;
-        let b_bytes = encode_tensor_bytes(&pair.lora_b_f32, dtype)?;
         tensor_entries.push((
             format!("{}.lora_a", pair.gguf_base_name),
             [in_u64, r_u64],
-            a_bytes,
+            pair.lora_a_f32.as_slice(),
         ));
         tensor_entries.push((
             format!("{}.lora_b", pair.gguf_base_name),
             [r_u64, out_u64],
-            b_bytes,
+            pair.lora_b_f32.as_slice(),
         ));
     }
 
@@ -450,7 +441,8 @@ fn emit_lora_gguf(
     }
 
     let mut data_offset = 0_usize;
-    for (name, dims, payload) in &tensor_entries {
+    let mut largest_payload = 0;
+    for (name, dims, values) in &tensor_entries {
         push_gguf_string(&mut header, name)?;
         header.extend_from_slice(&2_u32.to_le_bytes());
         header.extend_from_slice(&dims[0].to_le_bytes());
@@ -458,8 +450,12 @@ fn emit_lora_gguf(
         header.extend_from_slice(&dtype.gguf_type().to_le_bytes());
         let off_u64 = u64::try_from(data_offset).map_err(|e| e.to_string())?;
         header.extend_from_slice(&off_u64.to_le_bytes());
-        let padded_len = payload
+        let payload_len = values
             .len()
+            .checked_mul(dtype.byte_width())
+            .ok_or("Tensor byte count overflow.")?;
+        largest_payload = largest_payload.max(payload_len);
+        let padded_len = payload_len
             .checked_next_multiple_of(GGUF_ALIGNMENT)
             .ok_or("Tensor payload alignment overflow.")?;
         data_offset = data_offset
@@ -473,6 +469,10 @@ fn emit_lora_gguf(
         .ok_or("GGUF header alignment overflow.")?;
     header.resize(header_padded, 0);
 
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(largest_payload)
+        .map_err(|e| format!("Cannot allocate tensor serialization buffer: {e}"))?;
     let mut hasher = Hasher::new()?;
     let mut written_bytes = 0_u64;
     let mut write_hashed = |chunk: &[u8]| -> crate::Result<()> {
@@ -486,8 +486,9 @@ fn emit_lora_gguf(
 
     write_hashed(&header)?;
     let zeros = [0_u8; GGUF_ALIGNMENT];
-    for (_, _, payload) in &tensor_entries {
-        write_hashed(payload)?;
+    for (_, _, values) in tensor_entries {
+        encode_tensor_bytes(values, dtype, &mut payload)?;
+        write_hashed(&payload)?;
         let rem = payload.len() % GGUF_ALIGNMENT;
         if rem != 0 {
             let pad = GGUF_ALIGNMENT - rem;
@@ -1478,6 +1479,36 @@ fn verify_lora_gguf_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_later_adapter_factor_never_publishes_or_leaves_staging() -> crate::Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Adapter-Staging")?;
+        let path = scratch.join("adapter.gguf");
+        for (dtype, invalid_value, message) in [
+            (ExportDtype::F16, 65_520.0, "overflows IEEE-754 binary16"),
+            (ExportDtype::F32, f32::NAN, "Nonfinite F32 tensor element"),
+        ] {
+            let pairs = [ExportTensorPair {
+                gguf_base_name: "blk.0.ffn_down.weight".to_owned(),
+                in_features: 20,
+                out_features: 1,
+                rank: 1,
+                lora_a_f32: vec![1.0; 20],
+                lora_b_f32: vec![invalid_value],
+            }];
+            assert!(matches!(
+                write_lora_gguf(&path, dtype, 1.0, &[], &pairs),
+                Err(error) if error.contains(message)
+            ));
+            assert!(matches!(
+                hash_lora_gguf(dtype, 1.0, &[], &pairs),
+                Err(error) if error.contains(message)
+            ));
+            let mut entries = fs::read_dir(scratch.path()).map_err(|e| e.to_string())?;
+            assert!(entries.next().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn adapter_metadata_arrays_check_cancellation_during_nested_skip() -> crate::Result<()> {
