@@ -108,3 +108,33 @@ fn payload_ledgers_preserve_exact_totals_and_native_fixture_inputs() -> Result<(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
     )
 }
+#[test]
+fn hexagon_qualification_handoff_and_owner_budget_contracts() -> Result<()> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow =
+        std::fs::read_to_string(root.join(".github/workflows/hexagon-qualification.yml"))
+            .map_err(|error| error.to_string())?
+            .replace("\r\n", "\n");
+    assert_eq!(
+        workflow
+            .matches("uses: $/.github/actions/bonsai-tools\n")
+            .count(),
+        1
+    );
+    for required in [
+        "needs: checked-policy",
+        "needs: [checked-policy, layout-controls, ranking-controls]",
+        "needs: controls",
+        "--package bonsai-tools --all-features --target-dir $env:BONSAI_TOOLS_TARGET --lib hexagon_",
+        "Write-MaintenanceToolsPackage",
+        "name: bonsai-tools-windows-arm64-${{ github.sha }}",
+        "timeout-minutes: 5",
+        "group: swift-lora-snapdragon",
+        "cancel-in-progress: false",
+        "wholeJobMaximumSeconds = 300",
+        "operation = 'owner-operation'",
+    ] {
+        assert!(workflow.contains(required), "missing `{required}`");
+    }
+    Ok(())
+}

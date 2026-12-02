@@ -55,6 +55,9 @@ mod push_markdown;
 #[path = "push_format.rs"]
 mod push_format;
 
+#[path = "workflow_contracts.rs"]
+mod workflow_contracts;
+
 const USAGE: &str = "Usage: bonsai-ci impact [--root PATH] [--config PATH] [--workflow FILE] [--before REV] [--after REV] [--full]\n       bonsai-ci gate [--root PATH] [--config PATH] --workflow NAME\n       bonsai-ci rust-select --root PATH\n       bonsai-ci rust-plan --root PATH [--package NAME] [--phase PHASE]\n       bonsai-ci rust-check --root PATH --target PATH --evidence PATH [--package NAME] [--phase PHASE]";
 
 #[derive(Default)]
@@ -180,6 +183,13 @@ fn parse(arguments: &[OsString]) -> Result<Arguments> {
         return Err(USAGE.into());
     }
     Ok(parsed)
+}
+
+pub(in crate::command) fn resolve_root(root: Option<PathBuf>) -> Result<PathBuf> {
+    root.or_else(|| std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from))
+        .map_or_else(std::env::current_dir, Ok)
+        .and_then(fs::canonicalize)
+        .map_err(|error| error.to_string())
 }
 
 pub(in crate::command) fn append_environment_file(variable: &str, contents: &str) -> Result<()> {
@@ -415,6 +425,7 @@ fn native_operation(arguments: &[OsString]) -> Option<Result<String>> {
         "push-sanity" => Some(push_sanity::run(arguments)),
         "release-prerequisites" => Some(release_prerequisites::run(arguments)),
         "release-validate" => Some(release_validate::run(arguments)),
+        "workflow-contracts" => Some(workflow_contracts::run(arguments)),
         "candidate-plan" => Some(candidate::plan(arguments)),
         "candidate-attest" => Some(candidate_attestation::run(arguments)),
         "native-boundary-verify" => Some(native_boundary::run(arguments)),
@@ -454,16 +465,11 @@ pub fn run(arguments: &[OsString]) -> Result<String> {
     }
     if arguments.len() == 1 && arguments[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n       bonsai-ci rust-select|rust-plan|rust-check (see tools/ci/README.md)\n       bonsai-ci release-prerequisites --revision SHA\n       bonsai-ci release-validate --root PATH [--tag TAG] [--expected-revision SHA] [--repository OWNER/REPO] [--check-remote]\n       bonsai-ci candidate-plan --root PATH --policy-root PATH --base SHA --candidate SHA\n       bonsai-ci candidate-attest --base SHA --candidate SHA --run-id ID --app-id ID\n       bonsai-ci native-acceptance-guard --json REQUEST\n       bonsai-ci native-regressions --request -\n       bonsai-ci native-source-verify --root PATH --source PATH --archive PATH\n       bonsai-ci native-archive-inventory --archive PATH --pin PATH --expected-pin-sha256 SHA256\n       bonsai-ci native-closure-collect --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-capture --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-verify --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256"
+            "{USAGE}\n       bonsai-ci rust-select|rust-plan|rust-check (see tools/ci/README.md)\n       bonsai-ci release-prerequisites --revision SHA\n       bonsai-ci release-validate --root PATH [--tag TAG] [--expected-revision SHA] [--repository OWNER/REPO] [--check-remote]\n       bonsai-ci workflow-contracts [--root PATH] [--suite all|device-concurrency|hexagon-handoff]\n       bonsai-ci candidate-plan --root PATH --policy-root PATH --base SHA --candidate SHA\n       bonsai-ci candidate-attest --base SHA --candidate SHA --run-id ID --app-id ID\n       bonsai-ci native-acceptance-guard --json REQUEST\n       bonsai-ci native-regressions --request -\n       bonsai-ci native-source-verify --root PATH --source PATH --archive PATH\n       bonsai-ci native-archive-inventory --archive PATH --pin PATH --expected-pin-sha256 SHA256\n       bonsai-ci native-closure-collect --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-capture --request PATH --expected-sha256 SHA256\n       bonsai-ci native-closure-verify --manifest PATH --expected-sha256 SHA256\n       bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256"
         ));
     }
     let arguments = parse(arguments)?;
-    let root = arguments
-        .root
-        .or_else(|| std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from))
-        .map_or_else(std::env::current_dir, Ok)
-        .and_then(fs::canonicalize)
-        .map_err(|error| error.to_string())?;
+    let root = resolve_root(arguments.root)?;
     let config_path = arguments
         .config
         .unwrap_or_else(|| root.join(".github/ci/impact.json"));

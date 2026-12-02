@@ -202,8 +202,7 @@ fn select_checks(paths: &[String]) -> Selection {
             [
                 ".github/workflows/sandbox-qualification.yml",
                 ".github/workflows/tts-evaluation.yml",
-                "tools/ci/test_device_concurrency.ps1",
-                "tools/ci/test_support.ps1",
+                "tools/ci/src/workflow_contracts.rs",
             ]
             .contains(&path.as_str())
         }),
@@ -423,7 +422,6 @@ mod tests {
         assert!(
             plan.source_fixture
                 && plan.foundation_handoff
-                && plan.device_concurrency
                 && plan.ci_bootstrap_cache
                 && plan.rust_toolchain_fixture
         );

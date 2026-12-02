@@ -6,7 +6,7 @@ on:
       - .github/workflows/hexagon-qualification.yml
       - .github/actions/**
       - tools/ci/maintenance_tools_package.ps1
-      - tools/ci/test_hexagon_handoff.ps1
+      - tools/ci/src/workflow_contracts.rs
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -179,9 +179,6 @@ jobs:
         if: (inputs.run_device && inputs.run_dispatch) || (inputs.run_session_probe && (inputs.run_device || inputs.run_dispatch)) || (inputs.reference_initialization && !inputs.run_session_probe)
         shell: pwsh
         run: throw 'Select exactly one owner operation within the shared five-minute investigation budget.'
-      - name: Check hosted handoffs and owner prerequisites offline
-        shell: pwsh
-        run: '& tools/ci/test_hexagon_handoff.ps1'
       - name: Use the current run's checked native audit implementation
         uses: $/.github/actions/use-bonsai-tools
       - name: Validate packed layout and bounded inventory supervision without models

@@ -134,7 +134,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $source = Join-Path $env:GITHUB_WORKSPACE 'candidate'
-          $fixtures = @('test_foundation_handoff', 'test_device_concurrency', 'test_native_ci_cache', 'test_tools_cache_inputs', 'test_rust_toolchain')
+          $fixtures = @('test_foundation_handoff', 'test_native_ci_cache', 'test_tools_cache_inputs', 'test_rust_toolchain')
           foreach ($fixture in $fixtures) {
             & pwsh -NoLogo -NoProfile -File (Join-Path $source "tools/ci/$fixture.ps1")
           }

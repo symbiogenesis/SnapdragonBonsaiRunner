@@ -548,6 +548,16 @@ impl PushCheckSession {
         if plan.hexagon_locks {
             verify_hexagon_locks(source, paths)?;
         }
+        if plan.device_concurrency
+            && source
+                .join(".github/workflows/sandbox-qualification.yml")
+                .is_file()
+            && source
+                .join(".github/workflows/tts-evaluation.yml")
+                .is_file()
+        {
+            super::super::workflow_contracts::verify_device_concurrency(source)?;
+        }
         let mut calls = vec![ScriptCall {
             script: "check_owned_languages.ps1",
             parameters: BTreeMap::from([("Root", serde_json::json!(source))]),
@@ -1419,14 +1429,6 @@ impl PushCheckSession {
             ])
         {
             add("test_foundation_handoff.ps1", &[]);
-        }
-        if plan.device_concurrency
-            && has_files(&[
-                ".github/workflows/sandbox-qualification.yml",
-                ".github/workflows/tts-evaluation.yml",
-            ])
-        {
-            add("test_device_concurrency.ps1", &[]);
         }
         if plan.ci_bootstrap_cache && source.join(ci_tool).is_file() {
             add(
