@@ -139,25 +139,44 @@ fn daisyrose_rollback_replays_complete_snapshots_and_authenticates_owner() -> cr
         let ac = power::observed_snapshot(Some(true), false, Some(56));
         let unknown = power::unknown_snapshot();
         let job = json!({"SchemaVersion":1,"Status":"completed","ModelProcessStarted":true,
+            "EvidenceDirectory":lane,
             "ExitCode":0,"OwnedJobEmpty":true,"CleanupSucceeded":true,"WallMilliseconds":1000});
         let job_bytes = job.to_string();
         let job_path = lane.join("supervision.json");
         write(&job_path, &job_bytes)?;
+        let stdout_bytes = fs::metadata(lane.join("stdout.txt"))
+            .map_err(|error| error.to_string())?
+            .len();
         let mut arm = json!({"name":LANE,"supervisionSha256":sha256(job_bytes.as_bytes()),
+            "arguments":[lane,"neon",TOKEN.to_string()],"stdoutBytes":stdout_bytes,
             "powerBefore":ac,"powerAfter":unknown,"powerConditions":power::compare_endpoints(&ac,&unknown)});
         for field in owner::JOB_FIELDS {
             arm[field] = job[field].clone();
         }
         let mut receipt = json!({"schemaVersion":1,"status":comparison["status"],
-            "operation":"daisyrose-rollback-capture","captureExecutionAuthenticated":true,"comparison":comparison,
+            "operation":owner::ROLLBACK_CAPTURE,"captureExecutionAuthenticated":true,"comparison":comparison,
+            "captureRunnerRevision":request["captureRunnerRevision"],"captureToolsSha256":request["captureToolsSha256"],
+            "checker":comparison["checker"],"clockFrequency":1000,"startedTick":100,
+            "maximumBudgetSeconds":300,"deadlineTick":300100,"effectiveDeadlineTick":299100,
+            "startedUtc":"2026-11-30T18:30:00.0000000Z","ownerWorkSeconds":300,"estimatedSeconds":285,
             "deviceModel":"Snapdragon X2 Elite Extreme","powerBefore":ac,"powerAfter":unknown,
-            "powerConditions":power::compare_endpoints(&ac,&unknown),"arms":[arm]});
+            "powerConditions":power::compare_endpoints(&ac,&unknown),"armPowerConditions":power::compare_samples(std::slice::from_ref(&arm)),"arms":[arm]});
         assert!(replay_with_layouts(&request, &layouts).is_err());
         pin_owner(&mut request, &receipt)?;
         let replay = replay_with_layouts(&request, &layouts)?;
         assert_eq!(replay["configuredSourceGraphRollbackVerified"], true);
         assert_eq!(replay["ownerExecution"]["powerAfter"], unknown);
+        assert_eq!(
+            replay["ownerExecution"]["armPowerConditions"]["status"],
+            "ineligible"
+        );
         assert_eq!(replay["defaultMayChange"], false);
+
+        let mut altered = receipt.clone();
+        altered["armPowerConditions"]["performanceComparisonEligible"] = json!(true);
+        pin_owner(&mut request, &altered)?;
+        assert!(replay_with_layouts(&request, &layouts).is_err());
+        pin_owner(&mut request, &receipt)?;
 
         let restored = lane.join("restored");
         write(&restored.join(state), (-0.0_f32).to_le_bytes())?;

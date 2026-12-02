@@ -14,17 +14,15 @@ use bonsai_cpu_policy::{hardware::SnapdragonFamily, power};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::owner::{JOB_FIELDS, LANES};
+use super::owner::{BUDGET_SECONDS, FORWARD_CAPTURE, JOB_FIELDS, LANES, ROLLBACK_CAPTURE};
 use super::rollback;
 use super::{
     TOKEN, checker, compare_with_layout, configured_scale, decode, directory, integer,
     is_lower_hex, read_match, require, sha256, state_layout, text,
 };
 
-const BUDGET_SECONDS: u64 = 300;
 const UTC_TICKS_PER_SECOND: u128 = 10_000_000;
 const LOG_LIMIT: u64 = 65_536;
-const ROLLBACK_CAPTURE: &str = "daisyrose-rollback-capture";
 
 struct Workload {
     mode: &'static str,
@@ -36,7 +34,7 @@ struct Workload {
 impl Workload {
     fn for_operation(operation: &str) -> Option<Self> {
         match operation {
-            "daisyrose-cpu-capture" => Some(Self {
+            FORWARD_CAPTURE => Some(Self {
                 mode: "forward",
                 description: "Verify the pinned native checker, PQ2 weights and DaisyRose adapter. Run three fresh one-token F16 CPU forwards, compare absent and loaded-zero state and configured logits, and retain the source, power and teardown receipts under one deadline.",
                 execution_seconds: 55,
