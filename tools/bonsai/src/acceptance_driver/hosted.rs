@@ -197,6 +197,14 @@ fn verify_controls(controls: &Value, receipt: &Value) -> crate::Result<()> {
     Ok(())
 }
 
+pub(super) fn verify_receipts(root: &std::path::Path, receipt: &Value) -> crate::Result<()> {
+    verify_analyzers(
+        &read_receipt(root, "strict-release-analyzers.json")?,
+        receipt,
+    )?;
+    verify_controls(&read_receipt(root, "workflow-contract.json")?, receipt)
+}
+
 fn package(request: &Value) -> crate::Result<Value> {
     if !cfg!(windows)
         || std::env::consts::ARCH != "aarch64"
@@ -249,11 +257,7 @@ fn package(request: &Value) -> crate::Result<Value> {
     {
         return Err("Hosted acceptance source/run identity is missing.".into());
     }
-    verify_analyzers(
-        &read_receipt(&root, "strict-release-analyzers.json")?,
-        &receipt,
-    )?;
-    verify_controls(&read_receipt(&root, "workflow-contract.json")?, &receipt)?;
+    verify_receipts(&root, &receipt)?;
     let destination = root.join("receipt.json");
     let mut output = OpenOptions::new()
         .write(true)
@@ -350,6 +354,7 @@ fn prepare(request: &Value) -> crate::Result<Value> {
 
     let cargo_output = Command::new("cargo")
         .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &target)
         .args([
             &format!("+{toolchain}"),
             "test",

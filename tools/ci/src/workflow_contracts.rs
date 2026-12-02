@@ -904,6 +904,61 @@ fn check_foundation_planner_cache(planner: &str) -> Result<()> {
     )
 }
 
+fn check_model_acceptance_owner(workflow: &str, jobs: &BTreeMap<String, String>) -> Result<()> {
+    let header = workflow_header(workflow)?;
+    let input = header
+        .split_once("      run_model_acceptance:\n")
+        .and_then(|(_, rest)| rest.split_once("      model_acceptance_budget_minutes:"))
+        .map(|(input, _)| input)
+        .ok_or("Missing owner opt-in input.")?;
+    require(
+        has_exact_line(input, "        type: boolean")
+            && has_exact_line(input, "        default: false"),
+        "Foundation owner acceptance must be opt-in.",
+    )?;
+    assert_job_deps(
+        jobs,
+        "model-acceptance-owner",
+        &["model-acceptance-package"],
+    )?;
+    let owner = &jobs["model-acceptance-owner"];
+    for line in [
+        "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && inputs.run_model_acceptance",
+        r#"    runs-on: [self-hosted, Windows, ARM64, "native-acceptance-${{ github.run_id }}"]"#,
+        "      group: swift-lora-snapdragon",
+        "      cancel-in-progress: false",
+        "      BONSAI_NATIVE_PROFILE: bonsai25-pq2-no-adapter-row4",
+        "      BONSAI_NATIVE_EXTENDED: 'false'",
+        "      BONSAI_NATIVE_STALLED_CONSUMER: 'false'",
+        "          name: native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
+    ] {
+        require(
+            has_exact_line(owner, line),
+            format!("Owner acceptance requires {line}"),
+        )?;
+    }
+    let steps = [
+        "BONSAI_NATIVE_JOB_STARTED_TICK=",
+        "BONSAI_NATIVE_JOB_STARTED_UTC=",
+        "uses: actions/download-artifact@",
+        "Get-FileHash -LiteralPath $tool.FullName",
+        "acceptance-driver --json",
+        "uses: actions/upload-artifact@",
+    ]
+    .map(|step| {
+        owner
+            .find(step)
+            .ok_or_else(|| format!("Missing owner acceptance step: {step}"))
+    });
+    let steps = steps.into_iter().collect::<Result<Vec<_>>>()?;
+    require(
+        steps.windows(2).all(|pair| pair[0] < pair[1])
+            && !owner.contains("uses: actions/checkout@")
+            && !owner.contains("cargo "),
+        "Original owner clocks must cover prebuilt intake, verification, execution and retention.",
+    )
+}
+
 /// Verify Foundation orchestration, handoff, release, and lane contracts.
 pub(in crate::command) fn verify_foundation_handoff(
     root: &Path,
@@ -922,6 +977,9 @@ pub(in crate::command) fn verify_foundation_handoff(
     let has_model_acceptance = !candidate_mode
         || root.join("tools/ci/prepare_model_acceptance.ps1").is_file()
         || jobs.contains_key("model-acceptance-package");
+    let has_model_acceptance_owner = !candidate_mode
+        || workflow.contains("run_model_acceptance:")
+        || jobs.contains_key("model-acceptance-owner");
     let has_native_hosted_prepare = !root.join("tools/ci/prepare_model_acceptance.ps1").is_file();
     let has_daisyrose_checker = !candidate_mode || workflow.contains("prepare_daisyrose_checker:");
     let tools_package_script = "tools/ci/maintenance_tools_package.ps1";
@@ -1430,7 +1488,9 @@ pub(in crate::command) fn verify_foundation_handoff(
     ] {
         require_contains(timings, fragment, "timing dispatch")?;
     }
-    let gate = if has_daisyrose_checker {
+    let gate = if has_model_acceptance_owner {
+        "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker)"
+    } else if has_daisyrose_checker {
         "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.prepare_daisyrose_checker)"
     } else if has_model_acceptance {
         "github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance)"
@@ -1468,11 +1528,16 @@ pub(in crate::command) fn verify_foundation_handoff(
         } else {
             "tools/ci/prepare_model_acceptance.ps1"
         };
+        let dispatch_gate = if has_model_acceptance_owner {
+            "inputs.build_timings == 'off' && (inputs.prepare_model_acceptance || inputs.run_model_acceptance)"
+        } else {
+            "inputs.build_timings == 'off' && inputs.prepare_model_acceptance"
+        };
         for fragment in [
             "github.event_name == 'workflow_dispatch'",
             "github.ref == 'refs/heads/main'",
             "runs-on: windows-11-arm",
-            "inputs.build_timings == 'off' && inputs.prepare_model_acceptance",
+            dispatch_gate,
             "--phase clippy --phase build",
             "owner_shutdown_",
             "owned_broker_",
@@ -1480,6 +1545,9 @@ pub(in crate::command) fn verify_foundation_handoff(
             "native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
         ] {
             require_contains(package, fragment, "model-acceptance-package")?;
+        }
+        if has_model_acceptance_owner {
+            check_model_acceptance_owner(&workflow, &jobs)?;
         }
         let check_pos = package
             .find("--phase clippy --phase build")
@@ -1513,7 +1581,11 @@ pub(in crate::command) fn verify_foundation_handoff(
         let dr = jobs
             .get("daisyrose-checker-package")
             .ok_or("missing daisyrose-checker-package")?;
-        let expected_if = "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker";
+        let expected_if = if has_model_acceptance_owner {
+            "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && inputs.prepare_daisyrose_checker"
+        } else {
+            "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && inputs.prepare_daisyrose_checker"
+        };
         require(
             has_exact_line(dr, expected_if),
             "daisyrose-checker-package condition mismatch.",
@@ -1594,6 +1666,26 @@ mod tests {
 
         let workflow = read_normalized(&root, ".github/workflows/foundation.yml")?;
         let mut jobs = job_blocks(&workflow)?;
+        for (old, new) in [
+            ("needs: model-acceptance-package", "needs: changes"),
+            (
+                "native-acceptance-${{ github.run_id }}",
+                "swift-bonsai-snapdragon",
+            ),
+            (
+                "native-acceptance-bin-${{ github.run_id }}-${{ github.run_attempt }}",
+                "native-acceptance-bin-${{ github.run_id }}-1",
+            ),
+            ("BONSAI_NATIVE_JOB_STARTED_TICK=", "OWNER_RESTARTED_TICK="),
+            ("&& inputs.run_model_acceptance", "&& true"),
+        ] {
+            let original = &jobs["model-acceptance-owner"];
+            let mutated = original.replace(old, new);
+            assert_ne!(&mutated, original, "mutation had no effect for {old}");
+            let mut changed = jobs.clone();
+            changed.insert("model-acceptance-owner".into(), mutated);
+            assert!(check_model_acceptance_owner(&workflow, &changed).is_err());
+        }
         let foundation = &jobs["foundation"];
         let mut parts = split_steps(foundation, "\n      - ");
         let guard = parts.remove(0);
