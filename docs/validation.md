@@ -626,13 +626,26 @@ acceptance. [PLAN.md](../PLAN.md) owns outstanding work. Pin and review each sou
 before adapting a control, and use the existing focused-check, device-budget and
 evidence-retention rules.
 
-uiautomation-rs can inform a native Windows UI Automation helper that binds queries
-to the exact application process and observes labels, control patterns, enabled
-states, modal ownership and focus return. Real OS observations complement
-`egui_kittest`; neither screenshots nor a UIA tree alone replace Narrator,
-keyboard/IME and high-contrast review. Adapt cosmic-text's multilingual insertion,
-deletion and bidirectional selection cases to the current editor, checking exact
-contents and byte/scalar/grapheme boundaries without claiming a text-engine change.
+The [preview accessibility fixture](../src/chat-ui/tests/preview_accessibility.rs)
+uses the existing Windows bindings and starts Cargo's matching `bonsai-chat --preview`
+in a Job. It locates the window and its controls by process ID, control type and
+accessible name. It checks the Message editor's Text pattern, invokes enabled
+Settings buttons, observes focus inside Settings on Response, and checks that focus
+returns to the same editor. Prepare `cargo test --locked --target aarch64-pc-windows-msvc
+-p bonsai-chat --test preview_accessibility --no-run` in the build lane. Keep the
+prepared test binary and preview at their build paths. For an authorized interactive
+desktop trial, run the test binary under the native deadline supervisor with
+`--ignored --exact settings_focus_round_trip_in_owned_preview`. Its 30-second
+internal allowance includes preview teardown. The owner trial's original aggregate
+deadline and power observations also apply.
+
+The [composer widget controls](../src/chat-ui/src/window/composer_unicode_tests.rs)
+exercise Japanese IME commit, Hebrew selection replacement and backward selection
+deletion across a decomposed accent and joined emoji. Undo restores the exact
+UTF-8 text and logical selection direction, and redo checks the resulting caret.
+Use the named `composer_unicode_backward_selection_deletes_whole_clusters_and_restores_direction`
+case under `window::composer_unicode_tests` for deletion. Actual Narrator, keyboard,
+system IME, bidirectional display, high contrast and scaling remain desktop checks.
 
 Shuttle can inform narrowly scoped cancellation, ownership and shutdown schedule
 exploration with reproducible failing schedules. Supplement the existing broker
