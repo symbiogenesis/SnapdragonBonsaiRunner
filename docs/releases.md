@@ -226,6 +226,10 @@ tracked in [PLAN S2](../PLAN.md#complete-c-retirement).
 Release retains its own primitive/argument controls, source checks, notices,
 packaging and executable smoke checks. It verifies source-bound receipts and notices,
 assembles the executable, and checks its GUI header, extraction and identities.
+The packaging smoke test runs the extracted launcher's `--version` in an owned
+Job and compares its provisioning lock digest with `config/prism-inference.lock.json`
+from the release checkout. The smoke receipt records the verified SHA-256
+over the complete lock text with LF line endings.
 Missing notice material stops publication. These checks do not establish
 clean-machine, actual-model, quality, performance or isolation acceptance.
 

@@ -83,6 +83,29 @@ fn image() -> Vec<u8> {
 }
 
 #[test]
+fn packaged_inference_lock_binds_all_source_fields_across_checkout_line_endings() -> Result<()> {
+    use sha2::{Digest as _, Sha256};
+
+    let source = crate::PRISM_INFERENCE_LOCK.replace("\r\n", "\n");
+    let expected = hex::encode(Sha256::digest(source.as_bytes()));
+    let advertised = crate::version();
+    verify_inference_lock(&advertised, &expected)?;
+    assert_eq!(
+        crate::inference_lock_sha256(&source.replace('\n', "\r\n")),
+        expected
+    );
+    let parsed: Value = serde_json::from_str(&source).map_err(|error| error.to_string())?;
+    let file_digest = parsed["files"][0]["sha256"]
+        .as_str()
+        .ok_or("Missing file pin.")?;
+    let edited = source.replacen(file_digest, &"0".repeat(64), 1);
+    assert!(verify_inference_lock(&advertised, &crate::inference_lock_sha256(&edited)).is_err());
+    assert!(verify_inference_lock(&json!({}), &expected).is_err());
+    assert!(verify_inference_lock(&json!({"CompiledInferenceLockSha256":""}), "").is_err());
+    Ok(())
+}
+
+#[test]
 fn smoke_checks_arm64_pe32plus_gui_header_before_launch_or_evidence_creation() -> Result<()> {
     let fixture = Fixture::new()?;
     let path = fixture.0.join("inert.exe");

@@ -11,7 +11,12 @@ Use the [single-executable build](../../docs/development-guide.md#build-a-single
 to assemble the five native tools and notices. The
 [package contract](../../docs/chat-packages.md) owns `chat-package`, `chat-bundle`,
 verified extraction, installed launch and rollback. Both GUI-subsystem
-`bonsai-launcher` and console `bonsai-tools` expose the maintenance protocol.
+`bonsai-launcher` and the console build of `bonsai-tools` report the protocol
+and their respective `Commands` arrays through `--version`. The portable
+package installs the GUI launcher under the name `bin/bonsai-tools.exe`.
+Qualification commands such as `gguf` and `release-tool` require the console
+build. Use the source-bound maintenance package for that revision and verify
+both commands in its advertised inventory before selecting a tokenizer run.
 
 ## Packaged use
 
@@ -1479,6 +1484,12 @@ inventory check in native owned Jobs. Its receipt requires confirmed extraction
 cleanup and leaves model and clean-machine acceptance pending. Packaging and
 smoke PowerShell scripts only forward parameters; native package commands are
 called directly from Rust without a shell round trip.
+
+Hosted packaging compares the complete provisioning lock from the reviewed
+checkout against the extracted launcher's `CompiledInferenceLockSha256`. Its
+SHA-256 uses UTF-8 with CRLF converted to LF. Standalone `executable-smoke`
+accepts an optional `inferenceLockSha256` for releases that advertise it.
+The receipt's `verifiedInferenceLockSha256` is null when that check is omitted.
 
 Its `source-build` operation reads the selected checkout's workspace version and
 compiler pin, observes the Git revision, builds the GUI launcher and native

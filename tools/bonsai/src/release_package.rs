@@ -54,6 +54,7 @@ enum Request {
         executable_path: PathBuf,
         manifest_sha256: String,
         evidence_directory: PathBuf,
+        inference_lock_sha256: Option<String>,
     },
 }
 
@@ -141,7 +142,20 @@ fn checked_builds(input: &Path, revision: &str) -> Result<(BTreeMap<String, Path
     Ok((executables, receipts))
 }
 
-fn smoke(executable: &Path, manifest: &str, evidence: &Path) -> Result<Value> {
+fn verify_inference_lock(version: &Value, expected: &str) -> Result<()> {
+    require(
+        crate::identity::is_lower_hex(expected, 64)
+            && version["CompiledInferenceLockSha256"].as_str() == Some(expected),
+        "Extracted launcher's compiled Prism runtime lock differs from the reviewed source.",
+    )
+}
+
+fn smoke(
+    executable: &Path,
+    manifest: &str,
+    evidence: &Path,
+    inference_lock_sha256: Option<&str>,
+) -> Result<Value> {
     native()?;
     require(
         crate::identity::is_lower_hex(manifest, 64),
@@ -186,6 +200,9 @@ fn smoke(executable: &Path, manifest: &str, evidence: &Path) -> Result<Value> {
             false,
         )?;
         let inspection = json!({"operation":"installed","installationDirectory":installation});
+        if let Some(expected) = inference_lock_sha256 {
+            verify_inference_lock(&command(&tool, &json!(["--version"]), 60, false)?, expected)?;
+        }
         let installed = command(
             &tool,
             &json!([
@@ -204,7 +221,7 @@ fn smoke(executable: &Path, manifest: &str, evidence: &Path) -> Result<Value> {
     })();
     installation_guard.disarm();
     let bundle = completed(result, cleanup(&installation))?;
-    let receipt = json!({"schemaVersion":1,"version":bundle["Manifest"]["version"],"sourceRevision":bundle["Manifest"]["sourceRevision"],"manifestSha256":manifest,"executableSha256":crate::startup_cache::digest_file(&executable)?,"guiSubsystemVerified":true,"inventoryVerified":true,"extractionVerified":true,"maintenanceExecutableStarted":true,"extractedFilesRemoved":true,"modelStarted":false,"softwareInstalled":false,"actualModelAcceptance":"pending","cleanMachineAcceptance":"pending"});
+    let receipt = json!({"schemaVersion":1,"version":bundle["Manifest"]["version"],"sourceRevision":bundle["Manifest"]["sourceRevision"],"manifestSha256":manifest,"executableSha256":crate::startup_cache::digest_file(&executable)?,"verifiedInferenceLockSha256":inference_lock_sha256,"guiSubsystemVerified":true,"inventoryVerified":true,"extractionVerified":true,"maintenanceExecutableStarted":true,"extractedFilesRemoved":true,"modelStarted":false,"softwareInstalled":false,"actualModelAcceptance":"pending","cleanMachineAcceptance":"pending"});
     save(&evidence.join("smoke-receipt.json"), &receipt)?;
     Ok(receipt)
 }
@@ -260,7 +277,19 @@ fn package(
         crate::chat_package::bundle::run(
             json!({"operation":"create","packageDirectory":package,"manifestSha256":manifest,"outputPath":bundle}),
         )?;
-        smoke(&bundle, &manifest, &evidence.join("executable-smoke"))?;
+        let lock = bytes(
+            &repository.join("config/prism-inference.lock.json"),
+            1024 * 1024,
+        )?;
+        let lock_sha256 = crate::inference_lock_sha256(
+            std::str::from_utf8(&lock).map_err(|error| error.to_string())?,
+        );
+        smoke(
+            &bundle,
+            &manifest,
+            &evidence.join("executable-smoke"),
+            Some(&lock_sha256),
+        )?;
         let bundle_name = bundle
             .file_name()
             .and_then(|name| name.to_str())
@@ -329,6 +358,12 @@ pub fn run(value: Value) -> Result<Value> {
             executable_path,
             manifest_sha256,
             evidence_directory,
-        } => smoke(&executable_path, &manifest_sha256, &evidence_directory),
+            inference_lock_sha256,
+        } => smoke(
+            &executable_path,
+            &manifest_sha256,
+            &evidence_directory,
+            inference_lock_sha256.as_deref(),
+        ),
     }
 }

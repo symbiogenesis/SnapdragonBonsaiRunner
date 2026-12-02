@@ -4,6 +4,12 @@
 /// A command result suitable for a JSON receipt or a diagnostic on stderr.
 pub type Result<T> = std::result::Result<T, String>;
 
+const PRISM_INFERENCE_LOCK: &str = include_str!("../../../config/prism-inference.lock.json");
+
+fn inference_lock_sha256(lock: &str) -> String {
+    identity::sha256(lock.replace("\r\n", "\n").as_bytes())
+}
+
 /// Commands exposed by the maintenance executable and its checked bootstrap receipts.
 pub const COMMANDS: &[&str] = &[
     "chat",
@@ -83,13 +89,13 @@ pub fn version() -> serde_json::Value {
 #[must_use]
 pub fn version_with_commands(commands: &[&str]) -> serde_json::Value {
     let inference: serde_json::Value =
-        serde_json::from_str(include_str!("../../../config/prism-inference.lock.json"))
-            .unwrap_or_default();
+        serde_json::from_str(PRISM_INFERENCE_LOCK).unwrap_or_default();
     serde_json::json!({
         "Name": "bonsai-tools", "Version": env!("CARGO_PKG_VERSION"),
         "ProtocolVersion": 5, "StartupProtocolVersion": 1,
         "BootstrapProtocolVersion": 1, "ChatLaunchProtocolVersion": 1, "Commands": commands,
         "BundleLauncherProtocol": chat_package::bundle::LAUNCHER_PROTOCOL,
+        "CompiledInferenceLockSha256": inference_lock_sha256(PRISM_INFERENCE_LOCK),
         "CompiledInference": {"Version": inference["version"], "Commit": inference["commit"],
             "Target": inference["target"], "ArchiveSha256": inference["asset"]["sha256"]}
     })

@@ -11,11 +11,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
+use crate::PRISM_INFERENCE_LOCK as INFERENCE;
 use crate::identity::is_lower_hex;
 use crate::startup_download::RepairActivity;
 
 const REFERENCE: &str = include_str!("../../../config/runtime.lock.json");
-const INFERENCE: &str = include_str!("../../../config/prism-inference.lock.json");
 const ADAPTER: &str = include_str!("../../../config/swift-lora.lock.json");
 const MAX_LOCK_BYTES: u64 = 1024 * 1024;
 
