@@ -920,9 +920,12 @@ lock explicitly with `bonsai-tools provision` and `operation: "daisyrose-lora"`.
 Supply `dataDirectory` and the expanded absolute candidate `lockPath`. Verify
 `BaseModelSha256`, `Bytes` and `Sha256` in the receipt against the PQ2 base and
 candidate adapter locks. Check a cache hit, an interrupted partial and an
-equal-length corrupt cache entry. The old file must survive until a hash-verified
-replacement can publish. Qualify clean first-run setup and Retry on the reviewed
-candidate before enabling default download in the compiled lock.
+equal-length corrupt cache entry. On Windows, repair checks the replacement's
+SHA-256, GGUF envelope, rank, target count and factor type on the same open file
+before it replaces the old copy. Include a hash-matching partial with mismatched
+lock metadata and verify that rejection leaves both files intact. Qualify clean
+first-run setup and Retry on the reviewed candidate before enabling default
+download in the compiled lock.
 
 ### Pure-Rust candidate intake, `DR-G2` screen, and lock generation
 

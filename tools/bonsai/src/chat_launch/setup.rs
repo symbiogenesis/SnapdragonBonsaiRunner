@@ -218,6 +218,23 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
         daisyrose.as_ref(),
         residual_direction.as_ref(),
         |url, path, bytes, hash, working| {
+            if let Some(artifact) = daisyrose.as_ref().filter(|artifact| artifact.path == path) {
+                return crate::provision::repair_daisyrose(
+                    artifact,
+                    working,
+                    crate::startup_download::DEFAULT_DOWNLOAD_ALLOWANCE,
+                    &mut |activity| {
+                        write_artifact_progress(
+                            working,
+                            "daisyrose-lora",
+                            kind,
+                            path,
+                            bytes,
+                            activity,
+                        )
+                    },
+                );
+            }
             let stage = if path == selected.path {
                 "model"
             } else if mmproj
@@ -225,11 +242,6 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
                 .is_some_and(|artifact| artifact.path == path)
             {
                 "mmproj"
-            } else if daisyrose
-                .as_ref()
-                .is_some_and(|artifact| artifact.path == path)
-            {
-                "daisyrose-lora"
             } else if residual_direction
                 .as_ref()
                 .is_some_and(|artifact| artifact.path == path)
@@ -243,12 +255,6 @@ pub(super) fn prepare_model_artifacts(request: &Request, working: &Path) -> crat
                     write_artifact_progress(working, stage, kind, p, b, activity)
                 })
             };
-            if stage == "daisyrose-lora" {
-                if crate::startup_download::verify(path, bytes, hash).is_ok() {
-                    return Ok(());
-                }
-                return receive(url, path, bytes, hash, working);
-            }
             reuse_or_download_artifact(url, path, bytes, hash, working, receive)
         },
     )

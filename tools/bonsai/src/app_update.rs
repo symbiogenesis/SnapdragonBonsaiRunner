@@ -483,6 +483,7 @@ fn portable_download(version: &str, progress_path: Option<&Path>) -> crate::Resu
                     guard.report("downloading", downloaded, total);
                 }
             },
+            |_| Ok(()),
         )
     })?;
     if let Ok(mut guard) = reporter.lock() {
