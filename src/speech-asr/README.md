@@ -306,7 +306,7 @@ describe required reviewed values, rather than supplying replay evidence):
     "compiler": "exact candidate compiler identity",
     "target": "aarch64-pc-windows-msvc",
     "executableSha256": "64 lowercase hexadecimal digest characters for this replay executable",
-    "arithmetic": "rust-asr-sdot-i8mm-v3-f16-kv-minimax-gelu"
+    "arithmetic": "arithmeticIdentity from the candidate revision's rust-engine.json"
   },
   "model": "C:\\Models\\Qwen3-ASR-1.7B-Q8_0.gguf",
   "pcm": { "path": "C:\\Replay\\original.f32le", "bytes": 804, "sha256": "reviewed digest" },
@@ -324,6 +324,12 @@ describe required reviewed values, rather than supplying replay evidence):
   "estimatedSeconds": 240
 }
 ```
+
+Set `candidate.arithmetic` to the exact `arithmeticIdentity` in the reviewed
+candidate revision and check it against `ArithmeticIdentity` from the matching
+qualification service's `--version` receipt. Pin the replay executable's own
+digest in `candidate.executableSha256`. Earlier packets retain their recorded
+provider identities. [ASR arithmetic contract](rust-engine.json)
 
 Supply the original owner's Windows performance-counter start, frequency and
 absolute work deadline. This consumer admits only the ordinary five-minute
