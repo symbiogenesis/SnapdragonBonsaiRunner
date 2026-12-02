@@ -353,9 +353,9 @@ impl PackedConvWeights {
         })
     }
 
-    fn block(&self, oc_blk: usize) -> &[f32] {
+    fn blocks_slice(&self, first_blk: usize, oc_blocks: usize) -> &[f32] {
         let stride = self.patch_width * 16;
-        &self.blocks16[oc_blk * stride..(oc_blk + 1) * stride]
+        &self.blocks16[first_blk * stride..(first_blk + oc_blocks) * stride]
     }
 }
 
@@ -823,8 +823,8 @@ fn add_chunk_sinusoids_parallel(
     })
 }
 
-const CONV_TILE_PATCHES: usize = 360;
-const CONV_SUB_FRAMES: usize = 120;
+const CONV_TILE_PATCHES: usize = 160;
+const CONV_SUB_FRAMES: usize = 20;
 const CONV_IC_PANEL_TILE: usize = 256;
 
 #[inline]
@@ -865,42 +865,56 @@ fn ic_panel_total_len(frames: usize, in_c: usize) -> io::Result<usize> {
 }
 
 #[inline]
-fn gemm_16oc_ic_panels_dispatch(
-    w_ic_16: &[f32],
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block IC-panel GEMM wrapper mirrors explicit panel geometry."
+)]
+fn gemm_multi_16oc_ic_panels_dispatch(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
     panels: &[f32],
     panel_frames: usize,
     in_c: usize,
     frames: usize,
-    acc_tile: &mut [[f32; 16]],
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
 ) {
     #[cfg(windows)]
     {
-        conv_kernels::gemm_f32_fma_16oc_ic_panels(
-            w_ic_16,
+        conv_kernels::gemm_f32_fma_multi_16oc_ic_panels(
+            w_blocks,
+            oc_blocks,
+            w_blk_stride,
             panels,
             panel_frames,
             0,
             in_c,
             frames,
-            acc_tile,
+            acc_blocks,
+            acc_blk_stride,
         );
     }
     #[cfg(not(windows))]
     {
-        let w_used = &w_ic_16[..in_c * 16];
         let mut panel_off = 0_usize;
         for ic_base in (0..in_c).step_by(CONV_IC_PANEL_TILE) {
             let ic_len = (in_c - ic_base).min(CONV_IC_PANEL_TILE);
             let panel_stride = ic_panel_stride(ic_len);
             let tile_elems = panel_frames * panel_stride;
             let x_sub = &panels[panel_off..panel_off + tile_elems];
-            let (w_steps, _) = w_used[ic_base * 16..(ic_base + ic_len) * 16].as_chunks::<16>();
-            for (f, acc_row) in acc_tile[..frames].iter_mut().enumerate() {
-                let x_row = &x_sub[f * panel_stride..f * panel_stride + ic_len];
-                for (ic, w_16) in w_steps.iter().enumerate() {
-                    let x_val = x_row[ic];
-                    for (oc, &w_val) in w_16.iter().enumerate() {
-                        acc_row[oc] = x_val.mul_add(w_val, acc_row[oc]);
+            for b in 0..oc_blocks {
+                let w_sub = &w_blocks
+                    [b * w_blk_stride + ic_base * 16..b * w_blk_stride + (ic_base + ic_len) * 16];
+                let acc_sub = &mut acc_blocks[b * acc_blk_stride..b * acc_blk_stride + frames];
+                let (w_steps, _) = w_sub.as_chunks::<16>();
+                for (f, acc_row) in acc_sub.iter_mut().enumerate() {
+                    let x_row = &x_sub[f * panel_stride..f * panel_stride + ic_len];
+                    for (ic, w_16) in w_steps.iter().enumerate() {
+                        let x_val = x_row[ic];
+                        for (oc, &w_val) in w_16.iter().enumerate() {
+                            acc_row[oc] = x_val.mul_add(w_val, acc_row[oc]);
+                        }
                     }
                 }
             }
@@ -1458,6 +1472,7 @@ fn convolve_batch_into_with_threads(
                 }
             }
 
+            let w_blk_stride = patch_width * 16;
             row_workers::try_run_aligned(
                 out_used,
                 workers,
@@ -1466,37 +1481,43 @@ fn convolve_batch_into_with_threads(
                     let first_ch = elem_off / total_patches;
                     let ch_count = slice.len() / total_patches;
                     let oc_blocks_here = ch_count.div_ceil(16);
+                    let w_blocks = packed_conv.blocks_slice(first_ch / 16, oc_blocks_here);
+                    let sub_cap = tile_len.min(CONV_SUB_FRAMES);
+                    let mut acc_tiles = vec![[0.0_f32; 16]; oc_blocks_here * sub_cap];
                     for f_sub in (0..tile_len).step_by(CONV_SUB_FRAMES) {
                         let f_len = (tile_len - f_sub).min(CONV_SUB_FRAMES);
                         let f_sub_panels =
                             &tile_buf[f_sub * ic_row_stride..(f_sub + f_len) * ic_row_stride];
+                        let acc_used = &mut acc_tiles[..oc_blocks_here * f_len];
+                        acc_used.fill([0.0_f32; 16]);
+                        if patch_width > 0 {
+                            gemm_multi_16oc_ic_panels_dispatch(
+                                w_blocks,
+                                oc_blocks_here,
+                                w_blk_stride,
+                                f_sub_panels,
+                                f_len,
+                                patch_width,
+                                f_len,
+                                acc_used,
+                                f_len,
+                            );
+                        }
                         for local_blk in 0..oc_blocks_here {
                             let local_ch = local_blk * 16;
                             let lane_w = 16.min(ch_count - local_ch);
                             let oc_base = first_ch + local_ch;
-                            let w_blk = packed_conv.block(oc_base / 16);
                             let mut bias_blk = [0.0_f32; 16];
                             bias_blk[..lane_w]
                                 .copy_from_slice(&linear.bias[oc_base..oc_base + lane_w]);
                             let oc_out_slice = &mut slice
                                 [local_ch * total_patches..(local_ch + lane_w) * total_patches];
 
-                            let mut acc_tile = [[0.0_f32; 16]; CONV_SUB_FRAMES];
-                            if patch_width > 0 {
-                                gemm_16oc_ic_panels_dispatch(
-                                    w_blk,
-                                    f_sub_panels,
-                                    f_len,
-                                    patch_width,
-                                    f_len,
-                                    &mut acc_tile[..f_len],
-                                );
-                            }
                             dispatch!(
                                 level,
                                 simd => store_16oc_bias_gelu_tile_simd(
                                     simd,
-                                    &mut acc_tile[..f_len],
+                                    &mut acc_used[local_blk * f_len..(local_blk + 1) * f_len],
                                     &bias_blk,
                                     lane_w,
                                     total_patches,

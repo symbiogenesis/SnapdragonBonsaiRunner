@@ -6,8 +6,9 @@ pub use crate::native::conv_f32::{
     TimeFirstBand, conv1d_f32_fma_16oc_strided, conv1d_f32_fma_multi_16oc_strided,
     conv1d_f32_fma_multi_16oc_strided_with_scratch, gemm_f32_fma_8oc_8f, gemm_f32_fma_16oc,
     gemm_f32_fma_16oc_frames, gemm_f32_fma_16oc_ic_panels, gemm_f32_fma_16oc_strided,
-    gemm_f32_fma_multi_16oc_strided, ic_panel_stride, ic_panel_total_len, pack_ic_panels,
-    scatter_16oc_time_first, split_phase_time_first_bands, split_time_first_bands,
+    gemm_f32_fma_multi_16oc_ic_panels, gemm_f32_fma_multi_16oc_strided, ic_panel_stride,
+    ic_panel_total_len, pack_ic_panels, scatter_16oc_time_first, split_phase_time_first_bands,
+    split_time_first_bands,
 };
 
 /// Input-channel tile width (`256`) used by IC-tiled micro-panels.

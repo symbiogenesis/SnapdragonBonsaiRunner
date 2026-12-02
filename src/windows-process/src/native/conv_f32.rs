@@ -2526,6 +2526,202 @@ pub fn gemm_f32_fma_16oc_ic_panels(
     );
 }
 
+#[cfg(any(not(target_arch = "aarch64"), test))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block IC-panel portable fallback mirrors explicit panel geometry."
+)]
+pub(crate) fn gemm_f32_fma_multi_16oc_ic_panels_portable(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    panels: &[f32],
+    panel_frames: usize,
+    frame_offset: usize,
+    in_c: usize,
+    frames: usize,
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
+) {
+    let Some(expected_w) = in_c.checked_mul(16) else {
+        return;
+    };
+    let Some(last_w_off) = oc_blocks
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(w_blk_stride))
+    else {
+        return;
+    };
+    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
+        return;
+    };
+    let Some(end_frame) = frame_offset.checked_add(frames) else {
+        return;
+    };
+    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
+        return;
+    };
+    let Some(last_acc_off) = oc_blocks
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(acc_blk_stride))
+    else {
+        return;
+    };
+    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
+        return;
+    };
+    if frames == 0
+        || in_c == 0
+        || w_blk_stride < expected_w
+        || acc_blk_stride < frames
+        || end_frame > panel_frames
+        || w_blocks.len() < needed_w
+        || panels.len() < expected_panels
+        || acc_blocks.len() < needed_acc
+    {
+        return;
+    }
+
+    for b in 0..oc_blocks {
+        let w_blk = &w_blocks[b * w_blk_stride..b * w_blk_stride + expected_w];
+        let acc_blk = &mut acc_blocks[b * acc_blk_stride..b * acc_blk_stride + frames];
+        gemm_f32_fma_16oc_ic_panels_portable(
+            w_blk,
+            panels,
+            panel_frames,
+            frame_offset,
+            in_c,
+            frames,
+            acc_blk,
+        );
+    }
+}
+
+/// Streams `oc_blocks` packed `[in_c, 16]` weight blocks (spaced by `w_blk_stride` elements)
+/// against pre-packed IC-tiled input panels (`[ic_tile][f_local][ic_local]`, `panel_frames`
+/// rows per IC tile starting at `frame_offset`), outer-tiling `f_sub` by `20` and `ic_base` by
+/// `256` and sweeping all `oc_blocks` against each L1D-resident `(f_len <= 20, ic_len <= 256)`
+/// sub-panel in exact sequential `ic` FMA order.
+///
+/// Accumulates into `acc_blocks[b * acc_blk_stride .. b * acc_blk_stride + frames]` for
+/// `b in 0..oc_blocks`. No-ops if `oc_blocks == 0`, `frames == 0`, `in_c == 0`, or any
+/// slice/bounds check fails.
+#[cfg(target_arch = "aarch64")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block IC-panel GEMM entry point mirrors explicit panel geometry."
+)]
+pub fn gemm_f32_fma_multi_16oc_ic_panels(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    panels: &[f32],
+    panel_frames: usize,
+    frame_offset: usize,
+    in_c: usize,
+    frames: usize,
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
+) {
+    let Some(expected_w) = in_c.checked_mul(16) else {
+        return;
+    };
+    let Some(last_w_off) = oc_blocks
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(w_blk_stride))
+    else {
+        return;
+    };
+    let Some(needed_w) = last_w_off.checked_add(expected_w) else {
+        return;
+    };
+    let Some(end_frame) = frame_offset.checked_add(frames) else {
+        return;
+    };
+    let Some(expected_panels) = ic_panel_total_len(panel_frames, in_c) else {
+        return;
+    };
+    let Some(last_acc_off) = oc_blocks
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(acc_blk_stride))
+    else {
+        return;
+    };
+    let Some(needed_acc) = last_acc_off.checked_add(frames) else {
+        return;
+    };
+    if frames == 0
+        || in_c == 0
+        || w_blk_stride < expected_w
+        || acc_blk_stride < frames
+        || end_frame > panel_frames
+        || w_blocks.len() < needed_w
+        || panels.len() < expected_panels
+        || acc_blocks.len() < needed_acc
+    {
+        return;
+    }
+
+    for f_sub in (0..frames).step_by(STRIDED_F_PANEL) {
+        let f_len = (frames - f_sub).min(STRIDED_F_PANEL);
+        let mut panel_off = 0_usize;
+        for ic_base in (0..in_c).step_by(STRIDED_IC_TILE) {
+            let ic_end = (ic_base + STRIDED_IC_TILE).min(in_c);
+            let ic_len = ic_end - ic_base;
+            let panel_stride = ic_panel_stride(ic_len);
+            let tile_elems = panel_frames * panel_stride;
+            let x_sub =
+                &panels[panel_off + (frame_offset + f_sub) * panel_stride..panel_off + tile_elems];
+            for b in 0..oc_blocks {
+                let w_sub = &w_blocks[b * w_blk_stride + ic_base * 16..][..ic_len * 16];
+                let acc_sub = &mut acc_blocks[b * acc_blk_stride + f_sub..][..f_len];
+                gemm_f32_fma_16oc_strided_pass(w_sub, x_sub, panel_stride, ic_len, acc_sub);
+            }
+            panel_off += tile_elems;
+        }
+    }
+}
+
+/// Streams `oc_blocks` packed `[in_c, 16]` weight blocks (spaced by `w_blk_stride` elements)
+/// against pre-packed IC-tiled input panels (`[ic_tile][f_local][ic_local]`, `panel_frames`
+/// rows per IC tile starting at `frame_offset`), outer-tiling `f_sub` by `20` and `ic_base` by
+/// `256` and sweeping all `oc_blocks` against each L1D-resident `(f_len <= 20, ic_len <= 256)`
+/// sub-panel in exact sequential `ic` FMA order.
+///
+/// Accumulates into `acc_blocks[b * acc_blk_stride .. b * acc_blk_stride + frames]` for
+/// `b in 0..oc_blocks`. No-ops if `oc_blocks == 0`, `frames == 0`, `in_c == 0`, or any
+/// slice/bounds check fails.
+#[cfg(not(target_arch = "aarch64"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Multi-block IC-panel GEMM entry point mirrors explicit panel geometry."
+)]
+pub fn gemm_f32_fma_multi_16oc_ic_panels(
+    w_blocks: &[f32],
+    oc_blocks: usize,
+    w_blk_stride: usize,
+    panels: &[f32],
+    panel_frames: usize,
+    frame_offset: usize,
+    in_c: usize,
+    frames: usize,
+    acc_blocks: &mut [[f32; 16]],
+    acc_blk_stride: usize,
+) {
+    gemm_f32_fma_multi_16oc_ic_panels_portable(
+        w_blocks,
+        oc_blocks,
+        w_blk_stride,
+        panels,
+        panel_frames,
+        frame_offset,
+        in_c,
+        frames,
+        acc_blocks,
+        acc_blk_stride,
+    );
+}
+
 /// Disjoint mutable column band over `rows` rows spaced by `row_stride` elements
 /// in a row-major `[total_rows, out_c]` buffer.
 pub struct TimeFirstBand<'a> {
@@ -3421,6 +3617,146 @@ mod tests {
         assert_eq!(
             guard.map(|r| r.map(f32::to_bits)),
             [[6.25_f32.to_bits(); 16]; 3]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gemm_f32_fma_multi_16oc_ic_panels_matches_portable_and_strided_bit_exact()
+    -> Result<(), &'static str> {
+        const IN_CS: [usize; 8] = [9, 96, 128, 192, 256, 384, 512, 1024];
+        const FRAMES_LIST: [usize; 7] = [1, 2, 5, 19, 20, 21, 25];
+        const OC_BLOCKS: [usize; 4] = [1, 2, 5, 8];
+
+        for (c_idx, &in_c) in IN_CS.iter().enumerate() {
+            for &frames in &FRAMES_LIST {
+                let oc_blocks = OC_BLOCKS[(c_idx + frames) % OC_BLOCKS.len()];
+                let frame_offset = (c_idx + frames) % 3;
+                let panel_frames = frames + frame_offset + 1;
+                let seed = c_idx * 193 + frames * 31 + oc_blocks * 7 + 3;
+                let w_stride = in_c * 16 + if frames % 2 == 1 { 32 } else { 0 };
+                let w_blocks = make_edge_f32((oc_blocks - 1) * w_stride + in_c * 16, seed + 1);
+                let x_stride = in_c + if c_idx % 2 == 1 { 5 } else { 0 };
+                let x_src = make_edge_f32((panel_frames - 1) * x_stride + in_c, seed + 11);
+                let panel_len = ic_panel_total_len(panel_frames, in_c).ok_or("panel len")?;
+                let mut panels = vec![-999.0_f32; panel_len];
+                let written = pack_ic_panels(&x_src, x_stride, in_c, panel_frames, &mut panels)
+                    .ok_or("pack_ic_panels")?;
+                assert_eq!(written, panel_len);
+
+                let acc_stride = frames + (frames % 3);
+                let acc_len = (oc_blocks - 1) * acc_stride + frames;
+                let init: Vec<[f32; 16]> = (0..acc_len)
+                    .map(|i| {
+                        let v = make_edge_f32(16, seed + 500 + i);
+                        std::array::from_fn(|oc| v[oc])
+                    })
+                    .collect();
+                let mut acc_nat = init.clone();
+                let mut acc_prt = init.clone();
+                let mut acc_str = init;
+
+                gemm_f32_fma_multi_16oc_ic_panels(
+                    &w_blocks,
+                    oc_blocks,
+                    w_stride,
+                    &panels,
+                    panel_frames,
+                    frame_offset,
+                    in_c,
+                    frames,
+                    &mut acc_nat,
+                    acc_stride,
+                );
+                gemm_f32_fma_multi_16oc_ic_panels_portable(
+                    &w_blocks,
+                    oc_blocks,
+                    w_stride,
+                    &panels,
+                    panel_frames,
+                    frame_offset,
+                    in_c,
+                    frames,
+                    &mut acc_prt,
+                    acc_stride,
+                );
+                for b in 0..oc_blocks {
+                    gemm_f32_fma_16oc_strided_portable(
+                        &w_blocks[b * w_stride..b * w_stride + in_c * 16],
+                        &x_src[frame_offset * x_stride..],
+                        x_stride,
+                        in_c,
+                        frames,
+                        &mut acc_str[b * acc_stride..b * acc_stride + frames],
+                    );
+                }
+                for b in 0..oc_blocks {
+                    for f in 0..frames {
+                        let idx = b * acc_stride + f;
+                        assert_eq!(
+                            acc_nat[idx].map(f32::to_bits),
+                            acc_prt[idx].map(f32::to_bits),
+                            "multi_ic_panels vs portable 0-ULP mismatch in_c={in_c} oc_blocks={oc_blocks} frames={frames} b={b} f={f}"
+                        );
+                        assert_eq!(
+                            acc_nat[idx].map(f32::to_bits),
+                            acc_str[idx].map(f32::to_bits),
+                            "multi_ic_panels vs strided 0-ULP mismatch in_c={in_c} oc_blocks={oc_blocks} frames={frames} b={b} f={f}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Invalid / overflow bounds must no-op safely.
+        let w = make_edge_f32(2 * 128 * 16, 17);
+        let panel_len = ic_panel_total_len(5, 128).ok_or("panel len")?;
+        let panels = vec![1.0_f32; panel_len];
+        let mut guard = [[7.25_f32; 16]; 6];
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 0, 128 * 16, &panels, 5, 0, 128, 3, &mut guard, 3);
+        gemm_f32_fma_multi_16oc_ic_panels(
+            &w,
+            2,
+            128 * 16 - 1,
+            &panels,
+            5,
+            0,
+            128,
+            3,
+            &mut guard,
+            3,
+        );
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 128 * 16, &panels, 5, 0, 128, 3, &mut guard, 2);
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 128 * 16, &panels, 5, 3, 128, 3, &mut guard, 3);
+        gemm_f32_fma_multi_16oc_ic_panels(
+            &w,
+            2,
+            128 * 16,
+            &panels[..panel_len - 1],
+            5,
+            0,
+            128,
+            3,
+            &mut guard,
+            3,
+        );
+        gemm_f32_fma_multi_16oc_ic_panels(
+            &w[..w.len() - 1],
+            2,
+            128 * 16,
+            &panels,
+            5,
+            0,
+            128,
+            3,
+            &mut guard,
+            3,
+        );
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 128 * 16, &panels, 5, 0, 128, 0, &mut guard, 3);
+        gemm_f32_fma_multi_16oc_ic_panels(&w, 2, 128 * 16, &panels, 5, 0, 0, 3, &mut guard, 3);
+        assert_eq!(
+            guard.map(|r| r.map(f32::to_bits)),
+            [[7.25_f32.to_bits(); 16]; 6]
         );
         Ok(())
     }
