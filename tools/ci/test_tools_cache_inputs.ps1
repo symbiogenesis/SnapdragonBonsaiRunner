@@ -107,10 +107,24 @@ function Get-LaneCachePatterns([string]$Lane) {
     foreach ($hash in [regex]::Matches($common,'hashFiles\(([^)]+)\)')) { foreach ($match in [regex]::Matches($hash.Groups[1].Value,'''([^'']+)''')) { $match.Groups[1].Value } }
     foreach ($match in [regex]::Matches($source,'''([^'']+)''')) { $match.Groups[1].Value }
 }
-function Invoke-LanePhaseFixture([string]$BuildOnly) {
+function Invoke-LanePhaseFixture([string]$BuildOnly, [string]$ChecksOnly='false') {
     $scratch=New-CiScratch 'bonsai-lane-phase-'; $original=@{}
-    $environment=@{BUILD_ONLY=$BuildOnly;INCREMENTAL='false';GITHUB_RELEASE_BUILD='false';BONSAI_BUILD_TIMING_MODE='off';RUST_PROFILE='Foundation';BONSAI_CI_PATH='Invoke-CapturedLane';RUNNER_TEMP=$scratch;GITHUB_ENV=(Join-Path $scratch 'environment');GITHUB_WORKSPACE=$repository;BROKER_PACKAGES='["bonsai-tools"]';CARGO_TARGET_DIR=(Join-Path $scratch 'target')}
-    foreach ($key in $environment.Keys) { $original[$key]=[Environment]::GetEnvironmentVariable($key) }
+    $environment=@{
+        BUILD_ONLY=$BuildOnly
+        CHECKS_ONLY=$ChecksOnly
+        INCREMENTAL='false'
+        GITHUB_RELEASE_BUILD='false'
+        BONSAI_BUILD_TIMING_MODE='off'
+        RUST_PROFILE='Foundation'
+        BONSAI_CI_PATH='Invoke-CapturedLane'
+        RUNNER_TEMP=$scratch
+        GITHUB_ENV=(Join-Path $scratch 'environment')
+        GITHUB_WORKSPACE=$repository
+        BROKER_PACKAGES='["bonsai-tools"]'
+        CARGO_TARGET_DIR=(Join-Path $scratch 'target')
+    }
+    $cargoOverrides=@('CARGO_INCREMENTAL','CARGO_PROFILE_RELEASE_INCREMENTAL','CARGO_PROFILE_RELEASE_CODEGEN_UNITS')
+    foreach ($key in (@($environment.Keys) + $cargoOverrides)) { $original[$key]=[Environment]::GetEnvironmentVariable($key) }
     try {
         foreach ($key in $environment.Keys) { [Environment]::SetEnvironmentVariable($key,$environment[$key]) }
         function Invoke-CapturedLane { $script:capturedLaneArguments=@($args) }
@@ -210,6 +224,22 @@ $cases=[ordered]@{
  lane_build_only_never_replaces_default_full_checks={
     $build=Invoke-LanePhaseFixture 'true'; Assert-Ci ('--phase' -cin $build); Assert-Ci ('build' -cin $build); Assert-Ci ('--full-tests' -cnotin $build)
     foreach ($mode in @('false','')) { $checks=Invoke-LanePhaseFixture $mode; Assert-Ci ('--full-tests' -cin $checks); Assert-Ci ('--build' -cin $checks); Assert-Ci ('--phase' -cnotin $checks) }
+ }
+ lane_checks_only_preserves_verdicts_and_caller_environment={
+    $before=@{}
+    $overrides=@{CHECKS_ONLY='true';CARGO_INCREMENTAL='';CARGO_PROFILE_RELEASE_INCREMENTAL=$null;CARGO_PROFILE_RELEASE_CODEGEN_UNITS='32'}
+    foreach ($name in $overrides.Keys) { $before[$name]=[Environment]::GetEnvironmentVariable($name) }
+    try {
+        foreach ($name in $overrides.Keys) { Restore-CacheEnvironment $name $overrides[$name] }
+        $ordinary=Invoke-LanePhaseFixture 'false'
+        Assert-Ci ('--build' -cin $ordinary)
+        $checks=Invoke-LanePhaseFixture 'false' 'true'
+        Assert-Ci ('--full-tests' -cin $checks)
+        Assert-Ci ('--build' -cnotin $checks)
+        Assert-Ci ('--phase' -cnotin $checks)
+        Assert-CiReject { Invoke-LanePhaseFixture 'true' 'true' } 'Checks-only mode requires ordinary Foundation checks.'
+        foreach ($name in $overrides.Keys) { Assert-CiEqual ([Environment]::GetEnvironmentVariable($name)) $overrides[$name] }
+    } finally { foreach ($name in $before.Keys) { Restore-CacheEnvironment $name $before[$name] } }
  }
  real_dependency_embedded_closure_hashed={ $files=@(Get-RequiredToolsFiles $repository); Assert-CiEqual @(Get-UncoveredToolsFiles $files (Get-ToolsHashPatterns)) @(); foreach ($file in $files) { Assert-Ci (Test-Path -LiteralPath (Join-Path $repository $file) -PathType Leaf) $file } }
  ci_tool_dependency_and_embedded_closure_hashed={ $files=@(Get-RequiredToolsFiles $repository @('tools/ci')); Assert-CiEqual @(Get-UncoveredToolsFiles $files (Get-CiToolHashPatterns)) @(); foreach ($file in $files) { Assert-Ci (Test-Path -LiteralPath (Join-Path $repository $file) -PathType Leaf) $file } }
