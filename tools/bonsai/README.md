@@ -410,8 +410,10 @@ receipt is not a fresh source-verification result. See the
 policy. `operation: "native-compare"` takes absolute `native` and `rust` capture
 directories, `backend: "auto"|"scalar"|"neon"`, `rowWorkers: 1|4` and
 `adapterCondition: "standard"|"loaded-zero"|"no-adapter"`. `row-compare` takes
-`serial` and `parallel` directories, `daisyrose-compare` replays the fixed-step
-active PQ2 DaisyRose CPU control, and `daisyrose-writer-basis` (`modelPath`,
+`serial` and `parallel` directories. `daisyrose-compare` replays the fixed-step
+active PQ2 DaisyRose CPU control. `daisyrose-compare-backends` compares the
+scalar and NEON logits from paired authenticated DaisyRose captures.
+`daisyrose-writer-basis` (`modelPath`,
 `adapterPath`, optional `donorProvenance`) checks locked GGUF headers,
 `prism.hadamard.*` transforms, `bonsai.composition.*` lineage, fixed-probe basis
 orthogonality across all five NPU-friendly families, and optional donor/base

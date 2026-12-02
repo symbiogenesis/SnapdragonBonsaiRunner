@@ -19,6 +19,7 @@ fn write_arm(
     adapter: &Value,
     bits: Option<&str>,
     first: f32,
+    backend: &str,
 ) -> crate::Result<()> {
     fs::create_dir(root).map_err(|error| error.to_string())?;
     let mut records = vec![
@@ -30,7 +31,7 @@ fn write_arm(
     logits[..4].copy_from_slice(&first.to_le_bytes());
     let mut step = json!({"event":"forward-step", "position":0, "input_token":TOKEN,
         "logit_count":VOCABULARY, "greedy_token":0, "row_workers":1,
-        "parallel_row_operations":0, "backend_requested":"scalar", "checkpoint_bytes":512,
+        "parallel_row_operations":0, "backend_requested":backend, "checkpoint_bytes":512,
         "logits":{"role":"logits-snapshot","name":LOGITS,"bytes":logits.len(),"sha256":sha256(&logits)}});
     if let Some(bits) = bits {
         records.push(json!({"event":"multi-rank-adapter-loaded", "model_sha256":model["sha256"],
@@ -87,9 +88,16 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
         let absent = root.join("absent");
         let zero = root.join("zero");
         let configured = root.join("configured");
-        write_arm(&absent, model, &adapter, None, 1.0)?;
-        write_arm(&zero, model, &adapter, Some("00000000"), 1.0)?;
-        write_arm(&configured, model, &adapter, Some("3f800000"), 1.125)?;
+        write_arm(&absent, model, &adapter, None, 1.0, "scalar")?;
+        write_arm(&zero, model, &adapter, Some("00000000"), 1.0, "scalar")?;
+        write_arm(
+            &configured,
+            model,
+            &adapter,
+            Some("3f800000"),
+            1.125,
+            "scalar",
+        )?;
         let relative = "state-0/block-3-key-0.f32le";
         let layout = [(relative.into(), 1)];
         for arm in [&absent, &zero] {
@@ -118,6 +126,7 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
             result["status"]
         );
         check_owner_replay(&root, &request, &layout)?;
+        check_backend_pair(&root, &request, &layout, model, &adapter)?;
 
         receipt["Files"]
             .as_array_mut()
@@ -162,11 +171,10 @@ fn daisyrose_replay_binds_current_source_arms_and_missing_or_changed_payloads() 
     result
 }
 
-fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) -> crate::Result<()> {
+fn test_owner_receipt(request: &Value, layout: &[(String, u64)]) -> crate::Result<Value> {
     use bonsai_cpu_policy::power;
 
-    let mut request = request.clone();
-    let comparison = compare_with_layout(&request, layout)?;
+    let comparison = compare_with_layout(request, layout)?;
     let ac = power::observed_snapshot(Some(true), false, Some(56));
     let unknown = power::unknown_snapshot();
     let job = json!({"SchemaVersion":1,"Status":"completed","ModelProcessStarted":true,
@@ -178,10 +186,7 @@ fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) ->
         ("configured", "configured", &unknown),
     ] {
         let bytes = job.to_string();
-        write(
-            &super::path(&request, key)?.join("supervision.json"),
-            &bytes,
-        )?;
+        write(&super::path(request, key)?.join("supervision.json"), &bytes)?;
         let mut arm = json!({"name":lane,"supervisionSha256":sha256(bytes.as_bytes()),
             "powerBefore":ac,"powerAfter":after,"powerConditions":power::compare_endpoints(&ac,after)});
         for field in super::owner::JOB_FIELDS {
@@ -189,25 +194,33 @@ fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) ->
         }
         arms.push(arm);
     }
-    let mut owner = json!({"schemaVersion":1,"status":comparison["status"],
+    Ok(json!({"schemaVersion":1,"status":comparison["status"],
         "captureExecutionAuthenticated":true,"comparison":comparison,"deviceModel":"Snapdragon X2 Elite Extreme",
         "startedUtc":"2026-11-30T18:30:00.0000000Z","ownerWorkSeconds":300,"estimatedSeconds":285,
         "powerBefore":ac,"powerAfter":unknown,"powerConditions":power::compare_endpoints(&ac,&unknown),
-        "armPowerConditions":power::compare_samples(&arms),"arms":arms});
-    let path = root.join("owner.json");
-    let publish = |request: &mut Value, owner: &Value| -> crate::Result<()> {
-        let bytes = owner.to_string();
-        write(&path, &bytes)?;
-        request["ownerReceiptSha256"] = json!(sha256(bytes.as_bytes()));
-        Ok(())
-    };
-    request["ownerReceipt"] = json!(path);
+        "armPowerConditions":power::compare_samples(&arms),"arms":arms}))
+}
+
+fn pin_owner(request: &mut Value, owner: &Value) -> crate::Result<()> {
+    let bytes = owner.to_string();
+    write(&super::path(request, "ownerReceipt")?, &bytes)?;
+    request["ownerReceiptSha256"] = json!(sha256(bytes.as_bytes()));
+    Ok(())
+}
+
+fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) -> crate::Result<()> {
+    let mut request = request.clone();
+    let mut owner = test_owner_receipt(&request, layout)?;
+    request["ownerReceipt"] = json!(root.join("owner.json"));
     assert!(super::replay_with_layout(&request, layout).is_err());
-    publish(&mut request, &owner)?;
+    pin_owner(&mut request, &owner)?;
     let result = super::replay_with_layout(&request, layout)?;
     assert_eq!(result["captureExecutionAuthenticated"], true);
     assert_eq!(result["performanceQualified"], false);
-    assert_eq!(result["ownerExecution"]["powerAfter"], unknown);
+    assert_eq!(
+        result["ownerExecution"]["powerAfter"],
+        bonsai_cpu_policy::power::unknown_snapshot()
+    );
     assert_eq!(
         result["ownerExecution"]["armPowerConditions"]["status"],
         "ineligible"
@@ -219,14 +232,73 @@ fn check_owner_replay(root: &Path, request: &Value, layout: &[(String, u64)]) ->
     write(&zero, 0.0_f32.to_le_bytes())?;
 
     let job_path = super::path(&request, "configured")?.join("supervision.json");
-    let mut failed = job;
+    let mut failed = decode(&fs::read(&job_path).map_err(|error| error.to_string())?)?;
     failed["Status"] = json!("failed");
     let bytes = failed.to_string();
     write(&job_path, &bytes)?;
     assert!(super::replay_with_layout(&request, layout).is_err());
     owner["arms"][2]["supervisionSha256"] = json!(sha256(bytes.as_bytes()));
-    publish(&mut request, &owner)?;
+    pin_owner(&mut request, &owner)?;
     assert!(super::replay_with_layout(&request, layout).is_err());
+    Ok(())
+}
+
+fn check_backend_pair(
+    root: &Path,
+    request: &Value,
+    layout: &[(String, u64)],
+    model: &Value,
+    adapter: &Value,
+) -> crate::Result<()> {
+    let mut scalar = request.clone();
+    scalar["ownerReceipt"] = json!(root.join("scalar-owner.json"));
+    let owner = test_owner_receipt(&scalar, layout)?;
+    pin_owner(&mut scalar, &owner)?;
+
+    let make_neon = |name: &str, configured_logit| -> crate::Result<Value> {
+        let path = root.join(name);
+        fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let mut neon = request.clone();
+        neon["backend"] = json!("neon");
+        for (key, scale, logit) in [
+            ("absent", None, 1.0005),
+            ("loadedZero", Some("00000000"), 1.0005),
+            ("configured", Some("3f800000"), configured_logit),
+        ] {
+            let arm = path.join(key);
+            write_arm(&arm, model, adapter, scale, logit, "neon")?;
+            if key != "configured" {
+                fs::create_dir(arm.join("state-0")).map_err(|error| error.to_string())?;
+                write(&arm.join(&layout[0].0), 0.0_f32.to_le_bytes())?;
+            }
+            neon[key] = json!(arm);
+        }
+        neon["ownerReceipt"] = json!(path.join("owner.json"));
+        let owner = test_owner_receipt(&neon, layout)?;
+        pin_owner(&mut neon, &owner)?;
+        Ok(neon)
+    };
+    let neon = make_neon("neon", 1.1255)?;
+    let mut paired = json!({"scalar":scalar,"neon":neon});
+    let report = super::backends::compare(&paired, layout)?;
+    assert_eq!(report["status"], "passed-fixed-step-cpu-backend-parity");
+    assert_eq!(report["arms"][2]["logits"]["elements"], VOCABULARY);
+    assert_eq!(report["arms"][2]["logits"]["byteExact"], false);
+    assert_eq!(
+        report["neon"]["execution"]["receiptSha256"],
+        neon["ownerReceiptSha256"]
+    );
+    assert_eq!(report["performanceQualified"], false);
+    paired["neon"]["ownerReceiptSha256"] = json!("e".repeat(64));
+    assert!(super::backends::compare(&paired, layout).is_err());
+
+    paired["neon"] = make_neon("neon-divergent", 1.2)?;
+    let failed = super::backends::compare(&paired, layout)?;
+    assert_eq!(failed["status"], "failed-fixed-step-cpu-backend-parity");
+    assert_eq!(failed["arms"][2]["logits"]["failedElements"], 1);
+    assert_eq!(failed["arms"][2]["greedyTokenMatches"], true);
+    paired["neon"]["rowWorkers"] = json!(4);
+    assert!(super::backends::compare(&paired, layout).is_err());
     Ok(())
 }
 
