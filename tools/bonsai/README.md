@@ -547,6 +547,40 @@ offline admission rules. Semantic overlap, Unicode content beyond template
 scaffolding, source-bound producer proof, and actual capture retain their
 separate review and qualification gates.
 
+## Bonsai 2.5 teacher-forced comparison
+
+`bonsai-tools teacher-forced-compare` compares retained full-vocabulary
+`swift_model_check forward` snapshots on one common sequence. It accepts up
+to 1 MiB of unambiguous JSON. Use a protected request file or stdin when token
+IDs are private. Run captures through their owning CI and retain authenticated
+producer and stdout identities. This command reviews the resulting files offline.
+
+| Field | Schema 1 contents |
+| --- | --- |
+| `sampleId`, `category` | Stable case ID of 1–128 ASCII letters, digits, `.`, `_` or `-`, and `dialogue`, `creative-prose` or `instructions` |
+| `renderedInputSha256`, `tokenizerMetadataSha256`, `templateSha256` | Independently reviewed render, tokenizer and template identities. Use `calibration-manifest identify` for the render digest |
+| `tokenIds` | The same fixed 2–16 Bonsai 2.5 token IDs fed to both arms, in exact order |
+| `reference`, `candidate` | Each supplies `variant` (`pq2` or `ptq1`), `directory`, independently retained `stdoutSha256`, `checkerSha256` and `prismSourceCommit` |
+
+Each ordinary absolute directory supplies `stdout.txt` and one
+`logits-<position>.f32le` file per token. The stdout must contain one locked
+weights record, optionally one multi-rank adapter record, and every ordered
+forward step. Each step binds the input ID, graph, CPU controls and the exact
+993,280 bytes of little-endian F32 logits for all 248,320 vocabulary entries.
+The comparator checks file lengths and SHA-256, validates the reported greedy
+ID against the first finite maximum, and computes forward KL
+`KL(reference || candidate)` in F64 and top-1 agreement at each position.
+The receipt retains positional metrics, maximum KL and full token denominator,
+along with digests and profile identities. It omits paths, raw logits and
+input token IDs. The selected replay inputs are the request, exact stdout and
+logit rows, plus the independent build and capture receipts.
+
+Bind each checker digest and source revision to its producing build and capture.
+The replay checks the declared identities and measured bytes. Use a separate
+control for changed-prefix or raw greedy trajectories. Reasoning-inclusive
+sampled runs, finish reasons, full-answer review and actual device acceptance
+have their own evidence requirements.
+
 ## Command boundary
 
 ### Selected native link and package capture

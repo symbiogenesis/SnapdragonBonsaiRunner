@@ -140,7 +140,7 @@ fn digest(domain: &[u8], bytes: &[u8]) -> crate::Result<String> {
     hasher.finalize_hex()
 }
 
-fn token_digest(tokens: &[u32]) -> crate::Result<String> {
+pub(super) fn token_digest(tokens: &[u32]) -> crate::Result<String> {
     if !(1..=MAX_INPUT_TOKENS).contains(&tokens.len())
         || tokens.iter().any(|&token| token >= VOCAB_SIZE)
     {

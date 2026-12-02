@@ -95,7 +95,7 @@ fn json_request_with(
 /// # Errors
 /// Rejects malformed options, non-Unicode inline JSON, unsafe paths, or oversized/non-object JSON.
 pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
-    if command == "calibration-manifest" {
+    if matches!(command, "calibration-manifest" | "teacher-forced-compare") {
         return json_request_with(arguments, 1024 * 1024, crate::strict_json::decode);
     }
     if command == "creative-review" {

@@ -99,6 +99,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "native-coff-runtime-observe" => bonsai_tools::native_link::observe_coff_runtime(request),
         "release-tool" => bonsai_tools::release_tool::run(&request),
         "native-reference" => bonsai_tools::native_reference::run(&request),
+        "teacher-forced-compare" => bonsai_tools::native_reference::teacher_forced_compare(request),
         "acceptance-driver" => bonsai_tools::acceptance_driver::run(&request),
         "release-package" => bonsai_tools::release_package::run(request),
         "ci-report" => bonsai_tools::ci_report::run(request),
