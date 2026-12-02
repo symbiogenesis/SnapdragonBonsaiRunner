@@ -37,7 +37,7 @@ adoption decisions without displacing native daily-use acceptance.
 
 1. Review and publish the exact candidate, then obtain the owner-operated C1/L1
    source verdicts and bind the pinned Prism package under R1.
-2. Prepare A1's standalone PQ2 broker case. Qualify the actual native UI
+2. Use A1's prepared standalone PQ2 broker case. Qualify the actual native UI
    Stop/Retry flow and B25-1 recovery independently.
 3. Qualify D1 fresh setup and updates, the DaisyRose composition
    (DR-G2/DR-C1/DR-C2), and explicit PTQ1 (P2–P5) through their own gates.
@@ -66,7 +66,9 @@ commands and evidence required to close them.
   Close the [C1 acceptance contract](tools/ci/README.md#current-source-acceptance-contract)
   for routing, build and check reuse, push admission and publication prerequisites.
   Verify Cargo-derived lane and feature routing and hosted cache cold, exact-hit
-  and dependency/input mutation paths with fresh verdicts.
+  and dependency/input mutation paths with fresh verdicts. Cover the portable
+  regression fixtures, isolated Cargo intermediate and final outputs, and
+  Windows ARM64 named-test builds with the checkout's linker and CRT settings.
   Confirm the parallel CLI Rust checks, production package and same-run
   reference controls all retain independent verdicts, and measure elapsed time.
 - [ ] Qualify and activate exact-candidate admission on remote `main`. Publish
@@ -157,8 +159,9 @@ commands and evidence required to close them.
 - [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, qualify the
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
   from Foundation's hosted preparation mode with pinned runtime and model digests,
-  strict Release analysis and production linking. Complete the same-run owner
-  handoff for the bounded `bonsai25-pq2-no-adapter-row4` broker lifecycle case.
+  strict Release analysis and production linking. Restore the bounded same-run
+  owner handoff for the prepared `bonsai25-pq2-no-adapter-row4` broker lifecycle
+  case. Verify power endpoints for each contained owner.
   Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
   model/broker shutdown, descendant teardown, empty Jobs, released listeners and
   fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
@@ -699,12 +702,10 @@ commands and evidence required to close them.
   segment-edge fades, with first/last and exact-packet endings, under real-device
   listening and synthesis-gap acceptance.
 - [ ] Qualify Rust ITU-R BS.1770-4 / EBU R128 loudness/true-peak observations
-  and reproducible loudness-matched listening copies (`bonsai-audio`
-  `src/audio/src/loudness.rs` now implements `LoudnessObservation`,
-  `measure_loudness_f32`, `measure_loudness_mono_pcm16_wav` and
-  `build_loudness_matched_listening_wav` in source; speech packet captures and
-  human listening reviews remain open) under
+  and reproducible loudness-matched listening copies in `bonsai-audio` under
   [speech measurement](docs/performance-expectations.md#q4-speech-resource-comparison).
+  Include compiled PCM16 true-peak ceiling and rounding controls, speech
+  packet captures and human listening.
   Preserve original PCM and sample identities as numerical evidence; loudness
   matching alone establishes neither voice quality nor intelligibility.
 - [ ] Qualify chat, warm TTS and overlap: idle/active/ASR monitoring, 30-second
@@ -989,7 +990,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   PQ2/PTQ1, cached-only and memory-selected startup, and interrupted and offline
   preparation. Verify clean install, authenticated representation and effective
   placement on X1/X2. Qualify explicit adapter-free PQ2 on CPU after a PTQ1,
-  adapter or accelerator failure. Verify that a previous portable release with
+  adapter or accelerator failure, including the packaged launch's
+  `NoResidualDirection` control. Verify that a previous portable release with
   its exact pinned runtime and model can serve with the existing data directory
   after an engine regression. Use P2–P5 for PTQ1 and DR-G2/DR-C1/DR-C2 for
   DaisyRose.
@@ -1150,7 +1152,8 @@ schedule calibration after native daily-use acceptance.
   owning CI for repeated/counterbalanced scoring, preserving truncated/no-go
   outcomes and source-bound useful-answer latency/resources.
 - [ ] **U5 — Validate evaluation machinery independently of candidates.** Qualify
-  the current paired creative scorer's compiled capture and denominator controls.
+  the current paired creative scorer's compiled exact-answer hash, capture
+  denominator and ambiguous-record rejection controls.
   For additional W2/Q1 scoring paths, use known-pass, known-fail, malformed,
   truncated, reasoning-only and infrastructure-failure controls. Report fixed
   planned/completed/scored denominators and missing outcomes, and distinguish

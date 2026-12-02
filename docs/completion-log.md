@@ -3,6 +3,37 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-02
+
+- Prepared the A1 standalone Bonsai 2.5 PQ2 broker case. Foundation's
+  `hosted-prepare` request reaches its producer, and the acceptance report
+  records power around each of the three owner lifetimes. The runbook identifies
+  the exact hosted artifact and its receipts. The bounded same-run owner handoff
+  remains open. [Daily-use review](daily-use-review.md)
+- Corrected C1's portable compiler-pin fixtures and restored the checkout's
+  linker and CRT policy for named Windows ARM64 regression builds. Both focused
+  check commands now direct Cargo intermediates to the selected scratch target.
+  [CI checks](../tools/ci/README.md)
+- Enabled the documented B25-1 adapter-free CPU recovery options for verified
+  package launches. The package fixture covers explicit PQ2, CPU placement,
+  both opt-outs and the existing data directory.
+  [Recovery options](development-guide.md#runtime-selection)
+- Hardened paired creative scoring (U5) against duplicate keys and positional
+  captures. Its CLI controls cover exact answer hashes, fixed denominators and
+  rejected records. [Paired objective checks](daily-use-review.md#paired-objective-checks-for-extra-effort)
+- Reserved PCM16 rounding headroom in loudness-matched listening copies and
+  added a control for a signal whose quantized output would exceed the estimated
+  input ceiling. [Speech measurement](performance-expectations.md#q4-speech-resource-comparison)
+
+Local focused checks selected the audio rounding and gain-clamp cases and the
+CI checkout target policy case with offline `bonsai-ci rust-check` on
+`nightly-2026-11-29` Windows ARM64. Cargo exited 101 before compiling either
+package because the configured shared Cargo build lock was outside writable
+scratch. The second audio selection was skipped. No Rust test verdict was
+produced. Both AC endpoints were connected at 29% with Energy Saver off. The
+declared five-minute workload ended in under two seconds and removed its scratch
+directory. Hosted, device and human acceptance remain in [PLAN.md](../PLAN.md).
+
 ## 2026-11-30
 
 - Implemented the candidate check, fresh three-lock audit and promotion

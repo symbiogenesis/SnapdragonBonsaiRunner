@@ -156,8 +156,8 @@ actual speech packet capture and human listening reviews remain pending.
 If loudness matching is used for listening, apply the declared gain only to
 separately identified listening copies and record their relationship to the
 original samples. The gain reserves true-peak headroom for PCM16 rounding and
-keeps samples in PCM16 range. Original generated PCM remains the authority for numerical,
-streaming and continuity comparisons. Record unavailable measurements explicitly;
-this helper sets no loudness threshold and changes no serving PCM. Matched
+keeps samples in PCM16 range. Original generated PCM remains the authority for
+numerical, streaming and continuity comparisons. Record unavailable measurements
+explicitly. The caller supplies the loudness target and peak ceiling. Matched
 loudness controls a listening confound, but establishes neither numerical equality
 nor intelligibility, voice identity or audible quality.
