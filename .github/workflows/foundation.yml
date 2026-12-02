@@ -175,14 +175,27 @@ jobs:
           $ErrorActionPreference = 'Stop'
           "BONSAI_NATIVE_JOB_STARTED_TICK=$([Diagnostics.Stopwatch]::GetTimestamp())" >> $env:GITHUB_ENV
           "BONSAI_NATIVE_JOB_STARTED_UTC=$([DateTime]::UtcNow.ToString('o'))" >> $env:GITHUB_ENV
+          $ac = 'unknown'
+          $charge = 'unknown'
+          try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $power = [Windows.Forms.SystemInformation]::PowerStatus
+            $ac = $power.PowerLineStatus.ToString().ToLowerInvariant()
+            $flags = $power.BatteryChargeStatus
+            $fraction = $power.BatteryLifePercent
+            if ($flags -ne [Windows.Forms.BatteryChargeStatus]::Unknown -and
+                -not ($flags -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and
+                $fraction -ge 0 -and $fraction -le 1) { $charge = '{0}%' -f [math]::Round(100 * $fraction) }
+          } catch { Write-Warning 'Some pre-bootstrap power fields are unavailable.' }
+          "Owner job before setup ($([DateTime]::UtcNow.ToString('o'))) — AC $ac, charge $charge, Energy Saver unknown." >> $env:GITHUB_STEP_SUMMARY
           $root = Join-Path $env:RUNNER_TEMP ('Native-Acceptance-' + [guid]::NewGuid().ToString('N'))
+          "BONSAI_NATIVE_ROOT=$root" >> $env:GITHUB_ENV
           [void][IO.Directory]::CreateDirectory((Join-Path $root 'work'))
           [void][IO.Directory]::CreateDirectory((Join-Path $root 'evidence'))
           "BONSAI_NATIVE_WORK=$(Join-Path $root 'work')" >> $env:GITHUB_ENV
           "BONSAI_NATIVE_EVIDENCE=$(Join-Path $root 'evidence')" >> $env:GITHUB_ENV
           $package = Join-Path $root 'package'
           "BONSAI_NATIVE_PACKAGE=$package" >> $env:GITHUB_ENV
-          'Aggregate power before bootstrap and after retention is recorded by the owner. Leave unavailable observations unknown.' >> $env:GITHUB_STEP_SUMMARY
       - name: Download the exact prebuilt package from this run and attempt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -224,7 +237,7 @@ jobs:
           path: |
             ${{ env.BONSAI_NATIVE_EVIDENCE }}/acceptance.json
             ${{ env.BONSAI_NATIVE_EVIDENCE }}/host.json
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 90
       - name: Retain verified sanitized startup diagnostics
         if: always() && env.BONSAI_NATIVE_DIAGNOSTICS_READY == 'true'
@@ -237,6 +250,48 @@ jobs:
             ${{ env.BONSAI_NATIVE_EVIDENCE }}/startup-backend.stderr.txt
           if-no-files-found: error
           retention-days: 90
+      - name: Remove completed acceptance scratch after upload
+        if: success() && env.BONSAI_NATIVE_ROOT != ''
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $root = Get-Item -LiteralPath $env:BONSAI_NATIVE_ROOT
+          $parent = Get-Item -LiteralPath $env:RUNNER_TEMP
+          if ($root -isnot [IO.DirectoryInfo] -or $parent -isnot [IO.DirectoryInfo] -or
+              -not [string]::Equals($root.Parent.FullName, $parent.FullName, [StringComparison]::OrdinalIgnoreCase) -or
+              $root.Name -cnotmatch '^Native-Acceptance-[a-f0-9]{32}\z' -or
+              ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              @(Get-ChildItem -LiteralPath $root.FullName -Force -Recurse -Attributes ReparsePoint).Count -ne 0) {
+            throw 'Refusing to remove unexpected or redirected acceptance scratch.'
+          }
+          Remove-Item -LiteralPath $root.FullName -Recurse -Force
+      - name: Record final job power and scratch disposition
+        if: always() && env.BONSAI_NATIVE_JOB_STARTED_TICK != ''
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $ac = 'unknown'
+          $charge = 'unknown'
+          try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $power = [Windows.Forms.SystemInformation]::PowerStatus
+            $ac = $power.PowerLineStatus.ToString().ToLowerInvariant()
+            $flags = $power.BatteryChargeStatus
+            $fraction = $power.BatteryLifePercent
+            if ($flags -ne [Windows.Forms.BatteryChargeStatus]::Unknown -and
+                -not ($flags -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery) -and
+                $fraction -ge 0 -and $fraction -le 1) { $charge = '{0}%' -f [math]::Round(100 * $fraction) }
+          } catch { Write-Warning 'Some exit power fields are unavailable.' }
+          "Owner job after upload and cleanup steps ($([DateTime]::UtcNow.ToString('o'))) — AC $ac, charge $charge, Energy Saver unknown." >> $env:GITHUB_STEP_SUMMARY
+          $scratch = if (-not $env:BONSAI_NATIVE_ROOT) { 'unrecorded' }
+          elseif (Test-Path -LiteralPath $env:BONSAI_NATIVE_ROOT) { 'present for local owner review' }
+          else { 'absent' }
+          "Acceptance scratch at job exit — $scratch." >> $env:GITHUB_STEP_SUMMARY
   daisyrose-checker-package:
     name: DaisyRose CPU checker package
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'symbiogenesis/SnapdragonBonsaiRunner' && inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && inputs.prepare_daisyrose_checker

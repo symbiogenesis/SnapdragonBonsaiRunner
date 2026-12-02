@@ -5,11 +5,24 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
-- Prepared the A1 standalone Bonsai 2.5 PQ2 broker case. Foundation's
-  `hosted-prepare` request reaches its producer, and the acceptance report
-  records power around each of the three owner lifetimes. The runbook identifies
-  the exact hosted artifact and its receipts. The bounded same-run owner handoff
-  remains open. [Daily-use review](daily-use-review.md)
+- Froze the W1 adapter-edit decision contract. It defines disjoint evaluation
+  groups, independent review, quality margins and useful-answer latency and
+  sampled peak private-byte gates. W5 owns the candidate-specific sealed tasks
+  and verdict. [W1 contract](weight-space-programming.md#w1-accuracy-latency-and-memory-gates)
+- Prepared the standalone Bonsai 2.5 PQ2 broker case and restored Foundation's
+  bounded same-run A1 handoff to a run-assigned owner. The owner verifies the
+  hosted package before bootstrap and records power around three model lifetimes.
+  Compiled, hosted and owner-device acceptance remain open.
+  [Daily-use review](daily-use-review.md#source-and-acceptance-handoff)
+- Fixed P1's numerical-helper tolerance arguments and bound the scalar auditor
+  to the exact report bytes it checks. Mapped nine R3 fixtures to their Cargo
+  targets at the pinned Prism revision. Compiled and independent real-packet or
+  device verdicts remain open. [Public replay](adapter-public-reference.md) ·
+  [R3 controls](validation.md#r3-restore-and-cache-hit-controls)
+- Bound source request timing to explicit adapter-free Bonsai 2.5 PQ2 and PTQ1
+  weights, the hosted checker digest and both Prism timing receipts. Compiled
+  controls, the owner handoff and the two source-session captures remain open.
+  [Source timing](validation.md#bounded-source-request-attribution)
 - Corrected C1's portable compiler-pin fixtures and restored the checkout's
   linker and CRT policy for named Windows ARM64 regression builds. Both focused
   check commands now direct Cargo intermediates to the selected scratch target.

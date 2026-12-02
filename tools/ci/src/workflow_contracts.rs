@@ -940,10 +940,13 @@ fn check_model_acceptance_owner(workflow: &str, jobs: &BTreeMap<String, String>)
     let steps = [
         "BONSAI_NATIVE_JOB_STARTED_TICK=",
         "BONSAI_NATIVE_JOB_STARTED_UTC=",
+        "Owner job before setup",
         "uses: actions/download-artifact@",
         "Get-FileHash -LiteralPath $tool.FullName",
         "acceptance-driver --json",
         "uses: actions/upload-artifact@",
+        "Remove completed acceptance scratch after upload",
+        "Record final job power and scratch disposition",
     ]
     .map(|step| {
         owner

@@ -159,9 +159,10 @@ commands and evidence required to close them.
 - [ ] **A1 — Qualify native Bonsai 2.5 PQ2 for daily use.** After C1, qualify the
   current-profile [acceptance package](docs/validation.md#actual-model-application-acceptance)
   from Foundation's hosted preparation mode with pinned runtime and model digests,
-  strict Release analysis and production linking. Restore the bounded same-run
-  owner handoff for the prepared `bonsai25-pq2-no-adapter-row4` broker lifecycle
-  case. Verify power endpoints for each contained owner.
+  strict Release analysis and production linking. Qualify the bounded same-run
+  Foundation owner handoff for the prepared `bonsai25-pq2-no-adapter-row4`
+  broker lifecycle case, including package mismatch rejection and whole-job
+  power, deadline and cleanup. Verify power endpoints for each contained owner.
   Confirm authenticated readiness, Stop, disconnect recovery, acknowledged
   model/broker shutdown, descendant teardown, empty Jobs, released listeners and
   fresh-owner replay. Qualify startup timeout, failed-cleanup receipt retention
@@ -845,12 +846,6 @@ factor overhead. The [historical Orca pruning study](docs/evidence/lora-weight-e
 supplies evaluator controls. A new candidate needs its own factors, basis,
 derivation and held-out evidence.
 
-- [ ] **W1 — Freeze the accuracy, speed and memory decision contract.** Define
-  representative calibration/development/held-out answer groups covering facts,
-  reasoning, instructions, creative output and intended adapter behavior, with
-  independent review. Predeclare quality nonregression margins, useful-answer
-  latency and actual-process memory targets, allowed tradeoffs and stop criteria.
-  Keep the four familiar facts as smoke checks, outside tuning and held-out scores.
 - [ ] **W2 — Prepare a native evaluator that separates weight and kernel effects.**
   Add explicit research loading/helper support for the same edited GGUF with
   dense execution, then compare original-dense, edited-dense and edited-sparse
@@ -872,8 +867,9 @@ derivation and held-out evidence.
   factor sparsity, not just delta sparsity, and certify exported F32 factors.
   Gate SSM refitting on P1/native writer-basis evidence; keep B, embeddings,
   target inventory and packed base fixed unless separately scoped.
-- [ ] **W5 — Qualify frozen candidates on untouched held-out tasks.** After W1/W2
-  and applicable W3/W4 checks, use owner-operated CI for the full quality and
+- [ ] **W5 — Qualify frozen candidates on untouched held-out tasks.** Use the
+  [frozen W1 contract](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).
+  After W2 and applicable W3/W4 checks, use owner-operated CI for the full quality and
   repeated/counterbalanced performance matrix. Admit only independently useful,
   predeclared bounded device work; retain per-arm/aggregate power, losing/no-go
   results and cleanup. Reject speed comparisons with changed/unknown power;
@@ -1007,9 +1003,10 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
 
 - [ ] **P1 — Run independent public adapter writer-basis replay.**
   Execute the declared all-48 A-factor [public-pack recipe](docs/adapter-public-reference.md)
-  and replay retained comparisons with the schema-2 scalar auditor. Authenticate
-  any selected GDN writer's own source inputs under
-  [authoring intake](docs/adapter-authoring-intake.md).
+  and replay retained comparisons with the schema-2 scalar auditor. Qualify the
+  compiled tolerance and exact report-byte binding controls, then independently
+  replay a complete real packet. Authenticate any selected GDN writer's own
+  source inputs under [authoring intake](docs/adapter-authoring-intake.md).
 - [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit
   `--bonsai-2-5 ptq1`, released runtime, workers, placement and cache. Compare
   scalar/NEON logits, complete state, reset, history changes and prefix reuse.
@@ -1028,10 +1025,11 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   recovery and clean installation before changing automatic selection policy.
   Keep X1/X2 and historical Swift evidence distinct.
 - [ ] Qualify [source request timing](docs/validation.md#bounded-source-request-attribution)
-  for explicit Bonsai 2.5 PQ2 and PTQ1. Bind Runner's prebuilt-checker intake,
-  argument construction and receipt verification to the existing Prism producer,
-  then qualify one bounded source-session capture per selected profile. Keep the
-  historical Swift/Orca contract tied to its producing source.
+  for explicit adapter-free Bonsai 2.5 PQ2 and PTQ1. Qualify Runner's
+  prebuilt-checker intake, arguments and started/final receipt verification in
+  their owning compiled controls and owner handoff. Run one bounded
+  source-session capture per selected profile. Keep the historical Swift/Orca
+  contract tied to its producing source.
 - [ ] Qualify the development Qwen reference service only when its 18 GiB runtime
   budget plus 4 GiB host reserve is admissible; retain explicit model selection.
 - [ ] Qualify creative/daily/long-context/battery profiles with complete-request
