@@ -128,9 +128,13 @@ HTTP Range streaming. Supply `schemaVersion: 1` and `operation`:
   `trainingPromptSha256s` into DR-G2 capture with the other split exclusions.
 - `"reallocate-ranks"`: performs equal-byte KL-gap and Softmax-Fisher exact
   multiple-choice knapsack variable-rank reallocation (`reallocateConfig`:
+  `expectedInputSha256`, `preserveUnmeasured`,
   `maxPayloadBytes`, `minRank`, `maxRank`, `candidateRanks`, `exportDtype`,
   `diagnosticPromptSha256s`, `thinkingOffPenaltyWeight`, `siteSensitivities`)
   on `adapterPath` and publishes a verified GGUF at fresh `outputPath`.
+  When `preserveUnmeasured` is true, the parent dtype and alpha stay fixed.
+  Unmeasured targets keep their original factors and charge their full payload
+  against the budget. Their source ranks must fit the configured rank bounds.
 - `"fold-patch"`: folds or appends `1..=64` rank-one patches (`foldPatchConfig`:
   `mode` in `"append"` or `"fold-svd"`, `targetMaxRank`, `exportDtype`,
   `diagnosticPromptSha256s`, `patches` entries of `kind: "weight-patch-file"`

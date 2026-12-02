@@ -48,6 +48,8 @@ pub(super) struct SiteSensitivityInput {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ReallocateRanksConfig {
+    pub(super) expected_input_sha256: Option<String>,
+    pub(super) preserve_unmeasured: bool,
     pub(super) max_payload_bytes: Option<u64>,
     pub(super) min_rank: Option<usize>,
     pub(super) max_rank: Option<usize>,
@@ -66,6 +68,16 @@ struct EvaluatedSensitivity {
 }
 
 pub(super) fn validate_reallocate_config(config: &ReallocateRanksConfig) -> crate::Result<()> {
+    if config
+        .expected_input_sha256
+        .as_ref()
+        .is_some_and(|digest| !crate::identity::is_lower_hex(digest, 64))
+    {
+        return Err(
+            "reallocateConfig.expectedInputSha256 must be a lowercase 64-hex SHA-256 digest."
+                .into(),
+        );
+    }
     let max_payload = config
         .max_payload_bytes
         .unwrap_or(DEFAULT_MAX_PAYLOAD_BYTES);
@@ -333,6 +345,16 @@ pub(super) fn run_reallocate_ranks_with_dims(
     validate_reallocate_config(config)?;
 
     let loaded = read_lora_gguf_pairs_with_dims(adapter_path, base_dims)?;
+    if config
+        .expected_input_sha256
+        .as_ref()
+        .is_some_and(|expected| *expected != loaded.sha256)
+    {
+        return Err(
+            "reallocate-ranks input SHA-256 differs from reallocateConfig.expectedInputSha256."
+                .into(),
+        );
+    }
     let layer_map = target_layer_and_family_map();
     let available_targets: BTreeSet<&str> = loaded
         .pairs
@@ -358,7 +380,15 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let min_rank = config.min_rank.unwrap_or(0);
     let max_rank = config.max_rank.unwrap_or(DEFAULT_MAX_RANK);
     let candidates = normalized_candidates(config, min_rank, max_rank)?;
-    let out_dtype = config.export_dtype.unwrap_or(ExportDtype::F16);
+    let default_dtype = if config.preserve_unmeasured {
+        loaded.dtype
+    } else {
+        ExportDtype::F16
+    };
+    let out_dtype = config.export_dtype.unwrap_or(default_dtype);
+    if config.preserve_unmeasured && out_dtype != loaded.dtype {
+        return Err("reallocateConfig.preserveUnmeasured requires the source factor dtype.".into());
+    }
     let elem_bytes = u64::try_from(out_dtype.byte_width()).map_err(|e| e.to_string())?;
 
     let mut groups: Vec<Vec<KnapsackOption>> = Vec::with_capacity(loaded.pairs.len());
@@ -367,10 +397,21 @@ pub(super) fn run_reallocate_ranks_with_dims(
     let mut site_modes: Vec<Vec<usize>> = Vec::with_capacity(loaded.pairs.len());
 
     for pair in &loaded.pairs {
-        let (sorted_modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
-        let utility = sensitivity_by_target
-            .get(pair.gguf_base_name.as_str())
-            .map_or(0.0, |s| s.weighted_utility);
+        let (mut modes, cum_fracs) = ranked_mode_energy_profile(pair)?;
+        let sensitivity = sensitivity_by_target.get(pair.gguf_base_name.as_str());
+        let utility = sensitivity.map_or(0.0, |s| s.weighted_utility);
+        let allowed_ranks = if config.preserve_unmeasured && sensitivity.is_none() {
+            if !(min_rank..=max_rank).contains(&pair.rank) {
+                return Err(format!(
+                    "Unmeasured target '{}' has source rank {} outside reallocateConfig rank bounds.",
+                    pair.gguf_base_name, pair.rank
+                ));
+            }
+            modes.sort_unstable();
+            std::slice::from_ref(&pair.rank)
+        } else {
+            candidates.as_slice()
+        };
         let elems_per_rank = u64::try_from(pair.in_features + pair.out_features)
             .map_err(|e| e.to_string())?
             .checked_mul(elem_bytes)
@@ -379,7 +420,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
         let mut group_opts = Vec::new();
         let mut group_ranks = Vec::new();
         let mut group_fracs = Vec::new();
-        for &r in &candidates {
+        for &r in allowed_ranks {
             if r > pair.rank {
                 continue;
             }
@@ -399,13 +440,13 @@ pub(super) fn run_reallocate_ranks_with_dims(
         if group_opts.is_empty() {
             return Err(format!(
                 "No feasible candidate rank in {:?} fits loaded rank {} on '{}'.",
-                candidates, pair.rank, pair.gguf_base_name
+                allowed_ranks, pair.rank, pair.gguf_base_name
             ));
         }
         groups.push(group_opts);
         site_option_ranks.push(group_ranks);
         site_option_energy_fracs.push(group_fracs);
-        site_modes.push(sorted_modes);
+        site_modes.push(modes);
     }
 
     let chosen_indices = solve_multiple_choice_knapsack_maximize(&groups, max_payload_bytes)?;
@@ -413,8 +454,8 @@ pub(super) fn run_reallocate_ranks_with_dims(
         gguf_base_name: String,
         in_features: usize,
         out_features: usize,
-        source_rank: usize,
         rank: usize,
+        preserve_factors: bool,
         a_f64: Vec<f64>,
         b_f64: Vec<f64>,
     }
@@ -444,6 +485,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
             "target": pair.gguf_base_name,
             "sourceRank": pair.rank,
             "allocatedRank": alloc_rank,
+            "sensitivityMeasured": sensitivity.is_some(),
             "factorPayloadBytes": option.cost,
             "reasoningKlGap": sensitivity.map_or(0.0, |s| s.reasoning_kl_gap),
             "thinkingOffPenalty": sensitivity.map_or(0.0, |s| s.thinking_off_penalty),
@@ -465,7 +507,12 @@ pub(super) fn run_reallocate_ranks_with_dims(
         families_used.insert(family);
         max_allocated_rank = max_allocated_rank.max(alloc_rank);
 
-        let s1 = (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt();
+        let preserve_factors = config.preserve_unmeasured && sensitivity.is_none();
+        let s1 = if preserve_factors {
+            1.0
+        } else {
+            (f64::from(loaded.alpha) / usize_to_f64(pair.rank)).sqrt()
+        };
         let selected = &site_modes[idx][..alloc_rank];
         let mut a_f64 = Vec::with_capacity(alloc_rank * pair.in_features);
         for &src_k in selected {
@@ -485,8 +532,8 @@ pub(super) fn run_reallocate_ranks_with_dims(
             gguf_base_name: pair.gguf_base_name.clone(),
             in_features: pair.in_features,
             out_features: pair.out_features,
-            source_rank: pair.rank,
             rank: alloc_rank,
+            preserve_factors,
             a_f64,
             b_f64,
         });
@@ -499,11 +546,18 @@ pub(super) fn run_reallocate_ranks_with_dims(
         );
     }
 
-    let new_alpha = usize_to_f32(max_allocated_rank);
+    let new_alpha = if config.preserve_unmeasured {
+        loaded.alpha
+    } else {
+        usize_to_f32(max_allocated_rank)
+    };
     let mut final_pairs = Vec::with_capacity(pending.len());
     for item in pending {
-        let _ = item.source_rank;
-        let s2 = (usize_to_f64(item.rank) / f64::from(new_alpha)).sqrt();
+        let s2 = if item.preserve_factors {
+            1.0
+        } else {
+            (usize_to_f64(item.rank) / f64::from(new_alpha)).sqrt()
+        };
         let mut lora_a_f32 = Vec::with_capacity(item.a_f64.len());
         for v in item.a_f64 {
             lora_a_f32.push(check_factor_value(v * s2, out_dtype, "reallocated lora_a")?);
@@ -566,6 +620,7 @@ pub(super) fn run_reallocate_ranks_with_dims(
         "ggufFileBytes": written.bytes,
         "factorPayloadBytes": total_factor_bytes,
         "maxPayloadBytes": max_payload_bytes,
+        "preserveUnmeasured": config.preserve_unmeasured,
         "maxRank": max_allocated_rank,
         "pairCount": final_pairs.len(),
         "zeroedSiteCount": zeroed_sites,

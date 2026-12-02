@@ -647,10 +647,14 @@ Forbidden targets excluded by `verify-adapter` (`requireNpuFriendly: true`,
 
 For a smaller adapter, compare the locked parent at `1.0` with one candidate at
 `1.0` after a selected rank reduction or target deletion. Bind the exact parent
-with `editConfig.expectedInputSha256`. Record the candidate's measured artifact
-bytes and per-site ranks from the edit receipt. Dense coefficient masking keeps
-the same factor allocation. Keep absent and loaded-zero controls and repeat the
-parent's held-out capability comparisons before accepting a reduction.
+with `editConfig.expectedInputSha256` for a targeted algebraic reduction, or
+use `reallocateConfig.expectedInputSha256` and `preserveUnmeasured: true` for
+sensitivity-guided allocation. Provide measured sensitivity for each target
+eligible to change and charge the retained factors of every unmeasured target
+against the byte ceiling. Record the candidate's measured GGUF bytes and
+per-site ranks from the edit receipt. Dense coefficient masking keeps the same
+factor allocation. Keep absent and loaded-zero controls and repeat the parent's
+held-out capability comparisons before accepting a reduction.
 
 For creative edits, use a diagnosed quality loss to select the smallest factor
 change. Freeze disjoint fit and evaluation prompts. Evaluate complete stories

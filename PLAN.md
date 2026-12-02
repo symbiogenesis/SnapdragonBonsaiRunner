@@ -911,8 +911,10 @@ derivation and held-out evidence.
   zero false rejections on held-out benign prompts. Use source-bound historical
   tooling and retain the identities required for replay.
 - [ ] **Shrink the DaisyRose LoRA by pruning weight edits that add no value.**
-  Use controlled comparisons to identify dispensable edits and verify that the
-  smaller adapter preserves its existing capability gains.
+  Use measured site sensitivity to propose one reduction against the locked
+  parent, preserve unmeasured sites and verify the smaller artifact preserves
+  the parent's capability gains. Follow the
+  [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Review held-out writing across genres and formats for prose quality and
   whole-story coherence, and check for regressions in existing capabilities.
@@ -950,6 +952,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   adapter bytes and scheduler/scratch costs. Use the
   [fixed CPU replay](tools/native-reference/README.md#active-pq2-daisyrose-cpu-replay)
   for the absent, loaded-zero and configured control from an authenticated capture.
+  Bind the replay to the independently pinned owner receipt and its three Job
+  receipts.
   Obtain the current source-bound checker package through owner-operated hosted
   preparation before an actual-model capture.
 - [ ] **DR-C2 — Qualify packaged DaisyRose and provisioning.** Verify the PQ2
