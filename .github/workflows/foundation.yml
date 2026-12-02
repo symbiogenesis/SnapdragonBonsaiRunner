@@ -396,6 +396,62 @@ jobs:
         with:
           toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
           components: ''
+      - name: Reuse the planner's compiled dependencies
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ env.CARGO_TARGET_DIR }}
+          key: foundation-planner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**') }}
+          restore-keys: |
+            foundation-planner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-
+            foundation-planner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
+      - name: Select affected crates and app groups
+        id: impact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        working-directory: ${{ runner.temp }}
+        run: cargo +nightly-2026-11-29 run --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci -- impact --workflow foundation.yml --before "$BEFORE" --after "$GITHUB_SHA"
+      - name: Share this run's source-bound CI gate executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bonsai-ci-linux-arm64-${{ github.sha }}
+          path: ${{ env.CARGO_TARGET_DIR }}/debug/bonsai-ci
+          if-no-files-found: error
+          compression-level: 1
+      - name: Preserve planner compiler outputs
+        if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.impact.outcome == 'success' || steps.impact.outcome == 'failure') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ env.CARGO_TARGET_DIR }}
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+  orchestration:
+    name: Foundation orchestration regressions
+    # The Foundation gate requires this job even when no Rust lane is selected.
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the external Linux CI build path
+        working-directory: ${{ runner.temp }}
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/SwiftBonsai-CI" >> "$GITHUB_ENV"
+      - uses: $/.github/actions/rust-toolchain
+        id: compiler
+        with:
+          toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
+          components: ''
       - name: Reuse compiled CI tooling
         id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -407,7 +463,6 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}
           key: ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**', 'tools/bonsai/**', 'tools/cpu-bundle/**', 'src/artifacts/**', 'src/audio/**', 'src/cpu-policy/**') }}
           restore-keys: |
-            ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-${{ hashFiles('tools/ci/**') }}-
             ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**') }}-
             ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
       - name: Check CI orchestration fixtures
@@ -438,21 +493,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           cargo +nightly-2026-11-29 test --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci
-      - name: Select affected crates and app groups
-        id: impact
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
-        working-directory: ${{ runner.temp }}
-        run: cargo +nightly-2026-11-29 run --locked --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --package bonsai-ci -- impact --workflow foundation.yml --before "$BEFORE" --after "$GITHUB_SHA"
-      - name: Share the checked CI gate executable
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bonsai-ci-linux-arm64-${{ github.sha }}
-          path: ${{ env.CARGO_TARGET_DIR }}/debug/bonsai-ci
-          if-no-files-found: error
-          compression-level: 1
-      - name: Preserve planner compiler outputs after checks
+      - name: Preserve orchestration compiler outputs after checks
         if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.ci-regressions.outcome == 'success' || steps.ci-regressions.outcome == 'failure') }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -609,7 +650,7 @@ jobs:
   # Preserve the required check name; only the planner may authorize skips.
   foundation:
     if: always() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || (inputs.build_timings == 'off' && !inputs.prepare_model_acceptance && !inputs.run_model_acceptance && !inputs.prepare_daisyrose_checker))
-    needs: [changes, broker, maintenance, tools-package, checked-tools, tools-references, speech, speech-tts, foundation-tests, release-integration]
+    needs: [changes, orchestration, broker, maintenance, tools-package, checked-tools, tools-references, speech, speech-tts, foundation-tests, release-integration]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -627,7 +668,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the CI executable checked by the planner job
+      - name: Download the CI executable built by the planner job
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bonsai-ci-linux-arm64-${{ github.sha }}

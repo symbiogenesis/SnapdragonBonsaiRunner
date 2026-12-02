@@ -825,55 +825,52 @@ fn check_foundation_planner_guard(job: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_foundation_planner_cache(planner: &str) -> Result<()> {
-    let steps = split_steps(planner, "\n      - ");
+fn check_foundation_linux_cache(job: &str, cargo_step: &str, command: &str) -> Result<()> {
+    let steps = split_steps(job, "\n      - ");
     let restore: Vec<_> = steps
         .iter()
         .copied()
         .filter(|step| has_line_matching(step, |line| line.trim_end() == "        id: cargo-cache"))
         .collect();
-    let checks: Vec<_> = steps
+    let operation_id = format!("        id: {cargo_step}");
+    let operations: Vec<_> = steps
         .iter()
         .copied()
-        .filter(|step| {
-            has_line_matching(step, |line| line.trim_end() == "        id: ci-regressions")
-        })
+        .filter(|step| has_exact_line(step, &operation_id))
         .collect();
     let save: Vec<_> = steps
         .iter()
         .copied()
-        .filter(|step| step.starts_with("name: Preserve planner compiler outputs after checks"))
+        .filter(|step| step.contains("uses: actions/cache/save@"))
         .collect();
     require(
-        restore.len() == 1 && checks.len() == 1 && save.len() == 1,
-        "Planner cache step counts differ.",
+        restore.len() == 1 && operations.len() == 1 && save.len() == 1,
+        "Foundation Linux cache step counts differ.",
     )?;
     require_contains(
         restore[0],
         "uses: actions/cache/restore@",
-        "planner restore",
+        "Foundation Linux cache restore",
     )?;
-    require_contains(
-        checks[0],
-        "cargo +nightly-2026-11-29 test --locked",
-        "planner ci-regressions",
-    )?;
+    require_contains(operations[0], command, "Foundation Linux Cargo operation")?;
     require(
-        !checks[0].contains("pwsh -NoProfile"),
-        "Fixture failures must precede and skip the Cargo step.",
+        !operations[0].contains("pwsh -NoProfile"),
+        "Standalone fixture failures must precede and skip the designated Cargo step.",
     )?;
     for step in steps {
-        if !step.starts_with("name: Preserve planner compiler outputs after checks") {
+        if step != save[0] {
             require(
                 !has_line_matching(step, |line| line.starts_with("        if:")),
-                "A cache hit must never skip planner checks, selection or publication.",
+                "A cache hit must never skip Foundation Linux checks, selection or publication.",
             )?;
         }
     }
-    let expected = "        if: ${{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.ci-regressions.outcome == 'success' || steps.ci-regressions.outcome == 'failure') }}";
+    let expected = format!(
+        "        if: ${{{{ !cancelled() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-primary-key != '' && steps.cargo-cache.outputs.cache-hit != 'true' && (steps.{cargo_step}.outcome == 'success' || steps.{cargo_step}.outcome == 'failure') }}}}"
+    );
     require_contains(
         save[0],
-        expected,
+        &expected,
         "Save only after Cargo ran, with a usable non-exact restore and no cancellation",
     )?;
     require(
@@ -882,11 +879,10 @@ fn check_foundation_planner_cache(planner: &str) -> Result<()> {
         }),
         "Optional cache publication cannot change the check verdict.",
     )?;
-    require_contains(save[0], "uses: actions/cache/save@", "planner save")?;
     require_contains(
         save[0],
         "key: ${{ steps.cargo-cache.outputs.cache-primary-key }}",
-        "planner save key",
+        "Foundation Linux cache save key",
     )?;
     let extract_paths = |block: &str| -> Result<String> {
         block
@@ -894,13 +890,13 @@ fn check_foundation_planner_cache(planner: &str) -> Result<()> {
             .nth(1)
             .and_then(|rest| rest.split("          key:").next())
             .map(str::to_owned)
-            .ok_or_else(|| "Planner cache step missing path/key.".into())
+            .ok_or_else(|| "Foundation Linux cache step missing path/key.".into())
     };
     let restore_paths = extract_paths(restore[0])?;
     let save_paths = extract_paths(save[0])?;
     require(
         !restore_paths.trim().is_empty() && save_paths == restore_paths,
-        "Planner restore and save cache paths must match.",
+        "Foundation Linux cache restore and save paths must match.",
     )
 }
 
@@ -1049,6 +1045,9 @@ pub(in crate::command) fn verify_foundation_handoff(
         .ok_or("impact.json missing workflows.foundation")?;
     let has_independent_tools_references =
         !candidate_mode || config_foundation.contains_key("tools-references");
+    let has_independent_orchestration = !candidate_mode
+        || jobs.contains_key("orchestration")
+        || config_foundation.contains_key("orchestration");
     let reference_job = if has_independent_tools_references {
         "tools-references"
     } else {
@@ -1406,6 +1405,39 @@ pub(in crate::command) fn verify_foundation_handoff(
     )?;
 
     let planner = jobs.get("changes").ok_or("missing changes job")?;
+    let orchestration = if has_independent_orchestration {
+        let orchestration = jobs
+            .get("orchestration")
+            .ok_or("missing orchestration job")?;
+        assert_job_deps(&jobs, "orchestration", &[])?;
+        require(
+            config_foundation["orchestration"] == true,
+            "Foundation must require the orchestration job for every valid plan.",
+        )?;
+        require(
+            !has_line_matching(orchestration, |line| {
+                line.starts_with("    continue-on-error:")
+            }),
+            "The orchestration job cannot allow failure.",
+        )?;
+        for fragment in [
+            "runs-on: ubuntu-24.04-arm",
+            "foundation-planner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
+            "impact --workflow foundation.yml",
+            "name: bonsai-ci-linux-arm64-${{ github.sha }}",
+        ] {
+            require_contains(planner, fragment, "foundation changes job")?;
+        }
+        require(
+            !planner.contains("cargo +nightly-2026-11-29 test"),
+            "Foundation regressions must not delay the planner.",
+        )?;
+        check_foundation_linux_cache(planner, "impact", "cargo +nightly-2026-11-29 run --locked")?;
+        orchestration
+    } else {
+        // Older candidate worktrees ran the same regressions inside the planner.
+        planner
+    };
     for fragment in [
         "id: compiler",
         "restore-keys:",
@@ -1420,7 +1452,11 @@ pub(in crate::command) fn verify_foundation_handoff(
         "runs-on: ubuntu-24.04-arm",
         "cpu_evaluation::bundle::tests::",
     ] {
-        require_contains(planner, fragment, "foundation changes job")?;
+        require_contains(
+            orchestration,
+            fragment,
+            "foundation orchestration regressions",
+        )?;
     }
     require(
         !planner.contains("env.ImageOS") && !planner.contains("env.ImageVersion"),
@@ -1430,7 +1466,11 @@ pub(in crate::command) fn verify_foundation_handoff(
         !planner.contains("run_device"),
         "Planner cannot run devices.",
     )?;
-    check_foundation_planner_cache(planner)?;
+    check_foundation_linux_cache(
+        orchestration,
+        "ci-regressions",
+        "cargo +nightly-2026-11-29 test --locked",
+    )?;
     let bonsai_tools_inputs = config["package_inputs"]["bonsai-tools"]
         .as_array()
         .ok_or("package_inputs.bonsai-tools")?;
@@ -1561,6 +1601,7 @@ pub(in crate::command) fn verify_foundation_handoff(
         "github.event_name != 'workflow_dispatch' || inputs.build_timings == 'off'"
     };
     require_contains(planner, gate, "changes dispatch gate")?;
+    require_contains(orchestration, gate, "orchestration dispatch gate")?;
     require_contains(foundation_job, gate, "foundation dispatch gate")?;
     require(
         !job_dependencies(foundation_job)
@@ -1804,23 +1845,38 @@ mod tests {
         }
         let _ = guard;
 
-        let changes = &jobs["changes"];
-        for (old, new) in [
-            ("!cancelled()", "always()"),
-            ("steps.cargo-cache.outputs.cache-hit != 'true'", "true"),
-            ("steps.cargo-cache.outcome == 'success'", "true"),
+        for (job, step, command) in [
             (
-                "steps.ci-regressions.outcome == 'failure'",
-                "steps.ci-regressions.outcome == 'skipped'",
+                "changes",
+                "impact",
+                "cargo +nightly-2026-11-29 run --locked",
             ),
             (
-                "        continue-on-error: true",
-                "        continue-on-error: false",
+                "orchestration",
+                "ci-regressions",
+                "cargo +nightly-2026-11-29 test --locked",
             ),
         ] {
-            let mutated = changes.replace(old, new);
-            assert_ne!(&mutated, changes, "mutation had no effect for {old}");
-            assert!(check_foundation_planner_cache(&mutated).is_err());
+            let block = &jobs[job];
+            for (old, new) in [
+                ("!cancelled()", "always()"),
+                ("steps.cargo-cache.outputs.cache-hit != 'true'", "true"),
+                ("steps.cargo-cache.outcome == 'success'", "true"),
+                (
+                    "        continue-on-error: true",
+                    "        continue-on-error: false",
+                ),
+            ] {
+                let mutated = block.replace(old, new);
+                assert_ne!(&mutated, block, "mutation had no effect for {old}");
+                assert!(check_foundation_linux_cache(&mutated, step, command).is_err());
+            }
+            let mutated = block.replace(
+                &format!("steps.{step}.outcome == 'failure'"),
+                &format!("steps.{step}.outcome == 'skipped'"),
+            );
+            assert_ne!(&mutated, block);
+            assert!(check_foundation_linux_cache(&mutated, step, command).is_err());
         }
 
         jobs.remove("tools-package");

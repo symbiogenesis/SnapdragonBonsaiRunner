@@ -26,9 +26,10 @@ and filtered matrices. `GITHUB_STEP_SUMMARY` receives a readable selection summa
 
 `gate --workflow foundation` reads `CI_NEEDS`, verifies the exact configured job
 set and rejects planner failure, malformed results and unsuccessful selected
-jobs. Only deliberately unselected skips are permitted.
-The workflow transfers the planner's tested Linux executable to this gate rather
-than installing Rust and compiling it a second time. The `tools-package` producer
+jobs. Only deliberately unselected skips are permitted. The `orchestration`
+job is required for every plan, including one with no selected Rust lanes.
+The gate uses the Linux executable built by the same run's planner.
+The `tools-package` producer
 builds the maintenance CLI and publishes its same-run revision/digest-bound bundle.
 `checked-tools` starts alongside the producer and runs formatting, strict Release
 Clippy, documentation and complete tests. Numerical and PE controls in
@@ -63,8 +64,10 @@ An ASR- or TTS-only source edit selects its Rust lane. Changes to speech model
 lockfiles also rebuild and check the CLI that embeds those identities.
 
 The Linux planner restores locked downloads and compiler/image-isolated incremental
-outputs after source changes. It still builds the current source and runs its routing
-and gate regressions before producing a plan. Windows Release requires successful
+outputs after source changes, then builds and runs impact selection. The Linux
+orchestration job starts independently with its own cache and runs the PowerShell
+fixtures, CPU-bundle tests and the full CI-tool regression suite while Windows
+jobs run. Windows Release requires successful
 Foundation and Source checks for its exact main-push source before the build
 fan-out, then verifies those prerequisites again before publication. Foundation
 owns formatting, Clippy, documentation and tests. Release's five build-only lanes
@@ -832,12 +835,13 @@ warm and failed-check recovery acceptance remains pending under C1.
 A self-hosted cache miss never compiles the CI bootstrap. Rust tests own feature,
 batching, selection, suite guards, caller identity and immutable publication.
 
-The Linux Foundation planner uses the same separate restore/save policy for
-compiler outputs. Its orchestration fixtures run before Cargo; only an attempted
-Cargo regression step permits an optional save, including after a regression
-failure. Setup/fixture failures, cancellation and immutable exact hits skip saves.
+The Linux Foundation planner and orchestration job restore and save compiler
+outputs separately. The planner's archive holds the smaller impact/gate build.
+The orchestration archive serves the Linux Rust test targets. An attempted impact
+or CI-tool regression step permits an optional save in its own job, including
+after failure. Setup failures, cancellation and immutable exact hits skip saves.
 Every fixture, Rust regression, impact selection and executable publication still
-runs on cache hits. The cache contains build inputs/outputs, never gate results.
+runs on cache hits. The caches contain build inputs/outputs, never gate results.
 
 ### Hosted build timing
 

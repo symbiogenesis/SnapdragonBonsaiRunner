@@ -36,25 +36,20 @@ pub fn summary(workflow: &str, needs: &Value, jobs: &Value) -> String {
         out,
         "| `changes` | `(planner)` | `true` | `{planner_result}` | `{planner_verdict}` |"
     );
-    let selected = needs
-        .get("changes")
-        .and_then(|changes| changes.get("outputs"))
-        .and_then(|outputs| outputs.get("plan"))
-        .and_then(Value::as_str)
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|plan| plan.get("groups").cloned());
+    let plan = needs["changes"]["outputs"]["plan"]
+        .as_str()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     if let Some(jobs_map) = jobs.as_object() {
-        for (job, group_val) in jobs_map {
-            let group = group_val.as_str().unwrap_or("invalid");
+        for (job, selection) in jobs_map {
+            let group = selection_label(selection);
             let result = needs
                 .get(job)
                 .and_then(|entry| entry.get("result"))
                 .and_then(Value::as_str)
                 .unwrap_or("missing");
-            let is_selected = selected
+            let is_selected = plan
                 .as_ref()
-                .and_then(|groups| groups.get(group))
-                .and_then(Value::as_bool);
+                .and_then(|plan| job_selected(selection, &plan["groups"]));
             let selected_label = match is_selected {
                 Some(true) => "true",
                 Some(false) => "false",
@@ -74,6 +69,21 @@ pub fn summary(workflow: &str, needs: &Value, jobs: &Value) -> String {
     out
 }
 
+fn selection_label(selection: &Value) -> &str {
+    match selection {
+        Value::Bool(true) => "(always)",
+        selection => selection.as_str().unwrap_or("invalid"),
+    }
+}
+
+fn job_selected(selection: &Value, groups: &Value) -> Option<bool> {
+    match selection {
+        Value::Bool(true) => Some(true),
+        Value::String(group) => groups.get(group)?.as_bool(),
+        _ => None,
+    }
+}
+
 fn checked_failures(needs: &Value, jobs: &Value) -> Option<Vec<String>> {
     let needs = needs.as_object()?;
     let jobs = jobs.as_object()?;
@@ -84,12 +94,13 @@ fn checked_failures(needs: &Value, jobs: &Value) -> Option<Vec<String>> {
     }
     let plan: Value =
         serde_json::from_str(needs.get("changes")?["outputs"]["plan"].as_str()?).ok()?;
-    let selected = plan.get("groups")?.as_object()?;
+    let selected = plan.get("groups")?;
+    selected.as_object()?;
     let mut errors = Vec::new();
-    for (job, group) in jobs {
-        let group_name = group.as_str()?;
+    for (job, selection) in jobs {
+        let group_name = selection_label(selection);
         let result = needs.get(job)?.get("result")?.as_str()?;
-        let expected = selected.get(group_name)?.as_bool()?;
+        let expected = job_selected(selection, selected)?;
         if result != "success" && (expected || result != "skipped") {
             let expected = if expected { "True" } else { "False" };
             errors.push(format!(
@@ -125,5 +136,37 @@ mod tests {
         assert!(rendered.contains("| `speech-tts` | `tts` | `false` | `skipped` | `SKIP` |"));
         let errs = failures(&needs, &jobs);
         assert_eq!(errs, ["broker (group=core): selected=True, result=failure"]);
+    }
+
+    #[test]
+    fn gate_requires_orchestration_even_with_no_selected_lanes() {
+        let mut needs = json!({
+            "changes": {
+                "result": "success",
+                "outputs": {"plan": json!({"groups": {"core": false}}).to_string()}
+            },
+            "broker": {"result": "skipped"},
+            "orchestration": {"result": "success"}
+        });
+        let jobs = json!({"broker": "core", "orchestration": true});
+        assert!(failures(&needs, &jobs).is_empty());
+        assert!(
+            summary("foundation", &needs, &jobs)
+                .contains("| `orchestration` | `(always)` | `true` | `success` | `PASS` |")
+        );
+        for result in ["failure", "cancelled", "skipped"] {
+            needs["orchestration"]["result"] = json!(result);
+            assert_eq!(
+                failures(&needs, &jobs),
+                [format!(
+                    "orchestration (group=(always)): selected=True, result={result}"
+                )]
+            );
+        }
+        let malformed_policy = json!({"broker": "core", "orchestration": false});
+        assert_eq!(
+            failures(&needs, &malformed_policy),
+            ["Missing or malformed CI selection/job result"]
+        );
     }
 }

@@ -235,6 +235,7 @@
   },
   "workflows": {
     "foundation": {
+      "orchestration": true,
       "broker": "broker_checks",
       "speech": "speech_asr",
       "speech-tts": "speech_tts",

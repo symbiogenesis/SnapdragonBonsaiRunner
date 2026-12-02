@@ -304,8 +304,10 @@ broker/CLI consumers. CLI edits select CLI/app integration. Missing/unclassified
 workspace/lockfile/toolchain/CI inputs select full coverage. Manual dispatch selects everything.
 Each workflow compares with its newest successful main-push ancestor, covering failed/cancelled
 intervening changes. New automatic pushes supersede older Foundation push runs; manual dispatch
-groups remain independent. Planner/gate regressions run first; the tested cached Linux planner
-executable is handed to aggregation, avoiding a second compiler install/build or Cargo metadata.
+groups remain independent. Linux orchestration regressions run concurrently with the
+planner and the Windows lanes. Foundation requires their success even on a plan
+with no selected Windows lanes. The planner hands its same-run Linux executable
+to aggregation, which avoids a second compiler install/build or Cargo metadata.
 
 The `maintenance` lane owns affected checks for the six supporting maintenance
 crates, including Windows Job tests. The `tools-package` producer builds and
