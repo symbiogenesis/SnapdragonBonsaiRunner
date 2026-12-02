@@ -530,7 +530,9 @@ fn obsolete_bundle_pruning_preserves_a_running_bundles_entire_cache() -> crate::
         fs::write(path, bytes).map_err(|error| error.to_string())?;
     }
     let mut held = std::collections::BTreeMap::new();
-    crate::bounded_input::hold_directory_chain(&bin, &mut held, true, 3)?;
+    // Hold the cache-root lease that a launcher takes as part of its ancestry.
+    // Leave children unlocked so enumeration order cannot hide premature deletion.
+    crate::bounded_input::hold_directory_chain(&bundle, &mut held, true, 3)?;
 
     assert_eq!(prune_obsolete_bundles_in(&root, &[])?, 0);
     for (path, bytes) in &files {

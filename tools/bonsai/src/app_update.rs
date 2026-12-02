@@ -767,9 +767,12 @@ fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
         return false;
     };
     #[cfg(windows)]
-    let Ok(deletion_guard) = windows::open_prunable_directory(path) else {
+    // Check existing launch handles, then close the DELETE handle before path
+    // enumeration. A new launch cannot take its directory handles while we
+    // hold package.lock.
+    if windows::check_prunable_directory(path).is_err() {
         return false;
-    };
+    }
     let Ok(entries) = fs::read_dir(path) else {
         return false;
     };
@@ -805,8 +808,6 @@ fn prune_locked_directory(path: &Path, lock_name: &str) -> bool {
     if fs::remove_file(&lock_path).is_err() {
         return false;
     }
-    #[cfg(windows)]
-    drop(deletion_guard);
     fs::remove_dir(path).is_ok()
 }
 

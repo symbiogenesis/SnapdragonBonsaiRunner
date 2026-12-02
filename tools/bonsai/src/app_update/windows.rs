@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::Handoff;
 
-pub(super) fn open_prunable_directory(path: &Path) -> crate::Result<File> {
+pub(super) fn check_prunable_directory(path: &Path) -> crate::Result<()> {
     validate_external_path(path).map_err(|error| error.to_string())?;
     // Running bundles hold ancestor handles that deny delete sharing. Request
     // DELETE before touching any child so pruning leaves those caches intact.
@@ -26,7 +26,7 @@ pub(super) fn open_prunable_directory(path: &Path) -> crate::Result<File> {
     if !metadata.is_dir() || bonsai_artifacts::is_redirect(&metadata) {
         return Err("Update cache pruning requires an ordinary directory.".into());
     }
-    Ok(directory)
+    Ok(())
 }
 
 fn system_installer() -> crate::Result<PathBuf> {
