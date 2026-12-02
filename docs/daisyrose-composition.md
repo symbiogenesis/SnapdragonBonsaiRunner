@@ -949,8 +949,8 @@ equal-length corrupt cache entry. On Windows, repair checks the replacement's
 SHA-256, GGUF envelope, rank, target count and factor type on the same open file
 before it replaces the old copy. Include a hash-matching partial with mismatched
 lock metadata and verify that rejection leaves both files intact. Qualify clean
-first-run setup and Retry on the reviewed candidate before enabling default
-download in the compiled lock.
+first-run setup and Retry on a reviewed package built with `defaultEnabled: true`
+before shipping automatic download.
 
 Also exercise an upgrade with the exact locked bytes already in the SHA-keyed
 local cache. With no file at the hosted destination, the promoted lock selects

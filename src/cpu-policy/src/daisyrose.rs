@@ -207,7 +207,10 @@ fn resolve_pinned_artifact(
         .join(LOCAL_PINNED_DAISYROSE_FILENAME);
     if let Some(source) = lock.source.take() {
         let mut hosted = resolve_hosted_artifact(data, lock, source);
-        if hosted.default_enabled && !hosted.path.exists() && local_path.is_file() {
+        if hosted.default_enabled
+            && !hosted.path.exists()
+            && reusable_local_cache(data, &local_path)
+        {
             hosted.path = local_path;
         }
         return Some(hosted);
@@ -230,6 +233,29 @@ fn resolve_pinned_artifact(
         default_enabled: true,
         default_scale_tenths: Some(scale_tenths),
     })
+}
+
+fn reusable_local_cache(data: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .take_while(|entry| *entry != data)
+        .all(|entry| {
+            let Ok(metadata) = std::fs::symlink_metadata(entry) else {
+                return false;
+            };
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt as _;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return false;
+                }
+            }
+            if entry == path {
+                metadata.is_file()
+            } else {
+                metadata.is_dir()
+            }
+        })
 }
 
 fn atom(value: &str) -> bool {
@@ -580,6 +606,16 @@ mod pinned_lock_tests {
             .ok_or("expected staged hosted destination")?;
         assert_eq!(staged.path, hosted_path);
         assert!(!staged.default_enabled);
+
+        fs::remove_file(&expected_path).map_err(|error| error.to_string())?;
+        fs::create_dir(&expected_path).map_err(|error| error.to_string())?;
+        assert_eq!(
+            resolve_pinned_artifact(&data, promoted.clone(), pq2_sha),
+            Some(first_run.clone())
+        );
+        fs::remove_dir(&expected_path).map_err(|error| error.to_string())?;
+        fs::write(&expected_path, b"local-daisyrose-placeholder")
+            .map_err(|error| error.to_string())?;
 
         fs::create_dir_all(
             hosted_path
