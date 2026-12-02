@@ -9,6 +9,7 @@
 
 use crate::{
     backend::{BackendError, BackendPolicy},
+    deadline::RequestDeadline,
     supervisor::BackendConnector,
 };
 use std::{
@@ -26,7 +27,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{mpsc, watch},
-    time::{Instant, timeout_at},
+    time::Instant,
 };
 
 /// Fixed host-header authority port paired with broker-pipe requests.
@@ -655,6 +656,8 @@ impl PipeBackend {
     /// Returns [`BackendError::Deadline`] on timeout or [`BackendError::Io`] if the pipe closes
     /// or fails before readiness arrives.
     pub async fn wait_server_ready(&self, deadline: Instant) -> Result<(), BackendError> {
+        let deadline = RequestDeadline::from(deadline);
+        deadline.ensure(BackendError::Deadline)?;
         let mut rx = self.ready_rx.clone();
         let wait = async {
             loop {
@@ -668,9 +671,9 @@ impl PipeBackend {
                 }
             }
         };
-        timeout_at(deadline, wait)
-            .await
-            .map_err(|_| BackendError::Deadline)?
+        let result = deadline.timeout(wait).await;
+        deadline.ensure(BackendError::Deadline)?;
+        result.map_err(|_| BackendError::Deadline)?
     }
 }
 
@@ -1581,6 +1584,18 @@ mod tests {
             .await
             .map_err(|_| io::Error::other("wait_server_ready failed"))?;
         Ok((backend, p_to_c_r, c_to_p_w))
+    }
+
+    #[test]
+    fn already_ready_worker_cannot_satisfy_expired_pipe_deadline() -> io::Result<()> {
+        run_async(async {
+            let (backend, _reader, _writer) = ready_memory_backend().await?;
+            assert_eq!(
+                backend.wait_server_ready(Instant::now()).await,
+                Err(BackendError::Deadline),
+            );
+            Ok(())
+        })
     }
 
     #[test]
