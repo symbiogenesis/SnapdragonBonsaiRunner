@@ -94,6 +94,14 @@ pub enum AsrLoraDownStorage {
     Sparse(Vec<SparseLoraRow>),
 }
 
+/// Reusable workspace avoiding per-call heap allocations in hot `LoRA` projection paths.
+#[derive(Clone, Debug, Default)]
+pub struct AsrLoraScratch {
+    mid: Vec<f32>,
+    staged_row: Vec<f32>,
+    staged_batch: Vec<f32>,
+}
+
 /// Optional rank-one or low-rank `LoRA` adapter patch for a single ASR linear projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AsrLoraProjectionPatch {
@@ -292,6 +300,32 @@ impl AsrLoraProjectionPatch {
     /// # Errors
     /// Rejects shape mismatches, invalid patches, or nonfinite inputs/outputs.
     pub fn apply(&self, input: &[f32], output: &mut [f32]) -> io::Result<()> {
+        let mut scratch = AsrLoraScratch::default();
+        self.apply_with_scratch(input, output, &mut scratch)
+    }
+
+    /// Add `scale * alpha_over_rank * (lora_b @ (lora_a @ input))` onto `output`,
+    /// reusing `scratch` to avoid per-call heap allocations.
+    ///
+    /// # Errors
+    /// Rejects shape mismatches, invalid patches, or nonfinite inputs/outputs without
+    /// partially mutating `output`.
+    pub fn apply_with_scratch(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        scratch: &mut AsrLoraScratch,
+    ) -> io::Result<()> {
+        self.apply_with_buffers(input, output, &mut scratch.mid, &mut scratch.staged_row)
+    }
+
+    fn apply_with_buffers(
+        &self,
+        input: &[f32],
+        output: &mut [f32],
+        mid_buf: &mut Vec<f32>,
+        staged_row_buf: &mut Vec<f32>,
+    ) -> io::Result<()> {
         self.validate_shape(input.len(), output.len())?;
         if self.scale == 0.0_f32 {
             return Ok(());
@@ -304,7 +338,8 @@ impl AsrLoraProjectionPatch {
             return Err(invalid_data("Effective LoRA scale overflowed f32."));
         }
 
-        let mut mid = vec![0.0_f32; self.rank];
+        mid_buf.resize(self.rank, 0.0_f32);
+        let mid = &mut mid_buf[..self.rank];
         match &self.lora_a {
             AsrLoraDownStorage::Dense(values) => {
                 for (r, mid_slot) in mid.iter_mut().enumerate() {
@@ -323,24 +358,25 @@ impl AsrLoraProjectionPatch {
             }
         }
         ensure_finite(
-            &mid,
+            mid,
             "LoRA intermediate projection produced nonfinite value.",
         )?;
 
-        let mut next_output = Vec::with_capacity(self.out_dim);
-        for (o, &base) in output.iter().enumerate() {
+        staged_row_buf.resize(self.out_dim, 0.0_f32);
+        let staged = &mut staged_row_buf[..self.out_dim];
+        for (o, (&base, dst)) in output.iter().zip(staged.iter_mut()).enumerate() {
             let b_row = &self.lora_b[o * self.rank..(o + 1) * self.rank];
             let mut delta = 0.0_f32;
-            for (&b, &m) in b_row.iter().zip(&mid) {
+            for (&b, &m) in b_row.iter().zip(mid.iter()) {
                 delta += b * m;
             }
             let combined = base + delta;
             if !combined.is_finite() {
                 return Err(invalid_data("LoRA patch output produced nonfinite value."));
             }
-            next_output.push(combined);
+            *dst = combined;
         }
-        output.copy_from_slice(&next_output);
+        output.copy_from_slice(staged);
         Ok(())
     }
 }
@@ -397,16 +433,48 @@ impl AsrLoraAdapter {
             .sum()
     }
 
+    /// Override runtime `scale` across all contained patches (`0.0..=2.0`).
+    ///
+    /// # Errors
+    /// Rejects nonfinite or out-of-range scales outside `0.0..=2.0`.
+    pub fn apply_scale(&mut self, scale: f32) -> io::Result<()> {
+        if !scale.is_finite() || !(0.0_f32..=2.0_f32).contains(&scale) {
+            return Err(invalid_input(
+                "ASR LoRA scale must be finite and in 0.0..=2.0.",
+            ));
+        }
+        for patch in self.patches.values_mut() {
+            patch.scale = scale;
+        }
+        Ok(())
+    }
+
     /// Apply the patch registered for `site` onto `output` (no-op if `site` has no patch).
     ///
     /// # Errors
     /// Rejects shape mismatches, invalid patches, or nonfinite activations/outputs without
     /// partially mutating `output`.
     pub fn apply(&self, site: &str, input: &[f32], output: &mut [f32]) -> io::Result<()> {
+        let mut scratch = AsrLoraScratch::default();
+        self.apply_with_scratch(site, input, output, &mut scratch)
+    }
+
+    /// Apply the patch registered for `site` onto `output` reusing `scratch`.
+    ///
+    /// # Errors
+    /// Rejects shape mismatches, invalid patches, or nonfinite activations/outputs without
+    /// partially mutating `output`.
+    pub fn apply_with_scratch(
+        &self,
+        site: &str,
+        input: &[f32],
+        output: &mut [f32],
+        scratch: &mut AsrLoraScratch,
+    ) -> io::Result<()> {
         let Some(patch) = self.patches.get(site) else {
             return Ok(());
         };
-        patch.apply(input, output)
+        patch.apply_with_scratch(input, output, scratch)
     }
 
     /// Apply the patch registered for `site` across `rows` contiguous activations without
@@ -420,6 +488,23 @@ impl AsrLoraAdapter {
         inputs: &[f32],
         outputs: &mut [f32],
         rows: usize,
+    ) -> io::Result<()> {
+        let mut scratch = AsrLoraScratch::default();
+        self.apply_batch_with_scratch(site, inputs, outputs, rows, &mut scratch)
+    }
+
+    /// Apply the patch registered for `site` across `rows` contiguous activations reusing
+    /// `scratch` without partial mutation if any row fails or becomes nonfinite.
+    ///
+    /// # Errors
+    /// Rejects mismatched batch slice sizes, invalid patches, or nonfinite outputs.
+    pub fn apply_batch_with_scratch(
+        &self,
+        site: &str,
+        inputs: &[f32],
+        outputs: &mut [f32],
+        rows: usize,
+        scratch: &mut AsrLoraScratch,
     ) -> io::Result<()> {
         let Some(patch) = self.patches.get(site) else {
             return Ok(());
@@ -439,14 +524,16 @@ impl AsrLoraAdapter {
         if rows == 0 || patch.scale == 0.0_f32 {
             return Ok(());
         }
-        let mut staged = outputs.to_vec();
+        scratch.staged_batch.clear();
+        scratch.staged_batch.extend_from_slice(outputs);
+        let staged_rows = &mut scratch.staged_batch[..expected_out];
         for (in_row, out_row) in inputs
             .chunks_exact(patch.in_dim)
-            .zip(staged.chunks_exact_mut(patch.out_dim))
+            .zip(staged_rows.chunks_exact_mut(patch.out_dim))
         {
-            patch.apply(in_row, out_row)?;
+            patch.apply_with_buffers(in_row, out_row, &mut scratch.mid, &mut scratch.staged_row)?;
         }
-        outputs.copy_from_slice(&staged);
+        outputs.copy_from_slice(&scratch.staged_batch[..expected_out]);
         Ok(())
     }
 }
@@ -602,5 +689,62 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn scratch_reuses_buffers_without_reallocating_across_calls() -> io::Result<()> {
+        let patch = AsrLoraProjectionPatch::sparse_rank1(
+            4,
+            2,
+            1.0,
+            1.0,
+            vec![0, 2],
+            vec![1.0, -2.0],
+            vec![0.5, 1.5],
+        )?;
+        let mut patches = HashMap::new();
+        patches.insert("dec.blocks.0.attn.q.weight".into(), patch);
+        let adapter = AsrLoraAdapter::new("scratch-reuse", patches)?;
+
+        let mut scratch = AsrLoraScratch::default();
+        let inputs = [1.0_f32, 0.0, 2.0, 0.0, -1.0, 0.0, 1.0, 0.0];
+        let mut outputs = [0.0_f32; 4];
+        adapter.apply_batch_with_scratch(
+            "dec.blocks.0.attn.q.weight",
+            &inputs,
+            &mut outputs,
+            2,
+            &mut scratch,
+        )?;
+        let caps = (
+            scratch.mid.as_ptr(),
+            scratch.mid.capacity(),
+            scratch.staged_row.as_ptr(),
+            scratch.staged_row.capacity(),
+            scratch.staged_batch.as_ptr(),
+            scratch.staged_batch.capacity(),
+        );
+
+        let mut out_again = [0.0_f32; 4];
+        adapter.apply_batch_with_scratch(
+            "dec.blocks.0.attn.q.weight",
+            &inputs,
+            &mut out_again,
+            2,
+            &mut scratch,
+        )?;
+        assert_eq!(outputs, out_again);
+        assert_eq!(
+            (
+                scratch.mid.as_ptr(),
+                scratch.mid.capacity(),
+                scratch.staged_row.as_ptr(),
+                scratch.staged_row.capacity(),
+                scratch.staged_batch.as_ptr(),
+                scratch.staged_batch.capacity(),
+            ),
+            caps
+        );
+        Ok(())
     }
 }

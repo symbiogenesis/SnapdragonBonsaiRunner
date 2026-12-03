@@ -9,6 +9,7 @@ use crate::{
     decoder::{CachePrecision, Session},
     encoder::{Encoded, Encoder},
     frontend::{Frontend, FrontendScratch, MelSpectrogram},
+    lora::AsrLoraAdapter,
     protocol::{
         DecodeStop, Prompt, PromptTokens, TranscribeOptions, completed_transcript,
         completed_transcript_with_options,
@@ -78,6 +79,7 @@ pub struct RustRecognizer {
     prompt_tokens: PromptTokens,
     context: usize,
     batch_threads: usize,
+    lora: Option<AsrLoraAdapter>,
 }
 
 impl RustRecognizer {
@@ -191,7 +193,35 @@ impl RustRecognizer {
             prompt_tokens,
             context,
             batch_threads,
+            lora: None,
         })
+    }
+
+    /// Attach or clear an optional `AsrLoraAdapter` overlay for subsequent transcriptions.
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn set_lora(&mut self, lora: Option<AsrLoraAdapter>) -> io::Result<()> {
+        if let Some(adapter) = &lora {
+            adapter.validate()?;
+        }
+        self.lora = lora;
+        Ok(())
+    }
+
+    /// Builder-style variant of [`Self::set_lora`].
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn with_lora(mut self, lora: Option<AsrLoraAdapter>) -> io::Result<Self> {
+        self.set_lora(lora)?;
+        Ok(self)
+    }
+
+    /// Currently attached optional ASR `LoRA` adapter.
+    #[must_use]
+    pub const fn lora(&self) -> Option<&AsrLoraAdapter> {
+        self.lora.as_ref()
     }
 
     /// Recognize one normalized mono 16 kHz clip, without native inference.
@@ -234,8 +264,19 @@ impl RustRecognizer {
             .prompt_tokens
             .automatic_prompt(audio.rows(), self.context)?;
         let budget = decode_budget(audio.rows(), prompt.ids().len(), self.context)?;
-        let first_token = guard.0.prefill_argmax(&prompt, audio.values(), cancel)?;
-        decode_greedy_argmax(guard.0, &self.tokenizer, first_token, budget, false, cancel)
+        let lora = self.lora.as_ref();
+        let first_token = guard
+            .0
+            .prefill_argmax(&prompt, audio.values(), lora, cancel)?;
+        decode_greedy_argmax(
+            guard.0,
+            &self.tokenizer,
+            first_token,
+            budget,
+            false,
+            lora,
+            cancel,
+        )
     }
 
     /// Recognize with synchronous observations of every numerical boundary.
@@ -280,6 +321,7 @@ impl RustRecognizer {
             self.context,
             &audio,
             &mut self.logits_scratch,
+            self.lora.as_ref(),
             cancel,
             observe,
         )
@@ -325,13 +367,17 @@ impl RustRecognizer {
             self.prompt_tokens
                 .prompt_with_system(&system_tokens, audio.rows(), self.context)?;
         let budget = decode_budget(audio.rows(), prompt.ids().len(), self.context)?;
-        let first_token = guard.0.prefill_argmax(&prompt, audio.values(), cancel)?;
+        let lora = self.lora.as_ref();
+        let first_token = guard
+            .0
+            .prefill_argmax(&prompt, audio.values(), lora, cancel)?;
         decode_greedy_argmax(
             guard.0,
             &self.tokenizer,
             first_token,
             budget,
             options.trim_repetition_on_stop,
+            lora,
             cancel,
         )
     }
@@ -349,7 +395,10 @@ impl RustRecognizer {
     ) -> io::Result<LiveCapture<'_>> {
         self.decoder.reset();
         let prefix = self.prompt_tokens.prefix_ids();
-        if let Err(err) = self.decoder.prefill_tokens(&prefix, false, cancel) {
+        if let Err(err) =
+            self.decoder
+                .prefill_tokens_with_lora(&prefix, false, self.lora.as_ref(), cancel)
+        {
             self.decoder.reset();
             return Err(err);
         }
@@ -428,9 +477,12 @@ impl LiveCapture<'_> {
                 .checked_add(projected_rows)
                 .ok_or_else(invalid)?;
             let _ = decode_budget(projected_rows, projected_prompt, self.recognizer.context)?;
-            self.recognizer
-                .decoder
-                .prefill_audio_chunk(encoded.values(), rows, cancel)?;
+            self.recognizer.decoder.prefill_audio_chunk_with_lora(
+                encoded.values(),
+                rows,
+                self.recognizer.lora.as_ref(),
+                cancel,
+            )?;
             self.prefilled_audio_rows = projected_rows;
             added_rows += rows;
             self.pending_pcm.drain(..LIVE_CHUNK_SAMPLES);
@@ -467,20 +519,25 @@ impl LiveCapture<'_> {
             .checked_add(total_audio)
             .ok_or_else(invalid)?;
         let budget = decode_budget(total_audio, total_prompt, self.recognizer.context)?;
-        self.recognizer
-            .decoder
-            .prefill_audio_chunk(encoded.values(), encoded.rows(), cancel)?;
+        self.recognizer.decoder.prefill_audio_chunk_with_lora(
+            encoded.values(),
+            encoded.rows(),
+            self.recognizer.lora.as_ref(),
+            cancel,
+        )?;
         let suffix = self.recognizer.prompt_tokens.suffix_ids();
+        let lora = self.recognizer.lora.as_ref();
         let first_token = self
             .recognizer
             .decoder
-            .prefill_tokens_argmax(&suffix, cancel)?;
+            .prefill_tokens_argmax(&suffix, lora, cancel)?;
         decode_greedy_argmax(
             &mut self.recognizer.decoder,
             &self.recognizer.tokenizer,
             first_token,
             budget,
             false,
+            lora,
             cancel,
         )
     }
@@ -501,7 +558,7 @@ impl Drop for ClearSession<'_> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Shares prefill and decode loop with caller-owned reusable logits scratch."
+    reason = "Shares prefill and decode loop with caller-owned reusable logits scratch and optional LoRA."
 )]
 fn decode_audio(
     session: &mut Session,
@@ -510,6 +567,7 @@ fn decode_audio(
     context: usize,
     audio: &Encoded,
     logits: &mut Vec<f32>,
+    adapter: Option<&AsrLoraAdapter>,
     cancel: &mut (impl FnMut() -> bool + ?Sized),
     observe: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
 ) -> io::Result<String> {
@@ -517,8 +575,10 @@ fn decode_audio(
     let budget = decode_budget(audio.rows(), prompt.ids().len(), context)?;
     observe(Observation::Prompt(&prompt))?;
     check_cancellation(cancel)?;
-    session.prefill_into(&prompt, audio.values(), logits, cancel)?;
-    decode_from_logits(session, tokenizer, logits, budget, false, cancel, observe)
+    session.prefill_into(&prompt, audio.values(), logits, adapter, cancel)?;
+    decode_from_logits(
+        session, tokenizer, logits, budget, false, adapter, cancel, observe,
+    )
 }
 
 enum StepAction {
@@ -577,6 +637,7 @@ fn decode_greedy_argmax(
     mut token: u32,
     budget: usize,
     trim_on_stop: bool,
+    adapter: Option<&AsrLoraAdapter>,
     cancel: &mut (impl FnMut() -> bool + ?Sized),
 ) -> io::Result<String> {
     session.reserve_decode(budget)?;
@@ -593,7 +654,7 @@ fn decode_greedy_argmax(
             return Ok(transcript);
         }
         if index + 1 < budget {
-            token = session.step_argmax(token, cancel)?;
+            token = session.step_argmax(token, adapter, cancel)?;
         }
     }
     if trim_on_stop {
@@ -602,12 +663,17 @@ fn decode_greedy_argmax(
     Err(invalid())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Observed greedy decode loop threads optional LoRA adapter alongside caller-owned logits."
+)]
 fn decode_from_logits(
     session: &mut Session,
     tokenizer: &Tokenizer,
     logits: &mut Vec<f32>,
     budget: usize,
     trim_on_stop: bool,
+    adapter: Option<&AsrLoraAdapter>,
     cancel: &mut (impl FnMut() -> bool + ?Sized),
     observe: &mut (impl FnMut(Observation<'_>) -> io::Result<()> + ?Sized),
 ) -> io::Result<String> {
@@ -632,7 +698,7 @@ fn decode_from_logits(
             return Ok(transcript);
         }
         if index + 1 < budget {
-            session.step_into(token, logits, cancel)?;
+            session.step_into(token, logits, adapter, cancel)?;
         }
     }
     if trim_on_stop {

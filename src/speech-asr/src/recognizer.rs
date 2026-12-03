@@ -1,6 +1,6 @@
 //! Loaded Qwen3-ASR and a clonable per-request cancellation handle.
 
-use crate::rust_engine::RustRecognizer;
+use crate::{lora::AsrLoraAdapter, rust_engine::RustRecognizer};
 use std::{
     io,
     path::Path,
@@ -53,6 +53,23 @@ impl Recognizer {
     /// Returns the conditions of [`Self::load`] or an invalid thread-count error.
     pub fn load_with_threads(path: &Path, threads: Option<usize>) -> io::Result<Self> {
         RustRecognizer::load_with_threads(path, threads).map(Self)
+    }
+
+    /// Attach or clear an optional [`AsrLoraAdapter`] overlay for subsequent transcriptions.
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn set_lora(&mut self, lora: Option<AsrLoraAdapter>) -> io::Result<()> {
+        self.0.set_lora(lora)
+    }
+
+    /// Builder-style variant of [`Self::set_lora`].
+    ///
+    /// # Errors
+    /// Rejects invalid or nonfinite `LoRA` adapter definitions.
+    pub fn with_lora(mut self, lora: Option<AsrLoraAdapter>) -> io::Result<Self> {
+        self.0.set_lora(lora)?;
+        Ok(self)
     }
 
     /// Recognize a complete finite, normalized mono 16 kHz clip.

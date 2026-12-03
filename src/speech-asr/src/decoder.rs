@@ -13,7 +13,7 @@
 )]
 
 use crate::{
-    lora::AsrLoraAdapter,
+    lora::{AsrLoraAdapter, AsrLoraScratch},
     packed::{self, PreparedBatch, WeightMatrix, WeightSlice},
     protocol::Prompt,
     replay::{CacheValues, LayerCache},
@@ -1512,6 +1512,8 @@ struct DecoderWorkspace {
     prefill_v_hm: Vec<f32>,
     transposed_scratch: Vec<f32>,
     prepared: PreparedBatch,
+    lora_scratch: AsrLoraScratch,
+    argmax_logits: Vec<f32>,
 }
 
 const RETAIN_POSITIONS: usize = 128;
@@ -1712,30 +1714,35 @@ impl Session {
         Ok(logits)
     }
 
-    /// Decode a vocabulary embedding into reusable `logits` storage and publish one position.
+    /// Decode a vocabulary embedding into reusable `logits` storage with an optional `LoRA` adapter.
     ///
     /// # Errors
-    /// Rejects invalid token IDs, allocation faults, or the conditions from [`Self::step_audio`].
+    /// Rejects invalid token IDs, incompatible/nonfinite `LoRA` patches, allocation faults,
+    /// or the conditions from [`Self::step_audio`].
     pub(crate) fn step_into(
         &mut self,
         id: u32,
         logits: &mut Vec<f32>,
+        adapter: Option<&AsrLoraAdapter>,
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<()> {
-        self.step_token_into(id, LogitsTarget::Buffer(logits), None, cancel)
+        self.step_token_into(id, LogitsTarget::Buffer(logits), adapter, cancel)
     }
 
-    /// Decode a vocabulary embedding, fuse LM-head argmax, and publish one position.
+    /// Decode a vocabulary embedding with an optional `LoRA` adapter, fuse LM-head argmax,
+    /// and publish one position.
     ///
     /// # Errors
-    /// Rejects invalid token IDs, allocation faults, or the conditions from [`Self::step_audio`].
+    /// Rejects invalid token IDs, incompatible/nonfinite `LoRA` patches, allocation faults,
+    /// or the conditions from [`Self::step_audio`].
     pub(crate) fn step_argmax(
         &mut self,
         id: u32,
+        adapter: Option<&AsrLoraAdapter>,
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         let mut token = 0_u32;
-        self.step_token_into(id, LogitsTarget::Argmax(&mut token), None, cancel)?;
+        self.step_token_into(id, LogitsTarget::Argmax(&mut token), adapter, cancel)?;
         Ok(token)
     }
 
@@ -1899,14 +1906,24 @@ impl Session {
                     .embedding
                     .multiply_into(&ws.single_norm, lm_workers, logits, cancel)?;
                 if let Some(lora) = adapter {
-                    lora.apply("dec.token_embd.weight", &ws.single_norm, logits)?;
+                    lora.apply_with_scratch(
+                        "dec.token_embd.weight",
+                        &ws.single_norm,
+                        logits,
+                        &mut ws.lora_scratch,
+                    )?;
                 }
             }
             LogitsTarget::Argmax(best_token) => {
-                *best_token =
-                    model
-                        .embedding
-                        .multiply_argmax_into(&ws.single_norm, lm_workers, cancel)?;
+                *best_token = lm_head_argmax(
+                    model,
+                    &ws.single_norm,
+                    lm_workers,
+                    adapter,
+                    &mut ws.argmax_logits,
+                    &mut ws.lora_scratch,
+                    cancel,
+                )?;
             }
         }
         check_cancellation(cancel)?;
@@ -1961,25 +1978,17 @@ impl Session {
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<Vec<f32>> {
         let mut logits = Vec::new();
-        self.prefill_into_with_lora(prompt, audio, &mut logits, adapter, cancel)?;
+        self.prefill_into(prompt, audio, &mut logits, adapter, cancel)?;
         Ok(logits)
     }
 
-    /// Start a fresh prompt and project the final row into reusable `logits` storage.
+    /// Start a fresh prompt with an optional `LoRA` adapter and project the final row
+    /// into reusable `logits` storage.
     ///
     /// # Errors
-    /// Rejects audio geometry, context, allocation faults, or any token/step failure.
+    /// Rejects audio geometry, context, invalid/nonfinite `LoRA` patches, allocation faults,
+    /// or any token/step failure.
     pub(crate) fn prefill_into(
-        &mut self,
-        prompt: &Prompt,
-        audio: &[f32],
-        logits: &mut Vec<f32>,
-        cancel: &mut (impl FnMut() -> bool + ?Sized),
-    ) -> io::Result<()> {
-        self.prefill_into_with_lora(prompt, audio, logits, None, cancel)
-    }
-
-    fn prefill_into_with_lora(
         &mut self,
         prompt: &Prompt,
         audio: &[f32],
@@ -2022,15 +2031,17 @@ impl Session {
         Ok(())
     }
 
-    /// Start a fresh prompt and return the final row's greedy argmax token without
-    /// materializing a full `[output]` logits vector.
+    /// Start a fresh prompt with an optional `LoRA` adapter and return the final row's
+    /// greedy argmax token without materializing a full `[output]` logits vector.
     ///
     /// # Errors
-    /// Rejects non-empty prompts with zero vocabulary, audio geometry, context, or any token/step failure.
+    /// Rejects non-empty prompts with zero vocabulary, audio geometry, context,
+    /// invalid/nonfinite `LoRA` patches, or any token/step failure.
     pub(crate) fn prefill_argmax(
         &mut self,
         prompt: &Prompt,
         audio: &[f32],
+        adapter: Option<&AsrLoraAdapter>,
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         self.reset();
@@ -2059,7 +2070,7 @@ impl Session {
             0,
             PrefillSource::Prompt { prompt, audio },
             LogitsTarget::Argmax(&mut best_token),
-            None,
+            adapter,
             cancel,
         )?;
         guard.session.position = total;
@@ -2108,17 +2119,19 @@ impl Session {
         }
     }
 
-    /// Incrementally append tokens and return the final row's greedy argmax token.
+    /// Incrementally append tokens with an optional `LoRA` adapter and return the final
+    /// row's greedy argmax token.
     ///
     /// # Errors
-    /// Rejects empty slices, context overflow, or invalid IDs.
+    /// Rejects empty slices, context overflow, invalid IDs, or invalid/nonfinite `LoRA` patches.
     pub(crate) fn prefill_tokens_argmax(
         &mut self,
         ids: &[u32],
+        adapter: Option<&AsrLoraAdapter>,
         cancel: &mut (impl FnMut() -> bool + ?Sized),
     ) -> io::Result<u32> {
         let mut best_token = 0_u32;
-        self.prefill_tokens_target(ids, LogitsTarget::Argmax(&mut best_token), None, cancel)?;
+        self.prefill_tokens_target(ids, LogitsTarget::Argmax(&mut best_token), adapter, cancel)?;
         Ok(best_token)
     }
 
@@ -2234,6 +2247,30 @@ enum LogitsTarget<'a> {
     None,
     Buffer(&'a mut Vec<f32>),
     Argmax(&'a mut u32),
+}
+
+fn lm_head_argmax(
+    model: &Model,
+    norm: &[f32],
+    workers: usize,
+    adapter: Option<&AsrLoraAdapter>,
+    argmax_logits: &mut Vec<f32>,
+    lora_scratch: &mut AsrLoraScratch,
+    cancel: &mut (impl FnMut() -> bool + ?Sized),
+) -> io::Result<u32> {
+    if let Some(patch) = adapter.and_then(|lora| lora.patches.get("dec.token_embd.weight")) {
+        patch.validate_shape(norm.len(), model.embedding.output)?;
+        if patch.scale != 0.0_f32 {
+            ensure_len(argmax_logits, model.embedding.output)?;
+            model
+                .embedding
+                .multiply_into(norm, workers, argmax_logits, cancel)?;
+            patch.apply_with_scratch(norm, argmax_logits, lora_scratch)?;
+            let best = packed::argmax_finite_f32(argmax_logits).ok_or_else(invalid)?;
+            return u32::try_from(best).map_err(|_| invalid());
+        }
+    }
+    model.embedding.multiply_argmax_into(norm, workers, cancel)
 }
 
 const fn lm_head_workers(model: &Model) -> usize {
@@ -2381,23 +2418,26 @@ fn prefill_rows_inner(
             cancel,
         )?;
         if let Some(lora) = adapter {
-            lora.apply_batch(
+            lora.apply_batch_with_scratch(
                 &format!("dec.blocks.{layer_idx}.attn.q.weight"),
                 &ws.batch_norm,
                 &mut ws.batch_q,
                 total,
+                &mut ws.lora_scratch,
             )?;
-            lora.apply_batch(
+            lora.apply_batch_with_scratch(
                 &format!("dec.blocks.{layer_idx}.attn.k.weight"),
                 &ws.batch_norm,
                 &mut ws.batch_k,
                 total,
+                &mut ws.lora_scratch,
             )?;
-            lora.apply_batch(
+            lora.apply_batch_with_scratch(
                 &format!("dec.blocks.{layer_idx}.attn.v.weight"),
                 &ws.batch_norm,
                 &mut ws.batch_v,
                 total,
+                &mut ws.lora_scratch,
             )?;
         }
 
@@ -2461,11 +2501,12 @@ fn prefill_rows_inner(
                 cancel,
             )?;
         if let Some(lora) = adapter {
-            lora.apply_batch(
+            lora.apply_batch_with_scratch(
                 &format!("dec.blocks.{layer_idx}.attn.o.weight"),
                 &ws.batch_attn,
                 &mut ws.batch_proj,
                 total,
+                &mut ws.lora_scratch,
             )?;
         }
         add_residual_batch(&mut ws.batch_a, &ws.batch_proj, workers, hidden)?;
@@ -2490,6 +2531,7 @@ fn prefill_rows_inner(
                 &mut ws.single_up,
                 &mut ws.single_proj,
                 &mut ws.transposed_scratch,
+                &mut ws.lora_scratch,
                 c,
                 workers,
                 adapter,
@@ -2517,17 +2559,19 @@ fn prefill_rows_inner(
                 cancel,
             )?;
             if let Some(lora) = adapter {
-                lora.apply_batch(
+                lora.apply_batch_with_scratch(
                     &format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
                     &ws.batch_norm,
                     &mut ws.batch_gate,
                     total,
+                    &mut ws.lora_scratch,
                 )?;
-                lora.apply_batch(
+                lora.apply_batch_with_scratch(
                     &format!("dec.blocks.{layer_idx}.ffn.up.weight"),
                     &ws.batch_norm,
                     &mut ws.batch_up,
                     total,
+                    &mut ws.lora_scratch,
                 )?;
             }
             let up_all = &ws.batch_up;
@@ -2556,11 +2600,12 @@ fn prefill_rows_inner(
                     cancel,
                 )?;
             if let Some(lora) = adapter {
-                lora.apply_batch(
+                lora.apply_batch_with_scratch(
                     &format!("dec.blocks.{layer_idx}.ffn.down.weight"),
                     &ws.batch_gate,
                     &mut ws.batch_proj,
                     total,
+                    &mut ws.lora_scratch,
                 )?;
             }
             add_residual_batch(&mut ws.batch_a, &ws.batch_proj, workers, hidden)?;
@@ -2582,13 +2627,24 @@ fn prefill_rows_inner(
                 .embedding
                 .multiply_into(&ws.single_norm, workers, logits, cancel)?;
             if let Some(lora) = adapter {
-                lora.apply("dec.token_embd.weight", &ws.single_norm, logits)?;
+                lora.apply_with_scratch(
+                    "dec.token_embd.weight",
+                    &ws.single_norm,
+                    logits,
+                    &mut ws.lora_scratch,
+                )?;
             }
         }
         LogitsTarget::Argmax(best_token) => {
-            *best_token = model
-                .embedding
-                .multiply_argmax_into(&ws.single_norm, workers, cancel)?;
+            *best_token = lm_head_argmax(
+                model,
+                &ws.single_norm,
+                workers,
+                adapter,
+                &mut ws.argmax_logits,
+                &mut ws.lora_scratch,
+                cancel,
+            )?;
         }
     }
     check_cancellation(cancel)?;
@@ -3129,6 +3185,7 @@ fn ffn_single_row_into(
     up: &mut [f32],
     proj: &mut [f32],
     transposed_scratch: &mut Vec<f32>,
+    lora_scratch: &mut AsrLoraScratch,
     c: Config,
     workers: usize,
     adapter: Option<&AsrLoraAdapter>,
@@ -3143,22 +3200,29 @@ fn ffn_single_row_into(
         cancel,
     )?;
     if let Some(lora) = adapter {
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.ffn.gate.weight"),
             norm,
             gate,
+            lora_scratch,
         )?;
-        lora.apply(&format!("dec.blocks.{layer_idx}.ffn.up.weight"), norm, up)?;
+        lora.apply_with_scratch(
+            &format!("dec.blocks.{layer_idx}.ffn.up.weight"),
+            norm,
+            up,
+            lora_scratch,
+        )?;
     }
     if !packed::swiglu_in_place(gate, up) {
         return Err(invalid());
     }
     block.down.multiply_into(gate, workers, proj, cancel)?;
     if let Some(lora) = adapter {
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.ffn.down.weight"),
             gate,
             proj,
+            lora_scratch,
         )?;
     }
     for (out, &value) in row.iter_mut().zip(proj.iter()) {
@@ -3203,20 +3267,23 @@ fn forward_into(
         cancel,
     )?;
     if let Some(lora) = adapter {
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.attn.q.weight"),
             &ws.single_norm,
             &mut ws.single_q,
+            &mut ws.lora_scratch,
         )?;
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.attn.k.weight"),
             &ws.single_norm,
             &mut ws.single_k,
+            &mut ws.lora_scratch,
         )?;
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.attn.v.weight"),
             &ws.single_norm,
             &mut ws.single_v,
+            &mut ws.lora_scratch,
         )?;
     }
     normalize_and_rope_heads(&mut ws.single_q, &block.query_norm, rope_sin, rope_cos, c)?;
@@ -3249,10 +3316,11 @@ fn forward_into(
         .attention_out
         .multiply_into(&ws.single_attn, workers, &mut ws.single_proj, cancel)?;
     if let Some(lora) = adapter {
-        lora.apply(
+        lora.apply_with_scratch(
             &format!("dec.blocks.{layer_idx}.attn.o.weight"),
             &ws.single_attn,
             &mut ws.single_proj,
+            &mut ws.lora_scratch,
         )?;
     }
     for (dst, &add) in ws.single_hidden.iter_mut().zip(&ws.single_proj) {
@@ -3268,6 +3336,7 @@ fn forward_into(
         &mut ws.single_up,
         &mut ws.single_proj,
         &mut ws.transposed_scratch,
+        &mut ws.lora_scratch,
         c,
         workers,
         adapter,

@@ -9,6 +9,8 @@ pub mod encoder;
 pub mod frontend;
 mod intake;
 pub mod lora;
+#[cfg(feature = "rust-service")]
+pub mod lora_io;
 mod packed;
 pub mod protocol;
 mod recognizer;
@@ -18,7 +20,11 @@ pub mod rust_engine;
 mod threads;
 pub mod tokenizer;
 
-pub use lora::{AsrLoraAdapter, AsrLoraDownStorage, AsrLoraProjectionPatch, SparseLoraRow};
+pub use lora::{
+    AsrLoraAdapter, AsrLoraDownStorage, AsrLoraProjectionPatch, AsrLoraScratch, SparseLoraRow,
+};
+#[cfg(feature = "rust-service")]
+pub use lora_io::{from_json_str as load_asr_lora_from_json_str, load_asr_lora_from_file};
 pub use recognizer::{Cancellation, Recognizer};
 
 /// Required sample rate for normalized mono input.

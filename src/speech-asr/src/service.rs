@@ -66,8 +66,20 @@ fn run(name: &str, provider: &str) -> io::Result<()> {
                 &arguments,
                 include_str!("../model.lock.json"),
             )?;
-            let recognizer = Recognizer::load_with_threads(&arguments.model, arguments.threads)
+            let mut recognizer = Recognizer::load_with_threads(&arguments.model, arguments.threads)
                 .map_err(|_| io::Error::other("Qwen3-ASR model loading failed."))?;
+            if let Some(lora_path) = &arguments.lora_path {
+                let mut adapter = bonsai_speech_asr::load_asr_lora_from_file(lora_path, None)
+                    .map_err(|_| io::Error::other("Qwen3-ASR LoRA loading failed."))?;
+                if let Some(scale) = arguments.lora_scale {
+                    adapter
+                        .apply_scale(scale)
+                        .map_err(|_| io::Error::other("Qwen3-ASR LoRA configuration failed."))?;
+                }
+                recognizer
+                    .set_lora(Some(adapter))
+                    .map_err(|_| io::Error::other("Qwen3-ASR LoRA configuration failed."))?;
+            }
             bonsai_speech_service::serve_with_ready(
                 RustEngine {
                     recognizer,

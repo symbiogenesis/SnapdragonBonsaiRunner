@@ -145,6 +145,7 @@ fn recognizer_ext(eos: u32, extra: &[&str]) -> io::Result<RustRecognizer> {
         prompt_tokens,
         context: 512,
         batch_threads: 1,
+        lora: None,
     })
 }
 
@@ -600,5 +601,47 @@ fn live_capture_becomes_sticky_failed_after_chunk_error() -> io::Result<()> {
         .err()
         .ok_or_else(|| io::Error::other("expected sticky failure on finish"))?;
     assert_eq!(sticky_finish.kind(), io::ErrorKind::InvalidData);
+    Ok(())
+}
+
+#[test]
+fn rust_recognizer_wires_opt_in_lora_to_transcribe_and_observed_paths() -> io::Result<()> {
+    use crate::lora::{AsrLoraAdapter, AsrLoraProjectionPatch};
+    use std::collections::HashMap;
+
+    let mut rec = recognizer_ext(0, &["hi"])?;
+    // Without LoRA, all vocabulary embedding rows are [1, 0], so greedy argmax picks 0 (<|endoftext|>).
+    assert_eq!(rec.transcribe(&[0.0; 201])?, "");
+
+    let zero_patch =
+        AsrLoraProjectionPatch::sparse_rank1(2, 12, 1.0, 0.0, vec![0], vec![1.0], vec![10.0; 12])?;
+    let mut zero_patches = HashMap::new();
+    zero_patches.insert("dec.token_embd.weight".into(), zero_patch);
+    rec.set_lora(Some(AsrLoraAdapter::new("zero-test", zero_patches)?))?;
+    assert_eq!(rec.transcribe(&[0.0; 201])?, "");
+
+    // Active LoRA on dec.blocks.0.attn.o.weight preserves EOS=0 here while proving transcribe & observed agree.
+    let active_patch = AsrLoraProjectionPatch::sparse_rank1(
+        2,
+        2,
+        1.0,
+        1.0,
+        vec![0, 1],
+        vec![0.25, -0.5],
+        vec![0.5, 0.25],
+    )?;
+    let mut active_patches = HashMap::new();
+    active_patches.insert("dec.blocks.0.attn.o.weight".into(), active_patch);
+    rec.set_lora(Some(AsrLoraAdapter::new("active-test", active_patches)?))?;
+    let mut observed_logits = Vec::new();
+    let observed_text = rec.transcribe_observed(&[0.0; 201], &mut || false, &mut |ev| {
+        if let Observation::Decoder { logits, .. } = ev {
+            observed_logits = logits.to_vec();
+        }
+        Ok(())
+    })?;
+    let fast_text = rec.transcribe(&[0.0; 201])?;
+    assert_eq!(fast_text, observed_text);
+    assert!(!observed_logits.is_empty());
     Ok(())
 }
