@@ -409,8 +409,8 @@ fn render(
         };
         output.prepared = true;
     }
-    // Polonius lets an existing pipeline borrow directly while the empty path can
-    // still inspect `output.segments` and lazily start a new pipeline.
+    // Borrow an existing pipeline directly, or check `output.segments` and lazily
+    // start a new pipeline in one pass.
     let pipeline = if let Some(pipeline) = &mut output.pipeline {
         pipeline
     } else {

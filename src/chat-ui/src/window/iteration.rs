@@ -928,8 +928,8 @@ impl State {
                             .max_height(preview_height)
                             .show(ui, |ui| {
                                 let cache_key = DiffJobCacheKey::from_ui(generation, ui);
-                                // Polonius lends a matching layout job while letting stale
-                                // or empty previews rebuild and insert in place.
+                                // Reuse a matching cached layout job, or rebuild and
+                                // store an updated preview in one pass.
                                 let (_, job, truncated) = if let Some(entry) =
                                     cached_preview.as_ref()
                                     && entry.0 == cache_key
