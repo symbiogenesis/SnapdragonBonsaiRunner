@@ -71,7 +71,15 @@ struct Attestation {
     audit_completed_at: String,
 }
 
-pub(super) fn lock(state: &Path) -> Result<File> {
+pub(super) struct LockGuard(File);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lock(state: &Path) -> Result<LockGuard> {
     fs::create_dir_all(state).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
         .write(true)
@@ -82,7 +90,7 @@ pub(super) fn lock(state: &Path) -> Result<File> {
     lock.try_lock().map_err(|error| {
         format!("Another main promotion or release owns the coordinator: {error}")
     })?;
-    Ok(lock)
+    Ok(LockGuard(lock))
 }
 
 fn read_reservation(state: &Path) -> Result<Option<Reservation>> {
