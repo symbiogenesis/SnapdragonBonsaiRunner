@@ -30,6 +30,7 @@ updates and publication. [PLAN.md](../PLAN.md) is the single backlog. The
 | [Adapter authoring intake](adapter-authoring-intake.md) | Authenticated inputs, bounds and provenance |
 | [Public adapter reference](adapter-public-reference.md) | Public-pack reconstruction and scalar comparison |
 | [Weight-space programming](weight-space-programming.md) | Compact corrections and weight-edit evidence |
+| [Weight-editing playbook](weight-editing-playbook.md) | Optimal LP/gradient-free recipes, decision table and PowerShell wrappers |
 | [Model selection](model-selection.md) | Qwen compatibility, memory and future MoE scope |
 | [Native Rust engine](native-rust-engine.md) | Graph/API, numerical state, overhead and evaluation |
 | [C++ retirement](cpp-retirement.md) | Native dependency boundaries and replacement controls |

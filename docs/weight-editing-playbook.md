@@ -1,0 +1,184 @@
+# Weight-editing playbook
+
+This playbook synthesizes the repository's gradient-free and linear-program
+weight-editing primitives for **Ternary Bonsai 2.5 27B** (`PQ2_0` and
+`current-repacked-PTQ1_0`) on native Windows ARM64, alongside the reusable
+PowerShell 7.6+ wrappers in [`scripts/weight-editing/`](../scripts/weight-editing/WeightEditing.Common.psm1).
+Use [weight-space-programming.md](weight-space-programming.md) for the research
+boundaries and [PLAN.md](../PLAN.md#direct-lora-weight-editing) for backlog status.
+
+All offline edits preserve the packed ternary base (`~5.95–7.21 GiB`) and
+`npu-friendly` residual-writer boundaries (`ffn_down`, `attn_output`, `attn_q`,
+`attn_k`, `attn_v`, excluding `ssm_out` and leaving all 64 Hexagon NPU fused FFN
+chains intact). Never invoke Python or compile via `cargo` during an
+owner-device trial.
+
+## Decision table: editing goal to Rust tool and PowerShell script
+
+| Editing goal | Primary method | Rust command (`bonsai-tools`) | PowerShell wrapper |
+| --- | --- | --- | --- |
+| Rank-1 FFN behavioral patch + folding/refit | Preconditioned restarted PDLP + active-set polishing, optional AlphaEdit null-space ridge | `weight-patch` (`direction`, `fit`) + optional `lora-diff-audit` (`fold-patch`, `refit-a`) | [Invoke-LpWeightPatch.ps1](../scripts/weight-editing/Invoke-LpWeightPatch.ps1) |
+| In-band surgical Orca sweep | Band/family/layer-gain magnitude pruning (`linear-a-band-magnitude-edit-v1`) | `adapter-edit` (`inspect`, `create`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode OrcaBand`) |
+| Multi-rank DaisyRose algebraic sweep | Rank cap, depth curves, orthogonalization, AlphaEdit ridge, CANS/LS-LoRA | `lora-diff-audit` (`edit-adapter`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode MultiRankEdit`) |
+| Equal-byte variable-rank allocation | LookAtMyQuant KL-gap & Softmax-Fisher exact MCKP | `lora-diff-audit` (`reallocate-ranks`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode ReallocateRanks`) |
+| W4 direct `A`-factor refitting | EoRA/Wanda activation-weighted ridge, aligned LP, CANS, sparsity constraints | `lora-diff-audit` (`refit-a`, `realign-factors`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode RefitA`) |
+| Speech TTS/ASR LoRA inspection & pruning | Target-scoped LoRA inspection, build, and coefficient pruning | `speech-lora` (`inspect`, `build`, `prune`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode SpeechLora`) |
+| W8 structured FFN omission & recovery | 1,024-coord Hadamard group omission, U2 MCKP, schema-2 dual-screen ridge fit | `ffn-plan` (v1/v2) -> `calibration-manifest` -> `ffn-surrogate` (schema 2) | [Invoke-FfnOmissionPipeline.ps1](../scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1) |
+| W2 3-arm dense/sparse evaluation | Paired `original-dense`, `edited-dense`, `edited-sparse` execution & scoring | `weight-edit-eval` (`plan`, `score`) + `lora-diff-audit` (`verify-edit-replay`) | [Invoke-ThreeArmEval.ps1](../scripts/weight-editing/Invoke-ThreeArmEval.ps1) |
+
+## Optimal gradient-free and LP methods
+
+### 1. Preconditioned restarted PDLP and AlphaEdit null-space projection
+
+For rank-one FFN behavioral corrections (`delta_W = -d * c^T` at `blk.<layer>.ffn_down.weight`),
+vanilla PDHG struggles on ill-conditioned `17,408`-wide post-SwiGLU activations.
+The upgraded `weight-patch fit` solver adds:
+
+- **Preconditioned restarted PDLP (`pdlp-preconditioned`)**: diagonal row/column
+  Ruiz-style equilibration, adaptive step-size/primal-weight updates, and
+  adaptive restarts while retaining the exact primal-dual L1 + hinge optimality
+  certificate (`vanilla-pdhg` remains selectable for ablation).
+- **Active-set polishing**: refines the final sparse support after convergence and
+  recertifies all rounded F32 coefficients before export.
+- **AlphaEdit null-space projection (`nullSpacePreserveRidge`)**: projects the
+  fit step into the regularized null space of the preserve-split activation
+  covariance `(H_preserve^T H_preserve + ridge * I)` so target steering causes
+  minimal drift on preserved prompts. Use `alphaEditNullSpaceRidge` in
+  `lora-diff-audit edit-adapter` for the same null-space safeguard on multi-rank
+  LoRA factors.
+
+### 2. W4 direct `A`-factor refitting (`refit-a`) and `realign-factors`
+
+When an existing multi-rank adapter already owns suitable output directions `B`:
+
+- **Activation-weighted ridge (`EoRA` / `Wanda`)**: fits `A` against captured
+  `[in_features]` activations weighted by calibration second moments so rank
+  capacity focuses on active hidden subspaces rather than isotropic weight SVD.
+- **Aligned LP & CANS**: aligns rank-one LP directions (`sign`, `scale`, `u`)
+  directly onto existing `B` columns (`fold-patch` or `refit-a`), constrains
+  **final** `A` sparsity (not only `delta_A`), and supports closed-form `CANS`
+  neuron scaling (`cansNeuronScales`) to protect capability-critical neurons.
+- **Manifold realignment (`realign-factors`)**: closed-form Cholesky/Jacobi
+  Tikhonov ridge (`realign-b`, `realign-a`, or `alternating-ab`) with fail-closed
+  development MSE gating (`allowDevelopmentRegression: false`).
+
+### 3. LookAtMyQuant MCKP rank allocation and Abliterlitics surgical sweeps
+
+- **MCKP variable-rank allocation (`reallocate-ranks` and `ffn-plan` v2)**:
+  replaces uniform rank truncation with exact multiple-choice knapsack
+  optimization over per-site KL gap (`KL(all) - KL(site = ref)`) weighted by
+  output Softmax-Fisher (`E[p_v (1 - p_v)]`) within a strict byte cap
+  (`maxPayloadBytes <= 64 MiB`).
+- **In-band surgical sweeps (`adapter-edit` / `edit-adapter`)**: forensic
+  audits (`Abliterlitics` / `Heretic`) show uniform all-layer subtraction harms
+  Qwen3.8-27B self-correction loops. Constrain edits to targeted bands
+  (`layerMin`/`layerMax`, e.g. layers `20..47`), `familyScales`, explicit
+  `layerGains`, and `depthGainCurve` (`linear`, `cosine`, `power`).
+
+### 4. W8 structured FFN omission, compaction, and selective loading
+
+- **Hadamard block invariance**: `ffn_down` uses folded 1,024-coordinate signed
+  Hadamard blocks (17 groups per 17,408-wide layer; down signs at offset `11,264`,
+  count `17,408`). Only omit complete contiguous 1,024-coordinate groups while
+  preserving original signs and canonical indices.
+- **512 MiB material envelope (`ffn-plan`)**: omitting 2 groups across all 64
+  layers falls short (`470 MiB` net PQ2 / `380 MiB` net PTQ1 at `r = 16`).
+  At least 3 omitted groups per site (or sensitivity-selected heterogeneous mixes
+  via `ffn-plan` v2) are required to cross the `512 MiB` net packed-minus-factor
+  envelope before allocator/metadata overhead.
+- **Dual-arithmetic development gates (`ffn-surrogate` schema 2)**: recovery
+  factors fit `teacherTarget - retainedBranch` on normalized width-5,120 inputs
+  and must pass **all 3 gates** in **both** algebraic F64 and source-order F32
+  (`rank-major-source-order-f32-dot-add-v1`):
+  1. Development relative squared error `<= 0.10` (`<= 10%` of teacher energy)
+  2. Generalization gap `dev_rel_err - fit_rel_err <= 0.05` (`<= 5pp`)
+  3. Compensated development error `<=` uncompensated retained-branch error
+
+### 5. W2 three-arm evaluation (`weight-edit-eval`)
+
+Separating weight-edit quality effects from sparse kernel execution requires three
+frozen controls at identical base, scale, sampler, context, and prompts:
+
+1. `original-dense`: exact approved/parent adapter on `MultiRankAdapter`.
+2. `edited-dense`: frozen candidate GGUF on the same dense `MultiRankAdapter` path.
+3. `edited-sparse`: the identical frozen candidate GGUF on the coefficient-sparse
+   `A` reduction profile.
+
+Verify the candidate before evaluation with `verify-adapter` and `verify-edit-replay`
+so the candidate digest, byte count, envelope, and replay recipe are cryptographically
+bound.
+
+## Practical recipes (dry-run and live execution)
+
+All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editing/WeightEditing.Common.psm1)
+and support `-PrintRequestOnly` to inspect exact JSON request payloads without
+needing a compiled `bonsai-tools.exe` or activation captures.
+
+### Recipe A: Inspect LP + fold-patch + replay requests
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-LpWeightPatch.ps1 `
+    -PrintRequestOnly -Layer 31 -SolverMode pdlp-preconditioned `
+    -NullSpacePreserveRidge 1e-4 -PostFitAction fold-patch -IncludeVerifyEditReplay
+```
+
+### Recipe B: Surgical in-band multi-rank sweep (`layers 20..47`, cosine taper)
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
+    -Mode MultiRankEdit -LayerMin 20 -LayerMax 47 -TargetMaxRank 16 `
+    -DepthGainStart 0.85 -DepthGainEnd 1.15 -DepthGainCurve cosine `
+    -AlphaEditNullSpaceRidge 0.01 -PrintRequestOnly
+```
+
+### Recipe C: W8 FFN omission geometry, manifest, and schema-2 gate screen
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1 `
+    -PlanSchemaVersion 2 -Layer 15 -OmittedGroups 0,8,16 -RecoveryRank 16 -PrintRequestOnly
+```
+
+### Recipe D: W2 three-arm evaluation harness
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-ThreeArmEval.ps1 `
+    -BaseModel bonsai-2.5-pq2 -ArmOrder counterbalanced -BudgetSeconds 300 -PrintRequestOnly
+```
+
+### Recipe E: Verify all PowerShell scripts and language boundaries
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Test-WeightEditingScripts.ps1
+pwsh -NoLogo -NoProfile -File tools/ci/check_owned_languages.ps1
+```
+
+## Mandatory pre-trial checklists
+
+### Split-disjointness checklist
+
+- Hash all `fit`, `development`, and `heldout` prompts/files into canonical
+  lowercase 64-hex SHA-256 digests with `New-SplitManifest` / `Test-SplitDisjointness`.
+- Never allow a sample ID, content `groupId`, rendered input digest, token
+  sequence digest, or shared capture prefix to cross split boundaries.
+- Seal `heldout` prompts before fitting; never inspect or tune on held-out
+  scores and reuse the same held-out set.
+
+### Execution-budget and prebuilt-tool checklist
+
+- Prebuild `bonsai-tools.exe` offline before starting any owner-device trial
+  (`Resolve-BonsaiToolsExe` searches `-BonsaiToolsPath`, `$env:BONSAI_TOOLS_EXE`,
+  `target/release/bonsai-tools.exe`, and `target/debug/bonsai-tools.exe`, and
+  never invokes `cargo`).
+- Track elapsed time with `New-BudgetTracker` (default `300s`, hard ceiling `900s`
+  per [owner-device execution budgets](../AGENTS.md#owner-device-execution-budgets)).
+- Call `Assert-WithinBudget` with explicit remaining-time reserves before each
+  stage; stop immediately on overrun without retrying or resetting clocks.
+
+### Host-power eligibility checklist
+
+- Capture `Get-HostPowerSnapshot` before intake, before/after every comparison arm,
+  and after cleanup.
+- Keep `acConnected = 'unknown'` explicitly unknown; never infer AC status from a
+  later query.
+- Run `Test-PowerEligibility` across all captured snapshots; reject any speed
+  comparison with `'unknown'` power, AC/battery transitions, or battery-saver flips.
