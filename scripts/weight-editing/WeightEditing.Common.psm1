@@ -644,6 +644,125 @@ function Assert-WithinBudget {
     }
 }
 
+function Merge-ArmObservations {
+    <#
+    .SYNOPSIS
+    Aggregates repeated (e.g. counterbalanced) arm executions into one ArmObservation per unique arm.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Observations,
+
+        [string[]]$ArmOrder = @()
+    )
+
+    $grouped = [ordered]@{}
+    foreach ($armName in $ArmOrder) {
+        if (-not [string]::IsNullOrWhiteSpace($armName) -and -not $grouped.Contains($armName)) {
+            $grouped[$armName] = [System.Collections.Generic.List[object]]::new()
+        }
+    }
+
+    foreach ($obs in @($Observations)) {
+        if ($null -eq $obs) { continue }
+        $name = [string]$obs.arm
+        if ([string]::IsNullOrWhiteSpace($name)) {
+            throw 'Arm observation is missing a non-empty arm name.'
+        }
+        if (-not $grouped.Contains($name)) {
+            $grouped[$name] = [System.Collections.Generic.List[object]]::new()
+        }
+        $grouped[$name].Add($obs)
+    }
+
+    $merged = [System.Collections.Generic.List[object]]::new()
+    foreach ($armName in $grouped.Keys) {
+        $runs = $grouped[$armName]
+        if ($runs.Count -eq 0) { continue }
+
+        $first = $runs[0]
+        $last = $runs[$runs.Count - 1]
+        $entry = [ordered]@{
+            arm         = $armName
+            powerBefore = $first.powerBefore
+            powerAfter  = $last.powerAfter
+        }
+
+        $graphId = $null
+        $coldList = [System.Collections.Generic.List[double]]::new()
+        $warmList = [System.Collections.Generic.List[double]]::new()
+        $privList = [System.Collections.Generic.List[long]]::new()
+        $wsList = [System.Collections.Generic.List[long]]::new()
+        $factorBytes = $null
+        $ggufBytes = $null
+        $parityValues = [System.Collections.Generic.List[bool]]::new()
+        $numericalCheck = $null
+
+        foreach ($run in $runs) {
+            if ($null -eq $graphId -and $run.PSObject.Properties['graphIdentity'] -and -not [string]::IsNullOrWhiteSpace([string]$run.graphIdentity)) {
+                $graphId = [string]$run.graphIdentity
+            }
+            if ($run.PSObject.Properties['coldStartupMs'] -and $null -ne $run.coldStartupMs) {
+                $coldList.Add([double]$run.coldStartupMs)
+            }
+            if ($run.PSObject.Properties['warmRequestMs'] -and $null -ne $run.warmRequestMs) {
+                $warmList.Add([double]$run.warmRequestMs)
+            }
+            if ($run.PSObject.Properties['peakPrivateBytes'] -and $null -ne $run.peakPrivateBytes) {
+                $privList.Add([long]$run.peakPrivateBytes)
+            }
+            if ($run.PSObject.Properties['workingSetBytes'] -and $null -ne $run.workingSetBytes) {
+                $wsList.Add([long]$run.workingSetBytes)
+            }
+            if ($null -eq $factorBytes -and $run.PSObject.Properties['factorPayloadBytes'] -and $null -ne $run.factorPayloadBytes) {
+                $factorBytes = [long]$run.factorPayloadBytes
+            }
+            if ($null -eq $ggufBytes -and $run.PSObject.Properties['ggufBytes'] -and $null -ne $run.ggufBytes) {
+                $ggufBytes = [long]$run.ggufBytes
+            }
+            if ($run.PSObject.Properties['rollbackStateParity'] -and $null -ne $run.rollbackStateParity) {
+                $parityValues.Add([bool]$run.rollbackStateParity)
+            }
+            if ($run.PSObject.Properties['numericalCheck'] -and $null -ne $run.numericalCheck) {
+                $numericalCheck = $run.numericalCheck
+            }
+        }
+
+        if ($null -ne $graphId) { $entry['graphIdentity'] = $graphId }
+        if ($coldList.Count -gt 0) { $entry['coldStartupMs'] = [Math]::Round($coldList[0], 3) }
+        if ($warmList.Count -gt 0) {
+            $sumWarm = 0.0
+            foreach ($w in $warmList) { $sumWarm += $w }
+            $entry['warmRequestMs'] = [Math]::Round(($sumWarm / $warmList.Count), 3)
+        }
+        if ($privList.Count -gt 0) {
+            $maxPriv = $privList[0]
+            foreach ($p in $privList) { if ($p -gt $maxPriv) { $maxPriv = $p } }
+            $entry['peakPrivateBytes'] = $maxPriv
+        }
+        if ($wsList.Count -gt 0) {
+            $maxWs = $wsList[0]
+            foreach ($ws in $wsList) { if ($ws -gt $maxWs) { $maxWs = $ws } }
+            $entry['workingSetBytes'] = $maxWs
+        }
+        if ($null -ne $factorBytes) { $entry['factorPayloadBytes'] = $factorBytes }
+        if ($null -ne $ggufBytes) { $entry['ggufBytes'] = $ggufBytes }
+        if ($parityValues.Count -gt 0) {
+            $allParity = $true
+            foreach ($pv in $parityValues) { if (-not $pv) { $allParity = $false; break } }
+            $entry['rollbackStateParity'] = $allParity
+        }
+        if ($null -ne $numericalCheck) { $entry['numericalCheck'] = $numericalCheck }
+
+        $merged.Add([pscustomobject]$entry)
+    }
+
+    return $merged.ToArray()
+}
+
 Export-ModuleMember -Function @(
     'Resolve-BonsaiToolsExe',
     'Invoke-BonsaiToolsJson',
@@ -652,5 +771,6 @@ Export-ModuleMember -Function @(
     'New-SplitManifest',
     'Test-SplitDisjointness',
     'New-BudgetTracker',
-    'Assert-WithinBudget'
+    'Assert-WithinBudget',
+    'Merge-ArmObservations'
 )

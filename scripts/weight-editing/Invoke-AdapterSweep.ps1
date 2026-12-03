@@ -5,8 +5,9 @@
 Unified driver for OrcaBand, MultiRankEdit, ReallocateRanks, RefitA, and SpeechLora adapter sweeps.
 .DESCRIPTION
 Dispatches pure-Rust adapter edits across `adapter-edit`, `lora-diff-audit` (`edit-adapter`,
-`reallocate-ranks`, `refit-a`), and `speech-lora`, enforces split-digest and budget bounds,
-and automatically verifies published GGUF adapters via `lora-diff-audit verify-adapter`.
+`reallocate-ranks`, `refit-a`), and `speech-lora` (`inspect`, `build`, `prune`, `inspect-gguf`,
+`diff-extract`), optionally runs `swift_model_check site-sensitivity` for `ReallocateRanks`,
+enforces split-digest and budget bounds, and verifies published GGUF adapters via `lora-diff-audit verify-adapter`.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-AdapterSweep.ps1 -Mode MultiRankEdit -PrintRequestOnly -LayerMin 20 -LayerMax 47 -DepthGainStart 0.8 -DepthGainEnd 1.2 -DepthGainCurve cosine
 #>
@@ -17,7 +18,7 @@ param(
     [ValidateSet('OrcaBand', 'MultiRankEdit', 'ReallocateRanks', 'RefitA', 'SpeechLora')]
     [string]$Mode,
 
-    [ValidateSet('inspect', 'create', 'build', 'prune')]
+    [ValidateSet('inspect', 'create', 'build', 'prune', 'inspect-gguf', 'diff-extract')]
     [string]$Operation = 'create',
 
     [string]$AdapterPath,
@@ -63,6 +64,19 @@ param(
     [double]$ThinkingOffPenaltyWeight = 1.0,
     [string]$SiteSensitivitiesPath,
 
+    [string]$SwiftModelCheckPath,
+    [string]$ModelPath,
+    [string]$SiteSensitivityOutputPath,
+    [string[]]$ExcludeSites = @(),
+    [ValidateSet('auto', 'scalar', 'neon')]
+    [string]$Backend = 'auto',
+    [ValidateRange(0, 18)]
+    [int]$RowWorkers = 0,
+    [int[]]$Tokens = @(1, 2, 3, 4),
+    [string]$TokensPath,
+    [double]$AdapterScale = 1.0,
+    [string[]]$SwiftModelCheckArgs = @(),
+
     [ValidateSet('activation-weighted-ridge', 'aligned-lp-fold', 'cans-neuron-scale')]
     [string]$RefitMethod = 'activation-weighted-ridge',
     [double]$RefitRidge = 0.001,
@@ -70,10 +84,22 @@ param(
     [double]$PreserveDistortionBudget = -1.0,
     [string]$RefitTarget = 'blk.31.ffn_down.weight',
     [string]$RefitRowsPath,
+    [ValidateRange(0, 65536)]
+    [int]$MaxNonzeroPerRank = 0,
+    [string]$DirectionPath,
+    [double[]]$DirectionVector = @(),
+    [double]$RefitSign = 0.0,
+    [double]$RefitScale = -1.0,
 
     [ValidateSet('tts', 'asr')]
     [string]$SpeechTarget = 'tts',
     [string]$SpeechProfileName = 'speech-lora-candidate',
+    [string]$PatchesPath,
+    [string]$BaseGgufPath,
+    [string]$TunedGgufPath,
+    [ValidateRange(1, 256)]
+    [int]$Rank = 16,
+    [string[]]$SiteFilter = @(),
     [switch]$SparseA,
 
     [ValidateSet('f16', 'f32')]
@@ -97,12 +123,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath 'WeightEditing.Common.psm1') -Force
 
-function Get-DeterministicDigest {
-    param([string]$Seed)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Seed)
-    return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-}
-
 function Read-JsonPath {
     param([string]$Path, [string]$Label)
     $full = [System.IO.Path]::GetFullPath($Path)
@@ -110,6 +130,21 @@ function Read-JsonPath {
         throw "$Label file not found: '$full'."
     }
     return (Get-Content -LiteralPath $full -Raw -Encoding UTF8 | ConvertFrom-Json -Depth 64)
+}
+
+function Resolve-ExistingLeafPath {
+    param([string]$Path, [string]$Label, [string]$TemplateDefault, [switch]$AllowPlaceholder)
+    if (-not [string]::IsNullOrWhiteSpace($Path)) {
+        $full = [System.IO.Path]::GetFullPath($Path)
+        if (-not $AllowPlaceholder -and -not (Test-Path -LiteralPath $full -PathType Leaf)) {
+            throw "$Label file not found: '$full'."
+        }
+        return $full
+    }
+    if ($AllowPlaceholder) {
+        return $TemplateDefault
+    }
+    throw "$Label is required in live mode."
 }
 
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
@@ -147,13 +182,18 @@ $resolvedAdapterIn = if (-not [string]::IsNullOrWhiteSpace($AdapterPath)) {
 $resolvedOutput = if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
     [System.IO.Path]::GetFullPath($OutputPath)
 } elseif ($PrintRequestOnly) {
-    "C:\External\Artifacts\sweep-$($Mode.ToLowerInvariant()).gguf"
+    if ($Mode -eq 'SpeechLora') {
+        "C:\External\Artifacts\speech-lora-$Operation.json"
+    } else {
+        "C:\External\Artifacts\sweep-$($Mode.ToLowerInvariant()).gguf"
+    }
 } else {
     $null
 }
 
 $sweepCommand = $null
 $sweepRequest = $null
+$siteSensitivityReceipt = $null
 $expectsPublishedGguf = $false
 $verifyNpuStrict = $true
 
@@ -258,31 +298,133 @@ switch ($Mode) {
         if ($DiagnosticPromptSha256s.Count -eq 0) {
             throw 'ReallocateRanks requires -DiagnosticPromptSha256s or -FitPrompts/-DevelopmentPrompts.'
         }
-        $sensitivities = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
-            @(Read-JsonPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivities')
-        } elseif ($PrintRequestOnly) {
-            @(
-                [ordered]@{
-                    target               = 'blk.31.ffn_down.weight'
-                    reasoningKlGap       = 0.12
-                    thinkingOffKlPenalty = 0.01
-                    softmaxFisherWeight  = 1.0
+
+        $sensitivities = $null
+        if (-not [string]::IsNullOrWhiteSpace($SwiftModelCheckPath)) {
+            [void](Assert-WithinBudget -Tracker $tracker -Stage 'swift-model-check-site-sensitivity')
+            $resolvedSmc = Resolve-ExistingLeafPath -Path $SwiftModelCheckPath -Label 'SwiftModelCheckPath' `
+                -TemplateDefault 'C:\External\Tools\swift_model_check.exe' -AllowPlaceholder:$PrintRequestOnly
+            $resolvedModel = Resolve-ExistingLeafPath -Path $ModelPath -Label 'ModelPath' `
+                -TemplateDefault 'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf' -AllowPlaceholder:$PrintRequestOnly
+
+            $tempSensCreated = $false
+            $sensitivityOut = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivityOutputPath)) {
+                [System.IO.Path]::GetFullPath($SiteSensitivityOutputPath)
+            } elseif (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
+                [System.IO.Path]::GetFullPath($SiteSensitivitiesPath)
+            } elseif ($PrintRequestOnly) {
+                'C:\External\Captures\site-sensitivity.json'
+            } else {
+                $tempSensCreated = $true
+                Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("site_sens_" + [Guid]::NewGuid().ToString('N') + ".json")
+            }
+
+            $smcArgs = if ($SwiftModelCheckArgs.Count -gt 0) {
+                @($SwiftModelCheckArgs)
+            } else {
+                $argList = [System.Collections.Generic.List[string]]::new()
+                if ($RowWorkers -gt 0) {
+                    $argList.Add('--row-workers')
+                    $argList.Add("$RowWorkers")
                 }
-            )
-        } else {
-            throw '-SiteSensitivitiesPath is required for Mode ReallocateRanks.'
+                $argList.Add('--multi-rank-adapter')
+                $argList.Add("${resolvedAdapterIn}:${AdapterScale}")
+                foreach ($exSite in $ExcludeSites) {
+                    if (-not [string]::IsNullOrWhiteSpace($exSite)) {
+                        $argList.Add('--multi-rank-adapter-exclude-site')
+                        $argList.Add($exSite)
+                    }
+                }
+                $argList.Add('site-sensitivity')
+                $argList.Add($resolvedModel)
+                $argList.Add($sensitivityOut)
+                $argList.Add($Backend)
+                if (-not [string]::IsNullOrWhiteSpace($TokensPath)) {
+                    $argList.Add((Resolve-ExistingLeafPath -Path $TokensPath -Label 'TokensPath' -TemplateDefault 'C:\External\Inputs\tokens.json' -AllowPlaceholder:$PrintRequestOnly))
+                } else {
+                    $argList.Add(($Tokens -join ','))
+                }
+                $argList.ToArray()
+            }
+
+            if ($PrintRequestOnly) {
+                $siteSensitivityReceipt = [pscustomobject]@{
+                    status     = 'dry-run'
+                    executable = $resolvedSmc
+                    arguments  = @($smcArgs)
+                    outputPath = $sensitivityOut
+                }
+            } else {
+                try {
+                    $smcStdout = & $resolvedSmc @smcArgs
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "swift_model_check site-sensitivity exited with code $LASTEXITCODE."
+                    }
+                    $smcText = ($smcStdout -join "`n").Trim()
+                    $loadedSens = if (Test-Path -LiteralPath $sensitivityOut -PathType Leaf) {
+                        Read-JsonPath -Path $sensitivityOut -Label 'SiteSensitivityOutput'
+                    } elseif (-not [string]::IsNullOrWhiteSpace($smcText)) {
+                        $smcText | ConvertFrom-Json -Depth 64
+                    } else {
+                        throw "swift_model_check site-sensitivity produced no output file at '$sensitivityOut'."
+                    }
+                    $sensitivities = if ($loadedSens -is [System.Array]) {
+                        @($loadedSens)
+                    } elseif ($loadedSens.PSObject.Properties['siteSensitivities']) {
+                        @($loadedSens.siteSensitivities)
+                    } elseif ($loadedSens.PSObject.Properties['sites']) {
+                        @($loadedSens.sites)
+                    } else {
+                        @($loadedSens)
+                    }
+                    $siteSensitivityReceipt = [pscustomobject]@{
+                        status     = 'completed'
+                        executable = $resolvedSmc
+                        outputPath = $sensitivityOut
+                        siteCount  = $sensitivities.Count
+                    }
+                } finally {
+                    if ($tempSensCreated) {
+                        Remove-Item -LiteralPath $sensitivityOut -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+
+        if ($null -eq $sensitivities) {
+            $sensitivities = if (-not [string]::IsNullOrWhiteSpace($SiteSensitivitiesPath)) {
+                $loaded = Read-JsonPath -Path $SiteSensitivitiesPath -Label 'SiteSensitivities'
+                if ($loaded -is [System.Array]) { @($loaded) }
+                elseif ($loaded.PSObject.Properties['siteSensitivities']) { @($loaded.siteSensitivities) }
+                else { @($loaded) }
+            } elseif ($PrintRequestOnly) {
+                @(
+                    [ordered]@{
+                        target               = 'blk.31.ffn_down.weight'
+                        reasoningKlGap       = 0.12
+                        thinkingOffKlPenalty = 0.01
+                        softmaxFisherWeight  = 1.0
+                    }
+                )
+            } else {
+                throw '-SiteSensitivitiesPath or -SwiftModelCheckPath is required for Mode ReallocateRanks.'
+            }
+        }
+
+        if ($RequireSmaller -and [string]::IsNullOrWhiteSpace($ExpectedInputSha256) -and -not $PrintRequestOnly -and (Test-Path -LiteralPath $resolvedAdapterIn -PathType Leaf)) {
+            $ExpectedInputSha256 = (Get-FileHash -LiteralPath $resolvedAdapterIn -Algorithm SHA256).Hash.ToLowerInvariant()
         }
 
         $reallocConfig = [ordered]@{
-            preserveUnmeasured        = [bool]$PreserveUnmeasured
-            requireSmaller            = [bool]$RequireSmaller
-            maxPayloadBytes           = $MaxPayloadBytes
-            minRank                   = $MinRank
-            maxRank                   = $MaxRank
-            exportDtype               = $ExportDtype
-            diagnosticPromptSha256s   = @($DiagnosticPromptSha256s)
-            thinkingOffPenaltyWeight  = $ThinkingOffPenaltyWeight
-            siteSensitivities         = $sensitivities
+            preserveUnmeasured       = [bool]$PreserveUnmeasured
+            requireSmaller           = [bool]$RequireSmaller
+            maxPayloadBytes          = $MaxPayloadBytes
+            minRank                  = $MinRank
+            maxRank                  = $MaxRank
+            exportDtype              = $ExportDtype
+            diagnosticPromptSha256s  = @($DiagnosticPromptSha256s)
+            thinkingOffPenaltyWeight = $ThinkingOffPenaltyWeight
+            siteSensitivities        = @($sensitivities)
         }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) { $reallocConfig['expectedInputSha256'] = $ExpectedInputSha256 }
         if ($CandidateRanks.Count -gt 0) { $reallocConfig['candidateRanks'] = @($CandidateRanks) }
@@ -304,25 +446,77 @@ switch ($Mode) {
         if ($DiagnosticPromptSha256s.Count -eq 0) {
             throw 'RefitA requires -DiagnosticPromptSha256s or -FitPrompts/-DevelopmentPrompts.'
         }
+
+        $resolvedDirection = @()
+        if ($DirectionVector.Count -gt 0) {
+            $resolvedDirection = @($DirectionVector)
+        } elseif (-not [string]::IsNullOrWhiteSpace($DirectionPath)) {
+            $dirObj = Read-JsonPath -Path $DirectionPath -Label 'Direction'
+            if ($dirObj -is [System.Array]) {
+                $resolvedDirection = @($dirObj)
+            } elseif ($dirObj.PSObject.Properties['direction']) {
+                $resolvedDirection = @($dirObj.direction)
+            } else {
+                throw '-DirectionPath JSON must be a numeric array or an object with a direction array.'
+            }
+        }
+
         $siteEntry = [ordered]@{
             target = $RefitTarget
         }
         if (-not [string]::IsNullOrWhiteSpace($RefitRowsPath)) {
-            $siteEntry['rowsPath'] = [System.IO.Path]::GetFullPath($RefitRowsPath)
+            $resolvedRows = [System.IO.Path]::GetFullPath($RefitRowsPath)
+            if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $resolvedRows -PathType Leaf)) {
+                throw "RefitRowsPath file not found: '$resolvedRows'."
+            }
+            $siteEntry['rowsPath'] = $resolvedRows
         } elseif ($PrintRequestOnly) {
             $siteEntry['rowsPath'] = 'C:\External\Captures\ffn-refit-rows.json'
         } else {
             throw '-RefitRowsPath is required for live Mode RefitA.'
         }
+
+        if ($RefitMethod -ceq 'activation-weighted-ridge' -and $resolvedDirection.Count -gt 0) {
+            throw '-DirectionPath / -DirectionVector is not supported with RefitMethod activation-weighted-ridge.'
+        }
+        if ($RefitMethod -ceq 'aligned-lp-fold') {
+            if ($resolvedDirection.Count -gt 0) {
+                $siteEntry['direction'] = @($resolvedDirection)
+            } elseif (-not $PrintRequestOnly) {
+                throw '-DirectionPath or -DirectionVector is required for live RefitMethod aligned-lp-fold.'
+            }
+            if ($RefitSign -eq 1.0 -or $RefitSign -eq -1.0) {
+                $siteEntry['sign'] = $RefitSign
+            }
+            if ($RefitScale -gt 0.0) {
+                $siteEntry['scale'] = $RefitScale
+            }
+        } elseif ($RefitMethod -ceq 'cans-neuron-scale') {
+            if ($resolvedDirection.Count -gt 0) {
+                $siteEntry['direction'] = @($resolvedDirection)
+            }
+            if ($RefitSign -eq 1.0 -or $RefitSign -eq -1.0) {
+                $siteEntry['sign'] = $RefitSign
+            }
+        }
+
         $refitConfig = [ordered]@{
             mode                    = $RefitMethod
-            ridge                   = $RefitRidge
             exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
             sites                   = @($siteEntry)
         }
+        if ($RefitMethod -in @('activation-weighted-ridge', 'cans-neuron-scale')) {
+            $refitConfig['ridge'] = $RefitRidge
+        }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) { $refitConfig['expectedInputSha256'] = $ExpectedInputSha256 }
+        if ($MaxNonzeroPerRank -gt 0) {
+            $refitConfig['maxNonzeroPerRank'] = $MaxNonzeroPerRank
+        }
         if ($KeepNumerator -lt $KeepDenominator) {
+            $refitConfig['keepNumerator'] = $KeepNumerator
+            $refitConfig['keepDenominator'] = $KeepDenominator
+        } elseif ($RefitMethod -ceq 'activation-weighted-ridge' -and $MaxNonzeroPerRank -le 0) {
             $refitConfig['keepNumerator'] = $KeepNumerator
             $refitConfig['keepDenominator'] = $KeepDenominator
         }
@@ -342,7 +536,7 @@ switch ($Mode) {
     }
 
     'SpeechLora' {
-        $speechOp = if ($Operation -in @('inspect', 'build', 'prune')) { $Operation } else { 'inspect' }
+        $speechOp = if ($Operation -in @('inspect', 'build', 'prune', 'inspect-gguf', 'diff-extract')) { $Operation } else { 'inspect' }
         $sweepCommand = 'speech-lora'
         $sweepRequest = [ordered]@{
             schemaVersion = 1
@@ -358,9 +552,31 @@ switch ($Mode) {
             }
         }
         if ($speechOp -eq 'build') {
+            $patchesMap = if (-not [string]::IsNullOrWhiteSpace($PatchesPath)) {
+                $loaded = Read-JsonPath -Path $PatchesPath -Label 'Patches'
+                if ($loaded.PSObject.Properties['patches']) { $loaded.patches } else { $loaded }
+            } elseif ($PrintRequestOnly) {
+                $sampleSite = if ($SpeechTarget -ceq 'asr') { 'dec.blocks.0.attn.q_proj.weight' } else { 'talker.blk.0.attn_q.weight' }
+                [ordered]@{
+                    $sampleSite = [ordered]@{
+                        inDim  = 4
+                        outDim = 4
+                        rank   = 1
+                        alpha  = 1.0
+                        scale  = 1.0
+                        loraA  = [ordered]@{
+                            format = 'dense'
+                            values = @(0.1, 0.2, 0.3, 0.4)
+                        }
+                        loraB  = @(0.1, 0.2, 0.3, 0.4)
+                    }
+                }
+            } else {
+                throw '-PatchesPath is required for live SpeechLora build.'
+            }
             $sweepRequest['target'] = $SpeechTarget
             $sweepRequest['name'] = $SpeechProfileName
-            $sweepRequest['patches'] = @{}
+            $sweepRequest['patches'] = $patchesMap
             if (-not [string]::IsNullOrWhiteSpace($resolvedOutput)) {
                 $sweepRequest['outputPath'] = $resolvedOutput
             }
@@ -374,6 +590,35 @@ switch ($Mode) {
             } else {
                 $sweepRequest['keepNumerator'] = $KeepNumerator
                 $sweepRequest['keepDenominator'] = $KeepDenominator
+            }
+        } elseif ($speechOp -eq 'inspect-gguf') {
+            $ggufSrc = if (-not [string]::IsNullOrWhiteSpace($AdapterPath)) { $AdapterPath } else { $BaseGgufPath }
+            $resolvedGguf = Resolve-ExistingLeafPath -Path $ggufSrc -Label 'AdapterPath or BaseGgufPath' `
+                -TemplateDefault 'C:\External\Artifacts\speech-adapter.gguf' -AllowPlaceholder:$PrintRequestOnly
+            $sweepRequest['ggufPath'] = $resolvedGguf
+            $sweepRequest['target'] = $SpeechTarget
+        } elseif ($speechOp -eq 'diff-extract') {
+            $resolvedBaseGguf = Resolve-ExistingLeafPath -Path $BaseGgufPath -Label 'BaseGgufPath' `
+                -TemplateDefault 'C:\External\Models\speech-base.gguf' -AllowPlaceholder:$PrintRequestOnly
+            $resolvedTunedGguf = Resolve-ExistingLeafPath -Path $TunedGgufPath -Label 'TunedGgufPath' `
+                -TemplateDefault 'C:\External\Models\speech-tuned.gguf' -AllowPlaceholder:$PrintRequestOnly
+            if ([string]::IsNullOrWhiteSpace($resolvedOutput)) {
+                throw '-OutputPath is required for SpeechLora diff-extract.'
+            }
+            $sweepRequest['target'] = $SpeechTarget
+            $sweepRequest['baseGgufPath'] = $resolvedBaseGguf
+            $sweepRequest['tunedGgufPath'] = $resolvedTunedGguf
+            $sweepRequest['outputPath'] = $resolvedOutput
+            $sweepRequest['rank'] = $Rank
+            if ($SiteFilter.Count -gt 0) {
+                $sweepRequest['siteFilter'] = @($SiteFilter)
+            }
+            if ($KeepNumerator -lt $KeepDenominator) {
+                $sweepRequest['keepNumerator'] = $KeepNumerator
+                $sweepRequest['keepDenominator'] = $KeepDenominator
+            }
+            if ($SparseA.IsPresent) {
+                $sweepRequest['sparseA'] = $true
             }
         }
     }
@@ -419,6 +664,7 @@ $summary = [ordered]@{
         after       = $powerAfter
         eligibility = $powerCheck
     }
+    siteSensitivity  = $siteSensitivityReceipt
     edit             = $editReceipt
     verifyAdapter    = $verifyReceipt
 }

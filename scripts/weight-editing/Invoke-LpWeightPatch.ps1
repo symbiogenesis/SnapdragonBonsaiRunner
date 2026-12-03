@@ -2,14 +2,14 @@
 
 <#
 .SYNOPSIS
-End-to-end linear-program weight-patch workflow with split validation, PDLP fitting, optional LoRA folding/A-refit, and verification.
+End-to-end linear-program weight-patch workflow with optional FFN probe capture, split validation, PDLP fitting, LoRA folding/A-refit, and verification.
 .DESCRIPTION
-Validates split disjointness and execution budget, optionally estimates a unit direction
-via `bonsai-tools weight-patch direction`, solves the soft-constrained L1 LP via
-`bonsai-tools weight-patch fit` (defaulting to preconditioned restarted PDLP with optional
-null-space preserve ridge), optionally folds the patch into a multi-rank LoRA (`fold-patch`)
-or refits A directly (`refit-a`), verifies published GGUF adapters via `verify-adapter` and
-optional `verify-edit-replay`, and emits a concise JSON summary receipt.
+Optionally captures FFN activations via `ffn_patch_probe` (`-FfnProbePath`), validates split disjointness
+and execution budget, estimates a unit direction via `bonsai-tools weight-patch direction`, solves the
+soft-constrained L1 LP via `bonsai-tools weight-patch fit` (defaulting to preconditioned restarted PDLP
+with optional null-space preserve ridge), optionally folds the patch into a multi-rank LoRA (`fold-patch`)
+or refits A directly (`refit-a`), verifies published GGUF adapters via `verify-adapter` and optional
+`verify-edit-replay`, and emits a concise JSON summary receipt.
 .EXAMPLE
 ./scripts/weight-editing/Invoke-LpWeightPatch.ps1 -PrintRequestOnly -PostFitAction fold-patch
 #>
@@ -55,6 +55,26 @@ param(
     [double]$RefitRidge = 0.001,
     [ValidateSet('activation-weighted-ridge', 'aligned-lp-fold', 'cans-neuron-scale')]
     [string]$RefitMethod = 'activation-weighted-ridge',
+    [string]$RefitRowsPath,
+    [ValidateRange(0, 1024)]
+    [int]$KeepNumerator = 0,
+    [ValidateRange(0, 1024)]
+    [int]$KeepDenominator = 0,
+    [ValidateRange(0, 65536)]
+    [int]$MaxNonzeroPerRank = 0,
+    [double]$PreserveDistortionBudget = -1.0,
+    [double]$RefitSign = 0.0,
+    [double]$RefitScale = -1.0,
+
+    [string]$FfnProbePath,
+    [string]$FfnProbeRequestPath,
+    [string]$ModelPath,
+    [ValidateSet('Bonsai-2.5-PQ2_0', 'Bonsai-2.5-PTQ1_0')]
+    [string]$WeightRepresentation = 'Bonsai-2.5-PQ2_0',
+    [string]$RuntimeSourceCommit,
+    [string]$ProbeSequencesPath,
+    [string]$ProbeCaptureOutputPath,
+
     [string[]]$FitPrompts = @(),
     [string[]]$DevelopmentPrompts = @(),
     [string[]]$HeldoutPrompts = @(),
@@ -90,6 +110,70 @@ function Get-PlaceholderDigest {
     return [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
+function ConvertTo-WeightPatchRows {
+    param([object[]]$RawRows)
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($row in @($RawRows)) {
+        if ($null -eq $row) { continue }
+        $mapped = [ordered]@{
+            sampleId   = [string]$row.sampleId
+            groupId    = [string]$row.groupId
+            tokenIndex = [uint32]$row.tokenIndex
+            split      = [string]$row.split
+            label      = [string]$row.label
+            activation = @($row.activation)
+        }
+        if ($row.PSObject.Properties['residual'] -and $null -ne $row.residual) {
+            $mapped['residual'] = @($row.residual)
+        }
+        $out.Add([pscustomobject]$mapped)
+    }
+    return ,$out.ToArray()
+}
+
+function ConvertTo-RefitRows {
+    param([object[]]$RawRows)
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($row in @($RawRows)) {
+        if ($null -eq $row) { continue }
+        $rawSplit = [string]$row.split
+        $mappedSplit = if ($rawSplit -ceq 'holdout' -or $rawSplit -ceq 'held-out' -or $rawSplit -ceq 'development') {
+            'development'
+        } else {
+            'fit'
+        }
+        $inputVec = if ($row.PSObject.Properties['input'] -and $null -ne $row.input) {
+            @($row.input)
+        } elseif ($row.PSObject.Properties['activation'] -and $null -ne $row.activation) {
+            @($row.activation)
+        } else {
+            @()
+        }
+        $mapped = [ordered]@{
+            sampleId   = [string]$row.sampleId
+            groupId    = [string]$row.groupId
+            tokenIndex = [uint32]$row.tokenIndex
+            split      = $mappedSplit
+        }
+        if ($row.PSObject.Properties['label'] -and -not [string]::IsNullOrWhiteSpace([string]$row.label)) {
+            $mapped['label'] = [string]$row.label
+        }
+        $mapped['input'] = $inputVec
+        $tgtVec = if ($row.PSObject.Properties['targetOutput'] -and $null -ne $row.targetOutput) {
+            @($row.targetOutput)
+        } elseif ($row.PSObject.Properties['residual'] -and $null -ne $row.residual -and @($row.residual).Count -gt 0) {
+            @($row.residual)
+        } else {
+            $null
+        }
+        if ($null -ne $tgtVec) {
+            $mapped['targetOutput'] = $tgtVec
+        }
+        $out.Add([pscustomobject]$mapped)
+    }
+    return ,$out.ToArray()
+}
+
 $tracker = New-BudgetTracker -BudgetSeconds $BudgetSeconds
 $powerBefore = Get-HostPowerSnapshot
 
@@ -111,10 +195,151 @@ if ($Layer -lt 0 -or $Layer -ge 64) {
     throw "Layer must be in 0..63, got $Layer."
 }
 
+if (($KeepNumerator -gt 0) -xor ($KeepDenominator -gt 0)) {
+    throw '-KeepNumerator and -KeepDenominator must be supplied together.'
+}
+if ($KeepNumerator -gt 0 -and ($KeepNumerator -gt $KeepDenominator -or $KeepDenominator -gt 1024)) {
+    throw "KeepNumerator/KeepDenominator must satisfy 1 <= num <= den <= 1024, got $KeepNumerator/$KeepDenominator."
+}
+
+# 1b. Optional ffn_patch_probe capture hook
+$ffnProbeReceipt = $null
+$probeCaptureObj = $null
+if (-not [string]::IsNullOrWhiteSpace($FfnProbePath)) {
+    $budgetSnap = Assert-WithinBudget -Tracker $tracker -Stage 'ffn-patch-probe'
+    $resolvedProbeExe = [System.IO.Path]::GetFullPath($FfnProbePath)
+    if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $resolvedProbeExe -PathType Leaf)) {
+        throw "FfnProbePath executable not found: '$resolvedProbeExe'."
+    }
+
+    $probeReq = Read-OptionalJsonFile -Path $FfnProbeRequestPath -Label 'FfnProbeRequest'
+    if ($null -eq $probeReq) {
+        $resolvedModel = if (-not [string]::IsNullOrWhiteSpace($ModelPath)) {
+            $mFull = [System.IO.Path]::GetFullPath($ModelPath)
+            if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $mFull -PathType Leaf)) {
+                throw "ModelPath not found for ffn_patch_probe: '$mFull'."
+            }
+            $mFull
+        } elseif ($PrintRequestOnly) {
+            'C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf'
+        } else {
+            throw '-ModelPath (or -FfnProbeRequestPath) is required when -FfnProbePath is set.'
+        }
+
+        $resolvedCommit = if (-not [string]::IsNullOrWhiteSpace($RuntimeSourceCommit)) {
+            $c = $RuntimeSourceCommit.ToLowerInvariant()
+            if ($c -cnotmatch '^[0-9a-f]{40}$') {
+                throw "RuntimeSourceCommit must be 40 lowercase hex chars, got '$RuntimeSourceCommit'."
+            }
+            $c
+        } elseif ($PrintRequestOnly) {
+            (Get-PlaceholderDigest -Seed 'prism-commit').Substring(0, 40)
+        } else {
+            throw '-RuntimeSourceCommit (or -FfnProbeRequestPath) is required when -FfnProbePath is set.'
+        }
+
+        $resolvedCaptureOut = if (-not [string]::IsNullOrWhiteSpace($ProbeCaptureOutputPath)) {
+            [System.IO.Path]::GetFullPath($ProbeCaptureOutputPath)
+        } elseif ($PrintRequestOnly) {
+            'C:\External\Captures\ffn-probe-hidden-patch.json'
+        } else {
+            throw '-ProbeCaptureOutputPath (or -FfnProbeRequestPath) is required when -FfnProbePath is set.'
+        }
+
+        $sequences = if (-not [string]::IsNullOrWhiteSpace($ProbeSequencesPath)) {
+            @(Read-OptionalJsonFile -Path $ProbeSequencesPath -Label 'ProbeSequences')
+        } elseif ($PrintRequestOnly) {
+            @(
+                [ordered]@{
+                    sampleId            = 'template-fit-target-0'
+                    groupId             = 'group-fit-target'
+                    split               = 'fit'
+                    label               = 'target'
+                    tokenIds            = @(1, 2, 3, 4)
+                    captureTokenIndices = @(3)
+                },
+                [ordered]@{
+                    sampleId            = 'template-fit-preserve-0'
+                    groupId             = 'group-fit-preserve'
+                    split               = 'fit'
+                    label               = 'preserve'
+                    tokenIds            = @(5, 6, 7, 8)
+                    captureTokenIndices = @(3)
+                }
+            )
+        } else {
+            throw '-ProbeSequencesPath (or -FfnProbeRequestPath) is required when -FfnProbePath is set.'
+        }
+
+        $remMs = [Math]::Max(1000, [Math]::Min(240000, [int][Math]::Floor($budgetSnap.remainingSeconds * 1000)))
+        $deadlineUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $remMs
+        $probeReq = [ordered]@{
+            schemaVersion          = 1
+            captureKind            = 'hidden-patch'
+            modelPath              = $resolvedModel
+            adapterPath            = $null
+            adapterScaleBits       = '00000000'
+            weightRepresentation   = $WeightRepresentation
+            layer                  = $Layer
+            runtimeSourceCommit    = $resolvedCommit
+            absoluteDeadlineUnixMs = $deadlineUnixMs
+            capturePath            = $resolvedCaptureOut
+            sequences              = $sequences
+        }
+    }
+
+    if ($PrintRequestOnly) {
+        $ffnProbeReceipt = [pscustomobject]@{
+            status     = 'dry-run'
+            executable = $resolvedProbeExe
+            request    = $probeReq
+        }
+    } else {
+        $probeReqJson = $probeReq | ConvertTo-Json -Depth 32 -Compress
+        $tempProbeReqPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("ffn_probe_req_" + [Guid]::NewGuid().ToString('N') + ".json")
+        [System.IO.File]::WriteAllText($tempProbeReqPath, $probeReqJson, [System.Text.UTF8Encoding]::new($false))
+        try {
+            $probeStdout = & $resolvedProbeExe $tempProbeReqPath
+            if ($LASTEXITCODE -ne 0) {
+                throw "ffn_patch_probe exited with code $LASTEXITCODE."
+            }
+            $probeOutText = ($probeStdout -join "`n").Trim()
+            $ffnProbeReceipt = if (-not [string]::IsNullOrWhiteSpace($probeOutText)) {
+                $probeOutText | ConvertFrom-Json -Depth 32
+            } else {
+                [pscustomobject]@{ status = 'completed'; capturePath = $probeReq.capturePath }
+            }
+        } finally {
+            Remove-Item -LiteralPath $tempProbeReqPath -Force -ErrorAction SilentlyContinue
+        }
+        $probeCaptureObj = Read-OptionalJsonFile -Path ([string]$probeReq.capturePath) -Label 'FfnProbeCapture'
+    }
+}
+
 $sourceObj = Read-OptionalJsonFile -Path $SourcePath -Label 'Source'
+$rawRowsInput = if (-not [string]::IsNullOrWhiteSpace($RowsPath)) {
+    Read-OptionalJsonFile -Path $RowsPath -Label 'Rows'
+} elseif ($null -ne $probeCaptureObj) {
+    $probeCaptureObj
+} else {
+    $null
+}
+
+$rawRowsList = $null
+if ($null -ne $rawRowsInput) {
+    if ($rawRowsInput -isnot [System.Array] -and $rawRowsInput.PSObject.Properties['rows']) {
+        if ($null -eq $sourceObj -and $rawRowsInput.PSObject.Properties['source'] -and $null -ne $rawRowsInput.source) {
+            $sourceObj = $rawRowsInput.source
+        }
+        $rawRowsList = @($rawRowsInput.rows)
+    } else {
+        $rawRowsList = @($rawRowsInput)
+    }
+}
+
 if ($null -eq $sourceObj) {
     if (-not $PrintRequestOnly) {
-        throw '-SourcePath is required when executing live weight-patch fitting.'
+        throw '-SourcePath (or capture packet with source via -RowsPath / -FfnProbePath) is required when executing live weight-patch fitting.'
     }
     $sourceObj = [ordered]@{
         modelSha256          = Get-PlaceholderDigest -Seed 'model'
@@ -128,10 +353,10 @@ if ($null -eq $sourceObj) {
     }
 }
 
-$rowsObj = Read-OptionalJsonFile -Path $RowsPath -Label 'Rows'
-if ($null -eq $rowsObj) {
+$rowsObj = $null
+if ($null -eq $rawRowsList) {
     if (-not $PrintRequestOnly) {
-        throw '-RowsPath is required when executing live weight-patch fitting.'
+        throw '-RowsPath (or -FfnProbePath capture) is required when executing live weight-patch fitting.'
     }
     $rowsObj = @(
         [ordered]@{
@@ -154,6 +379,7 @@ if ($null -eq $rowsObj) {
         }
     )
 } else {
+    $rowsObj = ConvertTo-WeightPatchRows -RawRows $rawRowsList
     $fitIds = [System.Collections.Generic.List[string]]::new()
     $holdoutIds = [System.Collections.Generic.List[string]]::new()
     foreach ($row in @($rowsObj)) {
@@ -196,8 +422,8 @@ $directionVector = $null
 $directionSourceSha256 = $null
 
 if ($null -ne $directionObj) {
-    $directionVector = $directionObj.direction
-    $directionSourceSha256 = $directionObj.directionSourceSha256
+    $directionVector = if ($directionObj -is [System.Array]) { @($directionObj) } else { $directionObj.direction }
+    $directionSourceSha256 = if ($directionObj -is [System.Array]) { $null } else { $directionObj.directionSourceSha256 }
 } else {
     [void](Assert-WithinBudget -Tracker $tracker -Stage 'weight-patch-direction')
     $dirRequest = [ordered]@{
@@ -300,24 +526,99 @@ if ($PostFitAction -ne 'none') {
         $siteEntry = [ordered]@{
             target = $siteObj.tensor
         }
-        if (-not [string]::IsNullOrWhiteSpace($RowsPath)) {
-            $siteEntry['rowsPath'] = [System.IO.Path]::GetFullPath($RowsPath)
+        if (-not [string]::IsNullOrWhiteSpace($RefitRowsPath)) {
+            $resolvedRefitRows = [System.IO.Path]::GetFullPath($RefitRowsPath)
+            if (-not $PrintRequestOnly -and -not (Test-Path -LiteralPath $resolvedRefitRows -PathType Leaf)) {
+                throw "RefitRowsPath file not found: '$resolvedRefitRows'."
+            }
+            $siteEntry['rowsPath'] = $resolvedRefitRows
         } else {
-            $siteEntry['rows'] = @($rowsObj)
+            $mappedRefitRows = if ($null -ne $rawRowsList) {
+                ConvertTo-RefitRows -RawRows $rawRowsList
+            } else {
+                # Dry-run RefitRow template (3 rows: >=2 fit with target & preserve + >=1 development)
+                @(
+                    [ordered]@{
+                        sampleId     = 'template-fit-target-0'
+                        groupId      = 'group-fit-target'
+                        tokenIndex   = 0
+                        split        = 'fit'
+                        label        = 'target'
+                        input        = @()
+                        targetOutput = @()
+                    },
+                    [ordered]@{
+                        sampleId     = 'template-fit-preserve-0'
+                        groupId      = 'group-fit-preserve'
+                        tokenIndex   = 0
+                        split        = 'fit'
+                        label        = 'preserve'
+                        input        = @()
+                        targetOutput = @()
+                    },
+                    [ordered]@{
+                        sampleId     = 'template-dev-target-0'
+                        groupId      = 'group-dev-target'
+                        tokenIndex   = 0
+                        split        = 'development'
+                        label        = 'target'
+                        input        = @()
+                        targetOutput = @()
+                    }
+                )
+            }
+            if (-not $PrintRequestOnly) {
+                $fitCount = @($mappedRefitRows | Where-Object { $_.split -ceq 'fit' }).Count
+                $devCount = @($mappedRefitRows | Where-Object { $_.split -ceq 'development' }).Count
+                if ($mappedRefitRows.Count -lt 3 -or $fitCount -lt 2 -or $devCount -lt 1) {
+                    throw "PostFitAction refit-a requires >= 3 RefitRows (>= 2 fit, >= 1 development); got total=$($mappedRefitRows.Count), fit=$fitCount, development=$devCount. Supply -RefitRowsPath or include holdout/development rows."
+                }
+            }
+            $siteEntry['rows'] = @($mappedRefitRows)
         }
-        if ($null -ne $directionVector -and @($directionVector).Count -gt 0) {
-            $siteEntry['direction'] = @($directionVector)
+
+        # Only aligned-lp-fold takes direction from the direction/fit flow; omit for other refit-a methods.
+        if ($RefitMethod -ceq 'aligned-lp-fold') {
+            if ($null -ne $directionVector -and @($directionVector).Count -gt 0) {
+                $siteEntry['direction'] = @($directionVector)
+            } elseif (-not $PrintRequestOnly) {
+                throw 'aligned-lp-fold requires a unit direction vector.'
+            }
+            if ($RefitSign -eq 1.0 -or $RefitSign -eq -1.0) {
+                $siteEntry['sign'] = $RefitSign
+            }
+            if ($RefitScale -gt 0.0) {
+                $siteEntry['scale'] = $RefitScale
+            }
         }
+
         $refitCfg = [ordered]@{
             mode                    = $RefitMethod
-            ridge                   = $RefitRidge
             exportDtype             = $ExportDtype
             diagnosticPromptSha256s = @($DiagnosticPromptSha256s)
             sites                   = @($siteEntry)
         }
+        if ($RefitMethod -in @('activation-weighted-ridge', 'cans-neuron-scale')) {
+            $refitCfg['ridge'] = $RefitRidge
+        }
+        if ($KeepNumerator -gt 0 -and $KeepDenominator -gt 0) {
+            $refitCfg['keepNumerator'] = $KeepNumerator
+            $refitCfg['keepDenominator'] = $KeepDenominator
+        }
+        if ($MaxNonzeroPerRank -gt 0) {
+            $refitCfg['maxNonzeroPerRank'] = $MaxNonzeroPerRank
+        }
+        if ($RefitMethod -ceq 'activation-weighted-ridge' -and $KeepNumerator -eq 0 -and $MaxNonzeroPerRank -eq 0) {
+            $refitCfg['keepNumerator'] = 1
+            $refitCfg['keepDenominator'] = 2
+        }
+        if ($RefitMethod -ceq 'cans-neuron-scale' -and $PreserveDistortionBudget -ge 0.0) {
+            $refitCfg['preserveDistortionBudget'] = $PreserveDistortionBudget
+        }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedInputSha256)) {
             $refitCfg['expectedInputSha256'] = $ExpectedInputSha256
         }
+
         $refitReq = [ordered]@{
             schemaVersion = 1
             operation     = 'refit-a'
@@ -331,8 +632,8 @@ if ($PostFitAction -ne 'none') {
 
     [void](Assert-WithinBudget -Tracker $tracker -Stage 'verify-adapter')
     $verifyPolicy = [ordered]@{
-        requireNpuFriendly   = $true
-        requireNoGroupedSsm  = $true
+        requireNpuFriendly  = $true
+        requireNoGroupedSsm = $true
     }
     if (-not $PrintRequestOnly -and $null -ne $postFitReceipt -and $postFitReceipt.PSObject.Properties['sha256']) {
         $verifyPolicy['expectedSha256'] = $postFitReceipt.sha256
@@ -399,6 +700,7 @@ $summary = [ordered]@{
         after       = $powerAfter
         eligibility = $powerCheck
     }
+    ffnProbe         = $ffnProbeReceipt
     direction        = $directionReceipt
     fit              = $fitReceipt
     postFit          = $postFitReceipt
