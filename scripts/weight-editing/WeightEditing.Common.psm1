@@ -1,0 +1,656 @@
+#Requires -Version 7.6
+
+<#
+.SYNOPSIS
+Shared utilities for pure-Rust weight-editing scripts, split hygiene, power checks, and budgets.
+.DESCRIPTION
+Provides prebuilt bonsai-tools.exe discovery, BOM-free UTF-8 JSON invocation,
+Windows AC/battery power snapshots, canonical split-disjointness verification,
+and owner-device execution budget tracking without invoking cargo or Python.
+#>
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Resolve-RepoRoot {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string]$RepoRoot
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
+        return [System.IO.Path]::GetFullPath($RepoRoot)
+    }
+    return [System.IO.Path]::GetFullPath((Split-Path -LiteralPath (Split-Path -LiteralPath $PSScriptRoot)))
+}
+
+function Resolve-BonsaiToolsExe {
+    <#
+    .SYNOPSIS
+    Resolves an already-built bonsai-tools.exe binary without invoking Cargo.
+    .DESCRIPTION
+    Checks -BonsaiToolsPath, $env:BONSAI_TOOLS_EXE, target/release/bonsai-tools.exe,
+    and target/debug/bonsai-tools.exe in order. Fails clearly if no binary is available.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string]$BonsaiToolsPath,
+        [string]$RepoRoot
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($BonsaiToolsPath)) {
+        $resolvedExplicit = [System.IO.Path]::GetFullPath($BonsaiToolsPath)
+        if (-not (Test-Path -LiteralPath $resolvedExplicit -PathType Leaf)) {
+            throw "Explicit -BonsaiToolsPath was not found: '$resolvedExplicit'."
+        }
+        return $resolvedExplicit
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($env:BONSAI_TOOLS_EXE)) {
+        $resolvedEnv = [System.IO.Path]::GetFullPath($env:BONSAI_TOOLS_EXE)
+        if (-not (Test-Path -LiteralPath $resolvedEnv -PathType Leaf)) {
+            throw "BONSAI_TOOLS_EXE points to a missing file: '$resolvedEnv'."
+        }
+        return $resolvedEnv
+    }
+
+    $root = Resolve-RepoRoot -RepoRoot $RepoRoot
+    $candidates = @(
+        (Join-Path -Path $root -ChildPath 'target/release/bonsai-tools.exe')
+        (Join-Path -Path $root -ChildPath 'target/debug/bonsai-tools.exe')
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return [System.IO.Path]::GetFullPath($candidate)
+        }
+    }
+
+    throw ("Prebuilt bonsai-tools.exe was not found (checked -BonsaiToolsPath, BONSAI_TOOLS_EXE, " +
+        "'$($candidates[0])', '$($candidates[1])'). Build bonsai-tools offline before starting a trial; " +
+        "never compile during a trial.")
+}
+
+function Invoke-BonsaiToolsJson {
+    <#
+    .SYNOPSIS
+    Invokes a bonsai-tools JSON command over BOM-free UTF-8 stdin and parses its JSON output.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Command,
+
+        [Parameter(Mandatory)]
+        $Request,
+
+        [string]$BonsaiToolsPath,
+
+        [string]$RepoRoot,
+
+        [switch]$DryRun,
+
+        [switch]$PrintRequestOnly,
+
+        [ValidateRange(0, 900)]
+        [int]$TimeoutSeconds = 0
+    )
+
+    $jsonText = if ($Request -is [string]) {
+        $parsedCheck = $Request | ConvertFrom-Json -Depth 64
+        $parsedCheck | ConvertTo-Json -Depth 32 -Compress
+    } else {
+        $Request | ConvertTo-Json -Depth 32 -Compress
+    }
+
+    if ($DryRun -or $PrintRequestOnly) {
+        return [pscustomobject]@{
+            status      = 'dry-run'
+            command     = $Command
+            requestJson = $jsonText
+            request     = ($jsonText | ConvertFrom-Json -Depth 64)
+        }
+    }
+
+    $exePath = Resolve-BonsaiToolsExe -BonsaiToolsPath $BonsaiToolsPath -RepoRoot $RepoRoot
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $exePath
+    $psi.Arguments = "$Command --request -"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardInputEncoding = $utf8NoBom
+    $psi.StandardOutputEncoding = $utf8NoBom
+    $psi.StandardErrorEncoding = $utf8NoBom
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $psi
+    try {
+        if (-not $process.Start()) {
+            throw "Failed to launch '$exePath $Command --request -'."
+        }
+
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+
+        $process.StandardInput.Write($jsonText)
+        $process.StandardInput.Flush()
+        $process.StandardInput.Close()
+
+        if ($TimeoutSeconds -gt 0) {
+            $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+            if (-not $finished) {
+                try {
+                    $process.Kill($true)
+                } catch {
+                    # Best-effort cleanup after timeout expiration.
+                }
+                throw "bonsai-tools $Command exceeded timeout of ${TimeoutSeconds}s."
+            }
+        } else {
+            $process.WaitForExit()
+        }
+
+        $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+        $stderrText = $stderrTask.GetAwaiter().GetResult()
+
+        if ($process.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
+                $stderrText.Trim()
+            } elseif (-not [string]::IsNullOrWhiteSpace($stdoutText)) {
+                $stdoutText.Trim()
+            } else {
+                "exit code $($process.ExitCode)"
+            }
+            throw "bonsai-tools $Command failed (exit $($process.ExitCode)): $detail"
+        }
+
+        if ([string]::IsNullOrWhiteSpace($stdoutText)) {
+            throw "bonsai-tools $Command exited 0 but emitted empty stdout."
+        }
+
+        return ($stdoutText | ConvertFrom-Json -Depth 64)
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Initialize-PowerNativeType {
+    if ('BonsaiWeightEditing.NativePower' -as [type]) {
+        return $true
+    }
+    if (-not $IsWindows) {
+        return $false
+    }
+    $source = @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace BonsaiWeightEditing {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public uint BatteryLifeTime;
+        public uint BatteryFullLifeTime;
+    }
+
+    public static class NativePower {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
+    }
+}
+'@
+    try {
+        Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop
+        return ($null -ne ('BonsaiWeightEditing.NativePower' -as [type]))
+    } catch {
+        return $false
+    }
+}
+
+function Get-HostPowerSnapshot {
+    <#
+    .SYNOPSIS
+    Captures host AC/battery power state safely without inferring unknown status.
+    .DESCRIPTION
+    Queries GetSystemPowerStatus on Windows (with CIM fallback) and returns
+    acConnected ($true/$false/'unknown'), batterySaver ($true/$false/'unknown'),
+    chargePercent (0..100 or $null), and timestampUtc.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param()
+
+    $timestampUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    if (Initialize-PowerNativeType) {
+        $status = [BonsaiWeightEditing.SYSTEM_POWER_STATUS]::new()
+        if ([BonsaiWeightEditing.NativePower]::GetSystemPowerStatus([ref]$status)) {
+            $acConnected = switch ([int]$status.ACLineStatus) {
+                0 { $false }
+                1 { $true }
+                default { 'unknown' }
+            }
+            $batterySaver = if ($acConnected -eq 'unknown') {
+                'unknown'
+            } else {
+                (($status.SystemStatusFlag -band 1) -ne 0)
+            }
+            $hasBattery = (($status.BatteryFlag -band 128) -eq 0) -and ($status.BatteryFlag -ne 255)
+            $chargePercent = if ($hasBattery -and $status.BatteryLifePercent -le 100) {
+                [int]$status.BatteryLifePercent
+            } else {
+                $null
+            }
+            return [pscustomobject]@{
+                acConnected   = $acConnected
+                batterySaver  = $batterySaver
+                chargePercent = $chargePercent
+                timestampUtc  = $timestampUtc
+                source        = 'GetSystemPowerStatus'
+            }
+        }
+    }
+
+    if (Get-Command -Name 'Get-CimInstance' -ErrorAction SilentlyContinue) {
+        try {
+            $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
+            if ($batteries.Count -gt 0) {
+                $first = $batteries[0]
+                $bs = [int]$first.BatteryStatus
+                $acConnected = if ($bs -in @(2, 6, 7, 8, 9)) {
+                    $true
+                } elseif ($bs -in @(1, 3, 4, 5, 11)) {
+                    $false
+                } else {
+                    'unknown'
+                }
+                $charge = if ($null -ne $first.EstimatedChargeRemaining -and
+                    [int]$first.EstimatedChargeRemaining -ge 0 -and
+                    [int]$first.EstimatedChargeRemaining -le 100) {
+                    [int]$first.EstimatedChargeRemaining
+                } else {
+                    $null
+                }
+                return [pscustomobject]@{
+                    acConnected   = $acConnected
+                    batterySaver  = 'unknown'
+                    chargePercent = $charge
+                    timestampUtc  = $timestampUtc
+                    source        = 'Win32_Battery'
+                }
+            }
+        } catch {
+            # Fall through to explicit unknown snapshot.
+        }
+    }
+
+    return [pscustomobject]@{
+        acConnected   = 'unknown'
+        batterySaver  = 'unknown'
+        chargePercent = $null
+        timestampUtc  = $timestampUtc
+        source        = 'unavailable'
+    }
+}
+
+function Test-PowerEligibility {
+    <#
+    .SYNOPSIS
+    Verifies all arm power snapshots have known, matching AC power status.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Snapshots,
+
+        [switch]$ThrowOnIneligible
+    )
+
+    $result = $null
+    if ($Snapshots.Count -eq 0) {
+        $result = [pscustomobject]@{
+            eligible               = $false
+            acConnected            = 'unknown'
+            batterySaverConsistent = $false
+            snapshotCount          = 0
+            unknownPresent         = $true
+            mismatched             = $false
+            reason                 = 'No power snapshots supplied; cannot certify power eligibility.'
+        }
+    } else {
+        $unknownPresent = $false
+        $mismatched = $false
+        $firstAc = $null
+        $bsValues = [System.Collections.Generic.HashSet[bool]]::new()
+        $bsUnknown = $false
+
+        foreach ($snap in $Snapshots) {
+            if ($null -eq $snap) {
+                $unknownPresent = $true
+                continue
+            }
+            $ac = $snap.acConnected
+            if ($ac -isnot [bool]) {
+                $unknownPresent = $true
+                continue
+            }
+            if ($null -eq $firstAc) {
+                $firstAc = [bool]$ac
+            } elseif ([bool]$ac -ne $firstAc) {
+                $mismatched = $true
+            }
+            if ($snap.PSObject.Properties['batterySaver'] -and $snap.batterySaver -is [bool]) {
+                [void]$bsValues.Add([bool]$snap.batterySaver)
+            } else {
+                $bsUnknown = $true
+            }
+        }
+
+        $bsConsistent = (-not $bsUnknown) -and ($bsValues.Count -le 1)
+        $bsFlipped = ($bsValues.Count -gt 1)
+        $eligible = (-not $unknownPresent) -and (-not $mismatched) -and (-not $bsFlipped)
+
+        $reason = if ($unknownPresent) {
+            'At least one power snapshot has unknown AC power status.'
+        } elseif ($mismatched) {
+            'AC power status changed across snapshots; performance comparison is ineligible.'
+        } elseif ($bsFlipped) {
+            'Battery saver state changed across snapshots; performance comparison is ineligible.'
+        } else {
+            "Matched power state across $($Snapshots.Count) snapshots (acConnected=$firstAc)."
+        }
+
+        $result = [pscustomobject]@{
+            eligible               = $eligible
+            acConnected            = if ($unknownPresent -or $mismatched -or $null -eq $firstAc) { 'unknown' } else { $firstAc }
+            batterySaverConsistent = $bsConsistent
+            snapshotCount          = $Snapshots.Count
+            unknownPresent         = $unknownPresent
+            mismatched             = $mismatched
+            reason                 = $reason
+        }
+    }
+
+    if ($ThrowOnIneligible -and -not $result.eligible) {
+        throw $result.reason
+    }
+    return $result
+}
+
+function Get-CanonicalSha256HexFromBytes {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [byte[]]$Bytes
+    )
+
+    $digestBytes = [System.Security.Cryptography.SHA256]::HashData($Bytes)
+    return [System.Convert]::ToHexString($digestBytes).ToLowerInvariant()
+}
+
+function Test-CanonicalSha256Hex {
+    param(
+        [string]$Digest,
+        [string]$SplitName
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Digest) -or $Digest -cnotmatch '^[0-9a-f]{64}$') {
+        throw "Split '$SplitName' contains noncanonical SHA-256 digest '$Digest' (expected 64 lowercase hex chars)."
+    }
+}
+
+function Test-SplitDisjointness {
+    <#
+    .SYNOPSIS
+    Validates canonical lowercase SHA-256 digests across fit, development, and heldout splits and fails closed on overlap.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string[]]$FitSha256s = @(),
+        [string[]]$DevelopmentSha256s = @(),
+        [string[]]$HeldoutSha256s = @(),
+        [object]$Manifest
+    )
+
+    if ($null -ne $Manifest) {
+        if ($Manifest.PSObject.Properties['fit']) { $FitSha256s = @($Manifest.fit) }
+        if ($Manifest.PSObject.Properties['development']) { $DevelopmentSha256s = @($Manifest.development) }
+        if ($Manifest.PSObject.Properties['heldout']) { $HeldoutSha256s = @($Manifest.heldout) }
+    }
+
+    $sets = [ordered]@{
+        fit         = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        development = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        heldout     = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    }
+
+    $inputs = [ordered]@{
+        fit         = @($FitSha256s)
+        development = @($DevelopmentSha256s)
+        heldout     = @($HeldoutSha256s)
+    }
+
+    foreach ($splitName in $inputs.Keys) {
+        foreach ($digest in $inputs[$splitName]) {
+            Test-CanonicalSha256Hex -Digest $digest -SplitName $splitName
+            [void]$sets[$splitName].Add($digest)
+        }
+    }
+
+    $pairs = @(
+        @('fit', 'development'),
+        @('fit', 'heldout'),
+        @('development', 'heldout')
+    )
+    foreach ($pair in $pairs) {
+        $leftName = $pair[0]
+        $rightName = $pair[1]
+        $overlaps = [System.Collections.Generic.List[string]]::new()
+        foreach ($digest in $sets[$leftName]) {
+            if ($sets[$rightName].Contains($digest)) {
+                $overlaps.Add($digest)
+            }
+        }
+        if ($overlaps.Count -gt 0) {
+            $overlaps.Sort([System.StringComparer]::Ordinal)
+            throw "Split disjointness violation between '$leftName' and '$rightName': overlapping digest(s) $($overlaps -join ', ')."
+        }
+    }
+
+    return [pscustomobject]@{
+        disjoint         = $true
+        fitCount         = $sets['fit'].Count
+        developmentCount = $sets['development'].Count
+        heldoutCount     = $sets['heldout'].Count
+    }
+}
+
+function ConvertTo-CanonicalSortedDigests {
+    param(
+        [string[]]$Items,
+        [switch]$FromFiles
+    )
+
+    $unique = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $bytes = if ($FromFiles) {
+            $full = [System.IO.Path]::GetFullPath($item)
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+                throw "Split input file not found: '$full'."
+            }
+            [System.IO.File]::ReadAllBytes($full)
+        } else {
+            [System.Text.Encoding]::UTF8.GetBytes($item)
+        }
+        [void]$unique.Add((Get-CanonicalSha256HexFromBytes -Bytes $bytes))
+    }
+    $sorted = @($unique)
+    [System.Array]::Sort($sorted, [System.StringComparer]::Ordinal)
+    return ,$sorted
+}
+
+function Get-InventorySha256 {
+    param([string[]]$SortedDigests)
+
+    if ($SortedDigests.Count -eq 0) {
+        return $null
+    }
+    $joined = ($SortedDigests -join "`n")
+    return (Get-CanonicalSha256HexFromBytes -Bytes ([System.Text.Encoding]::UTF8.GetBytes($joined)))
+}
+
+function New-SplitManifest {
+    <#
+    .SYNOPSIS
+    Computes canonical lowercase SHA-256 digests for fit, development, and heldout splits and enforces disjointness.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [string[]]$Fit = @(),
+        [string[]]$Development = @(),
+        [string[]]$Heldout = @(),
+        [switch]$FromFiles,
+        [switch]$RequireAllNonEmpty
+    )
+
+    $fitDigests = ConvertTo-CanonicalSortedDigests -Items $Fit -FromFiles:$FromFiles
+    $devDigests = ConvertTo-CanonicalSortedDigests -Items $Development -FromFiles:$FromFiles
+    $heldoutDigests = ConvertTo-CanonicalSortedDigests -Items $Heldout -FromFiles:$FromFiles
+
+    if ($RequireAllNonEmpty) {
+        if ($fitDigests.Count -eq 0 -or $devDigests.Count -eq 0 -or $heldoutDigests.Count -eq 0) {
+            throw 'All three splits (fit, development, heldout) must be non-empty when -RequireAllNonEmpty is specified.'
+        }
+    }
+
+    $check = Test-SplitDisjointness -FitSha256s $fitDigests -DevelopmentSha256s $devDigests -HeldoutSha256s $heldoutDigests
+
+    return [pscustomobject]@{
+        schemaVersion = 1
+        disjoint      = $check.disjoint
+        fit           = $fitDigests
+        development   = $devDigests
+        heldout       = $heldoutDigests
+        counts        = [pscustomobject]@{
+            fit         = $fitDigests.Count
+            development = $devDigests.Count
+            heldout     = $heldoutDigests.Count
+        }
+        inventories   = [pscustomobject]@{
+            fitSha256         = (Get-InventorySha256 -SortedDigests $fitDigests)
+            developmentSha256 = (Get-InventorySha256 -SortedDigests $devDigests)
+            heldoutSha256     = (Get-InventorySha256 -SortedDigests $heldoutDigests)
+        }
+    }
+}
+
+function New-BudgetTracker {
+    <#
+    .SYNOPSIS
+    Creates a wall-clock execution budget tracker bounded by the 900-second AGENTS.md ceiling.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [ValidateRange(1, 900)]
+        [int]$BudgetSeconds = 300,
+
+        [ValidateRange(1, 900)]
+        [int]$CeilingSeconds = 900,
+
+        [ValidateRange(0, 899)]
+        [int]$ReserveCleanupSeconds = 0
+    )
+
+    if ($BudgetSeconds -gt $CeilingSeconds) {
+        throw "BudgetSeconds ($BudgetSeconds) cannot exceed CeilingSeconds ($CeilingSeconds)."
+    }
+    if ($ReserveCleanupSeconds -ge $BudgetSeconds) {
+        throw "ReserveCleanupSeconds ($ReserveCleanupSeconds) must be less than BudgetSeconds ($BudgetSeconds)."
+    }
+
+    return [pscustomobject]@{
+        budgetSeconds         = $BudgetSeconds
+        ceilingSeconds        = $CeilingSeconds
+        reserveCleanupSeconds = $ReserveCleanupSeconds
+        startedUtc            = [DateTimeOffset]::UtcNow
+        stopwatch             = [System.Diagnostics.Stopwatch]::StartNew()
+    }
+}
+
+function Assert-WithinBudget {
+    <#
+    .SYNOPSIS
+    Checks elapsed monotonic and UTC time against the predeclared budget and fails closed on overrun.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        $Tracker,
+
+        [ValidateRange(0, 900)]
+        [double]$RequiredRemainingSeconds = 0,
+
+        [string]$Stage = 'operation'
+    )
+
+    if ($null -eq $Tracker -or $null -eq $Tracker.stopwatch -or $null -eq $Tracker.startedUtc) {
+        throw 'Invalid budget tracker passed to Assert-WithinBudget.'
+    }
+
+    $monoElapsed = $Tracker.stopwatch.Elapsed.TotalSeconds
+    $utcElapsed = ([DateTimeOffset]::UtcNow - $Tracker.startedUtc).TotalSeconds
+    $elapsed = [Math]::Max($monoElapsed, $utcElapsed)
+    $remaining = $Tracker.budgetSeconds - $elapsed
+
+    if ($elapsed -gt $Tracker.ceilingSeconds) {
+        throw ("Hard ceiling exceeded during '$Stage': elapsed $([Math]::Round($elapsed, 2))s " +
+            "> ceiling $($Tracker.ceilingSeconds)s.")
+    }
+    if ($elapsed -gt $Tracker.budgetSeconds) {
+        throw ("Execution budget exceeded during '$Stage': elapsed $([Math]::Round($elapsed, 2))s " +
+            "> budget $($Tracker.budgetSeconds)s.")
+    }
+    if ($remaining -lt $RequiredRemainingSeconds) {
+        throw ("Insufficient remaining budget for '$Stage': remaining $([Math]::Round($remaining, 2))s " +
+            "< required $([Math]::Round($RequiredRemainingSeconds, 2))s.")
+    }
+
+    return [pscustomobject]@{
+        withinBudget     = $true
+        stage            = $Stage
+        elapsedSeconds   = [Math]::Round($elapsed, 3)
+        remainingSeconds = [Math]::Round($remaining, 3)
+        budgetSeconds    = $Tracker.budgetSeconds
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Resolve-BonsaiToolsExe',
+    'Invoke-BonsaiToolsJson',
+    'Get-HostPowerSnapshot',
+    'Test-PowerEligibility',
+    'New-SplitManifest',
+    'Test-SplitDisjointness',
+    'New-BudgetTracker',
+    'Assert-WithinBudget'
+)
