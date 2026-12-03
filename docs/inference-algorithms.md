@@ -148,7 +148,7 @@ compare complete preparation/cache/dispatch cost against SDOT/NEON before select
 [Vec-LUT](https://arxiv.org/html/2512.06443v2) and its [implementation](https://github.com/OpenBitSys/vlut.cpp)
 group lookups across prompt tokens and stream cache-sized tables using bounded INT16 partials/INT32
 accumulation. Transfer requires unchanged quantizers/scales, bounds for all accepted inputs and
-accounting for layouts, repacking, retained copies and scratch; published platforms do not qualify Swift.
+accounting for layouts, repacking, retained copies and scratch; published platforms do not qualify Bonsai.
 
 Prism's token tiles share decoded weights across tokens; they do not implement
 multi-token activation lookup tables.
@@ -201,7 +201,7 @@ unconditional exact subquadratic work. FlashAttention also faces the rounding bo
 Likewise, the October 2026 `3SUM`/`APSP` refutation's output-sparse thin rectangular matmul
 ([T13](research-register.md#t13-asymptotic-matmul-output-sparse-thin-products-and-circuit-bounds),
 [open math conjectures](open-math-conjectures.md#matrix-multiplication-rectangular-prefill-and-output-sparse-attention))
-requires `D <= N^(1/18)` (`N >= 2^144` at Swift's `D = 256`), leaving tiling, `6:1` GQA KV reuse,
+requires `D <= N^(1/18)` (`N >= 2^144` at Bonsai's `D = 256`), leaving tiling, `6:1` GQA KV reuse,
 rotated `rsq4` and `GateSight` as the practical Snapdragon levers.
 
 Scalar nonflash attention rounds **globally normalized probabilities to FP16 before multiplying V**.
@@ -262,7 +262,7 @@ drafter. All-accepted blocks can feed another block directly; rejection or a sto
 restores complete state and replays the accepted prefix before proceeding.
 
 An explicitly configured private-service profile connects this consumer to
-Swift's temperature 1, top-20 and top-p 0.95 sampler. It separately charges
+Bonsai's temperature 1, top-20 and top-p 0.95 sampler. It separately charges
 verification logits and an additional complete-prefix checkpoint beside the
 request rollback. Existing phase-timing capture rejects this selection because
 its counters cannot describe speculative work. Greedy APIs and the
@@ -317,7 +317,7 @@ factors with checked forward reconstruction.
 Following the [LookAtMyQuant Qwen3.5/3.8 runtime](research-register.md#hybrid-recurrence-prefix-caching-and-speculative-decoding)
 reference patterns (`block_q35.py`, `drafter_q35.py` and `strategies/ngram_source_cursor.py`), two
 zero-weight-cost mechanisms apply to `prism-inference`'s deterministic `--spec-type suffix` path
-and batched verifier while preserving Swift's stochastic sampler contract:
+and batched verifier while preserving Bonsai's stochastic sampler contract:
 
 - **Folded accepted-prefix GDN/convolution replay (`block_q35.py` pattern):** After a partial
   rejection inside a verified block, truncate full-attention KV directly and carry the accepted
@@ -382,17 +382,17 @@ reports its main decoding gains at large batches; its low-request-rate Qwen3.5-4
 result includes no throughput gain, and FP32 comparisons have nonzero state or
 output differences. Neither technique is implemented in the selected runtime:
 
-| Candidate | Swift proof obligation |
+| Candidate | Bonsai proof obligation |
 | --- | --- |
 | KVBuffer deferred state writes | Charge buffer reads, flush/materialization and precision conversion. Checkpoints must retain/materialize every pending decay/key/delta plus convolution history; buffered state cannot claim materialized-state identity. |
 | TreeWY accepted-path reconstruction | Qualify topology, attention causality, convolution, failed commit and prefix-cache integration. Real-arithmetic equivalence does not imply bit identity; smaller state does not prove faster batch-one decode. |
 
 ### Trained parallel proposals and full-state verification
 
-| Proposal/verification route | Swift boundary |
+| Proposal/verification route | Bonsai boundary |
 | --- | --- |
 | DFlash target-feature diffusion drafts | Require compatible tokenizer, ternary weights, feature interface, adapter and CPU execution. Admit drafter weights/KV, retained target features and verification scratch; compare complete cycles. |
-| DFlash 2 candidate scoring/path selection | Require provisioned drafter identities and actual conditional proposal probabilities: coherent paths alone do not preserve the target distribution. Its released Qwen3.8-27B drafter is no Swift/LoRA qualification. |
+| DFlash 2 candidate scoring/path selection | Require provisioned drafter identities and actual conditional proposal probabilities: coherent paths alone do not preserve the target distribution. Its released Qwen3.8-27B drafter is no Bonsai/adapter qualification. |
 | VeriCache compressed drafts/full-KV verification | Correct stochastic acceptance separately from greedy identity. Full plus compressed KV can increase RAM; KV-only verification omits GDN/convolution recovery, and multi-request GPU overlap does not transfer to this one-request CPU runner. |
 
 The [research catalog](research-register.md#hybrid-recurrence-prefix-caching-and-speculative-decoding)
@@ -403,19 +403,19 @@ Published [Bonsai 2-specific DFlash2 drafters](https://huggingface.co/naklitechi
 make compatible-artifact screening concrete. The author reports workload-dependent
 results, slower creative chat in one comparison and changed greedy GPU
 output near ties during batched verification. These observations qualify neither
-Swift's adapter profile nor its stochastic sampler or Snapdragon execution.
+Bonsai's adapter profile nor its stochastic sampler or Snapdragon execution.
 Validate tokenizer, transformed basis, shared embeddings/head and feature taps
 against exact artifact identities. The published tap indices `[5,19,33,47,61]`
 differ from the standalone local default `[2,17,32,47,63]`; this is an interface
 check to resolve before integration, not an active serving defect. A separate
-Qwen reference with MTP tensors does not establish an admitted Swift MTP path.
+Qwen reference with MTP tensors does not establish an admitted Bonsai MTP path.
 Adaptive short draft lengths may reduce wasted verification, but acceptance
 alone cannot establish benefit without full drafting/verify/recovery cost.
 
 Beyond DFlash2, [DSpine](research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
 (`arXiv:2609.36173`, Apache-2.0 [`tencent/Qwen3.8-27B-DSpine-b16`](https://huggingface.co/tencent/Qwen3.8-27B-DSpine-b16))
 addresses parallel block-16 stuttering via adjacent causal feature injection, conditional on a
-compact ternary/Swift-compatible drafter artifact; compact native `Qwen3.8-27B` `draft-mtp`
+compact ternary/Bonsai-compatible drafter artifact; compact native `Qwen3.8-27B` `draft-mtp`
 extraction and [Test-Time Speculation](research-register.md#speculative-decoding-kv-free-context-and-confirmed-low-roi-controls)
 (`arXiv:2605.09329`) remain conditional under `F1`. For frozen VLMs without auxiliary draft weights,
 [Architectural Sampling](research-register.md#decoding-samplers-and-test-time-scaling) (`arXiv:2610.01687`)
@@ -458,7 +458,7 @@ defines run-wide failure budgeting.
 | --- | --- |
 | vAttention (Q22) | Practical pilot/CLT budgets differ from conservative relative operator-output certificates. `(epsilon, delta)` gives neither exact output nor an answer-wide certificate. |
 | Perturbed retrieval (Q23) | Require exact candidates, fresh independent per-step perturbations and a run-wide head/layer/step failure budget. Charge the linear key scan and retained full KV/indexes; bounded value reads do not imply bounded total work or smaller RAM. |
-| DoSA (Q24) | Bounds preserve an existing sparse indexer's Top-K, including numerical recovery, rather than dense attention. Swift lacks its learned indexer/artifacts. Transfer bounded early rejection with full fallback, not silent dense-token omission. |
+| DoSA (Q24) | Bounds preserve an existing sparse indexer's Top-K, including numerical recovery, rather than dense attention. Bonsai lacks its learned indexer/artifacts. Transfer bounded early rejection with full fallback, not silent dense-token omission. |
 
 Both certified approximation methods need references consistent with Prism's FP16 normalized-
 probability rounding before their bounds transfer.

@@ -20,8 +20,8 @@ adapter-free PQ2 as an independent baseline and qualify the locally verified
 DaisyRose PQ2 composition separately. Original Swift Bonsai 2 PQ2 is reserved
 for historical assessment and offline research. Bind historical native Swift
 and rank-one Orca evidence to its producing revision, weights and invocation.
-Names such as `swift_model_check` and `SwiftExecutionShape` still identify
-current code.
+Names such as `swift_model_check` and `SwiftSession` still identify
+current pinned Prism code.
 Follow [delivery ownership](docs/development-guide.md#implementation-delivery),
 [execution budgets](docs/validation.md) and
 [promotion criteria](docs/validation.md#promotion-criteria). Local checks leave
@@ -1222,7 +1222,7 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   admission charges until actual usable savings are measured.
 - [ ] Qualify the default calibrated CoW admission and itemized execution-shape
   ledger (`#14`) for Bonsai 2.5 PQ2/PTQ1 in compiled CI and M1–M3. Compare
-  `SwiftExecutionShape` and `SwiftExecutionMemoryLedger` conservative costs
+  `BonsaiExecutionShape` and `BonsaiMemoryBreakdown` conservative costs
   against measured Windows Job-object commit across `8K`–`256K`, including
   `rsq4kvf`'s `16,896` B/token, mutable tails, shared pages, rollback state and
   physical memory. Validate per-packing and placement-specific evictable mapped
@@ -1844,9 +1844,9 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   `TensorBytes::release_mapped` in `prism-inference` `main`, with `bd0b247`
   adding inward page-aligned `VirtualUnlock` working-set retirement via
   `MappedSlice::retire_working_set`) plus `bonsai-cpu-policy`
-  `SwiftWeightPacking`, `evictable_mapped_weight_bytes`,
+  `BonsaiWeightPacking`, `evictable_mapped_weight_bytes`,
   `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
-  `private_job_commit_with_mapped_credit`, opt-in `SwiftExecutionShape` /
+  `private_job_commit_with_mapped_credit`, opt-in `BonsaiExecutionShape` /
   `bonsai-chat` `window/context_capacity.rs` live footprint diagnostics and
   default `--admission-policy calibrated-cow` admission are wired;
   selective tensor-range mapping, M1–M3 Job-commit verification, physical-RAM

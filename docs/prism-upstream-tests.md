@@ -11,7 +11,7 @@ owns Runner's deferred migration work.
 Runner's [Foundation](../.github/workflows/foundation.yml) checks the app, broker,
 process ownership, provisioning and packaging. It does not run Prism's runtime
 catalog. Broader upstream APIs are outside Runner's [local API](broker-policy.md#public-request-contract)
-and [Swift runtime subset](native-rust-engine.md).
+and [Bonsai runtime subset](native-rust-engine.md).
 
 ## Source fidelity and evidence
 

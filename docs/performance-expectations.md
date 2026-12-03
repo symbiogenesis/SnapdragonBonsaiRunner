@@ -6,7 +6,7 @@ There is no qualified sustained-performance figure for this profile.
 [PLAN.md](../PLAN.md) tracks acceptance. Older runtimes' short-request observations
 cannot predict its speed, memory use, creative quality or effective accelerator placement.
 
-## Current Swift evidence
+## Current Bonsai evidence
 
 Loading, short decode and synthetic controls do not establish a useful completed
 answer, full-context behavior or repeated performance benefit. A release or repin
@@ -15,7 +15,7 @@ and device acceptance separate under [validation](validation.md).
 
 Publisher measurements for base Bonsai, Qwen or other hardware have different
 weights, arithmetic, workloads and observation boundaries. They are not Runner
-or Swift measurements and cannot serve as a Snapdragon forecast.
+or Bonsai measurements and cannot serve as a Snapdragon forecast.
 
 ## Physical ceilings and remaining optimization headroom
 
@@ -23,7 +23,7 @@ Because sustained profiles remain unqualified until owner-operated CI and
 matched-power device captures complete, remaining headroom is tracked by
 separating **hard physical and information-theoretic limits** from **optimizations
 currently disabled or awaiting qualification in Runner's default serving policy**.
-Roofline ratios, byte ledgers ([Swift memory](swift-memory.md),
+Roofline ratios, byte ledgers ([Bonsai memory](swift-memory.md),
 [Hexagon traffic accounting](../tools/hexagon/resident-host.md))
 and power-ineligible smoke captures ([lora-weight-edit.md](evidence/lora-weight-edit.md),
 where AC disconnected mid-trial) bound regimes and prioritize [PLAN.md](../PLAN.md)

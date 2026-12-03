@@ -2,7 +2,7 @@
 
 This reference evaluates the October–November 2026 foundational mathematics
 and complexity-theory proof releases from Anthropic, OpenAI and Google
-(Cogentic) strictly for the **Swift Bonsai 2 inference engine** (`prism-inference`
+(Cogentic) strictly for the **Bonsai 2.5 inference engine** (`prism-inference`
 dense ternary `qwen35` hybrid Gated DeltaNet + full attention on native Windows
 ARM64 Snapdragon X1/X2, plus native Rust speech FFT and projection kernels).
 Harness, UI, Windows sandboxing and cryptographic update/TLS implications are
@@ -35,11 +35,11 @@ Every 2026 release below must be separated by both **verification tier** and
 
 **Inference-engine bottom line:** None of the October–November 2026 proofs
 unlocks an immediate drop-in Snapdragon X1/X2 kernel speedup or RAM reduction.
-Batch-one Swift decode is DRAM-bandwidth-bound `GEMV` governed by
+Batch-one Bonsai decode is DRAM-bandwidth-bound `GEMV` governed by
 [T1](research-register.md#t1-packing-limits-and-the-difference-between-sparse-and-small)
 and [T2](research-register.md#t2-traffic-arithmetic-and-the-whole-request-ceiling),
 and the asymptotic matmul, output-sparse thin-matrix, FFT, ETH and
-space-simulation crossovers sit astronomically beyond Swift's dimensions
+space-simulation crossovers sit astronomically beyond Bonsai's dimensions
 (`K = 5,120`, `N_ffn = 17,408`, `D = 256`, `N <= 262,144`). Instead, these
 proofs contribute **one immediately usable mathematical certificate (`T15`
 Crouzeix numerical-range bound for non-normal GDN Neumann truncations)**,
@@ -74,11 +74,11 @@ future references** (such as `OpenAI 110` for large-`k` tiered MoE/KV paging).
   characteristic-zero `n^(2+o(1))` rectangular multiplication for inner
   dimension `n^a` (`a > 0.465`). This closes the theoretical `omega = 2`
   conjecture, yet yields no Snapdragon kernel:
-  1. Batch-one Swift decode is `M = 1` vector-matrix streaming (`GEMV`) limited
+  1. Batch-one Bonsai decode is `M = 1` vector-matrix streaming (`GEMV`) limited
      by DRAM bandwidth `B` over packed `PQ2_0`/`PTQ1_0` weights (`T2`), not
      square `O(n^3)` FLOPs.
   2. Even in `8/16/32`-token CPU prefill or `16`-token Adreno GPU prefill,
-     Swift's projection widths (`5,120`, `17,408`) are orders of magnitude below
+     Bonsai's projection widths (`5,120`, `17,408`) are orders of magnitude below
      Strassen-family and Euclidean tensor-degeneration crossover scales, and
      arbitrary real/complex tensor degenerations destroy exact `Q8_K`/`Q8_0`
      integer dot bounds (`T3`) and binary32 reduction order (`T8`).
@@ -88,7 +88,7 @@ future references** (such as `OpenAI 110` for large-`k` tiered MoE/KV paging).
   computing up to `N^2 / sqrt(D)` selected entries in `O(N^2 / D^0.063)` time.
   While this removes conditional `3SUM`/`APSP` lower bounds for exact
   `(min,+)`-products (and theoretically touches sparse attention `QK^T` selection
-  or `NariQ` 16-band Viterbi DP), Swift has fixed head dimension `D = 256`,
+  or `NariQ` 16-band Viterbi DP), Bonsai has fixed head dimension `D = 256`,
   which requires context length `N >= 256^18 = 2^144` just to enter the `D <= N^(1/18)`
   regime—far above `N <= 262,144`. Unconditional I/O bounds ([T4](research-register.md#t4-attention-io-optimality-has-a-computation-model))
   still govern attention; practical Snapdragon gains continue to come from
@@ -112,10 +112,10 @@ gates (with an explicit `O(n (log n)^(1 - 10^-13))` exact-complex DFT), and
 `OpenAI 109`/`379` gives `n (1 + log n)^(1/2+o(1))` multitape integer
 multiplication (`T14`).
 
-For Swift's inference engine, the transform sizes are small and fixed:
+For Bonsai's inference engine, the transform sizes are small and fixed:
 
 - `1024`-point signed Walsh–Hadamard activation rotation (`4,423,680` shared
-  rotation/sign/metadata bytes in [swift-memory](swift-memory.md#other-allocation-bounds)),
+  rotation/sign/metadata bytes in [memory bounds](swift-memory.md#other-allocation-bounds)),
 - `256`-point three-pass Walsh–Hadamard KV rotation in [quantized KV](quantized-kv.md#scope-and-algorithm),
 - `512`-point real FFT / RFFT in native Rust speech (`bonsai-speech-tts` / `bonsai-speech-asr`).
 
@@ -127,7 +127,7 @@ and `1024^2` rotation contracts unchanged.
 
 ## Gated DeltaNet non-normal stability and recurrent state capacity
 
-Two October 2026 results directly sharpen Swift's Gated DeltaNet (GDN) analysis
+Two October 2026 results directly sharpen Bonsai's Gated DeltaNet (GDN) analysis
 across its 48 recurrent layers:
 
 1. **Computable truncation certificate (`OpenAI 325`, Complete Crouzeix Conjecture, `T15`):**
@@ -150,10 +150,10 @@ across its 48 recurrent layers:
    needs `Omega_A(d log(1/eps))` noiseless Gaussian samples to recover a
    `d`-dimensional direction within angular error `eps`. Because GDN maintains
    an `O(d^2)` associative key-value matrix (`S_t`, `149.625 MiB` FP32 across
-   Swift's 48 layers), compressing state below `Theta(d^2)` bits (`SPARE`-style
+   Bonsai's 48 layers), compressing state below `Theta(d^2)` bits (`SPARE`-style
    low-rank state reduction) hits an information-theoretic recall wall over long
    contexts, reinforcing [T10](research-register.md#t10-recurrent-quantization-error-depends-on-the-trajectory)
-   and Swift's policy of keeping GDN matrix state uncompressed in FP32.
+   and Bonsai's policy of keeping GDN matrix state uncompressed in FP32.
 
 ## KV compression, dimension reduction, online paging and space-time
 
@@ -161,14 +161,14 @@ across its 48 recurrent layers:
   `OpenAI 094` shows `L_p` (`p != 2`) allows `n^o(1)`-dimension embeddings for
   distortion `D > 1` while exact `D = 1` embeddings force `Theta(n^2)` dimension;
   `OpenAI 098` constructs compact doubling subsets of Hilbert space with no
-  bi-Lipschitz finite-dimensional embedding. Applied to Swift's 16
+  bi-Lipschitz finite-dimensional embedding. Applied to Bonsai's 16
   full-attention layers, this formalizes why lossless `F16` KV cannot be
   replaced by low-dimensional sketches without distortion, whereas accepting
   bounded distortion (`rsq4` / `rsq4k3v`) unlocks large memory savings behind
   separate quality/state gates ([quantized KV](quantized-kv.md)).
 - **Online `k`-server paging (`OpenAI 110`, `T16`):**
   Randomized `k`-server achieves `O(log^2(k+1))` competitiveness on arbitrary
-  metrics, including weighted/non-uniform eviction costs. For Swift's current
+  metrics, including weighted/non-uniform eviction costs. For Bonsai's current
   `MAX_REUSABLE_BRANCH_CHECKPOINTS = 8` (`k <= 8`), `Runtime`'s deterministic
   `Marconi/GDSF` utility eviction already tracks exact token-prefill work vs.
   checkpoint bytes with zero randomization ambiguity. `OpenAI 110` becomes
@@ -178,7 +178,7 @@ across its 48 recurrent layers:
 - **Sublinear space-time simulation (`OpenAI 137`, `T16`):**
   `O(T^(2/5) log^C T)` space simulation of time `T` trades exponentially/polynomially
   higher recomputation time for smaller space. On latency-bound interactive
-  Swift inference (`10`–`20+ tok/s`), rematerializing dropped KV/GDN state in
+  Bonsai inference (`10`–`20+ tok/s`), rematerializing dropped KV/GDN state in
   place of retaining `132` B/head `rsq4` KV is non-viable; explicit
   `BranchCheckpoints` (`1..=8`) and `PromptEndAndLatest` reuse remain the right
   tradeoff.
@@ -188,7 +188,7 @@ across its 48 recurrent layers:
   generative calibration. Cogentic's Log-Rank improvement (`C = 2^38`, threshold
   `R_0 = ceil(e^(4e6))`) is strictly asymptotic and does not improve on
   `PTQ1_0`'s byte-aligned 26-byte/128-trit bound ([T1](research-register.md#t1-packing-limits-and-the-difference-between-sparse-and-small))
-  for Swift's `32.76154%`-zero ternary tensors.
+  for Bonsai's `32.76154%`-zero ternary tensors.
 
 ## Offline pure-Rust weight-space optimization and NPU arena packing
 
@@ -239,8 +239,8 @@ inference-engine acceleration or memory-reduction pathway and are closed here:
   `subadditive_prophet_inequalities`, `edge_reconstruction`):
   `rsq4` WHT signs are already deterministic (`103`); `NativeRowPool` uses `8`/`12`
   workers with variable-cost tiled tasks rather than `3` unit-length machines (`124`);
-  Swift sampling (`T6`) is discrete `248,320`-way categorical and `T10` SR
-  requires unbiased draws (`139`); Swift's ternary weights are trained dense
+  Bonsai sampling (`T6`) is discrete `248,320`-way categorical and `T10` SR
+  requires unbiased draws (`139`); Bonsai's ternary weights are trained dense
   `PQ2_0`, not i.i.d. symmetric sign matrices or 2D gapped lattice Hamiltonians
   (`239`, `265`); and game-theoretic equilibria / prophet inequalities / graph
   reconstruction (`Cogentic`) target mechanism design rather than single-request
@@ -252,7 +252,7 @@ Do not schedule implementation or device-trial budget for any result in this
 document unless all three criteria are met:
 
 1. **Finite-size crossover:** An explicit algorithm with small constant factors
-   beats the current `prism-inference` baseline at Swift's actual dimensions
+   beats the current `prism-inference` baseline at Bonsai's actual dimensions
    (`K = 5,120`, `N_ffn = 17,408`, `D = 256`, `N <= 262,144`) in pure Rust.
 2. **Numerical & state identity:** Preserves bit-exact `PQ2`/`PTQ1` integer dot
    bounds (`T3`), declared binary32/FP16 rounding or tolerances (`T8`, `T12`),

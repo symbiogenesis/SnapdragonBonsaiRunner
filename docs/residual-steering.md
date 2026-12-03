@@ -151,7 +151,7 @@ The same `SB2STR02` extraction pipeline covers both surgical refusal relief and
 - **Provisioning (`v1` direction):**
 
   ```powershell
-  bonsai-tools provision --json (@{ operation = 'residual-direction'; dataDirectory = "$env:LOCALAPPDATA/SwiftBonsai2" } | ConvertTo-Json -Compress)
+  bonsai-tools provision --json (@{ operation = 'residual-direction'; dataDirectory = "$env:LOCALAPPDATA/SnapdragonBonsai" } | ConvertTo-Json -Compress)
   ```
 
   Stages and verifies `data/directions/<sha256>/refusal_dir_fp32.bin` (`20,480 B`,

@@ -44,7 +44,7 @@
     "independent validation of the Rust log-mel frontend and CNN/transformer encoder",
     "independent validation of the Rust causal decoder and complete KV/session reset",
     "independent layerwise and transcript observations on the pinned model",
-    "microphone-to-Swift submission, cancellation, lifecycle, quality and resources",
+    "microphone-to-Bonsai submission, cancellation, lifecycle, quality and resources",
     "owning hosted Rust companion and replay consumer build/link acceptance"
   ]
 }

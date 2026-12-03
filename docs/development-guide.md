@@ -111,7 +111,7 @@ the user cache and open chat without a terminal, checkout, PowerShell or compile
 Workers retain their containment and teardown rules. The app downloads and verifies
 the pinned model weights, adapter, inference runtime and speech models on first
 launch; users do not provision them before opening the executable.
-For a manual update, verify the new executable's published SHA-256, close Swift
+For a manual update, verify the new executable's published SHA-256, close Bonsai
 and replace your copy. Keep the same data directory to preserve models and data.
 
 To bundle an already reviewed schema-2 package without compiling or collecting
@@ -149,7 +149,7 @@ for production build comparisons.
 
 Open the [portable executable](releases.md#download-and-open) on serviced Windows
 11 ARM64. The native window opens first; its setup worker then downloads and
-verifies the pinned Swift model, adapter, selected inference engine and speech
+verifies the pinned Bonsai model, adapter, selected inference engine and speech
 models. Text chat starts as soon as its files are ready while speech preparation
 continues separately. Microphone capture and playback require explicit action.
 
@@ -171,7 +171,7 @@ Serviced Windows 11 must admit PSEC 1.1 and
 container-hosted loopback; failed containment never falls back to caller authority.
 
 Build the maintenance executable outside Git once, then launch. The native setup
-worker prepares Swift and its pinned adapter. Rebuild after maintenance-source changes:
+worker prepares Bonsai and its pinned adapter. Rebuild after maintenance-source changes:
 
 ```powershell
 $target = Join-Path $env:LOCALAPPDATA 'SnapdragonBonsai/build/maintenance'
@@ -206,7 +206,7 @@ Once `bonsai-tools.exe` is ready, the script forwards options to
 provisioning, and application policy.
 
 The launcher prepares the UI and headless broker image before opening the window.
-The native window warms the Markdown worker before Swift or TTS preparation,
+The native window warms the Markdown worker before Bonsai or TTS preparation,
 while drafting and browsing remain available. The first formatted viewport or
 terminal parser failure releases model setup; failure keeps plain source visible without
 retrying. Preparation then verifies/provisions the pinned runtime. Models and
@@ -242,7 +242,7 @@ chat, sending or receiving messages, editing a draft or confirming a rename move
 that conversation to the top, while viewing a chat alone preserves order. Deleting
 the last chat creates an empty one. Creation and branching have no count cap; the
 encrypted workspace has a 64 MiB saving budget and per-conversation retention limits.
-When the model needs a shorter input, Swift uses recent whole turns and displays
+When the model needs a shorter input, Bonsai uses recent whole turns and displays
 a notice. The current prompt, its attachments and your reply limit are preserved.
 
 Drag the sidebar's inner edge to resize it. Its toggle or **Ctrl+Shift+B** hides
@@ -299,7 +299,7 @@ interrupted or reply-length-capped answer, and **Retry response** appears beneat
 an identified unanswered prompt (**Continue response** stays on the latest
 incomplete answer in context). When a reply reaches the selected output cap and
 **Auto-continue long responses** is enabled (default on in
-**Settings → Response → Advanced response controls**), Swift seamlessly continues
+**Settings → Response → Advanced response controls**), Bonsai seamlessly continues
 within context capacity (up to 32 segments and `768 KiB` stitched text) inside one
 continuous message card without raising a model alert, preserving your draft, cursor
 and active read-aloud stream. In **Extra effort**, Draft, Review, Draft A, and
@@ -376,7 +376,7 @@ response settings, voice description, transcript and exact completed history in
 up to 64 MiB of encoded workspace data. Snapshots up to 8 MiB use the existing
 single encrypted blob. Larger saves encrypt bounded chunks and protect their
 ordered contents with a digest. A file lock permits one writer per data folder.
-If a workspace exceeds the save limit, Swift keeps the previous save and warns
+If a workspace exceeds the save limit, Bonsai keeps the previous save and warns
 that the latest changes are still in memory. Structural conversation
 changes (creating, switching, renaming, deleting, or undoing deletion) and prompt
 submissions/commits flush immediately instead of waiting for the idle autosave timer.
@@ -492,7 +492,7 @@ codec and speaker inference in Rust on the CPU; it requires no native speech
 library or compiler at deployment. Qwen3-ASR also executes its CPU graph in Rust.
 The portable application's runtime dependencies are linked into its executables;
 users do not install a separate Visual C++ speech runtime.
-Swift's `native-q2` policy is separate. TTS NPU/GPU, ternary and new 48 kHz
+Bonsai's `native-q2` policy is separate. TTS NPU/GPU, ternary and new 48 kHz
 artifacts retain independent gates. See the [TTS contract](../src/speech-tts/README.md).
 The four pinned Q8_0 GGUF files total about 6.1 GiB under
 `%LOCALAPPDATA%/SnapdragonBonsai/speech/native/` by default; ASR uses `qwen3-asr/<revision>/`, and TTS uses
@@ -535,7 +535,7 @@ a loading spinner and `Loading ASR…` alongside it until Qwen3-ASR is ready (or
 **Audio files** — or pressing **Ctrl+V** while the composer has focus after
 copying an audio file in Explorer — imports MP3, WAV, M4A, AAC, FLAC or WMA
 subject to the installed Windows media decoders. Meanwhile, **Text files** and
-**Images and Videos** remain active while Swift is still loading, attaching
+**Images and Videos** remain active while Bonsai is still loading, attaching
 selected files strictly as draft attachments on the active message (up to 8
 attachments per message; readiness or import completion never auto-sends a draft
 with attachments). Supported UTF-8 text attachments (`256 KiB` per file,
@@ -605,7 +605,7 @@ Changing the profile creates a new reference; restarts regenerate it from the
 same fixed inputs. This design does not guarantee perceived speaker identity.
 
 **Read Aloud** is off by default per conversation. It sends
-visible answer deltas in bounded sentence/word chunks while Swift generates;
+visible answer deltas in bounded sentence/word chunks while Bonsai generates;
 loading/synthesis can lag text. **Stop speech** or manual replay suppresses
 automatic reading for that response; the next prompt re-enables it. Disabling the
 checkbox stops automatic reading while preserving manual replay. Extra effort
@@ -630,11 +630,11 @@ Reuse rechecks authenticated readiness and owned listener identity; each request
 resets native recognition state. Cancellation, failure, conversation changes,
 read-aloud, idle expiry or shutdown releases the owner. Resource monitoring
 continues during the lease. Submitting completed text alone preserves the lease.
-Qwen3-TTS loads on demand after Swift startup, synthesizes sequential 256-character
+Qwen3-TTS loads on demand after Bonsai startup, synthesizes sequential 256-character
 segments with bounded streaming playback/prefetch and stays warm at most 30 idle
 seconds after success. Stop, failure, transcription or shutdown releases it immediately;
 resource monitoring continues while warm. Each service requires 9 GiB available,
-a 5 GiB physical reserve and a 16 GiB Job commit ceiling. Swift retains its
+a 5 GiB physical reserve and a 16 GiB Job commit ceiling. Bonsai retains its
 selected context and memory admission with a 4 GiB host reserve; speech failure
 preserves text chat and answers.
 [Streaming resources](streaming-resources.md) owns queue, segmentation and playback bounds.
@@ -793,7 +793,7 @@ The Swift Bonsai 2 publisher path is retired. Chat reports a retirement error
 for `--publisher-engine` or installed `NativeEngine: false`.
 
 The owner selects [TurboQuant-inspired K4/V4 (`rsq4`)](quantized-kv.md) as the
-development default in new Swift runtime source. Runner activates that default
+development default in new Prism runtime source. Runner activates that default
 only for the exact reviewed runtime source after published-bundle verification
 and repinning. The 0.1.34 development pin retains it. This selection supplies no
 measured CPU or cache benefit. Trusted
@@ -895,7 +895,7 @@ never authorize acceleration; [PLAN.md](../PLAN.md) owns pending work.
 ## Inventory and provisioning
 
 These are contributor inspection and artifact-tool API examples. Ordinary app
-launch performs its own setup; users do not run this section before opening Swift.
+launch performs its own setup; users do not run this section before opening Bonsai.
 
 Use an absolute local data directory outside Git on a hard-link-capable filesystem
 such as NTFS; junctions/device paths reject. The default folder is
@@ -1083,7 +1083,7 @@ Build from an external native working directory:
 
 ```powershell
 $repo = (Get-Location).Path
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ('SwiftBonsai-Broker-' + [guid]::NewGuid().ToString('N'))
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('Bonsai-Broker-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 $previous = [Environment]::CurrentDirectory
 Push-Location $scratch

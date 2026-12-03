@@ -183,7 +183,7 @@ and [T14](research-register.md#t14-sub-n-log-n-finite-abelian-transforms-versus-
 ([open math conjectures](open-math-conjectures.md#matrix-multiplication-rectangular-prefill-and-output-sparse-attention)),
 the October–November 2026 asymptotic `omega = 9/4` matmul (`OpenAI 107/379`),
 output-sparse thin matmul (`3sum-apsp/`), and `N (log N)^(1/2+o(1))` finite
-abelian transform bounds (`OpenAI 130/379`) do not supersede Swift's
+abelian transform bounds (`OpenAI 130/379`) do not supersede Bonsai's
 DRAM-bandwidth-bound `M = 1` `PQ2`/`PTQ1` `SDOT`/`I8MM` decode kernels,
 cache-tiled `8/16/32`-token prefill, or fixed-order `1024`/`256` WHT and
 `512`-point speech FFT paths (galactic crossover sizes and exact-field
@@ -234,7 +234,7 @@ Foundation acceptance and complete X1/X2 device qualification):
 - **Bit-exact grouped GQA packed-KV attention (`G in {2, 3, 6}`):** Introduces
   `PreparedQueryGroup<'a, const G: usize>` and `ValueGroupAccumulator<'a, const G: usize>`
   across NEON and portable `kv_quant` paths, decoding each shared packed K/V record
-  once per KV head across all `G` query heads in both decode (`6:1` for Swift's
+  once per KV head across all `G` query heads in both decode (`6:1` for Bonsai's
   24 query / 4 KV heads) and tiled prefill while preserving exact binary32/binary64
   rounding and reduction order.
 - **Consumer-layout attention probabilities (`#29`).** The implementation
@@ -281,7 +281,7 @@ CPU ingestion and decode on X1 without changing weight or cache precision:
 
 - Compatible BF16 sibling projections share one joined row-pool submission and
   their existing rounded activation buffer. The graph consumes this for the
-  recurrent alpha/beta pair, including the standard adapter path. Swift's 48
+  recurrent alpha/beta pair, including the standard adapter path. Bonsai's 48
   recurrent layers omit 48 worker-pool joins per token with multiple row workers.
   Each matrix keeps its original row partitions and exact 8/4/1-row arithmetic.
   Geometry and output growth precede submission, sibling/chunk failure order is
@@ -337,7 +337,7 @@ declared matching-source workload or its independent acceptance.
 
 - Graph-owned eight-row GDN writes directly to an unpublished recurrent delta.
   Committed state remains immutable until success; public defensive helpers
-  retain their failure behavior. Swift's geometry omits a nominal 144 MiB final
+  retain their failure behavior. Bonsai's geometry omits a nominal 144 MiB final
   copy per token, without removing recurrent reads/writes or changing admission.
 - Packed attention prepares the current K/V once in private records and reuses
   those bytes at final append. Layer entry, failure, commit, reset and copying
@@ -487,7 +487,7 @@ The pinned source removes repeated work from ordinary CPU decode:
 - Eligible pinned GDN decode admits a complete head before traversing its
   eight-row groups. Geometry and baseline-NEON selection happen once per head;
   the existing four-row arithmetic phases, immutable committed source and
-  defensive failure replay remain unchanged. At Swift's 128-row head geometry,
+  defensive failure replay remain unchanged. At Bonsai's 128-row head geometry,
   this replaces sixteen admissions/selections with one, omitting 34,560 repeated
   selections across 48 recurrent layers and 48 value heads per token. Completed
   groups alone publish their output into provisional scratch; the graph retains
@@ -562,7 +562,7 @@ The pinned Prism source extends the shared CPU pathway:
 - Same-format PTQ1 and odd-group PQ2 decode siblings reuse one prepared Q8_0
   activation and row-worker submission through their existing exact row kernels.
   Format, quantizer, transformed basis, adapter and external-executor guards stay
-  separate. Failure joins work and clears all sibling outputs. Ordinary Swift's
+  separate. Failure joins work and clears all sibling outputs. Ordinary Bonsai's
   even-width original-PQ2 projections retain their existing Q8_K consumer; this
   extension supplies no benefit claim for that path.
 - Integrated exact temporal GDN controls use an independent scalar recurrence
@@ -919,7 +919,7 @@ NEON/four-worker control before choosing this path.
 Model and performance qualification remain pending; source controls do not
 establish measured benefit.
 
-The CPU implementation also covers direct BF16 weight consumption for Swift's recurrent alpha/beta
+The CPU implementation also covers direct BF16 weight consumption for Bonsai's recurrent alpha/beta
 projections. Tensor geometry is checked before row access, each weight remains
 finite-checked, and BF16 activations, rounded F32 products and the original F64
 sum/final F32 rounding are unchanged. No decoded row is materialized. Across
@@ -931,7 +931,7 @@ the unsupported-build path retains direct scalar row consumption. This does
 not require a decoded F32 row or change the conservative memory admission.
 
 Q8_K chooses the first signed value with strictly greater absolute magnitude, uses `-127 / maximum`,
-generic ties-to-even rounding and an f32 scale. Pinned Swift instead retains
+generic ties-to-even rounding and an f32 scale. Pinned Bonsai instead retains
 the native fused magic-add Q8_K rounding; independent half-boundary captures
 distinguish the two in the [packed control](../tools/hexagon/packed-projection.md).
 Q8_0 uses an absolute maximum, ties-away rounding and an

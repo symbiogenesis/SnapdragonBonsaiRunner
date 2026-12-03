@@ -1,7 +1,7 @@
 # Standalone original-PQ2 OpenCL projection pilot
 
 `bonsai-tools opencl-projection --request <absolute-request.json>` implements one
-real Swift FFN-gate geometry (`K=5120`, `M=17408`). It consumes an exact raw
+real Bonsai FFN-gate geometry (`K=5120`, `M=17408`). It consumes an exact raw
 original-PQ2 matrix and an already CPU-prepared Q8_K vector. These are independently
 SHA-256-locked inputs; a tensor-shaped fixture does not establish model provenance.
 There is no GGUF/model loading, Hadamard/adapter application, graph-state integration

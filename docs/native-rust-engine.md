@@ -29,7 +29,7 @@ performance, daily-isolation or clean-machine acceptance. Those gates remain in
 [PLAN.md](../PLAN.md). The [native Rust UI](ui-architecture.md) is a broker
 client. Native inference has its own acceptance gates.
 
-## Swift CPU supported subset
+## Bonsai CPU supported subset
 
 The Swift-named runtime APIs also serve the current native models.
 
@@ -191,7 +191,7 @@ acceptance and measured benefit remain pending. After single-tip `latest`
 acceptance, a conditional bounded sparse-checkpoint ring/tree (`<= 8` saved
 prefixes per [hybrid cache reuse](inference-algorithms.md#hybrid-cache-reuse-and-speculative-state),
 binding sealed 64-token KV pages, complete recurrent state, pre-convolution
-window and adapter scale under `SwiftExecutionShape::reuse_recurrent_copies`) can
+window and adapter scale under `BonsaiExecutionShape::reuse_recurrent_copies`) can
 extend reuse across edited, regenerated and switched branches.
 
 ## Acceptance ownership
@@ -233,7 +233,7 @@ Conservative snapshot and admission charges remain in force.
 | --- | --- |
 | Grouped six-head decode/prefill | Reuse cached K/V conversion across the six query heads of each KV group where worker partitioning permits. Preserve each head's reduction lanes, FP16 probabilities, gates and current-token F32 K/V. Other geometries retain their own paths. |
 | Paired prefill scores/values | Consecutive prompt tokens share common cached K/V conversion. Each token retains its causal prefix and original current-token F32 values; second-only history remains FP16. Odd tails use the existing path. Private scratch may discover a later failure earlier, but incomplete work cannot publish success. |
-| Immutable logits snapshots | Checkpoints share complete immutable logits; later evaluation detaches without copying stale output. Retained snapshots cannot observe mutation. A Swift result is 248,320 F32 values (993,280 logical bytes); logical budget charges remain conservative. |
+| Immutable logits snapshots | Checkpoints share complete immutable logits; later evaluation detaches without copying stale output. Retained snapshots cannot observe mutation. A Bonsai result is 248,320 F32 values (993,280 logical bytes); logical budget charges remain conservative. |
 | Reset-only terminal ingestion | When prompt reuse is disabled, ingest the final non-stop capped token without computing unused next-token logits. Complete state and sampler rollback remain transactional. EOS enters neither state nor output. Generic Runtime, prefix reuse and speculative APIs retain terminal logits. |
 | Bounded special parsing | Scan bounded windows with longest-spelling lookahead, retaining earliest-start/longest-at-start matching and borrowed UTF-8. Window boundaries create no token boundaries; failure returns no partial result. |
 | Request-local BPE reuse | Repeated short pretokenized pieces reuse exact completed token IDs within one encoding request/rule owner. Full byte comparison prevents collision reuse; long pieces bypass it. No cross-piece merges or persistent tokenizer cache. |

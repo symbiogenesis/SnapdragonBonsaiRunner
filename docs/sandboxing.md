@@ -35,7 +35,7 @@ The parent retains the selected read-only file and ancestor guards through helpe
 teardown. The helper receives exact file/runtime grants, private scratch and
 restricted standard handles, without microphone, picker or host-loopback grants.
 Bounded binary pipe frames carry normalized audio; ASR receives WAV bytes and
-Swift receives transcript text. Failure to admit or initialize the helper stops
+Bonsai receives transcript text. Failure to admit or initialize the helper stops
 import without an in-process decoding fallback. Media Foundation compatibility
 with the headless policy requires native qualification.
 
@@ -64,7 +64,7 @@ frame permanently closes the worker session (`Service::reject`). See the
 
 The launcher prepares and hands off the headless broker image before opening the
 UI. An explicit warmup starts the persistent worker without a source request;
-Swift and speech setup wait for the first formatted viewport or terminal failure.
+Bonsai and speech setup wait for the first formatted viewport or terminal failure.
 Direct configured launches use the same ordering. Parser failure leaves source
 visible and allows model setup to continue without a parser retry. Formatting
 uses the exact configured path, including explicit source-launch broker paths.

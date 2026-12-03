@@ -82,7 +82,7 @@ required types, tile and precision. The probe creates no logical device, so
 the serving path must independently enable features and observe the actual pipeline.
 Null means a feature or limit was unavailable to the read-only query.
 
-## Swift arithmetic and placement
+## Bonsai arithmetic and placement
 
 Use the [placement/state contract](hexagon.md#packed-arithmetic-and-graph-state)
 for complete graph ownership, transfers and synchronization. Fix token IDs,
@@ -201,7 +201,7 @@ prewarm:
     whole-layer / whole-graph single-submission command buffers is required before Adreno
     Vulkan can compete with multi-worker Oryon CPU.
 
-For the first eligible Swift shape, compare a bounded fused candidate with three
+For the first eligible Bonsai shape, compare a bounded fused candidate with three
 explicit stages: QK scores, globally normalized probabilities, and probability/V
 accumulation. Keep Prism's existing score and value reduction order, causal masks,
 grouped-head ownership, current-token F32 K/V and selected stored-cache precision.
@@ -347,7 +347,7 @@ and power controls provide no Windows authority, saving or launch prerequisite.
 
 ## OpenCL access and source audit
 
-The pinned public OpenCL backend has **no reusable Swift PQ2/PTQ1 packed projection**: neither
+The pinned public OpenCL backend has **no reusable Bonsai PQ2/PTQ1 packed projection**: neither
 format appears in `GGML_OP_MUL_MAT` eligibility, and PQ2/PTQ1/Hadamard implementations are absent.
 Generic Q1/Q4/Q8 or an installed compiler cannot supply them. Public kernels remain possible;
 this information-query/source audit selects no profile and is independent of Vulkan qualification.
@@ -404,7 +404,7 @@ in `PrismML-Eng/llama.cpp`. Its files remain an independent source reference.
 
 | Checked source | Result |
 | --- | --- |
-| [OpenCL dispatch](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-opencl/ggml-opencl.cpp#L7734) | Packed PQ2/PTQ1 projections are ineligible; the limited FP32 GDN and convolution branches do not establish complete Swift coverage. |
+| [OpenCL dispatch](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-opencl/ggml-opencl.cpp#L7734) | Packed PQ2/PTQ1 projections are ineligible; the limited FP32 GDN and convolution branches do not establish complete Bonsai coverage. |
 | [Build recipe](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/ggml/src/ggml-opencl/CMakeLists.txt) | The external upstream recipe embeds kernels using an OpenCL SDK and a Python generator. Runner must replace any adopted generation step with Rust; this recipe is not an approved project build path. No accelerated Runner binary is built in this screen. |
 | [Backend documentation](https://github.com/PrismML-Eng/llama.cpp/blob/73bfe6cc485554822f80c473a3c0c4f25e80f41b/docs/backend/OPENCL.md) | Windows ARM64 and X2-90 are listed, but optional Qualcomm prebuilt kernels are a separate manually provisioned library for selected other formats. They are excluded from this public-source comparison. |
 
@@ -429,7 +429,7 @@ These are source-level placements, executors, and kernel sources, not physical
 X1/X2 Adreno hardware parity or qualified application serving admission.
 
 The opt-in [standalone original-PQ2 OpenCL pilot](adreno-pilot.md) implements one
-Swift FFN-gate shape with exact per-128 integer dots and CPU ordered-FMA
+Bonsai FFN-gate shape with exact per-128 integer dots and CPU ordered-FMA
 reduction, an independent scalar control and a supervised graphics-probe Job.
 The CLI selects the fixed X2-90 block-dot kernel. The parameterized Windows
 library exposes X1-85 and X2-90 family selection with separate kernel variants.
@@ -440,7 +440,7 @@ Vulkan source and ARM64 release artifacts at 0.1.47. That source contains the
 historical Vulkan pilot (`3fafc84`) and the
 `pq2_q8k_exact_zero_ulp_parity_sdot_and_portable` control in
 `tools/adreno-vulkan/tests/adreno_live.rs`. The control uses a synthetic PQ2
-matrix at the Swift FFN-gate geometry (`5120 × 17408`) and exercises scalar CPU
+matrix at the Bonsai FFN-gate geometry (`5120 × 17408`) and exercises scalar CPU
 comparison on both shader paths. The standalone OpenCL pilot retains its own
 raw matrix, activation, kernel and device identities. The pinned Vulkan
 control still needs unchanged-policy worker access and exact-source physical

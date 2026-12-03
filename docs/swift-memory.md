@@ -1,4 +1,4 @@
-# Swift artifacts, memory and PTQ1
+# Bonsai artifacts, memory and PTQ1
 
 Native chat selects [Ternary Bonsai 2.5 27B](model-selection.md#default-native-model-representations)
 PQ2 or PTQ1 by cache and memory. `--bonsai-2-5 pq2|ptq1` selects one explicitly.
@@ -263,7 +263,7 @@ leave the gate pending if setup, work and cleanup cannot fit the owner budget.
 Context is selected once at model launch from available physical memory. Retry
 samples memory again; an active model keeps its capacity. Readiness, counting,
 generation and the UI share that value. Native admission uses
-`SwiftContextPlan::for_calibrated_execution`, with exact model bytes, fixed
+`BonsaiContextPlan::for_calibrated_execution`, with exact model bytes, fixed
 runtime headroom, active state, copy-on-write cache, checkpoint and scratch
 charges. The fixed allowance derives headroom from the original Swift case and
 substitutes the selected model's weight bytes. Admission also reserves verified
@@ -292,16 +292,16 @@ fit the metadata allowance; codec storage, prepared rows and fixed checkpoint
 costs stay in the fixed allowance and minimum 1 GiB state/checkpoint allowance.
 Shared pages do not reduce admission because
 divergent requests may retain the old cache. Tiled prefill and speculation need
-separate additive reservations: `swift_tiled_prefill_scratch_bytes` and
-`SwiftContextPlan::for_profile_with_prefill` / `for_profile_with_options` charge
+separate additive reservations: `bonsai_tiled_prefill_scratch_bytes` and
+`BonsaiContextPlan::for_profile_with_prefill` / `for_profile_with_options` charge
 exact Prism 0.1.34 `--cpu-prefill-scratch-bytes` (`8`, `16` or `32` tokens)
 into both the child `--memory-limit-bytes` Job budget and pre-spawn physical
 reserve before artifact I/O.
 
 Capacity rounds down to 256-token pages, reserves the 4,096-token reply cap and
-64-token template margin, and never exceeds Swift's 262,144-token model limit.
+64-token template margin, and never exceeds Bonsai's 262,144-token model limit.
 Live-state sizing charges 156,893,184 recurrent bytes plus single-copy KV,
-scores and metadata. FP16 retains a 4 GiB state ceiling. The reviewed Swift
+scores and metadata. FP16 retains a 4 GiB state ceiling. The reviewed Bonsai
 K4/V4 allowance is 4,644,798,464 bytes, requiring the exact model identity and
 geometry: 16 attention and 48 recurrent layers. Generic graph constructors,
 FP16 and individual allocation/scratch ceilings retain their own limits.
@@ -315,8 +315,8 @@ snapshots reserve no RAM. Immediate pre-spawn and child checks still require
 the selected Job allowance plus the 4 GiB host reserve.
 
 For worst-case admission attribution (screening item **#14**), `bonsai-cpu-policy::context`
-pairs `SwiftKvCacheFormat::Rotated4FittedValues` (`16,896` bytes/token) with
-`SwiftExecutionShape`, `SwiftMemoryBreakdown` and `SwiftContextPlan::for_execution_shape`:
+pairs `BonsaiKvCacheFormat::Rotated4FittedValues` (`16,896` bytes/token) with
+`BonsaiExecutionShape`, `BonsaiMemoryBreakdown` and `BonsaiContextPlan::for_execution_shape`:
 
 - Itemizes (a) weights and fixed runtime (`FIXED_RUNTIME_BYTES`), (b) active, rollback
   and prompt-reuse recurrent/convolution checkpoint copies (`RECURRENT_BYTES = 156,893,184`
@@ -326,7 +326,7 @@ pairs `SwiftKvCacheFormat::Rotated4FittedValues` (`16,896` bytes/token) with
   (e) optional accelerator resident arena and staging bytes outside Windows Job private
   commit (`job_commit_bytes()`), and (f) allocator fragmentation margin inside Job commit.
 - Enforces monotonic conservative limits (`for_execution_shape <= for_profile` when matched
-  to a legacy `SwiftContextProfile`), leaving existing context admission ceilings unchanged
+  to a legacy `BonsaiContextProfile`), leaving existing context admission ceilings unchanged
   while awaiting compiled CI and device qualification.
 
 Two conservative over-reservations remain explicitly separated for calibration once `#14`
@@ -344,7 +344,7 @@ and `M1`–`M3` Job-commit measurements land:
    non-extending turns release prior committed pages before replacement—Prism's immutable
    64-token sealed-page sharing keeps physical KV residency bounded by `1×` occupied context
    plus one mutable 64-token tail page (`~4.1 GiB` physical saving at 262,144 `K4/V4` tokens).
-   `SwiftContextPlan::physical_cow_kv_bytes` and `SwiftContextPlan::physical_cow_footprint_bytes`
+   `BonsaiContextPlan::physical_cow_kv_bytes` and `BonsaiContextPlan::physical_cow_footprint_bytes`
    now expose this 64-token sealed-page copy-on-write physical accounting for UI/telemetry
    reporting while retaining conservative `2×` rollback admission until eviction/rollback
    qualification closes.
@@ -597,10 +597,10 @@ cold/warm load or memory-commit gates in [PLAN.md](../PLAN.md#memory-loading-and
   (`bonsai_native_hash`-verified) and Prism implements
   `Qwen35::release_executor_resident_host_weights` (`TensorBytes::release_mapped`)
   to drop resident CPU host tensor views once sealed into an external executor;
-  `bonsai-cpu-policy` adds `SwiftWeightPacking`, `evictable_mapped_weight_bytes`,
+  `bonsai-cpu-policy` adds `BonsaiWeightPacking`, `evictable_mapped_weight_bytes`,
   `HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES` (`2,888,663,040`),
-  `private_job_commit_with_mapped_credit`, opt-in `SwiftExecutionShape`
-  builders and `SwiftContextPlan::for_append_only_cow_shape`, and `bonsai-chat`
+  `private_job_commit_with_mapped_credit`, opt-in `BonsaiExecutionShape`
+  builders and `BonsaiContextPlan::for_append_only_cow_shape`, and `bonsai-chat`
   adds `window/context_capacity.rs` footprint diagnostics. Promoting default
   planner admission (moving evictable mapped weights out of private Job commit
   or omitting CPU `blk.0..=26` spans in live builds) remains gated behind
@@ -657,9 +657,9 @@ reservation](https://learn.microsoft.com/en-us/windows/win32/procthread/thread-s
 is not committed/resident memory. PE headers and actual stack depth determine whether
 stack settings represent a material allocation bound.
 
-The [pinned Rust runtime's atomic checkpoint restore](native-rust-engine.md#swift-cpu-supported-subset)
+The [pinned Rust runtime's atomic checkpoint restore](native-rust-engine.md#bonsai-cpu-supported-subset)
 stages fallible KV copies and reuses live recurrent/convolution storage, avoiding
-149.625 MiB of transient Swift payload. This is neither measured peak RAM nor a
+149.625 MiB of transient Bonsai payload. This is neither measured peak RAM nor a
 steady-state saving.
 
 ## Approximation boundary

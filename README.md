@@ -1,7 +1,7 @@
 # Snapdragon Bonsai Runner
 
-*(Formerly **Swift Bonsai 2 Runner**; some internal paths, package names and
-legacy documentation still use the earlier name.)*
+*(Formerly **Swift Bonsai 2 Runner**; historical archives and pinned replay locks
+retain the earlier name.)*
 
 A local creative-writing, brainstorming and chat app for Windows ARM64 laptops
 with Snapdragon X Elite (X1) or Snapdragon X2 Elite Extreme (X2) processors. It

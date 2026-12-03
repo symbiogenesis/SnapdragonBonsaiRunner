@@ -1,9 +1,9 @@
-# Weight-space programming: Swift applicability
+# Weight-space programming: Bonsai applicability
 
 Weight corrections and adapter compression are conditional research, not active
-Swift features. Behavioral corrections start with complete-answer diagnosis and
+Bonsai features. Behavioral corrections start with complete-answer diagnosis and
 ordinary prompt/template/sampler controls. Adapter compression instead starts
-with an explicit fidelity and storage objective. Neither a beneficial Swift
+with an explicit fidelity and storage objective. Neither a beneficial Bonsai
 behavioral correction nor a matching reasoning-loop defect is established.
 [PLAN.md](../PLAN.md) owns outstanding work; [inference defaults](inference-defaults.md)
 define the selected model, adapter, Thinking and completion limits.
@@ -17,7 +17,7 @@ also finds a constant residual steering baseline useful, with a narrow strength
 window. [Beaker's experiments](https://www.withbeaker.ai/blog/weight-space-programming)
 show why ordinary token/output controls belong in the comparison and why shorter
 answers alone cannot count as improved reasoning. These reports concern other
-models and settings; directions, layers and strengths cannot transfer to Swift.
+models and settings; directions, layers and strengths cannot transfer to Bonsai.
 While `OpenAI 380` ([T16](research-register.md#t16-recurrent-state-capacity-dimension-reduction-paging-and-lp-and-packing-limits),
 [open math conjectures](open-math-conjectures.md#offline-pure-rust-weight-space-optimization-and-npu-arena-packing))
 proves linear and convex-quadratic programming are strongly polynomial in exact
@@ -25,7 +25,7 @@ arithmetic, practical pure-Rust offline fitting (`weight-patch` PDHG and `DR-W1`
 closed-form Tikhonov ridge) remains faster and simpler on dense `17,408`-wide
 floating-point matrices.
 
-Swift defaults to Thinking off, a 4,096-token completion cap and memory-selected
+Bonsai defaults to Thinking off, a 4,096-token completion cap and memory-selected
 context. It does not reproduce the cited long-reasoning workloads. A changed
 answer or repeated token alone does not diagnose a correctable defect.
 
@@ -155,10 +155,10 @@ requiring intentionally different states to match original state bits.
 Reduced operation counts, unloaded base weights and smaller KV state are separate
 mechanisms and need separate latency/memory attribution.
 The existing FFN-down adapter consumes post-gated hidden activations, so retaining
-that input computation does not implement whole-FFN skipping. Swift's current
+that input computation does not implement whole-FFN skipping. Bonsai's current
 graph is dense; expert-routing experiments require a compatible MoE artifact,
 not merely a changed router policy in the existing model. These are research
-hypotheses, not established Swift benefits or implemented runtime modes.
+hypotheses, not established Bonsai benefits or implemented runtime modes.
 
 ### W1 accuracy, latency and memory gates
 
@@ -326,7 +326,7 @@ offers a more plausible capacity tradeoff than replacing an entire nonlinear
 branch with a low-rank linear map. The related
 [literature review](research-register.md#small-edits-around-cheaper-execution)
 supports the mechanism and its controls; it establishes neither a measured
-Swift bottleneck nor improved Swift capability. Capacity screening precedes
+Bonsai bottleneck nor improved Bonsai capability. Capacity screening precedes
 selective loading and serving kernels.
 
 At one selected site, capture the original, unfolded normalized input
@@ -383,7 +383,7 @@ remain provisional until a complete token succeeds; discard them on failure.
 
 ### Source-derived opportunity
 
-Swift has 64 FFNs, each with packed gate/up/down matrices of shape
+Bonsai has 64 FFNs, each with packed gate/up/down matrices of shape
 5,120 by 17,408. The following original-PQ2 counts exclude norms, adapters,
 scratch and state:
 
@@ -487,7 +487,7 @@ ridge sweeps are a matrix and remain owner-operated CI work.
 
 ### Structured geometry and the long-prefill alternative
 
-For structured FFN omission, Swift's folded down-projection Hadamard basis rules
+For structured FFN omission, Bonsai's folded down-projection Hadamard basis rules
 out arbitrary original-neuron slicing. Complete contiguous 1,024-coordinate
 groups respect the current independent transform blocks. A native compact
 profile (W8.2) needs gate/up row omission, original-stride down columns, and
@@ -503,7 +503,7 @@ distinct numerical profile even when each group's algebra is preserved.
 
 [TokenGate](https://arxiv.org/abs/2610.26754v1) is a separate long-prefill
 candidate, including a Qwen3.5 hybrid experiment. It combines learned prompt
-retention with attention Q/V LoRA. Do not transfer its GPU speedups to Swift.
+retention with attention Q/V LoRA. Do not transfer its GPU speedups to Bonsai.
 Pre-gate recurrent summaries, retained positions, attention bias and post-gate
 history need new native state/cache identities; deleting KV rows alone is
 insufficient. Select it only when measured long-prefill cost justifies its
@@ -550,7 +550,7 @@ Keep this result separate from the absolute latency/RAM gates: spending every
 saved millisecond does not demonstrate faster answers. Prompt/sampler controls
 remain necessary; shorter answers or repaired termination alone cannot count
 as better reasoning.
-Nothing in the November literature establishes this three-way result for Swift.
+Nothing in the November literature establishes this three-way result for Bonsai.
 
 ## Existing implementation and delivery limits
 
@@ -652,7 +652,7 @@ multi-rank RL, `*-mtp` speculative decoding, accelerator offload, and future bas
 Start with a reproducible complete-answer failure and freeze its ordinary
 controls before collecting activations. Compare a fitted patch with a constant
 steering baseline at the same site. Do not transfer the cited Qwen model's
-directions, layers or strengths to Swift. Capture on a dedicated experimental
+directions, layers or strengths to Bonsai. Capture on a dedicated experimental
 CPU path does not qualify the application's fused, batched or accelerator paths.
 
 ### Released service
@@ -707,7 +707,7 @@ counts and single ordered pairs establish neither stable throughput nor broad
 quality/daily-use memory. Existing lossless allocation work is separate and must
 not be credited again as a weight-edit result.
 
-Keep Swift packed: approximately 27 billion FP16 weights alone need about 54 GB,
+Keep Bonsai packed: approximately 27 billion FP16 weights alone need about 54 GB,
 before state, scratch and Windows. Sparse vectors avoid whole-model expansion
 but still charge capture, scratch and device copies. Follow the
 [owner-device budget and power rules](../AGENTS.md#owner-device-execution-budgets)

@@ -233,13 +233,13 @@ family names alone establish no kernel or backend readiness.
 
 | Target | Candidates | Required independent evidence |
 | --- | --- | --- |
-| X1: Snapdragon X Elite, initially X1E-78-100 / Adreno X1-85 / Hexagon v73 | Packed scalar/NEON CPU, Vulkan, viable packed Hexagon regions | Windows ISA/driver, signed NPU access, mapping costs, exact Swift graph/state and device results |
+| X1: Snapdragon X Elite, initially X1E-78-100 / Adreno X1-85 / Hexagon v73 | Packed scalar/NEON CPU, Vulkan, viable packed Hexagon regions | Windows ISA/driver, signed NPU access, mapping costs, exact Bonsai graph/state and device results |
 | X2: Snapdragon X2 Elite Extreme / Adreno X2-90 / Hexagon v81 | Packed CPU/Vulkan, batched HMX prefill, packed HVX decode | Actual SKU/capabilities, signed package, extended DMA and separate phase/sustained results |
 | Target family with unknown exact SKU or invalidated/unavailable accelerator | Reviewed compatible CPU fallback | Native ARM64, baseline ISA, verified artifacts and ordinary memory/context admission; otherwise refuse execution |
 
 Family rules cover only independently qualified SKU/capability/driver classes. The
 [X2E-94-100/X2E-96-100 product brief][x2-specs] advertises up to 228 GB/s system bandwidth and 80
-INT8 TOPS; neither predicts Swift throughput or exclusive bandwidth, and other SKUs differ.
+INT8 TOPS; neither predicts Bonsai throughput or exclusive bandwidth, and other SKUs differ.
 
 [DMA64][dma64] permits v81+ buffers beyond the older 32-bit mapping window only with the actual
 supported Windows runtime/driver/DMA path; X1 mapping/tiling remains separate. Address windows are

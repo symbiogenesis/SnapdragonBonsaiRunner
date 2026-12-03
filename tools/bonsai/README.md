@@ -1322,7 +1322,7 @@ case-aliased object names before map construction, trailing data and non-object
 roots. The fixed native ABI uses ASCII object names; non-ASCII aliases are also
 rejected. Exact integers and booleans cannot be replaced with strings, floats or
 each other. Successful mapping never implies compute, and verified computation
-never implies session teardown, Swift qualification or profile admission.
+never implies session teardown, Bonsai qualification or profile admission.
 
 Rust owns OS signature observation, immutable file guards and owned worker
 lifecycles through `hexagon-tools`. Hexagon hosted controls run native policy,
@@ -1409,7 +1409,7 @@ exit, and records only fixed entered-stage markers. Windows verifies the observe
 DriverStore signer's trust and publisher.
 Same-run artifact provenance remains the caller's responsibility. These fixed
 device probes change no OS trust, install no driver and load no model; their
-results do not qualify Swift inference.
+results do not qualify Bonsai inference.
 All setup/intake/execution/cleanup shares the owner's five-minute total budget.
 Offline `hexagon-policy` plans and evidence validators remain available.
 The separate [`model-device` operation](../hexagon/model-probe.md) runs the bounded

@@ -12,8 +12,8 @@ owns remaining work.
 
 The safe codec API is `kv_quant::Quantizer::{new, scalar}`. Graph construction
 selects `graph::KvCachePolicy::{F16, Rotated4, Rotated4FittedValues, Rotated4Keys3Values}` explicitly;
-generic graph constructors retain FP16 reference behavior. Normal Swift-session
-loaders, raw CLI generation with verified Swift weights and the private Swift
+generic graph constructors retain FP16 reference behavior. Normal `SwiftSession`
+loaders, raw CLI generation with verified Bonsai weights and the private Prism
 service default to `rsq4`; other raw CLI models retain FP16.
 The raw generation CLI accepts
 `--kv-cache f16|rsq4|rsq4vf|rsq4k3v` and records the policy and current graph identity in
@@ -46,7 +46,7 @@ checks and the complete packet below for each selected profile.
 
 ## Scope and algorithm
 
-Swift has 16 full-attention layers with four 256-channel KV heads per layer.
+Bonsai has 16 full-attention layers with four 256-channel KV heads per layer.
 Compression applies to those keys and values. Its 48 Gated DeltaNet/convolution
 layers retain their existing FP32 state; model weights, adapters, sampler and
 output reservations are separate identities and costs.
@@ -55,7 +55,7 @@ The native Rust candidate combines inspectable algorithmic ideas:
 
 | Source | Selected idea | Transfer boundary |
 | --- | --- | --- |
-| [TurboQuant paper](https://arxiv.org/abs/2504.19874) | Deterministic orthogonal rotation followed by symmetric Lloyd-Max scalar codebooks | Published distortion and downstream scores do not prove Swift quality or identical text. |
+| [TurboQuant paper](https://arxiv.org/abs/2504.19874) | Deterministic orthogonal rotation followed by symmetric Lloyd-Max scalar codebooks | Published distortion and downstream scores do not prove Bonsai quality or identical text. |
 | [Qdrant engineering](https://qdrant.tech/articles/turboquant-quantization/) | CPU SIMD consumption, explicit normalization and real storage accounting | Embedding search is not KV softmax/value attention; the complete internal crate includes C helpers. |
 | [turbovec](https://github.com/RyanCodrai/turbovec) | Packed-code scoring and ARM NEON kernels | A search index does not supply causal attention, weighted values or hybrid-state rollback. |
 | [Standalone Rust KV implementation](https://github.com/SaschaOnTour/turboquant) | Small codec/cache interfaces and explicit compression modes | Its QJL-based modes have reported quality problems; its CUDA/mistral.rs path supplies no Snapdragon qualification. |
@@ -98,7 +98,7 @@ For future hybrid-architecture capacity extensions beyond uniform K4/V4:
   (`arXiv:2610.20641`): separate long-CoT online-SVD and trained pause-token KV approximations.
 - **[2026 complexity & dimension-reduction bounds](open-math-conjectures.md#kv-compression-dimension-reduction-online-paging-and-space-time) (`T14`, `T16`):**
   `OpenAI 094`/`098` (exact `Theta(n^2)` vs. distorted `n^o(1)` `L_p` reduction) and
-  `OpenAI 140` (`A d^2` recurrent state floor) formalize Swift's separation between lossless
+  `OpenAI 140` (`A d^2` recurrent state floor) formalize Bonsai's separation between lossless
   FP16 KV / protected FP32 GDN state and approximate rotated `rsq4`/`rsq4k3v` KV, while
   asymptotic sub-`n log n` abelian transforms (`OpenAI 130/379`) leave the pinned
   256-channel WHT butterfly contract unchanged.
@@ -123,8 +123,8 @@ unchanged. Future states can diverge through changed values.
 
 The guard precedes the rounded inverse transform and guarantees neither lower
 original-space/attention error nor better answers. In `bonsai-cpu-policy::context`,
-`SwiftKvCacheFormat::Rotated4FittedValues` (`16,896` bytes/token) integrates into
-`SwiftExecutionShape` / `SwiftMemoryBreakdown` alongside `Rsq4`, `Rsq4K3v` and `F16`
+`BonsaiKvCacheFormat::Rotated4FittedValues` (`16,896` bytes/token) integrates into
+`BonsaiExecutionShape` / `BonsaiMemoryBreakdown` alongside `Rsq4`, `Rsq4K3v` and `F16`
 without relaxing conservative admission. Native encoding cost,
 complete-request cost and held-out model quality remain pending under K1.
 The candidate keeps the ordinary graph state ceiling. Runner's trusted launch

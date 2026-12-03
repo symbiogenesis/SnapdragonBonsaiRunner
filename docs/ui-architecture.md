@@ -70,7 +70,7 @@ Retry observes memory again; the UI uses broker-reported capacity for guidance.
 These development defaults do not establish model, device or promotion acceptance.
 
 The launcher checks/builds presentation and the headless broker image before
-opening the window. The UI warms the Markdown parser before starting Swift or
+opening the window. The UI warms the Markdown parser before starting Bonsai or
 speech preparation, without waiting for a response to request formatting.
 Drafting and browsing remain available during its asynchronous handshake.
 The first formatted viewport or terminal parser failure releases model setup;
@@ -78,7 +78,7 @@ offscreen responses do not delay it. Failure leaves source visible without a
 parser retry. An owned preparation worker then
 verifies/provisions the selected pinned Rust runtime and hands off text chat.
 Speech artifact preparation, companion builds and fresh speech credentials continue separately
-while Swift loads and serves text chat. A speech preparation failure leaves text
+while Bonsai loads and serves text chat. A speech preparation failure leaves text
 chat and its drafts/history intact; closing cancels both owned stages.
 Verified package launches use a typed preparation response when the launcher
 advertises it and the UI selects it. Mixed-version launches continue to accept
@@ -86,7 +86,7 @@ the established argument response. Both responses use the same native runtime,
 path and service admission before the UI starts work.
 Each preparation process receives one ten-second cleanup allowance. A failed
 explicit cleanup cannot restart that wait when its process owner is dropped.
-When a failed start or stop leaves preparation-process exit unconfirmed, Swift
+When a failed start or stop leaves preparation-process exit unconfirmed, Bonsai
 retains the stage request and requires a fresh app launch before retrying that
 setup. Unconfirmed speech setup cleanup leaves text chat available while
 blocking application replacement, including a deferred update on close.
@@ -226,7 +226,7 @@ immediate installation, while **Cancel** leaves the app running without authoriz
 installation. Confirmation never opens automatically after a background check or
 download. Later dismisses the nudge for that verified release during the session
 and defers installation until normal close. Downloads do not depend on acceptance.
-Immediate installation closes and reopens Swift; closing with a deferred verified
+Immediate installation closes and reopens Bonsai; closing with a deferred verified
 portable update replaces the executable and leaves the app closed. Closing during
 an unfinished download exits normally.
 
@@ -426,7 +426,7 @@ validated mono PCM16 WAV payloads and opens no devices; callers retain their own
 sample-rate, duration and error policies.
 
 Qwen3-ASR 1.7B and the Rust TTS engine use CPU. TTS does not load GGML backend
-DLLs or dispatch the experimental Hexagon helper. Swift's resident `native-q2`
+DLLs or dispatch the experimental Hexagon helper. Bonsai's resident `native-q2`
 acceleration remains separate. The [ASR contract](../src/speech-asr/README.md)
 and [TTS contract](../src/speech-tts/README.md) record pending parity, audio-quality
 and resource gates. Containment and resource admission still apply.
@@ -459,7 +459,7 @@ upload or inference precedes finalized-WAV validation.
 The composer's `+` button (`Add attachment`) opens the native `Attachment options`
 popup with `Audio files`, `Text files` and `Images and Videos`. `Audio files` is
 disabled with a spinner and `Loading ASR…` until Qwen3-ASR is ready (or
-`ASR unavailable` when disabled or unconfigured). While Swift is loading or
+`ASR unavailable` when disabled or unconfigured). While Bonsai is loading or
 responding, `Text files` and `Images and Videos` remain enabled and attach files
 strictly to the active draft without auto-sending on import completion or model
 readiness.

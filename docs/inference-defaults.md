@@ -27,7 +27,7 @@ acceptance remain pending.
 | Attention / recurrent state | K4/V4 (`rsq4`) with F32 recurrent/convolution state | Measured quality and memory qualification remain pending. FP16 remains available for explicit recovery. |
 | Context handling | Exact rendered token count; reject overflow | Preserve supplied history rather than silently shifting or truncating it |
 | RoPE | Model metadata, no override | Context extension can change short-context behavior |
-| Prompt tiles, cache reuse & speculation | The desktop launcher uses 16-token tiles, `wy-f32` and `prompt-end-and-latest` with suffix speculation disabled | Direct broker launches select tiles and reuse explicitly. Explicit suffix speculation suppresses optional `mmproj`. The [runtime contract](native-rust-engine.md#swift-cpu-supported-subset) describes resource and qualification requirements. |
+| Prompt tiles, cache reuse & speculation | The desktop launcher uses 16-token tiles, `wy-f32` and `prompt-end-and-latest` with suffix speculation disabled | Direct broker launches select tiles and reuse explicitly. Explicit suffix speculation suppresses optional `mmproj`. The [runtime contract](native-rust-engine.md#bonsai-cpu-supported-subset) describes resource and qualification requirements. |
 
 The separate Qwen reference checks and server plan pass sampler/reasoning
 arguments explicitly. The reference completion renderer's single-turn check uses
@@ -94,7 +94,7 @@ without external feedback can hurt; neither supports mandatory expert personas/r
 Supply relevant references, audience, voice and constraints; request useful revisions.
 
 [KIVI](https://arxiv.org/abs/2402.02750) validates a specific asymmetric cache method on tested
-models, not arbitrary Q4/Q8 Swift caches. The owner selects the native
+models, not arbitrary Q4/Q8 Bonsai caches. The owner selects the native
 [TurboQuant-inspired K4/V4 default](quantized-kv.md) for development without
 claiming completed quality or device qualification. FP16 (512 MiB at 8K) remains
 the explicit comparison/recovery option.
