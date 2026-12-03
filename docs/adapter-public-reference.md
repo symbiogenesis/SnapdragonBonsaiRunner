@@ -54,9 +54,9 @@ fixtures. The `run_reconstruction` dispatch input selected the full
 public-input attempt. A fresh attempt needs a reviewed hosted producer bound
 to the source, inputs and execution lane listed here. The reconstruction
 command enforces its lane and a single absolute 40-minute deadline between
-bounded operations. It reads weights as data and leaves them in external
-runner-temp storage, excluded from uploads. It writes only the selected
-evidence and intermediate data needed for the comparison.
+bounded operations. It reads weights as data and leaves them in an external
+runner-temp data directory. The selected evidence goes in a separate,
+non-overlapping runner-temp directory so uploads exclude weights and scratch.
 
 Retained evidence includes exact source/input identities, compiler and native
 policy/helper source/executable identities, the declared normalization/reduction,

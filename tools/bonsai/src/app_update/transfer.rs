@@ -46,9 +46,10 @@ fn write_exclusive_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut file = options.open(&temporary)?;
     let temporary = TemporaryBody(temporary);
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Windows cannot delete the temporary sibling while this handle is open.
     drop(file);
+    written?;
     external(path).map_err(std::io::Error::other)?;
     // Publish complete, durable bytes without replacing an existing handoff or
     // receipt. A short write must never leave a corrupt final cache identity.

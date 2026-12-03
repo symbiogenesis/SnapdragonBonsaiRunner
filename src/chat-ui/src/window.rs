@@ -1125,7 +1125,7 @@ impl State {
             ));
             return;
         }
-        let text = self.input.trim().to_owned();
+        let text = std::mem::take(&mut self.input);
         let attachments = self.take_draft_attachments();
         let id = self.next_queued_message;
         self.next_queued_message = self.next_queued_message.wrapping_add(1);
@@ -1136,7 +1136,6 @@ impl State {
             attachments,
         });
         self.attachment_notice = None;
-        self.input.clear();
         self.input_revision = self.input_revision.wrapping_add(1);
         self.place_composer_cursor(0);
         self.touch_conversation(self.active_conversation);
@@ -1380,9 +1379,9 @@ impl State {
         if self.update_confirmation_visible() {
             return;
         }
-        // The transcript viewer and lightbox own Escape and background shortcuts,
-        // even on their first frame. Closing them must not cancel or stop a request.
-        if self.show_audio_transcript || self.alerts.details.is_some() {
+        // These dialogs handle Escape in their own drawing code, before any
+        // global cancellation, including on their first frame.
+        if self.show_audio_transcript || self.alerts.details.is_some() || self.help.is_some() {
             return;
         }
         if self.image_export.is_some() && plain_key_pressed(ctx, egui::Key::Escape) {
@@ -1450,6 +1449,7 @@ impl State {
             || self.show_audio_transcript
             || self.lightbox.is_some()
             || self.alerts.details.is_some()
+            || self.help.is_some()
             || self.branch_comparison.is_some()
     }
 
@@ -1460,7 +1460,6 @@ impl State {
     pub(super) fn has_blocking_overlay(&self, ctx: &egui::Context) -> bool {
         self.has_dialog_or_popup(ctx)
             || self.update_confirmation_visible()
-            || self.help.is_some()
             || (self.sidebar_open && ctx.content_rect().width() < navigation::DOCK_THRESHOLD)
     }
 
@@ -3569,6 +3568,7 @@ impl State {
         self.audio_transcript_dialog(&ctx);
         if let Some((title, message)) = self.help {
             let mut open = true;
+            let mut close = false;
             let width = (ctx.content_rect().width() - 80.0).clamp(240.0, 480.0);
             egui::Window::new(title)
                 .open(&mut open)
@@ -3595,16 +3595,18 @@ impl State {
                         egui::vec2(ui.available_width(), 36.0),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            if ui.add(controls::action_button("Close")).clicked() {
-                                self.help = None;
-                                self.speech_notice = false;
-                            }
+                            close = ui.add(controls::action_button("Close")).clicked();
                         },
                     );
                 });
-            if !open {
+            if !open
+                || close
+                || ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
                 self.help = None;
                 self.speech_notice = false;
+                ctx.request_repaint();
             }
         }
         if let Some(lightbox_action) = self.lightbox.as_mut().and_then(|lightbox| {

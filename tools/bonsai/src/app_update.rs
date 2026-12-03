@@ -588,8 +588,16 @@ fn startup_handoff(handoff: &Path) -> crate::Result<Value> {
         return Err("Updates require the current native launcher's startup handoff.".into());
     }
     let startup = handoff.with_extension("").with_extension("json");
-    serde_json::from_slice(&transfer::read_bounded(&startup, MAX_METADATA)?)
-        .map_err(|error| error.to_string())
+    read_handoff(&startup, MAX_METADATA)
+}
+
+fn read_handoff(path: &Path, maximum: u64) -> crate::Result<Value> {
+    let bytes = transfer::read_bounded(path, maximum)?;
+    let value = crate::strict_json::decode(&bytes).map_err(|error| error.to_string())?;
+    if !value.is_object() {
+        return Err("Update handoff must be a JSON object.".into());
+    }
+    Ok(value)
 }
 
 fn verified_release(candidate: &Candidate, working: &Path) -> crate::Result<policy::Installer> {
@@ -1007,13 +1015,11 @@ pub fn run(value: Value) -> crate::Result<Value> {
 }
 
 pub(crate) fn apply_after_exit(handoff: &Path) -> crate::Result<Value> {
-    external(handoff)?;
-    let bytes = transfer::read_bounded(handoff, 8192)?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let value = read_handoff(handoff, 8192)?;
     if value["distribution"] == "portable-executable" {
         return apply_portable_after_exit(handoff, value);
     }
-    let request: Handoff = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let request: Handoff = serde_json::from_value(value).map_err(|error| error.to_string())?;
     if request.schema_version != 1 {
         return Err("Unsupported update handoff schema.".into());
     }

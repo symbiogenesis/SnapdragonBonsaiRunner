@@ -720,6 +720,28 @@ fn qualification_file_score_binds_original_evidence_and_review_bytes()
             fs::write(path, original)?;
         }
 
+        for (path, pin, original) in [
+            (&evidence_path, "evidenceSha256", evidence.as_slice()),
+            (&review_path, "reviewSha256", review.as_slice()),
+        ] {
+            let object_start = original
+                .iter()
+                .position(|&byte| byte == b'{')
+                .ok_or("Expected an object in the retained fixture.")?;
+            let (prefix, suffix) = original.split_at(object_start + 1);
+            let mut ambiguous = prefix.to_vec();
+            ambiguous.extend_from_slice(br#""contract\u0053ha256":"conflicting","#);
+            ambiguous.extend_from_slice(suffix);
+            fs::write(path, &ambiguous)?;
+            let mut matching_request = request.clone();
+            matching_request[pin] = json!(hex::encode(Sha256::digest(&ambiguous)));
+            let rejected = run(&matching_request.to_string())?;
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+            assert!(String::from_utf8(rejected.stderr)?.contains("Invalid JSON command request"));
+            fs::write(path, original)?;
+        }
+
         let ambiguous = format!(
             r#"{{"evidenceSha256":"other",{}"#,
             &request.to_string()[1..]

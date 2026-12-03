@@ -1420,12 +1420,19 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
     ref_run(
         &json!({ "operation": "public-directories", "data": data, "evidence": evidence, "temporary": temporary }),
     )?;
+    ref_run(
+        &json!({ "operation": "public-directories", "data": data, "evidence": data.with_file_name("data-evidence"), "temporary": temporary }),
+    )?;
     assert!(!temporary.join("new").exists());
     for (d, e) in [
         (PathBuf::from("relative"), evidence.clone()),
         (outside.join("data"), evidence.clone()),
         (temporary.join("../escaped"), evidence.clone()),
         (data.clone(), data.clone()),
+        (temporary.clone(), evidence.clone()),
+        (data.clone(), temporary.clone()),
+        (evidence.join("data"), evidence.clone()),
+        (data.clone(), data.join("intermediates/./evidence")),
     ] {
         assert!(
             ref_run(&json!({ "operation": "public-directories", "data": d, "evidence": e, "temporary": temporary })).is_err()
@@ -1436,6 +1443,9 @@ fn public_pack_metrics_config_transfer_directory_hosted_and_sealed_source() -> R
         let upper = PathBuf::from(data.to_string_lossy().to_uppercase());
         assert!(
             ref_run(&json!({ "operation": "public-directories", "data": data, "evidence": upper, "temporary": temporary })).is_err()
+        );
+        assert!(
+            ref_run(&json!({ "operation": "public-directories", "data": data, "evidence": upper.join("evidence"), "temporary": temporary })).is_err()
         );
     }
     let file = temporary.join("file");

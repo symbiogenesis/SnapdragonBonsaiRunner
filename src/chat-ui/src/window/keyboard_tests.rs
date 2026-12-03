@@ -199,6 +199,29 @@ fn conversation_dialogs_keep_background_find_and_composer_shortcuts_inert() {
 }
 
 #[test]
+fn audio_setup_help_owns_shortcuts_before_its_first_frame_and_closes_on_escape() {
+    let mut chat = harness();
+    let owner = chat.state().app.active_conversation;
+    let app = &mut chat.state_mut().app;
+    app.model = ModelLifecycle::Generating;
+    app.help = Some(("Audio file setup", "Check the speech service."));
+
+    chat.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::N);
+    chat.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
+    chat.run();
+    assert_eq!(chat.state().app.active_conversation, owner);
+    assert!(!chat.state().app.transcript.find_open());
+    assert!(chat.query_by_label("Check the speech service.").is_some());
+
+    chat.key_press(egui::Key::Escape);
+    chat.run();
+    assert!(chat.state().app.help.is_none());
+    assert!(chat.state().app.model.is_generating());
+    assert_eq!(chat.state().app.input, "Preserve this draft");
+    assert!(chat.state().commands.try_recv().is_err());
+}
+
+#[test]
 fn find_escape_cancels_a_voice_message_before_queued_recognition_can_send() {
     let mut chat = harness();
     open_find(&mut chat);
