@@ -270,15 +270,30 @@ fn solve_cholesky(chol: &[f64], rhs: &mut [f64], dim: usize) {
     }
 }
 
+fn masked_dot(row: &[f32], values: &[f64], support_mask: Option<&[bool]>) -> f64 {
+    row.iter()
+        .zip(values)
+        .enumerate()
+        .filter(|(j, _)| support_mask.is_none_or(|mask| mask[*j]))
+        .map(|(_, (&left, &right))| f64::from(left) * right)
+        .sum()
+}
+
 /// Projects `values` onto the null space of nonzero preserve rows `H_P` via
 /// `v <- v - H_P^T (H_P H_P^T + ridge * I)^{-1} (H_P v)`.
 pub(crate) fn project_preserve_null_space(
     rows: &[Row<'_>],
     values: &mut [f64],
+    support_mask: Option<&[bool]>,
     ridge: f64,
 ) -> Result<NullSpaceDiagnostics, String> {
     if !ridge.is_finite() || ridge < 0.0 {
         return Err("AlphaEdit nullSpacePreserveRidge must be finite and nonnegative.".into());
+    }
+    if let Some(mask) = support_mask
+        && mask.len() != values.len()
+    {
+        return Err("AlphaEdit supportMask width must match values width.".into());
     }
     let preserve_rows: Vec<&[f32]> = rows
         .iter()
@@ -295,13 +310,17 @@ pub(crate) fn project_preserve_null_space(
     }
     let max_preserve_dot_before = preserve_rows
         .iter()
-        .map(|row| dot(row, values).abs())
+        .map(|row| masked_dot(row, values, support_mask).abs())
         .fold(0.0, f64::max);
 
     let active_preserve: Vec<&[f32]> = preserve_rows
         .iter()
         .copied()
-        .filter(|row| row.iter().any(|&v| v != 0.0))
+        .filter(|row| {
+            row.iter()
+                .enumerate()
+                .any(|(j, &v)| support_mask.is_none_or(|mask| mask[j]) && v != 0.0)
+        })
         .collect();
     if active_preserve.is_empty() {
         return Ok(NullSpaceDiagnostics {
@@ -319,7 +338,9 @@ pub(crate) fn project_preserve_null_space(
             let entry: f64 = active_preserve[i]
                 .iter()
                 .zip(active_preserve[j])
-                .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                .enumerate()
+                .filter(|(idx, _)| support_mask.is_none_or(|mask| mask[*idx]))
+                .map(|(_, (&a, &b))| f64::from(a) * f64::from(b))
                 .sum();
             if !entry.is_finite() {
                 return Err("Nonfinite entry in AlphaEdit preserve Gram matrix.".into());
@@ -331,14 +352,20 @@ pub(crate) fn project_preserve_null_space(
     }
     cholesky_in_place(&mut gram, m_p)?;
 
-    let mut coeffs: Vec<f64> = active_preserve.iter().map(|row| dot(row, values)).collect();
+    let mut coeffs: Vec<f64> = active_preserve
+        .iter()
+        .map(|row| masked_dot(row, values, support_mask))
+        .collect();
     solve_cholesky(&gram, &mut coeffs, m_p);
 
     for (row, &weight) in active_preserve.iter().zip(&coeffs) {
         if !weight.is_finite() {
             return Err("Nonfinite projection weight in AlphaEdit preserve projection.".into());
         }
-        for (dst, &act) in values.iter_mut().zip(*row) {
+        for (j, (dst, &act)) in values.iter_mut().zip(*row).enumerate() {
+            if support_mask.is_some_and(|mask| !mask[j]) {
+                continue;
+            }
             *dst -= weight * f64::from(act);
             if !dst.is_finite() {
                 return Err("Nonfinite coefficient after AlphaEdit preserve projection.".into());
@@ -348,7 +375,7 @@ pub(crate) fn project_preserve_null_space(
 
     let max_preserve_dot_after = preserve_rows
         .iter()
-        .map(|row| dot(row, values).abs())
+        .map(|row| masked_dot(row, values, support_mask).abs())
         .fold(0.0, f64::max);
 
     Ok(NullSpaceDiagnostics {
@@ -606,6 +633,73 @@ fn solve_vanilla_pdhg(
     Ok((values, dual, iterations, status))
 }
 
+fn evaluate_pdlp_candidate<'a>(
+    rows: &[Row<'_>],
+    offsets: Option<&[f64]>,
+    support_mask: Option<&[bool]>,
+    values: &'a [f64],
+    dual: &'a [f64],
+    avg_values: &'a [f64],
+    avg_dual: &'a [f64],
+    epoch_iters: u32,
+    controls: Controls,
+    gradient: &mut [f64],
+) -> Result<(&'a [f64], &'a [f64], Certificate), String> {
+    let cur_factors = exported(values)?;
+    let cur_cert = certificate_with_offsets(
+        rows,
+        offsets,
+        support_mask,
+        &cur_factors,
+        dual,
+        controls,
+        gradient,
+    )?;
+
+    let use_avg = if epoch_iters > 1 {
+        let avg_factors = exported(avg_values)?;
+        let avg_cert = certificate_with_offsets(
+            rows,
+            offsets,
+            support_mask,
+            &avg_factors,
+            avg_dual,
+            controls,
+            gradient,
+        )?;
+        let avg_better = avg_cert.relative_gap < cur_cert.relative_gap
+            || (avg_cert.relative_gap == cur_cert.relative_gap
+                && avg_cert.primal < cur_cert.primal);
+        if avg_better { Some(avg_cert) } else { None }
+    } else {
+        None
+    };
+
+    Ok(match use_avg {
+        Some(avg_cert) => (avg_values, avg_dual, avg_cert),
+        None => (values, dual, cur_cert),
+    })
+}
+
+fn update_best_pdlp_candidate(
+    cand_values: &[f64],
+    cand_dual: &[f64],
+    cand_cert: Certificate,
+    best_values: &mut [f64],
+    best_dual: &mut [f64],
+    best_cert: &mut Option<Certificate>,
+) {
+    let is_new_best = best_cert.as_ref().is_none_or(|prev| {
+        cand_cert.relative_gap < prev.relative_gap
+            || (cand_cert.relative_gap == prev.relative_gap && cand_cert.primal < prev.primal)
+    });
+    if is_new_best {
+        best_values.copy_from_slice(cand_values);
+        best_dual.copy_from_slice(cand_dual);
+        *best_cert = Some(cand_cert);
+    }
+}
+
 struct PdlpState {
     values: Vec<f64>,
     dual: Vec<f64>,
@@ -721,6 +815,7 @@ fn solve_pdlp_preconditioned(
     let mut best_dual = dual.clone();
     let mut best_cert: Option<Certificate> = None;
     let mut iterations = 0_u32;
+    let mut last_checked_iter = 0_u32;
     let mut status = "iteration-limit";
 
     for iteration in 1..=controls.max_iterations {
@@ -775,59 +870,35 @@ fn solve_pdlp_preconditioned(
 
         iterations = iteration;
         if iteration % CHECK_INTERVAL == 0 || iteration == controls.max_iterations {
-            let cur_factors = exported(&values)?;
-            let cur_cert = certificate_with_offsets(
+            last_checked_iter = iteration;
+            let (cand_values, cand_dual, cand_cert) = evaluate_pdlp_candidate(
                 rows,
                 offsets,
                 support_mask,
-                &cur_factors,
+                &values,
                 &dual,
+                &avg_values,
+                &avg_dual,
+                epoch_iters,
                 controls,
                 &mut gradient,
             )?;
-
-            let use_avg = if epoch_iters > 1 {
-                let avg_factors = exported(&avg_values)?;
-                let avg_cert = certificate_with_offsets(
-                    rows,
-                    offsets,
-                    support_mask,
-                    &avg_factors,
-                    &avg_dual,
-                    controls,
-                    &mut gradient,
-                )?;
-                let avg_better = avg_cert.relative_gap < cur_cert.relative_gap
-                    || (avg_cert.relative_gap == cur_cert.relative_gap
-                        && avg_cert.primal < cur_cert.primal);
-                if avg_better { Some(avg_cert) } else { None }
-            } else {
-                None
-            };
-
-            let (cand_values, cand_dual, cand_cert) = match use_avg {
-                Some(avg_cert) => (avg_values.as_slice(), avg_dual.as_slice(), avg_cert),
-                None => (values.as_slice(), dual.as_slice(), cur_cert),
-            };
-
-            let is_new_best = best_cert.as_ref().is_none_or(|prev| {
-                cand_cert.relative_gap < prev.relative_gap
-                    || (cand_cert.relative_gap == prev.relative_gap
-                        && cand_cert.primal < prev.primal)
-            });
-            if is_new_best {
-                best_values.copy_from_slice(cand_values);
-                best_dual.copy_from_slice(cand_dual);
-                best_cert = Some(cand_cert);
-            }
-            let gap = best_cert.as_ref().map_or(f64::INFINITY, |c| c.relative_gap);
-            if gap <= controls.relative_gap_tolerance {
+            let cand_gap = cand_cert.relative_gap;
+            update_best_pdlp_candidate(
+                cand_values,
+                cand_dual,
+                cand_cert,
+                &mut best_values,
+                &mut best_dual,
+                &mut best_cert,
+            );
+            let best_gap = best_cert.as_ref().map_or(f64::INFINITY, |c| c.relative_gap);
+            if best_gap <= controls.relative_gap_tolerance {
                 status = "converged";
                 break;
             }
 
             if iteration < controls.max_iterations {
-                let cand_gap = best_cert.as_ref().map_or(gap, |c| c.relative_gap);
                 let ref_gap = *last_restart_gap.get_or_insert(cand_gap);
                 let sufficient = cand_gap <= 0.25 * ref_gap;
                 let oscillating = epoch_iters >= 2 * CHECK_INTERVAL
@@ -836,6 +907,11 @@ fn solve_pdlp_preconditioned(
                 let periodic = epoch_iters >= 100;
 
                 if sufficient || oscillating || periodic {
+                    let (restart_values, restart_dual, restart_gap) = if cand_gap > best_gap {
+                        (best_values.as_slice(), best_dual.as_slice(), best_gap)
+                    } else {
+                        (cand_values, cand_dual, cand_gap)
+                    };
                     let mut dv_sq = 0.0_f64;
                     for j in 0..width {
                         if support_mask.is_some_and(|mask| !mask[j]) {
@@ -859,8 +935,8 @@ fn solve_pdlp_preconditioned(
                         update_steps(omega, &mut tau, &mut sigma);
                     }
 
-                    let next_v = cand_values.to_vec();
-                    let next_y = cand_dual.to_vec();
+                    let next_v = restart_values.to_vec();
+                    let next_y = restart_dual.to_vec();
                     values.copy_from_slice(&next_v);
                     extrapolated.copy_from_slice(&next_v);
                     dual.copy_from_slice(&next_y);
@@ -869,7 +945,7 @@ fn solve_pdlp_preconditioned(
                     avg_values.copy_from_slice(&next_v);
                     avg_dual.copy_from_slice(&next_y);
                     epoch_iters = 0;
-                    last_restart_gap = Some(cand_gap);
+                    last_restart_gap = Some(restart_gap);
                     prev_check_gap = None;
                     restarts += 1;
                 } else {
@@ -877,6 +953,29 @@ fn solve_pdlp_preconditioned(
                 }
             }
         }
+    }
+
+    if iterations > 0 && iterations != last_checked_iter {
+        let (cand_values, cand_dual, cand_cert) = evaluate_pdlp_candidate(
+            rows,
+            offsets,
+            support_mask,
+            &values,
+            &dual,
+            &avg_values,
+            &avg_dual,
+            epoch_iters,
+            controls,
+            &mut gradient,
+        )?;
+        update_best_pdlp_candidate(
+            cand_values,
+            cand_dual,
+            cand_cert,
+            &mut best_values,
+            &mut best_dual,
+            &mut best_cert,
+        );
     }
 
     let final_cert = match best_cert {
@@ -950,12 +1049,28 @@ pub(crate) fn solve_lp_with_offsets(
     // the requested activation-dependent correction.
     if norm == 0.0 {
         let factors = vec![0.0; width];
-        let mut dual = vec![0.0; rows.len()];
-        dual.iter_mut().zip(rows).for_each(|(value, row)| {
-            if row.target {
-                *value = controls.target_penalty;
-            }
-        });
+        let dual: Vec<f64> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let custom_offset = offsets.map(|vals| vals[index]);
+                if row.target {
+                    let target_offset = custom_offset.unwrap_or(controls.delta);
+                    if target_offset > 0.0 {
+                        controls.target_penalty
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let center = custom_offset.unwrap_or(0.0);
+                    if center.abs() > controls.epsilon {
+                        -center.signum() * controls.preserve_penalty
+                    } else {
+                        0.0
+                    }
+                }
+            })
+            .collect();
         return Ok(Solution {
             certificate: certificate_with_offsets(
                 rows,
@@ -1059,7 +1174,7 @@ pub(crate) fn solve_lp_with_offsets(
     let mut null_space_projected = false;
     let mut null_space_diagnostics = None;
     if let Some(ridge) = controls.null_space_preserve_ridge {
-        let diag = project_preserve_null_space(rows, &mut values, ridge)?;
+        let diag = project_preserve_null_space(rows, &mut values, support_mask, ridge)?;
         null_space_projected = diag.projected;
         null_space_diagnostics = Some(diag);
     }

@@ -330,3 +330,116 @@ fn active_set_polishing_respects_max_iterations_one() -> Result<(), String> {
     assert_eq!(sol.iterations, 1);
     Ok(())
 }
+
+#[test]
+fn support_mask_with_alpha_edit_null_space_has_zero_leakage_and_valid_duality() -> Result<(), String>
+{
+    let rows = [
+        Row {
+            target: true,
+            activation: &[1.0, 1.0, 2.0, 3.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 1.0, 5.0, 7.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 0.0, 4.0, 0.0],
+        },
+    ];
+    let mask = [true, true, false, false];
+    let mut cfg = controls();
+    cfg.lambda = 0.5;
+    cfg.target_penalty = 10.0;
+    cfg.preserve_penalty = 10.0;
+    cfg.epsilon = 0.05;
+    cfg.relative_gap_tolerance = 1e-4;
+    cfg.null_space_preserve_ridge = Some(1e-9);
+
+    let sol = solve_lp_with_offsets(&rows, None, Some(&mask), cfg)?;
+    assert!(sol.null_space_projected);
+    assert_eq!(sol.factors[2], 0.0);
+    assert_eq!(sol.factors[3], 0.0);
+    assert!(
+        sol.certificate.dual <= sol.certificate.primal + 1e-10,
+        "weak duality violated: dual={} > primal={}",
+        sol.certificate.dual,
+        sol.certificate.primal
+    );
+    assert!(sol.certificate.dual_gradient_max <= cfg.lambda);
+    Ok(())
+}
+
+#[test]
+fn pdlp_early_work_limit_before_check_interval_returns_nonzero_progress() -> Result<(), String> {
+    let width = 1_000;
+    let m = 25_000;
+    let mut target_act = vec![0.0_f32; width];
+    target_act[0] = 1.0;
+    let preserve_act = vec![0.0_f32; width];
+    let rows: Vec<Row<'_>> = (0..m)
+        .map(|i| Row {
+            target: i == 0,
+            activation: if i == 0 { &target_act } else { &preserve_act },
+        })
+        .collect();
+    let mut cfg = controls();
+    cfg.lambda = 0.1;
+    cfg.target_penalty = 10.0;
+    cfg.max_iterations = 100;
+    cfg.solver_mode = SolverMode::PdlpPreconditioned;
+
+    let sol = solve(&rows, cfg)?;
+    assert_eq!(sol.status, "work-limit");
+    assert!(
+        sol.iterations > 0 && sol.iterations < 25,
+        "expected early halt before CHECK_INTERVAL=25, got {}",
+        sol.iterations
+    );
+    assert!(
+        sol.factors.iter().any(|&v| v != 0.0),
+        "expected non-zero primal progress on early exit"
+    );
+    Ok(())
+}
+
+#[test]
+fn zero_operator_with_mixed_offsets_satisfies_exact_duality() -> Result<(), String> {
+    let rows = [
+        Row {
+            target: true,
+            activation: &[0.0, 0.0],
+        },
+        Row {
+            target: true,
+            activation: &[0.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 0.0],
+        },
+    ];
+    let offsets = [2.0, -3.0, 1.5, -2.5, 0.1];
+    let mut cfg = controls();
+    cfg.target_penalty = 4.0;
+    cfg.preserve_penalty = 3.0;
+    cfg.epsilon = 0.5;
+
+    let sol = solve_lp_with_offsets(&rows, Some(&offsets), None, cfg)?;
+    assert_eq!(sol.status, "no-op");
+    let expected_primal = 4.0 * 2.0 + 3.0 * (1.5 - 0.5) + 3.0 * (2.5 - 0.5);
+    assert!((sol.certificate.primal - expected_primal).abs() < 1e-10);
+    assert!(sol.certificate.dual <= sol.certificate.primal + 1e-10);
+    assert!((sol.certificate.primal - sol.certificate.dual).abs() < 1e-8);
+    assert!(sol.certificate.relative_gap < 1e-10);
+    Ok(())
+}
