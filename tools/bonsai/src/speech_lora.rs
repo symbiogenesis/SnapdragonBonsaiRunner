@@ -4,22 +4,27 @@
 //! computing exact Frobenius and spectral norm diagnostics and path-free publication receipts.
 
 use std::{
-    collections::BTreeMap,
-    io::Read as _,
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
 };
 
+use bonsai_gguf::{IndexPolicy, IndexValue, MetadataValue, ParsedIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     Result,
-    identity::{Hasher, is_lower_hex},
+    identity::{Hasher, hash_reader_checked, is_lower_hex},
+    lora_diff_audit::jacobi_eigendecomp_f64,
 };
 
 const SCHEMA_VERSION: u32 = 1;
 const ARTIFACT_KIND: &str = "bonsai-speech-lora-v1";
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_GGUF_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+const MAX_GGUF_METADATA_BUDGET: usize = 128 * 1024 * 1024;
 const MAX_RANK: usize = 256;
 const MAX_DENOMINATOR: usize = 1024;
 
@@ -29,6 +34,8 @@ enum Request {
     Inspect(Box<InspectRequest>),
     Build(Box<BuildRequest>),
     Prune(Box<PruneRequest>),
+    InspectGguf(Box<InspectGgufRequest>),
+    DiffExtract(Box<DiffExtractRequest>),
 }
 
 /// Target speech runtime family for a `LoRA` artifact.
@@ -166,6 +173,42 @@ struct PruneRequest {
 
 const fn default_true() -> bool {
     true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InspectGgufRequest {
+    schema_version: u32,
+    gguf_path: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiffExtractRequest {
+    schema_version: u32,
+    target: SpeechTarget,
+    name: String,
+    tuned_gguf_path: PathBuf,
+    base_gguf_path: PathBuf,
+    rank: usize,
+    #[serde(default)]
+    alpha_over_rank: Option<f32>,
+    #[serde(default)]
+    alpha: Option<f32>,
+    #[serde(default = "default_scale")]
+    scale: f32,
+    #[serde(default)]
+    sites: Option<Vec<String>>,
+    #[serde(default)]
+    keep_numerator: Option<usize>,
+    #[serde(default)]
+    keep_denominator: Option<usize>,
+    #[serde(default)]
+    target_sparsity: Option<f64>,
+    #[serde(default)]
+    sparse_a: bool,
+    #[serde(default)]
+    output_path: Option<PathBuf>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> Result<String> {
@@ -1101,18 +1144,938 @@ fn run_prune(request: PruneRequest) -> Result<Value> {
     Ok(receipt)
 }
 
-/// Inspects, builds, or magnitude-prunes a validated TTS or ASR speech `LoRA` JSON artifact.
+/// Inspects, builds, magnitude-prunes, or extracts validated TTS or ASR speech `LoRA` JSON artifacts,
+/// and inspects stock GGUF tensor inventories.
 ///
 /// # Errors
 /// Rejects malformed requests, invalid factor dimensions/rank, nonfinite coefficients,
-/// unsorted/out-of-bounds sparse indices, and unsafe or colliding output paths.
+/// unsorted/out-of-bounds sparse indices, unsupported GGUF tensor formats, and unsafe or colliding output paths.
 pub fn run(request: Value) -> Result<Value> {
     let parsed: Request = serde_json::from_value(request).map_err(|err| err.to_string())?;
     match parsed {
         Request::Inspect(req) => run_inspect(*req),
         Request::Build(req) => run_build(*req),
         Request::Prune(req) => run_prune(*req),
+        Request::InspectGguf(req) => run_inspect_gguf(*req),
+        Request::DiffExtract(req) => run_diff_extract(*req),
     }
+}
+
+const fn ggml_type_name(type_id: u32) -> &'static str {
+    match type_id {
+        0 => "F32",
+        1 => "F16",
+        2 => "Q4_0",
+        3 => "Q4_1",
+        6 => "Q5_0",
+        7 => "Q5_1",
+        8 => "Q8_0",
+        9 => "Q8_1",
+        10 => "Q2_K",
+        11 => "Q3_K",
+        12 => "Q4_K",
+        13 => "Q5_K",
+        14 => "Q6_K",
+        15 => "Q8_K",
+        16 => "IQ2_XXS",
+        17 => "IQ2_XS",
+        18 => "IQ3_XXS",
+        19 => "IQ1_S",
+        20 => "IQ4_NL",
+        21 => "IQ3_S",
+        22 => "IQ2_S",
+        23 => "IQ4_XS",
+        24 => "I8",
+        25 => "I16",
+        26 => "I32",
+        27 => "I64",
+        28 => "F64",
+        29 => "IQ1_M",
+        30 => "BF16",
+        _ => "UNKNOWN",
+    }
+}
+
+fn is_talker_lora_eligible(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("talker.blk.") else {
+        return false;
+    };
+    let Some((layer_str, suffix)) = rest.split_once('.') else {
+        return false;
+    };
+    if layer_str.is_empty() || !layer_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(
+        suffix,
+        "attn_q.weight"
+            | "attn_k.weight"
+            | "attn_v.weight"
+            | "attn_output.weight"
+            | "ffn_gate.weight"
+            | "ffn_up.weight"
+            | "ffn_down.weight"
+    )
+}
+
+fn is_asr_lora_eligible(name: &str) -> bool {
+    if name == "dec.token_embd.weight" {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("dec.blocks.") else {
+        return false;
+    };
+    let Some((layer_str, suffix)) = rest.split_once('.') else {
+        return false;
+    };
+    if layer_str.is_empty() || !layer_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    matches!(
+        suffix,
+        "attn.q.weight"
+            | "attn.k.weight"
+            | "attn.v.weight"
+            | "attn.o.weight"
+            | "ffn.gate.weight"
+            | "ffn.up.weight"
+            | "ffn.down.weight"
+    )
+}
+
+const fn stock_gguf_policy() -> IndexPolicy<'static> {
+    IndexPolicy {
+        allow_v2: true,
+        allow_zero_tensors: true,
+        allow_zero_metadata: true,
+        max_file_bytes: MAX_GGUF_BYTES,
+        max_tensors: 131_072,
+        max_metadata: 131_072,
+        metadata_budget: MAX_GGUF_METADATA_BUDGET,
+        max_key_bytes: 65_536,
+        max_string_bytes: 16 * 1024 * 1024,
+        max_array_string_bytes: 16 * 1024 * 1024,
+        max_retained_string_array_bytes: Some(64 * 1024 * 1024),
+        max_array_items: 1_000_000,
+        max_alignment: 1_048_576,
+        allow_positive_i32_alignment: true,
+        reject_nonfinite_floats: false,
+        reject_interior_nul_keys: true,
+        reject_interior_nul_strings: false,
+        kv_overhead_bytes: 0,
+        string_overhead_bytes: 0,
+        tensor_overhead_bytes: 0,
+        charge_string_array_slots: false,
+        charge_skipped_scalar_arrays: false,
+        prism_dialect: false,
+        allowed_tensor_types: None,
+        retain_string_array: |_| false,
+        retain_scalar_array: |_, _| false,
+    }
+}
+
+fn open_gguf_and_index(path: &Path, label: &str) -> Result<(File, u64, ParsedIndex)> {
+    if !path.is_absolute() {
+        return Err(format!("{label} must be expanded and absolute."));
+    }
+    bonsai_artifacts::validate_external_path(path).map_err(|err| err.to_string())?;
+    let mut file = crate::bounded_input::open_sequential_file(path)?;
+    let len = file.metadata().map_err(|err| err.to_string())?.len();
+    if len > MAX_GGUF_BYTES {
+        return Err(format!("{label} exceeds {MAX_GGUF_BYTES} bytes."));
+    }
+    let policy = stock_gguf_policy();
+    let index = bonsai_gguf::read_index(&mut file, len, &policy).map_err(|err| err.to_string())?;
+    Ok((file, len, index))
+}
+
+fn metadata_architecture(index: &ParsedIndex) -> Option<String> {
+    match index.metadata.get("general.architecture") {
+        Some(IndexValue::Metadata(MetadataValue::String(arch))) => Some(arch.clone()),
+        _ => None,
+    }
+}
+
+fn run_inspect_gguf(request: InspectGgufRequest) -> Result<Value> {
+    if request.schema_version != SCHEMA_VERSION {
+        return Err("speech-lora inspect-gguf requires schemaVersion 1.".into());
+    }
+    let (mut file, len, index) = open_gguf_and_index(&request.gguf_path, "ggufPath")?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| err.to_string())?;
+    let (_, sha256) = hash_reader_checked(&mut file, Some(len), None, &mut || Ok(()))?;
+
+    let mut talker_eligible = 0_usize;
+    let mut asr_eligible = 0_usize;
+    let mut tensors = Vec::with_capacity(index.tensors.len());
+    for (name, tensor) in &index.tensors {
+        let is_talker = is_talker_lora_eligible(name);
+        let is_asr = is_asr_lora_eligible(name);
+        if is_talker {
+            talker_eligible += 1;
+        }
+        if is_asr {
+            asr_eligible += 1;
+        }
+        tensors.push(json!({
+            "name": name,
+            "dimensions": tensor.dimensions,
+            "ggmlType": tensor.type_id,
+            "ggmlTypeName": ggml_type_name(tensor.type_id),
+            "byteLength": tensor.bytes,
+            "talkerLoraEligible": is_talker,
+            "asrLoraEligible": is_asr,
+        }));
+    }
+
+    Ok(json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": "bonsai-speech-lora-inspect-gguf",
+        "ggufSha256": sha256,
+        "ggufBytes": len,
+        "architecture": metadata_architecture(&index),
+        "tensorCount": tensors.len(),
+        "talkerLoraEligibleCount": talker_eligible,
+        "asrLoraEligibleCount": asr_eligible,
+        "loraEligibleSiteCount": talker_eligible + asr_eligible,
+        "tensors": tensors,
+        "pathFree": true,
+    }))
+}
+
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = mant;
+        let mut e = 127_u32 - 14_u32;
+        while (m & 0x0400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        m &= 0x03FF;
+        return f32::from_bits(sign | (e << 23) | (m << 13));
+    }
+    if exp == 31 {
+        let nan_payload = if mant == 0 {
+            0
+        } else {
+            (mant << 13) | 0x0040_0000
+        };
+        return f32::from_bits(sign | 0x7F80_0000 | nan_payload);
+    }
+    let e32 = exp + (127 - 15);
+    f32::from_bits(sign | (e32 << 23) | (mant << 13))
+}
+
+fn row_byte_len(type_id: u32, in_dim: usize) -> Result<usize> {
+    match type_id {
+        0 => in_dim
+            .checked_mul(4)
+            .ok_or_else(|| "F32 row byte length overflowed.".into()),
+        1 => in_dim
+            .checked_mul(2)
+            .ok_or_else(|| "F16 row byte length overflowed.".into()),
+        8 => {
+            if !in_dim.is_multiple_of(32) {
+                return Err(format!(
+                    "Q8_0 tensor inDim {in_dim} is not a multiple of 32."
+                ));
+            }
+            (in_dim / 32)
+                .checked_mul(34)
+                .ok_or_else(|| "Q8_0 row byte length overflowed.".into())
+        }
+        _ => Err(format!(
+            "diff-extract supports F32 (0), F16 (1), and Q8_0 (8) tensors (got ggmlType {type_id})."
+        )),
+    }
+}
+
+fn dequantize_row_into(
+    type_id: u32,
+    row_bytes: &[u8],
+    in_dim: usize,
+    dst: &mut [f32],
+    site: &str,
+) -> Result<()> {
+    if dst.len() != in_dim {
+        return Err("Dequantize destination length mismatch.".into());
+    }
+    match type_id {
+        0 => {
+            for (slot, chunk) in dst.iter_mut().zip(row_bytes.chunks_exact(4)) {
+                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !val.is_finite() {
+                    return Err(format!(
+                        "Site '{site}' F32 weight contains nonfinite value."
+                    ));
+                }
+                *slot = val;
+            }
+        }
+        1 => {
+            for (slot, chunk) in dst.iter_mut().zip(row_bytes.chunks_exact(2)) {
+                let val = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+                if !val.is_finite() {
+                    return Err(format!(
+                        "Site '{site}' F16 weight contains nonfinite value."
+                    ));
+                }
+                *slot = val;
+            }
+        }
+        8 => {
+            for (blk_idx, block) in row_bytes.chunks_exact(34).enumerate() {
+                let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+                if !scale.is_finite() {
+                    return Err(format!(
+                        "Site '{site}' Q8_0 block {blk_idx} scale is nonfinite."
+                    ));
+                }
+                let out_blk = &mut dst[blk_idx * 32..(blk_idx + 1) * 32];
+                for (slot, &raw_q) in out_blk.iter_mut().zip(&block[2..34]) {
+                    let q = i8::from_le_bytes([raw_q]);
+                    let val = scale * f32::from(q);
+                    if !val.is_finite() {
+                        return Err(format!("Site '{site}' Q8_0 weight overflowed f32."));
+                    }
+                    *slot = val;
+                }
+            }
+        }
+        _ => {
+            return Err(format!(
+                "diff-extract supports F32, F16, and Q8_0 tensors (got ggmlType {type_id})."
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct GgufTensorRef<'a> {
+    dimensions: &'a [u64],
+    type_id: u32,
+    offset: u64,
+    bytes: u64,
+}
+
+fn read_tensor_delta(
+    site: &str,
+    tuned_file: &mut File,
+    tuned_info: GgufTensorRef<'_>,
+    base_file: &mut File,
+    base_info: GgufTensorRef<'_>,
+) -> Result<(usize, usize, Vec<f32>)> {
+    if tuned_info.dimensions.len() != 2 || base_info.dimensions.len() != 2 {
+        return Err(format!(
+            "Site '{site}' must be a 2D matrix tensor in both GGUFs."
+        ));
+    }
+    if tuned_info.dimensions != base_info.dimensions {
+        return Err(format!(
+            "Site '{site}' dimensions differ between tuned and base GGUFs."
+        ));
+    }
+    let in_dim = usize::try_from(tuned_info.dimensions[0])
+        .map_err(|_| format!("Site '{site}' inDim exceeds usize bounds."))?;
+    let out_dim = usize::try_from(tuned_info.dimensions[1])
+        .map_err(|_| format!("Site '{site}' outDim exceeds usize bounds."))?;
+    if in_dim == 0 || out_dim == 0 {
+        return Err(format!("Site '{site}' dimensions must be positive."));
+    }
+
+    let tuned_row_bytes = row_byte_len(tuned_info.type_id, in_dim)?;
+    let base_row_bytes = row_byte_len(base_info.type_id, in_dim)?;
+    let expected_tuned_bytes = u64::try_from(tuned_row_bytes)
+        .ok()
+        .and_then(|rb| rb.checked_mul(u64::try_from(out_dim).ok()?))
+        .ok_or("Tuned tensor byte size overflowed.")?;
+    let expected_base_bytes = u64::try_from(base_row_bytes)
+        .ok()
+        .and_then(|rb| rb.checked_mul(u64::try_from(out_dim).ok()?))
+        .ok_or("Base tensor byte size overflowed.")?;
+    if tuned_info.bytes != expected_tuned_bytes || base_info.bytes != expected_base_bytes {
+        return Err(format!(
+            "Site '{site}' declared byte length does not match shape/type layout."
+        ));
+    }
+
+    let total_elems = out_dim
+        .checked_mul(in_dim)
+        .ok_or("Matrix element count overflowed.")?;
+    let mut delta = Vec::new();
+    delta
+        .try_reserve_exact(total_elems)
+        .map_err(|err| format!("Cannot allocate delta matrix for '{site}': {err}"))?;
+    delta.resize(total_elems, 0.0_f32);
+
+    let mut tuned_raw = vec![0_u8; tuned_row_bytes];
+    let mut base_raw = vec![0_u8; base_row_bytes];
+    let mut tuned_row = vec![0.0_f32; in_dim];
+    let mut base_row = vec![0.0_f32; in_dim];
+
+    tuned_file
+        .seek(SeekFrom::Start(tuned_info.offset))
+        .map_err(|err| err.to_string())?;
+    base_file
+        .seek(SeekFrom::Start(base_info.offset))
+        .map_err(|err| err.to_string())?;
+
+    for r in 0..out_dim {
+        tuned_file
+            .read_exact(&mut tuned_raw)
+            .map_err(|err| err.to_string())?;
+        base_file
+            .read_exact(&mut base_raw)
+            .map_err(|err| err.to_string())?;
+        dequantize_row_into(tuned_info.type_id, &tuned_raw, in_dim, &mut tuned_row, site)?;
+        dequantize_row_into(base_info.type_id, &base_raw, in_dim, &mut base_row, site)?;
+        let dst = &mut delta[r * in_dim..(r + 1) * in_dim];
+        for ((slot, &t), &b) in dst.iter_mut().zip(&tuned_row).zip(&base_row) {
+            let diff = t - b;
+            if !diff.is_finite() {
+                return Err(format!("Site '{site}' delta weight overflowed f32."));
+            }
+            *slot = diff;
+        }
+    }
+    Ok((in_dim, out_dim, delta))
+}
+
+#[expect(
+    clippy::as_conversions,
+    reason = "Checked finite f64 SVD factor narrows cleanly to finite f32."
+)]
+fn f64_to_f32_checked(value: f64, label: &str) -> Result<f32> {
+    if !value.is_finite() {
+        return Err(format!("{label} is nonfinite."));
+    }
+    let narrowed = value as f32;
+    if !narrowed.is_finite() {
+        return Err(format!("{label} overflowed f32."));
+    }
+    Ok(narrowed)
+}
+
+fn normalize_vec_f64(values: &[f64]) -> Option<Vec<f64>> {
+    let mut max_abs = 0.0_f64;
+    for &v in values {
+        max_abs = max_abs.max(v.abs());
+    }
+    if max_abs == 0.0 || !max_abs.is_finite() {
+        return None;
+    }
+    let mut sum_sq = 0.0_f64;
+    for &v in values {
+        let s = v / max_abs;
+        sum_sq += s * s;
+    }
+    let norm = max_abs * sum_sq.sqrt();
+    if norm == 0.0 || !norm.is_finite() {
+        return None;
+    }
+    let inv = 1.0 / norm;
+    Some(values.iter().map(|&v| v * inv).collect())
+}
+
+fn orthonormalize_cols_f64(mut cols: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(cols.len());
+    for col in cols.iter_mut() {
+        for prev in &basis {
+            let dot: f64 = col.iter().zip(prev).map(|(&a, &b)| a * b).sum();
+            for (c, &p) in col.iter_mut().zip(prev) {
+                *c -= dot * p;
+            }
+        }
+        // Re-orthogonalize once for numerical stability.
+        for prev in &basis {
+            let dot: f64 = col.iter().zip(prev).map(|(&a, &b)| a * b).sum();
+            for (c, &p) in col.iter_mut().zip(prev) {
+                *c -= dot * p;
+            }
+        }
+        if let Some(normed) = normalize_vec_f64(col) {
+            basis.push(normed);
+        }
+    }
+    basis
+}
+
+fn site_seed(site: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in site.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash ^ 0x9e37_79b9_7f4a_7c15
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn extract_rank_r_factors(
+    site: &str,
+    delta: &[f32],
+    out_dim: usize,
+    in_dim: usize,
+    rank: usize,
+    alpha_over_rank: f32,
+    scale: f32,
+    sparse_a: bool,
+) -> Result<(SpeechLoraPatch, f64, f64)> {
+    let m = out_dim;
+    let n = in_dim;
+    let total_energy: f64 = delta.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    if !total_energy.is_finite() {
+        return Err(format!("Site '{site}' delta energy overflowed f64."));
+    }
+    let delta_frob = total_energy.sqrt();
+    let k_target = rank.min(m).min(n);
+
+    let mut lora_a_dense = vec![0.0_f32; rank * in_dim];
+    let mut lora_b = vec![0.0_f32; out_dim * rank];
+    let mut explained_energy = 0.0_f64;
+
+    if total_energy > 0.0 && k_target > 0 {
+        let mut triplets: Vec<(f64, Vec<f64>, Vec<f64>)> = Vec::with_capacity(k_target);
+
+        if m.min(n) <= 256 {
+            if m <= n {
+                let mut gram = vec![0.0_f64; m * m];
+                for i in 0..m {
+                    let row_i = &delta[i * n..(i + 1) * n];
+                    for j in i..m {
+                        let row_j = &delta[j * n..(j + 1) * n];
+                        let dot: f64 = row_i
+                            .iter()
+                            .zip(row_j)
+                            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                            .sum();
+                        gram[i * m + j] = dot;
+                        gram[j * m + i] = dot;
+                    }
+                }
+                let (evals, u_vecs) = jacobi_eigendecomp_f64(&mut gram, m)?;
+                for (lambda, u_vec) in evals.into_iter().zip(u_vecs).take(k_target) {
+                    let sigma = lambda.sqrt();
+                    if sigma <= 0.0 {
+                        continue;
+                    }
+                    let mut v_raw = vec![0.0_f64; n];
+                    for r in 0..m {
+                        let ur = u_vec[r];
+                        if ur == 0.0 {
+                            continue;
+                        }
+                        let row = &delta[r * n..(r + 1) * n];
+                        for (dst, &dv) in v_raw.iter_mut().zip(row) {
+                            *dst += f64::from(dv) * ur;
+                        }
+                    }
+                    if let (Some(u_norm), Some(v_norm)) =
+                        (normalize_vec_f64(&u_vec), normalize_vec_f64(&v_raw))
+                    {
+                        triplets.push((sigma, u_norm, v_norm));
+                    }
+                }
+            } else {
+                let mut gram = vec![0.0_f64; n * n];
+                for r in 0..m {
+                    let row = &delta[r * n..(r + 1) * n];
+                    for i in 0..n {
+                        let a = f64::from(row[i]);
+                        if a == 0.0 {
+                            continue;
+                        }
+                        for j in i..n {
+                            gram[i * n + j] += a * f64::from(row[j]);
+                        }
+                    }
+                }
+                for i in 0..n {
+                    for j in (i + 1)..n {
+                        gram[j * n + i] = gram[i * n + j];
+                    }
+                }
+                let (evals, v_vecs) = jacobi_eigendecomp_f64(&mut gram, n)?;
+                for (lambda, v_vec) in evals.into_iter().zip(v_vecs).take(k_target) {
+                    let sigma = lambda.sqrt();
+                    if sigma <= 0.0 {
+                        continue;
+                    }
+                    let mut u_raw = vec![0.0_f64; m];
+                    for r in 0..m {
+                        let row = &delta[r * n..(r + 1) * n];
+                        u_raw[r] = row
+                            .iter()
+                            .zip(&v_vec)
+                            .map(|(&dv, &vc)| f64::from(dv) * vc)
+                            .sum();
+                    }
+                    if let (Some(u_norm), Some(v_norm)) =
+                        (normalize_vec_f64(&u_raw), normalize_vec_f64(&v_vec))
+                    {
+                        triplets.push((sigma, u_norm, v_norm));
+                    }
+                }
+            }
+        } else {
+            let k_sketch = (k_target + 16).min(m).min(n).min(MAX_RANK + 16);
+            let mut rng = site_seed(site);
+            let inv_sqrt_k = 1.0_f64 / count_as_f64(k_sketch)?.sqrt();
+            let mut omega = vec![vec![0.0_f64; n]; k_sketch];
+            for col in &mut omega {
+                for entry in col {
+                    *entry = if (splitmix64_next(&mut rng) & 1) == 0 {
+                        inv_sqrt_k
+                    } else {
+                        -inv_sqrt_k
+                    };
+                }
+            }
+
+            let mul_d_cols = |cols: &[Vec<f64>]| -> Vec<Vec<f64>> {
+                let k_c = cols.len();
+                let mut out = vec![vec![0.0_f64; m]; k_c];
+                for r in 0..m {
+                    let row = &delta[r * n..(r + 1) * n];
+                    for (j, col) in cols.iter().enumerate() {
+                        out[j][r] = row
+                            .iter()
+                            .zip(col)
+                            .map(|(&dv, &cv)| f64::from(dv) * cv)
+                            .sum();
+                    }
+                }
+                out
+            };
+            let mul_dt_cols = |cols: &[Vec<f64>]| -> Vec<Vec<f64>> {
+                let k_c = cols.len();
+                let mut out = vec![vec![0.0_f64; n]; k_c];
+                for r in 0..m {
+                    let row = &delta[r * n..(r + 1) * n];
+                    for (j, col) in cols.iter().enumerate() {
+                        let q_r = col[r];
+                        if q_r == 0.0 {
+                            continue;
+                        }
+                        for (dst, &dv) in out[j].iter_mut().zip(row) {
+                            *dst += f64::from(dv) * q_r;
+                        }
+                    }
+                }
+                out
+            };
+
+            let mut basis_q = orthonormalize_cols_f64(mul_d_cols(&omega));
+            for _ in 0..2 {
+                if basis_q.is_empty() {
+                    break;
+                }
+                let z = orthonormalize_cols_f64(mul_dt_cols(&basis_q));
+                if z.is_empty() {
+                    break;
+                }
+                basis_q = orthonormalize_cols_f64(mul_d_cols(&z));
+            }
+
+            let k_eff = basis_q.len();
+            if k_eff > 0 {
+                let b_cols = mul_dt_cols(&basis_q);
+                let mut gram = vec![0.0_f64; k_eff * k_eff];
+                for i in 0..k_eff {
+                    for j in i..k_eff {
+                        let dot: f64 = b_cols[i].iter().zip(&b_cols[j]).map(|(&a, &b)| a * b).sum();
+                        gram[i * k_eff + j] = dot;
+                        gram[j * k_eff + i] = dot;
+                    }
+                }
+                let (evals, w_vecs) = jacobi_eigendecomp_f64(&mut gram, k_eff)?;
+                for (lambda, w_vec) in evals.into_iter().zip(w_vecs).take(k_target) {
+                    let sigma = lambda.sqrt();
+                    if sigma <= 0.0 {
+                        continue;
+                    }
+                    let mut u_raw = vec![0.0_f64; m];
+                    for (j, &wj) in w_vec.iter().enumerate() {
+                        if wj == 0.0 {
+                            continue;
+                        }
+                        for (dst, &qv) in u_raw.iter_mut().zip(&basis_q[j]) {
+                            *dst += qv * wj;
+                        }
+                    }
+                    let mut v_raw = vec![0.0_f64; n];
+                    for (j, &wj) in w_vec.iter().enumerate() {
+                        if wj == 0.0 {
+                            continue;
+                        }
+                        for (dst, &bv) in v_raw.iter_mut().zip(&b_cols[j]) {
+                            *dst += bv * wj;
+                        }
+                    }
+                    if let (Some(u_norm), Some(v_norm)) =
+                        (normalize_vec_f64(&u_raw), normalize_vec_f64(&v_raw))
+                    {
+                        triplets.push((sigma, u_norm, v_norm));
+                    }
+                }
+            }
+        }
+
+        let alpha_abs = f64::from(alpha_over_rank).abs();
+        let b_sign = if alpha_over_rank < 0.0 {
+            -1.0_f64
+        } else {
+            1.0_f64
+        };
+        for (k, (sigma, u_col, v_col)) in triplets.into_iter().enumerate() {
+            explained_energy += sigma * sigma;
+            let s_sqrt = (sigma / alpha_abs).sqrt();
+            for (c, &vc) in v_col.iter().enumerate() {
+                lora_a_dense[k * in_dim + c] = f64_to_f32_checked(s_sqrt * vc, "extracted loraA")?;
+            }
+            for (r, &ur) in u_col.iter().enumerate() {
+                lora_b[r * rank + k] = f64_to_f32_checked(b_sign * s_sqrt * ur, "extracted loraB")?;
+            }
+        }
+    }
+
+    let lora_a = if sparse_a {
+        let mut rows = Vec::with_capacity(rank);
+        for r in 0..rank {
+            let slice = &lora_a_dense[r * in_dim..(r + 1) * in_dim];
+            let mut indices = Vec::new();
+            let mut values = Vec::new();
+            for (c, &val) in slice.iter().enumerate() {
+                if val != 0.0_f32 {
+                    let idx = u16::try_from(c).map_err(|_| "Sparse index overflowed u16.")?;
+                    indices.push(idx);
+                    values.push(val);
+                }
+            }
+            rows.push(SparseRow { indices, values });
+        }
+        SpeechLoraA::Sparse { rows }
+    } else {
+        SpeechLoraA::Dense {
+            values: lora_a_dense,
+        }
+    };
+
+    let patch = SpeechLoraPatch {
+        in_dim,
+        out_dim,
+        rank,
+        alpha_over_rank,
+        scale,
+        lora_a,
+        lora_b,
+    };
+    validate_patch(site, &patch)?;
+
+    let residual_energy = (total_energy - explained_energy).max(0.0);
+    let rel_err = if delta_frob > 0.0 {
+        (residual_energy / total_energy).sqrt()
+    } else {
+        0.0
+    };
+    Ok((patch, delta_frob, rel_err))
+}
+
+fn run_diff_extract(request: DiffExtractRequest) -> Result<Value> {
+    if request.schema_version != SCHEMA_VERSION {
+        return Err("speech-lora diff-extract requires schemaVersion 1.".into());
+    }
+    if !(1..=MAX_RANK).contains(&request.rank) {
+        return Err(format!("rank must be in 1..={MAX_RANK}."));
+    }
+    let rank_f32 = u16::try_from(request.rank)
+        .map(f32::from)
+        .map_err(|_| "Rank exceeds u16 bounds.")?;
+    let alpha_over_rank = match (request.alpha_over_rank, request.alpha) {
+        (Some(aor), None) => aor,
+        (None, Some(alpha)) => alpha / rank_f32,
+        (Some(_), Some(_)) => return Err("Specify either alphaOverRank or alpha, not both.".into()),
+        (None, None) => 1.0,
+    };
+    if !alpha_over_rank.is_finite() || alpha_over_rank == 0.0_f32 {
+        return Err("alphaOverRank must be finite and nonzero for diff-extract.".into());
+    }
+    if !request.scale.is_finite() {
+        return Err("scale must be finite.".into());
+    }
+    let prune_rule = if request.keep_numerator.is_some()
+        || request.keep_denominator.is_some()
+        || request.target_sparsity.is_some()
+    {
+        let rule = parse_keep_rule(&PruneRequest {
+            schema_version: SCHEMA_VERSION,
+            artifact: None,
+            artifact_path: None,
+            keep_numerator: request.keep_numerator,
+            keep_denominator: request.keep_denominator,
+            target_sparsity: request.target_sparsity,
+            sparse_a: request.sparse_a,
+            output_path: None,
+        })?;
+        Some(rule)
+    } else {
+        None
+    };
+
+    let (mut tuned_file, tuned_len, tuned_index) =
+        open_gguf_and_index(&request.tuned_gguf_path, "tunedGgufPath")?;
+    let (mut base_file, base_len, base_index) =
+        open_gguf_and_index(&request.base_gguf_path, "baseGgufPath")?;
+
+    tuned_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| err.to_string())?;
+    let (_, tuned_sha256) =
+        hash_reader_checked(&mut tuned_file, Some(tuned_len), None, &mut || Ok(()))?;
+    base_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| err.to_string())?;
+    let (_, base_sha256) =
+        hash_reader_checked(&mut base_file, Some(base_len), None, &mut || Ok(()))?;
+
+    let selected_sites: Vec<String> = if let Some(explicit) = &request.sites {
+        if explicit.is_empty() {
+            return Err("Explicit sites list must not be empty.".into());
+        }
+        let mut unique = BTreeSet::new();
+        for site in explicit {
+            validate_site_name(site)?;
+            unique.insert(site.clone());
+        }
+        unique.into_iter().collect()
+    } else {
+        let mut auto = Vec::new();
+        for name in tuned_index.tensors.keys() {
+            let eligible = match request.target {
+                SpeechTarget::Tts => is_talker_lora_eligible(name),
+                SpeechTarget::Asr => is_asr_lora_eligible(name),
+            };
+            if eligible && base_index.tensors.contains_key(name) {
+                auto.push(name.clone());
+            }
+        }
+        auto
+    };
+    if selected_sites.is_empty() {
+        return Err("No matching LoRA-eligible tensor sites found in both GGUFs.".into());
+    }
+
+    let mut patches = BTreeMap::new();
+    let mut extract_diags = Vec::with_capacity(selected_sites.len());
+
+    for site in &selected_sites {
+        let tuned_info = tuned_index
+            .tensors
+            .get(site)
+            .ok_or_else(|| format!("Site '{site}' not found in tuned GGUF."))?;
+        let base_info = base_index
+            .tensors
+            .get(site)
+            .ok_or_else(|| format!("Site '{site}' not found in base GGUF."))?;
+        let (in_dim, out_dim, delta) = read_tensor_delta(
+            site,
+            &mut tuned_file,
+            GgufTensorRef {
+                dimensions: &tuned_info.dimensions,
+                type_id: tuned_info.type_id,
+                offset: tuned_info.offset,
+                bytes: tuned_info.bytes,
+            },
+            &mut base_file,
+            GgufTensorRef {
+                dimensions: &base_info.dimensions,
+                type_id: base_info.type_id,
+                offset: base_info.offset,
+                bytes: base_info.bytes,
+            },
+        )?;
+        let (extracted, delta_frob, rel_recon_err) = extract_rank_r_factors(
+            site,
+            &delta,
+            out_dim,
+            in_dim,
+            request.rank,
+            alpha_over_rank,
+            request.scale,
+            request.sparse_a && prune_rule.is_none(),
+        )?;
+        let (final_patch, prune_diag) = if let Some(rule) = &prune_rule {
+            let (pruned, diag) = prune_patch(site, &extracted, rule, request.sparse_a)?;
+            (pruned, Some(diag))
+        } else {
+            (extracted, None)
+        };
+        patches.insert(site.clone(), final_patch);
+        extract_diags.push(json!({
+            "site": site,
+            "inDim": in_dim,
+            "outDim": out_dim,
+            "rank": request.rank,
+            "tunedGgmlType": ggml_type_name(tuned_info.type_id),
+            "baseGgmlType": ggml_type_name(base_info.type_id),
+            "deltaFrobeniusNorm": delta_frob,
+            "relativeReconstructionError": rel_recon_err,
+            "pruning": prune_diag,
+        }));
+    }
+
+    let artifact = SpeechLoraArtifact {
+        schema_version: SCHEMA_VERSION,
+        kind: ARTIFACT_KIND.into(),
+        target: request.target,
+        name: request.name,
+        patches,
+    };
+    validate_artifact(&artifact)?;
+    let bytes = serde_json::to_vec(&artifact).map_err(|err| err.to_string())?;
+    let sha256 = sha256_hex(&bytes)?;
+    let (summary, _sites) = inspect_artifact_summary(&artifact)?;
+
+    let published = if let Some(output) = &request.output_path {
+        publish_artifact(output, &bytes)?;
+        true
+    } else {
+        false
+    };
+
+    let mut receipt = json!({
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": "bonsai-speech-lora-diff-extract",
+        "target": artifact.target,
+        "name": artifact.name,
+        "tunedGgufSha256": tuned_sha256,
+        "baseGgufSha256": base_sha256,
+        "published": published,
+        "artifactSha256": sha256,
+        "artifactBytes": bytes.len(),
+        "summary": summary,
+        "sites": extract_diags,
+        "pathFree": true,
+    });
+    if !published && let Some(obj) = receipt.as_object_mut() {
+        obj.insert(
+            "artifact".into(),
+            serde_json::to_value(&artifact).map_err(|err| err.to_string())?,
+        );
+    }
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -1269,6 +2232,279 @@ mod tests {
             }))
             .is_err()
         );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    fn write_gguf_string(out: &mut Vec<u8>, s: &str) {
+        let len = u64::try_from(s.len()).unwrap_or(0);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    fn build_synthetic_gguf(arch: &str, tensors: &[(&str, &[u64], u32, &[u8])]) -> Vec<u8> {
+        let mut out = b"GGUF\x03\0\0\0".to_vec();
+        let tensor_count = u64::try_from(tensors.len()).unwrap_or(0);
+        out.extend_from_slice(&tensor_count.to_le_bytes());
+        out.extend_from_slice(&1_u64.to_le_bytes()); // 1 metadata KV
+
+        write_gguf_string(&mut out, "general.architecture");
+        out.extend_from_slice(&8_u32.to_le_bytes()); // string type
+        write_gguf_string(&mut out, arch);
+
+        let mut offset = 0_usize;
+        let mut offsets = Vec::with_capacity(tensors.len());
+        for (name, dims, kind, payload) in tensors {
+            write_gguf_string(&mut out, name);
+            let ndims = u32::try_from(dims.len()).unwrap_or(0);
+            out.extend_from_slice(&ndims.to_le_bytes());
+            for &d in *dims {
+                out.extend_from_slice(&d.to_le_bytes());
+            }
+            out.extend_from_slice(&kind.to_le_bytes());
+            let off_u64 = u64::try_from(offset).unwrap_or(0);
+            out.extend_from_slice(&off_u64.to_le_bytes());
+            offsets.push(offset);
+            offset = (offset + payload.len()).next_multiple_of(32);
+        }
+
+        let data_start = out.len().next_multiple_of(32);
+        out.resize(data_start + offset, 0);
+        for ((_, _, _, payload), off) in tensors.iter().zip(offsets) {
+            out[data_start + off..data_start + off + payload.len()].copy_from_slice(payload);
+        }
+        out
+    }
+
+    fn encode_f16(value: f32) -> u16 {
+        // Exact encoder for simple normal/zero values used in unit fixtures.
+        if value == 0.0 {
+            return 0;
+        }
+        let bits = value.to_bits();
+        let sign = u16::try_from((bits >> 16) & 0x8000).unwrap_or(0);
+        let exp = i32::try_from((bits >> 23) & 0xFF).unwrap_or(0) - 127 + 15;
+        let mant = u16::try_from((bits >> 13) & 0x03FF).unwrap_or(0);
+        let exp_u16 = u16::try_from(exp.clamp(0, 30)).unwrap_or(0);
+        sign | (exp_u16 << 10) | mant
+    }
+
+    fn encode_q8_0_row(row: &[f32]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity((row.len() / 32) * 34);
+        for chunk in row.chunks_exact(32) {
+            let max_abs = chunk.iter().fold(0.0_f32, |m, &v| m.max(v.abs()));
+            let scale = if max_abs == 0.0 { 1.0 } else { max_abs / 127.0 };
+            let scale_f16 = encode_f16(scale);
+            let actual_scale = f16_to_f32(scale_f16);
+            bytes.extend_from_slice(&scale_f16.to_le_bytes());
+            for &v in chunk {
+                let q = (v / actual_scale).round().clamp(-127.0, 127.0);
+                #[expect(
+                    clippy::as_conversions,
+                    reason = "Clamped finite integer in -127..=127 converts to i8."
+                )]
+                let q_i8 = q as i8;
+                bytes.push(q_i8.to_le_bytes()[0]);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn inspect_gguf_and_diff_extract_round_trip_with_synthetic_ggufs() -> Result<()> {
+        let dir = temp_dir("gguf-diff");
+        let base_path = dir.join("base.gguf");
+        let tuned_path = dir.join("tuned.gguf");
+        let out_lora_path = dir.join("extracted-tts-lora.json");
+
+        // Site 1: Q8_0 [32, 4] (in_dim = 32, out_dim = 4) with rank-1 difference.
+        // Choose exact power-of-two values within [-2.0, 2.0] and fixed scale 1/32 (0x3000 in f16)
+        // or let encode_q8_0_row quantize cleanly and check < 0.01 (plus exact < 1e-6 on F32 below).
+        let mut base_q8 = Vec::new();
+        let mut tuned_q8 = Vec::new();
+        let u_true = [2.0_f32, -1.0, 0.5, 1.5];
+        for r in 0..4 {
+            let mut b_row = vec![0.25_f32; 32];
+            b_row[r] = -0.5;
+            let mut t_row = b_row.clone();
+            for c in 0..32 {
+                let v_c = if c % 2 == 0 { 1.0_f32 } else { -0.5_f32 };
+                t_row[c] += u_true[r] * v_c;
+            }
+            base_q8.extend(encode_q8_0_row(&b_row));
+            tuned_q8.extend(encode_q8_0_row(&t_row));
+        }
+
+        // Site 2: F16 [4, 2] (non-eligible metadata/norm tensor to test inventory counts).
+        let norm_f32: Vec<u8> = [1.0_f32, 1.0, 1.0, 1.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+
+        // Site 3: F16 [4, 3] eligible Talker site.
+        let mut base_f16 = Vec::new();
+        let mut tuned_f16 = Vec::new();
+        for r in 0..3 {
+            for c in 0..4 {
+                let b_val = 0.5_f32;
+                let t_val = b_val + if r == c { 1.0 } else { 0.0 };
+                base_f16.extend_from_slice(&encode_f16(b_val).to_le_bytes());
+                tuned_f16.extend_from_slice(&encode_f16(t_val).to_le_bytes());
+            }
+        }
+
+        let base_bytes = build_synthetic_gguf(
+            "qwen3-tts",
+            &[
+                ("talker.blk.0.attn_q.weight", &[32, 4], 8, &base_q8),
+                ("talker.blk.0.attn_k.weight", &[4, 3], 1, &base_f16),
+                ("talker.blk.0.attn_norm.weight", &[4], 0, &norm_f32),
+            ],
+        );
+        let tuned_bytes = build_synthetic_gguf(
+            "qwen3-tts",
+            &[
+                ("talker.blk.0.attn_q.weight", &[32, 4], 8, &tuned_q8),
+                ("talker.blk.0.attn_k.weight", &[4, 3], 1, &tuned_f16),
+                ("talker.blk.0.attn_norm.weight", &[4], 0, &norm_f32),
+            ],
+        );
+        fs::write(&base_path, &base_bytes).map_err(|e| e.to_string())?;
+        fs::write(&tuned_path, &tuned_bytes).map_err(|e| e.to_string())?;
+
+        // 1) inspect-gguf
+        let inspected = run(json!({
+            "operation": "inspect-gguf",
+            "schemaVersion": 1,
+            "ggufPath": tuned_path,
+        }))?;
+        assert_eq!(inspected["kind"], "bonsai-speech-lora-inspect-gguf");
+        assert_eq!(inspected["architecture"], "qwen3-tts");
+        assert_eq!(inspected["tensorCount"], 3);
+        assert_eq!(inspected["talkerLoraEligibleCount"], 2);
+        assert_eq!(inspected["asrLoraEligibleCount"], 0);
+        assert_eq!(inspected["loraEligibleSiteCount"], 2);
+        assert_eq!(inspected["pathFree"], true);
+        let inv_json = serde_json::to_string(&inspected).map_err(|e| e.to_string())?;
+        assert!(!inv_json.contains(&dir.to_string_lossy().to_string()));
+
+        // 2) diff-extract with rank 2, alpha 4.0, and sparse pruning
+        let extracted = run(json!({
+            "operation": "diff-extract",
+            "schemaVersion": 1,
+            "target": "tts",
+            "name": "tts-voicedesign-diff-r2",
+            "tunedGgufPath": tuned_path,
+            "baseGgufPath": base_path,
+            "rank": 2,
+            "alpha": 4.0,
+            "scale": 1.0,
+            "keepNumerator": 3,
+            "keepDenominator": 4,
+            "sparseA": true,
+            "outputPath": out_lora_path,
+        }))?;
+        assert_eq!(extracted["kind"], "bonsai-speech-lora-diff-extract");
+        assert_eq!(extracted["published"], true);
+        assert_eq!(extracted["summary"]["siteCount"], 2);
+        assert_eq!(extracted["pathFree"], true);
+        let ext_json = serde_json::to_string(&extracted).map_err(|e| e.to_string())?;
+        assert!(!ext_json.contains(&dir.to_string_lossy().to_string()));
+
+        // Rank-1 Q8_0 diff (with independent per-row Q8 quantization noise) should have very small error at rank 2.
+        let sites = extracted["sites"].as_array().ok_or("sites array")?;
+        let q_site = sites
+            .iter()
+            .find(|s| s["site"] == "talker.blk.0.attn_q.weight")
+            .ok_or("missing q site")?;
+        assert!(
+            q_site["relativeReconstructionError"]
+                .as_f64()
+                .unwrap_or(1.0)
+                < 0.01
+        );
+
+        // Verify written artifact passes `inspect` cleanly.
+        let reinspected = run(json!({
+            "operation": "inspect",
+            "schemaVersion": 1,
+            "artifactPath": out_lora_path,
+        }))?;
+        assert_eq!(reinspected["summary"]["siteCount"], 2);
+        assert_eq!(reinspected["sites"][0]["aFormat"], "sparse");
+        assert_eq!(reinspected["artifactSha256"], extracted["artifactSha256"]);
+
+        // Also verify inline (unpublished) dense diff-extract on explicit ASR site with F32.
+        let asr_base = dir.join("asr-base.gguf");
+        let asr_tuned = dir.join("asr-tuned.gguf");
+        let f32_b: Vec<u8> = [0.0_f32; 6]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let f32_t: Vec<u8> = [1.0_f32, 2.0, 0.0, 2.0, 4.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        fs::write(
+            &asr_base,
+            build_synthetic_gguf(
+                "qwen3_asr",
+                &[("dec.blocks.0.attn.q.weight", &[3, 2], 0, &f32_b)],
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            &asr_tuned,
+            build_synthetic_gguf(
+                "qwen3_asr",
+                &[("dec.blocks.0.attn.q.weight", &[3, 2], 0, &f32_t)],
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        let asr_extracted = run(json!({
+            "operation": "diff-extract",
+            "schemaVersion": 1,
+            "target": "asr",
+            "name": "asr-f32-r1",
+            "tunedGgufPath": asr_tuned,
+            "baseGgufPath": asr_base,
+            "rank": 1,
+            "alphaOverRank": 2.0,
+            "sparseA": false,
+        }))?;
+        assert_eq!(asr_extracted["published"], false);
+        assert!(asr_extracted.get("artifact").is_some());
+        assert!(
+            asr_extracted["sites"][0]["relativeReconstructionError"]
+                .as_f64()
+                .unwrap_or(1.0)
+                < 1e-6
+        );
+
+        // Verify deterministic subspace Jacobi SVD branch (min(m, n) > 256) on rank-2 F32 delta.
+        let mut large_delta = vec![0.0_f32; 260 * 260];
+        for r in 0..260 {
+            let u0 = if r % 2 == 0 { 1.0_f32 } else { -0.5_f32 };
+            let u1 = if r % 3 == 0 { 0.75_f32 } else { 0.25_f32 };
+            for c in 0..260 {
+                let v0 = if c % 5 == 0 { 0.5_f32 } else { -0.25_f32 };
+                let v1 = if c % 7 == 0 { -1.0_f32 } else { 0.125_f32 };
+                large_delta[r * 260 + c] = u0 * v0 + u1 * v1;
+            }
+        }
+        let (large_patch, _, large_rel_err) = extract_rank_r_factors(
+            "talker.blk.0.attn_output.weight",
+            &large_delta,
+            260,
+            260,
+            2,
+            1.0,
+            1.0,
+            false,
+        )?;
+        assert_eq!(large_patch.rank, 2);
+        assert!(large_rel_err < 1e-5, "large_rel_err={large_rel_err}");
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
