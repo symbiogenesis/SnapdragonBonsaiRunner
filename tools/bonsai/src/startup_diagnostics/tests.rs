@@ -21,7 +21,7 @@ impl Fixture {
     fn session(&self, digit: char) -> crate::Result<PathBuf> {
         let directory = self
             .0
-            .join(format!("SwiftBonsai-Keys-{}", digit.to_string().repeat(32)));
+            .join(format!("Bonsai-Keys-{}", digit.to_string().repeat(32)));
         fs::create_dir(&directory).map_err(|error| error.to_string())?;
         for (name, key) in [("frontend.key", "a"), ("backend.key", "b")] {
             fs::write(directory.join(name), key.repeat(64)).map_err(|error| error.to_string())?;
@@ -456,4 +456,20 @@ fn frontend_only_broker_pipe_session_collects_without_backend_key_file_and_rejec
     assert_eq!(missing_frontend["Ready"], false);
     assert_eq!(missing_frontend["Classification"], "key-validation-failed");
     Ok(())
+}
+
+#[test]
+fn legacy_swiftbonsai_keys_session_directory_name_remains_recognized() {
+    assert!(is_session_directory_name(&format!(
+        "Bonsai-Keys-{}",
+        "a".repeat(32)
+    )));
+    assert!(is_session_directory_name(&format!(
+        "SwiftBonsai-Keys-{}",
+        "b".repeat(32)
+    )));
+    assert!(!is_session_directory_name(&format!(
+        "Other-Keys-{}",
+        "c".repeat(32)
+    )));
 }

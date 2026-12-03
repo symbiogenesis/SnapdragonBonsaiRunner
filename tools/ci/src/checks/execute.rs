@@ -871,7 +871,7 @@ pub(super) fn run(
         .map_err(|error| error.to_string())?
         .as_nanos();
     let work = std::env::temp_dir().join(format!(
-        "SwiftBonsai-RustCheck-{}-{nonce}",
+        "Bonsai-RustCheck-{}-{nonce}",
         std::process::id()
     ));
     validate_external_output_path(&work)?;
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn targets_and_uploaded_evidence_cannot_overlap() {
-        let root = std::env::temp_dir().join("SwiftBonsai-CheckPaths");
+        let root = std::env::temp_dir().join("Bonsai-CheckPaths");
         assert!(
             validate_separate_output_paths(&root.join("target"), &root.join("evidence")).is_ok()
         );
@@ -1092,7 +1092,7 @@ mod tests {
             .map_err(|error| error.to_string())?
             .as_nanos();
         let scratch = std::env::temp_dir().join(format!(
-            "SwiftBonsai-RustCheck-Test-{}-{nonce}",
+            "Bonsai-RustCheck-Test-{}-{nonce}",
             std::process::id()
         ));
         let receipt_path = scratch.join("rust-checks.json");
@@ -1116,7 +1116,7 @@ mod tests {
         }
         assert!(
             !scratch.exists(),
-            "TempWorkDir Drop guard must remove SwiftBonsai-RustCheck-* directory."
+            "TempWorkDir Drop guard must remove Bonsai-RustCheck-* directory."
         );
 
         // is_transient_fs_error classification
@@ -1143,7 +1143,7 @@ mod tests {
         assert!(write_receipt(no_name, &json!({"Success": false})).is_err());
 
         let err_dir = std::env::temp_dir().join(format!(
-            "SwiftBonsai-ReceiptErr-{}-{nonce}",
+            "Bonsai-ReceiptErr-{}-{nonce}",
             std::process::id()
         ));
         let dest_dir = err_dir.join("occupied");

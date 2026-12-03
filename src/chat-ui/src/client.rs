@@ -5102,7 +5102,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("Bonsai-LogEvidence-{}-{stamp}", std::process::id()));
         let attempt = root.join("attempt-0");
-        let keys = attempt.join("SwiftBonsai-Keys-123");
+        let keys = attempt.join("Bonsai-Keys-123");
         std::fs::create_dir_all(&keys)?;
         std::fs::write(keys.join("frontend.key"), b"00")?;
 
@@ -5128,7 +5128,7 @@ mod tests {
             attached,
             format!("{base}\n{}{}", super::EVIDENCE_PREFIX, log.display())
         );
-        assert!(!attached.contains("SwiftBonsai-Keys"));
+        assert!(!attached.contains("Bonsai-Keys"));
 
         let _removed = std::fs::remove_dir_all(root);
         Ok(())

@@ -381,7 +381,7 @@ pub(super) fn publish(value: &Value) -> Result<Value> {
         policy: json!({"repository":repository,"tag":tag,"sourceRevision":revision,"notes":format!("See the [application guide](https://github.com/{repository}/blob/{revision}/README.md) for features, setup and qualification status."),"prerelease":prerelease,"assets":identities}),
     };
     let working = std::env::temp_dir().join(format!(
-        "SwiftBonsai-Publish-{}",
+        "Bonsai-Publish-{}",
         crate::startup_process::unique()
     ));
     fs::create_dir(&working).map_err(|e| e.to_string())?;

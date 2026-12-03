@@ -407,7 +407,7 @@ pub fn run(value: Value) -> crate::Result<Value> {
         .map_err(|error| error.to_string())?
         .as_nanos();
     let lane = std::env::temp_dir().join(format!(
-        "SwiftBonsai-LockReview-{}-{stamp}",
+        "Bonsai-LockReview-{}-{stamp}",
         std::process::id()
     ));
     validate_external_path(&lane).map_err(|error| error.to_string())?;

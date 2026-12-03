@@ -121,7 +121,7 @@ mod tests {
     fn release_path_admission_rejects_relative_wrong_kind_missing_and_allows_missing_output()
     -> Result<()> {
         let scratch = std::env::temp_dir().join(format!(
-            "SwiftBonsai-ReleasePath-{}",
+            "Bonsai-ReleasePath-{}",
             crate::startup_process::unique()
         ));
         fs::create_dir(&scratch).map_err(|error| error.to_string())?;

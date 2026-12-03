@@ -25,7 +25,7 @@ impl Fixture {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-runtime-install-{}-{stamp}-{}",
+            "Bonsai-runtime-install-{}-{stamp}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -51,7 +51,7 @@ impl Fixture {
             self.root
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("SwiftBonsai-runtime-install-"))
+                .is_some_and(|name| name.starts_with("Bonsai-runtime-install-"))
         );
         fs::remove_dir_all(self.root)?;
         Ok(())
@@ -309,7 +309,7 @@ impl TempArtifactDir {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-artifact-{label}-{}-{stamp}-{}",
+            "Bonsai-artifact-{label}-{}-{stamp}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -328,7 +328,7 @@ impl TempArtifactDir {
             self.root
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("SwiftBonsai-artifact-"))
+                .is_some_and(|name| name.starts_with("Bonsai-artifact-"))
         );
         fs::remove_dir_all(self.root)?;
         Ok(())

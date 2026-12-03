@@ -278,7 +278,7 @@ fn package(
     new_directory(output)?;
     new_directory(evidence)?;
     let stage = std::env::temp_dir().join(format!(
-        "SwiftBonsai-ReleasePackage-{}",
+        "Bonsai-ReleasePackage-{}",
         crate::startup_process::unique()
     ));
     new_directory(&stage)?;

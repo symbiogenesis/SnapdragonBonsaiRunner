@@ -270,7 +270,7 @@ mod windows {
             .map_err(|error| error.to_string())?
             .as_nanos();
         let scratch = std::env::temp_dir().join(format!(
-            "SwiftBonsai-OpenClInventory-{}-{stamp}",
+            "Bonsai-OpenClInventory-{}-{stamp}",
             std::process::id()
         ));
         validate_external_path(&scratch).map_err(|error| error.to_string())?;

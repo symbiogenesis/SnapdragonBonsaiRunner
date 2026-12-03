@@ -453,7 +453,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = std::env::temp_dir().join(format!(
-        "SwiftBonsai-CommandDiscovery-{}-{nonce}",
+        "Bonsai-CommandDiscovery-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir(&scratch)?;
@@ -533,7 +533,7 @@ fn startup_rejects_invalid_caller_identity_before_build_work()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = std::env::temp_dir().join(format!(
-        "SwiftBonsai-StartupIdentity-{}-{nonce}",
+        "Bonsai-StartupIdentity-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir(&scratch)?;
@@ -628,7 +628,7 @@ fn large_legacy_in_memory_evidence_remains_accepted()
     assert!(bytes.len() > 16 * 1024 * 1024);
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = std::env::temp_dir().join(format!(
-        "SwiftBonsai-LargeScore-{}-{nonce}",
+        "Bonsai-LargeScore-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir(&scratch)?;
@@ -936,7 +936,7 @@ fn lora_diff_audit_merge_and_edit_dispatch_cleanly_without_network()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = std::env::temp_dir().join(format!(
-        "SwiftBonsai-MergeEditCli-{}-{nonce}",
+        "Bonsai-MergeEditCli-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir(&scratch)?;

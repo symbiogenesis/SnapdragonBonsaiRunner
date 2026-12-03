@@ -144,7 +144,7 @@ fn execute(operation: &str, request: Value) -> Result<Value> {
 
 fn build_with(plan: &Plan, mut execute: impl FnMut(&str, Value) -> Result<Value>) -> Result<Value> {
     let stage = std::env::temp_dir().join(format!(
-        "SwiftBonsai-Executable-{}",
+        "Bonsai-Executable-{}",
         crate::startup_process::unique()
     ));
     fs::create_dir(&stage).map_err(|error| error.to_string())?;

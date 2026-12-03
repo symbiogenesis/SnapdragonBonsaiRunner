@@ -275,7 +275,7 @@ mod tests {
             .map_err(std::io::Error::other)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-InstallRetry-{}-{stamp}",
+            "Bonsai-InstallRetry-{}-{stamp}",
             std::process::id()
         ));
         fs::create_dir_all(&root)?;

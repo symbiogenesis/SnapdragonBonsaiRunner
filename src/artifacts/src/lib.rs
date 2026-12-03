@@ -1320,7 +1320,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-sequential-verification-{}-{nonce}",
+            "Bonsai-sequential-verification-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir(&root)?;
@@ -1462,7 +1462,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-zip-verification-{}-{nonce}",
+            "Bonsai-zip-verification-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir(&root)?;
@@ -1610,7 +1610,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-ancestors-check-{}-{nonce}",
+            "Bonsai-ancestors-check-{}-{nonce}",
             std::process::id()
         ));
         let nested = root.join("nested");
@@ -1648,7 +1648,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "SwiftBonsai-mapped-verify-{}-{nonce}",
+            "Bonsai-mapped-verify-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir_all(&root)?;

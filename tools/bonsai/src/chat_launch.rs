@@ -1586,7 +1586,7 @@ fn working_directory(requested: Option<&Path>) -> crate::Result<PathBuf> {
         .as_nanos();
     for attempt in 0..100 {
         let path = std::env::temp_dir().join(format!(
-            "SwiftBonsai-Chat-{}-{nonce}-{attempt}",
+            "Bonsai-Chat-{}-{nonce}-{attempt}",
             std::process::id()
         ));
         external(&path)?;

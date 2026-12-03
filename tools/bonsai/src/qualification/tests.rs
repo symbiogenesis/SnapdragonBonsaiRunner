@@ -363,7 +363,7 @@ fn legacy_external_path_policy_preserves_unc_percent_and_normalization() -> Resu
         .map_err(|error| error.to_string())?
         .as_nanos();
     let directory = std::env::temp_dir().join(format!(
-        "SwiftBonsai-QualificationPath-{}-{nonce}",
+        "Bonsai-QualificationPath-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&directory).map_err(|error| error.to_string())?;

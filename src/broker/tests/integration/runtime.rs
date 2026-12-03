@@ -202,7 +202,7 @@ impl KeyFiles {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "SwiftBonsai-RunnerKeys-{}-{nonce}",
+            "Bonsai-RunnerKeys-{}-{nonce}",
             std::process::id()
         ));
         assert!(path.is_absolute());

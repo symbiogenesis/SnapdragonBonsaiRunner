@@ -159,7 +159,8 @@ fn check_output_paths(root: &Path) -> Result<(), &'static str> {
 }
 
 fn is_session_directory_name(name: &str) -> bool {
-    name.strip_prefix("SwiftBonsai-Keys-")
+    name.strip_prefix("Bonsai-Keys-")
+        .or_else(|| name.strip_prefix("SwiftBonsai-Keys-"))
         .is_some_and(|suffix| crate::identity::is_lower_hex(suffix, 32))
 }
 

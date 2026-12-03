@@ -337,7 +337,7 @@ fn fixture(name: &str) -> crate::Result<Fixture> {
         .map_err(|error| error.to_string())?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "SwiftBonsai-ChatLaunchTests-{}-{time}-{name}",
+        "Bonsai-ChatLaunchTests-{}-{time}-{name}",
         std::process::id()
     ));
     let working = root.join("session");

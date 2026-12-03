@@ -201,7 +201,7 @@ mod tests {
             "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
         ));
         assert!(!super::registry_key_exists(
-            "SOFTWARE\\SwiftBonsai2Runner\\NonexistentRebootProbeKey"
+            "SOFTWARE\\SnapdragonBonsaiRunner\\NonexistentRebootProbeKey"
         ));
         let _pending = super::reboot_pending();
     }

@@ -542,7 +542,7 @@ mod tests {
 
     fn directory(name: &str) -> crate::Result<PathBuf> {
         let directory = std::env::temp_dir().join(format!(
-            "SwiftBonsai-ChatInstance-{name}-{}",
+            "Bonsai-ChatInstance-{name}-{}",
             crate::startup_process::unique()
         ));
         super::super::external(&directory)?;

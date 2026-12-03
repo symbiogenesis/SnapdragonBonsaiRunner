@@ -288,7 +288,7 @@ fn execute(
     }
     let tool = resolve(tool, data)?;
     let work = std::env::temp_dir().join(format!(
-        "SwiftBonsai-Gguf-{}",
+        "Bonsai-Gguf-{}",
         crate::startup_process::unique()
     ));
     external(&work)?;

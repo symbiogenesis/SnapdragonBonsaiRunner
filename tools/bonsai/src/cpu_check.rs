@@ -103,7 +103,7 @@ mod windows {
             "parentProcessId": id, "parentCreationTimeFileTime": creation
         }))?;
         let directory = std::env::temp_dir().join(format!(
-            "SwiftBonsai-CpuCheck-{}",
+            "Bonsai-CpuCheck-{}",
             crate::native_startup::nonce()?
         ));
         bonsai_artifacts::validate_external_path(&directory).map_err(|error| error.to_string())?;

@@ -693,7 +693,7 @@ mod tests {
             .map_err(io::Error::other)?
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "SwiftBonsai-mapped-hash-{}-{nonce}.bin",
+            "Bonsai-mapped-hash-{}-{nonce}.bin",
             std::process::id()
         ));
         let len = MIN_PIPELINED_HASH_BYTES + 12_345;

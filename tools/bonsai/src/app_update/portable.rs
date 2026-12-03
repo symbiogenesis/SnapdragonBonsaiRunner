@@ -159,7 +159,7 @@ fn copy_and_replace(
     checkpoint()?;
     let _parents = hold_parents(target)?;
     let temporary = target.with_file_name(format!(
-        ".SwiftBonsai-update-{}.exe",
+        ".Bonsai-update-{}.exe",
         crate::startup_process::unique()
     ));
     external(&temporary)?;

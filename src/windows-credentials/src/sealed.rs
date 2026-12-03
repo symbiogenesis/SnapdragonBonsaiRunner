@@ -11,6 +11,7 @@ use zeroize::Zeroize as _;
 
 const MAX_PLAIN: usize = 8 * 1024 * 1024;
 const MAX_SEALED: usize = MAX_PLAIN + 65_536;
+// Frozen DPAPI optional entropy for backward compatibility with existing encrypted chats and voice profiles.
 const PURPOSE: &[u8] = b"SwiftBonsai2.ChatRecovery.v1";
 
 /// Owned DPAPI plaintext buffer that zeroizes its contents when dropped.

@@ -185,7 +185,7 @@ pub(super) fn invoke(value: &Value) -> Result<Value> {
         Duration::from_secs(seconds)
     };
     let working = std::env::temp_dir().join(format!(
-        "SwiftBonsai-Release-Command-{}",
+        "Bonsai-Release-Command-{}",
         crate::startup_process::unique()
     ));
     fs::create_dir(&working).map_err(|error| error.to_string())?;

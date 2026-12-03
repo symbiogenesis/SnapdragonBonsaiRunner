@@ -26,7 +26,7 @@ fn invoke(root: &Path, name: &str, request: &Value) -> Result<Output, Box<dyn st
 fn runtime_stage_cli_rejects_bad_requests_and_returns_offline_receipt() -> TestResult {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "SwiftBonsai-runtime-command-{}-{stamp}",
+        "Bonsai-runtime-command-{}-{stamp}",
         std::process::id()
     ));
     fs::create_dir(&root)?;
@@ -118,7 +118,7 @@ fn runtime_stage_cli_rejects_bad_requests_and_returns_offline_receipt() -> TestR
     assert!(
         root.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("SwiftBonsai-runtime-command-"))
+            .is_some_and(|name| name.starts_with("Bonsai-runtime-command-"))
     );
     fs::remove_dir_all(root)?;
     Ok(())

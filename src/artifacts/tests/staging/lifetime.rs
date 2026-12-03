@@ -25,7 +25,7 @@ impl Fixture {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let parent = std::env::temp_dir().join(format!(
-            "SwiftBonsai-artifact-lifetime-{}-{stamp}-{}",
+            "Bonsai-artifact-lifetime-{}-{stamp}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -83,7 +83,7 @@ impl Fixture {
             self.parent
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("SwiftBonsai-artifact-lifetime-"))
+                .is_some_and(|name| name.starts_with("Bonsai-artifact-lifetime-"))
         );
         fs::remove_dir_all(self.parent)?;
         Ok(())

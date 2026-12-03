@@ -95,7 +95,7 @@ fn create_private_directory(
     }
     let mut nonce = Secret::<16>::new();
     native::fill_random_bytes(&mut *nonce.0)?;
-    let path = parent.join(format!("SwiftBonsai-{prefix}-{}", hex(&*nonce.0)));
+    let path = parent.join(format!("Bonsai-{prefix}-{}", hex(&*nonce.0)));
     let security = native::Security::new(true)?;
     native::create_directory(&path, &security)?;
     validate_external_path(&path)?;

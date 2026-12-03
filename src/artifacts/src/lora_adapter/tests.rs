@@ -14,7 +14,7 @@ impl TempDir {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "SwiftBonsai-lora-adapter-{label}-{}-{nonce}",
+            "Bonsai-lora-adapter-{label}-{}-{nonce}",
             std::process::id()
         ));
         fs::create_dir_all(&path)?;

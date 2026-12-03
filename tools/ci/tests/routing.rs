@@ -34,7 +34,7 @@ impl WorkspaceCase {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let root = temporary_root.join(format!(
-            "SwiftBonsai-CiRouting-{}-{nonce}-{sequence}",
+            "Bonsai-CiRouting-{}-{nonce}-{sequence}",
             std::process::id()
         ));
         fs::create_dir(&root)?;
@@ -110,7 +110,7 @@ impl Drop for WorkspaceCase {
             && self
                 .root
                 .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("SwiftBonsai-CiRouting-"))
+                .is_some_and(|name| name.to_string_lossy().starts_with("Bonsai-CiRouting-"))
         {
             let _ = fs::remove_dir_all(&self.root);
         }
