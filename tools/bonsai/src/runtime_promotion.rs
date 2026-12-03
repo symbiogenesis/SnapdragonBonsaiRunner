@@ -567,7 +567,10 @@ fn validate_report(report: &Report, directory: &Path, kind: RetainedKind) -> cra
     )?;
     require(
         !require_nonblank
-            || !matches!(std::str::from_utf8(&bytes), Ok(text) if text.trim().is_empty()),
+            || !matches!(
+                std::str::from_utf8(crate::bounded_input::strip_utf8_bom(&bytes)),
+                Ok(text) if text.trim().is_empty()
+            ),
         "A whitespace-only report cannot support a completed promotion gate.",
     )?;
     Ok(())

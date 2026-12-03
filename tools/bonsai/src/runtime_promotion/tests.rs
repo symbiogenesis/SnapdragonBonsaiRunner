@@ -460,7 +460,12 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
     std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let path = directory.join("report.json");
     let result = (|| {
-        for bytes in [b" \r\n\t".as_slice(), "\u{a0}\u{2003}".as_bytes()] {
+        for bytes in [
+            b" \r\n\t".as_slice(),
+            "\u{a0}\u{2003}".as_bytes(),
+            "\u{feff}".as_bytes(),
+            "\u{feff}\r\n\t\u{a0}\u{2003}".as_bytes(),
+        ] {
             std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
             let report = Report {
                 file: "report.json".into(),
@@ -470,6 +475,16 @@ fn whitespace_only_reports_cannot_support_completed_gates() -> crate::Result<()>
             // Binary harness packages retain byte integrity without a text-content gate.
             validate_report(&report, &directory, RetainedKind::Harness)?;
         }
+        let bytes = b"\xef\xbb\xbf{\"passed\":false}";
+        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+        validate_report(
+            &Report {
+                file: "report.json".into(),
+                sha256: sha256(bytes),
+            },
+            &directory,
+            RetainedKind::Report,
+        )?;
         Ok(())
     })();
     std::fs::remove_file(path).map_err(|error| error.to_string())?;
