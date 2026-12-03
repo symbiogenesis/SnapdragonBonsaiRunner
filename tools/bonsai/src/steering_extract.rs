@@ -2514,4 +2514,205 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn sb2cap01_cross_repo_exact_byte_layout_and_offsets() -> crate::Result<()> {
+        // Matches prism-inference/src/graph.rs ResidualCapture::to_bytes/from_bytes layout:
+        // [0..8] magic "SB2CAP01", [8..12] version=1, [12..16] dim, [16..20] num_layers,
+        // [20..24] layer_count, [24..28] token_count,
+        // [28..28+4*L] strictly ascending layer_indices,
+        // [28+4*L..] token-major, layer-minor f32-le activations.
+        let tok0_l1 = [1.0_f32, -2.0, 0.5, 0.0];
+        let tok0_l6 = [3.0_f32, 4.0, -1.5, 2.5];
+        let tok1_l1 = [-0.25_f32, 1.25, 0.0, 8.0];
+        let tok1_l6 = [0.75_f32, -0.5, 2.0, -4.0];
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"SB2CAP01");
+        expected.extend_from_slice(&1_u32.to_le_bytes());
+        expected.extend_from_slice(&4_u32.to_le_bytes());
+        expected.extend_from_slice(&8_u32.to_le_bytes());
+        expected.extend_from_slice(&2_u32.to_le_bytes());
+        expected.extend_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(expected.len(), 28);
+        expected.extend_from_slice(&1_u32.to_le_bytes());
+        expected.extend_from_slice(&6_u32.to_le_bytes());
+        assert_eq!(expected.len(), 36);
+        for slice in [tok0_l1, tok0_l6, tok1_l1, tok1_l6] {
+            for val in slice {
+                expected.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        assert_eq!(expected.len(), 100);
+
+        let built = build_sb2cap01_bytes(
+            4,
+            8,
+            &[1, 6],
+            &[
+                vec![tok0_l1.to_vec(), tok1_l1.to_vec()],
+                vec![tok0_l6.to_vec(), tok1_l6.to_vec()],
+            ],
+        )?;
+        assert_eq!(built, expected);
+
+        let parsed = parse_sb2cap01(&expected)?;
+        assert_eq!(parsed.dim, 4);
+        assert_eq!(parsed.num_layers, 8);
+        assert_eq!(parsed.layer_indices, vec![1, 6]);
+        assert_eq!(parsed.per_layer_vectors[0][0], tok0_l1);
+        assert_eq!(parsed.per_layer_vectors[1][0], tok0_l6);
+        assert_eq!(parsed.per_layer_vectors[0][1], tok1_l1);
+        assert_eq!(parsed.per_layer_vectors[1][1], tok1_l6);
+
+        // Verify token-major stride offsets directly in raw bytes.
+        assert_eq!(&expected[36..40], &tok0_l1[0].to_le_bytes());
+        assert_eq!(&expected[52..56], &tok0_l6[0].to_le_bytes());
+        assert_eq!(&expected[68..72], &tok1_l1[0].to_le_bytes());
+        assert_eq!(&expected[84..88], &tok1_l6[0].to_le_bytes());
+
+        // Reject out-of-bounds header fields matching prism-inference/src/graph.rs.
+        for (offset, bad_u32) in [
+            (12_usize, 0_u32), // dim == 0
+            (16, 0),           // num_layers == 0
+            (20, 0),           // layer_count == 0
+            (20, 9),           // layer_count > num_layers
+            (24, 0),           // token_count == 0
+            (32, 8),           // layer_idx >= num_layers
+        ] {
+            let mut mutated = expected.clone();
+            mutated[offset..offset + 4].copy_from_slice(&bad_u32.to_le_bytes());
+            assert!(
+                parse_sb2cap01(&mutated).is_err(),
+                "expected error for offset {offset} value {bad_u32}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sb2str02_cross_repo_exact_byte_layout_and_offsets() -> crate::Result<()> {
+        // Matches prism-inference/src/model/lora/residual_steering.rs encode_bundle_bytes/from_bytes:
+        // Header (32B): magic "SB2STR02" (8), version=2 (4), dim (4), num_layers (4),
+        //   entry_count (4), flags (4: bit0=default_norm_preserving, bit1=has_withdrawal_window),
+        //   withdrawal_tokens (4).
+        // Entry: layer_idx (4), site_mask (1), rank (1), has_cast_gate (1), mode_flags (1),
+        //   cast_threshold (4), alphas[rank] (4*rank), thresholds[rank] (4*rank),
+        //   basis[rank][dim] (4*rank*dim), optional cast_detector[dim] (4*dim).
+        let bundle = SteeringBundle {
+            dim: 4,
+            num_layers: 6,
+            default_norm_preserving: true,
+            withdrawal_tokens: 12,
+            entries: vec![
+                SteeringEntry {
+                    layer_idx: 1,
+                    site_mask: 0b1010, // attn_output (2) | ffn_down (8)
+                    rank: 2,
+                    has_cast_gate: true,
+                    rectified_half_space: true,
+                    cast_threshold: 0.5,
+                    alphas: vec![1.0, 0.5],
+                    thresholds: vec![0.25, 0.0],
+                    basis: vec![vec![1.0, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]],
+                    cast_detector: Some(vec![0.0, 0.0, 1.0, 0.0]),
+                },
+                SteeringEntry {
+                    layer_idx: 4,
+                    site_mask: 0b1100, // ssm_out (4) | ffn_down (8)
+                    rank: 1,
+                    has_cast_gate: false,
+                    rectified_half_space: false,
+                    cast_threshold: 0.0,
+                    alphas: vec![1.25],
+                    thresholds: vec![0.0],
+                    basis: vec![vec![0.0, 0.0, 0.0, 1.0]],
+                    cast_detector: None,
+                },
+            ],
+        };
+
+        let mut expected = Vec::new();
+        // 32-byte header
+        expected.extend_from_slice(b"SB2STR02");
+        expected.extend_from_slice(&2_u32.to_le_bytes());
+        expected.extend_from_slice(&4_u32.to_le_bytes());
+        expected.extend_from_slice(&6_u32.to_le_bytes());
+        expected.extend_from_slice(&2_u32.to_le_bytes());
+        expected.extend_from_slice(&0b11_u32.to_le_bytes());
+        expected.extend_from_slice(&12_u32.to_le_bytes());
+        assert_eq!(expected.len(), 32);
+
+        // Entry 0 at offset 32 (size: 4 + 4 + 4 + 8 + 8 + 32 + 16 = 76 bytes -> ends at 108)
+        expected.extend_from_slice(&1_u32.to_le_bytes());
+        expected.extend_from_slice(&[10_u8, 2_u8, 1_u8, 1_u8]);
+        expected.extend_from_slice(&0.5_f32.to_le_bytes());
+        for val in [
+            1.0_f32, 0.5, 0.25, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        ] {
+            expected.extend_from_slice(&val.to_le_bytes());
+        }
+        assert_eq!(expected.len(), 108);
+
+        // Entry 1 at offset 108 (size: 4 + 4 + 4 + 4 + 4 + 16 = 36 bytes -> ends at 144)
+        expected.extend_from_slice(&4_u32.to_le_bytes());
+        expected.extend_from_slice(&[12_u8, 1_u8, 0_u8, 0_u8]);
+        expected.extend_from_slice(&0.0_f32.to_le_bytes());
+        for val in [1.25_f32, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            expected.extend_from_slice(&val.to_le_bytes());
+        }
+        assert_eq!(expected.len(), 144);
+
+        let encoded = encode_sb2str02(&bundle)?;
+        assert_eq!(encoded, expected);
+
+        let (decoded, metrics) = decode_sb2str02(&expected)?;
+        assert!(metrics.has_any_cast_gate);
+        assert!(metrics.max_norm_error < 1e-12);
+        assert!(metrics.max_pairwise_dot < 1e-12);
+        assert_eq!(decoded.dim, 4);
+        assert_eq!(decoded.num_layers, 6);
+        assert!(decoded.default_norm_preserving);
+        assert_eq!(decoded.withdrawal_tokens, 12);
+        assert_eq!(decoded.entries.len(), 2);
+        assert_eq!(decoded.entries[0].layer_idx, 1);
+        assert_eq!(decoded.entries[0].site_mask, 10);
+        assert!(decoded.entries[0].has_cast_gate);
+        assert!(decoded.entries[0].rectified_half_space);
+        assert_eq!(decoded.entries[1].layer_idx, 4);
+        assert_eq!(decoded.entries[1].site_mask, 12);
+        assert!(!decoded.entries[1].has_cast_gate);
+        assert!(!decoded.entries[1].rectified_half_space);
+
+        // Verify header flags/offset guards matching prism-inference/src/model/lora/residual_steering.rs.
+        let mut reserved_header_flag = expected.clone();
+        reserved_header_flag[24] |= 0x04;
+        assert!(decode_sb2str02(&reserved_header_flag).is_err());
+
+        let mut reserved_mode_flag = expected.clone();
+        reserved_mode_flag[39] |= 0x02;
+        assert!(decode_sb2str02(&reserved_mode_flag).is_err());
+
+        let mut bad_cast_bool = expected.clone();
+        bad_cast_bool[38] = 2;
+        assert!(decode_sb2str02(&bad_cast_bool).is_err());
+
+        let mut neg_zero_cast = expected.clone();
+        neg_zero_cast[116..120].copy_from_slice(&(-0.0_f32).to_le_bytes());
+        assert!(decode_sb2str02(&neg_zero_cast).is_err());
+
+        let mut bad_withdrawal = expected.clone();
+        bad_withdrawal[28..32].copy_from_slice(&0_u32.to_le_bytes());
+        assert!(decode_sb2str02(&bad_withdrawal).is_err());
+
+        let mut bad_layer_order = expected.clone();
+        bad_layer_order[108..112].copy_from_slice(&1_u32.to_le_bytes());
+        assert!(decode_sb2str02(&bad_layer_order).is_err());
+
+        assert!(decode_sb2str02(&expected[..expected.len() - 1]).is_err());
+        let mut with_tail = expected;
+        with_tail.push(0);
+        assert!(decode_sb2str02(&with_tail).is_err());
+        Ok(())
+    }
 }
