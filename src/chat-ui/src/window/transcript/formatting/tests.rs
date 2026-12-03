@@ -48,7 +48,7 @@ fn markdown_renders_native_headings_emphasis_and_literal_code() {
     );
     assert!(format_at(&layout.job, "let 界").is_some_and(|format| {
         format.font_id.family == egui::FontFamily::Monospace
-            && format.background == egui::Visuals::dark().code_bg_color
+            && format.background == egui::Visuals::dark().code.bg_color
     }));
     assert!(format_at(&layout.job, "fn main").is_some_and(|format| {
         format.font_id.family == egui::FontFamily::Name(presentation::CODE_BLOCK.into())
@@ -110,7 +110,7 @@ fn markdown_reading_theme_preserves_weight_spacing_scaling_and_find_colors()
             );
             assert_eq!(
                 format_at(&layout.job, "code").map(|format| format.background),
-                Some(visuals.code_bg_color)
+                Some(visuals.code.bg_color)
             );
             assert_eq!(
                 format_at(&layout.job, "block").map(|format| format.background),
@@ -324,7 +324,7 @@ fn markdown_theme_changes_invalidate_only_assistant_layouts() {
         .map(|message| message.body_layouts)
         .collect();
     let mut visuals = chat.ctx.style_of(egui::Theme::Dark).visuals.clone();
-    visuals.code_bg_color = egui::Color32::RED;
+    visuals.code.bg_color = egui::Color32::RED;
     visuals.widgets.active.fg_stroke.color = egui::Color32::GREEN;
     chat.ctx.set_visuals(visuals);
     chat.run();

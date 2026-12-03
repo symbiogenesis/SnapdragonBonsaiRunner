@@ -1533,7 +1533,7 @@ impl<'a> ChunkRenderer<'a> {
         hasher.write_u32(self.style.text_size.to_bits());
         hasher.write_color(self.style.visuals.text_color());
         hasher.write_color(self.style.visuals.strong_text_color());
-        hasher.write_color(self.style.visuals.code_bg_color);
+        hasher.write_color(self.style.visuals.code.bg_color);
         hasher.write_color(self.style.visuals.selection.bg_fill);
         hasher.write_color(self.style.visuals.selection.stroke.color);
         hasher.write_u8(u8::from(crate::window::appearance::has_native_italics()));
@@ -2350,7 +2350,7 @@ mod streaming_tests {
 
         // 3. Theme change invalidates digest.
         let mut mutated_visuals = visuals.clone();
-        mutated_visuals.code_bg_color = egui::Color32::RED;
+        mutated_visuals.code.bg_color = egui::Color32::RED;
         let theme_style = RenderStyle {
             width: 600.0,
             text_size: 16.0,

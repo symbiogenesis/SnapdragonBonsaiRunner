@@ -146,7 +146,7 @@ pub(super) fn text_format(
         }
     }
     format.background = if code && !code_block {
-        visuals.code_bg_color
+        visuals.code.bg_color
     } else {
         egui::Color32::TRANSPARENT
     };

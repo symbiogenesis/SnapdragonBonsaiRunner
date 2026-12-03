@@ -83,7 +83,6 @@ fn contrast_visuals(colors: SystemColors) -> Visuals {
         faint_bg_color: colors.window,
         extreme_bg_color: colors.window,
         text_edit_bg_color: Some(colors.window),
-        code_bg_color: colors.window,
         window_fill: colors.window,
         panel_fill: colors.window,
         window_stroke: Stroke::new(1.0, colors.text),
@@ -118,6 +117,7 @@ fn contrast_visuals(colors: SystemColors) -> Visuals {
     visuals.widgets.open.bg_stroke.width = 2.0;
     visuals.selection.bg_fill = colors.highlight;
     visuals.selection.stroke = Stroke::new(1.0, colors.highlight_text);
+    visuals.code.bg_color = colors.window;
     visuals.text_cursor.stroke = Stroke::new(2.0, colors.text);
     visuals.ime_composition.active_underline_stroke = Stroke::new(2.0, colors.text);
     visuals.ime_composition.inactive_underline_stroke = Stroke::new(1.0, colors.text);

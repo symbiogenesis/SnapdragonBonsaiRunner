@@ -352,7 +352,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.window_fill = Color32::from_rgb(23, 23, 23);
         visuals.extreme_bg_color = Color32::from_rgb(38, 38, 38);
         visuals.faint_bg_color = Color32::from_rgb(47, 47, 47);
-        visuals.code_bg_color = Color32::from_rgb(24, 24, 24);
+        visuals.code.bg_color = Color32::from_rgb(24, 24, 24);
         visuals.weak_text_color = Some(Color32::from_rgb(168, 168, 168));
         visuals.selection.bg_fill = Color32::from_rgb(154, 196, 158);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(15, 26, 17));
@@ -392,7 +392,7 @@ fn palette(theme: egui::Theme) -> egui::Visuals {
         visuals.window_fill = Color32::from_rgb(249, 249, 249);
         visuals.extreme_bg_color = Color32::from_rgb(255, 255, 255);
         visuals.faint_bg_color = Color32::from_rgb(243, 243, 243);
-        visuals.code_bg_color = Color32::from_rgb(245, 245, 245);
+        visuals.code.bg_color = Color32::from_rgb(245, 245, 245);
         visuals.weak_text_color = Some(Color32::from_rgb(102, 102, 102));
         visuals.selection.bg_fill = Color32::from_rgb(24, 24, 24);
         visuals.selection.stroke = egui::Stroke::new(1.0, Color32::from_rgb(255, 255, 255));
@@ -768,7 +768,7 @@ mod tests {
                 visuals.window_fill,
                 visuals.faint_bg_color,
                 visuals.extreme_bg_color,
-                visuals.code_bg_color,
+                visuals.code.bg_color,
             ];
             for surface in surfaces {
                 assert!(

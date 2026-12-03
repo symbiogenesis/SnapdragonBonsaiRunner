@@ -126,7 +126,7 @@ impl LayoutStyleKey {
             pixels_per_point: ui.ctx().pixels_per_point(),
             text_size: super::appearance::text_size(ui.ctx()),
             color: visuals.text_color(),
-            code_background: visuals.code_bg_color,
+            code_background: visuals.code.bg_color,
             strong_color: visuals.strong_text_color(),
             reasoning_color: visuals.weak_text_color(),
             highlight_fill: visuals.selection.bg_fill,
@@ -2095,7 +2095,7 @@ fn render_text_segment(
         let code_surface = ui.painter().add(egui::Shape::Noop);
         let response = ui.add(egui::Label::new(Arc::clone(&text.body)).selectable(true));
         let offset = response.rect.min.to_vec2();
-        let code_bg = ui.visuals().code_bg_color;
+        let code_bg = ui.visuals().code.bg_color;
         let code_stroke = if super::appearance::is_high_contrast(ui.visuals()) {
             ui.visuals().widgets.noninteractive.bg_stroke
         } else {
@@ -2316,7 +2316,7 @@ pub(super) fn paint_fitted_texture(
     bounds: egui::Rect,
     texture: &egui::TextureHandle,
 ) {
-    let fitted = aspect_fit_rect(bounds, texture.size_vec2());
+    let fitted = aspect_fit_rect(bounds, texture.resolution_vec2());
     ui.painter().image(
         texture.id(),
         fitted,

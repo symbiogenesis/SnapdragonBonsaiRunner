@@ -335,7 +335,7 @@ mod tests {
                     glyph
                         .bitmap
                         .image
-                        .pixels
+                        .pixels()
                         .iter()
                         .any(|px| px.a() > 0 && (px.r() != px.g() || px.g() != px.b())),
                     "Expected colored pixels for {cluster:?}"

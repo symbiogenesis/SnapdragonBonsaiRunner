@@ -120,7 +120,7 @@ struct PngEntry {
 }
 
 fn texture_bytes(texture: &egui::TextureHandle) -> usize {
-    let [width, height] = texture.size();
+    let [width, height] = texture.resolution();
     width.saturating_mul(height).saturating_mul(4)
 }
 
@@ -689,7 +689,7 @@ mod tests {
                     match cache.get_or_request(ui.ctx(), &valid, egui::vec2(200.0, 120.0)) {
                         RasterSlot::Ready(tex) => {
                             assert!(matches!(tex, Cow::Borrowed(_)));
-                            let [w, h] = tex.size();
+                            let [w, h] = tex.resolution();
                             ui.label(format!("ready:{w}x{h}"));
                         }
                         RasterSlot::Loading { .. } => {
@@ -811,7 +811,7 @@ mod tests {
             .build_ui_state(
                 move |ui, cache: &mut ImageCache| {
                     let texture_id = cache.png_bytes_texture(ui.ctx(), &png_bytes).map(|tex| {
-                        assert_eq!(tex.size(), [2, 2]);
+                        assert_eq!(tex.resolution(), [2, 2]);
                         tex.id()
                     });
                     assert!(matches!(
@@ -821,7 +821,7 @@ mod tests {
                     assert_eq!(
                         cache
                             .data_url_texture(ui.ctx(), &data_url)
-                            .map(|tex| tex.size()),
+                            .map(|tex| tex.resolution()),
                         Some([2, 2])
                     );
                     assert!(cache.png_bytes_texture(ui.ctx(), b"not-png").is_none());

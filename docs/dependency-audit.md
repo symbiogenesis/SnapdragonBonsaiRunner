@@ -152,7 +152,7 @@ acceptance remain separate obligations in [PLAN.md](../PLAN.md).
 `bonsai-markdown` pins `resvg = "=0.50.0"` (`default-features = false`,
 `features = ["text"]`), resolving `usvg = "=0.50.0"`, `roxmltree = "=0.21.2"`,
 `simplecss = "=0.2.2"`, `svgtypes = "=0.16.2"`, `fontdb = "=0.24.0"` and
-`tiny-skia = "=0.12.0"` alongside in-memory `epaint_default_fonts = "=0.37.0"`.
+`tiny-skia = "=0.12.0"` alongside in-memory `epaint_default_fonts = "=0.38.0"`.
 `bonsai-chat` has no normal dependency on `bonsai-markdown` or `resvg`; production
 SVG inspection and CPU rasterization execute only inside the offline MXC/PSEC
 `--markdown-worker` process, with no network stack in `bonsai-markdown`'s crate

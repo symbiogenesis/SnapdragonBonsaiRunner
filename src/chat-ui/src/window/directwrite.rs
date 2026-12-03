@@ -340,7 +340,7 @@ impl egui::Plugin for DirectWriteTextPlugin {
 
         let ctx = ui.ctx();
         let ppp = ctx.pixels_per_point();
-        let font_tex_size = ctx.fonts(|fonts| fonts.font_image_size());
+        let font_tex_size = ctx.fonts(|fonts| fonts.font_image_resolution());
         let is_high_contrast = appearance::is_high_contrast(&ctx.global_style().visuals);
 
         let mut layer_ids: Vec<_> = ctx.memory(|mem| mem.layer_ids().collect());
