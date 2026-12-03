@@ -513,7 +513,19 @@ pub struct PipeBackend {
     pool: Arc<BufferPool>,
 }
 
+/// Keeps the transport's thread teardown owned independently of the backend.
+pub(crate) struct PipeTeardown {
+    _closer: Arc<TxCloser>,
+}
+
 impl PipeBackend {
+    /// Retains transport teardown while the owned worker is being stopped.
+    pub(crate) fn retain_teardown(&self) -> PipeTeardown {
+        PipeTeardown {
+            _closer: Arc::clone(&self.closer),
+        }
+    }
+
     /// Connects over the child's `(stdin, stdout)` pipe handles and attests inherited sections.
     ///
     /// Validates `sections` eagerly before starting background I/O threads, completes the
