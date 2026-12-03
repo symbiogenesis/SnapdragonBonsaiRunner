@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Prism folded GDN replay publishes the matrix after kernel validation, eliminating a second full scan of carried recurrent state.
+- Runner passes an explicit single decode worker to Prism when an X1 or X2 family is selected.
 - Prism PQ2 CPU decode loads packed half-precision scales directly into NEON registers across all four row widths.
 - Prism sampled and greedy suffix decoding index only newly committed tokens after the request's first full prefix check.
 - Prism sampled suffix decoding commits fully accepted tiles from their computed KV, GDN and convolution state without recurrent replay.

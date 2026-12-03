@@ -597,6 +597,10 @@ commands and evidence required to close them.
   Qualify request-local suffix index updates at long occupied contexts, across
   edited prompts, rollback and serial bursts. Compare proposals, emitted tokens,
   sampler state and complete graph state with full-prefix synchronization.
+  Qualify folded GDN carry without the duplicate state-matrix scan. Check exact
+  state bits, poisoned scratch, invalid extents and late nonfinite results on
+  native ARM64 and the feature-disabled path. Measure matched-power complete
+  requests that exercise carried replay on X1/X2.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
@@ -1412,6 +1416,9 @@ backend's existing acceptance sequence govern when to run them.
 
 ## CPU kernels
 
+- [ ] Qualify the explicit one-worker broker override with X1 and X2 family
+  selection. Verify the pinned native child starts with one effective decode
+  worker and that readiness matches before using it as a serial control.
 - [ ] Qualify direct NEON scale loads in the 1-, 4-, 8- and 16-row PQ2 decode
   kernels. Verify native ARM64 release linking, bitwise parity with the existing
   fallback, malformed scales, odd-aligned rows and exact tails. Compare matched
