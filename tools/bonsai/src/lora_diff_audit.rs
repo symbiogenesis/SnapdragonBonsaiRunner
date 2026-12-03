@@ -6,6 +6,7 @@ mod gguf_adapter;
 mod peft_import;
 mod readiness;
 mod reallocate;
+mod refit_a;
 pub(crate) mod safetensors;
 mod svd;
 #[cfg(test)]
@@ -55,6 +56,7 @@ enum Operation {
     ReallocateRanks,
     FoldPatch,
     RealignFactors,
+    RefitA,
     GenerateTestAdapter,
     GenerateLock,
     DrG2Plan,
@@ -277,6 +279,8 @@ struct Request {
     #[serde(default)]
     realign_config: Option<activation_edit::RealignFactorsConfig>,
     #[serde(default)]
+    refit_a_config: Option<refit_a::RefitAConfig>,
+    #[serde(default)]
     verify_policy: VerifyPolicy,
     #[serde(default)]
     lock_source: Option<bonsai_cpu_policy::DaisyRoseLoraSource>,
@@ -354,6 +358,7 @@ fn effective_envelope(request: &Request) -> crate::Result<TargetEnvelope> {
         | Operation::ReallocateRanks
         | Operation::FoldPatch
         | Operation::RealignFactors
+        | Operation::RefitA
         | Operation::GenerateLock
         | Operation::DrG2Plan
         | Operation::DrG2Score
@@ -419,6 +424,9 @@ fn validate_request(request: &Request) -> crate::Result<()> {
     }
     if request.operation != Operation::RealignFactors && request.realign_config.is_some() {
         return Err("realignConfig is only supported for realign-factors.".into());
+    }
+    if request.operation != Operation::RefitA && request.refit_a_config.is_some() {
+        return Err("refitAConfig is only supported for refit-a.".into());
     }
     if request.operation != Operation::GenerateLock
         && (request.lock_source.is_some()
@@ -594,6 +602,27 @@ fn validate_request(request: &Request) -> crate::Result<()> {
                 .as_ref()
                 .ok_or("realign-factors requires realignConfig.")?;
             activation_edit::validate_realign_config(config)?;
+            return Ok(());
+        }
+        Operation::RefitA => {
+            if request.source.is_some() {
+                return Err("refit-a does not accept a model diff source.".into());
+            }
+            let adapter_path = request
+                .adapter_path
+                .as_ref()
+                .ok_or("refit-a requires adapterPath.")?;
+            bonsai_artifacts::validate_external_path(adapter_path).map_err(|e| e.to_string())?;
+            let output = request
+                .output_path
+                .as_ref()
+                .ok_or("refit-a requires a fresh external outputPath.")?;
+            validate_output_path(output)?;
+            let config = request
+                .refit_a_config
+                .as_ref()
+                .ok_or("refit-a requires refitAConfig.")?;
+            refit_a::validate_refit_a_config(config)?;
             return Ok(());
         }
         Operation::GenerateTestAdapter => {
@@ -910,6 +939,7 @@ fn validate_request(request: &Request) -> crate::Result<()> {
         | Operation::ReallocateRanks
         | Operation::FoldPatch
         | Operation::RealignFactors
+        | Operation::RefitA
         | Operation::GenerateTestAdapter
         | Operation::GenerateLock
         | Operation::DrG2Plan
@@ -2784,6 +2814,7 @@ pub fn run(request: Value) -> crate::Result<Value> {
         Operation::ReallocateRanks => reallocate::run_reallocate_ranks(&parsed),
         Operation::FoldPatch => activation_edit::run_fold_patch(&parsed),
         Operation::RealignFactors => activation_edit::run_realign_factors(&parsed),
+        Operation::RefitA => refit_a::run_refit_a(&parsed),
         Operation::GenerateTestAdapter => readiness::run_generate_test_adapter(&parsed),
         Operation::GenerateLock => readiness::run_generate_lock(&parsed),
         Operation::DrG2Plan => readiness::run_dr_g2_plan(&parsed),

@@ -49,7 +49,7 @@ const ALLOWED_LINEAR_FAMILIES: [&str; 9] = [
     reason = "Small LoRA rank/index integers convert directly to f64 for exact scaling."
 )]
 #[inline]
-const fn usize_to_f64(value: usize) -> f64 {
+pub(super) const fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }
 
@@ -154,17 +154,17 @@ struct PendingSiteFactors {
     b_f64: Vec<f64>,
 }
 
-struct ThinQr {
-    q_cols: Vec<Vec<f64>>,
-    r_mat: Vec<f64>,
+pub(super) struct ThinQr {
+    pub(super) q_cols: Vec<Vec<f64>>,
+    pub(super) r_mat: Vec<f64>,
 }
 
 #[inline]
-fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
+pub(super) fn dot_f64(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(&x, &y)| x * y).sum()
 }
 
-fn validate_diagnostic_prompt_digests(
+pub(super) fn validate_diagnostic_prompt_digests(
     digests: &[String],
     field_name: &str,
 ) -> crate::Result<Vec<String>> {
@@ -185,7 +185,7 @@ fn validate_diagnostic_prompt_digests(
     Ok(canonical.into_iter().collect())
 }
 
-fn validate_parent_digest(digest: Option<&str>, field: &str) -> crate::Result<()> {
+pub(super) fn validate_parent_digest(digest: Option<&str>, field: &str) -> crate::Result<()> {
     if digest.is_some_and(|value| !crate::identity::is_lower_hex(value, 64)) {
         return Err(format!(
             "{field}.expectedInputSha256 must be a lowercase 64-hex SHA-256 digest."
@@ -202,7 +202,7 @@ fn f32_le_sha256(values: &[f32]) -> crate::Result<String> {
     hasher.finalize_hex()
 }
 
-fn validate_target_linear_dims(
+pub(super) fn validate_target_linear_dims(
     target: &str,
     base_dims: &BTreeMap<String, (usize, usize, &'static str)>,
 ) -> crate::Result<(usize, usize, &'static str)> {
@@ -450,7 +450,7 @@ fn load_patch_entry(
 }
 
 /// Two-pass Modified Gram-Schmidt thin QR decomposition `M[dim x k] = Q[dim x k_eff] * R[k_eff x k]`.
-fn thin_qr_f64(cols: &[Vec<f64>]) -> crate::Result<ThinQr> {
+pub(super) fn thin_qr_f64(cols: &[Vec<f64>]) -> crate::Result<ThinQr> {
     let k = cols.len();
     if k == 0 {
         return Ok(ThinQr {
@@ -1144,20 +1144,20 @@ pub(super) struct RealignFactorsConfig {
     pub(super) sites: Vec<RealignSiteInput>,
 }
 
-struct WorkBudget {
-    work: u64,
+pub(super) struct WorkBudget {
+    pub(super) work: u64,
     deadline: Instant,
 }
 
 impl WorkBudget {
-    fn new(budget_ms: u64) -> crate::Result<Self> {
+    pub(super) fn new(budget_ms: u64) -> crate::Result<Self> {
         let deadline = Instant::now()
             .checked_add(Duration::from_millis(budget_ms))
             .ok_or("Realign time budget overflow.")?;
         Ok(Self { work: 0, deadline })
     }
 
-    fn charge(&mut self, units: usize) -> crate::Result<()> {
+    pub(super) fn charge(&mut self, units: usize) -> crate::Result<()> {
         crate::startup_cancel::checkpoint()?;
         let add = u64::try_from(units).map_err(|e| e.to_string())?;
         self.work = self
@@ -1171,7 +1171,7 @@ impl WorkBudget {
     }
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
 }
 
@@ -1340,7 +1340,7 @@ pub(super) fn validate_realign_config(config: &RealignFactorsConfig) -> crate::R
     Ok(())
 }
 
-fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
+pub(super) fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
     for i in 0..n {
         for j in 0..=i {
             let mut sum = mat[i * n + j];
@@ -1363,7 +1363,7 @@ fn cholesky_f64(mat: &mut [f64], n: usize) -> crate::Result<()> {
     Ok(())
 }
 
-fn solve_cholesky_in_place_f64(chol: &[f64], rhs: &mut [f64], n: usize) {
+pub(super) fn solve_cholesky_in_place_f64(chol: &[f64], rhs: &mut [f64], n: usize) {
     for i in 0..n {
         let mut sum = rhs[i];
         for k in 0..i {
@@ -1736,7 +1736,11 @@ fn evaluate_realign_site_metrics(
     })
 }
 
-fn round_trip_factor_value(val: f64, dtype: ExportDtype, label: &str) -> crate::Result<(f32, f64)> {
+pub(super) fn round_trip_factor_value(
+    val: f64,
+    dtype: ExportDtype,
+    label: &str,
+) -> crate::Result<(f32, f64)> {
     let v_f32 = check_factor_value(val, dtype, label)?;
     let effective_f64 = match dtype {
         ExportDtype::F32 => f64::from(v_f32),

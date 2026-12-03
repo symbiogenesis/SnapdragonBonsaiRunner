@@ -2789,6 +2789,7 @@ mod tests {
             reallocate_config: None,
             fold_patch_config: None,
             realign_config: None,
+            refit_a_config: None,
             verify_policy: super::super::VerifyPolicy::default(),
             lock_source: None,
             base_model: None,
