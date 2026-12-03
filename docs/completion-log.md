@@ -5,6 +5,15 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- CPU comparison requests reject duplicate fields and replay requires named preparation, build, owner and proof records.
+- The broker rechecks Stop and the original readiness deadline before creating a model process.
+- Speech responses enforce write deadlines through the final buffered or PCM frame.
+- Native HTTPS reads reject successful returns at or after the original per-read or aggregate deadline.
+- Release publication verifies each annotated tag object's SHA against the requested SHA.
+- Update discovery rejects a missing publication timestamp on the newest eligible numeric release.
+- Legacy checked-package updates share strict startup-handoff parsing with portable updates.
+- Native Regenerate and same-card Retry preserve previously sent text after the prompt card is evicted.
+- Rename, Delete and Edit dialogs suppress background Find and composer input from their first frame.
 - Native tools integration tests use the compiled runtime probe so the bounded readers resolve in all-target checks.
 - Speech request intake rejects a final socket read completed after its absolute deadline.
 - Audio setup help owns window shortcuts and Escape from its first frame.
