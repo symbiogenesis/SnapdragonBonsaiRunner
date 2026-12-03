@@ -290,6 +290,14 @@ block for suffix requests where the decoder supports it. It computes final
 prompt logits in the same tile and can save a separate model pass before the
 first output. Both changes are awaiting X1/X2 complete-request qualification.
 
+When a folded round leaves both an accepted recurrent prefix and a sampled
+correction, a CPU graph can evaluate that correction as a one-token block.
+The correction block reconstructs the carry during its own layer pass and
+publishes the complete KV, GDN and convolution state. This replaces the
+separate replay flush before standalone correction evaluation. The
+`correction_anchor` interval measures the combined pass, which the adaptive
+gate charges to speculation.
+
 A weight-amortizing verifier needs layerwise token-tiled target projections,
 causal attention and convolution, and target logits at every candidate position.
 Partial acceptance must restore the accepted prefix's complete KV, GDN and

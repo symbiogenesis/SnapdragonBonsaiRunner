@@ -5,6 +5,9 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Runner accepts a per-request suffix draft limit in verified suffix sessions, including an ordinary-decode override.
+- Prism can publish a standalone CPU suffix correction in the same layer pass as carried GDN and convolution replay.
+- Prism uses one NEON fused multiply-add per packed-key score lane and preserves the binary64 accumulation order.
 - Prism folded GDN replay publishes the matrix after kernel validation, eliminating a second full scan of carried recurrent state.
 - Runner passes an explicit single decode worker to Prism when an X1 or X2 family is selected.
 - Prism PQ2 CPU decode loads packed half-precision scales directly into NEON registers across all four row widths.

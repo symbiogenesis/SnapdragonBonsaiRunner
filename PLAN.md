@@ -604,6 +604,10 @@ commands and evidence required to close them.
   state bits, poisoned scratch, invalid extents and late nonfinite results on
   native ARM64 and the feature-disabled path. Measure matched-power complete
   requests that exercise carried replay on X1/X2.
+  Qualify single-token correction blocks that publish carried GDN/convolution
+  state and correction logits together. Compare against flush-then-decode at
+  the output cap, before serial bursts and after an unmatched lookup. Confirm
+  exact sampler continuation, checkpoint state and cancellation rollback.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
@@ -1426,6 +1430,11 @@ backend's existing acceptance sequence govern when to run them.
   kernels. Verify native ARM64 release linking, bitwise parity with the existing
   fallback, malformed scales, odd-aligned rows and exact tails. Compare matched
   CPU-only X1/X2 requests before claiming decode throughput improvement.
+- [ ] Qualify fused binary64 accumulation in native packed-key attention.
+  Check ordered scalar-bit parity for three- and four-bit codecs, grouped and
+  paired score scans, page tails and rejected nonfinite scores. Verify native
+  ARM64 code generation and compare matched long-context X1/X2 complete requests
+  using the selected K4/V4 cache.
 - [ ] Run the [CPU worker wait comparison](docs/cpu-kernels.md#cpu-worker-wait-comparison)
   with prebuilt matched X1/X2 arms, quiet and under representative speech/UI
   contention. Run Prism's supervised row-pool regression in hosted native
