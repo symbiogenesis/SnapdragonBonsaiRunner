@@ -134,24 +134,26 @@ pub(super) fn directories(data: &Path, evidence: &Path, temporary: &Path) -> cra
     safe_new_path(temporary)?;
     safe_new_path(data)?;
     safe_new_path(evidence)?;
-    let temporary = temporary.to_string_lossy();
-    let data_text = data.to_string_lossy();
-    let evidence_text = evidence.to_string_lossy();
-    let normalize = |text: &str| {
-        let text = text.replace('\\', "/").trim_end_matches('/').to_owned();
-        if cfg!(windows) {
-            text.to_lowercase()
-        } else {
-            text
-        }
+    let normalize = |path: &Path| {
+        path.components()
+            .map(|part| {
+                let text = part.as_os_str().to_string_lossy();
+                if cfg!(windows) {
+                    text.replace('\\', "/").to_lowercase()
+                } else {
+                    text.into_owned()
+                }
+            })
+            .collect::<Vec<_>>()
     };
-    let prefix = normalize(&temporary) + "/";
-    let normalized_data = normalize(&data_text);
-    let normalized_evidence = normalize(&evidence_text);
+    let temporary = normalize(temporary);
+    let normalized_data = normalize(data);
+    let normalized_evidence = normalize(evidence);
     require(
-        normalized_data.starts_with(&prefix)
-            && normalized_evidence.starts_with(&prefix)
-            && normalized_data != normalized_evidence
+        normalized_data.starts_with(&temporary)
+            && normalized_evidence.starts_with(&temporary)
+            && !normalized_data.starts_with(&normalized_evidence)
+            && !normalized_evidence.starts_with(&normalized_data)
             && !data.exists(),
         "reference data/output must be fresh separate external runner-temp directories",
     )
