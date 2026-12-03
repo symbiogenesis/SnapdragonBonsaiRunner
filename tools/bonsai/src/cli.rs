@@ -103,7 +103,11 @@ pub fn request(command: &str, arguments: &[OsString]) -> crate::Result<Value> {
     }
     if matches!(
         command,
-        "creative-review" | "evidence-archive" | "native-reference" | "runtime-promotion"
+        "cpu-evaluation"
+            | "creative-review"
+            | "evidence-archive"
+            | "native-reference"
+            | "runtime-promotion"
     ) {
         return json_request_with(arguments, MAX_REQUEST_BYTES, crate::strict_json::decode);
     }
@@ -425,6 +429,18 @@ mod tests {
         );
         let duplicate = r#"{"operation":"public-replay","expectedReportSha256":"pin","expected\u0052eportSha256":"other"}"#;
         assert!(request("native-reference", &["--json".into(), duplicate.into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cpu_evaluation_cli_rejects_duplicate_replay_pins() -> crate::Result<()> {
+        let valid = r#"{"operation":"evaluate-source-comparison","ownerSha256":"pin"}"#;
+        assert_eq!(
+            request("cpu-evaluation", &["--json".into(), valid.into()])?["ownerSha256"],
+            "pin"
+        );
+        let duplicate = r#"{"operation":"evaluate-source-comparison","ownerSha256":"pin","owner\u0053ha256":"other"}"#;
+        assert!(request("cpu-evaluation", &["--json".into(), duplicate.into()]).is_err());
         Ok(())
     }
 
