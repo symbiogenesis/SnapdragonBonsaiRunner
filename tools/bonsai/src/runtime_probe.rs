@@ -5,7 +5,6 @@
 )]
 
 use std::fs::{self, File};
-use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -26,20 +25,29 @@ fn check_output(path: &Path, maximum: u64, label: &str) -> Result<()> {
 }
 
 fn read_output(path: &Path, maximum: u64, label: &str) -> Result<String> {
-    let bound_error = || format!("{label} probe exceeded its output bound.");
-    let probe = maximum.checked_add(1).ok_or_else(bound_error)?;
+    let bound_error = format!("{label} probe exceeded its output bound.");
     let file = File::open(path).map_err(|error| error.to_string())?;
     if file.metadata().map_err(|error| error.to_string())?.len() > maximum {
-        return Err(bound_error());
+        return Err(bound_error);
     }
-    let mut bytes = Vec::new();
-    file.take(probe)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if u64::try_from(bytes.len()).map_err(|_| bound_error())? > maximum {
-        return Err(bound_error());
-    }
+    let bytes = crate::bounded_input::read(file, maximum)
+        .map_err(|error| error.into_message(&bound_error))?;
     String::from_utf8(bytes).map_err(|error| error.to_string())
+}
+
+fn read_final_output(
+    spec: &ProcessSpec,
+    maximum: u64,
+    label: &str,
+    mut checkpoint: impl FnMut() -> Result<Duration>,
+) -> Result<Output> {
+    checkpoint()?;
+    let output = Output {
+        stdout: read_output(&spec.stdout, maximum, label)?,
+        stderr: read_output(&spec.stderr, maximum, label)?,
+    };
+    checkpoint()?;
+    Ok(output)
 }
 
 pub(super) fn run(
@@ -96,20 +104,24 @@ fn run_with(
     mut checkpoint: impl FnMut() -> Result<()>,
     launch: fn(&ProcessSpec) -> std::io::Result<OwnedProcess>,
 ) -> Result<Output> {
-    crate::startup_cancel::checkpoint()?;
-    let process = launch(spec).map_err(|error| error.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let result = (|| loop {
+    let mut remaining = || {
         crate::startup_cancel::checkpoint()?;
         checkpoint()?;
-        if Instant::now() >= deadline {
-            return Err(format!("{label} probe timed out."));
-        }
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| format!("{label} probe timed out."))
+    };
+    remaining()?;
+    let process = launch(spec).map_err(|error| error.to_string())?;
+    let result = (|| loop {
+        remaining()?;
         for path in [&spec.stdout, &spec.stderr] {
             check_output(path, maximum, label)?;
         }
         if let Some(code) = process
-            .wait_for_exit(Duration::from_millis(25))
+            .wait_for_exit(remaining()?.min(Duration::from_millis(25)))
             .map_err(|error| error.to_string())?
         {
             return if code == 0 {
@@ -124,11 +136,57 @@ fn run_with(
     // Stop/reap the owned Job even when cancellation, limits or waiting failed.
     let stopped = process
         .stop(Duration::from_secs(10))
-        .map_err(|error| error.to_string());
-    result.and(stopped)?;
-    crate::startup_cancel::checkpoint()?;
-    Ok(Output {
-        stdout: read_output(&spec.stdout, maximum, label)?,
-        stderr: read_output(&spec.stderr, maximum, label)?,
-    })
+        .map_err(|error| format!("{label} probe Job cleanup failed: {error}"));
+    match (result, stopped) {
+        (Err(error), Err(cleanup)) => Err(format!("{error} {cleanup}")),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => read_final_output(spec, maximum, label, remaining),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_probe_reads_enforce_bounds_and_recheck_admission() -> Result<()> {
+        let scratch = crate::bounded_input::ScratchDir::new("Bonsai-RuntimeProbe")?;
+        let spec = ProcessSpec {
+            executable: scratch.join("unused.exe"),
+            arguments: Vec::new(),
+            working_directory: scratch.path().to_owned(),
+            stdout: scratch.join("stdout"),
+            stderr: scratch.join("stderr"),
+            memory_limit_bytes: 512 * 1024 * 1024,
+            active_process_limit: 1,
+        };
+        let live = || Ok(Duration::from_secs(1));
+        for path in [&spec.stdout, &spec.stderr] {
+            fs::write(path, b"1234").map_err(|error| error.to_string())?;
+            check_output(path, 4, "Test")?;
+        }
+        let output = read_final_output(&spec, 4, "Test", live)?;
+        assert_eq!(output.stdout, "1234");
+        assert_eq!(output.stderr, "1234");
+
+        let mut observations = 0;
+        let cancelled = read_final_output(&spec, 4, "Test", || {
+            observations += 1;
+            if observations == 1 {
+                live()
+            } else {
+                Err("Caller expired during final capture.".into())
+            }
+        });
+        assert!(cancelled.is_err_and(|error| error == "Caller expired during final capture."));
+        for path in [&spec.stdout, &spec.stderr] {
+            fs::write(path, b"12345").map_err(|error| error.to_string())?;
+            assert!(
+                read_final_output(&spec, 4, "Test", live)
+                    .is_err_and(|error| error == "Test probe exceeded its output bound.")
+            );
+            fs::write(path, b"1234").map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
