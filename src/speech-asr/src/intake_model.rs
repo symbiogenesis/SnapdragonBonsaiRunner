@@ -60,6 +60,26 @@ impl AsrGgufIndex {
         }
     }
 
+    pub(super) fn optional_text(&self, key: &str) -> io::Result<Option<&str>> {
+        match self.metadata.get(key) {
+            None => Ok(None),
+            Some(AsrMetadataValue::Text(value)) => Ok(Some(value)),
+            Some(_) => Err(invalid()),
+        }
+    }
+
+    fn optional_uint(&self, key: &str) -> io::Result<Option<u64>> {
+        match self.metadata.get(key) {
+            None => Ok(None),
+            Some(AsrMetadataValue::Integer { kind: 4, value })
+                if *value <= u64::from(i32::MAX.unsigned_abs()) =>
+            {
+                Ok(Some(*value))
+            }
+            Some(_) => Err(invalid()),
+        }
+    }
+
     pub(super) fn float(&self, key: &str) -> io::Result<f64> {
         match self.metadata.get(key) {
             Some(AsrMetadataValue::Float { kind: 6, value }) if value.is_finite() => Ok(*value),
@@ -82,7 +102,7 @@ impl AsrGgufIndex {
         }
     }
 
-    fn tensor(&self, name: &str, expected: &[u64], kinds: &[u32]) -> io::Result<()> {
+    fn tensor(&self, name: &str, expected: &[u64], kinds: &[u32]) -> io::Result<u32> {
         let tensor = self.tensors.get(name).ok_or_else(invalid)?;
         // GGML treats omitted trailing unit axes as present. Retain that
         // convention rather than requiring a converter-specific rank.
@@ -94,7 +114,7 @@ impl AsrGgufIndex {
         {
             return Err(invalid());
         }
-        Ok(())
+        Ok(tensor.kind)
     }
 }
 
@@ -113,10 +133,8 @@ pub(super) fn validate_tokenizer(index: &AsrGgufIndex) -> io::Result<()> {
     if index.text("tokenizer.ggml.model")? != "gpt2" {
         return Err(invalid());
     }
-    if index.metadata.contains_key("tokenizer.ggml.pre") {
-        // The native family defaults this field to qwen2 when it is absent.
-        let _ = index.text("tokenizer.ggml.pre")?;
-    }
+    // The native family defaults this field to qwen2 when it is absent.
+    let _ = index.optional_text("tokenizer.ggml.pre")?;
     let tokens = index.strings("tokenizer.ggml.tokens")?;
     let vocabulary = usize::try_from(index.positive("stt.qwen3_asr.decoder.vocab_size")?)
         .map_err(|_| invalid())?;
@@ -236,17 +254,11 @@ fn validate_frontend(index: &AsrGgufIndex) -> io::Result<()> {
         let _ = index.float(&format!("stt.frontend.{key}"))?;
     }
     for key in ["pad_mode", "mel_norm"] {
-        let name = format!("stt.frontend.{key}");
-        if index.metadata.contains_key(&name) {
-            let _ = index.text(&name)?;
-        }
+        let _ = index.optional_text(&format!("stt.frontend.{key}"))?;
     }
     let _ = index.boolean("stt.frontend.center", true)?;
     for key in ["chunk_length", "n_samples", "nb_max_frames"] {
-        let name = format!("stt.frontend.{key}");
-        if index.metadata.contains_key(&name) {
-            let _ = index.uint(&name)?;
-        }
+        let _ = index.optional_uint(&format!("stt.frontend.{key}"))?;
     }
     Ok(())
 }
@@ -370,6 +382,8 @@ fn validate_decoder(index: &AsrGgufIndex, encoder_output: u64) -> io::Result<()>
         for name in ["norm_attn.weight", "norm_ffn.weight"] {
             index.tensor(&(prefix.clone() + name), &[hidden], &[0])?;
         }
+        let mut gate_kind = None;
+        let mut up_kind = None;
         for (name, input, output) in [
             ("attn.q.weight", hidden, query),
             ("attn.k.weight", hidden, kv),
@@ -379,16 +393,20 @@ fn validate_decoder(index: &AsrGgufIndex, encoder_output: u64) -> io::Result<()>
             ("ffn.up.weight", hidden, intermediate),
             ("ffn.down.weight", intermediate, hidden),
         ] {
-            index.tensor(&(prefix.clone() + name), &[input, output], linear)?;
+            let kind = index.tensor(&(prefix.clone() + name), &[input, output], linear)?;
+            if name == "ffn.gate.weight" {
+                gate_kind = Some(kind);
+            } else if name == "ffn.up.weight" {
+                up_kind = Some(kind);
+            }
         }
         for name in ["attn.q_norm.weight", "attn.k_norm.weight"] {
             index.tensor(&(prefix.clone() + name), &[head_dim], &[0])?;
         }
-        if index.tensors[&(prefix.clone() + "ffn.gate.weight")].kind
-            != index.tensors[&(prefix + "ffn.up.weight")].kind
-        {
+        if gate_kind != up_kind {
             return Err(invalid());
         }
     }
-    index.tensor("dec.output_norm.weight", &[hidden], &[0])
+    index.tensor("dec.output_norm.weight", &[hidden], &[0])?;
+    Ok(())
 }

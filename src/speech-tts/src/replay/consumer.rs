@@ -252,17 +252,17 @@ fn prepare_case(
     })
 }
 
-fn retained_schedule(voices: impl IntoIterator<Item = (bool, impl AsRef<str>)>) -> io::Result<()> {
-    let mut previous = None::<String>;
+fn retained_schedule<S: AsRef<str>>(voices: impl IntoIterator<Item = (bool, S)>) -> io::Result<()> {
+    let mut previous: Option<S> = None;
     for (retained, voice) in voices {
         if retained
             != previous
-                .as_deref()
-                .is_some_and(|previous| previous == voice.as_ref())
+                .as_ref()
+                .is_some_and(|previous| previous.as_ref() == voice.as_ref())
         {
             return Err(invalid());
         }
-        previous = Some(voice.as_ref().to_owned());
+        previous = Some(voice);
     }
     Ok(())
 }

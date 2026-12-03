@@ -173,11 +173,11 @@ fn convolution_weight<S: CodecSource + ?Sized>(
             .map_or(1, |index| index + 1);
         &shape[..end]
     }
-    let actual = weights.tensor_shape(name)?.to_vec();
-    if canonical(&actual) != canonical(&expected) {
+    let actual = weights.tensor_shape(name)?;
+    if canonical(actual) != canonical(&expected) {
         return Err(invalid());
     }
-    weights.tensor_f32(name, &actual)
+    weights.tensor_f32(name, actual)
 }
 
 #[expect(
@@ -2609,6 +2609,7 @@ pub(crate) struct Codec {
     state: DecodeState,
     primed: Option<(Vec<[i32; 16]>, DecodeState)>,
     transformer_scratch: CodecTransformerScratch,
+    flat_codes: Vec<i32>,
     decode_scratch: CodecDecodeScratch,
 }
 
@@ -2957,6 +2958,7 @@ impl Codec {
             },
             primed: None,
             transformer_scratch: CodecTransformerScratch::default(),
+            flat_codes: Vec::new(),
             decode_scratch: CodecDecodeScratch::default(),
         };
         codec.reset();
@@ -3043,20 +3045,17 @@ impl Codec {
             self.quantizer
                 .decode_into(&codes[0], 1, &mut self.decode_scratch)?;
         } else {
-            let mut flat = std::mem::take(&mut self.decode_scratch.flat_codes);
-            flat.clear();
+            self.flat_codes.clear();
             let needed_codes = count * 16;
-            if flat.capacity() < needed_codes {
-                flat.reserve(needed_codes - flat.capacity());
+            if self.flat_codes.capacity() < needed_codes {
+                self.flat_codes
+                    .reserve(needed_codes - self.flat_codes.capacity());
             }
             for row in codes {
-                flat.extend_from_slice(row);
+                self.flat_codes.extend_from_slice(row);
             }
-            let decoded = self
-                .quantizer
-                .decode_into(&flat, count, &mut self.decode_scratch);
-            self.decode_scratch.flat_codes = flat;
-            decoded?;
+            self.quantizer
+                .decode_into(&self.flat_codes, count, &mut self.decode_scratch)?;
         }
         self.pre.forward_stream_into(
             &self.decode_scratch.rvq_sem_out,
@@ -3071,19 +3070,15 @@ impl Codec {
             return Err(invalid());
         }
         cancel()?;
-        let mut latents = std::mem::take(&mut self.decode_scratch.latents);
         let tfm_res = self.transformer.forward_batch_with_scratch(
             &self.decode_scratch.pre_out,
             count,
             &mut self.state.transformer,
             &mut self.transformer_scratch,
-            &mut latents,
+            &mut self.decode_scratch.latents,
         );
-        if run_audio {
-            self.decode_scratch.latents = latents;
-        } else {
-            latents.clear();
-            self.decode_scratch.latents = latents;
+        if !run_audio {
+            self.decode_scratch.latents.clear();
         }
         tfm_res?;
         if !run_audio {
@@ -3948,6 +3943,7 @@ mod tests {
                 },
                 primed: None,
                 transformer_scratch: super::CodecTransformerScratch::default(),
+                flat_codes: Vec::new(),
                 decode_scratch: CodecDecodeScratch::default(),
             })
         };

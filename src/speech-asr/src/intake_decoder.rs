@@ -49,8 +49,7 @@ pub(super) fn decode_f16_bytes_into(bytes: &[u8], values: &mut Vec<f32>) -> io::
     Ok(())
 }
 
-fn projection_dims(index: &AsrGgufIndex, name: &str) -> io::Result<(usize, usize, u32)> {
-    let tensor = index.tensors.get(name).ok_or_else(invalid)?;
+fn projection_dims_entry(tensor: &super::TensorEntry) -> io::Result<(usize, usize, u32)> {
     let input = usize::try_from(tensor.shape[0]).map_err(|_| invalid())?;
     // GGML fills omitted trailing dimensions with one. The common model
     // catalog admits that convention, so loading must preserve it too.
@@ -280,11 +279,10 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         name: &str,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Option<Vec<f32>>> {
-        if self.index.tensors.contains_key(name) {
-            self.vector(name, cancel).map(Some)
-        } else {
-            Ok(None)
-        }
+        let Some(tensor) = self.index.tensors.get(name) else {
+            return Ok(None);
+        };
+        self.vector_entry(tensor, cancel).map(Some)
     }
 
     fn count(&self, suffix: &str) -> io::Result<usize> {
@@ -295,12 +293,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         self.index.scalar("stt.qwen3_asr.decoder", suffix)
     }
 
-    pub(super) fn bytes(
+    fn bytes_entry(
         &mut self,
-        name: &str,
+        tensor: &super::TensorEntry,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<(u32, Vec<u8>)> {
-        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         self.remaining = self
             .remaining
             .checked_sub(tensor.bytes)
@@ -321,14 +318,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         Ok((tensor.kind, bytes))
     }
 
-    fn projection_bytes(
+    fn projection_bytes_entry(
         &mut self,
-        name: &str,
+        tensor: &super::TensorEntry,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<(u32, WeightBytes)> {
         #[cfg(all(windows, feature = "rust-service"))]
         if let Some(mapping) = self.mapping {
-            let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
             self.remaining = self
                 .remaining
                 .checked_sub(tensor.bytes)
@@ -346,19 +342,18 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
                 },
             ));
         }
-        let (kind, raw) = self.bytes(name, cancel)?;
+        let (kind, raw) = self.bytes_entry(tensor, cancel)?;
         Ok((kind, WeightBytes::Owned(raw)))
     }
 
-    fn stream_tensor_values(
+    fn stream_tensor_entry(
         &mut self,
-        name: &str,
+        tensor: &super::TensorEntry,
         expected_kind: u32,
         elem_bytes: usize,
         cancel: &mut impl FnMut() -> bool,
         mut decode_chunk: impl FnMut(&[u8], &mut Vec<f32>) -> io::Result<()>,
     ) -> io::Result<Vec<f32>> {
-        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         let elem_bytes_u64 = u64::try_from(elem_bytes).map_err(|_| invalid())?;
         if tensor.kind != expected_kind || !tensor.bytes.is_multiple_of(elem_bytes_u64) {
             return Err(invalid());
@@ -393,7 +388,16 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         name: &str,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Vec<f32>> {
-        self.stream_tensor_values(name, 0, 4, cancel, |chunk, values| {
+        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        self.vector_entry(tensor, cancel)
+    }
+
+    fn vector_entry(
+        &mut self,
+        tensor: &super::TensorEntry,
+        cancel: &mut impl FnMut() -> bool,
+    ) -> io::Result<Vec<f32>> {
+        self.stream_tensor_entry(tensor, 0, 4, cancel, |chunk, values| {
             for &raw in chunk.as_chunks::<4>().0 {
                 values.push(f32::from_le_bytes(raw));
             }
@@ -401,12 +405,12 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         })
     }
 
-    fn f16_vector(
+    fn f16_vector_entry(
         &mut self,
-        name: &str,
+        tensor: &super::TensorEntry,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Vec<f32>> {
-        self.stream_tensor_values(name, 1, 2, cancel, decode_f16_bytes_into)
+        self.stream_tensor_entry(tensor, 1, 2, cancel, decode_f16_bytes_into)
     }
 
     pub(super) fn projection(
@@ -414,13 +418,26 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         name: &str,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Projection> {
-        let (input, output, kind) = projection_dims(self.index, name)?;
+        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        let (input, output, kind) = projection_dims_entry(tensor)?;
         match kind {
-            0 => Projection::f32(input, output, self.vector(name, cancel)?),
-            1 => Projection::f16_decoded(input, output, self.f16_vector(name, cancel)?),
-            8 => Projection::q8_bytes(input, output, self.projection_bytes(name, cancel)?.1),
-            12 => Projection::q4_k_bytes(input, output, self.projection_bytes(name, cancel)?.1),
-            14 => Projection::q6_k_bytes(input, output, self.projection_bytes(name, cancel)?.1),
+            0 => Projection::f32(input, output, self.vector_entry(tensor, cancel)?),
+            1 => Projection::f16_decoded(input, output, self.f16_vector_entry(tensor, cancel)?),
+            8 => Projection::q8_bytes(
+                input,
+                output,
+                self.projection_bytes_entry(tensor, cancel)?.1,
+            ),
+            12 => Projection::q4_k_bytes(
+                input,
+                output,
+                self.projection_bytes_entry(tensor, cancel)?.1,
+            ),
+            14 => Projection::q6_k_bytes(
+                input,
+                output,
+                self.projection_bytes_entry(tensor, cancel)?.1,
+            ),
             _ => Err(invalid()),
         }
     }
@@ -430,17 +447,17 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         name: &str,
         cancel: &mut impl FnMut() -> bool,
     ) -> io::Result<Projection> {
-        let (input, output, kind) = convolution_dims(self.index, name)?;
+        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        let (input, output, kind) = convolution_dims_entry(tensor)?;
         match kind {
-            0 => Projection::f32(input, output, self.vector(name, cancel)?),
-            1 => Projection::f16_decoded(input, output, self.f16_vector(name, cancel)?),
+            0 => Projection::f32(input, output, self.vector_entry(tensor, cancel)?),
+            1 => Projection::f16_decoded(input, output, self.f16_vector_entry(tensor, cancel)?),
             _ => Err(invalid()),
         }
     }
 }
 
-fn convolution_dims(index: &AsrGgufIndex, name: &str) -> io::Result<(usize, usize, u32)> {
-    let tensor = index.tensors.get(name).ok_or_else(invalid)?;
+fn convolution_dims_entry(tensor: &super::TensorEntry) -> io::Result<(usize, usize, u32)> {
     if tensor.shape.first() != Some(&3)
         || tensor.shape.get(1) != Some(&3)
         || tensor.shape.iter().skip(4).any(|axis| *axis != 1)
@@ -487,13 +504,24 @@ impl<'a> MappedSliceLoader<'a> {
         Ok(())
     }
 
-    fn tensor_slice(
+    pub(super) fn reserve_optional_tensor(
         &self,
+        remaining: &mut u64,
         name: &str,
+    ) -> io::Result<()> {
+        let Some(tensor) = self.index.tensors.get(name) else {
+            return Ok(());
+        };
+        *remaining = remaining.checked_sub(tensor.bytes).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    fn tensor_slice_entry(
+        &self,
+        tensor: &super::TensorEntry,
         expected_kind: u32,
         elem_bytes: u64,
     ) -> io::Result<&'a [u8]> {
-        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
         if tensor.kind != expected_kind || !tensor.bytes.is_multiple_of(elem_bytes) {
             return Err(invalid());
         }
@@ -507,7 +535,12 @@ impl<'a> MappedSliceLoader<'a> {
     }
 
     pub(super) fn vector(&self, name: &str) -> io::Result<Vec<f32>> {
-        let slice = self.tensor_slice(name, 0, 4)?;
+        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        self.vector_entry(tensor)
+    }
+
+    fn vector_entry(&self, tensor: &super::TensorEntry) -> io::Result<Vec<f32>> {
+        let slice = self.tensor_slice_entry(tensor, 0, 4)?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(slice.len() / 4)
@@ -518,8 +551,8 @@ impl<'a> MappedSliceLoader<'a> {
         Ok(values)
     }
 
-    pub(super) fn f16_vector(&self, name: &str) -> io::Result<Vec<f32>> {
-        let slice = self.tensor_slice(name, 1, 2)?;
+    fn f16_vector_entry(&self, tensor: &super::TensorEntry) -> io::Result<Vec<f32>> {
+        let slice = self.tensor_slice_entry(tensor, 1, 2)?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(slice.len() / 2)
@@ -529,18 +562,18 @@ impl<'a> MappedSliceLoader<'a> {
     }
 
     pub(super) fn optional_vector(&self, name: &str) -> io::Result<Option<Vec<f32>>> {
-        if self.index.tensors.contains_key(name) {
-            self.vector(name).map(Some)
-        } else {
-            Ok(None)
-        }
+        let Some(tensor) = self.index.tensors.get(name) else {
+            return Ok(None);
+        };
+        self.vector_entry(tensor).map(Some)
     }
 
     pub(super) fn convolution(&self, name: &str) -> io::Result<Projection> {
-        let (input, output, kind) = convolution_dims(self.index, name)?;
+        let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        let (input, output, kind) = convolution_dims_entry(tensor)?;
         match kind {
-            0 => Projection::f32(input, output, self.vector(name)?),
-            1 => Projection::f16_decoded(input, output, self.f16_vector(name)?),
+            0 => Projection::f32(input, output, self.vector_entry(tensor)?),
+            1 => Projection::f16_decoded(input, output, self.f16_vector_entry(tensor)?),
             _ => Err(invalid()),
         }
     }
@@ -554,8 +587,8 @@ impl<'a> MappedSliceLoader<'a> {
         name: &str,
         admit_q8: impl FnOnce(usize, usize, WeightBytes) -> io::Result<Projection>,
     ) -> io::Result<Projection> {
-        let (input, output, kind) = projection_dims(self.index, name)?;
         let tensor = self.index.tensors.get(name).ok_or_else(invalid)?;
+        let (input, output, kind) = projection_dims_entry(tensor)?;
         let (offset, len) = mapped_tensor_range(tensor, self.mapping.len())?;
         let mapped_bytes = || WeightBytes::Mapped {
             _mapping: std::sync::Arc::clone(self.mapping),
@@ -563,8 +596,8 @@ impl<'a> MappedSliceLoader<'a> {
             len,
         };
         match kind {
-            0 => Projection::f32(input, output, self.vector(name)?),
-            1 => Projection::f16_decoded(input, output, self.f16_vector(name)?),
+            0 => Projection::f32(input, output, self.vector_entry(tensor)?),
+            1 => Projection::f16_decoded(input, output, self.f16_vector_entry(tensor)?),
             8 => admit_q8(input, output, mapped_bytes()),
             12 => Projection::q4_k_bytes(input, output, mapped_bytes()),
             14 => Projection::q6_k_bytes(input, output, mapped_bytes()),

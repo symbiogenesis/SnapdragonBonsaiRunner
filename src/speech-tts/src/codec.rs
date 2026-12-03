@@ -111,7 +111,6 @@ pub struct CodecDecodeScratch {
     pub(crate) pre_out: Vec<f32>,
     pub(crate) upsample_a: Vec<f32>,
     pub(crate) upsample_b: Vec<f32>,
-    pub(crate) flat_codes: Vec<i32>,
     pub(crate) latents: Vec<f32>,
     pub(crate) dac: DacDecodeScratch,
 }

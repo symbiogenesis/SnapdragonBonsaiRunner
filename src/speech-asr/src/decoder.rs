@@ -1324,47 +1324,57 @@ impl LayerState {
         if len != src_v.len() {
             return Err(invalid());
         }
+        struct AppendSlot<'a, T> {
+            k_dst: &'a mut [T],
+            v_dst: &'a mut [T],
+            result: io::Result<()>,
+        }
+
         let active_workers = workers.clamp(1, threads::MAX_WORKERS);
         match &mut self.data {
             LayerKv::F32(pair) => {
                 if active_workers > 1 && len >= 4_096 {
                     let chunk_len = len.div_ceil(active_workers).next_multiple_of(4);
                     let num_tasks = len.div_ceil(chunk_len);
-                    let mut slots: [Option<std::sync::Mutex<(&mut [f32], &mut [f32])>>;
-                        threads::MAX_WORKERS] = [const { None }; threads::MAX_WORKERS];
-                    for (task_idx, (k_chunk, v_chunk)) in pair.keys[start_kv..start_kv + len]
-                        .chunks_mut(chunk_len)
-                        .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len))
-                        .enumerate()
-                    {
-                        slots[task_idx] = Some(std::sync::Mutex::new((k_chunk, v_chunk)));
+                    let mut slots: [Option<AppendSlot<'_, f32>>; threads::MAX_WORKERS] =
+                        [const { None }; threads::MAX_WORKERS];
+                    for (slot, (k_dst, v_dst)) in slots.iter_mut().zip(
+                        pair.keys[start_kv..start_kv + len]
+                            .chunks_mut(chunk_len)
+                            .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len)),
+                    ) {
+                        *slot = Some(AppendSlot {
+                            k_dst,
+                            v_dst,
+                            result: Ok(()),
+                        });
                     }
-                    let mut task_tokens = [0.0_f32; threads::MAX_WORKERS];
-                    row_workers::try_run_aligned(
-                        &mut task_tokens[..num_tasks],
+                    row_workers::run_slice_aligned(
+                        &mut slots[..num_tasks],
                         active_workers,
                         1,
                         &|start_task, slice| {
-                            for task_idx in start_task..(start_task + slice.len()) {
-                                let Some(slot) = slots.get(task_idx).and_then(Option::as_ref)
-                                else {
+                            for (offset, slot) in slice.iter_mut().enumerate() {
+                                let Some(slot) = slot.as_mut() else {
                                     continue;
                                 };
-                                let mut guard = slot
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let off = task_idx * chunk_len;
-                                let take = guard.0.len();
+                                let off = (start_task + offset) * chunk_len;
+                                let take = slot.k_dst.len();
                                 let ks = &src_k[off..off + take];
                                 let vs = &src_v[off..off + take];
-                                finite(ks)?;
-                                finite(vs)?;
-                                guard.0.copy_from_slice(ks);
-                                guard.1.copy_from_slice(vs);
+                                slot.result = (|| {
+                                    finite(ks)?;
+                                    finite(vs)?;
+                                    slot.k_dst.copy_from_slice(ks);
+                                    slot.v_dst.copy_from_slice(vs);
+                                    Ok(())
+                                })();
                             }
-                            Ok(())
                         },
-                    )?;
+                    );
+                    for slot in slots.into_iter().take(num_tasks).flatten() {
+                        slot.result?;
+                    }
                 } else {
                     finite(src_k)?;
                     finite(src_v)?;
@@ -1376,43 +1386,45 @@ impl LayerState {
                 if active_workers > 1 && len >= 4_096 {
                     let chunk_len = len.div_ceil(active_workers).next_multiple_of(8);
                     let num_tasks = len.div_ceil(chunk_len);
-                    let mut slots: [Option<std::sync::Mutex<(&mut [u16], &mut [u16])>>;
-                        threads::MAX_WORKERS] = [const { None }; threads::MAX_WORKERS];
-                    for (task_idx, (k_chunk, v_chunk)) in pair.keys[start_kv..start_kv + len]
-                        .chunks_mut(chunk_len)
-                        .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len))
-                        .enumerate()
-                    {
-                        slots[task_idx] = Some(std::sync::Mutex::new((k_chunk, v_chunk)));
+                    let mut slots: [Option<AppendSlot<'_, u16>>; threads::MAX_WORKERS] =
+                        [const { None }; threads::MAX_WORKERS];
+                    for (slot, (k_dst, v_dst)) in slots.iter_mut().zip(
+                        pair.keys[start_kv..start_kv + len]
+                            .chunks_mut(chunk_len)
+                            .zip(pair.values[start_kv..start_kv + len].chunks_mut(chunk_len)),
+                    ) {
+                        *slot = Some(AppendSlot {
+                            k_dst,
+                            v_dst,
+                            result: Ok(()),
+                        });
                     }
-                    let mut task_tokens = [0.0_f32; threads::MAX_WORKERS];
-                    row_workers::try_run_aligned(
-                        &mut task_tokens[..num_tasks],
+                    row_workers::run_slice_aligned(
+                        &mut slots[..num_tasks],
                         active_workers,
                         1,
                         &|start_task, slice| {
-                            for task_idx in start_task..(start_task + slice.len()) {
-                                let Some(slot) = slots.get(task_idx).and_then(Option::as_ref)
-                                else {
+                            for (offset, slot) in slice.iter_mut().enumerate() {
+                                let Some(slot) = slot.as_mut() else {
                                     continue;
                                 };
-                                let mut guard = slot
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let off = task_idx * chunk_len;
-                                let take = guard.0.len();
+                                let off = (start_task + offset) * chunk_len;
+                                let take = slot.k_dst.len();
                                 let ks = &src_k[off..off + take];
                                 let vs = &src_v[off..off + take];
-                                let (k_dst, v_dst) = &mut *guard;
-                                if !packed::narrow_f32_to_f16_slice(ks, k_dst)
-                                    || !packed::narrow_f32_to_f16_slice(vs, v_dst)
+                                slot.result = if !packed::narrow_f32_to_f16_slice(ks, slot.k_dst)
+                                    || !packed::narrow_f32_to_f16_slice(vs, slot.v_dst)
                                 {
-                                    return Err(invalid());
-                                }
+                                    Err(invalid())
+                                } else {
+                                    Ok(())
+                                };
                             }
-                            Ok(())
                         },
-                    )?;
+                    );
+                    for slot in slots.into_iter().take(num_tasks).flatten() {
+                        slot.result?;
+                    }
                 } else if !packed::narrow_f32_to_f16_slice(
                     src_k,
                     &mut pair.keys[start_kv..start_kv + len],
@@ -1978,8 +1990,7 @@ impl Session {
             success: false,
         };
         let total = prompt.ids().len();
-        let model = Arc::clone(&guard.session.model);
-        let c = model.config;
+        let c = guard.session.model.config;
         let range = prompt.audio_rows();
         let hidden = c.hidden;
         if audio.len() != range.len().checked_mul(hidden).ok_or_else(invalid)? || total > c.context
@@ -1992,10 +2003,11 @@ impl Session {
             guard.success = true;
             return Ok(());
         }
+        let session = &mut *guard.session;
         prefill_rows_inner(
-            &model,
-            &mut guard.session.layers,
-            &mut guard.session.workspace,
+            &session.model,
+            &mut session.layers,
+            &mut session.workspace,
             0,
             PrefillSource::Prompt { prompt, audio },
             LogitsTarget::Buffer(logits),
@@ -2024,8 +2036,7 @@ impl Session {
             success: false,
         };
         let total = prompt.ids().len();
-        let model = Arc::clone(&guard.session.model);
-        let c = model.config;
+        let c = guard.session.model.config;
         let range = prompt.audio_rows();
         let hidden = c.hidden;
         if audio.len() != range.len().checked_mul(hidden).ok_or_else(invalid)? || total > c.context
@@ -2037,10 +2048,11 @@ impl Session {
             return Err(invalid());
         }
         let mut best_token = 0_u32;
+        let session = &mut *guard.session;
         prefill_rows_inner(
-            &model,
-            &mut guard.session.layers,
-            &mut guard.session.workspace,
+            &session.model,
+            &mut session.layers,
+            &mut session.workspace,
             0,
             PrefillSource::Prompt { prompt, audio },
             LogitsTarget::Argmax(&mut best_token),
@@ -2116,8 +2128,7 @@ impl Session {
     ) -> io::Result<()> {
         check_cancellation(cancel)?;
         let saved_pos = self.position;
-        let model = Arc::clone(&self.model);
-        let c = model.config;
+        let c = self.model.config;
         let kv_width = c.kv_heads * c.head_dim;
         let end_pos = saved_pos.checked_add(ids.len()).ok_or_else(invalid)?;
         if end_pos > c.context || (ids.is_empty() && !matches!(logits, LogitsTarget::None)) {
@@ -2132,10 +2143,11 @@ impl Session {
             kv_width,
             success: false,
         };
+        let session = &mut *guard.session;
         prefill_rows_inner(
-            &model,
-            &mut guard.session.layers,
-            &mut guard.session.workspace,
+            &session.model,
+            &mut session.layers,
+            &mut session.workspace,
             saved_pos,
             PrefillSource::Tokens(ids),
             logits,
@@ -2178,8 +2190,7 @@ impl Session {
     ) -> io::Result<()> {
         check_cancellation(cancel)?;
         let saved_pos = self.position;
-        let model = Arc::clone(&self.model);
-        let c = model.config;
+        let c = self.model.config;
         let hidden = c.hidden;
         let kv_width = c.kv_heads * c.head_dim;
         if audio.len() != rows.checked_mul(hidden).ok_or_else(invalid)? {
@@ -2199,10 +2210,11 @@ impl Session {
             kv_width,
             success: false,
         };
+        let session = &mut *guard.session;
         prefill_rows_inner(
-            &model,
-            &mut guard.session.layers,
-            &mut guard.session.workspace,
+            &session.model,
+            &mut session.layers,
+            &mut session.workspace,
             saved_pos,
             PrefillSource::Audio { audio, rows },
             LogitsTarget::None,
@@ -2635,30 +2647,23 @@ fn widen_transpose_kv_to_head_major(
         let chunk_slots = total_slots.div_ceil(active_workers);
         let num_tasks = total_slots.div_ceil(chunk_slots);
         let chunk_elems = chunk_slots * head_dim;
-        let mut slots: [Option<std::sync::Mutex<(&mut [f32], &mut [f32])>>; threads::MAX_WORKERS] =
+        let mut slots: [Option<(&mut [f32], &mut [f32])>; threads::MAX_WORKERS] =
             [const { None }; threads::MAX_WORKERS];
-        for (task_idx, (k_chunk, v_chunk)) in k_hm
-            .chunks_mut(chunk_elems)
-            .zip(v_hm.chunks_mut(chunk_elems))
-            .enumerate()
-        {
-            slots[task_idx] = Some(std::sync::Mutex::new((k_chunk, v_chunk)));
+        for (slot, pair) in slots.iter_mut().zip(
+            k_hm.chunks_mut(chunk_elems)
+                .zip(v_hm.chunks_mut(chunk_elems)),
+        ) {
+            *slot = Some(pair);
         }
-        let mut task_tokens = [0.0_f32; threads::MAX_WORKERS];
-        row_workers::run_aligned(
-            &mut task_tokens[..num_tasks],
+        row_workers::run_slice_aligned(
+            &mut slots[..num_tasks],
             active_workers,
             1,
             &|start_task, slice| {
-                for task_idx in start_task..(start_task + slice.len()) {
-                    let Some(slot) = slots.get(task_idx).and_then(Option::as_ref) else {
-                        continue;
-                    };
-                    let mut guard = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let (k_dst, v_dst) = &mut *guard;
-                    copy_range(task_idx * chunk_slots, k_dst, v_dst);
+                for (offset, slot) in slice.iter_mut().enumerate() {
+                    if let Some((k_dst, v_dst)) = slot {
+                        copy_range((start_task + offset) * chunk_slots, k_dst, v_dst);
+                    }
                 }
             },
         );
@@ -2763,18 +2768,13 @@ fn prefill_causal_attention_hm(
                 result: Ok(()),
             })
             .collect();
-        let mut tile_chunks: Vec<Option<&mut [f32]>> =
-            batch_attn.chunks_mut(2 * q_width).map(Some).collect();
+        let mut chunks = batch_attn.chunks_mut(2 * q_width).enumerate();
         for pair_idx in 0..num_pairs {
             let bucket = &mut buckets[pair_idx % active_workers];
-            let t_lo = pair_idx;
-            let t_hi = num_row_tiles - 1 - pair_idx;
-            if let Some(chunk) = tile_chunks[t_lo].take() {
+            if let Some((t_lo, chunk)) = chunks.next() {
                 bucket.tasks.push((t_lo, chunk));
             }
-            if t_hi != t_lo
-                && let Some(chunk) = tile_chunks[t_hi].take()
-            {
+            if let Some((t_hi, chunk)) = chunks.next_back() {
                 bucket.tasks.push((t_hi, chunk));
             }
         }

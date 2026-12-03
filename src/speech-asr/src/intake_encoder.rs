@@ -48,8 +48,10 @@ fn frontend_metadata(index: &AsrGgufIndex) -> io::Result<()> {
         }
     }
     for (key, expected) in [("pad_mode", "reflect"), ("mel_norm", "slaney")] {
-        let full = format!("stt.frontend.{key}");
-        if index.metadata.contains_key(&full) && index.text(&full)? != expected {
+        if index
+            .optional_text(&format!("stt.frontend.{key}"))?
+            .is_some_and(|actual| actual != expected)
+        {
             return Err(invalid());
         }
     }
@@ -131,9 +133,7 @@ pub(super) fn load_mapped(
     let slice_loader = MappedSliceLoader::new(index, mapping);
     let mut remaining: u64 = 8 * 1024 * 1024 * 1024;
     for opt in ["frontend.window", "frontend.mel_filterbank"] {
-        if index.tensors.contains_key(opt) {
-            slice_loader.reserve_tensor(&mut remaining, opt)?;
-        }
+        slice_loader.reserve_optional_tensor(&mut remaining, opt)?;
     }
     for conv_idx in 0..3 {
         slice_loader.reserve_tensor(&mut remaining, &format!("enc.conv.{conv_idx}.weight"))?;

@@ -101,6 +101,7 @@ fn warm_synthesizer() -> io::Result<Synthesizer> {
         primed: Some((vec![[0; 16]], state.clone())),
         state,
         transformer_scratch: super::CodecTransformerScratch::default(),
+        flat_codes: Vec::new(),
         decode_scratch: crate::codec::CodecDecodeScratch::default(),
     };
     let reference = Arc::new(Reference {
