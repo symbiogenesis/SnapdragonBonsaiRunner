@@ -195,6 +195,45 @@ fn find_sync_sidebar_updates_selected_chat_and_clears_without_taking_focus() {
 }
 
 #[test]
+fn find_sync_sidebar_padding_preserves_local_edits_navigation_and_dismissal() {
+    let mut chat = harness([1180.0, 860.0]);
+    chat.state_mut()
+        .app
+        .transcript
+        .replace_response("The seedling grew beside another seedling.", None);
+    chat.run();
+    type_query(&mut chat, "seed");
+
+    let field = chat.get_by_role_and_label(egui::Role::TextInput, "Find in conversation");
+    field.focus();
+    chat.run();
+    chat.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    chat.get_by_role_and_label(egui::Role::TextInput, "Find in conversation")
+        .type_text("seedling");
+    chat.run();
+    chat.key_press(egui::Key::Enter);
+    chat.run();
+    assert!(chat.get_by_label("2 of 3").rect().is_positive());
+
+    type_query(&mut chat, " ");
+    assert_eq!(chat.state().app.conversation_search.text, "seed ");
+    assert_eq!(
+        chat.get_by_role_and_label(egui::Role::TextInput, "Find in conversation")
+            .value()
+            .as_deref(),
+        Some("seedling")
+    );
+    assert!(chat.get_by_label("2 of 3").rect().is_positive());
+
+    chat.get_by_role_and_label(egui::Role::Button, "Close find")
+        .click();
+    chat.run();
+    type_query(&mut chat, " ");
+    assert_eq!(chat.state().app.conversation_search.text, "seed  ");
+    assert!(chat.query_by_label("Find in conversation").is_none());
+}
+
+#[test]
 fn find_sync_sidebar_selection_and_reselection_open_the_same_find() {
     for size in [[1180.0, 860.0], [480.0, 640.0]] {
         let mut chat = harness(size);
@@ -362,7 +401,7 @@ fn conversation_history_equivalent_folded_queries_reuse_scans_and_keep_raw_chang
 
     for query in ["σ i\u{307}", "\tΣ İ\n"] {
         query.clone_into(&mut app.conversation_search.text);
-        // Raw changes still synchronize Find and reset the sidebar viewport.
+        // A changed trimmed spelling still synchronizes Find and resets the sidebar viewport.
         assert!(app.conversation_search.update(
             &mut app.conversations,
             app.active_conversation,
