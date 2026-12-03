@@ -1125,7 +1125,7 @@ impl State {
             ));
             return;
         }
-        let text = self.input.trim().to_owned();
+        let text = std::mem::take(&mut self.input);
         let attachments = self.take_draft_attachments();
         let id = self.next_queued_message;
         self.next_queued_message = self.next_queued_message.wrapping_add(1);
@@ -1136,7 +1136,6 @@ impl State {
             attachments,
         });
         self.attachment_notice = None;
-        self.input.clear();
         self.input_revision = self.input_revision.wrapping_add(1);
         self.place_composer_cursor(0);
         self.touch_conversation(self.active_conversation);

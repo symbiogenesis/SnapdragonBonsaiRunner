@@ -776,7 +776,7 @@ fn queue_limit_vision_and_edit_preserve_drafts_and_attachments() {
     state.set_draft_attachments(Vec::new());
     state.warning = false;
     for index in 1..=MAX_QUEUED_MESSAGES {
-        state.input = format!("Message {index}");
+        state.input = format!("\tMessage {index} 雨🌱\r\n ");
         state.queue_draft();
         assert_eq!(state.input, "");
         assert_eq!(state.queued_messages.len(), index);
@@ -795,7 +795,13 @@ fn queue_limit_vision_and_edit_preserve_drafts_and_attachments() {
 
     state.input.clear();
     state.edit_queued_message(first_id);
-    assert_eq!(state.input, "Message 1");
+    assert_eq!(state.input, "\tMessage 1 雨🌱\r\n ");
+    assert_eq!(
+        state.composer_cursor,
+        Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+            state.input.chars().count()
+        )))
+    );
     assert_eq!(state.queued_messages.len(), MAX_QUEUED_MESSAGES - 1);
 
     let second_id = state.queued_messages[0].id;
