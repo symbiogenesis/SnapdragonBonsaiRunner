@@ -890,12 +890,17 @@ held-out complete answers, composition, state and resources before serving.
   running device calibration captures. Qualify live calibration and probe receipts
   on X1/X2 with actual weights under the selected bounded workloads.
   Verify the Prism collector handoff with the exact locked Bonsai 2.5 label,
-  digest and representation-specific packed geometry.
+  digest and representation-specific packed geometry. (`ffn_plan`,
+  `ffn_surrogate`, and `weight_patch` now align with `ffn_probe` representation
+  aliases and telemetry fields; `ffn_probe` supports verified `MultiRankAdapter`
+  loading; hosted CI and device captures remain open.)
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
   Qualify opt-in group compaction and the source-level selective packed-payload
   loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
   and `MultiRankAdapter::load_verified_for_compacted_ffn` in `prism-inference` `main`
-  with distinct `:w8-selective-compacted-ffn-v1:` identity). Verify graph identity,
+  with distinct `:w8-selective-compacted-ffn-v1:` identity, now wired into
+  `swift_model_check` via `--compacted-ffn-plan` and `--ffn-compensation`). Verify
+  graph identity,
   surviving adapter semantics, complete state/reset/rollback isolation and original
   Hadamard sign slices and down-column strides. Compare original, omitted-without-recovery
   and frozen-recovery profiles. Size the exact mixed omission/rank policy with native
@@ -935,9 +940,10 @@ derivation and held-out evidence.
   Reuse the pinned verified dense multi-rank loader. Source-level opt-in
   coefficient-sparse `A` execution (`MultiRankExecutionMode::SparseA` in
   `prism-inference` `main` + `--multi-rank-adapter-sparse-a` in `swift_model_check`),
-  native `bonsai-tools weight-edit-eval` (`plan`/`score`), and reusable wrappers in
-  `scripts/weight-editing/` are implemented locally; hosted CI, release repin, and
-  actual-model device evaluation remain open. Bind the exact build, final factors
+  native `bonsai-tools weight-edit-eval` (`plan`/`score`/`execute`), and reusable
+  wrappers in `scripts/weight-editing/` are implemented locally; hosted CI,
+  release repin, and actual-model device evaluation remain open. Bind the exact
+  build, final factors
   and execution profile. Reuse native completion supervision; enforce aggregate
   budgets, arm order/cache policy, power eligibility, scoring and minimal replay
   evidence in Rust before selecting device work.
@@ -951,9 +957,10 @@ derivation and held-out evidence.
   and disjoint fitting groups; do not transfer scalar/unfused probe verdicts to
   production NEON. Offline `bonsai-tools lora-diff-audit refit-a`
   (`activation-weighted-ridge`, `aligned-lp-fold`, `cans-neuron-scale`) and the
-  upgraded preconditioned restarted PDLP + AlphaEdit `weight-patch` solver are
-  implemented locally with synthetic unit tests; live 27B activation-capture
-  refitting and hosted CI remain open. Optimize final A-factor support and
+  upgraded preconditioned restarted PDLP + AlphaEdit `weight-patch` solver, and
+  `ffn_probe` `refit-a-ffn` `MultiRankAdapter` capture are implemented locally
+  with unit tests; live 27B activation-capture refitting and hosted CI remain open.
+  Optimize final A-factor support and
   activation-weighted correction error under measured storage/work limits; fold
   aligned LP edits into existing A with exact direction/alpha/scale handling.
   Constrain final factor sparsity, not just delta sparsity, and certify exported
@@ -987,9 +994,14 @@ derivation and held-out evidence.
   `swift_model_check residual-capture` (`SB2CAP01`), pure-Rust
   `bonsai-tools steering-extract` (`plan`/`extract`/`inspect`),
   `scripts/weight-editing/Invoke-SteeringPipeline.ps1`, and native `bonsai-chat`
-  Settings UI surgical layer-band (`All layers 0–63`, `Mid-late surgical 24–47`,
-  `Late peak 40–63`, `Custom`) and `v0.1.49+` threshold controls. Remaining open:
-  hosted CI, Prism `v0.1.49+` release repin (beyond current `v0.1.48` lock), and
+  `Settings` UI surgical layer-band (`All layers 0–63`, `Mid-late surgical 24–47`,
+  `Late peak 40–63`, `Custom`) and `v0.1.49+` threshold / half-space rectification
+  controls, Prism `decode_step` Adaptive Withdrawal + `TokenEmbd` v2 site +
+  `/v1/models` `residual_projection_is_v2` / HTTP 400 schema validation, and
+  Runner `bonsai-cpu-policy` / `bonsai-broker` `SB2STR02` bundle verification
+  (plus `Capture`/`Compare` in `Invoke-SteeringPipeline.ps1`). Remaining open:
+  hosted CI, Prism `v0.1.49+` release repin (beyond current `v0.1.48` lock),
+  Adreno Vulkan `v2`/`threshold` support, and
   a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
   [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
   verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
@@ -1003,20 +1015,31 @@ derivation and held-out evidence.
   Measure site sensitivity on diagnostic prompts and use it to propose one
   reduction against the locked parent. Preserve unmeasured sites, require
   reductions in factor payload and GGUF bytes, and verify the candidate
-  preserves the parent's capability gains. Follow the
+  preserves the parent's capability gains. (`MultiRankAdapter::without_sites` and
+  `swift_model_check site-sensitivity` KL-gap/Softmax-Fisher leave-one-out
+  scoring feeding `lora-diff-audit reallocate-ranks` are implemented locally;
+  live 27B evaluation and hosted CI remain open.) Follow the
   [paired edit evaluation](docs/daisyrose-composition.md#zero-retraining-extraction-direct-edit-remediation-and-split-disjointness-discipline).
 - [ ] **Expand DaisyRose's creative-writing capability with new weight edits.**
   Review held-out writing across genres and formats for prose quality and
   whole-story coherence, and check for regressions in existing capabilities.
 - [ ] **Hand-write a new TTS LoRA for a wider range of voice designs.**
-  Offline authoring/pruning tooling (`bonsai-tools speech-lora`) is implemented
-  locally alongside `TalkerLoraAdapter`. Compare with the unmodified TTS model
+  Offline authoring/pruning/GGUF-diff tooling (`bonsai-tools speech-lora`
+  `inspect`/`build`/`prune`/`inspect-gguf`/`diff-extract`) and end-to-end
+  `TalkerLoraAdapter` sparse/dense `bonsai-speech-lora-v1` loading (`--lora-path`,
+  `--lora-scale`) are implemented locally across `bonsai-speech-tts` and
+  `bonsai-speech-service`; hosted CI, voice-design LoRA creation, and live
+  listening/evaluation remain open. Compare with the unmodified TTS model
   and verify that synthesized speech follows held-out voice designs more closely
   across varied text.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
-  Opt-in `AsrLoraAdapter` (dense/sparse `A` in `bonsai-speech-asr`) and offline
-  `bonsai-tools speech-lora` pruning/inspection are implemented locally; hosted CI
-  and live speech benchmarking remain open. Compare end-to-end latency and peak
+  Opt-in `AsrLoraAdapter` (dense/sparse `A` with reusable zero-alloc scratch,
+  `step_argmax`/`prefill_argmax`/`dec.token_embd.weight` argmax, JSON loading,
+  and `--lora-path`/`--lora-scale` CLI wiring in `bonsai-speech-asr` and
+  `bonsai-speech-service`) and offline `bonsai-tools speech-lora`
+  authoring/pruning/GGUF-diff tooling are implemented locally; hosted CI,
+  smaller/quantized ASR LoRA artifact authoring, and live speech benchmarking
+  remain open. Compare end-to-end latency and peak
   process memory with the unmodified ASR model while preserving transcription
   accuracy on held-out speech.
 

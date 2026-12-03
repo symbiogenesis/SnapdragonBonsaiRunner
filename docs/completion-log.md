@@ -3,6 +3,13 @@
 This log summarizes retired entries. [PLAN.md](../PLAN.md) tracks the remaining
 work and links to the acceptance contracts.
 
+## 2026-12-03
+
+- Wired Prism W8.2 selective compacted FFN (`--compacted-ffn-plan`, `--ffn-compensation`), `MultiRankAdapter::without_sites` + `site-sensitivity` KL-gap/Softmax-Fisher leave-one-out ablation, and `ffn_probe` `MultiRankAdapter` + `refit-a-ffn` capture in `prism-inference`.
+- Wired Prism W9 `SB2STR02` runtime steering `decode_step` Adaptive Withdrawal with rollback parity, `TokenEmbd` site support, `default_norm_preserving` fallback, and `/v1/models` `residual_projection_is_v2` / HTTP 400 threshold rejection, paired with Runner `bonsai-cpu-policy` / `bonsai-broker` `SB2STR02` verification and `bonsai-chat` v2/half-space UI controls.
+- Aligned `bonsai-tools` (`ffn-plan`, `ffn-surrogate`, `weight-patch`) with `ffn_probe` schemas, added native Rust `weight-edit-eval execute` and `SB2CAP01`/`SB2STR02` cross-repo byte-layout vector tests, and fixed live wiring across `scripts/weight-editing/`.
+- Wired `TalkerLoraAdapter` and `AsrLoraAdapter` (`bonsai-speech-lora-v1` JSON loading, sparse/dense `A`, zero-alloc ASR scratch, argmax + `dec.token_embd.weight`, `--lora-path`/`--lora-scale` CLI) end-to-end and added `inspect-gguf` / `diff-extract` to `bonsai-tools speech-lora`.
+
 ## 2026-12-02
 
 - Retired offline Bonsai-2 Orca rank-1 LoRA research from `PLAN.md` in favor of Bonsai-2.5-native runtime residual steering (`docs/swift-lora.md` kept as historical archive and replay contract).
