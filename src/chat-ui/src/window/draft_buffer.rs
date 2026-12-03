@@ -1577,14 +1577,16 @@ mod tests {
         // Redo survives a later rejected paste even though both arrive in one frame.
         harness.state_mut().changed = false;
         harness.input_mut().time = Some(3.0);
-        harness.key_press_modifiers(
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            egui::Key::Z,
-        );
-        harness
-            .input_mut()
-            .events
-            .push(egui::Event::Paste("x".repeat(257)));
+        harness.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            },
+            egui::Event::Paste("x".repeat(257)),
+        ]);
         harness.step();
         assert_eq!(harness.state().text, "Hello");
         assert!(harness.state().rejected);
