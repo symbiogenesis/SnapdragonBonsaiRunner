@@ -36,6 +36,7 @@ struct CachedSource {
 
 struct OutgoingTip {
     paths: Vec<String>,
+    bases: Vec<String>,
     blobs: Option<BTreeMap<String, String>>,
 }
 
@@ -334,10 +335,12 @@ impl PushCheckSession {
         let mut tips = BTreeMap::new();
         for (commit, bases) in bases_by_commit {
             let mut changed = BTreeSet::new();
+            let mut known_bases = Vec::new();
             let mut blobs = None;
             let has_known_base = bases.iter().any(Option::is_some);
             for base in bases {
                 if let Some(base) = base {
+                    known_bases.push(base.to_owned());
                     // Even a tip with a full-tree scan needs deletions from known bases.
                     let diff = self.git(
                         root,
@@ -367,6 +370,7 @@ impl PushCheckSession {
                 commit.to_owned(),
                 OutgoingTip {
                     paths: changed.into_iter().collect(),
+                    bases: known_bases,
                     blobs,
                 },
             );
@@ -525,6 +529,7 @@ impl PushCheckSession {
         root: &Path,
         policy: &Path,
         commit: &str,
+        bases: &[String],
         source: &Path,
         paths: &[String],
     ) -> Result<()> {
@@ -607,7 +612,9 @@ impl PushCheckSession {
         }
         self.script_calls(policy, source, &calls)?;
         #[cfg(not(test))]
-        self.cargo_checks(root, commit, source, paths, &plan)?;
+        self.cargo_checks(root, commit, bases, source, paths, &plan)?;
+        #[cfg(test)]
+        let _ = bases;
         Ok(())
     }
 
@@ -1494,10 +1501,50 @@ impl PushCheckSession {
     }
 
     #[cfg(not(test))]
+    fn is_version_only_cargo_toml_diff(
+        &mut self,
+        root: &Path,
+        bases: &[String],
+        commit: &str,
+        paths: &[String],
+    ) -> Result<bool> {
+        let touches_cargo_toml = paths
+            .iter()
+            .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"));
+        if !touches_cargo_toml {
+            return Ok(true);
+        }
+        if bases.is_empty() {
+            return Ok(false);
+        }
+        for base in bases {
+            let diff = self.git(
+                root,
+                &[
+                    "diff",
+                    "-U0",
+                    &format!("{base}..{commit}"),
+                    "--",
+                    "Cargo.toml",
+                    "*/Cargo.toml",
+                ],
+            )?;
+            let Ok(text) = std::str::from_utf8(&diff) else {
+                return Ok(false);
+            };
+            if !is_version_only_cargo_toml_diff_text(text) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    #[cfg(not(test))]
     fn cargo_checks(
         &mut self,
         root: &Path,
         commit: &str,
+        bases: &[String],
         source: &Path,
         paths: &[String],
         plan: &Selection,
@@ -1582,19 +1629,18 @@ impl PushCheckSession {
         };
 
         let result = (|| -> Result<()> {
-            let version_only_release =
-                if super::is_version_only_release_commit("Prepare runner v", paths) {
-                    let subject = self.commit_subject(root, commit)?;
-                    super::is_version_only_release_commit(&subject, paths).then_some(subject)
+            let version_only_release = if super::is_version_only_release_paths(paths) {
+                let subject = self.commit_subject(root, commit)?;
+                if super::is_version_only_release_commit(&subject, paths)
+                    && self.is_version_only_cargo_toml_diff(root, bases, commit, paths)?
+                {
+                    Some(subject)
                 } else {
                     None
-                };
-            if let Some(subject) = &version_only_release {
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "Push sanity: scoped Cargo checks for version-only release commit ({subject}): running bonsai-ci Clippy and tests; skipping full-workspace Clippy and native tools regression tests."
-                );
-            }
+                }
+            } else {
+                None
+            };
             let scope = cargo_check_scope(
                 version_only_release.is_some(),
                 &affected,
@@ -1602,13 +1648,18 @@ impl PushCheckSession {
                 paths,
                 &workspace,
             );
-            // Always check the complete standard Windows workspace set when any
-            // standard package is affected so Cargo resolves one invariant
-            // unified feature graph and never thrashes cached dependency units.
-            if scope.workspace_clippy {
-                let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
-                args.push("--all-features".into());
-                args.push("--all-targets".into());
+            if let Some(subject) = &version_only_release {
+                let workspace_check = if scope.workspace_check {
+                    "workspace cargo check, "
+                } else {
+                    ""
+                };
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Push sanity: scoped Cargo checks for version-only release commit ({subject}): running {workspace_check}bonsai-ci Clippy and tests; skipping full-workspace Clippy and native tools regression tests.",
+                );
+            }
+            let append_standard_workspace_packages = |args: &mut Vec<OsString>| {
                 for package in workspace
                     .packages
                     .keys()
@@ -1617,20 +1668,38 @@ impl PushCheckSession {
                     args.push("-p".into());
                     args.push(package.into());
                 }
+            };
+            // Always check the complete standard Windows workspace set when any
+            // standard package is affected so Cargo resolves one invariant
+            // unified feature graph and never thrashes cached dependency units.
+            if scope.workspace_clippy {
+                let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
+                args.push("--all-features".into());
+                args.push("--all-targets".into());
+                append_standard_workspace_packages(&mut args);
                 args.extend(["--".into(), "-D".into(), "warnings".into()]);
                 self.cargo_stage(source, "Windows workspace Clippy", &args, &cargo_env)?;
-            } else if scope.ci_clippy_only {
-                let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
-                args.extend([
-                    "-p".into(),
-                    "bonsai-ci".into(),
-                    "--all-features".into(),
-                    "--all-targets".into(),
-                    "--".into(),
-                    "-D".into(),
-                    "warnings".into(),
-                ]);
-                self.cargo_stage(source, "Windows CI Clippy", &args, &cargo_env)?;
+            } else {
+                if scope.workspace_check {
+                    let mut args = base_cargo_args("check", "aarch64-pc-windows-msvc");
+                    args.push("--all-features".into());
+                    args.push("--all-targets".into());
+                    append_standard_workspace_packages(&mut args);
+                    self.cargo_stage(source, "Windows workspace check", &args, &cargo_env)?;
+                }
+                if scope.ci_clippy_only {
+                    let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
+                    args.extend([
+                        "-p".into(),
+                        "bonsai-ci".into(),
+                        "--all-features".into(),
+                        "--all-targets".into(),
+                        "--".into(),
+                        "-D".into(),
+                        "warnings".into(),
+                    ]);
+                    self.cargo_stage(source, "Windows CI Clippy", &args, &cargo_env)?;
+                }
             }
 
             if scope.asr_clippy {
@@ -1787,6 +1856,7 @@ const PORTABLE_LINUX_CRATES: [&str; 6] = [
 #[derive(Debug, PartialEq, Eq)]
 struct CargoCheckScope {
     workspace_clippy: bool,
+    workspace_check: bool,
     asr_clippy: bool,
     ci_clippy_only: bool,
     linux_portable_clippy: bool,
@@ -1794,6 +1864,111 @@ struct CargoCheckScope {
     ci_tests: bool,
     run_hexagon: bool,
     run_release: bool,
+}
+
+fn normalize_version_only_toml_line(line: &str) -> Option<String> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let document = toml_edit::Document::parse(line).ok()?;
+    let table = document.as_table();
+    if table.len() != 1 {
+        return None;
+    }
+    let (key, item) = table.iter().next()?;
+    let value = item.as_value()?;
+    let span = if key == "version" {
+        let version = value.as_str()?;
+        if !super::is_exact_semver_core(version) {
+            return None;
+        }
+        value.span()?
+    } else if key != "rust-version" {
+        let (req, span) = if let Some(req) = value.as_str() {
+            (req, value.span()?)
+        } else if let Some(inline) = value.as_inline_table() {
+            let ver = inline.get("version")?;
+            (ver.as_str()?, ver.span()?)
+        } else {
+            return None;
+        };
+        let core = req.strip_prefix('=').unwrap_or(req);
+        if !super::is_exact_semver_core(core) {
+            return None;
+        }
+        span
+    } else {
+        return None;
+    };
+    let raw_value = line.get(span.clone())?;
+    let replacement = if raw_value.starts_with("\"= ") || raw_value.starts_with("\"=") {
+        "\"=<VERSION>\""
+    } else {
+        "\"<VERSION>\""
+    };
+    let mut normalized = line.to_owned();
+    normalized.replace_range(span, replacement);
+    Some(normalized)
+}
+
+fn flush_version_only_hunk(removed: &mut Vec<&str>, added: &mut Vec<&str>) -> bool {
+    if removed.is_empty() && added.is_empty() {
+        return true;
+    }
+    if removed.len() != added.len() {
+        return false;
+    }
+    for (old, new) in removed.drain(..).zip(added.drain(..)) {
+        let Some(old_norm) = normalize_version_only_toml_line(old) else {
+            return false;
+        };
+        let Some(new_norm) = normalize_version_only_toml_line(new) else {
+            return false;
+        };
+        if old_norm != new_norm {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_version_only_cargo_toml_diff_text(diff: &str) -> bool {
+    let mut in_hunk = false;
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            if !flush_version_only_hunk(&mut removed, &mut added) {
+                return false;
+            }
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("@@ ") {
+            if !flush_version_only_hunk(&mut removed, &mut added) {
+                return false;
+            }
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            if line.starts_with("new file mode ") || line.starts_with("deleted file mode ") {
+                return false;
+            }
+            continue;
+        }
+        if let Some(old) = line.strip_prefix('-') {
+            if !added.is_empty() {
+                return false;
+            }
+            removed.push(old);
+        } else if let Some(new) = line.strip_prefix('+') {
+            added.push(new);
+        } else if line.starts_with("\\ No newline at end of file") {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    flush_version_only_hunk(&mut removed, &mut added)
 }
 
 fn cargo_check_scope(
@@ -1804,9 +1979,21 @@ fn cargo_check_scope(
     workspace: &crate::impact::workspace::Workspace,
 ) -> CargoCheckScope {
     let has_ci = workspace.packages.contains_key("bonsai-ci");
+    let has_standard_packages = workspace
+        .packages
+        .keys()
+        .any(|package| package.as_str() != "bonsai-speech-asr");
     if version_only_release {
+        let needs_workspace_check = has_standard_packages
+            && paths.iter().any(|path| {
+                path == "Cargo.toml"
+                    || path.ends_with("/Cargo.toml")
+                    || path == "Cargo.lock"
+                    || path == "config/prism-inference.lock.json"
+            });
         return CargoCheckScope {
             workspace_clippy: false,
+            workspace_check: needs_workspace_check,
             asr_clippy: false,
             ci_clippy_only: has_ci,
             linux_portable_clippy: false,
@@ -1820,6 +2007,7 @@ fn cargo_check_scope(
         workspace_clippy: affected
             .iter()
             .any(|package| package.as_str() != "bonsai-speech-asr"),
+        workspace_check: false,
         asr_clippy: affected.contains("bonsai-speech-asr"),
         ci_clippy_only: false,
         linux_portable_clippy: affected
@@ -2230,10 +2418,17 @@ pub(super) fn check(
                     None => work.commit_tree_blobs(root, &commit)?,
                 };
                 work.sync_commit(root, &commit, number, target_dir, &stable_source, &blobs)?;
-                work.checks(root, policy, &commit, &stable_source, &tip.paths)?;
+                work.checks(
+                    root,
+                    policy,
+                    &commit,
+                    &tip.bases,
+                    &stable_source,
+                    &tip.paths,
+                )?;
             } else {
                 let staged = work.snapshot(root, &commit, number)?;
-                work.checks(root, policy, &commit, &staged, &tip.paths)?;
+                work.checks(root, policy, &commit, &tip.bases, &staged, &tip.paths)?;
             }
         }
         super::super::coordinated_release::promotion::check_outgoing_audit()?;
@@ -2766,6 +2961,7 @@ mod tests {
                     &source,
                     &policy,
                     "unused",
+                    &[],
                     &source,
                     &[
                         "src/main.rs".into(),
@@ -3677,6 +3873,7 @@ mod tests {
             scoped,
             CargoCheckScope {
                 workspace_clippy: false,
+                workspace_check: true,
                 asr_clippy: false,
                 ci_clippy_only: true,
                 linux_portable_clippy: false,
@@ -3687,6 +3884,33 @@ mod tests {
             }
         );
 
+        let pins_only_paths = vec![
+            "tools/native-reference/pins.json".into(),
+            "tools/ci/native-boundary.runner.json".into(),
+        ];
+        let pins_only_plan = select_checks(&pins_only_paths);
+        let pins_only = cargo_check_scope(
+            true,
+            &affected,
+            &pins_only_plan,
+            &pins_only_paths,
+            &workspace,
+        );
+        assert!(!pins_only.workspace_check);
+        assert!(pins_only.ci_clippy_only);
+        assert!(pins_only.ci_tests);
+
+        let lock_only_paths = vec!["config/prism-inference.lock.json".into()];
+        let lock_only_plan = select_checks(&lock_only_paths);
+        let lock_only = cargo_check_scope(
+            true,
+            &affected,
+            &lock_only_plan,
+            &lock_only_paths,
+            &workspace,
+        );
+        assert!(lock_only.workspace_check);
+
         let normal_paths = vec![
             "Cargo.toml".into(),
             "tools/bonsai/src/release_package.rs".into(),
@@ -3694,6 +3918,7 @@ mod tests {
         let normal_plan = select_checks(&normal_paths);
         let normal = cargo_check_scope(false, &affected, &normal_plan, &normal_paths, &workspace);
         assert!(normal.workspace_clippy);
+        assert!(!normal.workspace_check);
         assert!(normal.asr_clippy);
         assert!(!normal.ci_clippy_only);
         assert!(normal.linux_portable_clippy);
@@ -3701,5 +3926,88 @@ mod tests {
         assert!(normal.ci_tests);
         assert!(normal.run_release);
         Ok(())
+    }
+
+    #[test]
+    fn push_sanity_version_only_cargo_toml_diff_rejects_non_version_edits() {
+        let valid_diff = "\
+diff --git a/Cargo.toml b/Cargo.toml
+index 1111111..2222222 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -20 +20 @@ members = [
+-version = \"0.3.29\"
++version = \"0.3.30\"
+@@ -33,3 +33,3 @@ bonsai-gguf = { version = \"=0.1.21\", default-features = false }
+-bonsai-native-hash = \"=0.1.18\"
+-bonsai-neon-dot = { version = \"=0.1.21\", default-features = false }
+-bonsai-windows-credentials = { version = \"=0.1.13\", path = \"src/windows-credentials\" }
++bonsai-native-hash = \"=0.1.19\"
++bonsai-neon-dot = { version = \"=0.1.22\", default-features = false }
++bonsai-windows-credentials = { version = \"=0.1.14\", path = \"src/windows-credentials\" }
+diff --git a/src/windows-credentials/Cargo.toml b/src/windows-credentials/Cargo.toml
+index 3333333..4444444 100644
+--- a/src/windows-credentials/Cargo.toml
++++ b/src/windows-credentials/Cargo.toml
+@@ -18 +18 @@
+-bonsai-native-hash = \"0.1.18\"
++bonsai-native-hash = \"0.1.19\"
+";
+        assert!(is_version_only_cargo_toml_diff_text(valid_diff));
+        assert!(is_version_only_cargo_toml_diff_text(""));
+
+        for invalid in [
+            // Added dependency key
+            "\
+@@ -32,0 +33 @@
++evil = \"=1.0.0\"
+",
+            // Removed dependency key
+            "\
+@@ -32 +31,0 @@
+-serde = \"=1.0.229\"
+",
+            // Feature addition on dependency pin
+            "\
+@@ -32 +32 @@
+-bonsai-gguf = { version = \"=0.1.21\", default-features = false }
++bonsai-gguf = { version = \"=0.1.22\", default-features = false, features = [\"evil\"] }
+",
+            // Lint or profile change
+            "\
+@@ -104 +104 @@
+-warnings = \"deny\"
++warnings = \"allow\"
+",
+            // Section header edit
+            "\
+@@ -63 +63 @@
+-[profile.release]
++[profile.release.package.\"*\"]
+",
+            // Prerelease or non-core version
+            "\
+@@ -20 +20 @@
+-version = \"0.3.29\"
++version = \"0.3.30-alpha.1\"
+",
+            // rust-version edit
+            "\
+@@ -23 +23 @@
+-rust-version = \"1.101.0\"
++rust-version = \"1.102.0\"
+",
+            // Changed crate name
+            "\
+@@ -33 +33 @@
+-bonsai-native-hash = \"=0.1.18\"
++other-crate = \"=0.1.19\"
+",
+        ] {
+            assert!(
+                !is_version_only_cargo_toml_diff_text(invalid),
+                "expected rejection for:\n{invalid}"
+            );
+        }
     }
 }

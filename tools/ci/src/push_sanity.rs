@@ -228,6 +228,24 @@ fn select_checks(paths: &[String]) -> Selection {
 }
 
 #[cfg(any(windows, test))]
+pub(super) fn is_exact_semver_core(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && [major, minor, patch]
+            .into_iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+#[cfg(any(windows, test))]
 fn is_version_only_release_path(path: &str) -> bool {
     matches!(
         path,
@@ -240,10 +258,16 @@ fn is_version_only_release_path(path: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
+pub(super) fn is_version_only_release_paths(paths: &[String]) -> bool {
+    !paths.is_empty() && paths.iter().all(|path| is_version_only_release_path(path))
+}
+
+#[cfg(any(windows, test))]
 pub(super) fn is_version_only_release_commit(subject: &str, paths: &[String]) -> bool {
-    subject.starts_with("Prepare runner v")
-        && !paths.is_empty()
-        && paths.iter().all(|path| is_version_only_release_path(path))
+    subject
+        .strip_prefix("Prepare runner v")
+        .is_some_and(is_exact_semver_core)
+        && is_version_only_release_paths(paths)
 }
 
 fn extension(path: &str, expected: &str) -> bool {
@@ -489,15 +513,17 @@ mod tests {
             "Prepare runner v0.3.30",
             &allowed
         ));
-        assert!(is_version_only_release_commit(
-            "Prepare runner v1.0.0-rc.1",
-            &["Cargo.toml".into()]
-        ));
         assert!(!is_version_only_release_commit(
             "Prepare runner v0.3.30",
             &[]
         ));
         for non_release_subject in [
+            "Prepare runner v",
+            "Prepare runner v0.3",
+            "Prepare runner v0.3.30.1",
+            "Prepare runner v1.0.0-rc.1",
+            "Prepare runner v0.3.30 extra",
+            "Prepare runner v0.3.30 ",
             "Prepare prism v0.3.30",
             "Fix Prepare runner v0.3.30",
             "Revert \"Prepare runner v0.3.30\"",
