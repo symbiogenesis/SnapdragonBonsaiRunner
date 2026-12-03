@@ -125,6 +125,16 @@ fn teacher_forced_comparison_binds_steps_and_derives_metrics_from_retained_rows(
     );
     assert!(observed.get("tokenIds").is_none());
     assert!(observed["reference"].get("directory").is_none());
+    let mut positional = request.clone();
+    let arm = &request["reference"];
+    positional["reference"] = json!([
+        arm["directory"],
+        arm["stdoutSha256"],
+        arm["checkerSha256"],
+        arm["prismSourceCommit"],
+        arm["variant"]
+    ]);
+    assert!(compare(positional).is_err());
 
     for (field, changed) in [
         ("input_token", json!(11)),
@@ -257,6 +267,16 @@ fn greedy_trajectory_binds_long_prompt_and_stops_kl_after_feedback_diverges() ->
     assert!(observed["positions"][1]["klNats"].is_null());
     assert!(observed["positions"][2]["klNats"].is_null());
     assert!(observed.get("tokenIds").is_none());
+    let mut positional = request.clone();
+    let arm = &request["candidate"];
+    positional["candidate"] = json!([
+        arm["directory"],
+        arm["stdoutSha256"],
+        arm["checkerSha256"],
+        arm["prismSourceCommit"],
+        arm["variant"]
+    ]);
+    assert!(compare_greedy_trajectory(positional).is_err());
 
     let final_logits = candidate.join("logits-8191.f32le");
     write(&final_logits, &[0; 4])?;

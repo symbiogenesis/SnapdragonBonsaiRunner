@@ -238,6 +238,14 @@ impl Arm {
 }
 
 impl Request {
+    fn parse(value: Value) -> crate::Result<Self> {
+        require(
+            value.is_object() && value["reference"].is_object() && value["candidate"].is_object(),
+            "Comparison request and both capture arms must be JSON objects.",
+        )?;
+        serde_json::from_value(value).map_err(|_| "Invalid capture comparison request.".into())
+    }
+
     fn validate_identities(&self) -> crate::Result<()> {
         require(
             self.schema_version == 1
@@ -267,8 +275,7 @@ pub fn compare(request: Value) -> crate::Result<Value> {
         request.get("greedySteps").is_none(),
         "Teacher-forced comparison requires an explicit common token sequence.",
     )?;
-    let request: Request = serde_json::from_value(request)
-        .map_err(|_| "Invalid teacher-forced comparison request.")?;
+    let request = Request::parse(request)?;
     request.validate_identities()?;
     require(
         (2..=MAX_TOKENS).contains(&request.token_ids.len()),
