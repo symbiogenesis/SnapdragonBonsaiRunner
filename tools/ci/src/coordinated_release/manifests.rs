@@ -7,7 +7,9 @@ use std::thread;
 use serde::Deserialize;
 use toml_edit::{Document, Item, TableLike};
 
-use super::{CrateVersionChange, ReleasePlan, RunnerSha2Change, capture};
+use super::{
+    CrateVersionChange, ReleasePlan, RunnerCrateChange, RunnerSha2Change, capture, runner_crates,
+};
 
 const ROOT_MANIFEST: &str = "Cargo.toml";
 const PRISM_RUNTIME: &str = "prism-inference";
@@ -225,6 +227,7 @@ pub(super) fn plan(
     runner: &Path,
     prism_base_commit: String,
     runner_base_commit: String,
+    publish_runner_crates: bool,
 ) -> Result<ReleasePlan, String> {
     let (prism_metadata, runner_metadata) = thread::scope(|scope| {
         let prism_metadata = scope.spawn(|| Metadata::read(prism));
@@ -242,14 +245,21 @@ pub(super) fn plan(
         .next_version
         .clone();
     let runner_version = next_runner_version(runner)?;
+    let runner_crates = if publish_runner_crates {
+        runner_crates::plan(runner, prism)?
+    } else {
+        Vec::new()
+    };
     let plan = ReleasePlan {
         prism_base_commit,
         runner_base_commit,
         prism_version,
         runner_version,
         crates,
+        runner_crates,
         runner_sha2: plan_runner_sha2(runner, &prism_metadata)?,
         requires_prism_runtime: false,
+        include_prism_runtime: false,
         reuse_prism_from: None,
     };
     // Validate both sets of edits before the operation can change either repository.
@@ -492,6 +502,17 @@ fn versions(plan: &ReleasePlan) -> BTreeMap<&str, &str> {
         .collect()
 }
 
+fn prism_versions(plan: &ReleasePlan) -> BTreeMap<&str, &str> {
+    let mut map = versions(plan);
+    for crate_change in &plan.runner_crates {
+        map.insert(
+            crate_change.name.as_str(),
+            crate_change.next_version.as_str(),
+        );
+    }
+    map
+}
+
 type ManifestUpdates = BTreeMap<String, String>;
 
 fn prism_updates(
@@ -559,7 +580,7 @@ fn prism_updates(
         (&runtime.current_version, &runtime.next_version),
     );
 
-    let versions = versions(plan);
+    let versions = prism_versions(plan);
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
         let document = read_manifest(&root.join(&manifest))?;
@@ -586,7 +607,7 @@ fn runner_updates(
     plan: &ReleasePlan,
 ) -> Result<ManifestUpdates, String> {
     validate_runner_version(&plan.runner_version)?;
-    let versions = versions(plan);
+    let versions = prism_versions(plan);
     let mut updates = BTreeMap::new();
     for manifest in metadata.manifests()? {
         let document = read_manifest(&root.join(&manifest))?;
@@ -631,6 +652,48 @@ pub(super) fn edit_prism(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>,
 
 pub(super) fn edit_runner(root: &Path, plan: &ReleasePlan) -> Result<Vec<String>, String> {
     write_updates(root, runner_updates(root, &Metadata::read(root)?, plan)?)
+}
+
+pub(super) fn edit_runner_crates(
+    root: &Path,
+    changes: &[&RunnerCrateChange],
+) -> Result<Vec<String>, String> {
+    let metadata = Metadata::read(root)?;
+    let versions: BTreeMap<&str, &str> = changes
+        .iter()
+        .map(|change| (change.name.as_str(), change.next_version.as_str()))
+        .collect();
+    let mut packages = BTreeMap::new();
+    for change in changes {
+        if change.current_version != change.next_version {
+            packages.insert(
+                change.manifest_path.as_str(),
+                (
+                    change.current_version.as_str(),
+                    change.next_version.as_str(),
+                ),
+            );
+        }
+    }
+    let mut updates = BTreeMap::new();
+    for manifest in metadata.manifests()? {
+        let document = read_manifest(&root.join(&manifest))?;
+        let mut edits = Vec::new();
+        if let Some((old, new)) = packages.get(manifest.as_str()) {
+            edit_package(&document, false, old, new, &mut edits)?;
+        }
+        edit_dependencies(
+            &document,
+            &versions,
+            manifest == ROOT_MANIFEST,
+            manifest != ROOT_MANIFEST,
+            &mut edits,
+        )?;
+        if !edits.is_empty() {
+            updates.insert(manifest, rewrite(document, edits)?);
+        }
+    }
+    write_updates(root, updates)
 }
 
 pub(super) fn verify_runner_source(root: &Path, plan: &ReleasePlan) -> Result<(), String> {
@@ -776,6 +839,52 @@ mod tests {
                 "{base}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prism_versions_includes_runner_crates_for_pin_updates() -> Result<(), String> {
+        let plan = ReleasePlan {
+            prism_base_commit: "a".repeat(40),
+            runner_base_commit: "b".repeat(40),
+            prism_version: "0.1.50".into(),
+            runner_version: "0.3.31".into(),
+            crates: vec![CrateVersionChange {
+                name: "prism-inference".into(),
+                manifest_path: "Cargo.toml".into(),
+                current_version: "0.1.49".into(),
+                next_version: "0.1.50".into(),
+                dependencies: Vec::new(),
+            }],
+            runner_crates: vec![RunnerCrateChange {
+                name: "bonsai-windows-credentials".into(),
+                manifest_path: "src/windows-credentials/Cargo.toml".into(),
+                current_version: "0.1.13".into(),
+                next_version: "0.1.14".into(),
+                publish: true,
+            }],
+            runner_sha2: None,
+            requires_prism_runtime: false,
+            include_prism_runtime: false,
+            reuse_prism_from: None,
+        };
+        let prism_map = prism_versions(&plan);
+        assert_eq!(prism_map.get("prism-inference"), Some(&"0.1.50"));
+        assert_eq!(prism_map.get("bonsai-windows-credentials"), Some(&"0.1.14"));
+        let runner_map = versions(&plan);
+        assert!(!runner_map.contains_key("bonsai-windows-credentials"));
+
+        let prism_toml = concat!(
+            "[workspace.dependencies]\n",
+            "bonsai-windows-credentials = \"=0.1.13\"\n",
+        );
+        let doc = Document::parse(prism_toml.to_owned()).map_err(|e| e.to_string())?;
+        let mut edits = Vec::new();
+        edit_dependencies(&doc, &prism_map, true, false, &mut edits)?;
+        assert_eq!(
+            rewrite(doc, edits)?,
+            "[workspace.dependencies]\nbonsai-windows-credentials = \"=0.1.14\"\n"
+        );
         Ok(())
     }
 }

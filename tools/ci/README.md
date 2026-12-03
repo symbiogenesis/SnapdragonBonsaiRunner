@@ -502,9 +502,25 @@ MSVC unwinding retain their separate inventories and acceptance gates.
 
 Limits are 2 MiB per manifest, 4,096 source files and edges each, 64 families,
 32 MiB per retained identity, 128 MiB aggregate identity bytes, 100,000 visited
-filesystem entries and 64 directory levels. Four named `native_boundary_`
-controls exercise exact sets, tamper, deletion, qualification refusal and explicit
-vendor/data boundaries. They supply no native model, ABI or performance verdict.
+filesystem entries and 64 directory levels. Named `native_boundary_`
+controls exercise exact sets, tamper, deletion, qualification refusal, refresh
+behavior and explicit vendor/data boundaries. They supply no native model, ABI
+or performance verdict.
+
+To refresh tracked `files`, `edges` and `sourceRevision` in
+`tools/ci/native-boundary.runner.json` from on-disk working-tree bytes without
+adding or deleting tracked native files:
+
+```powershell
+bonsai-ci native-boundary-refresh --check
+bonsai-ci native-boundary-refresh --revision $reviewedSha
+```
+
+`--root PATH` selects the repository root (defaulting to `GITHUB_WORKSPACE` or
+the current directory), `--revision SHA` sets an explicit 40-character lowercase
+`sourceRevision`, and `--check` fails listing stale entries without modifying
+the manifest. Clean manifests return a no-op message without rewriting bytes,
+and added or deleted C/C++/Objective-C files continue to reject.
 
 ## Workflow scope
 

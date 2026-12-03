@@ -129,7 +129,7 @@ jobs:
     if: >-
       always() && !cancelled()
       && inputs.audit-candidate == ''
-      && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+      && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
       && (needs.actions-lock.result != 'success' || needs.actions-lock.outputs.portable == 'true')
     concurrency:
       # Independent push preflights can finish out of order. Only cumulative PR
@@ -180,16 +180,31 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: cargo +nightly-2026-11-29 fmt --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --all -- --check
-      - name: Compile portable policy, broker and CI targets
+      - name: Compile portable Linux and x86_64 Windows cross-check targets
         id: compile
         working-directory: ${{ runner.temp }}
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
-        run: >-
-          cargo +nightly-2026-11-29 check --locked --release
-          --manifest-path "$GITHUB_WORKSPACE/Cargo.toml"
-          --package bonsai-ci --package bonsai-cpu-policy --package bonsai-broker
-          --all-targets
+        run: |
+          set -euo pipefail
+          cargo +nightly-2026-11-29 check --locked \
+            --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
+            --package bonsai-artifacts --package bonsai-audio --package bonsai-cpu-policy \
+            --package bonsai-broker --package bonsai-markdown --package bonsai-speech-service \
+            --package bonsai-ci --all-targets
+          cargo +nightly-2026-11-29 check --locked \
+            --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
+            --package bonsai-tools --lib
+          rustup target add --toolchain nightly-2026-11-29-aarch64-unknown-linux-gnu x86_64-pc-windows-msvc
+          cargo +nightly-2026-11-29 check --locked \
+            --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
+            --target x86_64-pc-windows-msvc \
+            --package bonsai-audio --package bonsai-cpu-policy --package bonsai-markdown \
+            --package bonsai-windows-credentials --all-targets
+          cargo +nightly-2026-11-29 check --locked \
+            --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
+            --target x86_64-pc-windows-msvc \
+            --package bonsai-artifacts --lib
       - name: Run selected model-free routing and policy regressions
         working-directory: ${{ runner.temp }}
         env:

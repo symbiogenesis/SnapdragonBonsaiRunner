@@ -14,7 +14,7 @@ use crate::impact::workspace::read_bounded;
 
 const REPOSITORY: &str = "https://github.com/symbiogenesis/prism-inference";
 const TARGET: &str = "aarch64-pc-windows-msvc";
-const LOCK: &str = "config/prism-inference.lock.json";
+pub(in super::super) const LOCK: &str = "config/prism-inference.lock.json";
 const MAX_METADATA: u64 = 128 * 1024;
 
 #[derive(Deserialize)]
@@ -108,6 +108,39 @@ impl RuntimePin {
     fn download_url(&self, filename: &str) -> String {
         format!("{REPOSITORY}/releases/download/{}/{filename}", self.release)
     }
+}
+
+pub(in super::super) struct VerifiedRuntimePin {
+    pub(in super::super) asset_filename: String,
+    pub(in super::super) asset_bytes: u64,
+    pub(in super::super) asset_sha256: String,
+    pub(in super::super) source_commit: String,
+    pub(in super::super) source_url: String,
+    pub(in super::super) source_bytes: u64,
+    pub(in super::super) source_sha256: String,
+}
+
+pub(in super::super) fn verify_lock_bytes(
+    bytes: &[u8],
+    expected_version: &str,
+    expected_commit: &str,
+) -> Result<VerifiedRuntimePin> {
+    let pin = RuntimePin::decode(bytes)?;
+    if pin.version != expected_version || pin.commit != expected_commit {
+        return Err(format!(
+            "{LOCK}: expected Prism runtime v{expected_version} at {expected_commit}, found v{} at {}.",
+            pin.version, pin.commit
+        ));
+    }
+    Ok(VerifiedRuntimePin {
+        asset_filename: pin.asset.filename,
+        asset_bytes: pin.asset.bytes,
+        asset_sha256: pin.asset.sha256,
+        source_commit: pin.source.commit,
+        source_url: pin.source.url,
+        source_bytes: pin.source.bytes,
+        source_sha256: pin.source.sha256,
+    })
 }
 
 pub(in super::super) fn runtime_source_revision(root: &Path) -> Result<String> {

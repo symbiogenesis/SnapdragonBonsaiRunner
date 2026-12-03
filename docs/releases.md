@@ -103,13 +103,42 @@ on `main`, run PowerShell 7.6 or later:
 
 ```powershell
 ./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11
-./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11 -Publish
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11 -Preflight
+./scripts/release/Invoke-CoordinatedRelease.ps1 -Operation release-2026-11 -Publish -Preflight -IncludePrismRuntime -PublishRunnerCrates
 ```
 
 The first command records and previews the patch bumps and exact source commits.
 Review all local `main` commits ahead of `origin` in both repositories before
 using `-Publish`. If either checkout advances before preparation, use a new
 operation name and review the new plan.
+
+Optional coordinator switches:
+
+- `-Preflight`: runs bounded (`<= 5` minute) local checks before cutting tags
+  (or standalone during preview), recording AC power and Energy Saver status
+  before and after: Prism `cargo check -p prism-inference --lib --no-default-features`,
+  Prism workspace `cargo doc` with `RUSTDOCFLAGS="-D warnings"`, and Runner
+  `bonsai-broker` `inference::tests::` capability tests.
+- `-PublishRunnerCrates`: before the Prism stage, checks whether
+  `bonsai-windows-credentials` (`src/windows-credentials`) or
+  `bonsai-windows-process` (`src/windows-process`) changed since its latest
+  published crates.io release or whether Prism pins an older version. When
+  needed, it bumps Runner crate manifests/lockfile/native-boundary inventory in
+  a temporary worktree (`refs/coordinated-releases/<operation>/runner-crates`),
+  pushes Runner `main`, dispatches both `.github/workflows/publish-crates.yml`
+  runs in parallel, waits for crates.io sparse-index visibility, and updates
+  Prism's dependency pins before tagging Prism.
+- `-IncludePrismRuntime`: implies the Prism runtime stage and runs
+  `publish-crates.yml` alongside `foundation-bundle.yml` in parallel on the
+  pushed Prism commit (waiting without a repository-imposed timeout). It
+  downloads the bundle artifact and GitHub source archive, verifies and emits
+  the candidate runtime lock via `bonsai-tools inference-lock`, idempotently
+  creates the Prism GitHub prerelease `v<version>`, re-downloads and verifies
+  the published bundle SHA-256, then writes `config/prism-inference.lock.json`,
+  updates `tools/native-reference/pins.json` (`rustSource`), refreshes
+  `tools/ci/native-boundary.runner.json`, verifies `verify_prism_runtime`, audits
+  all three lockfiles, and runs `bonsai-broker` capability tests in one Runner
+  release commit.
 
 The coordinator verifies the recorded Runner source against its checked-in
 native boundary inventory during preview and before starting Prism publication.

@@ -5,7 +5,7 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $eventName=$env:EVENT_NAME; $main=$env:EVENT_REF -ceq 'refs/heads/main'
-$eligible=[ordered]@{portable=($eventName -cin @('pull_request','workflow_dispatch')); markdown=($eventName -cin @('push','pull_request','workflow_dispatch')); audit=($main -and $eventName -cin @('push','schedule','workflow_dispatch'))}
+$eligible=[ordered]@{portable=($eventName -cin @('push','pull_request','workflow_dispatch')); markdown=($eventName -cin @('push','pull_request','workflow_dispatch')); audit=($main -and $eventName -cin @('push','schedule','workflow_dispatch'))}
 $selected=[ordered]@{}; foreach ($key in $eligible.Keys) { $selected[$key]=$eligible[$key] }
 $reason='Manual checks or weekly fresh-advisory audit.'
 if ($env:AUDIT_CANDIDATE) {

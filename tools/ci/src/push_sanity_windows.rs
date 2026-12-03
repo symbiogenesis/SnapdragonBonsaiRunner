@@ -335,6 +335,7 @@ impl PushCheckSession {
         for (commit, bases) in bases_by_commit {
             let mut changed = BTreeSet::new();
             let mut blobs = None;
+            let has_known_base = bases.iter().any(Option::is_some);
             for base in bases {
                 if let Some(base) = base {
                     // Even a tip with a full-tree scan needs deletions from known bases.
@@ -353,9 +354,11 @@ impl PushCheckSession {
                     changed.extend(paths(&diff)?);
                 } else if reuse_tree {
                     let tree = self.commit_tree_blobs(root, commit)?;
-                    changed.extend(tree.keys().cloned());
+                    if !has_known_base {
+                        changed.extend(tree.keys().cloned());
+                    }
                     blobs = Some(tree);
-                } else {
+                } else if !has_known_base {
                     let tree = self.git(root, &["ls-tree", "-r", "--name-only", "-z", commit])?;
                     changed.extend(paths(&tree)?);
                 }
@@ -604,7 +607,7 @@ impl PushCheckSession {
         }
         self.script_calls(policy, source, &calls)?;
         #[cfg(not(test))]
-        self.cargo_checks(source, paths, &plan)?;
+        self.cargo_checks(root, commit, source, paths, &plan)?;
         Ok(())
     }
 
@@ -1482,7 +1485,23 @@ impl PushCheckSession {
     }
 
     #[cfg(not(test))]
-    fn cargo_checks(&mut self, source: &Path, paths: &[String], plan: &Selection) -> Result<()> {
+    fn commit_subject(&mut self, root: &Path, commit: &str) -> Result<String> {
+        let raw = self.git(root, &["log", "-1", "--format=%s", commit])?;
+        Ok(std::str::from_utf8(&raw)
+            .map_err(|error| error.to_string())?
+            .trim()
+            .to_owned())
+    }
+
+    #[cfg(not(test))]
+    fn cargo_checks(
+        &mut self,
+        root: &Path,
+        commit: &str,
+        source: &Path,
+        paths: &[String],
+        plan: &Selection,
+    ) -> Result<()> {
         if !source.join("config/rust-packages.json").is_file()
             || !source.join(".github/ci/impact.json").is_file()
         {
@@ -1563,13 +1582,30 @@ impl PushCheckSession {
         };
 
         let result = (|| -> Result<()> {
+            let version_only_release =
+                if super::is_version_only_release_commit("Prepare runner v", paths) {
+                    let subject = self.commit_subject(root, commit)?;
+                    super::is_version_only_release_commit(&subject, paths).then_some(subject)
+                } else {
+                    None
+                };
+            if let Some(subject) = &version_only_release {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Push sanity: scoped Cargo checks for version-only release commit ({subject}): running bonsai-ci Clippy and tests; skipping full-workspace Clippy and native tools regression tests."
+                );
+            }
+            let scope = cargo_check_scope(
+                version_only_release.is_some(),
+                &affected,
+                plan,
+                paths,
+                &workspace,
+            );
             // Always check the complete standard Windows workspace set when any
             // standard package is affected so Cargo resolves one invariant
             // unified feature graph and never thrashes cached dependency units.
-            if affected
-                .iter()
-                .any(|package| package.as_str() != "bonsai-speech-asr")
-            {
+            if scope.workspace_clippy {
                 let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
                 args.push("--all-features".into());
                 args.push("--all-targets".into());
@@ -1583,9 +1619,21 @@ impl PushCheckSession {
                 }
                 args.extend(["--".into(), "-D".into(), "warnings".into()]);
                 self.cargo_stage(source, "Windows workspace Clippy", &args, &cargo_env)?;
+            } else if scope.ci_clippy_only {
+                let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
+                args.extend([
+                    "-p".into(),
+                    "bonsai-ci".into(),
+                    "--all-features".into(),
+                    "--all-targets".into(),
+                    "--".into(),
+                    "-D".into(),
+                    "warnings".into(),
+                ]);
+                self.cargo_stage(source, "Windows CI Clippy", &args, &cargo_env)?;
             }
 
-            if affected.contains("bonsai-speech-asr") {
+            if scope.asr_clippy {
                 let mut args = base_cargo_args("clippy", "aarch64-pc-windows-msvc");
                 args.extend([
                     "-p".into(),
@@ -1601,19 +1649,8 @@ impl PushCheckSession {
                 self.cargo_stage(source, "Windows ASR Clippy", &args, &cargo_env)?;
             }
 
-            const PORTABLE_LINUX_CRATES: [&str; 6] = [
-                "bonsai-artifacts",
-                "bonsai-audio",
-                "bonsai-cpu-policy",
-                "bonsai-broker",
-                "bonsai-markdown",
-                "bonsai-speech-service",
-            ];
-            let linux_portable_affected = affected
-                .iter()
-                .any(|package| PORTABLE_LINUX_CRATES.contains(&package.as_str()));
-            let linux_ci_affected = (affected.contains("bonsai-ci") || plan.workspace_registry)
-                && workspace.packages.contains_key("bonsai-ci");
+            let linux_portable_affected = scope.linux_portable_clippy;
+            let linux_ci_affected = scope.linux_ci_clippy;
             let linux_affected = linux_portable_affected || linux_ci_affected;
             let has_linux_target = if !linux_affected {
                 false
@@ -1680,7 +1717,7 @@ impl PushCheckSession {
             }
 
             // Check analyzers before paying to link and run the selected tests.
-            if affected.contains("bonsai-ci") || plan.workspace_registry {
+            if scope.ci_tests {
                 let mut test_args = test_cargo_args();
                 test_args.extend([
                     "-p".into(),
@@ -1695,15 +1732,7 @@ impl PushCheckSession {
                 self.cargo_stage(source, "CI Rust regression tests", &test_args, &cargo_env)?;
             }
 
-            let run_hexagon = plan.hexagon_locks
-                || (affected.contains("bonsai-tools")
-                    && paths.iter().any(|path| path.contains("hexagon")));
-            let run_release = affected.contains("bonsai-tools")
-                && paths.iter().any(|path| {
-                    path == "tools/bonsai/src/release_package.rs"
-                        || path.starts_with("scripts/release/")
-                });
-            if run_hexagon || run_release {
+            if scope.run_hexagon || scope.run_release {
                 let mut tools_args = test_cargo_args();
                 tools_args.extend([
                     "-p".into(),
@@ -1711,14 +1740,14 @@ impl PushCheckSession {
                     "--lib".into(),
                     "--".into(),
                 ]);
-                if run_hexagon {
+                if scope.run_hexagon {
                     tools_args.push("hexagon_tools::public_control".into());
                     tools_args.push(
                         "hexagon_policy::audit::tests::payload_ledgers_preserve_exact_totals_and_native_fixture_inputs"
                             .into(),
                     );
                 }
-                if run_release {
+                if scope.run_release {
                     tools_args.push("release_package".into());
                 }
                 self.cargo_stage(
@@ -1743,6 +1772,69 @@ impl PushCheckSession {
     fn adapter_checks(&mut self, policy: &Path, source: &Path, plan: &Selection) -> Result<()> {
         Self::native_adapter_checks(source, plan)?;
         self.script_calls(policy, source, &Self::adapter_calls(source, plan))
+    }
+}
+
+const PORTABLE_LINUX_CRATES: [&str; 6] = [
+    "bonsai-artifacts",
+    "bonsai-audio",
+    "bonsai-cpu-policy",
+    "bonsai-broker",
+    "bonsai-markdown",
+    "bonsai-speech-service",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+struct CargoCheckScope {
+    workspace_clippy: bool,
+    asr_clippy: bool,
+    ci_clippy_only: bool,
+    linux_portable_clippy: bool,
+    linux_ci_clippy: bool,
+    ci_tests: bool,
+    run_hexagon: bool,
+    run_release: bool,
+}
+
+fn cargo_check_scope(
+    version_only_release: bool,
+    affected: &BTreeSet<String>,
+    plan: &Selection,
+    paths: &[String],
+    workspace: &crate::impact::workspace::Workspace,
+) -> CargoCheckScope {
+    let has_ci = workspace.packages.contains_key("bonsai-ci");
+    if version_only_release {
+        return CargoCheckScope {
+            workspace_clippy: false,
+            asr_clippy: false,
+            ci_clippy_only: has_ci,
+            linux_portable_clippy: false,
+            linux_ci_clippy: has_ci,
+            ci_tests: has_ci,
+            run_hexagon: false,
+            run_release: false,
+        };
+    }
+    CargoCheckScope {
+        workspace_clippy: affected
+            .iter()
+            .any(|package| package.as_str() != "bonsai-speech-asr"),
+        asr_clippy: affected.contains("bonsai-speech-asr"),
+        ci_clippy_only: false,
+        linux_portable_clippy: affected
+            .iter()
+            .any(|package| PORTABLE_LINUX_CRATES.contains(&package.as_str())),
+        linux_ci_clippy: (affected.contains("bonsai-ci") || plan.workspace_registry) && has_ci,
+        ci_tests: affected.contains("bonsai-ci") || plan.workspace_registry,
+        run_hexagon: plan.hexagon_locks
+            || (affected.contains("bonsai-tools")
+                && paths.iter().any(|path| path.contains("hexagon"))),
+        run_release: affected.contains("bonsai-tools")
+            && paths.iter().any(|path| {
+                path == "tools/bonsai/src/release_package.rs"
+                    || path.starts_with("scripts/release/")
+            }),
     }
 }
 
@@ -3450,5 +3542,164 @@ mod tests {
 
         drop(work);
         PushCheckSession::remove_entry(&root)
+    }
+
+    #[test]
+    fn push_sanity_branch_and_tag_atomic_push_omits_unchanged_tree_paths_from_diff() -> Result<()> {
+        let temporary = super::super::canonical_path(std::env::temp_dir())?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let scratch = temporary.join(format!("bonsai-push-atomic-{nonce}"));
+        let root = scratch.join("repo");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let mut work = PushCheckSession {
+            directory: scratch.clone(),
+            started: Instant::now(),
+            sequence: 0,
+            pruned_target_cache: false,
+        };
+        let result = (|| {
+            work.git(&root, &["init", "--quiet"])?;
+            let identity = [
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            fs::write(root.join("unchanged.rs"), "pub fn keep() {}\n")
+                .map_err(|error| error.to_string())?;
+            fs::write(root.join("removed.ps1"), "old").map_err(|error| error.to_string())?;
+            fs::write(root.join("Cargo.toml"), "[package]\nversion = \"0.3.29\"\n")
+                .map_err(|error| error.to_string())?;
+            work.git(&root, &["add", "--all"])?;
+            work.git(
+                &root,
+                &[identity.as_slice(), &["commit", "-qm", "base"]].concat(),
+            )?;
+            let base = work.peel_commit(&root, "HEAD")?;
+
+            fs::remove_file(root.join("removed.ps1")).map_err(|error| error.to_string())?;
+            fs::write(root.join("Cargo.toml"), "[package]\nversion = \"0.3.30\"\n")
+                .map_err(|error| error.to_string())?;
+            work.git(&root, &["add", "--all"])?;
+            work.git(
+                &root,
+                &[
+                    identity.as_slice(),
+                    &["commit", "-qm", "Prepare runner v0.3.30"],
+                ]
+                .concat(),
+            )?;
+            work.git(
+                &root,
+                &[identity.as_slice(), &["tag", "-am", "v0.3.30", "v0.3.30"]].concat(),
+            )?;
+            let tag = String::from_utf8(work.git(&root, &["rev-parse", "refs/tags/v0.3.30"])?)
+                .map_err(|error| error.to_string())?;
+            let tag = tag.trim();
+            let tip = work.peel_commit(&root, "HEAD")?;
+            let zero = "0".repeat(tip.len());
+            let updates = [
+                RefUpdate {
+                    local_oid: tip.clone(),
+                    remote_ref: "refs/heads/main".into(),
+                    remote_oid: base,
+                },
+                RefUpdate {
+                    local_oid: tag.into(),
+                    remote_ref: "refs/tags/v0.3.30".into(),
+                    remote_oid: zero.clone(),
+                },
+            ];
+
+            let before = work.sequence;
+            let no_cache = work.outgoing_tips(&root, &updates, false)?;
+            assert_eq!(
+                work.sequence - before,
+                4,
+                "three peels and one diff; no ls-tree when known base exists"
+            );
+            let plan = no_cache.get(&tip).ok_or("Missing tip.")?;
+            assert_eq!(plan.paths, ["Cargo.toml", "removed.ps1"]);
+            assert!(plan.blobs.is_none());
+
+            let before = work.sequence;
+            let with_cache = work.outgoing_tips(&root, &updates, true)?;
+            assert_eq!(
+                work.sequence - before,
+                5,
+                "three peels, one diff, and one tree blob scan for sync"
+            );
+            let plan = with_cache.get(&tip).ok_or("Missing cached tip.")?;
+            assert_eq!(plan.paths, ["Cargo.toml", "removed.ps1"]);
+            let blobs = plan.blobs.as_ref().ok_or("Missing cached blobs.")?;
+            assert_eq!(
+                blobs.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["Cargo.toml", "unchanged.rs"]
+            );
+
+            let tag_only = [RefUpdate {
+                local_oid: tag.into(),
+                remote_ref: "refs/tags/v0.3.30".into(),
+                remote_oid: zero,
+            }];
+            let tag_only_tips = work.outgoing_tips(&root, &tag_only, false)?;
+            let tag_plan = tag_only_tips.get(&tip).ok_or("Missing tag-only tip.")?;
+            assert_eq!(tag_plan.paths, ["Cargo.toml", "unchanged.rs"]);
+            Ok(())
+        })();
+        drop(work);
+        PushCheckSession::remove_entry(&scratch)?;
+        result
+    }
+
+    #[test]
+    fn push_sanity_cargo_check_scope_skips_heavy_checks_for_version_only_release() -> Result<()> {
+        let root = crate::command::test_workspace_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let workspace = crate::impact::workspace::read(&root)?;
+        let release_paths = vec![
+            "Cargo.toml".into(),
+            "Cargo.lock".into(),
+            "tools/ci/native-boundary.runner.json".into(),
+        ];
+        let plan = select_checks(&release_paths);
+        let affected: BTreeSet<String> = workspace.packages.keys().cloned().collect();
+        let scoped = cargo_check_scope(true, &affected, &plan, &release_paths, &workspace);
+        assert_eq!(
+            scoped,
+            CargoCheckScope {
+                workspace_clippy: false,
+                asr_clippy: false,
+                ci_clippy_only: true,
+                linux_portable_clippy: false,
+                linux_ci_clippy: true,
+                ci_tests: true,
+                run_hexagon: false,
+                run_release: false,
+            }
+        );
+
+        let normal_paths = vec![
+            "Cargo.toml".into(),
+            "tools/bonsai/src/release_package.rs".into(),
+        ];
+        let normal_plan = select_checks(&normal_paths);
+        let normal = cargo_check_scope(false, &affected, &normal_plan, &normal_paths, &workspace);
+        assert!(normal.workspace_clippy);
+        assert!(normal.asr_clippy);
+        assert!(!normal.ci_clippy_only);
+        assert!(normal.linux_portable_clippy);
+        assert!(normal.linux_ci_clippy);
+        assert!(normal.ci_tests);
+        assert!(normal.run_release);
+        Ok(())
     }
 }

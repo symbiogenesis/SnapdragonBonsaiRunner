@@ -310,43 +310,89 @@ fn verify_with(
     })
 }
 
+pub(super) fn sparse_index_versions(name: &str, index: &str) -> Result<Vec<(String, bool)>> {
+    let mut versions = Vec::new();
+    for (offset, line) in index.lines().enumerate() {
+        let record: IndexRecord<'_> = serde_json::from_str(line).map_err(|error| {
+            format!(
+                "invalid crates.io {name} index record {}: {error}",
+                offset + 1,
+            )
+        })?;
+        if record.name != name {
+            return Err(format!(
+                "crates.io index contains a foreign entry for {name}."
+            ));
+        }
+        versions.push((record.vers.to_owned(), record.yanked));
+    }
+    Ok(versions)
+}
+
+#[cfg(feature = "github-api")]
+fn sparse_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .max_response_header_size(64 * 1024)
+        .max_idle_connections_per_host(WORKERS);
+    #[cfg(windows)]
+    let config = config.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    ureq::Agent::new_with_config(config.build())
+}
+
+#[cfg(feature = "github-api")]
+fn fetch_index_path(agent: &ureq::Agent, path: &str, timeout: Duration) -> Result<String> {
+    let limit = u64::try_from(MAX_INDEX_BYTES).map_err(|error| error.to_string())?;
+    let mut response = agent
+        .get(format!("https://index.crates.io/{path}"))
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .header("Cache-Control", "no-cache")
+        .call()
+        .map_err(|error| super::super::sanitize_github_error(&error))?;
+    if response.status().as_u16() != 200 {
+        return Err(format!("HTTP status {}", response.status().as_u16()));
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|error| super::super::sanitize_github_error(&error))?;
+    String::from_utf8(bytes).map_err(|_| "index response was not UTF-8".into())
+}
+
+pub(super) fn fetch_sparse_index(name: &str, timeout: Duration) -> Result<String> {
+    if !valid_name(name) {
+        return Err(format!("Invalid crates.io package name: {name}"));
+    }
+    #[cfg(feature = "github-api")]
+    {
+        let agent = sparse_agent();
+        let path = sparse_path(&name.to_ascii_lowercase());
+        fetch_index_path(&agent, &path, timeout)
+    }
+    #[cfg(not(feature = "github-api"))]
+    {
+        let _ = timeout;
+        Err("crates.io sparse index lookup requires the github-api build feature".into())
+    }
+}
+
 /// Verify exact locked checksums and current yank flags without a stale local index.
 pub(super) fn verify(locks: &[(&str, &str)]) -> Result<()> {
     #[cfg(feature = "github-api")]
     {
-        let config = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .max_response_header_size(64 * 1024)
-            .max_idle_connections_per_host(WORKERS);
-        #[cfg(windows)]
-        let config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
-        let agent = ureq::Agent::new_with_config(config.build());
-        let limit = u64::try_from(MAX_INDEX_BYTES).map_err(|error| error.to_string())?;
+        let agent = sparse_agent();
         verify_with(locks, |path, timeout| {
-            let mut response = agent
-                .get(format!("https://index.crates.io/{path}"))
-                .config()
-                .timeout_global(Some(timeout))
-                .build()
-                .header("Cache-Control", "no-cache")
-                .call()
-                .map_err(|error| super::super::sanitize_github_error(&error))?;
-            if response.status().as_u16() != 200 {
-                return Err(format!("HTTP status {}", response.status().as_u16()));
-            }
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(limit)
-                .read_to_vec()
-                .map_err(|error| super::super::sanitize_github_error(&error))?;
-            String::from_utf8(bytes).map_err(|_| "index response was not UTF-8".into())
+            fetch_index_path(&agent, path, timeout)
         })
     }
     #[cfg(not(feature = "github-api"))]

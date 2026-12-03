@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "9fb523097e65b9a4c6d5bdc8ce23d88a9b0acfc4",
+  "sourceRevision": "90360e6022f14c1321c97f2c87cfd0c4a92961a8",
   "exclusions": [
     {
       "path": ".git",
@@ -105,14 +105,14 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "bytes": 11395,
-      "sha256": "c50753155832c657b1eaf5ff9e07540e6b4410f2eef15d309ad53cdf7e63e5b5",
+      "bytes": 11543,
+      "sha256": "cb1c66bccc74da50c21a939130be9e99506c0852a9f6d23a9013f71eac1820f0",
       "family": "compiler-provisioning"
     },
     {
       "path": "Cargo.lock",
-      "bytes": 130291,
-      "sha256": "f91b2f4432f03c217fea16d58429bd1f9225016e8de88851c353ac48fbabf49d",
+      "bytes": 130803,
+      "sha256": "ca1d132fdd73ac784fad0209ccaba6b7dd828de6c56761ae16838da87cc43d0a",
       "family": "native-asr"
     },
     {
