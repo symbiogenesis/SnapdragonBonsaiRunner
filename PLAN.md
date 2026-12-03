@@ -1109,7 +1109,9 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   standard PQ2. Charge extra weights, staging, KV/recurrent/sampler checkpoints
   and rejected work. Require exact target-distribution parity, atomic rollback,
   compatible DaisyRose and matched-power whole-request benefit. Evaluate PTQ1
-  and Runner serving after a useful verified PQ2 candidate.
+  and Runner serving after a useful verified PQ2 candidate. (Prism `4b5afc5`
+  landed Adreno Flash GQA-6 `8`-token verify and small-N MCR GEMV kernels;
+  Bonsai 2.5 MTP artifact validation and parity qualification remain open.)
 
 ### Memory and profiles
 
@@ -1732,7 +1734,9 @@ backend's existing acceptance sequence govern when to run them.
   DSP identities. Before expanding a selected workload, close applicable
   [signed-runtime/SDK/Windows ABI prerequisites](docs/hexagon-source-audit.md)
   and independent raw-byte replay. Retain raw inputs, outputs, hashes, oracles,
-  cleanup codes and driver-owner lifetime policy.
+  cleanup codes and driver-owner lifetime policy. (Prism `707d652`/`71cea03` and
+  Runner `geniex_bench` `AbiCompatibility` track `v1-geniex-0.10`/`0.12` and
+  `v2-hexagon-2.0-candidate` builders; frozen device packets remain pending.)
 - [ ] **NPU-2 — Qualify arithmetic and adapters.** Compare every offloaded result,
   final logits and complete state with the same-artifact CPU oracle for varied
   prompts, shapes and generated history with the selected CPU worker and backend
@@ -1766,7 +1770,9 @@ backend's existing acceptance sequence govern when to run them.
 - [ ] **NPU-8 — Qualify later expansion separately.** Add common-evidence
   request-boundary CPU/GPU/NPU selection only after backend/resource/fallback
   acceptance. Qualify HMX, PTQ1, X1 and Adreno independently of an explicit X2
-  partial-HVX profile.
+  partial-HVX profile. (Prism `4b5afc5` and Runner `StartupProjection` added
+  optional `htp_abi_version`/`cooperative_matrix` reporting; independent
+  qualification remains open.)
 - [ ] Complete sustained qualification only in an eligible environment where
   setup, every arm, power, cleanup and retention fit the original allowance;
   leave it pending when the laptop budget cannot support it. Keep conditional Hexagon
@@ -1844,7 +1850,12 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   `8`-worker live host default and end-to-end `--cpu-prefill-tokens 8|16|32`, Prism per-group CPU sibling dispatch under partial
   executors, Prism tiled (`ProjectionTile`) / head-major 4-query parallel
   `SwiftVisionEncoder` (with parallel `LayerNorm` & bicubic resize), and
-  `bonsai-chat` scanline RGBA box downscaling / chunked BGRX normalization.
+  `bonsai-chat` scanline RGBA box downscaling / chunked BGRX normalization, plus
+  Prism `158e6b7`/`d5369f3` (`bonsai-neon-dot` KleidiAI `vqtbl1q_s8` 2-bit
+  sign-table LUT, `Q1_0`/`Q2_0`/odd-128 `PQ2` `SDOT`/`I8MM` `SMMLA` kernels,
+  stationary multi-head `rms_norm_rope_round_f16_256_heads_*`, and
+  `64`-token COW page `kv_request_reserve_tokens` shared with Runner
+  `bonsai-cpu-policy`).
 - [ ] **#24 — Token-count projection crossover tuning.** Benchmark separate 1-token
   decode, short verification block (`2`–`9`) and larger prefill tile crossovers with
   odd-tail retention, keeping any rounding change behind an explicit profile gate.
@@ -1860,7 +1871,9 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   Wave 5 Prism commits `ce41d2f`/`7b31409`/`bc408d0`/`9dca673`/`11a4db4`
   (PQ2/PTQ1 8x8 prefill & 16-row PTQ1 sibling decode, caller-participating
   `NativeRowPool`, zero-spill 6-head GQA + 2-key decode + 2D prefill, and
-  batched `2x4` GDN state dots + fused state-only carry flush, all `0 ULP`);
+  batched `2x4` GDN state dots + fused state-only carry flush, all `0 ULP`),
+  and Prism `158e6b7`/`d5369f3`/`4b5afc5` (`I8MM` `SMMLA` & Adreno small-N MCR
+  GEMV / `8`-token Flash GQA-6 verify crossovers);
   device crossover benchmarking remains open.)
 
 #### Adreno Vulkan, Hexagon NPU and power policy
@@ -1877,15 +1890,22 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   `PQ2_0`/`PTQ1_0` `ffn_gate + ffn_up + SwiGLU` decode/`4tok` kernels (`tokens <= 4`),
   passing offline unit/SPIR-V checks while live hardware parity tests including
   `live_fused_ffn_gate_up_swiglu_decode_and_4tok_parity` remain ignored
-  locally); Runner `graphics-probe-worker` and extended Vulkan capability
-  queries verified on X2E94100. Hosted CI, physical X1-85, pinned lock promotion, and
-  production multi-thread NEON complete-request comparisons remain open under
-  [Adreno](docs/adreno.md).
+  locally, and `4b5afc5` added `VK_KHR_cooperative_matrix` / Vulkan Memory
+  Model capability probing, `DeviceLutBuffer`, `sdot_tmp_vars` X2 erratum copy,
+  `pack_b_f16_coopmat`, `pq2_q8k_gemm_coopmat_f16`, `pq2_q8k_verify_mcr_gemv`,
+  `soft_max_short_f32`, `sum_rows_short_f32`, and
+  `gdn_scan_batched_4row_d128_vec4_replay_f32_with_subgroup` with Runner
+  `StartupProjection::cooperative_matrix`); Runner `graphics-probe-worker` and
+  extended Vulkan capability queries verified on X2E94100. Hosted CI, physical
+  X1-85, pinned lock promotion, and production multi-thread NEON
+  complete-request comparisons remain open under [Adreno](docs/adreno.md).
 - [ ] **#40 — Resource-pressure fused versus decomposed GPU attention.** Resource-planned
   fused (`total_seq <= 512`) and 3-stage decomposed/pipelined SPIR-V 1.6 kernels with
   QGLC-safe binary16 probability rounding and explicit pipeline barriers implemented and
-  verified live on X2-90 in `..\prism-inference\tools\adreno-vulkan`; hosted CI, X1-85,
-  complete serving latency vs CPU, and sustained TDR/pressure gates remain open.
+  verified live on X2-90 in `..\prism-inference\tools\adreno-vulkan`, plus
+  `4b5afc5` multi-token Flash GQA-6 verify (`ATTN_FLASH_GQA6_MAX_VERIFY_TOKENS = 8`
+  split-K + combine); hosted CI, X1-85, complete serving latency vs CPU, and
+  sustained TDR/pressure gates remain open.
 - [ ] **#41 — Hexagon `PQ2`/`PTQ1` tile packing, VTCM sizing and IOVA placement.**
   Tailor host repacking and mapping placement to actual queried VTCM capacity and
   active Bonsai 2.5 `PQ2`/`PTQ1` layouts under [Hexagon](docs/hexagon.md). (Source
@@ -1902,7 +1922,12 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   `eebb25ba` wired release-gated opt-in `--hexagon-arena-cache <dir>` forwarding in `bonsai-broker`,
   while Prism commits `b135ffd` and `0a7eade` added word-packed `PTQ1_0` LUT
   cold transcoding, streamlined `PQ2` packing, and `4 MiB` buffered fail-closed
-  SHA-256 `SB2HQ2C1` arena cache I/O;
+  SHA-256 `SB2HQ2C1` arena cache I/O, and Prism `707d652`/`71cea03` + Runner
+  ported `HtpLibraryDiscovery`, checked DSP domain URIs, `MmapRetryPolicy`,
+  `MappedArenaStack`/`MappedArenaExtent` (`4096`/`128` guards), `HtpAbiVersion`,
+  `RUDIN_SHAPIRO_32_SIGNS`, `pack_q{1,2}_0_vrmpy_tile`, `WarmupUbatchFallback`,
+  and `--hexagon-poll-ms <0..=500>` (Runner `>= 0.1.49` CLI gate,
+  `StartupProjection::htp_abi_version`, and `geniex_bench` `AbiCompatibility`);
   physical NPU device qualification remains open.)
 - [ ] **#42 — Pipelined DMA, HVX preparation and HMX chunkwise GDN.** Screen
   [arithmetic-preserving DMA overlap](tools/hexagon/packed-projection.md#dma-overlap-preparation)
@@ -1910,13 +1935,20 @@ allowance in [the owner-device rules](AGENTS.md#owner-device-execution-budgets).
   GDN intermediates under a separate numerical profile with a small-token
   CPU/HVX fallback. Require a `T15` Crouzeix
   [numerical-range error certificate](docs/open-math-conjectures.md#gated-deltanet-non-normal-stability-and-recurrent-state-capacity)
-  for any truncated-Neumann chunkwise approximation.
+  for any truncated-Neumann chunkwise approximation. (Source ABI parameter
+  builders `HtpHmxW8A8Params` and `HtpGdnKernelParams` landed in Prism
+  `707d652`; physical qualification remains open.)
 - [ ] **#43 — Device-side explicit async storage fences.** Extend implicit-storage
   dependency tracking and terminal-completion transfer batching to Adreno/Hexagon
-  async arenas.
+  async arenas. (Source `MappedArenaStack`/`MappedArenaExtent` lifetime guards
+  and `CompletionPollPolicy` landed in Prism `707d652`/`71cea03`; async arena
+  qualification remains open.)
 - [ ] **#44 — Sustained versus burst accelerator DCVS/HMX power policy.** Compare
   sustained versus burst clock/power modes on X1/X2 using complete-answer latency,
   energy/charge delta and thermal comfort rather than peak microbenchmark clocks.
+  (Source `--hexagon-poll-ms <0..=500>` hybrid FastRPC completion polling hook
+  landed in Prism `71cea03` and Runner `bonsai-broker`/`bonsai-tools` (`>= 0.1.49`
+  gate); matched-power X1/X2 qualification remains open.)
 
 ## Survey ideas outside the current laptop backlog
 
