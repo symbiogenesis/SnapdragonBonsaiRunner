@@ -74,9 +74,12 @@ existing correction `s * B * (A^T h)`, changing `A` to `A + v` folds a correctio
 along the same `B` direction into that adapter at its existing rank. An unrelated
 output direction generally needs another rank. The LP described above can
 therefore edit an existing A factor when its direction matches B; an additional
-LoRA is not required for that case. The existing `weight-patch` command still
-exports a standalone correction; direct A-factor refitting/export is separate
-work tracked in PLAN.md, not an implemented mode of that command.
+LoRA is not required for that case. Use `lora-diff-audit` (`fold-patch`,
+`realign-factors`, and W4 `refit-a`) alongside the reusable scripts in
+[`scripts/weight-editing/`](../scripts/weight-editing/WeightEditing.Common.psm1)
+and the [weight-editing playbook](weight-editing-playbook.md) to run these
+pure-Rust edits safely; direct `A`-factor refitting/export remains governed by
+the W4 acceptance gates in [PLAN.md](../PLAN.md#direct-lora-weight-editing).
 
 Swift's published correction is already merged into the selected ternary model.
 Its [pinned artifact repository](https://huggingface.co/ukisai/Swift-Bonsai-2-GGUF/tree/a3bdac086bbb6b04d87d0108d18943b5f63868f7)
@@ -250,11 +253,12 @@ candidate-specific decision belong to W5.
 
 ### Comparison and retention
 
-The active Bonsai 2.5 CPU comparison uses three controls. In the pinned Prism
-v0.1.48 source (`1c9a975c`), `swift_model_check` already passes the selected
-GGUF and scale to `MultiRankAdapter::load_verified`. Reuse that path for both
-dense arms. The sparse arm still needs storage and reductions for nonzero A
-coefficients within each selected site, an explicit research selection and a
+The active Bonsai 2.5 CPU comparison uses three controls (`weight-edit-eval`
+`plan` and `score`, wrapped by [Invoke-ThreeArmEval.ps1](../scripts/weight-editing/Invoke-ThreeArmEval.ps1)).
+In the pinned Prism v0.1.48 source (`1c9a975c`), `swift_model_check` already
+passes the selected GGUF and scale to `MultiRankAdapter::load_verified`. Reuse
+that path for both dense arms; the sparse arm uses coefficient-sparse `A`
+execution on `MultiRankAdapter` with an explicit research selection and a
 distinct graph identity. Prism removed the historical Orca rank-one loaders
 in `ccec6dc`. [Pinned multi-rank storage and loading](https://github.com/symbiogenesis/prism-inference/blob/1c9a975c0dc55a42a75d53b0d0dfae408e5dae0f/src/model/lora/multi_rank.rs)
 
@@ -486,8 +490,11 @@ ridge sweeps are a matrix and remain owner-operated CI work.
 For structured FFN omission, Swift's folded down-projection Hadamard basis rules
 out arbitrary original-neuron slicing. Complete contiguous 1,024-coordinate
 groups respect the current independent transform blocks. A native compact
-profile needs gate/up row omission, original-stride down columns and selective
-loading. Keep canonical group ordering and each group's original signs; slicing
+profile (W8.2) needs gate/up row omission, original-stride down columns, and
+selective packed-payload loading (see
+[Invoke-FfnOmissionPipeline.ps1](../scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1)
+for end-to-end `ffn-plan` -> `calibration-manifest` -> `ffn-surrogate` schema-2
+screening). Keep canonical group ordering and each group's original signs; slicing
 the first signs for a shorter compact width changes the function. The current
 sign array places down-projection signs at offset 11,264, count 17,408. Bind its
 canonical I32-le digest and the normalized, sign-before-transform recipe to the
@@ -549,7 +556,11 @@ Nothing in the November literature establishes this three-way result for Swift.
 
 ### Offline fitting and an explicit native research path
 
-`bonsai-tools weight-patch` provides offline `direction` and `fit` operations.
+`bonsai-tools weight-patch` provides offline `direction` and `fit` operations
+(with preconditioned restarted PDLP `pdlp-preconditioned`, `vanilla-pdhg`, and
+AlphaEdit `nullSpacePreserveRidge`; see the
+[weight-editing playbook](weight-editing-playbook.md) and
+[Invoke-LpWeightPatch.ps1](../scripts/weight-editing/Invoke-LpWeightPatch.ps1)).
 It does not load a model, change the approved adapter, install a candidate or
 enable a serving feature. The corresponding experimental Prism FFN probe is
 source-only until its owning runtime release is reviewed and published; the
