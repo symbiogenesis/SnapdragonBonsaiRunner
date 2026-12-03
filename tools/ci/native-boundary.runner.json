@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "checked-in-native-retirement-boundary",
   "repository": "runner",
-  "sourceRevision": "598c80dc66ab6957953a4d15d85a371fab09a4d7",
+  "sourceRevision": "74873fec2cffd31b3c91a36f0e9046e3654e178d",
   "exclusions": [
     {
       "path": ".git",
@@ -111,14 +111,14 @@
     },
     {
       "path": "Cargo.lock",
-      "bytes": 131018,
-      "sha256": "5536eb033466db39ccf78025f43c51ca0c57b5b9cad8d026a7357ffcf091f3af",
+      "bytes": 130291,
+      "sha256": "df64f7f83bc7cbbd44be14b1f2af1603bf3da0975ad4343909c098dea43a7319",
       "family": "native-asr"
     },
     {
       "path": "Cargo.toml",
       "bytes": 5518,
-      "sha256": "6b5d56dd4e15099e39ac823d444dda330f45613e9f05503170f0b94722731649",
+      "sha256": "71868051e62372961ef8b0368252b9ba9f126013921956b09309933e7572aad3",
       "family": "msvc-unwind"
     },
     {
@@ -135,8 +135,8 @@
     },
     {
       "path": "src/cpu-policy/src/lib.rs",
-      "bytes": 36152,
-      "sha256": "962fc773e36c79ad7568a2e29ae10b8628ee2512f1b3f0d1ce967d6150e582c4",
+      "bytes": 36431,
+      "sha256": "177668e7d7e6b6431797314a25fbe8c5130874fd7e08b798c15139bc2596cb0f",
       "family": "msvc-unwind"
     },
     {
