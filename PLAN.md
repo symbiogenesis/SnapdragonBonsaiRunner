@@ -583,6 +583,9 @@ commands and evidence required to close them.
   Compare `#30`–`#34` and `#36` against single-token decode on X1/X2 before
   default enablement. Retain `SpeculativeStats` proposed/verified/accepted
   histograms, `replay_steps` and `VerificationLimits` stop/cap truncation.
+  Qualify the broker's authenticated `speculative.n_max` override with the
+  pinned runtime. Cover omission, serial opt-out and the admitted width cap,
+  identical count/generate requests and schema rejection on a serial launch.
   Compare Prism's leading-draw short circuit against the prior verifier on
   matched source and sampling inputs. Verify that a leading mismatch or Stop
   skips an unused tile when the target logits are ready, with exact RNG and

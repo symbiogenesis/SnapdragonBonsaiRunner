@@ -92,6 +92,7 @@ send unsupported fields; it does not claim full OpenAI SDK compatibility:
 | Assistant `reasoning_content` | Optional string, preserved/countable even when thinking is off; omitted stays omitted. Rejected on user/system messages. |
 | `daisyrose_scale` | Optional finite number from 0 to 2 when the broker has a verified DaisyRose adapter. Omission uses the configured scale. Zero disables the adapter's correction for that request. |
 | `residual_projection` | Optional object when the verified direction and runtime expose it. Requires finite `scale` from 0 to 2 and accepts `norm_preserving`, `layer_min` and `layer_max`. |
+| `speculative` | Optional object on an owned native session launched with `--spec-type suffix`. Requires integer `n_max` from 0 to 8. Zero uses ordinary decode for that request, positive values cap suffix drafting at the smaller of the requested and launched widths, and omission uses the launched width. Logprob requests use ordinary decode. |
 
 Null, wrong types, duplicate/unknown fields at every schema level, empty part
 arrays and unknown part types reject. A DaisyRose scale maps to the pinned adapter

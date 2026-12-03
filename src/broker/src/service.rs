@@ -399,6 +399,12 @@ impl LocalChatService {
         self.policy.cognitive_controls = true;
     }
 
+    /// Called by the owned launcher after verifying the suffix-capable child and its reserves.
+    #[cfg(windows)]
+    pub(crate) const fn enable_suffix_speculation_requests(&mut self) {
+        self.policy.suffix_speculation = true;
+    }
+
     /// The owned launcher binds admission to the same context used by the child.
     #[cfg(windows)]
     pub(crate) fn select_context_tokens(

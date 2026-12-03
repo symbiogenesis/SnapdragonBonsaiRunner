@@ -2090,7 +2090,7 @@ impl LaunchConfig {
                 Some(rp) => (Some(rp.guard), Some(rp.sha256)),
                 None => (None, None),
             };
-            let service = self
+            let mut service = self
                 .bind_frontend(
                     &process,
                     &credentials,
@@ -2103,6 +2103,9 @@ impl LaunchConfig {
                     cognitive_controls,
                 )
                 .await?;
+            if self.uses_native_engine() && cpu_speculation.is_some() {
+                service.enable_suffix_speculation_requests();
+            }
             startup_timing.finish_startup();
             return Ok(LaunchedService {
                 process,

@@ -249,6 +249,7 @@ pub struct RequestPolicy {
     context_tokens: usize,
     pub(crate) vision: bool,
     pub(crate) cognitive_controls: bool,
+    pub(crate) suffix_speculation: bool,
     image_cache: Arc<ValidatedImageCache>,
 }
 
@@ -305,6 +306,7 @@ impl RequestPolicy {
             context_tokens: CONTEXT_TOKENS,
             vision: false,
             cognitive_controls: false,
+            suffix_speculation: false,
             image_cache: Arc::new(ValidatedImageCache::new()),
         })
     }
@@ -461,6 +463,7 @@ impl RequestPolicy {
             context_tokens: self.context_tokens,
             vision: self.vision,
             cognitive_controls: self.cognitive_controls,
+            suffix_speculation: self.suffix_speculation,
             image_cache: Arc::clone(&self.image_cache),
         })
     }
@@ -555,6 +558,7 @@ pub struct AuthorizedHead {
     context_tokens: usize,
     vision: bool,
     cognitive_controls: bool,
+    suffix_speculation: bool,
     image_cache: Arc<ValidatedImageCache>,
 }
 
@@ -606,6 +610,10 @@ impl AuthorizedHead {
         if chat.daisyrose_scale.is_some() && !self.daisyrose_lora {
             return Err(Rejection::ChatSchema);
         }
+        let speculative = chat.speculative.as_ref().map(|Object(spec)| *spec);
+        if speculative.is_some_and(|spec| !self.suffix_speculation || spec.n_max > 8) {
+            return Err(Rejection::ChatSchema);
+        }
         let default_daisyrose = f64::from(self.daisyrose_default_scale_tenths) / 10.0;
         let mut loras = Vec::with_capacity(usize::from(self.daisyrose_lora));
         if self.daisyrose_lora {
@@ -628,6 +636,7 @@ impl AuthorizedHead {
                 stream: chat.stream,
                 lora,
                 residual_projection,
+                speculative,
                 n: 1,
                 cache_prompt: false,
                 n_cache_reuse: 0,
@@ -795,6 +804,8 @@ struct ClientChat<'a> {
     daisyrose_scale: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_present")]
     residual_projection: Option<Object<ClientResidualProjection>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    speculative: Option<Object<SpeculativeRequest>>,
     #[serde(default, borrow, deserialize_with = "deserialize_present_text")]
     reasoning_effort: Option<Cow<'a, str>>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -849,6 +860,12 @@ struct ClientResidualProjection {
     layer_min: Option<usize>,
     #[serde(default, deserialize_with = "deserialize_present")]
     layer_max: Option<usize>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SpeculativeRequest {
+    n_max: u8,
 }
 
 fn validate_client_residual_projection(
@@ -1406,6 +1423,8 @@ struct BackendChat<'a, 'b> {
     lora: Option<Vec<PinnedLora>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     residual_projection: Option<PinnedResidualProjection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speculative: Option<SpeculativeRequest>,
     n: u8,
     cache_prompt: bool,
     n_cache_reuse: u8,
@@ -1814,6 +1833,78 @@ mod tests {
                     .prepare(bad)
                     .err(),
                 Some(Rejection::ChatSchema)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn suffix_request_width_is_gated_and_retained_in_counted_bytes() -> Result<(), super::Rejection>
+    {
+        use super::{Rejection, RequestPolicy};
+
+        let key = "a".repeat(64);
+        let disabled = RequestPolicy::new(8080, &key)?;
+        let mut enabled = RequestPolicy::new(8080, &key)?;
+        enabled.suffix_speculation = true;
+        let prepare = |policy: &RequestPolicy, body: &[u8]| {
+            let head = http::Request::builder()
+                .method(http::Method::POST)
+                .uri("/v1/chat/completions")
+                .header("host", "127.0.0.1:8080")
+                .header("authorization", format!("Bearer {key}"))
+                .header("content-type", "application/json")
+                .header("content-length", body.len().to_string())
+                .body(())
+                .map_err(|_| Rejection::Configuration)?
+                .into_parts()
+                .0;
+            policy.check_head(&head)?.prepare(body)
+        };
+        let plain = br#"{"messages":[{"role":"user","content":"Copy this."}]}"#;
+        assert_eq!(
+            prepare(&disabled, plain)?.body,
+            prepare(&enabled, plain)?.body
+        );
+
+        for n_max in 0_u8..=8 {
+            let request = format!(
+                r#"{{"messages":[{{"role":"user","content":"Copy this."}}],"speculative":{{"n_max":{n_max}}}}}"#
+            );
+            let body = request.as_bytes();
+            assert_eq!(prepare(&disabled, body).err(), Some(Rejection::ChatSchema));
+            let pending = prepare(&enabled, body)?;
+            let mut counted = Vec::new();
+            let admitted = pending.admit(|canonical| {
+                let value: serde_json::Value =
+                    serde_json::from_slice(canonical).map_err(|_| Rejection::ChatSchema)?;
+                assert_eq!(value["speculative"], serde_json::json!({"n_max":n_max}));
+                counted.extend_from_slice(canonical);
+                Ok(1)
+            })?;
+            assert_eq!(counted, admitted.backend_body());
+        }
+        for raw in [
+            "null",
+            "[]",
+            "[2]",
+            "{}",
+            r#"{"n_max":null}"#,
+            r#"{"n_max":-1}"#,
+            r#"{"n_max":9}"#,
+            r#"{"n_max":2.0}"#,
+            r#"{"n_max":"2"}"#,
+            r#"{"n_max":2,"extra":1}"#,
+            r#"{"n_max":2,"n_max":3}"#,
+            r#"{"n_max":2},"speculative":{"n_max":3}"#,
+        ] {
+            let request = format!(
+                r#"{{"messages":[{{"role":"user","content":"Copy this."}}],"speculative":{raw}}}"#
+            );
+            assert_eq!(
+                prepare(&enabled, request.as_bytes()).err(),
+                Some(Rejection::ChatSchema),
+                "{raw}"
             );
         }
         Ok(())
