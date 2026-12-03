@@ -895,10 +895,24 @@ fn download_with_mode(
         if end > bytes {
             return Err("Pinned download exceeded its locked byte length.".into());
         }
+        if end == bytes {
+            // Do not leave a complete-looking partial until framing ends.
+            // A retry can verify and publish any partial at its locked length.
+            let trailing = reader
+                .read(&mut [0; 1])
+                .map_err(|error| TransportError::read(&error))?;
+            active(until, cancelled)?;
+            if trailing != 0 {
+                return Err("Pinned download exceeded its locked byte length.".into());
+            }
+        }
         file.write_all(&buffer[..count])
             .map_err(|e| e.to_string())?;
         written = end;
         on_progress(written, bytes);
+        if written == bytes {
+            break;
+        }
     }
     if written != bytes {
         return Err(TransportError::new(
@@ -1361,6 +1375,48 @@ mod tests {
                 assert!(!request.to_ascii_lowercase().contains("\r\nrange:"));
                 assert_eq!(result.is_ok(), !expected.is_empty());
                 assert_eq!(partial.bytes()?, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_download_checks_chunked_end_before_leaving_a_complete_partial() -> crate::Result<()> {
+        const LOCKED_BYTES: u64 = 128 * 1024;
+        let expected =
+            vec![b'a'; usize::try_from(LOCKED_BYTES).map_err(|error| error.to_string())?];
+        for tail in [b"0\r\n\r\n".as_slice(), b"1\r\nx\r\n0\r\n\r\n"] {
+            let mut response =
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    .to_vec();
+            response.extend_from_slice(format!("{LOCKED_BYTES:X}\r\n").as_bytes());
+            response.extend_from_slice(&expected);
+            response.extend_from_slice(b"\r\n");
+            response.extend_from_slice(tail);
+            let mut partial = Partial::new(b"")?;
+            let (result, _) = fixture(&response, |agent, uri| {
+                Ok(download_with_mode(
+                    &agent,
+                    uri,
+                    &mut partial.file,
+                    (0, false),
+                    LOCKED_BYTES,
+                    Instant::now() + Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                    |_, _| {},
+                ))
+            })?;
+            let retained = partial.bytes()?;
+            if tail.starts_with(b"0") {
+                assert_eq!(result, Ok(()));
+                assert_eq!(retained, expected);
+            } else {
+                assert_eq!(
+                    result,
+                    Err("Pinned download exceeded its locked byte length.".into())
+                );
+                assert!(retained.len() < expected.len());
+                assert!(expected.starts_with(&retained));
             }
         }
         Ok(())
