@@ -708,4 +708,67 @@ mod tests {
             "https://evil.example/archive.zip"
         ));
     }
+
+    #[test]
+    fn apply_runner_updates_writes_lock_and_pins_into_worktree() -> Result<()> {
+        let scratch = ScratchDir::new("Bonsai-ApplyRuntimeUpdates")?;
+        let worktree = scratch.path().join("worktree");
+        let state = scratch.path().join("state");
+        fs::create_dir_all(worktree.join("config")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(worktree.join("tools/native-reference")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+
+        let commit = "1a294b88969dc120e4a5402588a4319140e12198";
+        let version = "0.1.50";
+        let filename = format!("prism-inference-{version}-{TARGET}.zip");
+        let candidate = serde_json::json!({
+            "schemaVersion": 1,
+            "package": "prism-inference",
+            "version": version,
+            "repository": "https://github.com/symbiogenesis/prism-inference",
+            "commit": commit,
+            "target": TARGET,
+            "release": format!("v{version}"),
+            "asset": {
+                "filename": filename,
+                "url": format!("https://github.com/symbiogenesis/prism-inference/releases/download/v{version}/{filename}"),
+                "bytes": 4096,
+                "sha256": "b".repeat(64),
+            },
+            "files": [{"name": "prism-inference.exe", "bytes": 2048, "sha256": "c".repeat(64)}],
+            "Source": {
+                "Repository": "https://github.com/symbiogenesis/prism-inference",
+                "Commit": commit,
+                "Url": format!("https://github.com/symbiogenesis/prism-inference/archive/{commit}.zip"),
+                "Bytes": 8192,
+                "Sha256": "d".repeat(64),
+            }
+        });
+        fs::write(
+            state.join(RUNTIME_LOCK_STATE),
+            serde_json::to_vec_pretty(&candidate).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(worktree.join(RUNTIME_LOCK), "{}\n").map_err(|e| e.to_string())?;
+        fs::write(
+            worktree.join(PINS_PATH),
+            "{\n  \"schemaVersion\": 1,\n  \"nativeSource\": {},\n  \"rustSource\": {}\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let updated = apply_runner_updates(&worktree, &state, version, commit)?;
+        assert_eq!(updated, vec![RUNTIME_LOCK.to_owned(), PINS_PATH.to_owned()]);
+        let lock_text =
+            fs::read_to_string(worktree.join(RUNTIME_LOCK)).map_err(|e| e.to_string())?;
+        assert!(lock_text.ends_with('\n'));
+        let verified = verify_lock_bytes(lock_text.as_bytes(), version, commit)?;
+        assert_eq!(verified.source_bytes, 8192);
+        let pins: Value = serde_json::from_str(
+            &fs::read_to_string(worktree.join(PINS_PATH)).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(pins["rustSource"]["commit"], commit);
+        assert_eq!(pins["rustSource"]["bytes"], 8192);
+        Ok(())
+    }
 }

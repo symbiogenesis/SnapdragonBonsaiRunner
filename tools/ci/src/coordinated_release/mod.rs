@@ -1207,4 +1207,41 @@ mod tests {
         assert!(RemoteRefs::parse(&tag_line, tag, peeled).is_err());
         Ok(())
     }
+
+    #[test]
+    fn coordinated_release_rejects_conflicting_option_combinations() {
+        for flag in [
+            "--preflight",
+            "--include-prism-runtime",
+            "--publish-runner-crates",
+        ] {
+            let err = execute(&[
+                "coordinated-release".into(),
+                "--runner".into(),
+                ".".into(),
+                "--prism".into(),
+                ".".into(),
+                "--operation".into(),
+                "test-op".into(),
+                "--abandon-reservation".into(),
+                flag.into(),
+            ])
+            .err();
+            assert!(err.is_some(), "expected conflict for {flag}");
+        }
+        let reuse_crates = execute(&[
+            "coordinated-release".into(),
+            "--runner".into(),
+            ".".into(),
+            "--prism".into(),
+            ".".into(),
+            "--operation".into(),
+            "test-op".into(),
+            "--reuse-prism-from".into(),
+            "prior-op".into(),
+            "--publish-runner-crates".into(),
+        ])
+        .err();
+        assert!(reuse_crates.is_some());
+    }
 }
