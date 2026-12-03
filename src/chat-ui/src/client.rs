@@ -196,6 +196,17 @@ pub(crate) fn valid_residual_projection_scale(scale: f32) -> bool {
     valid_adapter_scale(scale)
 }
 
+pub(crate) fn valid_residual_projection_layer_band(
+    layer_min: Option<u8>,
+    layer_max: Option<u8>,
+) -> bool {
+    bonsai_cpu_policy::residual_projection::valid_residual_layer_band(layer_min, layer_max)
+}
+
+pub(crate) fn valid_residual_projection_threshold(threshold: f32) -> bool {
+    bonsai_cpu_policy::residual_projection::valid_residual_threshold(threshold)
+}
+
 /// Normalize a DaisyRose `SHA-256` fingerprint to its leading 12 lowercase hex characters.
 pub(crate) fn valid_daisyrose_sha256_prefix(raw: &str) -> Option<String> {
     if raw.len() < 12
@@ -236,6 +247,12 @@ impl DaisyRoseReadiness {
 pub(crate) struct ResidualProjectionRequest {
     pub(crate) scale: f32,
     pub(crate) norm_preserving: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layer_min: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layer_max: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) threshold: Option<f32>,
 }
 
 impl Default for ResidualProjectionRequest {
@@ -243,6 +260,9 @@ impl Default for ResidualProjectionRequest {
         Self {
             scale: 0.0,
             norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+            layer_min: None,
+            layer_max: None,
+            threshold: None,
         }
     }
 }
@@ -254,6 +274,7 @@ pub(crate) struct ResidualProjectionReadiness {
     pub(crate) default_enabled: bool,
     pub(crate) default_scale_tenths: u8,
     pub(crate) default_norm_preserving: bool,
+    pub(crate) threshold_supported: bool,
     pub(crate) sha256_prefix: Option<String>,
 }
 
@@ -264,6 +285,7 @@ impl Default for ResidualProjectionReadiness {
             default_enabled: false,
             default_scale_tenths: 10,
             default_norm_preserving: DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+            threshold_supported: false,
             sha256_prefix: None,
         }
     }
@@ -1712,9 +1734,14 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
             else {
                 return Err(ERR);
             };
+            let mut threshold_supported = None;
             let mut sha256_prefix = None;
             for part in parts {
-                if let Some(sha_str) = part.strip_prefix("sha256 ")
+                if let Some(supported) = part.strip_prefix("threshold ").and_then(parse_on_off)
+                    && threshold_supported.is_none()
+                {
+                    threshold_supported = Some(supported);
+                } else if let Some(sha_str) = part.strip_prefix("sha256 ")
                     && sha256_prefix.is_none()
                     && sha_str.len() <= 64
                     && let Some(prefix) = valid_daisyrose_sha256_prefix(sha_str)
@@ -1729,6 +1756,7 @@ fn residual_projection_status(output: &[u8]) -> Result<Option<ResidualProjection
                 default_enabled,
                 default_scale_tenths: tenths,
                 default_norm_preserving,
+                threshold_supported: threshold_supported.unwrap_or(false),
                 sha256_prefix,
             })
         },
@@ -1991,13 +2019,25 @@ fn serialize_request_with_options(
             "Choose a DaisyRose scale between 0 and 2.",
         ));
     }
-    if options
-        .residual_projection
-        .is_some_and(|rp| !valid_residual_projection_scale(rp.scale))
-    {
-        return Err(Failure::Rejected(
-            "Choose an Orca residual projection scale between 0 and 2.",
-        ));
+    if let Some(rp) = options.residual_projection {
+        if !valid_residual_projection_scale(rp.scale) {
+            return Err(Failure::Rejected(
+                "Choose an Orca residual projection scale between 0 and 2.",
+            ));
+        }
+        if !valid_residual_projection_layer_band(rp.layer_min, rp.layer_max) {
+            return Err(Failure::Rejected(
+                "Choose a residual steering layer band within layers 0 to 63.",
+            ));
+        }
+        if rp
+            .threshold
+            .is_some_and(|threshold| !valid_residual_projection_threshold(threshold))
+        {
+            return Err(Failure::Rejected(
+                "Choose a residual steering threshold between 0 and 1,000.",
+            ));
+        }
     }
     if !(1..=4096).contains(&options.max_completion_tokens) {
         return Err(Failure::Rejected(
@@ -3051,6 +3091,9 @@ mod tests {
                 residual_projection: Some(super::ResidualProjectionRequest {
                     scale: 1.0,
                     norm_preserving: true,
+                    layer_min: Some(24),
+                    layer_max: Some(47),
+                    threshold: None,
                 }),
                 ..super::ResponseOptions::default()
             },
@@ -3065,6 +3108,37 @@ mod tests {
             residual_req["residual_projection"]["norm_preserving"],
             serde_json::json!(true)
         );
+        assert_eq!(
+            residual_req["residual_projection"]["layer_min"],
+            serde_json::json!(24)
+        );
+        assert_eq!(
+            residual_req["residual_projection"]["layer_max"],
+            serde_json::json!(47)
+        );
+        assert!(residual_req["residual_projection"].get("threshold").is_none());
+
+        let v2_req_body = super::serialize_request_with_options(
+            &history,
+            &super::ResponseOptions {
+                max_completion_tokens: 4096,
+                residual_projection: Some(super::ResidualProjectionRequest {
+                    scale: 1.0,
+                    norm_preserving: true,
+                    layer_min: Some(40),
+                    layer_max: Some(63),
+                    threshold: Some(0.25),
+                }),
+                ..super::ResponseOptions::default()
+            },
+        )?;
+        let v2_req: serde_json::Value = serde_json::from_slice(&v2_req_body)
+            .map_err(|_| Failure::Message("invalid v2 residual projection request JSON"))?;
+        assert_eq!(
+            v2_req["residual_projection"]["threshold"],
+            serde_json::json!(0.25)
+        );
+
         let omitted_req_body = super::serialize_request_with_options(
             &history,
             &super::ResponseOptions {
@@ -3084,6 +3158,45 @@ mod tests {
                         residual_projection: Some(super::ResidualProjectionRequest {
                             scale: invalid_scale,
                             norm_preserving: false,
+                            ..super::ResidualProjectionRequest::default()
+                        }),
+                        ..super::ResponseOptions::default()
+                    },
+                ),
+                Err(Failure::Rejected(_))
+            ));
+        }
+        for (layer_min, layer_max) in [(Some(64), None), (None, Some(64)), (Some(48), Some(47))] {
+            assert!(matches!(
+                super::serialize_request_with_options(
+                    &history,
+                    &super::ResponseOptions {
+                        max_completion_tokens: 4096,
+                        residual_projection: Some(super::ResidualProjectionRequest {
+                            scale: 1.0,
+                            norm_preserving: true,
+                            layer_min,
+                            layer_max,
+                            threshold: None,
+                        }),
+                        ..super::ResponseOptions::default()
+                    },
+                ),
+                Err(Failure::Rejected(_))
+            ));
+        }
+        for invalid_threshold in [-0.0_f32, -0.1, 1000.01, f32::NAN, f32::INFINITY] {
+            assert!(matches!(
+                super::serialize_request_with_options(
+                    &history,
+                    &super::ResponseOptions {
+                        max_completion_tokens: 4096,
+                        residual_projection: Some(super::ResidualProjectionRequest {
+                            scale: 1.0,
+                            norm_preserving: true,
+                            layer_min: None,
+                            layer_max: None,
+                            threshold: Some(invalid_threshold),
                         }),
                         ..super::ResponseOptions::default()
                     },
@@ -4356,6 +4469,7 @@ mod tests {
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
+                threshold_supported: false,
                 sha256_prefix: Some("9f3201aa4b1c".to_owned()),
             }))
         );
@@ -4368,6 +4482,36 @@ mod tests {
                 default_enabled: true,
                 default_scale_tenths: 13,
                 default_norm_preserving: false,
+                threshold_supported: false,
+                sha256_prefix: None,
+            }))
+        );
+        assert_eq!(
+            residual_projection_status(
+                format!(
+                    "Orca residual projection: available, default off, default scale 1.0, norm preserving on, threshold on, sha256 {full_sha}\n"
+                )
+                .as_bytes()
+            ),
+            Ok(Some(ResidualProjectionReadiness {
+                available: true,
+                default_enabled: false,
+                default_scale_tenths: 10,
+                default_norm_preserving: true,
+                threshold_supported: true,
+                sha256_prefix: Some("9f3201aa4b1c".to_owned()),
+            }))
+        );
+        assert_eq!(
+            residual_projection_status(
+                b"Orca residual projection: available, default off, default scale 1.0, norm preserving on, threshold off\n"
+            ),
+            Ok(Some(ResidualProjectionReadiness {
+                available: true,
+                default_enabled: false,
+                default_scale_tenths: 10,
+                default_norm_preserving: true,
+                threshold_supported: false,
                 sha256_prefix: None,
             }))
         );

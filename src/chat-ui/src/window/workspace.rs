@@ -50,6 +50,12 @@ pub(super) struct ConversationSnapshot {
     pub(super) residual_projection_scale: f32,
     #[serde(default = "client::default_residual_projection_norm_preserving")]
     pub(super) residual_projection_norm_preserving: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) residual_projection_layer_min: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) residual_projection_layer_max: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) residual_projection_threshold: Option<f32>,
     #[serde(default)]
     pub(super) cognitive: client::CognitiveOptions,
     pub(super) status: String,
@@ -144,16 +150,40 @@ impl State {
         }
     }
 
-    pub(super) const fn effective_residual_projection(&self) -> client::ResidualProjectionRequest {
-        let scale =
-            if self.residual_projection.readiness.available && self.residual_projection.enabled {
-                self.residual_projection.scale
-            } else {
-                0.0
+    pub(super) fn effective_residual_projection(&self) -> client::ResidualProjectionRequest {
+        if !self.residual_projection.readiness.available || !self.residual_projection.enabled {
+            return client::ResidualProjectionRequest {
+                scale: 0.0,
+                norm_preserving: self.residual_projection.norm_preserving,
+                layer_min: None,
+                layer_max: None,
+                threshold: None,
             };
+        }
+        let (layer_min, layer_max) = if client::valid_residual_projection_layer_band(
+            self.residual_projection.layer_min,
+            self.residual_projection.layer_max,
+        ) {
+            (
+                self.residual_projection.layer_min,
+                self.residual_projection.layer_max,
+            )
+        } else {
+            (None, None)
+        };
+        let threshold = if self.residual_projection.readiness.threshold_supported {
+            self.residual_projection
+                .threshold
+                .filter(|&t| client::valid_residual_projection_threshold(t))
+        } else {
+            None
+        };
         client::ResidualProjectionRequest {
-            scale,
+            scale: self.residual_projection.scale,
             norm_preserving: self.residual_projection.norm_preserving,
+            layer_min,
+            layer_max,
+            threshold,
         }
     }
 
@@ -213,6 +243,9 @@ impl State {
             residual_projection_enabled: self.residual_projection.enabled,
             residual_projection_scale: self.residual_projection.scale,
             residual_projection_norm_preserving: self.residual_projection.norm_preserving,
+            residual_projection_layer_min: self.residual_projection.layer_min,
+            residual_projection_layer_max: self.residual_projection.layer_max,
+            residual_projection_threshold: self.residual_projection.threshold,
             cognitive: self.cognitive,
             status: if self.model.is_ready() {
                 self.status.clone()
@@ -268,6 +301,9 @@ impl State {
         self.residual_projection.scale = self.residual_projection_default_scale();
         self.residual_projection.norm_preserving =
             self.residual_projection_default_norm_preserving();
+        self.residual_projection.layer_min = None;
+        self.residual_projection.layer_max = None;
+        self.residual_projection.threshold = None;
         self.residual_projection.customized = false;
         self.cognitive = client::CognitiveOptions::default();
         self.place_composer_cursor(0);
@@ -297,6 +333,9 @@ impl State {
         self.residual_projection.enabled = snapshot.residual_projection_enabled;
         self.residual_projection.scale = snapshot.residual_projection_scale;
         self.residual_projection.norm_preserving = snapshot.residual_projection_norm_preserving;
+        self.residual_projection.layer_min = snapshot.residual_projection_layer_min;
+        self.residual_projection.layer_max = snapshot.residual_projection_layer_max;
+        self.residual_projection.threshold = snapshot.residual_projection_threshold;
         self.residual_projection.customized = true;
         self.cognitive = snapshot.cognitive;
         // Loading/failure status belongs to the model, not a saved transcript.
@@ -459,6 +498,18 @@ impl State {
         std::mem::swap(
             &mut self.residual_projection.norm_preserving,
             &mut saved.residual_projection_norm_preserving,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.layer_min,
+            &mut saved.residual_projection_layer_min,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.layer_max,
+            &mut saved.residual_projection_layer_max,
+        );
+        std::mem::swap(
+            &mut self.residual_projection.threshold,
+            &mut saved.residual_projection_threshold,
         );
         std::mem::swap(&mut self.cognitive, &mut saved.cognitive);
         std::mem::swap(&mut self.status, &mut saved.status);

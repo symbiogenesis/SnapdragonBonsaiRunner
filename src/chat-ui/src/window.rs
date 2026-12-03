@@ -195,6 +195,9 @@ pub(super) struct ResidualProjectionState {
     pub(super) enabled: bool,
     pub(super) scale: f32,
     pub(super) norm_preserving: bool,
+    pub(super) layer_min: Option<u8>,
+    pub(super) layer_max: Option<u8>,
+    pub(super) threshold: Option<f32>,
     pub(super) customized: bool,
     pub(super) readiness: client::ResidualProjectionReadiness,
 }
@@ -205,6 +208,9 @@ impl Default for ResidualProjectionState {
             enabled: false,
             scale: client::DEFAULT_RESIDUAL_PROJECTION_SCALE,
             norm_preserving: client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING,
+            layer_min: None,
+            layer_max: None,
+            threshold: None,
             customized: false,
             readiness: client::ResidualProjectionReadiness::default(),
         }
@@ -769,6 +775,7 @@ impl State {
         self.residual_projection.readiness.default_scale_tenths = 10;
         self.residual_projection.readiness.default_norm_preserving =
             client::DEFAULT_RESIDUAL_PROJECTION_NORM_PRESERVING;
+        self.residual_projection.readiness.threshold_supported = false;
         self.residual_projection.readiness.sha256_prefix = None;
         if !speech_pending {
             self.attach_speech_configuration(&config);

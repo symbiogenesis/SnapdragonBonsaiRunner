@@ -311,15 +311,55 @@ fn daisyrose_preferences(
     changed
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LayerBandPreset {
+    All,
+    Surgical,
+    LatePeak,
+    Custom,
+}
+
+impl LayerBandPreset {
+    const fn from_bounds(layer_min: Option<u8>, layer_max: Option<u8>) -> Self {
+        use bonsai_cpu_policy::residual_projection::{
+            LATE_PEAK_LAYER_MAX, LATE_PEAK_LAYER_MIN, SURGICAL_LAYER_MAX, SURGICAL_LAYER_MIN,
+        };
+        match (layer_min, layer_max) {
+            (None, None) => Self::All,
+            (Some(SURGICAL_LAYER_MIN), Some(SURGICAL_LAYER_MAX)) => Self::Surgical,
+            (Some(LATE_PEAK_LAYER_MIN), Some(LATE_PEAK_LAYER_MAX)) => Self::LatePeak,
+            _ => Self::Custom,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All layers (0\u{2013}63)",
+            Self::Surgical => "Mid-late surgical (24\u{2013}47)",
+            Self::LatePeak => "Late peak (40\u{2013}63)",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 fn residual_projection_preferences(
     ui: &mut egui::Ui,
     state: &mut crate::window::ResidualProjectionState,
     editable: bool,
 ) -> bool {
+    use bonsai_cpu_policy::residual_projection::{
+        LATE_PEAK_LAYER_MAX, LATE_PEAK_LAYER_MIN, MAX_RESIDUAL_THRESHOLD, RESIDUAL_LAYER_COUNT,
+        SURGICAL_LAYER_MAX, SURGICAL_LAYER_MIN,
+    };
+
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
-    ui.label(controls::strong_text(ui, "Orca residual projection", 15.0));
+    ui.label(controls::strong_text(
+        ui,
+        "Residual steering (abliteration)",
+        15.0,
+    ));
     ui.label(
         RichText::new(
             "Optional runtime output-space projection layered atop base weights and DaisyRose without modifying stored weights.",
@@ -329,29 +369,152 @@ fn residual_projection_preferences(
     );
     ui.add_space(8.0);
     let available = state.readiness.available;
+    let controls_enabled = editable && available && state.enabled;
     let mut changed = ui
         .add_enabled_ui(editable && available, |ui| {
-            ui.checkbox(&mut state.enabled, "Enable Orca residual projection")
+            ui.checkbox(&mut state.enabled, "Enable residual steering")
                 .changed()
         })
         .inner;
     changed |= ui
-        .add_enabled_ui(editable && available && state.enabled, |ui| {
-            ui.add(
-                egui::Slider::new(&mut state.scale, 0.0..=2.0)
-                    .step_by(0.1)
-                    .fixed_decimals(1)
-                    .text("Orca scale"),
-            )
-            .changed()
+        .add_enabled_ui(controls_enabled, |ui| {
+            let mut inner_changed = ui
+                .add(
+                    egui::Slider::new(&mut state.scale, 0.0..=2.0)
+                        .step_by(0.1)
+                        .fixed_decimals(1)
+                        .text("Scale"),
+                )
+                .changed();
+            inner_changed |= ui
+                .checkbox(&mut state.norm_preserving, "Preserve residual norm")
+                .changed();
+
+            let max_layer = RESIDUAL_LAYER_COUNT - 1;
+            let custom_band_id = ui.make_persistent_id("residual-layer-band-custom");
+            let custom_active = ui.data(|d| d.get_temp::<bool>(custom_band_id)).unwrap_or(false);
+            let mut preset = if custom_active {
+                LayerBandPreset::Custom
+            } else {
+                LayerBandPreset::from_bounds(state.layer_min, state.layer_max)
+            };
+            let before_preset = preset;
+            ui.add_space(4.0);
+            egui::Grid::new("residual-steering-band-grid")
+                .num_columns(2)
+                .spacing([16.0, 6.0])
+                .min_row_height(32.0)
+                .show(ui, |ui| {
+                    let label = ui
+                        .add(egui::Label::new("Layer band").wrap_mode(egui::TextWrapMode::Extend));
+                    egui::ComboBox::from_id_salt("residual-layer-band")
+                        .selected_text(preset.label())
+                        .show_ui(ui, |ui| {
+                            for option in [
+                                LayerBandPreset::All,
+                                LayerBandPreset::Surgical,
+                                LayerBandPreset::LatePeak,
+                                LayerBandPreset::Custom,
+                            ] {
+                                ui.selectable_value(&mut preset, option, option.label());
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.end_row();
+                });
+            if preset != before_preset {
+                match preset {
+                    LayerBandPreset::All => {
+                        state.layer_min = None;
+                        state.layer_max = None;
+                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                    }
+                    LayerBandPreset::Surgical => {
+                        state.layer_min = Some(SURGICAL_LAYER_MIN);
+                        state.layer_max = Some(SURGICAL_LAYER_MAX);
+                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                    }
+                    LayerBandPreset::LatePeak => {
+                        state.layer_min = Some(LATE_PEAK_LAYER_MIN);
+                        state.layer_max = Some(LATE_PEAK_LAYER_MAX);
+                        ui.data_mut(|d| d.insert_temp(custom_band_id, false));
+                    }
+                    LayerBandPreset::Custom => {
+                        let lo = state.layer_min.unwrap_or(0).min(max_layer);
+                        let hi = state.layer_max.unwrap_or(max_layer).min(max_layer).max(lo);
+                        state.layer_min = Some(lo);
+                        state.layer_max = Some(hi);
+                        ui.data_mut(|d| d.insert_temp(custom_band_id, true));
+                    }
+                }
+                inner_changed = true;
+            }
+            if preset == LayerBandPreset::Custom {
+                let mut lo = state.layer_min.unwrap_or(0).min(max_layer);
+                let mut hi = state.layer_max.unwrap_or(max_layer).min(max_layer).max(lo);
+                let lo_changed = ui
+                    .add(egui::Slider::new(&mut lo, 0..=max_layer).text("Min layer"))
+                    .changed();
+                let hi_changed = ui
+                    .add(egui::Slider::new(&mut hi, 0..=max_layer).text("Max layer"))
+                    .changed();
+                if lo_changed {
+                    if lo > hi {
+                        hi = lo;
+                    }
+                    state.layer_min = Some(lo);
+                    state.layer_max = Some(hi);
+                    inner_changed = true;
+                } else if hi_changed {
+                    if hi < lo {
+                        lo = hi;
+                    }
+                    state.layer_min = Some(lo);
+                    state.layer_max = Some(hi);
+                    inner_changed = true;
+                }
+            }
+            inner_changed
         })
         .inner;
-    changed |= ui
-        .add_enabled_ui(editable && available && state.enabled, |ui| {
-            ui.checkbox(&mut state.norm_preserving, "Preserve residual norm")
-                .changed()
+
+    let threshold_supported = state.readiness.threshold_supported;
+    let mut threshold_value = state.threshold.unwrap_or(0.0);
+    let threshold_changed = ui
+        .add_enabled_ui(controls_enabled && threshold_supported, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Activation threshold");
+                let resp = ui
+                    .add(
+                        egui::DragValue::new(&mut threshold_value)
+                            .range(0.0..=MAX_RESIDUAL_THRESHOLD)
+                            .speed(0.05)
+                            .fixed_decimals(2),
+                    )
+                    .labelled_by(label.id);
+                ui.label(
+                    RichText::new("0.0 = always-on / >0 = half-space surgical")
+                        .small()
+                        .weak(),
+                );
+                resp.changed()
+            })
+            .inner
         })
         .inner;
+    if threshold_changed {
+        state.threshold = (threshold_value > 0.0).then_some(threshold_value);
+        changed = true;
+    }
+    if !threshold_supported {
+        ui.label(
+            RichText::new("Half-space threshold requires Prism v0.1.49+")
+                .small()
+                .weak(),
+        );
+    }
+
     let tenths = state.readiness.default_scale_tenths;
     let help: std::borrow::Cow<'static, str> = if !available {
         std::borrow::Cow::Borrowed(
@@ -370,7 +533,7 @@ fn residual_projection_preferences(
         ))
     } else {
         std::borrow::Cow::Owned(format!(
-            "Disabled for this conversation (opt-in default: {} at scale {}.{}). Enable Orca residual projection above to adjust its scale.",
+            "Disabled for this conversation (opt-in default: {} at scale {}.{}). Enable residual steering above to adjust its scale.",
             if state.readiness.default_enabled {
                 "on"
             } else {

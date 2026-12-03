@@ -709,6 +709,9 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     assert!(!chat.state().app.residual_projection.enabled);
     assert!((chat.state().app.residual_projection.scale - 1.0).abs() < f32::EPSILON);
     assert!(chat.state().app.residual_projection.norm_preserving);
+    assert_eq!(chat.state().app.residual_projection.layer_min, None);
+    assert_eq!(chat.state().app.residual_projection.layer_max, None);
+    assert_eq!(chat.state().app.residual_projection.threshold, None);
 
     chat.state_mut().app.model = ModelLifecycle::Preparing;
     chat.state_mut()
@@ -719,6 +722,7 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
                 default_enabled: false,
                 default_scale_tenths: 10,
                 default_norm_preserving: true,
+                threshold_supported: false,
                 sha256_prefix: Some("9f3201aa4b1c".to_owned()),
             },
         ));
@@ -726,6 +730,7 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.run();
 
     assert!(chat.state().app.residual_projection.readiness.available);
+    assert!(!chat.state().app.residual_projection.readiness.threshold_supported);
     assert!(!chat.state().app.residual_projection.enabled);
 
     chat.state_mut().app.show_settings = true;
@@ -736,18 +741,18 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.get_by_role_and_label(egui::Role::DisclosureTriangle, "Advanced response controls")
         .click();
     chat.run();
-    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable Orca residual projection")
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable residual steering")
         .scroll_to_me();
     chat.run();
-    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable Orca residual projection")
+    chat.get_by_role_and_label(egui::Role::CheckBox, "Enable residual steering")
         .click();
     chat.run();
     assert!(chat.state().app.residual_projection.enabled);
 
-    chat.get_by_role_and_label(egui::Role::Slider, "Orca scale")
+    chat.get_by_role_and_label(egui::Role::Slider, "Scale")
         .scroll_to_me();
     chat.run();
-    chat.get_by_role_and_label(egui::Role::Slider, "Orca scale")
+    chat.get_by_role_and_label(egui::Role::Slider, "Scale")
         .focus();
     chat.run();
     chat.key_press(egui::Key::ArrowRight);
@@ -763,6 +768,25 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
     chat.run();
     assert!(!chat.state().app.residual_projection.norm_preserving);
 
+    // Select Mid-late surgical (24–47) preset via Layer band ComboBox.
+    chat.get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+        .click();
+    chat.run();
+    chat.get_by_label("Mid-late surgical (24\u{2013}47)").click();
+    chat.run();
+    assert_eq!(chat.state().app.residual_projection.layer_min, Some(24));
+    assert_eq!(chat.state().app.residual_projection.layer_max, Some(47));
+
+    // When threshold_supported is false, even if a threshold is stored, effective_residual_projection omits it.
+    chat.state_mut().app.residual_projection.threshold = Some(0.25);
+    assert!(
+        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
+            .is_some()
+    );
+
     chat.state_mut().app.show_settings = false;
     chat.state_mut().app.input = "Test Orca turn".to_owned();
     chat.state_mut().app.submit();
@@ -771,7 +795,73 @@ fn orca_residual_projection_settings_default_off_and_reach_next_turn() {
         Ok(Command::Send { residual_projection, .. })
             if (residual_projection.scale - selected_scale).abs() < f32::EPSILON
                 && !residual_projection.norm_preserving
+                && residual_projection.layer_min == Some(24)
+                && residual_projection.layer_max == Some(47)
+                && residual_projection.threshold.is_none()
     ));
+
+    // When threshold_supported becomes true, threshold is forwarded cleanly, and Custom band keeps min <= max.
+    chat.state_mut().app.model = ModelLifecycle::Ready;
+    chat.state_mut()
+        .app
+        .residual_projection
+        .readiness
+        .threshold_supported = true;
+    chat.state_mut().app.residual_projection.layer_min = Some(40);
+    chat.state_mut().app.residual_projection.layer_max = Some(63);
+    chat.state_mut().app.residual_projection.threshold = Some(0.5);
+    let effective = chat.state().app.effective_residual_projection();
+    assert_eq!(effective.layer_min, Some(40));
+    assert_eq!(effective.layer_max, Some(63));
+    assert_eq!(effective.threshold, Some(0.5));
+
+    chat.state_mut().app.show_settings = true;
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+        .scroll_to_me();
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::ComboBox, "Layer band")
+        .click();
+    chat.run();
+    chat.get_by_label("Custom").click();
+    chat.run();
+    assert!(
+        chat.query_by_role_and_label(egui::Role::Slider, "Min layer")
+            .is_some()
+    );
+    assert!(
+        chat.query_by_role_and_label(egui::Role::Slider, "Max layer")
+            .is_some()
+    );
+    chat.state_mut().app.residual_projection.layer_min = Some(30);
+    chat.state_mut().app.residual_projection.layer_max = Some(30);
+    chat.run();
+    chat.get_by_role_and_label(egui::Role::Slider, "Min layer")
+        .focus();
+    chat.run();
+    chat.key_press(egui::Key::ArrowRight);
+    chat.run();
+    assert!(
+        chat.state().app.residual_projection.layer_min
+            <= chat.state().app.residual_projection.layer_max
+    );
+    assert_eq!(chat.state().app.residual_projection.layer_min, Some(31));
+    assert_eq!(chat.state().app.residual_projection.layer_max, Some(31));
+    chat.get_by_role_and_label(egui::Role::Slider, "Max layer")
+        .focus();
+    chat.run();
+    chat.key_press(egui::Key::ArrowLeft);
+    chat.run();
+    assert!(
+        chat.state().app.residual_projection.layer_min
+            <= chat.state().app.residual_projection.layer_max
+    );
+    assert_eq!(chat.state().app.residual_projection.layer_min, Some(30));
+    assert_eq!(chat.state().app.residual_projection.layer_max, Some(30));
+    assert!(
+        chat.query_by_label("Half-space threshold requires Prism v0.1.49+")
+            .is_none()
+    );
 }
 
 #[test]

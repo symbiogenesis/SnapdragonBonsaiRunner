@@ -379,6 +379,9 @@ impl State {
             self.residual_projection.enabled,
             self.residual_projection.scale,
             self.residual_projection.norm_preserving,
+            self.residual_projection.layer_min,
+            self.residual_projection.layer_max,
+            self.residual_projection.threshold,
         );
         self.stop_speech();
         self.cancel_attachment_import();
@@ -404,6 +407,9 @@ impl State {
             self.residual_projection.enabled,
             self.residual_projection.scale,
             self.residual_projection.norm_preserving,
+            self.residual_projection.layer_min,
+            self.residual_projection.layer_max,
+            self.residual_projection.threshold,
         ) = settings;
         self.daisyrose_customized = true;
         self.residual_projection.customized = true;
