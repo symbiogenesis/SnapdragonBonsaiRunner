@@ -6,9 +6,9 @@
 //! keeping `wire_history`'s raw prefix intact for `PromptReuse`.
 
 use super::{
-    CONTEXT_LIMIT_MESSAGE, Command, Completion, Event, EventSender, Failure,
-    MAX_WIRE_HISTORY_MESSAGES, Message, PromptReuse, RATE_LIMIT_MESSAGE, ResponseOptions, Result,
-    check_commands, combined_turn_text, generate_with_stream_hooks,
+    BrokerGenerator, CONTEXT_LIMIT_MESSAGE, Command, Completion, DeltaSink, Event, EventSender,
+    Failure, MAX_WIRE_HISTORY_MESSAGES, Message, PromptReuse, RATE_LIMIT_MESSAGE, ResponseOptions,
+    Result, StreamGenerator, check_commands, combined_turn_text,
     history_window::is_capacity_rejection, notify, serialize_request_with_options,
 };
 use crate::context::{history_tokens, message_tokens, system_prompt_tokens, text_tokens};
@@ -779,6 +779,22 @@ pub(super) fn run_with_wait(
     broker: Option<&OwnedProcess>,
     wait_rate_limit: impl FnMut(&Receiver<Command>, u64) -> Result<()>,
 ) -> Result<(Message, Completion)> {
+    struct BrokerContinuationGenerator<'a>(BrokerGenerator<'a>);
+
+    impl StreamGenerator for BrokerContinuationGenerator<'_> {
+        type Output = (Message, Completion);
+
+        fn generate(
+            &mut self,
+            request: Vec<u8>,
+            stop_on_collapse: bool,
+            sink: &mut (impl DeltaSink + ?Sized),
+        ) -> Result<Self::Output> {
+            let (msg, completion, _) = self.0.generate(request, stop_on_collapse, sink)?;
+            Ok((msg, completion))
+        }
+    }
+
     run_with(
         pending,
         options,
@@ -786,19 +802,12 @@ pub(super) fn run_with_wait(
         prompt_reuse,
         commands,
         events,
-        |request, on_text, on_reasoning| {
-            let (msg, completion, _) = generate_with_stream_hooks(
-                port,
-                key,
-                request,
-                false,
-                commands,
-                broker,
-                on_text,
-                on_reasoning,
-            )?;
-            Ok((msg, completion))
-        },
+        BrokerContinuationGenerator(BrokerGenerator {
+            port,
+            key,
+            commands,
+            broker,
+        }),
         wait_rate_limit,
     )
 }
@@ -871,23 +880,34 @@ fn run_with<G, S>(
     wait_rate_limit: S,
 ) -> Result<(Message, Completion)>
 where
-    G: FnMut(
-        Vec<u8>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion)>,
+    G: StreamGenerator<Output = (Message, Completion)>,
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
+    struct FirstPassAdapter<'a, G>(&'a mut G);
+
+    impl<G: StreamGenerator<Output = (Message, Completion)>> StreamGenerator
+        for FirstPassAdapter<'_, G>
+    {
+        type Output = (Message, Completion, ());
+
+        fn generate(
+            &mut self,
+            request: Vec<u8>,
+            stop_on_collapse: bool,
+            sink: &mut (impl DeltaSink + ?Sized),
+        ) -> Result<Self::Output> {
+            let (message, completion) = self.0.generate(request, stop_on_collapse, sink)?;
+            Ok((message, completion, ()))
+        }
+    }
+
     let mut options = options.clone();
     let (first_raw, first_completion, ()) = super::conversation_search::first_pass(
         pending,
         &mut options,
         commands,
         events,
-        |request, on_text, on_reasoning| {
-            generate(request, on_text, on_reasoning)
-                .map(|(message, completion)| (message, completion, ()))
-        },
+        FirstPassAdapter(&mut generate),
     )?;
 
     if first_completion == Completion::Finished {
@@ -1017,34 +1037,54 @@ impl<'a> ContinuationState<'a> {
         generate: &mut G,
     ) -> Result<(Message, Completion, String)>
     where
-        G: FnMut(
-            Vec<u8>,
-            &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-            &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        ) -> Result<(Message, Completion)>,
+        G: StreamGenerator<Output = (Message, Completion)>,
     {
-        let prev_tail = tail_slice(&self.stitched_text, SEAM_TAIL_BYTES).to_owned();
-        let mut filter = SeamFilter::new(prev_tail, open_fence.cloned());
-        let mut emitted_chunk = String::new();
-        let mut stream_err: Option<Failure> = None;
+        struct SeamSink<'a> {
+            filter: SeamFilter,
+            emitted_chunk: String,
+            stitched_text: &'a mut String,
+            events: &'a EventSender,
+            commands: &'a Receiver<Command>,
+            stream_err: Option<Failure>,
+        }
 
-        let outcome = {
-            let stitched_text = &mut self.stitched_text;
-            let mut on_text = |delta: Cow<'_, str>| -> Result<()> {
-                let result = filter.push(&delta, &mut |clean| {
-                    emitted_chunk.push_str(clean);
-                    stitched_text.push_str(clean);
-                    events.stream_text(Cow::Borrowed(clean), false, commands)
+        impl DeltaSink for SeamSink<'_> {
+            fn on_text(&mut self, delta: Cow<'_, str>) -> Result<()> {
+                let result = self.filter.push(&delta, &mut |clean| {
+                    self.emitted_chunk.push_str(clean);
+                    self.stitched_text.push_str(clean);
+                    self.events
+                        .stream_text(Cow::Borrowed(clean), false, self.commands)
                 });
                 if let Err(err) = result {
-                    stream_err = Some(err);
+                    self.stream_err = Some(err);
                     return Err(err);
                 }
                 Ok(())
-            };
-            let mut on_reasoning = |_delta: Cow<'_, str>| -> Result<()> { Ok(()) };
-            generate(request, &mut on_text, &mut on_reasoning)
+            }
+
+            fn on_reasoning(&mut self, _delta: Cow<'_, str>) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let prev_tail = tail_slice(&self.stitched_text, SEAM_TAIL_BYTES).to_owned();
+        let mut sink = SeamSink {
+            filter: SeamFilter::new(prev_tail, open_fence.cloned()),
+            emitted_chunk: String::new(),
+            stitched_text: &mut self.stitched_text,
+            events,
+            commands,
+            stream_err: None,
         };
+
+        let outcome = generate.generate(request, false, &mut sink);
+        let SeamSink {
+            mut filter,
+            mut emitted_chunk,
+            stream_err,
+            ..
+        } = sink;
 
         if let Some(err) = stream_err {
             return Err(err);
@@ -1075,11 +1115,7 @@ impl<'a> ContinuationState<'a> {
         wait_rate_limit: &mut S,
     ) -> Result<Option<(Message, Completion, String)>>
     where
-        G: FnMut(
-            Vec<u8>,
-            &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-            &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        ) -> Result<(Message, Completion)>,
+        G: StreamGenerator<Output = (Message, Completion)>,
         S: FnMut(&Receiver<Command>, u64) -> Result<()>,
     {
         let mut chunk_budget = initial_budget;
@@ -1149,11 +1185,7 @@ pub(super) fn continue_after_token_limit<G, S>(
     mut wait_rate_limit: S,
 ) -> Result<(Message, Completion)>
 where
-    G: FnMut(
-        Vec<u8>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion)>,
+    G: StreamGenerator<Output = (Message, Completion)>,
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
     let stitched_text = first_raw.content.to_string();
@@ -1311,7 +1343,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{ReasoningEffort, event_channel};
+    use crate::client::{ReasoningEffort, event_channel, fn_gen};
     use std::{collections::VecDeque, sync::mpsc};
 
     #[test]
@@ -1333,15 +1365,15 @@ mod tests {
                 reuse,
                 &commands,
                 &events,
-                |request, text, _| {
+                fn_gen(|request, _, sink| {
                     let request = String::from_utf8_lossy(&request);
                     assert!(!request.contains("Prior question 0"));
                     assert!(request.contains("Prior question 1"));
                     assert!(request.contains("Keep this latest question"));
                     assert!(request.contains("First part."));
-                    text(Cow::Borrowed(" Second part."))?;
+                    sink.on_text(Cow::Borrowed(" Second part."))?;
                     Ok((assistant_msg(" Second part.", None), Completion::Finished))
-                },
+                }),
                 no_wait,
             )?;
             assert_eq!(completion, Completion::Finished);
@@ -1405,7 +1437,7 @@ mod tests {
                     reuse,
                     &commands,
                     &events,
-                    |request, text, _| {
+                    fn_gen(|request, _, sink| {
                         attempts += 1;
                         let request = String::from_utf8_lossy(&request);
                         for required in [
@@ -1425,9 +1457,9 @@ mod tests {
                                 rejection.ok_or(Failure::Message("unexpected full request"))?,
                             ));
                         }
-                        text(Cow::Borrowed(" Second part."))?;
+                        sink.on_text(Cow::Borrowed(" Second part."))?;
                         Ok((assistant_msg(" Second part.", None), Completion::Finished))
-                    },
+                    }),
                     no_wait,
                 )?;
                 let expected_attempts = match rejection {
@@ -1465,11 +1497,11 @@ mod tests {
             PromptReuse::Latest,
             &commands,
             &events,
-            |_, text, _| {
+            fn_gen(|_, _, sink| {
                 attempts += 1;
-                text(Cow::Borrowed(" Short tail"))?;
+                sink.on_text(Cow::Borrowed(" Short tail"))?;
                 Err(disconnected)
-            },
+            }),
             no_wait,
         );
         assert_eq!(outcome.err(), Some(disconnected));
@@ -1535,14 +1567,14 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |_req, on_text, _on_reasoning| {
+            fn_gen(|_req, _, sink| {
                 calls += 1;
-                on_text(Cow::Borrowed("Complete response."))?;
+                sink.on_text(Cow::Borrowed("Complete response."))?;
                 Ok((
                     assistant_msg("Complete response.", None),
                     Completion::Finished,
                 ))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(calls, 1);
@@ -1591,7 +1623,7 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |req, on_text, _on_reasoning| {
+            fn_gen(|req, _, sink| {
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 seen_requests.push(json);
@@ -1601,10 +1633,10 @@ mod tests {
                 let mut raw = String::new();
                 for chunk in chunks {
                     raw.push_str(chunk);
-                    on_text(Cow::Borrowed(chunk))?;
+                    sink.on_text(Cow::Borrowed(chunk))?;
                 }
                 Ok((assistant_msg(&raw, reasoning), comp))
-            },
+            }),
             no_wait,
         )?;
 
@@ -1658,30 +1690,30 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |req, on_text, on_reasoning| {
+            fn_gen(|req, _, sink| {
                 step += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 seen_requests.push(json);
                 match step {
                     1 => {
-                        on_reasoning(Cow::Borrowed("Deep initial thought"))?;
-                        on_text(Cow::Borrowed("Part one prose"))?;
+                        sink.on_reasoning(Cow::Borrowed("Deep initial thought"))?;
+                        sink.on_text(Cow::Borrowed("Part one prose"))?;
                         Ok((
                             assistant_msg("Part one prose", Some("Deep initial thought")),
                             Completion::TokenLimit,
                         ))
                     }
                     _ => {
-                        on_reasoning(Cow::Borrowed("\n"))?;
-                        on_text(Cow::Borrowed(" and part two prose."))?;
+                        sink.on_reasoning(Cow::Borrowed("\n"))?;
+                        sink.on_text(Cow::Borrowed(" and part two prose."))?;
                         Ok((
                             assistant_msg(" and part two prose.", Some("\n")),
                             Completion::Finished,
                         ))
                     }
                 }
-            },
+            }),
             no_wait,
         )?;
 
@@ -1734,22 +1766,22 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |req, on_text, on_reasoning| {
+            fn_gen(|req, _, sink| {
                 step += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 seen_requests.push(json);
                 if step == 1 {
-                    on_reasoning(Cow::Borrowed("Thought"))?;
+                    sink.on_reasoning(Cow::Borrowed("Thought"))?;
                     Ok((assistant_msg("", Some("Thought")), Completion::TokenLimit))
                 } else {
-                    on_text(Cow::Borrowed("Final rescued answer."))?;
+                    sink.on_text(Cow::Borrowed("Final rescued answer."))?;
                     Ok((
                         assistant_msg("Final rescued answer.", None),
                         Completion::Finished,
                     ))
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(seen_requests[1]["enable_thinking"], false);
@@ -2013,19 +2045,19 @@ mod tests {
             PromptReuse::Disabled,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls += 1;
                 if calls == 1 {
-                    on_text(Cow::Borrowed("Safe start."))?;
+                    sink.on_text(Cow::Borrowed("Safe start."))?;
                     Ok((assistant_msg("Safe start.", None), Completion::TokenLimit))
                 } else {
-                    on_text(Cow::Borrowed(" Trailing <tts_pad> text."))?;
+                    sink.on_text(Cow::Borrowed(" Trailing <tts_pad> text."))?;
                     Ok((
                         assistant_msg(" Trailing <tts_pad> text.", None),
                         Completion::TokenLimit,
                     ))
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(calls, 2);
@@ -2043,19 +2075,19 @@ mod tests {
             PromptReuse::Disabled,
             &incoming2,
             &events2,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls2 += 1;
                 if calls2 == 1 {
-                    on_text(Cow::Borrowed("Complete thought ending cleanly."))?;
+                    sink.on_text(Cow::Borrowed("Complete thought ending cleanly."))?;
                     Ok((
                         assistant_msg("Complete thought ending cleanly.", None),
                         Completion::TokenLimit,
                     ))
                 } else {
-                    on_text(Cow::Borrowed("ending cleanly."))?;
+                    sink.on_text(Cow::Borrowed("ending cleanly."))?;
                     Ok((assistant_msg("ending cleanly.", None), Completion::Finished))
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(calls2, 2);
@@ -2080,7 +2112,7 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |req, on_text, _| {
+            fn_gen(|req, _, sink| {
                 call += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
@@ -2090,17 +2122,17 @@ mod tests {
                 budgets.push(budget);
                 match call {
                     1 => {
-                        on_text(Cow::Borrowed("First block."))?;
+                        sink.on_text(Cow::Borrowed("First block."))?;
                         Ok((assistant_msg("First block.", None), Completion::TokenLimit))
                     }
                     2 => Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE)),
                     3 => Err(Failure::Rejected(RATE_LIMIT_MESSAGE)),
                     _ => {
-                        on_text(Cow::Borrowed(" Final block."))?;
+                        sink.on_text(Cow::Borrowed(" Final block."))?;
                         Ok((assistant_msg(" Final block.", None), Completion::Finished))
                     }
                 }
-            },
+            }),
             |_commands, ms| {
                 waited += ms;
                 Ok(())
@@ -2127,10 +2159,10 @@ mod tests {
             PromptReuse::Disabled,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 call += 1;
                 if call == 1 {
-                    on_text(Cow::Borrowed("Useful part one."))?;
+                    sink.on_text(Cow::Borrowed("Useful part one."))?;
                     Ok((
                         assistant_msg("Useful part one.", None),
                         Completion::TokenLimit,
@@ -2138,7 +2170,7 @@ mod tests {
                 } else {
                     Err(Failure::Rejected("Control token rejected."))
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(completion, Completion::TokenLimit);
@@ -2161,11 +2193,11 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls += 1;
-                on_text(Cow::Borrowed(&repeated))?;
+                sink.on_text(Cow::Borrowed(&repeated))?;
                 Ok((assistant_msg(&repeated, None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(completion, Completion::TokenLimit);
@@ -2185,12 +2217,12 @@ mod tests {
             PromptReuse::Latest,
             &incoming_loop,
             &events_loop,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 loop_calls += 1;
                 let text = format!("Section {loop_calls}: {tail_phrase}");
-                on_text(Cow::Borrowed(&text))?;
+                sink.on_text(Cow::Borrowed(&text))?;
                 Ok((assistant_msg(&text, None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(completion_loop, Completion::TokenLimit);
@@ -2207,12 +2239,12 @@ mod tests {
             PromptReuse::Latest,
             &incoming2,
             &events2,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls2 += 1;
                 let text = format!("Distinct segment number {calls2} with plenty of new content.");
-                on_text(Cow::Borrowed(&text))?;
+                sink.on_text(Cow::Borrowed(&text))?;
                 Ok((assistant_msg(&text, None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(completion2, Completion::TokenLimit);
@@ -2235,20 +2267,20 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 call += 1;
                 if call == 1 {
-                    on_text(Cow::Borrowed("First segment streamed."))?;
+                    sink.on_text(Cow::Borrowed("First segment streamed."))?;
                     Ok((
                         assistant_msg("First segment streamed.", None),
                         Completion::TokenLimit,
                     ))
                 } else {
-                    on_text(Cow::Borrowed(" Partial second segment exceeding buffer."))?;
+                    sink.on_text(Cow::Borrowed(" Partial second segment exceeding buffer."))?;
                     let _ = tx.send(Command::Stop);
                     Err(Failure::Stopped)
                 }
-            },
+            }),
             no_wait,
         );
         assert!(matches!(result, Err(Failure::Stopped)));
@@ -2280,43 +2312,43 @@ mod tests {
             PromptReuse::Disabled,
             &incoming,
             &events,
-            |req, on_text, on_reasoning| {
+            fn_gen(|req, _, sink| {
                 step += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 seen_requests.push(json);
                 match step {
                     1 => {
-                        on_reasoning(Cow::Borrowed("Thought process"))?;
-                        on_text(Cow::Borrowed("Alpha ends at boundary."))?;
+                        sink.on_reasoning(Cow::Borrowed("Thought process"))?;
+                        sink.on_text(Cow::Borrowed("Alpha ends at boundary."))?;
                         Ok((
                             assistant_msg("Alpha ends at boundary.", Some("Thought process")),
                             Completion::TokenLimit,
                         ))
                     }
                     2 => {
-                        on_text(Cow::Borrowed("at boundary. Beta continues cleanly."))?;
+                        sink.on_text(Cow::Borrowed("at boundary. Beta continues cleanly."))?;
                         Ok((
                             assistant_msg("at boundary. Beta continues cleanly.", None),
                             Completion::TokenLimit,
                         ))
                     }
                     3 => {
-                        on_text(Cow::Borrowed(" Gamma follows."))?;
+                        sink.on_text(Cow::Borrowed(" Gamma follows."))?;
                         Ok((
                             assistant_msg(" Gamma follows.", None),
                             Completion::TokenLimit,
                         ))
                     }
                     _ => {
-                        on_text(Cow::Borrowed(" Delta finishes."))?;
+                        sink.on_text(Cow::Borrowed(" Delta finishes."))?;
                         Ok((
                             assistant_msg(" Delta finishes.", None),
                             Completion::Finished,
                         ))
                     }
                 }
-            },
+            }),
             no_wait,
         )?;
 
@@ -2374,7 +2406,7 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |req, on_text, _| {
+            fn_gen(|req, _, sink| {
                 step += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
@@ -2402,13 +2434,13 @@ mod tests {
                 }
                 if step < 4 {
                     let chunk = format!(" Seg{step} unique text.");
-                    on_text(Cow::Borrowed(&chunk))?;
+                    sink.on_text(Cow::Borrowed(&chunk))?;
                     Ok((assistant_msg(&chunk, None), Completion::TokenLimit))
                 } else {
-                    on_text(Cow::Borrowed(" Final Seg4."))?;
+                    sink.on_text(Cow::Borrowed(" Final Seg4."))?;
                     Ok((assistant_msg(" Final Seg4.", None), Completion::Finished))
                 }
-            },
+            }),
             no_wait,
         )?;
 
@@ -2438,7 +2470,7 @@ mod tests {
             PromptReuse::Disabled,
             &incoming,
             &events,
-            |req, on_text, _| {
+            fn_gen(|req, _, sink| {
                 call += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
@@ -2448,23 +2480,23 @@ mod tests {
                 budgets.push(budget);
                 match call {
                     1 => {
-                        on_text(Cow::Borrowed("Part one."))?;
+                        sink.on_text(Cow::Borrowed("Part one."))?;
                         Ok((assistant_msg("Part one.", None), Completion::TokenLimit))
                     }
                     // Segment 2 hits 413 on 4096, steps down to 2048
                     2 => Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE)),
                     3 => {
-                        on_text(Cow::Borrowed(" Part two."))?;
+                        sink.on_text(Cow::Borrowed(" Part two."))?;
                         Ok((assistant_msg(" Part two.", None), Completion::TokenLimit))
                     }
                     // Segment 3 starts at sticky ceiling 2048 (no 4096 retry!) and survives 2x 429
                     4 | 5 => Err(Failure::Rejected(RATE_LIMIT_MESSAGE)),
                     _ => {
-                        on_text(Cow::Borrowed(" Part three."))?;
+                        sink.on_text(Cow::Borrowed(" Part three."))?;
                         Ok((assistant_msg(" Part three.", None), Completion::Finished))
                     }
                 }
-            },
+            }),
             |_commands, ms| {
                 waited += ms;
                 Ok(())
@@ -2492,16 +2524,16 @@ mod tests {
             PromptReuse::Disabled,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls += 1;
                 let text = if calls == 1 {
                     format!("Intro prose. {shared_long} Middle transition.")
                 } else {
                     format!("New bridge. {shared_long}")
                 };
-                on_text(Cow::Borrowed(&text))?;
+                sink.on_text(Cow::Borrowed(&text))?;
                 Ok((assistant_msg(&text, None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp, Completion::TokenLimit);
@@ -2521,19 +2553,19 @@ mod tests {
             PromptReuse::Disabled,
             &incoming2,
             &events2,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls2 += 1;
                 if calls2 == 1 {
-                    on_text(Cow::Borrowed("Normal opening."))?;
+                    sink.on_text(Cow::Borrowed("Normal opening."))?;
                     Ok((
                         assistant_msg("Normal opening.", None),
                         Completion::TokenLimit,
                     ))
                 } else {
-                    on_text(Cow::Borrowed(&degen_chunk))?;
+                    sink.on_text(Cow::Borrowed(&degen_chunk))?;
                     Ok((assistant_msg(&degen_chunk, None), Completion::TokenLimit))
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp2, Completion::TokenLimit);
@@ -2611,10 +2643,10 @@ mod tests {
                 PromptReuse::Latest,
                 &incoming,
                 &events,
-                |_req, _on_text, _| {
+                fn_gen(|_req, _, _| {
                     calls += 1;
                     Ok((seg1.clone(), Completion::TokenLimit))
-                },
+                }),
                 no_wait,
             )?;
             assert_eq!(calls, 1);
@@ -2880,10 +2912,10 @@ mod tests {
                 PromptReuse::Disabled,
                 &inc,
                 &ev,
-                |_req, on_text, _| {
+                fn_gen(|_req, _, sink| {
                     call += 1;
                     if call == 1 {
-                        on_text(Cow::Borrowed("Initial segment."))?;
+                        sink.on_text(Cow::Borrowed("Initial segment."))?;
                         Ok((
                             assistant_msg("Initial segment.", None),
                             Completion::TokenLimit,
@@ -2895,10 +2927,10 @@ mod tests {
                         } else {
                             "Enough non-overlapping text to flush immediately!"
                         };
-                        on_text(Cow::Borrowed(delta))?;
+                        sink.on_text(Cow::Borrowed(delta))?;
                         Ok((assistant_msg(delta, None), Completion::Finished))
                     }
-                },
+                }),
                 no_wait,
             );
             assert_eq!(err_res.err(), Some(Failure::Shutdown));
@@ -2947,11 +2979,11 @@ mod tests {
             PromptReuse::Latest,
             &incoming,
             &events,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 calls += 1;
-                on_text(Cow::Borrowed(&long_chunk))?;
+                sink.on_text(Cow::Borrowed(&long_chunk))?;
                 Ok((assistant_msg(&long_chunk, None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp, Completion::TokenLimit);
@@ -2982,11 +3014,11 @@ mod tests {
             PromptReuse::Disabled,
             &inc_cap,
             &ev_cap,
-            |_req, on_text, _| {
+            fn_gen(|_req, _, sink| {
                 cap_calls += 1;
-                on_text(Cow::Borrowed("more"))?;
+                sink.on_text(Cow::Borrowed("more"))?;
                 Ok((assistant_msg("more", None), Completion::TokenLimit))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp_cap, Completion::TokenLimit);
@@ -3009,10 +3041,10 @@ mod tests {
                 reuse,
                 &inc,
                 &ev,
-                |_req, _, _| {
+                fn_gen(|_req, _, _| {
                     calls += 1;
                     Ok((assistant_msg("unused", None), Completion::Finished))
-                },
+                }),
                 no_wait,
             )?;
             assert_eq!(comp, Completion::TokenLimit);
@@ -3035,33 +3067,33 @@ mod tests {
             PromptReuse::Latest,
             &inc_ser,
             &ev_ser,
-            |req, on_text, on_reasoning| {
+            fn_gen(|req, _, sink| {
                 ser_calls += 1;
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 msg_counts.push(json["messages"].as_array().map_or(0, Vec::len));
                 match ser_calls {
                     1 => {
-                        on_reasoning(Cow::Borrowed(&big_reasoning))?;
-                        on_text(Cow::Borrowed("Part one."))?;
+                        sink.on_reasoning(Cow::Borrowed(&big_reasoning))?;
+                        sink.on_text(Cow::Borrowed("Part one."))?;
                         Ok((
                             assistant_msg("Part one.", Some(&big_reasoning)),
                             Completion::TokenLimit,
                         ))
                     }
                     2 => {
-                        on_text(Cow::Borrowed(" Part two."))?;
+                        sink.on_text(Cow::Borrowed(" Part two."))?;
                         Ok((
                             assistant_msg(" Part two.", Some(&big_reasoning)),
                             Completion::TokenLimit,
                         ))
                     }
                     _ => {
-                        on_text(Cow::Borrowed(" Part three."))?;
+                        sink.on_text(Cow::Borrowed(" Part three."))?;
                         Ok((assistant_msg(" Part three.", None), Completion::Finished))
                     }
                 }
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp_ser, Completion::Finished);
@@ -3082,10 +3114,10 @@ mod tests {
             PromptReuse::Disabled,
             &inc_exh,
             &ev_exh,
-            |_req, _, _| {
+            fn_gen(|_req, _, _| {
                 c413 += 1;
                 Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp413, Completion::TokenLimit);
@@ -3102,10 +3134,10 @@ mod tests {
             PromptReuse::Disabled,
             &inc_min,
             &ev_min,
-            |_req, _, _| {
+            fn_gen(|_req, _, _| {
                 c96 += 1;
                 Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp96, Completion::TokenLimit);
@@ -3123,10 +3155,10 @@ mod tests {
             PromptReuse::Disabled,
             &inc_429,
             &ev_429,
-            |_req, _, _| {
+            fn_gen(|_req, _, _| {
                 c429 += 1;
                 Err(Failure::Rejected(RATE_LIMIT_MESSAGE))
-            },
+            }),
             |_cmds, _ms| {
                 waits429 += 1;
                 Ok(())
@@ -3166,7 +3198,7 @@ mod tests {
                 PromptReuse::Disabled,
                 &inc,
                 &ev,
-                |_req, _, _| Err(fatal),
+                fn_gen(|_req, _, _| Err(fatal)),
                 no_wait,
             );
             assert_eq!(err.err(), Some(fatal));
@@ -3187,10 +3219,10 @@ mod tests {
             PromptReuse::Disabled,
             &rx_pre,
             &ev_pre,
-            |_req, _, _| {
+            fn_gen(|_req, _, _| {
                 pre_calls += 1;
                 Ok((assistant_msg("unused", None), Completion::Finished))
-            },
+            }),
             no_wait,
         );
         assert_eq!(pre_res.err(), Some(Failure::Stopped));
@@ -3208,7 +3240,7 @@ mod tests {
             PromptReuse::Disabled,
             &inc_th,
             &ev_th,
-            |_req, _, _| Ok((assistant_msg("", None), Completion::Finished)),
+            fn_gen(|_req, _, _| Ok((assistant_msg("", None), Completion::Finished))),
             no_wait,
         )?;
         assert_eq!(comp_th, Completion::TokenLimit);
@@ -3230,13 +3262,13 @@ mod tests {
             PromptReuse::Disabled,
             &inc_app,
             &ev_app,
-            |req, on_text, _| {
+            fn_gen(|req, _, sink| {
                 let json: serde_json::Value =
                     serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
                 seen_app.push(json);
-                on_text(Cow::Borrowed(" Second."))?;
+                sink.on_text(Cow::Borrowed(" Second."))?;
                 Ok((assistant_msg(" Second.", None), Completion::Finished))
-            },
+            }),
             no_wait,
         )?;
         assert_eq!(comp_app, Completion::Finished);

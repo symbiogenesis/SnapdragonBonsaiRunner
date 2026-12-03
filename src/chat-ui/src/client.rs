@@ -1284,17 +1284,11 @@ fn serve_broker(
                         &mut options,
                         commands,
                         events,
-                        |request, on_text, on_reasoning| {
-                            generate_with_stream_hooks(
-                                config.frontend_port,
-                                key.as_hex(),
-                                request,
-                                false,
-                                commands,
-                                Some(broker),
-                                on_text,
-                                on_reasoning,
-                            )
+                        BrokerGenerator {
+                            port: config.frontend_port,
+                            key: key.as_hex(),
+                            commands,
+                            broker: Some(broker),
                         },
                     )
                     .map(|(answer, completion, _)| (answer, completion))
@@ -2314,6 +2308,117 @@ fn connect_interruptible(
     connect_interruptible_with_broker(address, connect_timeout, commands, None)
 }
 
+trait DeltaSink {
+    fn on_text(&mut self, delta: Cow<'_, str>) -> Result<()>;
+    fn on_reasoning(&mut self, delta: Cow<'_, str>) -> Result<()>;
+}
+
+impl<S: DeltaSink + ?Sized> DeltaSink for &mut S {
+    fn on_text(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        (**self).on_text(delta)
+    }
+
+    fn on_reasoning(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        (**self).on_reasoning(delta)
+    }
+}
+
+struct EventDeltaSink<'a> {
+    events: &'a EventSender,
+    commands: &'a Receiver<Command>,
+}
+
+impl DeltaSink for EventDeltaSink<'_> {
+    fn on_text(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        self.events.stream_text(delta, false, self.commands)
+    }
+
+    fn on_reasoning(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        self.events.stream_text(delta, true, self.commands)
+    }
+}
+
+trait StreamGenerator {
+    type Output;
+
+    fn generate(
+        &mut self,
+        request: Vec<u8>,
+        stop_on_collapse: bool,
+        sink: &mut (impl DeltaSink + ?Sized),
+    ) -> Result<Self::Output>;
+}
+
+impl<G: StreamGenerator + ?Sized> StreamGenerator for &mut G {
+    type Output = G::Output;
+
+    fn generate(
+        &mut self,
+        request: Vec<u8>,
+        stop_on_collapse: bool,
+        sink: &mut (impl DeltaSink + ?Sized),
+    ) -> Result<Self::Output> {
+        (**self).generate(request, stop_on_collapse, sink)
+    }
+}
+
+#[cfg(test)]
+struct FnGenerator<F>(F);
+
+#[cfg(test)]
+const fn fn_gen<F, O>(f: F) -> FnGenerator<F>
+where
+    F: FnMut(Vec<u8>, bool, &mut dyn DeltaSink) -> Result<O>,
+{
+    FnGenerator(f)
+}
+
+#[cfg(test)]
+impl<F, O> StreamGenerator for FnGenerator<F>
+where
+    F: FnMut(Vec<u8>, bool, &mut dyn DeltaSink) -> Result<O>,
+{
+    type Output = O;
+
+    fn generate(
+        &mut self,
+        request: Vec<u8>,
+        stop_on_collapse: bool,
+        sink: &mut (impl DeltaSink + ?Sized),
+    ) -> Result<Self::Output> {
+        let mut sink_ref = sink;
+        (self.0)(request, stop_on_collapse, &mut sink_ref)
+    }
+}
+
+struct BrokerGenerator<'a> {
+    port: u16,
+    key: &'a str,
+    commands: &'a Receiver<Command>,
+    broker: Option<&'a OwnedProcess>,
+}
+
+impl StreamGenerator for BrokerGenerator<'_> {
+    type Output = (Message, Completion, Option<sse::ConfidenceSummary>);
+
+    fn generate(
+        &mut self,
+        request: Vec<u8>,
+        stop_on_collapse: bool,
+        sink: &mut (impl DeltaSink + ?Sized),
+    ) -> Result<Self::Output> {
+        generate_with_stream_hooks(
+            self.port,
+            self.key,
+            request,
+            stop_on_collapse,
+            self.commands,
+            self.broker,
+            sink,
+        )
+    }
+}
+
 #[cfg(test)]
 fn generate(
     port: u16,
@@ -2322,17 +2427,9 @@ fn generate(
     commands: &Receiver<Command>,
     events: &EventSender,
 ) -> Result<(Message, Completion)> {
-    generate_with_stream_hooks(
-        port,
-        key,
-        request,
-        false,
-        commands,
-        None,
-        &mut |text| events.stream_text(text, false, commands),
-        &mut |reasoning| events.stream_text(reasoning, true, commands),
-    )
-    .map(|(message, completion, _)| (message, completion))
+    let mut sink = EventDeltaSink { events, commands };
+    generate_with_stream_hooks(port, key, request, false, commands, None, &mut sink)
+        .map(|(message, completion, _)| (message, completion))
 }
 
 fn generate_with_stream_hooks(
@@ -2342,8 +2439,7 @@ fn generate_with_stream_hooks(
     stop_on_collapse: bool,
     commands: &Receiver<Command>,
     broker: Option<&OwnedProcess>,
-    on_text: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
-    on_reasoning: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
+    sink: &mut (impl DeltaSink + ?Sized),
 ) -> Result<(Message, Completion, Option<sse::ConfidenceSummary>)> {
     check_broker_and_commands(commands, broker)?;
     let address = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
@@ -2371,8 +2467,7 @@ fn generate_with_stream_hooks(
         request,
         stop_on_collapse,
         &control,
-        on_text,
-        on_reasoning,
+        sink,
     );
     let _checked = connection.check();
     connection.take_interrupted().map_or(outcome, Err)
@@ -2388,6 +2483,7 @@ fn exchange(
     events: &EventSender,
     commands: &Receiver<Command>,
 ) -> Result<(Message, Completion, Option<sse::ConfidenceSummary>)> {
+    let mut sink = EventDeltaSink { events, commands };
     exchange_with_hooks(
         connection,
         port,
@@ -2395,8 +2491,7 @@ fn exchange(
         request,
         stop_on_collapse,
         &ExchangeControl::new(commands),
-        &mut |text| events.stream_text(text, false, commands),
-        &mut |reasoning| events.stream_text(reasoning, true, commands),
+        &mut sink,
     )
 }
 
@@ -2407,8 +2502,7 @@ fn exchange_with_hooks(
     request: impl AsRef<[u8]>,
     stop_on_collapse: bool,
     control: &ExchangeControl<'_>,
-    on_text: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
-    on_reasoning: &mut (impl FnMut(Cow<'_, str>) -> Result<()> + ?Sized),
+    sink: &mut (impl DeltaSink + ?Sized),
 ) -> Result<(Message, Completion, Option<sse::ConfidenceSummary>)> {
     {
         let head = crate::http::bearer_request_head(
@@ -2443,10 +2537,10 @@ fn exchange_with_hooks(
     while let Some(bytes) = body.next_payload()? {
         sse.push(bytes, &mut |text, reasoning| {
             if !text.is_empty() {
-                on_text(text)?;
+                sink.on_text(text)?;
             }
             if !reasoning.is_empty() {
-                on_reasoning(reasoning)?;
+                sink.on_reasoning(reasoning)?;
             }
             Ok(())
         })?;
@@ -5060,6 +5154,28 @@ mod tests {
             sse_body
         );
 
+        struct TextCollector<'a>(&'a mut String);
+        impl super::DeltaSink for TextCollector<'_> {
+            fn on_text(&mut self, delta: Cow<'_, str>) -> super::Result<()> {
+                self.0.push_str(&delta);
+                Ok(())
+            }
+
+            fn on_reasoning(&mut self, _delta: Cow<'_, str>) -> super::Result<()> {
+                Ok(())
+            }
+        }
+        struct AbortText;
+        impl super::DeltaSink for AbortText {
+            fn on_text(&mut self, _delta: Cow<'_, str>) -> super::Result<()> {
+                Err(Failure::Stopped)
+            }
+
+            fn on_reasoning(&mut self, _delta: Cow<'_, str>) -> super::Result<()> {
+                Ok(())
+            }
+        }
+
         let (_tx, rx) = std::sync::mpsc::channel();
         // 1. Suppress reasoning stream while retaining raw reasoning_content on Message
         let mut conn1 = MemConn {
@@ -5067,6 +5183,7 @@ mod tests {
             reader: Cursor::new(http_resp.as_bytes().to_vec()),
         };
         let mut seen_text = String::new();
+        let mut collector = TextCollector(&mut seen_text);
         let (msg, completion, _) = super::exchange_with_hooks(
             &mut conn1,
             8080,
@@ -5074,11 +5191,7 @@ mod tests {
             b"{}",
             false,
             &super::ExchangeControl::new(&rx),
-            &mut |text: Cow<'_, str>| {
-                seen_text.push_str(&text);
-                Ok(())
-            },
-            &mut |_reasoning: Cow<'_, str>| Ok(()),
+            &mut collector,
         )
         .map_err(|_| io::Error::other("unexpected exchange failure"))?;
         assert_eq!(completion, Completion::Finished);
@@ -5098,8 +5211,7 @@ mod tests {
             b"{}",
             false,
             &super::ExchangeControl::new(&rx),
-            &mut |_text: Cow<'_, str>| Err(Failure::Stopped),
-            &mut |_reasoning: Cow<'_, str>| Ok(()),
+            &mut AbortText,
         );
         assert_eq!(err.err(), Some(Failure::Stopped));
         Ok(())

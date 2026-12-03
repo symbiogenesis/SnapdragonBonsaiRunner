@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::client::{
-    CONTEXT_LIMIT_MESSAGE, CognitiveOptions, ReasoningEffort, serialize_request_with_adapters,
+    CONTEXT_LIMIT_MESSAGE, CognitiveOptions, ReasoningEffort, fn_gen,
+    serialize_request_with_adapters,
 };
 use std::{
     collections::VecDeque,
@@ -685,11 +686,11 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
         PromptReuse::Disabled,
         &incoming,
         &events,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             step += 1;
             match step {
                 1 => {
-                    on_text(Cow::Borrowed("Plan: outline."))?;
+                    sink.on_text(Cow::Borrowed("Plan: outline."))?;
                     Ok((
                         message("assistant", "Plan: outline."),
                         Completion::Finished,
@@ -697,7 +698,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                     ))
                 }
                 2 => {
-                    on_text(Cow::Borrowed("Draft part one."))?;
+                    sink.on_text(Cow::Borrowed("Draft part one."))?;
                     Ok((
                         message("assistant", "Draft part one."),
                         Completion::TokenLimit,
@@ -705,7 +706,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                     ))
                 }
                 3 => {
-                    on_text(Cow::Borrowed(" Draft part two."))?;
+                    sink.on_text(Cow::Borrowed(" Draft part two."))?;
                     Ok((
                         message("assistant", " Draft part two."),
                         Completion::Finished,
@@ -713,7 +714,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                     ))
                 }
                 4 => {
-                    on_text(Cow::Borrowed("Revised part one."))?;
+                    sink.on_text(Cow::Borrowed("Revised part one."))?;
                     Ok((
                         message("assistant", "Revised part one."),
                         Completion::TokenLimit,
@@ -721,7 +722,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed(" Revised part two."))?;
+                    sink.on_text(Cow::Borrowed(" Revised part two."))?;
                     Ok((
                         message("assistant", " Revised part two."),
                         Completion::Finished,
@@ -729,7 +730,7 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                     ))
                 }
             }
-        },
+        }),
         |_commands, _ms| Ok(()),
     )?;
     assert_eq!(step, 5);
@@ -755,10 +756,10 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
         PromptReuse::Disabled,
         &incoming2,
         &events2,
-        |request, _stop, on_text, _| {
+        fn_gen(|request, _stop, sink| {
             step2 += 1;
             if step2 == 1 {
-                on_text(Cow::Borrowed("Partial plan"))?;
+                sink.on_text(Cow::Borrowed("Partial plan"))?;
                 Ok((
                     message("assistant", "Partial plan"),
                     Completion::TokenLimit,
@@ -769,14 +770,14 @@ fn plan_draft_review_auto_continues_truncated_draft_and_review() -> Result<()> {
                 assert!(
                     !request.contains("Extra effort workflow") && !request.contains("Partial plan")
                 );
-                on_text(Cow::Borrowed("Direct answer"))?;
+                sink.on_text(Cow::Borrowed("Direct answer"))?;
                 Ok((
                     message("assistant", "Direct answer"),
                     Completion::Finished,
                     None,
                 ))
             }
-        },
+        }),
         |_commands, _ms| Ok(()),
     )?;
     assert_eq!(step2, 2);
@@ -809,11 +810,11 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
         PromptReuse::Latest,
         &incoming,
         &events,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             step += 1;
             match step {
                 1 => {
-                    on_text(Cow::Borrowed("Draft A opening."))?;
+                    sink.on_text(Cow::Borrowed("Draft A opening."))?;
                     Ok((
                         message("assistant", "Draft A opening."),
                         Completion::TokenLimit,
@@ -826,7 +827,7 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
                     ))
                 }
                 2 => {
-                    on_text(Cow::Borrowed(" Draft A ending."))?;
+                    sink.on_text(Cow::Borrowed(" Draft A ending."))?;
                     Ok((
                         message("assistant", " Draft A ending."),
                         Completion::Finished,
@@ -834,7 +835,7 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
                     ))
                 }
                 3 => {
-                    on_text(Cow::Borrowed("Draft B complete."))?;
+                    sink.on_text(Cow::Borrowed("Draft B complete."))?;
                     Ok((
                         message("assistant", "Draft B complete."),
                         Completion::Finished,
@@ -847,7 +848,7 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
                     ))
                 }
                 4 => {
-                    on_text(Cow::Borrowed("Synthesis part one."))?;
+                    sink.on_text(Cow::Borrowed("Synthesis part one."))?;
                     Ok((
                         message("assistant", "Synthesis part one."),
                         Completion::TokenLimit,
@@ -855,7 +856,7 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed(" Synthesis part two."))?;
+                    sink.on_text(Cow::Borrowed(" Synthesis part two."))?;
                     Ok((
                         message("assistant", " Synthesis part two."),
                         Completion::Finished,
@@ -863,7 +864,7 @@ fn rsa_multi_draft_auto_continues_draft_a_and_synthesis() -> Result<()> {
                     ))
                 }
             }
-        },
+        }),
         |_commands, _ms| Ok(()),
     )?;
     assert_eq!(step, 5);
@@ -899,20 +900,20 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
         PromptReuse::Latest,
         &inc1,
         &ev1,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s1 += 1;
             if s1 == 1 {
-                on_text(Cow::Borrowed("Plan."))?;
+                sink.on_text(Cow::Borrowed("Plan."))?;
                 Ok((message("assistant", "Plan."), Completion::Finished, None))
             } else {
-                on_text(Cow::Borrowed("Draft truncated."))?;
+                sink.on_text(Cow::Borrowed("Draft truncated."))?;
                 Ok((
                     message("assistant", "Draft truncated."),
                     Completion::TokenLimit,
                     None,
                 ))
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(s1, 2);
@@ -942,15 +943,15 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
         PromptReuse::Latest,
         &inc2,
         &ev2,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s2 += 1;
-            on_text(Cow::Borrowed("Draft A partial."))?;
+            sink.on_text(Cow::Borrowed("Draft A partial."))?;
             Ok((
                 message("assistant", "Draft A partial."),
                 Completion::TokenLimit,
                 None,
             ))
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(s2, 1);
@@ -970,11 +971,11 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
         PromptReuse::Latest,
         &inc3,
         &ev3,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s3 += 1;
             match s3 {
                 1 => {
-                    on_text(Cow::Borrowed("Draft A1."))?;
+                    sink.on_text(Cow::Borrowed("Draft A1."))?;
                     Ok((
                         message("assistant", "Draft A1."),
                         Completion::TokenLimit,
@@ -982,7 +983,7 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
                     ))
                 }
                 2 => {
-                    on_text(Cow::Borrowed(" Draft A2."))?;
+                    sink.on_text(Cow::Borrowed(" Draft A2."))?;
                     Ok((
                         message("assistant", " Draft A2."),
                         Completion::Finished,
@@ -990,7 +991,7 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed("Draft B truncated"))?;
+                    sink.on_text(Cow::Borrowed("Draft B truncated"))?;
                     Ok((
                         message("assistant", "Draft B truncated"),
                         Completion::TokenLimit,
@@ -998,7 +999,7 @@ fn effort_auto_continue_false_and_rsa_draft_b_never_continue() -> Result<()> {
                     ))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(s3, 3);
@@ -1041,20 +1042,20 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
         PromptReuse::Disabled,
         &inc1,
         &ev1,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s1 += 1;
             if s1 == 1 {
-                on_text(Cow::Borrowed("Plan."))?;
+                sink.on_text(Cow::Borrowed("Plan."))?;
                 Ok((message("assistant", "Plan."), Completion::Finished, None))
             } else {
-                on_text(Cow::Borrowed(&repeated))?;
+                sink.on_text(Cow::Borrowed(&repeated))?;
                 Ok((
                     message("assistant", &repeated),
                     Completion::TokenLimit,
                     None,
                 ))
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp1, Completion::TokenLimit);
@@ -1081,15 +1082,15 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
         PromptReuse::Disabled,
         &inc2,
         &ev2,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s2 += 1;
             match s2 {
                 1 => {
-                    on_text(Cow::Borrowed("Plan."))?;
+                    sink.on_text(Cow::Borrowed("Plan."))?;
                     Ok((message("assistant", "Plan."), Completion::Finished, None))
                 }
                 2 => {
-                    on_text(Cow::Borrowed("Draft A."))?;
+                    sink.on_text(Cow::Borrowed("Draft A."))?;
                     Ok((
                         message("assistant", "Draft A."),
                         Completion::TokenLimit,
@@ -1097,7 +1098,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
                 3 => {
-                    on_text(Cow::Borrowed(" Draft B."))?;
+                    sink.on_text(Cow::Borrowed(" Draft B."))?;
                     Ok((
                         message("assistant", " Draft B."),
                         Completion::Finished,
@@ -1105,7 +1106,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed(&repeated))?;
+                    sink.on_text(Cow::Borrowed(&repeated))?;
                     Ok((
                         message("assistant", &repeated),
                         Completion::TokenLimit,
@@ -1113,7 +1114,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp2, Completion::TokenLimit);
@@ -1147,14 +1148,14 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
         PromptReuse::Disabled,
         &inc3,
         &ev3,
-        |_req, _stop, on_text, _| {
-            on_text(Cow::Borrowed(&repeated))?;
+        fn_gen(|_req, _stop, sink| {
+            sink.on_text(Cow::Borrowed(&repeated))?;
             Ok((
                 message("assistant", &repeated),
                 Completion::TokenLimit,
                 None,
             ))
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp3, Completion::TokenLimit);
@@ -1179,11 +1180,11 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
         PromptReuse::Disabled,
         &inc4,
         &ev4,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             s4 += 1;
             match s4 {
                 1 => {
-                    on_text(Cow::Borrowed("Weaker A."))?;
+                    sink.on_text(Cow::Borrowed("Weaker A."))?;
                     Ok((
                         message("assistant", "Weaker A."),
                         Completion::Finished,
@@ -1196,7 +1197,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
                 2 => {
-                    on_text(Cow::Borrowed("Stronger B."))?;
+                    sink.on_text(Cow::Borrowed("Stronger B."))?;
                     Ok((
                         message("assistant", "Stronger B."),
                         Completion::Finished,
@@ -1209,7 +1210,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed(&repeated))?;
+                    sink.on_text(Cow::Borrowed(&repeated))?;
                     Ok((
                         message("assistant", &repeated),
                         Completion::TokenLimit,
@@ -1217,7 +1218,7 @@ fn effort_stage_fallbacks_when_continuation_exhausts_at_token_limit() -> Result<
                     ))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp4, Completion::TokenLimit);
@@ -1263,7 +1264,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         PromptReuse::Latest,
         &inc1,
         &ev1,
-        |req, stop_on_collapse, on_text, on_reasoning| {
+        fn_gen(|req, stop_on_collapse, sink| {
             step += 1;
             let json: serde_json::Value =
                 serde_json::from_slice(&req).map_err(|_| Failure::Message("invalid JSON"))?;
@@ -1271,7 +1272,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
             stop_flags.push(stop_on_collapse);
             match step {
                 1 => {
-                    on_text(Cow::Borrowed("Plan: concise outline."))?;
+                    sink.on_text(Cow::Borrowed("Plan: concise outline."))?;
                     Ok((
                         message("assistant", "Plan: concise outline."),
                         Completion::Finished,
@@ -1279,8 +1280,8 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 2 => {
-                    on_reasoning(Cow::Borrowed("Draft initial reasoning"))?;
-                    on_text(Cow::Borrowed("Draft ends at boundary."))?;
+                    sink.on_reasoning(Cow::Borrowed("Draft initial reasoning"))?;
+                    sink.on_text(Cow::Borrowed("Draft ends at boundary."))?;
                     Ok((
                         Message {
                             role: "assistant",
@@ -1293,8 +1294,8 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 3 => {
-                    on_reasoning(Cow::Borrowed("Suppressed part2 thought"))?;
-                    on_text(Cow::Borrowed("at boundary. Draft finishes."))?;
+                    sink.on_reasoning(Cow::Borrowed("Suppressed part2 thought"))?;
+                    sink.on_text(Cow::Borrowed("at boundary. Draft finishes."))?;
                     Ok((
                         message("assistant", "at boundary. Draft finishes."),
                         Completion::Finished,
@@ -1302,7 +1303,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed("Reviewed final."))?;
+                    sink.on_text(Cow::Borrowed("Reviewed final."))?;
                     Ok((
                         message("assistant", "Reviewed final."),
                         Completion::Finished,
@@ -1310,7 +1311,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp, Completion::Finished);
@@ -1368,7 +1369,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         PromptReuse::Disabled,
         &inc_pub,
         &ev_pub,
-        |req, _stop, on_text, _| {
+        fn_gen(|req, _stop, sink| {
             pub_step += 1;
             pub_reqs.push(
                 serde_json::from_slice::<serde_json::Value>(&req)
@@ -1376,11 +1377,11 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
             );
             match pub_step {
                 1 => {
-                    on_text(Cow::Borrowed("Plan."))?;
+                    sink.on_text(Cow::Borrowed("Plan."))?;
                     Ok((message("assistant", "Plan."), Completion::Finished, None))
                 }
                 2 => {
-                    on_text(Cow::Borrowed("Draft 1."))?;
+                    sink.on_text(Cow::Borrowed("Draft 1."))?;
                     Ok((
                         message("assistant", "Draft 1."),
                         Completion::TokenLimit,
@@ -1388,7 +1389,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 3 => {
-                    on_text(Cow::Borrowed(" Draft 2."))?;
+                    sink.on_text(Cow::Borrowed(" Draft 2."))?;
                     Ok((
                         message("assistant", " Draft 2."),
                         Completion::Finished,
@@ -1396,11 +1397,11 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed("Review."))?;
+                    sink.on_text(Cow::Borrowed("Review."))?;
                     Ok((message("assistant", "Review."), Completion::Finished, None))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp_pub, Completion::Finished);
@@ -1433,7 +1434,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         PromptReuse::Latest,
         &inc_rsa,
         &ev_rsa,
-        |req, stop_on_collapse, on_text, _| {
+        fn_gen(|req, stop_on_collapse, sink| {
             rsa_step += 1;
             rsa_reqs.push(
                 serde_json::from_slice::<serde_json::Value>(&req)
@@ -1442,23 +1443,23 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
             rsa_stops.push(stop_on_collapse);
             match rsa_step {
                 1 => {
-                    on_text(Cow::Borrowed("A1."))?;
+                    sink.on_text(Cow::Borrowed("A1."))?;
                     Ok((message("assistant", "A1."), Completion::TokenLimit, None))
                 }
                 2 => {
-                    on_text(Cow::Borrowed(" A2."))?;
+                    sink.on_text(Cow::Borrowed(" A2."))?;
                     Ok((message("assistant", " A2."), Completion::Finished, None))
                 }
                 3 => {
-                    on_text(Cow::Borrowed("B1."))?;
+                    sink.on_text(Cow::Borrowed("B1."))?;
                     Ok((message("assistant", "B1."), Completion::Finished, None))
                 }
                 _ => {
-                    on_text(Cow::Borrowed("Synth."))?;
+                    sink.on_text(Cow::Borrowed("Synth."))?;
                     Ok((message("assistant", "Synth."), Completion::Finished, None))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     )?;
     assert_eq!(comp_rsa, Completion::Finished);
@@ -1486,17 +1487,17 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
             PromptReuse::Disabled,
             &rx,
             &ev,
-            |_req, _stop, on_text, _| {
+            fn_gen(|_req, _stop, sink| {
                 s += 1;
                 if s == stop_at {
                     let _ = tx.send(Command::Stop);
-                    on_text(Cow::Borrowed("Part."))?;
+                    sink.on_text(Cow::Borrowed("Part."))?;
                     Ok((message("assistant", "Part."), Completion::TokenLimit, None))
                 } else {
-                    on_text(Cow::Borrowed("Ok."))?;
+                    sink.on_text(Cow::Borrowed("Ok."))?;
                     Ok((message("assistant", "Ok."), Completion::Finished, None))
                 }
-            },
+            }),
             |_cmds, _ms| Ok(()),
         );
         assert_eq!(res.err(), Some(Failure::Stopped));
@@ -1514,21 +1515,21 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         PromptReuse::Disabled,
         &rx_s,
         &ev_s,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             ss += 1;
             if ss == 3 {
                 let _ = tx_s.send(Command::Stop);
-                on_text(Cow::Borrowed("Synth part."))?;
+                sink.on_text(Cow::Borrowed("Synth part."))?;
                 Ok((
                     message("assistant", "Synth part."),
                     Completion::TokenLimit,
                     None,
                 ))
             } else {
-                on_text(Cow::Borrowed("Done."))?;
+                sink.on_text(Cow::Borrowed("Done."))?;
                 Ok((message("assistant", "Done."), Completion::Finished, None))
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     );
     assert_eq!(res_s.err(), Some(Failure::Stopped));
@@ -1558,15 +1559,15 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
         PromptReuse::Disabled,
         &inc_lim,
         &ev_lim,
-        |_req, _stop, on_text, _| {
+        fn_gen(|_req, _stop, sink| {
             lim_step += 1;
             match lim_step {
                 1 => {
-                    on_text(Cow::Borrowed("Plan."))?;
+                    sink.on_text(Cow::Borrowed("Plan."))?;
                     Ok((message("assistant", "Plan."), Completion::Finished, None))
                 }
                 2 => {
-                    on_text(Cow::Borrowed(&draft_part1))?;
+                    sink.on_text(Cow::Borrowed(&draft_part1))?;
                     Ok((
                         message("assistant", &draft_part1),
                         Completion::TokenLimit,
@@ -1574,7 +1575,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
                 _ => {
-                    on_text(Cow::Borrowed(&draft_part2))?;
+                    sink.on_text(Cow::Borrowed(&draft_part2))?;
                     Ok((
                         message("assistant", &draft_part2),
                         Completion::Finished,
@@ -1582,7 +1583,7 @@ fn effort_continuation_wire_prefix_seam_thinking_stop_and_size_bounds() -> Resul
                     ))
                 }
             }
-        },
+        }),
         |_cmds, _ms| Ok(()),
     );
     let (retained, completion) = res_lim?;

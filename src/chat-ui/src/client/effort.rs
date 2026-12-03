@@ -3,9 +3,10 @@
 #[cfg(test)]
 use super::serialize_request_with_options;
 use super::{
-    Command, Completion, Event, EventSender, ExtraEffortStrategy, Failure, MAX_REQUEST, Message,
-    PromptReuse, ResponseOptions, Result, check_commands, generate_with_stream_hooks,
-    history_window::is_capacity_rejection, notify, request_byte_limit, sse::ConfidenceSummary,
+    BrokerGenerator, Command, Completion, DeltaSink, Event, EventSender, ExtraEffortStrategy,
+    Failure, MAX_REQUEST, Message, PromptReuse, ResponseOptions, Result, StreamGenerator,
+    check_commands, history_window::is_capacity_rejection, notify, request_byte_limit,
+    sse::ConfidenceSummary,
 };
 use bonsai_windows_process::OwnedProcess;
 use std::{borrow::Cow, sync::mpsc::Receiver};
@@ -42,17 +43,11 @@ pub(super) fn run(
         prompt_reuse,
         commands,
         events,
-        |request, stop_on_collapse, on_text, on_reasoning| {
-            generate_with_stream_hooks(
-                port,
-                key,
-                request,
-                stop_on_collapse,
-                commands,
-                broker,
-                on_text,
-                on_reasoning,
-            )
+        BrokerGenerator {
+            port,
+            key,
+            commands,
+            broker,
         },
         super::continuation::sleep_interruptible,
     )
@@ -217,7 +212,7 @@ fn run_with_detailed(
         PromptReuse::Disabled,
         commands,
         events,
-        |request, stop_on_collapse, _on_text, _on_reasoning| generate(request, stop_on_collapse),
+        super::fn_gen(|request, stop_on_collapse, _sink| generate(request, stop_on_collapse)),
         |_commands, _ms| Ok(()),
     )
 }
@@ -235,12 +230,7 @@ struct EffortRunner<'a, G, S> {
 
 impl<'a, G, S> EffortRunner<'a, G, S>
 where
-    G: FnMut(
-        Vec<u8>,
-        bool,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion, Option<ConfidenceSummary>)>,
+    G: StreamGenerator<Output = (Message, Completion, Option<ConfidenceSummary>)>,
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
     fn run(&mut self, pending: &[Message]) -> Result<(Message, Completion)> {
@@ -281,13 +271,50 @@ where
         stop_on_collapse: bool,
         allow_continue: bool,
     ) -> Result<(Message, Completion, Option<ConfidenceSummary>)> {
+        struct StageGenerator<'b, G> {
+            generate: &'b mut G,
+            stop_on_collapse: bool,
+        }
+
+        impl<G: StreamGenerator> StreamGenerator for StageGenerator<'_, G> {
+            type Output = G::Output;
+
+            fn generate(
+                &mut self,
+                request: Vec<u8>,
+                _stop_on_collapse: bool,
+                sink: &mut (impl DeltaSink + ?Sized),
+            ) -> Result<Self::Output> {
+                self.generate.generate(request, self.stop_on_collapse, sink)
+            }
+        }
+
+        struct ContinuationGenerator<'b, G>(&'b mut G);
+
+        impl<G: StreamGenerator<Output = (Message, Completion, Option<ConfidenceSummary>)>>
+            StreamGenerator for ContinuationGenerator<'_, G>
+        {
+            type Output = (Message, Completion);
+
+            fn generate(
+                &mut self,
+                request: Vec<u8>,
+                _stop_on_collapse: bool,
+                sink: &mut (impl DeltaSink + ?Sized),
+            ) -> Result<Self::Output> {
+                let (cont_msg, cont_comp, _) = self.0.generate(request, false, sink)?;
+                Ok((cont_msg, cont_comp))
+            }
+        }
+
         let (msg, completion, conf) = super::conversation_search::first_pass(
             stage_messages,
             &mut stage_options,
             self.commands,
             self.events,
-            |request, on_text, on_reasoning| {
-                (self.generate)(request, stop_on_collapse, on_text, on_reasoning)
+            StageGenerator {
+                generate: &mut self.generate,
+                stop_on_collapse,
             },
         )?;
         self.options.search_conversations = false;
@@ -301,7 +328,6 @@ where
         if !allow_continue || completion != Completion::TokenLimit {
             return Ok((msg, completion, conf));
         }
-        let generate = &mut self.generate;
         let wait_rate_limit = &mut self.wait_rate_limit;
         let (stitched, cont_completion) = super::continuation::continue_after_token_limit(
             &stage_messages[stage_options.history_start..],
@@ -311,10 +337,7 @@ where
             self.prompt_reuse,
             self.commands,
             self.events,
-            |cont_req, on_text, on_reasoning| {
-                let (cont_msg, cont_comp, _) = generate(cont_req, false, on_text, on_reasoning)?;
-                Ok((cont_msg, cont_comp))
-            },
+            ContinuationGenerator(&mut self.generate),
             |cmds, ms| wait_rate_limit(cmds, ms),
         )?;
         Ok((stitched, cont_completion, conf))
@@ -574,12 +597,7 @@ fn run_with_stream_hooks<G, S>(
     wait_rate_limit: S,
 ) -> Result<(Message, Completion)>
 where
-    G: FnMut(
-        Vec<u8>,
-        bool,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion, Option<ConfidenceSummary>)>,
+    G: StreamGenerator<Output = (Message, Completion, Option<ConfidenceSummary>)>,
     S: FnMut(&Receiver<Command>, u64) -> Result<()>,
 {
     EffortRunner {

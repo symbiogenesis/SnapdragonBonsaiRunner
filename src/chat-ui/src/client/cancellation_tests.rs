@@ -88,6 +88,16 @@ fn chat_exchange_applies_framing_deadline_after_terminal_reason_or_rejection() -
         control: &control,
         reads: reads.iter(),
     };
+    struct NoopSink;
+    impl super::DeltaSink for NoopSink {
+        fn on_text(&mut self, _delta: std::borrow::Cow<'_, str>) -> super::Result<()> {
+            Ok(())
+        }
+        fn on_reasoning(&mut self, _delta: std::borrow::Cow<'_, str>) -> super::Result<()> {
+            Ok(())
+        }
+    }
+
     let (answer, completion, _) = exchange_with_hooks(
         &mut reply,
         1,
@@ -95,8 +105,7 @@ fn chat_exchange_applies_framing_deadline_after_terminal_reason_or_rejection() -
         b"{}",
         false,
         &control,
-        &mut |_| Ok(()),
-        &mut |_| Ok(()),
+        &mut NoopSink,
     )?;
     assert_eq!(answer.content.as_ref(), "Already received");
     assert_eq!(completion, Completion::Finished);
@@ -123,8 +132,7 @@ fn chat_exchange_applies_framing_deadline_after_terminal_reason_or_rejection() -
             b"{}",
             false,
             &control,
-            &mut |_| Ok(()),
-            &mut |_| Ok(()),
+            &mut NoopSink,
         )
         .err(),
         Some(Failure::Rejected(CONTEXT_LIMIT_MESSAGE))

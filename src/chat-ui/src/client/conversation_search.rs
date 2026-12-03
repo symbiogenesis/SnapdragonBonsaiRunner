@@ -1,8 +1,10 @@
 //! One optional, local lookup before the first visible answer or effort stage.
 
+#[cfg(test)]
+use super::fn_gen;
 use super::{
-    Command, Completion, Event, EventSender, Failure, IO_POLL, Message, ResponseOptions, Result,
-    check_commands,
+    Command, Completion, DeltaSink, Event, EventDeltaSink, EventSender, Failure, IO_POLL, Message,
+    ResponseOptions, Result, StreamGenerator, check_commands,
     history_window::{fit, is_capacity_rejection},
     notify, serialize_request_with_options,
 };
@@ -13,7 +15,6 @@ use crate::conversation_retrieval::{
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    cell::RefCell,
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -255,11 +256,7 @@ pub(super) fn first_pass<T, G>(
     mut generate: G,
 ) -> Result<(Message, Completion, T)>
 where
-    G: FnMut(
-        Vec<u8>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion, T)>,
+    G: StreamGenerator<Output = (Message, Completion, T)>,
 {
     let mut limited = options.history_start != 0;
     let (start, reply) = fit(pending, options.history_start, commands, |window| {
@@ -275,6 +272,22 @@ where
     Ok(reply)
 }
 
+struct ProbeSink<'a> {
+    probe: Probe,
+    events: &'a EventSender,
+    commands: &'a Receiver<Command>,
+}
+
+impl DeltaSink for ProbeSink<'_> {
+    fn on_text(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        self.probe.text(delta, self.events, self.commands)
+    }
+
+    fn on_reasoning(&mut self, delta: Cow<'_, str>) -> Result<()> {
+        self.probe.reasoning(delta, self.events, self.commands)
+    }
+}
+
 fn first_pass_with<T, G>(
     pending: &[Message],
     options: &mut ResponseOptions,
@@ -284,17 +297,14 @@ fn first_pass_with<T, G>(
     search_conversations: impl FnOnce(&str) -> Result<String>,
 ) -> Result<(Message, Completion, T)>
 where
-    G: FnMut(
-        Vec<u8>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-        &mut dyn FnMut(Cow<'_, str>) -> Result<()>,
-    ) -> Result<(Message, Completion, T)>,
+    G: StreamGenerator<Output = (Message, Completion, T)>,
 {
     let stream = |options: &ResponseOptions, generate: &mut G| {
-        generate(
+        let mut sink = EventDeltaSink { events, commands };
+        generate.generate(
             serialize_request_with_options(pending, options)?,
-            &mut |delta| events.stream_text(delta, false, commands),
-            &mut |delta| events.stream_text(delta, true, commands),
+            false,
+            &mut sink,
         )
     };
     if !std::mem::take(&mut options.search_conversations) {
@@ -303,15 +313,14 @@ where
 
     let mut offered = options.clone();
     offered.system_appendix = Some(append(options.system_appendix.as_deref(), INSTRUCTIONS));
-    let probe = RefCell::new(Probe::new());
-    let outcome = serialize_request_with_options(pending, &offered).and_then(|request| {
-        generate(
-            request,
-            &mut |delta| probe.borrow_mut().text(delta, events, commands),
-            &mut |delta| probe.borrow_mut().reasoning(delta, events, commands),
-        )
-    });
-    let mut probe = probe.into_inner();
+    let mut probe_sink = ProbeSink {
+        probe: Probe::new(),
+        events,
+        commands,
+    };
+    let outcome = serialize_request_with_options(pending, &offered)
+        .and_then(|request| generate.generate(request, false, &mut probe_sink));
+    let mut probe = probe_sink.probe;
     let (message, completion, info) = match outcome {
         Err(error) if probe.possible && is_capacity_rejection(error) => {
             return stream(options, &mut generate);
@@ -400,7 +409,7 @@ mod tests {
             &mut options,
             &commands,
             &events,
-            |request, text, _| {
+            fn_gen(|request, _, sink| {
                 calls += 1;
                 let request = String::from_utf8_lossy(&request);
                 assert!(request.contains("Current prompt"));
@@ -410,9 +419,9 @@ mod tests {
                     return Err(Failure::Rejected(CONTEXT_LIMIT_MESSAGE));
                 }
                 assert!(!request.contains("Earlier prompt"));
-                text(Cow::Borrowed("Answer"))?;
+                sink.on_text(Cow::Borrowed("Answer"))?;
                 Ok((message("assistant", "Answer"), Completion::Finished, ()))
-            },
+            }),
         )?;
         assert_eq!(completion, Completion::Finished);
         assert_eq!(calls, 2);
@@ -441,7 +450,7 @@ mod tests {
                 &mut options,
                 &commands,
                 &events,
-                |request, text, reasoning| {
+                fn_gen(|request, _, sink| {
                     calls += 1;
                     let request: serde_json::Value = serde_json::from_slice(&request)
                         .map_err(|_| Failure::Message("Invalid search request JSON."))?;
@@ -468,9 +477,9 @@ mod tests {
                     if calls == 1 {
                         assert!(system.contains(PREFIX));
                         assert_eq!(turn, "Memory card\n\nWhat did I decide?");
-                        reasoning(Cow::Borrowed("Private preliminary reasoning"))?;
-                        text(Cow::Borrowed(&CALL[..split]))?;
-                        text(Cow::Borrowed(&CALL[split..]))?;
+                        sink.on_reasoning(Cow::Borrowed("Private preliminary reasoning"))?;
+                        sink.on_text(Cow::Borrowed(&CALL[..split]))?;
+                        sink.on_text(Cow::Borrowed(&CALL[split..]))?;
                         assert!(incoming.try_recv().is_err());
                         return Ok((message("assistant", CALL), Completion::Finished, ()));
                     }
@@ -494,13 +503,13 @@ mod tests {
                             "excerpt": EXCERPT
                         }])
                     );
-                    text(Cow::Borrowed("The Orchid plan says Montréal."))?;
+                    sink.on_text(Cow::Borrowed("The Orchid plan says Montréal."))?;
                     Ok((
                         message("assistant", "The Orchid plan says Montréal."),
                         Completion::Finished,
                         (),
                     ))
-                },
+                }),
                 |query| {
                     assert_eq!(query, "Orchid Montréal");
                     let mut snapshot = SearchSnapshot::default();
@@ -543,13 +552,13 @@ mod tests {
             &mut options,
             &commands,
             &events,
-            |request, text, _| {
+            fn_gen(|request, _, sink| {
                 calls += 1;
                 let request: serde_json::Value = serde_json::from_slice(&request)
                     .map_err(|_| Failure::Message("Invalid search request JSON."))?;
                 if calls == 1 {
                     assert_eq!(request["messages"][1]["content"], PROMPT);
-                    text(Cow::Borrowed(CALL))?;
+                    sink.on_text(Cow::Borrowed(CALL))?;
                     assert!(incoming.try_recv().is_err());
                     return Ok((message("assistant", CALL), Completion::Finished, ()));
                 }
@@ -558,9 +567,9 @@ mod tests {
                     request["messages"][1]["content"],
                     "[Local conversation search results]\n[]\n\nWhat did I decide?"
                 );
-                text(Cow::Borrowed(ANSWER))?;
+                sink.on_text(Cow::Borrowed(ANSWER))?;
                 Ok((message("assistant", ANSWER), Completion::Finished, ()))
-            },
+            }),
             |query| {
                 lookups += 1;
                 assert_eq!(query, "Orchid Montréal");
@@ -616,12 +625,12 @@ mod tests {
                 &mut options,
                 &commands,
                 &events,
-                |request, text, _| {
+                fn_gen(|request, _, sink| {
                     calls += 1;
                     assert_eq!(String::from_utf8_lossy(&request).contains(PREFIX), offered);
-                    text(Cow::Borrowed(output))?;
+                    sink.on_text(Cow::Borrowed(output))?;
                     Ok((message("assistant", output), completion, ()))
-                },
+                }),
                 |_| {
                     searched = true;
                     Ok("[]".to_owned())
@@ -645,12 +654,12 @@ mod tests {
             &mut options,
             &commands,
             &events,
-            |request, text, _| {
+            fn_gen(|request, _, sink| {
                 calls += 1;
                 let request = String::from_utf8_lossy(&request);
                 match calls {
                     1 => {
-                        text(Cow::Borrowed(CALL))?;
+                        sink.on_text(Cow::Borrowed(CALL))?;
                         Ok((message("assistant", CALL), Completion::Finished, ()))
                     }
                     2 => {
@@ -660,7 +669,7 @@ mod tests {
                     _ => {
                         assert!(!request.contains(PREFIX));
                         assert!(!request.contains("Local conversation search results"));
-                        text(Cow::Borrowed("No relevant context."))?;
+                        sink.on_text(Cow::Borrowed("No relevant context."))?;
                         Ok((
                             message("assistant", "No relevant context."),
                             Completion::Finished,
@@ -668,7 +677,7 @@ mod tests {
                         ))
                     }
                 }
-            },
+            }),
             |_| Ok("[]".to_owned()),
         )?;
         assert_eq!(calls, 3);
