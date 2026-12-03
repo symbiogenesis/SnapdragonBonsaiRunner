@@ -44,6 +44,7 @@ pub const COMMANDS: &[&str] = &[
     "ffn-surrogate",
     "adapter-edit",
     "lora-diff-audit",
+    "weight-edit-eval",
     "runtime-promotion",
     "kv-promotion",
     "evidence-archive",
@@ -149,6 +150,9 @@ pub mod adapter_edit;
 
 /// Read-only BF16 weight-diff and SVD spectrum audit for Gate 1 (`DR1`).
 pub mod lora_diff_audit;
+
+/// Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan` and `score`).
+pub mod weight_edit_eval;
 
 /// Exact standard-profile promotion policy and offline evidence completeness review.
 pub mod runtime_promotion;

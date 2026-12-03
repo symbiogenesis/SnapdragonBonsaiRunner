@@ -499,6 +499,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "ffn-surrogate",
         "adapter-edit",
         "lora-diff-audit",
+        "weight-edit-eval",
         "speech-models",
         "inference-lock",
         "inference-capabilities",
