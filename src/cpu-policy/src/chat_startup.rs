@@ -265,10 +265,22 @@ pub struct PreparedChat {
     pub cpu_family: Option<String>,
     /// Canonical placement spelling.
     pub placement: Option<String>,
+    /// Optional Hexagon FastRPC completion poll timeout in milliseconds (`0..=500`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hexagon_poll_ms: Option<u32>,
     /// Optional authenticated recognition service.
     pub canary: Option<Speech<Recognition>>,
     /// Optional authenticated synthesis service.
     pub tts: Option<Speech<Synthesis>>,
+}
+
+/// Maximum allowed Hexagon FastRPC completion poll timeout in milliseconds.
+pub const MAX_HEXAGON_POLL_MS: u32 = 500;
+
+/// Reports whether `ms` is within the supported Hexagon poll range (`0..=500`).
+#[must_use]
+pub const fn valid_hexagon_poll_ms(ms: u32) -> bool {
+    ms <= MAX_HEXAGON_POLL_MS
 }
 
 /// Authenticated speech service with optional owned process settings.

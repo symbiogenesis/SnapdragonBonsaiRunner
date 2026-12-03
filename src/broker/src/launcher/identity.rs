@@ -211,6 +211,10 @@ struct StartupProjection<'a> {
     resident_tensors: u64,
     resident_weight_bytes: u64,
     host_metadata_bytes: u64,
+    #[serde(default, borrow, deserialize_with = "nullable")]
+    htp_abi_version: Option<Text<'a>>,
+    #[serde(default, deserialize_with = "nullable")]
+    cooperative_matrix: Option<bool>,
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -238,6 +242,21 @@ fn startup_projection_matches(
         return false;
     }
     if is_nariq && &*startup.effective != "cpu" {
+        return false;
+    }
+    if startup.htp_abi_version.as_deref().is_some_and(|version| {
+        version.is_empty()
+            || version.len() > 64
+            || !version.bytes().all(|byte| byte.is_ascii_graphic())
+    }) {
+        return false;
+    }
+    if startup.cooperative_matrix == Some(true)
+        && !matches!(
+            &*startup.effective,
+            "adreno-vulkan" | "composite-hexagon-vulkan"
+        )
+    {
         return false;
     }
     let no_residency = startup.resident_tensors == 0
@@ -2314,6 +2333,136 @@ mod context_tests {
                 },
             ),
             Err(NativeIdentityError::Adapter)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn startup_projection_accepts_optional_abi_and_coopmat_metadata() -> Result<(), String> {
+        use super::NativeIdentityError;
+        use serde_json::json;
+
+        let variant = Bonsai25Variant::Pq2;
+        let daisy_sha = "ef".repeat(32);
+        let daisy_exec_sha = "12".repeat(32);
+        let graph = format!(
+            "{}:qwen35-text-v1:nonflash-f16:kv-rsq4-d256-rht3-v1:gdn-f32:prism-arm64-fused-v1:multi-rank-lora-v1:{daisy_exec_sha}:00000000:cpu-tiled-ffn-v1:16",
+            variant.sha256()
+        );
+        let identity = format!("composite-projection-v1:{}", "ab".repeat(32));
+        let base_payload = json!({
+            "id": variant.model_id(),
+            "object": "model",
+            "model_sha256": variant.sha256(),
+            "template_sha256": crate::inference::TEMPLATE_SHA256,
+            "runtime": "prism-inference",
+            "context_tokens": 32_768,
+            "seed": 42,
+            "row_workers": 4,
+            "prefill_row_workers": 4,
+            "weight_representation": variant.representation_name(),
+            "supports_daisyrose_scale": true,
+            "daisyrose_scale_range": [0, 2],
+            "daisyrose_adapter_sha256": daisy_sha,
+            "daisyrose_adapter_max_rank": 16,
+            "kv_cache": "rsq4",
+            "startup_graph_identity": graph,
+            "cpu_prefill_tokens": 16,
+            "cpu_prefill_scratch_bytes": 1,
+            "placement": "composite",
+            "projection_backend": "composite-hexagon-vulkan",
+            "startup_projection": {
+                "schema_version": 1,
+                "requested": "composite",
+                "effective": "composite-hexagon-vulkan",
+                "identity": identity,
+                "resident_tensors": 2,
+                "resident_weight_bytes": 1_048_576_u64,
+                "host_metadata_bytes": 4096,
+            },
+        });
+        let policy = WorkerReadiness {
+            kv_cache: Some(crate::inference::KvCache::Rsq4),
+            context_tokens: 32_768,
+            cpu_prefill: Some((16, 1)),
+            placement: crate::inference::Placement::Composite,
+            daisyrose: Some((daisy_sha.as_str(), 16)),
+            ..WorkerReadiness::new(4)
+        };
+
+        for (abi, coop) in [
+            (json!(null), json!(null)),
+            (json!("v81-hvx-hmx-2.0"), json!(true)),
+            (json!("v73-hvx-1.0"), json!(false)),
+        ] {
+            let mut payload = base_payload.clone();
+            payload["startup_projection"]["htp_abi_version"] = abi;
+            payload["startup_projection"]["cooperative_matrix"] = coop;
+            let wire = crate::test_util::http_models_response(&payload)
+                .map_err(|err| format!("{err:?}"))?;
+            assert_eq!(
+                super::validate_native_identity_for_representation(
+                    &wire,
+                    super::super::WeightRepresentation::Bonsai25(variant),
+                    policy,
+                ),
+                Ok(())
+            );
+        }
+
+        for bad_abi in [json!(""), json!("bad space"), json!("a".repeat(65))] {
+            let mut payload = base_payload.clone();
+            payload["startup_projection"]["htp_abi_version"] = bad_abi;
+            let wire = crate::test_util::http_models_response(&payload)
+                .map_err(|err| format!("{err:?}"))?;
+            assert_eq!(
+                super::validate_native_identity_for_representation(
+                    &wire,
+                    super::super::WeightRepresentation::Bonsai25(variant),
+                    policy,
+                ),
+                Err(NativeIdentityError::StartupProjection)
+            );
+        }
+
+        let mut bad_coop = base_payload.clone();
+        bad_coop["startup_projection"]["cooperative_matrix"] = json!("yes");
+        let wire =
+            crate::test_util::http_models_response(&bad_coop).map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                policy,
+            ),
+            Err(NativeIdentityError::Schema)
+        );
+
+        let mut cpu_coop = base_payload;
+        cpu_coop["placement"] = json!("cpu");
+        cpu_coop["projection_backend"] = json!("cpu");
+        cpu_coop["startup_projection"] = json!({
+            "schema_version": 1,
+            "requested": "cpu",
+            "effective": "cpu",
+            "identity": null,
+            "resident_tensors": 0,
+            "resident_weight_bytes": 0,
+            "host_metadata_bytes": 0,
+            "cooperative_matrix": true,
+        });
+        let wire =
+            crate::test_util::http_models_response(&cpu_coop).map_err(|err| format!("{err:?}"))?;
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire,
+                super::super::WeightRepresentation::Bonsai25(variant),
+                WorkerReadiness {
+                    placement: crate::inference::Placement::Cpu,
+                    ..policy
+                },
+            ),
+            Err(NativeIdentityError::StartupProjection)
         );
         Ok(())
     }

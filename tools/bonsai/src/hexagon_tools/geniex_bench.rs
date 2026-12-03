@@ -98,6 +98,22 @@ pub(super) fn plan(artifacts: Option<&Artifacts>) -> Result<Value> {
             "installed driver and catalog member trust on each target",
             "compatible isolated runner with one original deadline",
             "effective device placement, per-arm power, and complete cleanup"],
+        "AbiCompatibility": {
+            "SupportedAbiTracks": [
+                "v1-geniex-0.10",
+                "v1-geniex-0.12",
+                "v2-hexagon-2.0-candidate"
+            ],
+            "PortedSourcePrimitives": [
+                "fastrpc-hybrid-completion-poll",
+                "checked-dsp-domain-uris",
+                "stack-arena-bounds",
+                "sign-quant-vrmpy-and-kleidiai-tbl",
+                "adreno-coopmat-and-flash-gqa6-verify",
+                "kv-cow-page-reservation"
+            ],
+            "DeviceQualification": "pending"
+        },
         "Execution": "not-attempted",
         "Qualification": "pending",
         "PerformanceComparisonQualified": false,
@@ -129,6 +145,15 @@ mod tests {
         assert_eq!(value["Archive"]["VerifiedBytes"], Value::Null);
         assert_eq!(value["Execution"], "not-attempted");
         assert_eq!(value["ProfileEligible"], false);
+        assert_eq!(
+            value["AbiCompatibility"]["SupportedAbiTracks"],
+            json!([
+                "v1-geniex-0.10",
+                "v1-geniex-0.12",
+                "v2-hexagon-2.0-candidate"
+            ])
+        );
+        assert_eq!(value["AbiCompatibility"]["DeviceQualification"], "pending");
         assert!(
             crate::hexagon_tools::run(json!({
                 "operation": "geniex-bench-plan",

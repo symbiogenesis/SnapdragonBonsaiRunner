@@ -166,6 +166,7 @@ fn chat_options(arguments: &[OsString]) -> crate::Result<Map<String, Value>> {
             "--draft-max" => ("DraftMax", false, true),
             "--cpu-family" => ("CpuFamily", false, false),
             "--placement" => ("Placement", false, false),
+            "--hexagon-poll-ms" => ("HexagonPollMs", false, true),
             "--graphics-backend" => ("GraphicsBackend", false, false),
             "--frontend-port" => ("FrontendPort", false, true),
             "--backend-port" => ("BackendPort", false, true),

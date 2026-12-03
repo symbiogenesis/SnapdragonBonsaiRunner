@@ -517,6 +517,7 @@ pub(crate) fn check_launch_option_names(
                 | "DraftMax"
                 | "CpuFamily"
                 | "Placement"
+                | "HexagonPollMs"
                 | "TtsQuantization"
                 | "TtsThreads"
                 | "FrontendPort"

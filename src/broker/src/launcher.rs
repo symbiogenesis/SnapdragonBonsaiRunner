@@ -65,6 +65,7 @@ pub const LAUNCH_USAGE: &str = concat!(
     "  [--cpu-family x1|x2] (native-chat only; overrides detected Snapdragon X1/X2 family)\n",
     "  [--placement auto|cpu|vulkan|composite] (native-chat only; vulkan uses f16 KV and text-only graph execution)\n",
     "  [--hexagon-arena-cache <abs-dir>] (native-chat only; requires --allow-unisolated-backend and auto or composite placement)\n",
+    "  [--hexagon-poll-ms <0..=500>] (native-chat only; requires auto or composite placement; >= 0.1.49)\n",
     "  [--reset-on-cancel] (native-chat only; reset live state in place on client cancel)\n",
     "  [--no-mmproj] (disable multimodal vision projector; native-chat only)\n",
     "  [--daisyrose-lora <absolute-gguf>] (stackable multi-rank NpuFriendly LoRA; native-chat only; request scale 0..2, default 0.0 unless promoted lock)\n",
@@ -164,6 +165,7 @@ pub struct LaunchConfig {
     cpu_family: Option<crate::inference::CpuFamily>,
     placement: crate::inference::Placement,
     hexagon_arena_cache: Option<PathBuf>,
+    hexagon_poll_ms: Option<u32>,
     reset_on_cancel: bool,
     no_mmproj: bool,
     daisyrose_lora: Option<PathBuf>,
@@ -353,6 +355,7 @@ impl LaunchConfig {
             (None, None, None, None);
         let (mut spec_type, mut draft_max, mut cpu_family, mut hexagon_arena_cache) =
             (None, None, None, None);
+        let mut hexagon_poll_ms = None;
         let (mut reset_on_cancel, mut no_mmproj, mut no_daisyrose_lora, mut no_residual_direction) =
             (false, false, false, false);
         let (
@@ -444,6 +447,14 @@ impl LaunchConfig {
                 Some("--hexagon-arena-cache") => {
                     take_once(&mut hexagon_arena_cache, &mut args, take_path)?;
                 }
+                Some("--hexagon-poll-ms") => {
+                    take_once(&mut hexagon_poll_ms, &mut args, |v| {
+                        decimal_range_u32(
+                            v,
+                            0..=bonsai_cpu_policy::chat_startup::MAX_HEXAGON_POLL_MS,
+                        )
+                    })?;
+                }
                 Some("--reset-on-cancel") => set_flag(&mut reset_on_cancel)?,
                 Some("--no-mmproj") => set_flag(&mut no_mmproj)?,
                 Some("--daisyrose-lora") => take_once(&mut daisyrose_lora, &mut args, take_path)?,
@@ -526,7 +537,8 @@ impl LaunchConfig {
             || draft_max.is_some()
             || cpu_family.is_some()
             || placement.is_some()
-            || hexagon_arena_cache.is_some())
+            || hexagon_arena_cache.is_some()
+            || hexagon_poll_ms.is_some())
             && !native_chat
         {
             return Err(LaunchError::Arguments);
@@ -564,6 +576,7 @@ impl LaunchConfig {
             cpu_family,
             placement,
             hexagon_arena_cache,
+            hexagon_poll_ms,
             reset_on_cancel,
             no_mmproj,
             daisyrose_lora,
@@ -632,10 +645,25 @@ impl LaunchConfig {
     }
 
     fn validate_selection(&self) -> Result<(), LaunchError> {
-        self.validate_selection_with(crate::inference::supports_residual_projection_cli())
+        self.validate_selection_with_flags(
+            crate::inference::supports_residual_projection_cli(),
+            crate::inference::supports_hexagon_poll_ms_cli(),
+        )
     }
 
+    #[cfg(test)]
     fn validate_selection_with(&self, cli_supported: bool) -> Result<(), LaunchError> {
+        self.validate_selection_with_flags(
+            cli_supported,
+            crate::inference::supports_hexagon_poll_ms_cli(),
+        )
+    }
+
+    fn validate_selection_with_flags(
+        &self,
+        residual_cli_supported: bool,
+        hexagon_poll_cli_supported: bool,
+    ) -> Result<(), LaunchError> {
         let native_chat = self.uses_native_engine();
         let is_nariq = self.nariq_variant().is_some();
         let is_bonsai25 = self.bonsai25_variant().is_some();
@@ -683,6 +711,13 @@ impl LaunchConfig {
                         crate::inference::Placement::Cpu | crate::inference::Placement::Vulkan
                     )
                     || self.requires_native_sandbox()))
+            || (self.hexagon_poll_ms.is_some()
+                && (!native_chat
+                    || is_nariq
+                    || matches!(
+                        self.placement,
+                        crate::inference::Placement::Cpu | crate::inference::Placement::Vulkan
+                    )))
             || (is_nariq
                 && (!native_chat
                     || matches!(
@@ -694,7 +729,10 @@ impl LaunchConfig {
         {
             return Err(LaunchError::Arguments);
         }
-        if self.residual_direction.is_some() && !cli_supported {
+        if self.residual_direction.is_some() && !residual_cli_supported {
+            return Err(LaunchError::NativeRuntime);
+        }
+        if self.hexagon_poll_ms.is_some() && !hexagon_poll_cli_supported {
             return Err(LaunchError::NativeRuntime);
         }
         Ok(())
@@ -1548,6 +1586,9 @@ impl LaunchConfig {
                 "--hexagon-arena-cache",
                 cache_dir.as_os_str(),
             );
+        }
+        if let Some(poll_ms) = self.hexagon_poll_ms {
+            push_num(&mut arguments, "--hexagon-poll-ms", poll_ms);
         }
         if let Some(variant) = self.nariq_variant() {
             push_arg(&mut arguments, "--nariq", variant.as_str());
@@ -2826,6 +2867,19 @@ fn decimal_range_u8(
 ) -> Result<u8, LaunchError> {
     let parsed = canonical_decimal_str(value)?
         .parse::<u8>()
+        .map_err(|_| LaunchError::Arguments)?;
+    if !range.contains(&parsed) {
+        return Err(LaunchError::Arguments);
+    }
+    Ok(parsed)
+}
+
+fn decimal_range_u32(
+    value: Option<OsString>,
+    range: std::ops::RangeInclusive<u32>,
+) -> Result<u32, LaunchError> {
+    let parsed = canonical_decimal_str(value)?
+        .parse::<u32>()
         .map_err(|_| LaunchError::Arguments)?;
     if !range.contains(&parsed) {
         return Err(LaunchError::Arguments);
@@ -6850,6 +6904,90 @@ mod tests {
             &pipe_args,
             "--residual-direction-sha256",
             std::ffi::OsStr::new(dir_sha)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn hexagon_poll_ms_gates_placement_bounds_and_child_arguments() -> Result<(), LaunchError> {
+        let data = std::env::temp_dir().join("Bonsai-hexagon-poll-args");
+        let key = data.join("backend.key");
+        let data_arg = data.to_string_lossy().into_owned();
+        let args_with = |extra: &[&str]| {
+            let mut argv = vec![
+                OsString::from("--launch-development"),
+                OsString::from("--allow-unisolated-backend"),
+                OsString::from("--data-directory"),
+                OsString::from(&data_arg),
+                OsString::from("--evidence-parent"),
+                OsString::from(&data_arg),
+                OsString::from("--frontend-port"),
+                OsString::from("4123"),
+                OsString::from("--backend-port"),
+                OsString::from("4124"),
+            ];
+            argv.extend(extra.iter().map(OsString::from));
+            argv
+        };
+
+        assert!(super::LAUNCH_USAGE.contains("--hexagon-poll-ms"));
+
+        for bad in [
+            vec!["--profile", "native-chat", "--hexagon-poll-ms"],
+            vec!["--profile", "native-chat", "--hexagon-poll-ms", "501"],
+            vec!["--profile", "native-chat", "--hexagon-poll-ms", "01"],
+            vec![
+                "--profile",
+                "native-chat",
+                "--placement",
+                "cpu",
+                "--hexagon-poll-ms",
+                "10",
+            ],
+            vec![
+                "--profile",
+                "native-chat",
+                "--placement",
+                "vulkan",
+                "--hexagon-poll-ms",
+                "10",
+            ],
+            vec!["--hexagon-poll-ms", "10"],
+        ] {
+            assert_eq!(
+                LaunchConfig::parse(args_with(&bad)).err(),
+                Some(LaunchError::Arguments)
+            );
+        }
+
+        // Pinned 0.1.48 rejects `--hexagon-poll-ms` with NativeRuntime at parse time.
+        assert_eq!(
+            LaunchConfig::parse(args_with(&[
+                "--profile",
+                "native-chat",
+                "--native-engine",
+                "--hexagon-poll-ms",
+                "250",
+            ]))
+            .err(),
+            Some(LaunchError::NativeRuntime)
+        );
+
+        let mut cfg =
+            LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;
+        cfg.hexagon_poll_ms = Some(250);
+        assert_eq!(
+            cfg.validate_selection_with_flags(true, false),
+            Err(LaunchError::NativeRuntime)
+        );
+        cfg.validate_selection_with_flags(true, true)?;
+
+        let plan = bonsai25_pq2_plan_for(&data, &key)?;
+        let pipe_args = cfg.native_arguments(&plan, None);
+        assert!(has_flag_pair(
+            &pipe_args,
+            "--hexagon-poll-ms",
+            std::ffi::OsStr::new("250")
         ));
         Ok(())
     }

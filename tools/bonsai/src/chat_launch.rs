@@ -160,6 +160,12 @@ struct Request {
         skip_serializing_if = "Option::is_none"
     )]
     placement: Option<Placement>,
+    #[serde(
+        default,
+        deserialize_with = "requested_hexagon_poll_ms",
+        skip_serializing_if = "Option::is_none"
+    )]
+    hexagon_poll_ms: Option<u32>,
     #[serde(default)]
     graphics_backend: Option<GraphicsBackend>,
     #[serde(default = "default_frontend_port")]
@@ -269,6 +275,20 @@ where
     } else {
         Err(serde::de::Error::custom(
             "DraftMax must be between 1 and 8.",
+        ))
+    }
+}
+
+fn requested_hexagon_poll_ms<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let ms = u32::deserialize(deserializer)?;
+    if bonsai_cpu_policy::chat_startup::valid_hexagon_poll_ms(ms) {
+        Ok(Some(ms))
+    } else {
+        Err(serde::de::Error::custom(
+            "HexagonPollMs must be between 0 and 500.",
         ))
     }
 }
@@ -416,6 +436,11 @@ impl Request {
                     "NariqVariant cannot be combined with Vulkan or Composite placement.".into(),
                 );
             }
+        }
+        if self.hexagon_poll_ms.is_some()
+            && matches!(self.placement, Some(Placement::Cpu | Placement::Vulkan))
+        {
+            return Err("HexagonPollMs requires auto or composite placement.".into());
         }
         let vulkan = self.placement == Some(Placement::Vulkan);
         if vulkan {
@@ -1199,6 +1224,10 @@ fn legacy_arguments(prepared: &PreparedChat) -> crate::Result<Vec<String>> {
             prepared.draft_max.map(|value| value.to_string()),
         ),
         ("--placement", prepared.placement.clone()),
+        (
+            "--hexagon-poll-ms",
+            prepared.hexagon_poll_ms.map(|value| value.to_string()),
+        ),
     ] {
         if let Some(value) = value {
             argument(&mut arguments, name, value);
@@ -1311,6 +1340,7 @@ fn prepared_configuration(
             draft_max: request.draft_max,
             cpu_family: request.cpu_family.map(|value| value.as_str().into()),
             placement: request.placement.map(|value| value.as_str().into()),
+            hexagon_poll_ms: request.hexagon_poll_ms,
             canary: request.canary_key_file.clone().map(|key_file| Speech {
                 port: request.canary_port,
                 key_file,

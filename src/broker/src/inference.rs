@@ -232,6 +232,18 @@ pub(super) fn supports_residual_steering_v2() -> bool {
         .is_some_and(|release| version_supports_residual_steering_v2(&release.version))
 }
 
+pub(super) fn version_supports_hexagon_poll_ms_cli(version: &str) -> bool {
+    version_at_least(version, (0, 1, 49))
+}
+
+/// Reports whether the compiled pinned `prism-inference` runtime (`>= 0.1.49`) accepts
+/// `--hexagon-poll-ms` child flags.
+pub(super) fn supports_hexagon_poll_ms_cli() -> bool {
+    pinned_release()
+        .ok()
+        .is_some_and(|release| version_supports_hexagon_poll_ms_cli(&release.version))
+}
+
 pub(super) fn parse_cpu_prefill_tokens(value: Option<&std::ffi::OsStr>) -> Result<u8, LaunchError> {
     parse_enum(value, &[("8", 8), ("16", 16), ("32", 32), ("64", 64)])
 }
@@ -607,5 +619,14 @@ mod tests {
         assert!(version_supports_residual_steering_v2("0.2.0"));
         assert!(version_supports_residual_steering_v2("1.0.0"));
         assert!(!supports_residual_steering_v2());
+    }
+
+    #[test]
+    fn hexagon_poll_ms_cli_support_gates_at_v0_1_49() {
+        assert!(!version_supports_hexagon_poll_ms_cli("0.1.48"));
+        assert!(!version_supports_hexagon_poll_ms_cli("0.1.49-rc1"));
+        assert!(version_supports_hexagon_poll_ms_cli("0.1.49"));
+        assert!(version_supports_hexagon_poll_ms_cli("0.2.0"));
+        assert!(!supports_hexagon_poll_ms_cli());
     }
 }

@@ -48,6 +48,33 @@ pub const RSQ4_FULL_STATE_LIMIT_BYTES: u64 =
 pub const CONTEXT_PAGE_TOKENS: usize = 256;
 /// Number of tokens sealed into each immutable copy-on-write KV cache page.
 pub const KV_COW_PAGE_TOKENS: usize = 64;
+
+/// Rounds a request's `(prompt_len + max_tokens)` up to whole [`KV_COW_PAGE_TOKENS`] pages,
+/// clamped to `context_limit`.
+#[must_use]
+pub const fn kv_request_reserve_tokens(
+    prompt_len: usize,
+    max_tokens: usize,
+    context_limit: usize,
+) -> usize {
+    if context_limit == 0 {
+        return 0;
+    }
+    let requested = prompt_len.saturating_add(max_tokens);
+    let clamped = if requested > context_limit {
+        context_limit
+    } else {
+        requested
+    };
+    let rounded = clamped
+        .div_ceil(KV_COW_PAGE_TOKENS)
+        .saturating_mul(KV_COW_PAGE_TOKENS);
+    if rounded > context_limit {
+        context_limit
+    } else {
+        rounded
+    }
+}
 /// Resident PQ2 projection bytes offloaded to Hexagon NPU (`blk.0..=26`, 168 projections)
 /// eligible for host CPU weight deduplication when CPU tiled prefill is disabled.
 pub const HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES: u64 = 2_888_663_040;
@@ -1993,5 +2020,16 @@ mod tests {
             assert_eq!(shape.weights_and_fixed_runtime_bytes, expected_fixed);
         }
         Ok(())
+    }
+
+    #[test]
+    fn kv_request_reserve_tokens_aligns_to_cow_pages_and_clamps() {
+        assert_eq!(kv_request_reserve_tokens(0, 0, 0), 0);
+        assert_eq!(kv_request_reserve_tokens(0, 0, 512), 0);
+        assert_eq!(kv_request_reserve_tokens(1, 0, 512), KV_COW_PAGE_TOKENS);
+        assert_eq!(kv_request_reserve_tokens(64, 0, 512), 64);
+        assert_eq!(kv_request_reserve_tokens(65, 10, 512), 128);
+        assert_eq!(kv_request_reserve_tokens(400, 200, 500), 500);
+        assert_eq!(kv_request_reserve_tokens(usize::MAX, 16, 4096), 4096);
     }
 }
