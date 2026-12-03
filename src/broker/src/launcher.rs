@@ -7168,18 +7168,15 @@ mod tests {
             );
         }
 
-        // Pinned 0.1.48 rejects `--hexagon-poll-ms` with NativeRuntime at parse time.
-        assert_eq!(
-            LaunchConfig::parse(args_with(&[
-                "--profile",
-                "native-chat",
-                "--native-engine",
-                "--hexagon-poll-ms",
-                "250",
-            ]))
-            .err(),
-            Some(LaunchError::NativeRuntime)
-        );
+        // Pinned 0.1.49+ accepts `--hexagon-poll-ms` on native-chat at parse time.
+        let parsed_poll = LaunchConfig::parse(args_with(&[
+            "--profile",
+            "native-chat",
+            "--native-engine",
+            "--hexagon-poll-ms",
+            "250",
+        ]))?;
+        assert_eq!(parsed_poll.hexagon_poll_ms, Some(250));
 
         let mut cfg =
             LaunchConfig::parse(args_with(&["--profile", "native-chat", "--native-engine"]))?;

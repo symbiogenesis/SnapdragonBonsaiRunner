@@ -618,7 +618,7 @@ mod tests {
         assert!(version_supports_residual_steering_v2("0.1.49"));
         assert!(version_supports_residual_steering_v2("0.2.0"));
         assert!(version_supports_residual_steering_v2("1.0.0"));
-        assert!(!supports_residual_steering_v2());
+        assert!(supports_residual_steering_v2());
     }
 
     #[test]
@@ -627,6 +627,6 @@ mod tests {
         assert!(!version_supports_hexagon_poll_ms_cli("0.1.49-rc1"));
         assert!(version_supports_hexagon_poll_ms_cli("0.1.49"));
         assert!(version_supports_hexagon_poll_ms_cli("0.2.0"));
-        assert!(!supports_hexagon_poll_ms_cli());
+        assert!(supports_hexagon_poll_ms_cli());
     }
 }
