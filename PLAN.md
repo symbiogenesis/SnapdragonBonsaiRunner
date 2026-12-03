@@ -583,6 +583,11 @@ commands and evidence required to close them.
   Compare `#30`–`#34` and `#36` against single-token decode on X1/X2 before
   default enablement. Retain `SpeculativeStats` proposed/verified/accepted
   histograms, `replay_steps` and `VerificationLimits` stop/cap truncation.
+  Compare Prism's leading-draw short circuit against the prior verifier on
+  matched source and sampling inputs. Verify that a leading mismatch or Stop
+  skips an unused tile when the target logits are ready, with exact RNG and
+  committed state. Cover both carried recurrent state and pending correction
+  anchors, and reconcile target evaluation counts with executed work.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.

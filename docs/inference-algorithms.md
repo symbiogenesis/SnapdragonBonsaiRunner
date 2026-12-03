@@ -252,7 +252,7 @@ Each selected FP16 or rotated-cache profile retains its own arithmetic and state
 identity; this does not make quantized caches equivalent to FP16. Triangular GDN
 and installed external projection executors reject this CPU selection.
 
-The local `Runtime::generate_sampled_speculative_until` consumer draws once from
+The `Runtime::generate_sampled_speculative_until` consumer draws once from
 the caller's actual target sampler at each output position. Deterministic suffix
 proposals are point masses: a matching target draw accepts the proposal; a
 different draw already samples the conditional residual. This preserves the
@@ -266,10 +266,20 @@ Swift's temperature 1, top-20 and top-p 0.95 sampler. It separately charges
 verification logits and an additional complete-prefix checkpoint beside the
 request rollback. Existing phase-timing capture rejects this selection because
 its counters cannot describe speculative work. Greedy APIs and the
-standalone `verify_stochastic_step` remain separate. This local candidate is not
-in Runner's runtime bundle; Runner still requires speculation to be disabled.
-Source integration establishes no serving speedup, actual-model parity or
-sampler qualification.
+standalone `verify_stochastic_step` remain separate. Runner's pinned 0.1.48 runtime
+supports the explicit CPU suffix profile. The desktop serving profile keeps
+speculation disabled pending exact-state and matched-power benefit checks.
+
+The subsequent Prism source candidate samples the first target distribution
+before preparing a tile when its logits are ready. A leading mismatch uses
+that draw for the correction, and a leading Stop ends the request. Both skip
+the proposed tile. The folded path carries a pending correction into the next
+tile when possible and flushes retained recurrent state at request completion.
+When an unevaluated correction supplies the first distribution, the tile still
+produces those logits. The first draw counts as one inspected draft position.
+Target evaluations count actual forward work, including corrections that run
+outside a tile. Complete-request speed and state parity remain qualification
+items in [PLAN.md](../PLAN.md#runtime-and-correctness).
 
 A weight-amortizing verifier needs layerwise token-tiled target projections,
 causal attention and convolution, and target logits at every candidate position.
