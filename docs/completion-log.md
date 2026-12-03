@@ -5,6 +5,15 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Native tools integration tests use the compiled runtime probe so the bounded readers resolve in all-target checks.
+- Speech request intake rejects a final socket read completed after its absolute deadline.
+- Audio setup help owns window shortcuts and Escape from its first frame.
+- Editing a queued native chat draft restores its original Unicode text and whitespace.
+- Failed legacy update receipt writes release their exclusive handle before temporary-file cleanup.
+- Update startup and apply handoffs reject positional records and duplicate fields.
+- Pinned downloads confirm end-of-body framing before completing a resumable partial.
+- Historical file scorers reject duplicate evidence and review fields even with matching byte pins.
+- Public adapter reconstruction rejects nested data and evidence directories in either direction.
 - Model-free runtime probes enforce final output bounds and recheck caller and deadline admission around capture after Job teardown.
 - Broker frontend failures retain pipe transport ownership through the worker stop attempt.
 - Fresh pinned HTTPS downloads reject unsolicited partial responses before writing payload bytes.

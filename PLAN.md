@@ -90,7 +90,8 @@ commands and evidence required to close them.
 - [ ] Complete owning-lane compiler/analyzer and focused regression acceptance
   for centralized UI bounded reads, atomic settings publication and transcript
   insertion and popup shortcut ownership; speech synthesis object-only intake;
-  complete-event UTF-8 validation, HTTP/MIME whitespace, Unicode mandatory speech
+  complete-event UTF-8 validation, HTTP/MIME whitespace, rejection of final
+  speech request bytes after the intake deadline, Unicode mandatory speech
   breaks, pinned ASR ASCII/decode paths and lossless startup-cache identities;
   native chat's test-only console attachment and captured Unicode speech/SSE,
   editor and Find test summaries;
@@ -100,7 +101,8 @@ commands and evidence required to close them.
   diagnostics, PE probing, release/Hexagon validation, target-family evidence
   and startup admission, component-aware ASR Visual Studio discovery with
   side-by-side installations and missing-component guidance, and Qwen-only
-  reference-snapshot selection;
+  reference-snapshot selection and the feature-gated native runtime-probe test
+  handoff to the compiled library;
   native startup exit/descendant fixtures, transcript reflow/selection/anchors,
   cancellable HTTPS raw reads with CONNECT tunnel passthrough and independent
   direct `memchr` transport scans.
@@ -138,7 +140,8 @@ commands and evidence required to close them.
   In owning Foundation and clean-device checks, verify packaged GUI launch,
   developer-console command access and mixed-version startup receipt fallback.
   Confirm typed model/speech startup parity, malformed-receipt rejection and
-  updater Stop, queued approval and cleanup gating.
+  updater Stop, queued approval and cleanup gating. Verify rejection of ambiguous
+  startup and apply handoffs and cleanup after a failed legacy receipt write.
   Include the shared deadline through verified cache hits, hashing, recovery,
   publication and cleanup; the follow-up local check stopped before compilation.
   Qualify portable replacement's shared copy/hash/publication deadline and
@@ -151,7 +154,8 @@ commands and evidence required to close them.
   proxies, CI baseline lookup with Windows system trust, patched-client address
   fallback, HTTPS-only credential-free redirects, interrupted and ignored-Range
   transfers, rejection of unsolicited partial responses on fresh downloads,
-  strict length/range bounds, cancellation and aggregate deadlines through
+  strict length/range bounds, final chunk framing before completing a resumable
+  partial, cancellation and aggregate deadlines through
   actual provisioning and updates. Qualify prompt stalled-body
   cancellation and worker joining with real Schannel and proxy connections;
   cached owner isolation coverage does not qualify these paths. Local checks
@@ -220,6 +224,7 @@ commands and evidence required to close them.
   Delete, Undo and Redo. Complete manual Narrator, IME and bidirectional review.
   Complete final-source native UI analysis and named ergonomics, appearance,
   profile, reader-size, Settings, deletion, context/Thinking and iteration controls.
+  Verify first-frame shortcut and Escape ownership in audio setup help.
   Use [optional capture recipes](docs/validation.md#focused-local-checks) as needed.
 - [ ] Qualify shared error selection, full-message Copy error, details/startup
   dialogs and Retry with simultaneous setup/model/speech/audio/update failures,
@@ -245,7 +250,8 @@ commands and evidence required to close them.
   replay. Cover stalled uploads and terminal framing, broker
   exit during prefill, acknowledged reset after stalled client delivery, and
   full allowed SSE prefixes before size rejection. Verify retained draft reasoning,
-  queue ownership while browsing, and branch bindings across rolling count and
+  queue ownership while browsing, verbatim restoration when editing a queued
+  draft, and branch bindings across rolling count and
   byte limits. Reopen large encrypted workspaces, legacy snapshots, backup-only
   saves and preserved checkpoints. Exercise tampered chunks, interrupted writes,
   large interrupted multimodal turns, background snapshot encoding and
@@ -494,8 +500,9 @@ commands and evidence required to close them.
   and rejection of changed inputs. Qualify the scorers' exact parsed-byte digest
   binding and BOM-bearing admission with the original packet, including independent
   pins for Swift/Orca and PTQ1 evidence and human reviews and the runtime-promotion
-  manifest. Include rejection of positional promotion provenance and BOM-only
-  completed-gate reports. Preserve the current-source X1/X2 comparison and its
+  manifest. Include rejection of duplicate fields in pinned evidence and reviews,
+  positional promotion provenance and BOM-only completed-gate reports.
+  Preserve the current-source X1/X2 comparison and its
   independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
@@ -1067,7 +1074,8 @@ Qualify DaisyRose-27B with Ternary Bonsai 2.5 27B.
   and replay retained comparisons with the schema-2 scalar auditor. Qualify the
   compiled tolerance, sealed producer toolchain and independent pins for exact
   report and toolchain bytes, then independently replay a complete real packet.
-  Cover duplicate and unknown fields in the replay request.
+  Cover duplicate and unknown fields in the replay request and reject overlapping
+  reconstruction data and evidence directories.
   Authenticate any selected GDN writer's own source inputs under
   [authoring intake](docs/adapter-authoring-intake.md).
 - [ ] **P2 — Qualify Bonsai 2.5 PTQ1 numerical execution.** Bind explicit
