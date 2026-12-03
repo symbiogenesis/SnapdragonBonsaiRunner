@@ -594,6 +594,9 @@ commands and evidence required to close them.
   prompt tile at short tails, exact tile boundaries and reused prompts.
   Attribute replay savings to decode and the fused prompt pass to first-token
   latency on matched-power X1/X2 complete requests.
+  Qualify request-local suffix index updates at long occupied contexts, across
+  edited prompts, rollback and serial bursts. Compare proposals, emitted tokens,
+  sampler state and complete graph state with full-prefix synchronization.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
@@ -1409,6 +1412,10 @@ backend's existing acceptance sequence govern when to run them.
 
 ## CPU kernels
 
+- [ ] Qualify direct NEON scale loads in the 1-, 4-, 8- and 16-row PQ2 decode
+  kernels. Verify native ARM64 release linking, bitwise parity with the existing
+  fallback, malformed scales, odd-aligned rows and exact tails. Compare matched
+  CPU-only X1/X2 requests before claiming decode throughput improvement.
 - [ ] Run the [CPU worker wait comparison](docs/cpu-kernels.md#cpu-worker-wait-comparison)
   with prebuilt matched X1/X2 arms, quiet and under representative speech/UI
   contention. Run Prism's supervised row-pool regression in hosted native
