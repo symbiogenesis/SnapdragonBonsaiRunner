@@ -323,7 +323,7 @@ impl RequestPolicy {
     /// readiness verification. Client requests cannot change this selection.
     ///
     /// # Errors
-    /// Rejects invalid credentials, ports or contexts outside Swift metadata.
+    /// Rejects invalid credentials, ports or contexts outside model metadata.
     pub fn with_context_tokens(
         port: u16,
         key: &str,

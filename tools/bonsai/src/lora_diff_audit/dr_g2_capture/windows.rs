@@ -11,7 +11,7 @@ use std::{
 use bonsai_artifacts::{ArtifactError, VerifiedFile};
 use bonsai_cpu_policy::{
     DAISYROSE_SCRATCH_HEADROOM_BYTES, DEFAULT_IMAGE_MAX_TOKENS, MMPROJ_RESERVE_BYTES,
-    SwiftMmprojArtifact,
+    MmprojArtifact,
     context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES},
 };
 use bonsai_windows_process::{OwnedProcess, available_memory_bytes};
@@ -250,7 +250,7 @@ fn verify_model(
 fn verify_projector(
     config: &DrG2CaptureConfig,
     mut checkpoint: impl FnMut() -> crate::Result<()>,
-) -> crate::Result<Option<(SwiftMmprojArtifact, VerifiedFile)>> {
+) -> crate::Result<Option<(MmprojArtifact, VerifiedFile)>> {
     let Some(path) = &config.mmproj_path else {
         return Ok(None);
     };

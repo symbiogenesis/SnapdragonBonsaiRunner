@@ -37,7 +37,7 @@ use crate::{ProcessSpec, SandboxNetwork, SandboxPolicy, invalid, validate_path};
 // https://learn.microsoft.com/windows/win32/api/processmodel/ne-processmodel-process_security_environment_flags
 const TERMINATE_ON_CLOSE: u32 = 0x1;
 
-// The pinned Swift runtime contains 63 files before the model, backend key and
+// The pinned Prism runtime contains 63 files before the model, backend key and
 // optional adapter are added. Keep a finite policy budget large enough for that
 // complete verified bundle; every grant still names one validated existing file.
 const MAX_READONLY_GRANTS: usize = 128;
@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_runtime_grant_budget_admits_swift_bundle_and_rejects_overflow() -> io::Result<()> {
+    fn verified_runtime_grant_budget_admits_bonsai_bundle_and_rejects_overflow() -> io::Result<()> {
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(io::Error::other)?

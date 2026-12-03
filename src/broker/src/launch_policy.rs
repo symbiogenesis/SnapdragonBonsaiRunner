@@ -86,7 +86,7 @@ pub fn validate_environment(names: impl IntoIterator<Item = OsString>) -> Result
     Ok(())
 }
 
-/// Verified stackable multi-rank DaisyRose `LoRA` artifact selected for a native Swift launch.
+/// Verified stackable multi-rank DaisyRose `LoRA` artifact selected for a native Bonsai launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaisyRoseLoraPlan {
     /// Verified external filesystem path to the adapter GGUF.
@@ -108,7 +108,7 @@ impl DaisyRoseLoraPlan {
     }
 }
 
-/// Verified Orca residual output-projection direction selected for a native Swift launch.
+/// Verified Orca residual output-projection direction selected for a native Bonsai launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResidualProjectionPlan {
     /// Verified external filesystem path to the direction binary (`20_480` bytes).
@@ -146,7 +146,7 @@ pub struct LaunchPlan {
     /// Whole-model path verified before launch.
     pub model_path: PathBuf,
     /// Optional verified vision projector identity for a multimodal launch.
-    pub mmproj: Option<bonsai_cpu_policy::SwiftMmprojArtifact>,
+    pub mmproj: Option<bonsai_cpu_policy::MmprojArtifact>,
     /// Optional verified stackable DaisyRose multi-rank adapter plan.
     pub daisyrose_lora: Option<DaisyRoseLoraPlan>,
     /// Optional verified Orca residual output-projection direction plan (no memory reserve delta).
@@ -234,7 +234,7 @@ impl LaunchPlan {
     #[cfg(windows)]
     pub(crate) fn apply_context_plan(
         &mut self,
-        context: bonsai_cpu_policy::context::SwiftContextPlan,
+        context: bonsai_cpu_policy::context::BonsaiContextPlan,
     ) {
         self.context_tokens = context.context_tokens;
         self.memory_limit_bytes = context.memory_limit_bytes;
@@ -246,7 +246,7 @@ impl LaunchPlan {
     #[cfg(windows)]
     pub(crate) fn apply_calibrated_context_plan(
         &mut self,
-        calibrated: &bonsai_cpu_policy::context::SwiftCalibratedPlan,
+        calibrated: &bonsai_cpu_policy::context::BonsaiCalibratedPlan,
     ) {
         self.apply_context_plan(calibrated.context_plan);
         self.working_set_limit_bytes = calibrated.working_set_limit_bytes;
@@ -256,7 +256,7 @@ impl LaunchPlan {
     #[cfg(windows)]
     pub(crate) fn enable_vision_projector(
         &mut self,
-        mmproj: bonsai_cpu_policy::SwiftMmprojArtifact,
+        mmproj: bonsai_cpu_policy::MmprojArtifact,
     ) -> Result<(), PolicyError> {
         if self.mmproj.is_some() {
             return Err(PolicyError::Configuration);
@@ -319,7 +319,7 @@ impl LaunchPlan {
             data,
             backend_port,
             key_file,
-            bonsai_cpu_policy::context::SwiftWeightPacking::from_nariq(variant),
+            bonsai_cpu_policy::context::BonsaiWeightPacking::from_nariq(variant),
             || bonsai_cpu_policy::nariq_model_artifact(data, variant).map(|artifact| artifact.path),
         )
     }
@@ -341,7 +341,7 @@ impl LaunchPlan {
             data,
             backend_port,
             key_file,
-            bonsai_cpu_policy::context::SwiftWeightPacking::from_bonsai25(variant),
+            bonsai_cpu_policy::context::BonsaiWeightPacking::from_bonsai25(variant),
             || {
                 bonsai_cpu_policy::bonsai25_model_artifact(data, variant)
                     .map(|artifact| artifact.path)
@@ -353,7 +353,7 @@ impl LaunchPlan {
         data: &Path,
         backend_port: u16,
         key_file: &Path,
-        packing: bonsai_cpu_policy::context::SwiftWeightPacking,
+        packing: bonsai_cpu_policy::context::BonsaiWeightPacking,
         resolve_model_path: impl FnOnce() -> Result<PathBuf, String>,
     ) -> Result<Self, PolicyError> {
         validate_environment(std::env::vars_os().map(|(name, _)| name))?;

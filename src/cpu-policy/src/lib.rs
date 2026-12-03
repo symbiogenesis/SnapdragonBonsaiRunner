@@ -19,7 +19,7 @@ pub mod hardware;
 /// Pure power-observation formatting and endpoint comparison; never queries or changes settings.
 pub mod power;
 
-/// Conservative memory-aware context sizing for owned interactive Swift launches.
+/// Conservative memory-aware context sizing for owned interactive Bonsai launches.
 pub mod context;
 
 /// Private prepared chat configuration shared by the native application and launcher.
@@ -866,7 +866,7 @@ pub(crate) fn unexpanded_variable(path: &str) -> bool {
 
 /// Pinned Bonsai 2.5 vision projector identity and shared cache path.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SwiftMmprojArtifact {
+pub struct MmprojArtifact {
     /// Lexical target path in the shared projector cache.
     pub path: PathBuf,
     /// Pinned exact byte length.

@@ -10,7 +10,7 @@ pub(super) fn calibrated_server_memory_bytes(
     config: &DrG2CaptureConfig,
 ) -> crate::Result<(u64, Option<u64>)> {
     use bonsai_cpu_policy::context::{
-        KV_COW_PAGE_TOKENS, RECURRENT_BYTES, SwiftWeightPacking, swift_tiled_prefill_scratch_bytes,
+        KV_COW_PAGE_TOKENS, RECURRENT_BYTES, BonsaiWeightPacking, bonsai_tiled_prefill_scratch_bytes,
     };
 
     let profile = config.base_model.unwrap_or_default();
@@ -19,10 +19,10 @@ pub(super) fn calibrated_server_memory_bytes(
         .unwrap_or(DEFAULT_CALIBRATED_CONTEXT_TOKENS);
     let kv_format = parse_kv_cache_format(config.kv_cache.as_deref().unwrap_or(DEFAULT_KV_CACHE))?;
     let packing = match profile.nariq_variant() {
-        Some(variant) => SwiftWeightPacking::from_nariq(variant),
+        Some(variant) => BonsaiWeightPacking::from_nariq(variant),
         None => match profile.bonsai25_variant() {
-            Some(variant) => SwiftWeightPacking::from_bonsai25(variant),
-            None => SwiftWeightPacking::Pq2_0,
+            Some(variant) => BonsaiWeightPacking::from_bonsai25(variant),
+            None => BonsaiWeightPacking::Pq2_0,
         },
     };
     let fixed_bytes = packing.calibrated_fixed_runtime_bytes();
@@ -46,7 +46,7 @@ pub(super) fn calibrated_server_memory_bytes(
         .ok_or("Calibrated CoW KV calculation overflowed.")?;
     let prefill_scratch = match config.cpu_prefill_tokens {
         Some(tokens) => Some(
-            swift_tiled_prefill_scratch_bytes(usize::from(tokens), context_tokens, kv_format)
+            bonsai_tiled_prefill_scratch_bytes(usize::from(tokens), context_tokens, kv_format)
                 .ok_or("Failed to compute CPU tiled prefill scratch bytes.")?,
         ),
         None => None,

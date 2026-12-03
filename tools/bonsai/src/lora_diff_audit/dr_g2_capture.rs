@@ -374,14 +374,14 @@ fn prompt_timing_entry(
 
 fn parse_kv_cache_format(
     name: &str,
-) -> crate::Result<bonsai_cpu_policy::context::SwiftKvCacheFormat> {
-    use bonsai_cpu_policy::context::SwiftKvCacheFormat;
+) -> crate::Result<bonsai_cpu_policy::context::BonsaiKvCacheFormat> {
+    use bonsai_cpu_policy::context::BonsaiKvCacheFormat;
     match name {
-        "f16" => Ok(SwiftKvCacheFormat::F16),
-        "rsq4" => Ok(SwiftKvCacheFormat::Rsq4),
-        "rsq4k3v" => Ok(SwiftKvCacheFormat::Rsq4K3v),
-        "rsq4vf" => Ok(SwiftKvCacheFormat::Rotated4FittedValues),
-        "rsq4kvf" => Ok(SwiftKvCacheFormat::Rotated4FittedKv),
+        "f16" => Ok(BonsaiKvCacheFormat::F16),
+        "rsq4" => Ok(BonsaiKvCacheFormat::Rsq4),
+        "rsq4k3v" => Ok(BonsaiKvCacheFormat::Rsq4K3v),
+        "rsq4vf" => Ok(BonsaiKvCacheFormat::Rotated4FittedValues),
+        "rsq4kvf" => Ok(BonsaiKvCacheFormat::Rotated4FittedKv),
         _ => Err(format!(
             "captureConfig.kvCache must be one of f16, rsq4, rsq4vf, rsq4kvf, or rsq4k3v (got '{name}')."
         )),
@@ -798,7 +798,7 @@ struct ResolvedCaptureContract {
 
 fn capture_projector_artifact(
     path: &Path,
-) -> crate::Result<bonsai_cpu_policy::SwiftMmprojArtifact> {
+) -> crate::Result<bonsai_cpu_policy::MmprojArtifact> {
     let parent = path
         .parent()
         .ok_or("Capture projector path has no parent.")?;

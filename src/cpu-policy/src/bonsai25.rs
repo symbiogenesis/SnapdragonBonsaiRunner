@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SwiftMmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest};
+use crate::{MmprojArtifact, hex, require, unexpanded_variable, validate_chunk_manifest};
 
 /// Embedded compiled lock document for `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`.
 pub const BONSAI_2_5_LOCK: &str = include_str!("../../../config/bonsai-2-5-27b.lock.json");
@@ -133,11 +133,11 @@ impl Bonsai25MemorySnapshot {
     #[must_use]
     pub fn prefers_ptq1(
         self,
-        profile: crate::context::SwiftContextProfile,
-        mut pq2_options: crate::context::SwiftCalibratedOptions,
+        profile: crate::context::BonsaiContextProfile,
+        mut pq2_options: crate::context::BonsaiCalibratedOptions,
     ) -> bool {
-        pq2_options.weight_packing = crate::context::SwiftWeightPacking::Bonsai25Pq2;
-        if crate::context::SwiftContextPlan::for_calibrated_execution(
+        pq2_options.weight_packing = crate::context::BonsaiWeightPacking::Bonsai25Pq2;
+        if crate::context::BonsaiContextPlan::for_calibrated_execution(
             u64::MAX / 2,
             profile,
             pq2_options,
@@ -149,7 +149,7 @@ impl Bonsai25MemorySnapshot {
         if self.total_physical_bytes <= BONSAI25_PTQ1_AUTO_TOTAL_PHYSICAL_MAX_BYTES {
             return true;
         }
-        crate::context::SwiftContextPlan::for_calibrated_execution(
+        crate::context::BonsaiContextPlan::for_calibrated_execution(
             self.available_physical_bytes,
             profile,
             pq2_options,
@@ -171,8 +171,8 @@ pub struct Bonsai25CachedVariants {
 #[must_use]
 pub fn is_super_memory_constrained_for_pq2(
     memory: Bonsai25MemorySnapshot,
-    profile: crate::context::SwiftContextProfile,
-    pq2_options: crate::context::SwiftCalibratedOptions,
+    profile: crate::context::BonsaiContextProfile,
+    pq2_options: crate::context::BonsaiCalibratedOptions,
 ) -> bool {
     memory.prefers_ptq1(profile, pq2_options)
 }
@@ -187,8 +187,8 @@ pub fn is_super_memory_constrained_for_pq2(
 pub fn select_default_bonsai25_variant(
     memory: Option<Bonsai25MemorySnapshot>,
     cached: Bonsai25CachedVariants,
-    profile: crate::context::SwiftContextProfile,
-    pq2_options: crate::context::SwiftCalibratedOptions,
+    profile: crate::context::BonsaiContextProfile,
+    pq2_options: crate::context::BonsaiCalibratedOptions,
 ) -> Bonsai25Variant {
     match (cached.pq2_present, cached.ptq1_present) {
         (true, false) => Bonsai25Variant::Pq2,
@@ -353,14 +353,14 @@ fn validate_data_directory(data: &Path) -> Result<(), String> {
 ///
 /// # Errors
 /// Rejects invalid data directories or inconsistent compiled projector metadata.
-pub fn bonsai25_mmproj_artifact(data: &Path) -> Result<SwiftMmprojArtifact, String> {
+pub fn bonsai25_mmproj_artifact(data: &Path) -> Result<MmprojArtifact, String> {
     bonsai25_mmproj_artifact_from_lock(data, BONSAI_2_5_LOCK)
 }
 
 pub(super) fn bonsai25_mmproj_artifact_from_lock(
     data: &Path,
     lock_json: &str,
-) -> Result<SwiftMmprojArtifact, String> {
+) -> Result<MmprojArtifact, String> {
     validate_data_directory(data)?;
     let parsed = validated_lock(lock_json)?;
     let entry = parsed.mmproj;
@@ -372,7 +372,7 @@ pub(super) fn bonsai25_mmproj_artifact_from_lock(
         .join("mmproj")
         .join("6ed5e12bf84b7a63069882c91dd9e9218647d17b")
         .join("Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf");
-    Ok(SwiftMmprojArtifact {
+    Ok(MmprojArtifact {
         path,
         bytes: entry.bytes,
         sha256: entry.sha256,
@@ -636,36 +636,36 @@ mod tests {
     #[test]
     fn automatic_selection_respects_memory_and_cached_variants() -> Result<(), String> {
         use crate::context::{
-            SwiftCalibratedOptions, SwiftCalibratedReuse, SwiftContextPlan, SwiftContextProfile,
-            SwiftWeightPacking,
+            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextPlan, BonsaiContextProfile,
+            BonsaiWeightPacking,
         };
 
         const GIB: u64 = 1024 * 1024 * 1024;
-        let options = SwiftCalibratedOptions {
-            weight_packing: SwiftWeightPacking::Bonsai25Pq2,
+        let options = BonsaiCalibratedOptions {
+            weight_packing: BonsaiWeightPacking::Bonsai25Pq2,
             request_vision: true,
             prefill_tokens: Some(16),
             chunkwise_gdn_wy_f32: true,
             speculation_tokens: None,
-            prompt_reuse: SwiftCalibratedReuse::PromptEndAndLatest {
+            prompt_reuse: BonsaiCalibratedReuse::PromptEndAndLatest {
                 checkpoints: 1,
                 checkpoint_bytes: None,
             },
         };
-        let profile = SwiftContextProfile::NativeRsq4Full;
-        let min_probe_options = SwiftCalibratedOptions {
+        let profile = BonsaiContextProfile::NativeRsq4Full;
+        let min_probe_options = BonsaiCalibratedOptions {
             request_vision: false,
             ..options
         };
         let min_pq2_threshold = {
             let mut probe = 15 * GIB;
-            while SwiftContextPlan::for_calibrated_execution(probe, profile, min_probe_options)
+            while BonsaiContextPlan::for_calibrated_execution(probe, profile, min_probe_options)
                 .is_ok()
             {
                 probe -= 64 * 1024 * 1024;
             }
             probe += 1;
-            while SwiftContextPlan::for_calibrated_execution(probe, profile, min_probe_options)
+            while BonsaiContextPlan::for_calibrated_execution(probe, profile, min_probe_options)
                 .is_err()
             {
                 probe += 1;
@@ -673,7 +673,7 @@ mod tests {
             probe
         };
         assert!(
-            SwiftContextPlan::for_calibrated_execution(
+            BonsaiContextPlan::for_calibrated_execution(
                 min_pq2_threshold - 1,
                 profile,
                 min_probe_options,
@@ -681,7 +681,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            SwiftContextPlan::for_calibrated_execution(
+            BonsaiContextPlan::for_calibrated_execution(
                 min_pq2_threshold,
                 profile,
                 min_probe_options,
@@ -836,7 +836,7 @@ mod tests {
         );
         assert!(!is_super_memory_constrained_for_pq2(
             constrained_snapshot,
-            SwiftContextProfile::PublisherF16,
+            BonsaiContextProfile::PublisherF16,
             options,
         ));
         Ok(())

@@ -83,7 +83,7 @@ impl Drop for Watchdog {
 
 #[expect(
     clippy::exit,
-    reason = "This library runs only inside an independently Job-owned speech companion; blocking native inference cannot otherwise be cancelled safely. Exit closes only this companion and never the UI or Swift owner."
+    reason = "This library runs only inside an independently Job-owned speech companion; blocking native inference cannot otherwise be cancelled safely. Exit closes only this companion and never the UI or Bonsai owner."
 )]
 fn abort_companion() -> ! {
     std::process::exit(70)

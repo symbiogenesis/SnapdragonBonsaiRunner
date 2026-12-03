@@ -28,7 +28,7 @@ const MAX_PAIRED_LOSS_CAP: i32 = 1;
 const RUBRIC_FLOOR: u8 = 3;
 const RUBRIC_CEILING: u8 = 4;
 const MAX_CATEGORY_MEAN_PAIRED_LOSS: f64 = 0.25;
-const SWIFT_VOCAB_SIZE: u32 = 248_320;
+const BONSAI_VOCAB_SIZE: u32 = 248_320;
 const MAX_PROMPTS: usize = 64;
 const MAX_FORWARD_TOKENS: usize = 16;
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
@@ -2055,9 +2055,9 @@ fn validate_execute_paths_and_prompts(
                 prompt.prompt_id
             ));
         }
-        if prompt.token_ids.iter().any(|&tok| tok >= SWIFT_VOCAB_SIZE) {
+        if prompt.token_ids.iter().any(|&tok| tok >= BONSAI_VOCAB_SIZE) {
             return Err(format!(
-                "Prompt '{}' contains out-of-range token ID (>= {SWIFT_VOCAB_SIZE}).",
+                "Prompt '{}' contains out-of-range token ID (>= {BONSAI_VOCAB_SIZE}).",
                 prompt.prompt_id
             ));
         }

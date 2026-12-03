@@ -1,12 +1,12 @@
-//! Pure Swift context sizing from a prelaunch available-physical-memory snapshot.
+//! Pure Bonsai context sizing from a prelaunch available-physical-memory snapshot.
 //!
 //! This is conservative admission arithmetic, not measured peak memory. Callers
 //! recheck the resulting requirement immediately before starting the owned Job.
 
-/// Swift's verified training context; available memory may select less.
+/// Bonsai's verified training context; available memory may select less.
 pub const MODEL_CONTEXT_TOKENS: usize = 262_144;
-/// Swift vocabulary entry count used for speculative verification logits bounds.
-pub const SWIFT_VOCAB_SIZE: usize = 248_320;
+/// Bonsai vocabulary entry count used for speculative verification logits bounds.
+pub const BONSAI_VOCAB_SIZE: usize = 248_320;
 /// Minimum selected-profile state/checkpoint reservation (`1 GiB`).
 pub const STATE_MEMORY_FLOOR_BYTES: u64 = 1024 * 1024 * 1024;
 /// Physical RAM retained for Windows and other applications.
@@ -14,12 +14,12 @@ pub const HOST_RESERVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Selection-only slack for startup allocations between observation and child admission.
 /// The final admission check still requires the Job allowance plus the 4 GiB host reserve.
 pub const STARTUP_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
-/// Existing Swift allowance excluding its reference 8K FP16 KV payload.
+/// Baseline Bonsai 2 allowance excluding its reference 8K FP16 KV payload.
 ///
 /// This retains 11 GiB for weights, recurrence, adapters, runtime and headroom;
 /// it is conservative source accounting, not a measured peak.
 pub const FIXED_RUNTIME_BYTES: u64 = 11 * 1024 * 1024 * 1024;
-/// FP16 attention KV payload per token across Swift's 16 attention layers.
+/// FP16 attention KV payload per token across Bonsai's 16 attention layers.
 pub const KV_BYTES_PER_TOKEN: u64 = 65_536;
 /// Maximum publisher score rows: the fixed 64-token microbatch and 24 heads.
 pub const MAX_CONTEXT_SCORE_ROWS: u64 = 64 * 24;
@@ -28,17 +28,17 @@ pub const MAX_CONTEXT_SCORE_ROWS: u64 = 64 * 24;
 pub const CONTEXT_BYTES_PER_TOKEN: u64 = 2 * KV_BYTES_PER_TOKEN + MAX_CONTEXT_SCORE_ROWS * 4 + 128;
 /// One graph's KV, sequential native attention scores and token/page metadata.
 pub const STATE_BYTES_PER_TOKEN: u64 = KV_BYTES_PER_TOKEN + 24 * 4 + 128;
-/// K4/V4 records, including their four-byte scales, across Swift's attention layers.
+/// K4/V4 records, including their four-byte scales, across Bonsai's attention layers.
 pub const RSQ4_KV_BYTES_PER_TOKEN: u64 = 16_896;
-/// `Rotated4FittedValues` K/V records, including block scales, across Swift's attention layers.
+/// `Rotated4FittedValues` K/V records, including block scales, across Bonsai's attention layers.
 pub const ROTATED4_FITTED_VALUES_KV_BYTES_PER_TOKEN: u64 = 16_896;
 /// `Rotated4FittedKv` (`rsq4kvf`) K/V records, using identical 132-byte layout with version-3 co-optimized K & V scales.
 pub const ROTATED4_FITTED_KV_BYTES_PER_TOKEN: u64 = 16_896;
-/// K4/V3 records, including their four-byte scales, across Swift's attention layers.
+/// K4/V3 records, including their four-byte scales, across Bonsai's attention layers.
 pub const RSQ4K3V_KV_BYTES_PER_TOKEN: u64 = 14_848;
 /// The runtime's reviewed total graph-state allocation ceiling.
 pub const STATE_LIMIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-/// Swift's F32 recurrent/convolution state independent of attention context.
+/// Bonsai's F32 recurrent/convolution state independent of attention context.
 pub const RECURRENT_BYTES: u64 = 156_893_184;
 /// Geometry-derived state/checkpoint ceiling for the reviewed full-context K4/V4 profile.
 /// Requires a separately reviewed runtime; ordinary K4/V4 retains its 4 GiB cap.
@@ -80,10 +80,10 @@ pub const fn kv_request_reserve_tokens(
 pub const HEXAGON_RESIDENT_PQ2_HOST_DEDUP_BYTES: u64 = 2_888_663_040;
 /// Maximum reusable multi-branch recurrent checkpoint slots admitted per session.
 pub const MAX_REUSABLE_BRANCH_CHECKPOINTS: u8 = 8;
-/// Swift's largest projection activation/output width (FFN intermediate width).
-pub const SWIFT_MAX_LAYER_WIDTH: usize = 17_408;
+/// Bonsai's largest projection activation/output width (FFN intermediate width).
+pub const BONSAI_MAX_LAYER_WIDTH: usize = 17_408;
 /// Bounded task-slice and error-descriptor reserve for parallel tiled prefill (up to 64-token tiles).
-pub const SWIFT_ROW_TASK_SCRATCH_BYTES: u64 = 32 * 1024;
+pub const BONSAI_ROW_TASK_SCRATCH_BYTES: u64 = 32 * 1024;
 /// Preserve room for the largest reply, template margin and a positive prompt.
 pub const MIN_CONTEXT_TOKENS: usize =
     (4_096_usize + 64).div_ceil(CONTEXT_PAGE_TOKENS) * CONTEXT_PAGE_TOKENS;
@@ -94,25 +94,25 @@ const fn valid_prefill_tile_tokens(tokens: usize) -> bool {
 
 fn tile_scratch_fixed_and_per_ctx(
     tokens: usize,
-    kv_format: SwiftKvCacheFormat,
+    kv_format: BonsaiKvCacheFormat,
 ) -> Option<(u64, u64)> {
     if !valid_prefill_tile_tokens(tokens) {
         return None;
     }
     let t = u64::try_from(tokens).ok()?;
     let score_heads = match kv_format {
-        SwiftKvCacheFormat::F16 => 6_u64,
-        SwiftKvCacheFormat::Rsq4
-        | SwiftKvCacheFormat::Rsq4K3v
-        | SwiftKvCacheFormat::Rotated4FittedValues
-        | SwiftKvCacheFormat::Rotated4FittedKv => 1_u64,
+        BonsaiKvCacheFormat::F16 => 6_u64,
+        BonsaiKvCacheFormat::Rsq4
+        | BonsaiKvCacheFormat::Rsq4K3v
+        | BonsaiKvCacheFormat::Rotated4FittedValues
+        | BonsaiKvCacheFormat::Rotated4FittedKv => 1_u64,
     };
-    let row_bytes = t.checked_mul(u64::try_from(SWIFT_MAX_LAYER_WIDTH).ok()?.checked_mul(80)?)?;
+    let row_bytes = t.checked_mul(u64::try_from(BONSAI_MAX_LAYER_WIDTH).ok()?.checked_mul(80)?)?;
     let meta_bytes = t.checked_mul(2_048)?;
     let fixed = row_bytes
         .checked_add(meta_bytes)?
         .checked_add(64 * 1024)?
-        .checked_add(SWIFT_ROW_TASK_SCRATCH_BYTES)?;
+        .checked_add(BONSAI_ROW_TASK_SCRATCH_BYTES)?;
     let per_ctx = t.checked_mul(score_heads * 4)?;
     Some((fixed, per_ctx))
 }
@@ -124,10 +124,10 @@ fn tile_scratch_fixed_and_per_ctx(
 /// Returns `None` for unsupported tile sizes (`!(8|16|32|64)`), `context_tokens == 0`,
 /// or `u64` arithmetic overflow.
 #[must_use]
-pub fn swift_tiled_prefill_scratch_bytes(
+pub fn bonsai_tiled_prefill_scratch_bytes(
     tokens: usize,
     context_tokens: usize,
-    kv_format: SwiftKvCacheFormat,
+    kv_format: BonsaiKvCacheFormat,
 ) -> Option<u64> {
     if context_tokens == 0 {
         return None;
@@ -141,9 +141,9 @@ pub fn swift_tiled_prefill_scratch_bytes(
 /// Conservative selected-profile state/checkpoint budget (`bytes`) for
 /// `context_tokens` and `kv_format`, matching Prism's `selected_state_budget`.
 #[must_use]
-pub fn swift_selected_state_budget_bytes(
+pub fn bonsai_selected_state_budget_bytes(
     context_tokens: usize,
-    kv_format: SwiftKvCacheFormat,
+    kv_format: BonsaiKvCacheFormat,
 ) -> Option<u64> {
     if context_tokens == 0 {
         return None;
@@ -160,24 +160,24 @@ pub fn swift_selected_state_budget_bytes(
 /// `Qwen35::tiled_verification_scratch_bytes` for an explicit `8`, `16`, `32`, or `64`-token
 /// CPU tiled prefill configuration.
 #[must_use]
-pub fn swift_tiled_verification_scratch_bytes(prefill_tokens: usize) -> Option<u64> {
+pub fn bonsai_tiled_verification_scratch_bytes(prefill_tokens: usize) -> Option<u64> {
     if !valid_prefill_tile_tokens(prefill_tokens) {
         return None;
     }
     let rows = u64::try_from(prefill_tokens.min(8)).ok()?;
-    let vocab = u64::try_from(SWIFT_VOCAB_SIZE).ok()?;
+    let vocab = u64::try_from(BONSAI_VOCAB_SIZE).ok()?;
     let row_vecs = rows.checked_mul(24)?;
     rows.checked_mul(vocab)?
         .checked_mul(4)?
         .checked_add(row_vecs)
 }
 
-/// Immutable cache and execution layout used to admit one Swift model lifetime.
+/// Immutable cache and execution layout used to admit one Bonsai model lifetime.
 ///
 /// Native profiles require a separately reviewed, source-bound runtime release.
 /// The publisher retains its original FP16 cache and microbatch score allowance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwiftContextProfile {
+pub enum BonsaiContextProfile {
     /// Publisher FP16 cache with 64-token microbatch attention scratch.
     PublisherF16,
     /// Native FP16 cache with sequential attention scratch.
@@ -190,7 +190,7 @@ pub enum SwiftContextProfile {
     NativeRsq4K3v,
 }
 
-impl SwiftContextProfile {
+impl BonsaiContextProfile {
     /// Attention payload per token, including packed record scales.
     #[must_use]
     pub const fn kv_bytes_per_token(self) -> u64 {
@@ -231,7 +231,7 @@ impl SwiftContextProfile {
 
 /// Concrete attention KV representation selected for an execution shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwiftKvCacheFormat {
+pub enum BonsaiKvCacheFormat {
     /// Unpacked FP16 attention KV records (`65_536` bytes/token).
     F16,
     /// Native K4/V4 block-quantized KV records (`16_896` bytes/token).
@@ -244,7 +244,7 @@ pub enum SwiftKvCacheFormat {
     Rotated4FittedKv,
 }
 
-impl SwiftKvCacheFormat {
+impl BonsaiKvCacheFormat {
     /// Attention KV payload per token, including per-block scales.
     #[must_use]
     pub const fn kv_bytes_per_token(self) -> u64 {
@@ -259,11 +259,11 @@ impl SwiftKvCacheFormat {
 
     /// Map an admission profile to its base attention KV representation.
     #[must_use]
-    pub const fn from_profile(profile: SwiftContextProfile) -> Self {
+    pub const fn from_profile(profile: BonsaiContextProfile) -> Self {
         match profile {
-            SwiftContextProfile::PublisherF16 | SwiftContextProfile::NativeF16 => Self::F16,
-            SwiftContextProfile::NativeRsq4 | SwiftContextProfile::NativeRsq4Full => Self::Rsq4,
-            SwiftContextProfile::NativeRsq4K3v => Self::Rsq4K3v,
+            BonsaiContextProfile::PublisherF16 | BonsaiContextProfile::NativeF16 => Self::F16,
+            BonsaiContextProfile::NativeRsq4 | BonsaiContextProfile::NativeRsq4Full => Self::Rsq4,
+            BonsaiContextProfile::NativeRsq4K3v => Self::Rsq4K3v,
         }
     }
 
@@ -280,7 +280,7 @@ impl SwiftKvCacheFormat {
 
 /// Model weight packing representation used to calibrate host weight footprint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwiftWeightPacking {
+pub enum BonsaiWeightPacking {
     /// Pinned source PQ2.0 mixed-precision packing (`7_206_168_928` bytes).
     Pq2_0,
     /// Derived repacked PTQ1.0 weights (`5_946_648_928` bytes; `1_259_520_000` bytes smaller).
@@ -297,7 +297,7 @@ pub enum SwiftWeightPacking {
     Bonsai25Ptq1,
 }
 
-impl SwiftWeightPacking {
+impl BonsaiWeightPacking {
     /// Converts a selected opt-in [`crate::NariqVariant`] into its host packing policy.
     #[must_use]
     pub const fn from_nariq(variant: crate::NariqVariant) -> Self {
@@ -352,11 +352,11 @@ impl SwiftWeightPacking {
 }
 
 /// Explicit worst-case runtime, checkpoint, scratch, and accelerator shape for
-/// Swift admission accounting.
+/// Bonsai admission accounting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SwiftExecutionShape {
+pub struct BonsaiExecutionShape {
     /// Attention KV format charged per token per live KV copy.
-    pub kv_format: SwiftKvCacheFormat,
+    pub kv_format: BonsaiKvCacheFormat,
     /// Model weights and fixed runtime allowance charged inside the Job commit limit.
     pub weights_and_fixed_runtime_bytes: u64,
     /// OS-evictable read-only `MapViewOfFile` weight section bytes credited against
@@ -392,20 +392,20 @@ pub struct SwiftExecutionShape {
     pub allocator_fragmentation_margin_bytes: u64,
 }
 
-impl SwiftExecutionShape {
-    /// Conservative execution shape matching an existing [`SwiftContextProfile`],
+impl BonsaiExecutionShape {
+    /// Conservative execution shape matching an existing [`BonsaiContextProfile`],
     /// explicitly accounting for active, rollback, and reuse recurrent copies.
     #[must_use]
-    pub const fn for_profile(profile: SwiftContextProfile) -> Self {
+    pub const fn for_profile(profile: BonsaiContextProfile) -> Self {
         let score_rows_per_token = match profile {
-            SwiftContextProfile::PublisherF16 => MAX_CONTEXT_SCORE_ROWS,
-            SwiftContextProfile::NativeF16
-            | SwiftContextProfile::NativeRsq4
-            | SwiftContextProfile::NativeRsq4Full
-            | SwiftContextProfile::NativeRsq4K3v => 24,
+            BonsaiContextProfile::PublisherF16 => MAX_CONTEXT_SCORE_ROWS,
+            BonsaiContextProfile::NativeF16
+            | BonsaiContextProfile::NativeRsq4
+            | BonsaiContextProfile::NativeRsq4Full
+            | BonsaiContextProfile::NativeRsq4K3v => 24,
         };
         Self {
-            kv_format: SwiftKvCacheFormat::from_profile(profile),
+            kv_format: BonsaiKvCacheFormat::from_profile(profile),
             weights_and_fixed_runtime_bytes: FIXED_RUNTIME_BYTES,
             evictable_mapped_weight_bytes: 0,
             active_recurrent_copies: 1,
@@ -428,14 +428,14 @@ impl SwiftExecutionShape {
     /// Calibrate [`Self::weights_and_fixed_runtime_bytes`] for `packing` relative
     /// to [`FIXED_RUNTIME_BYTES`].
     #[must_use]
-    pub const fn with_weight_packing_calibrated(mut self, packing: SwiftWeightPacking) -> Self {
+    pub const fn with_weight_packing_calibrated(mut self, packing: BonsaiWeightPacking) -> Self {
         self.weights_and_fixed_runtime_bytes = packing.calibrated_fixed_runtime_bytes();
         self
     }
 
     /// Credit `mapped_weight_bytes` of OS-evictable read-only `MapViewOfFile` weight
     /// section pages out of private Windows Job commit while keeping
-    /// [`SwiftMemoryBreakdown::total_footprint_bytes`] honest for physical RAM admission.
+    /// [`BonsaiMemoryBreakdown::total_footprint_bytes`] honest for physical RAM admission.
     ///
     /// Returns `None` if `mapped_weight_bytes > self.weights_and_fixed_runtime_bytes`.
     #[must_use]
@@ -553,7 +553,7 @@ impl SwiftExecutionShape {
         context_tokens: usize,
     ) -> Option<Self> {
         self.tile_prefill_scratch_bytes =
-            swift_tiled_prefill_scratch_bytes(tokens, context_tokens, self.kv_format)?;
+            bonsai_tiled_prefill_scratch_bytes(tokens, context_tokens, self.kv_format)?;
         Some(self)
     }
 
@@ -588,14 +588,14 @@ impl SwiftExecutionShape {
 
     /// Itemize all worst-case memory categories for `context_tokens`.
     #[must_use]
-    pub fn breakdown(&self, context_tokens: usize) -> Option<SwiftMemoryBreakdown> {
+    pub fn breakdown(&self, context_tokens: usize) -> Option<BonsaiMemoryBreakdown> {
         let tokens = u64::try_from(context_tokens).ok()?;
         let per_token = self.kv_bytes_per_token_total()?;
         let live_kv_bytes = tokens.checked_mul(per_token)?;
         let physical_cow_kv_bytes = self.physical_cow_kv_bytes(context_tokens)?;
         let recurrent_checkpoint_bytes = self.recurrent_checkpoint_bytes()?;
         let execution_scratch_bytes = self.execution_scratch_bytes()?;
-        Some(SwiftMemoryBreakdown {
+        Some(BonsaiMemoryBreakdown {
             weights_and_fixed_runtime_bytes: self.weights_and_fixed_runtime_bytes,
             evictable_mapped_weight_bytes: self.evictable_mapped_weight_bytes,
             recurrent_checkpoint_bytes,
@@ -612,7 +612,7 @@ impl SwiftExecutionShape {
 /// Itemized worst-case execution memory ledger across CPU Job commit and
 /// unified-memory accelerator reservations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SwiftMemoryBreakdown {
+pub struct BonsaiMemoryBreakdown {
     /// Model weights and fixed runtime allowance (`a`).
     pub weights_and_fixed_runtime_bytes: u64,
     /// OS-evictable read-only `MapViewOfFile` weight section bytes credited against
@@ -634,7 +634,7 @@ pub struct SwiftMemoryBreakdown {
     pub allocator_fragmentation_margin_bytes: u64,
 }
 
-impl SwiftMemoryBreakdown {
+impl BonsaiMemoryBreakdown {
     /// Host private memory subject to the Windows Job commit ceiling after
     /// crediting `evictable_mapped_bytes` of OS-evictable read-only `MapViewOfFile`
     /// weight section pages.
@@ -697,7 +697,7 @@ impl SwiftMemoryBreakdown {
 
 /// A context and its complete conservative Job/admission requirements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SwiftContextPlan {
+pub struct BonsaiContextPlan {
     /// Fixed prompt, response and template reservation budget for one model lifetime.
     pub context_tokens: usize,
     /// Complete owned-Job memory ceiling including fixed runtime headroom.
@@ -706,7 +706,7 @@ pub struct SwiftContextPlan {
     pub required_available_bytes: u64,
 }
 
-impl SwiftContextPlan {
+impl BonsaiContextPlan {
     /// Select the largest page-aligned context fitting physical RAM and graph state.
     ///
     /// This compatibility entry point preserves publisher FP16/microbatch sizing.
@@ -717,7 +717,7 @@ impl SwiftContextPlan {
     /// Returns a value-free error when the minimum usable context cannot fit or
     /// checked arithmetic cannot represent the selected complete allocation.
     pub fn for_available_memory(available_bytes: u64) -> Result<Self, String> {
-        Self::for_profile(available_bytes, SwiftContextProfile::PublisherF16)
+        Self::for_profile(available_bytes, BonsaiContextProfile::PublisherF16)
     }
 
     /// Select the largest page-aligned context for an explicit cache/execution layout.
@@ -728,7 +728,7 @@ impl SwiftContextPlan {
     ///
     /// # Errors
     /// Rejects insufficient memory or an unrepresentable complete allocation.
-    pub fn for_profile(available_bytes: u64, profile: SwiftContextProfile) -> Result<Self, String> {
+    pub fn for_profile(available_bytes: u64, profile: BonsaiContextProfile) -> Result<Self, String> {
         let process_bytes = profile.context_bytes_per_token();
         let context_tokens = admit_context_tokens(
             available_bytes,
@@ -755,11 +755,11 @@ impl SwiftContextPlan {
     }
 
     /// Select the largest page-aligned context admitted by both the base
-    /// `profile` curve and an explicit [`SwiftExecutionShape`] memory ledger.
+    /// `profile` curve and an explicit [`BonsaiExecutionShape`] memory ledger.
     ///
     /// Guarantees `context_tokens` never exceeds [`Self::for_profile`] under
     /// the same `available_bytes`, sizes `memory_limit_bytes` strictly from
-    /// [`SwiftMemoryBreakdown::job_commit_bytes`], and charges both Job commit
+    /// [`BonsaiMemoryBreakdown::job_commit_bytes`], and charges both Job commit
     /// and external accelerator allocations against `available_bytes`.
     ///
     /// # Errors
@@ -767,9 +767,9 @@ impl SwiftContextPlan {
     /// overflow while assembling the breakdown.
     pub fn for_execution_shape(
         available_bytes: u64,
-        profile: SwiftContextProfile,
-        shape: &SwiftExecutionShape,
-    ) -> Result<(Self, SwiftMemoryBreakdown), String> {
+        profile: BonsaiContextProfile,
+        shape: &BonsaiExecutionShape,
+    ) -> Result<(Self, BonsaiMemoryBreakdown), String> {
         let baseline = Self::for_profile(available_bytes, profile)?;
         let zero_context = shape.breakdown(0).ok_or_else(insufficient)?;
         let fixed_physical = zero_context
@@ -798,9 +798,9 @@ impl SwiftContextPlan {
     }
 
     /// Select the largest page-aligned context admitted under copy-on-write `KV`
-    /// accounting for an explicit [`SwiftExecutionShape`].
+    /// accounting for an explicit [`BonsaiExecutionShape`].
     ///
-    /// Charges [`SwiftExecutionShape::physical_cow_kv_bytes`] (`1` shared copy plus
+    /// Charges [`BonsaiExecutionShape::physical_cow_kv_bytes`] (`1` shared copy plus
     /// `<= 64`-token unsealed tail per extra live KV copy) alongside recurrent,
     /// scratch, fragmentation, weight, and accelerator footprints while still
     /// enforcing [`HOST_RESERVE_BYTES`], [`STARTUP_RESERVE_BYTES`], and
@@ -811,8 +811,8 @@ impl SwiftContextPlan {
     /// memory, or arithmetic overflow.
     pub fn for_append_only_cow_shape(
         available_bytes: u64,
-        profile: SwiftContextProfile,
-        shape: &SwiftExecutionShape,
+        profile: BonsaiContextProfile,
+        shape: &BonsaiExecutionShape,
     ) -> Result<Self, String> {
         if shape.live_kv_copies == 0 {
             return Err(insufficient());
@@ -871,14 +871,14 @@ impl SwiftContextPlan {
     /// Derive a context plan for `profile`, reserving [`crate::MMPROJ_RESERVE_BYTES`]
     /// when `request_vision` is true and fitting within `available_bytes`.
     ///
-    /// If `available_bytes` admits text-only Swift but cannot accommodate the vision
+    /// If `available_bytes` admits text-only Bonsai but cannot accommodate the vision
     /// projector reserve, this cleanly falls back to `(text_only_plan, false)`.
     ///
     /// # Errors
-    /// Returns an error if even text-only Swift cannot fit within `available_bytes`.
+    /// Returns an error if even text-only Bonsai cannot fit within `available_bytes`.
     pub fn for_profile_with_vision(
         available_bytes: u64,
-        profile: SwiftContextProfile,
+        profile: BonsaiContextProfile,
         request_vision: bool,
     ) -> Result<(Self, bool), String> {
         let (plan, vision, _) =
@@ -899,16 +899,16 @@ impl SwiftContextPlan {
     /// insufficient memory, or overflow.
     pub fn for_profile_with_prefill(
         available_bytes: u64,
-        profile: SwiftContextProfile,
+        profile: BonsaiContextProfile,
         prefill_tokens: Option<usize>,
     ) -> Result<(Self, Option<usize>), String> {
         let Some(tile_tokens) = prefill_tokens else {
             return Ok((Self::for_profile(available_bytes, profile)?, None));
         };
-        if profile == SwiftContextProfile::PublisherF16 {
+        if profile == BonsaiContextProfile::PublisherF16 {
             return Err(insufficient());
         }
-        let kv_format = SwiftKvCacheFormat::from_profile(profile);
+        let kv_format = BonsaiKvCacheFormat::from_profile(profile);
         let (fixed_tile, score_per_ctx_token) =
             tile_scratch_fixed_and_per_ctx(tile_tokens, kv_format).ok_or_else(insufficient)?;
         let fixed_bytes = FIXED_RUNTIME_BYTES
@@ -925,7 +925,7 @@ impl SwiftContextPlan {
             total_per_token,
             MODEL_CONTEXT_TOKENS,
         )?;
-        let scratch_u64 = swift_tiled_prefill_scratch_bytes(tile_tokens, context_tokens, kv_format)
+        let scratch_u64 = bonsai_tiled_prefill_scratch_bytes(tile_tokens, context_tokens, kv_format)
             .ok_or_else(insufficient)?;
         let context_bytes = u64::try_from(context_tokens)
             .ok()
@@ -962,7 +962,7 @@ impl SwiftContextPlan {
     /// or when `prefill_tokens` selects an invalid tile count or non-native profile.
     pub fn for_profile_with_options(
         available_bytes: u64,
-        profile: SwiftContextProfile,
+        profile: BonsaiContextProfile,
         request_vision: bool,
         prefill_tokens: Option<usize>,
     ) -> Result<(Self, bool, Option<usize>), String> {
@@ -981,13 +981,13 @@ impl SwiftContextPlan {
     /// text-only execution but cannot admit the vision projector reserve.
     ///
     /// # Errors
-    /// Returns an error if even text-only Swift cannot fit within `available_bytes`.
+    /// Returns an error if even text-only Bonsai cannot fit within `available_bytes`.
     pub fn for_execution_shape_with_vision(
         available_bytes: u64,
-        profile: SwiftContextProfile,
-        shape: &SwiftExecutionShape,
+        profile: BonsaiContextProfile,
+        shape: &BonsaiExecutionShape,
         request_vision: bool,
-    ) -> Result<(Self, SwiftMemoryBreakdown, bool), String> {
+    ) -> Result<(Self, BonsaiMemoryBreakdown, bool), String> {
         let (plan, vision, breakdown) = with_optional_vision(
             available_bytes,
             request_vision,
@@ -1006,7 +1006,7 @@ impl SwiftContextPlan {
 
 /// Sparse prompt-reuse checkpoint selection for calibrated CoW admission.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SwiftCalibratedReuse {
+pub enum BonsaiCalibratedReuse {
     /// No prompt-reuse checkpoints retained beyond live and rollback state.
     #[default]
     Disabled,
@@ -1028,9 +1028,9 @@ pub enum SwiftCalibratedReuse {
 
 /// Session execution shape inputs for calibrated CoW context planning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SwiftCalibratedOptions {
+pub struct BonsaiCalibratedOptions {
     /// Weight packing representation calibrating host fixed bytes and mapped credit.
-    pub weight_packing: SwiftWeightPacking,
+    pub weight_packing: BonsaiWeightPacking,
     /// Whether verified multimodal vision (`mmproj`) should be admitted if RAM allows.
     pub request_vision: bool,
     /// Optional CPU tiled prefill token batch (`8`, `16`, `32`, or release-gated `64`).
@@ -1040,7 +1040,7 @@ pub struct SwiftCalibratedOptions {
     /// Optional suffix speculative draft token cap (`1..=8`; incompatible with vision and WY GDN).
     pub speculation_tokens: Option<u8>,
     /// Prompt-reuse checkpoint mode and sparse slot budget.
-    pub prompt_reuse: SwiftCalibratedReuse,
+    pub prompt_reuse: BonsaiCalibratedReuse,
 }
 
 /// Conservative memory reserve for an active stackable multi-rank `LoRA` adapter.
@@ -1107,11 +1107,11 @@ impl MultiRankAdapterBudget {
     }
 }
 
-/// Calibrated representation- and CoW-aware Swift admission result.
+/// Calibrated representation- and CoW-aware Bonsai admission result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SwiftCalibratedPlan {
+pub struct BonsaiCalibratedPlan {
     /// Selected context, private Windows Job commit ceiling, and physical admission threshold.
-    pub context_plan: SwiftContextPlan,
+    pub context_plan: BonsaiContextPlan,
     /// Physical CoW process working-set ceiling (`physical_cow [+ MMPROJ_RESERVE_BYTES]`).
     pub working_set_limit_bytes: usize,
     /// Whether multimodal vision projector headroom was admitted.
@@ -1123,15 +1123,15 @@ pub struct SwiftCalibratedPlan {
 }
 
 fn validate_calibrated_reuse(
-    reuse: SwiftCalibratedReuse,
+    reuse: BonsaiCalibratedReuse,
 ) -> Result<(u64, u64, Option<usize>), String> {
     let (checkpoints, checkpoint_bytes, extra_slot) = match reuse {
-        SwiftCalibratedReuse::Disabled => return Ok((0, 0, None)),
-        SwiftCalibratedReuse::Latest {
+        BonsaiCalibratedReuse::Disabled => return Ok((0, 0, None)),
+        BonsaiCalibratedReuse::Latest {
             checkpoints,
             checkpoint_bytes,
         } => (checkpoints, checkpoint_bytes, 0_u64),
-        SwiftCalibratedReuse::PromptEndAndLatest {
+        BonsaiCalibratedReuse::PromptEndAndLatest {
             checkpoints,
             checkpoint_bytes,
         } => (checkpoints, checkpoint_bytes, 1_u64),
@@ -1151,15 +1151,15 @@ fn validate_calibrated_reuse(
 )]
 fn eval_calibrated_cow_at(
     available_bytes: u64,
-    profile: SwiftContextProfile,
-    options: SwiftCalibratedOptions,
+    profile: BonsaiContextProfile,
+    options: BonsaiCalibratedOptions,
     context_tokens: usize,
     reuse_slots: u64,
     min_checkpoint_slots: u64,
     explicit_checkpoint_bytes: Option<usize>,
     include_mmproj: bool,
-) -> Option<SwiftCalibratedPlan> {
-    let kv_format = SwiftKvCacheFormat::from_profile(profile);
+) -> Option<BonsaiCalibratedPlan> {
+    let kv_format = BonsaiKvCacheFormat::from_profile(profile);
     let ctx = u64::try_from(context_tokens).ok()?;
     let state_bytes = ctx
         .checked_mul(profile.state_bytes_per_token())?
@@ -1168,7 +1168,7 @@ fn eval_calibrated_cow_at(
         return None;
     }
 
-    let state_budget = swift_selected_state_budget_bytes(context_tokens, kv_format)?;
+    let state_budget = bonsai_selected_state_budget_bytes(context_tokens, kv_format)?;
     if let Some(explicit) = explicit_checkpoint_bytes {
         let explicit_u64 = u64::try_from(explicit).ok()?;
         let min_state_charge = min_checkpoint_slots.checked_mul(state_budget)?;
@@ -1199,7 +1199,7 @@ fn eval_calibrated_cow_at(
         )?;
 
     let prefill_scratch_u64 = match options.prefill_tokens {
-        Some(tokens) => Some(swift_tiled_prefill_scratch_bytes(
+        Some(tokens) => Some(bonsai_tiled_prefill_scratch_bytes(
             tokens,
             context_tokens,
             kv_format,
@@ -1208,7 +1208,7 @@ fn eval_calibrated_cow_at(
     };
     let verify_scratch_u64 = if options.speculation_tokens.is_some() {
         let prefill = options.prefill_tokens?;
-        Some(swift_tiled_verification_scratch_bytes(prefill)?)
+        Some(bonsai_tiled_verification_scratch_bytes(prefill)?)
     } else {
         None
     };
@@ -1247,8 +1247,8 @@ fn eval_calibrated_cow_at(
         None => None,
     };
 
-    Some(SwiftCalibratedPlan {
-        context_plan: SwiftContextPlan {
+    Some(BonsaiCalibratedPlan {
+        context_plan: BonsaiContextPlan {
             context_tokens,
             memory_limit_bytes: usize::try_from(private_job_commit).ok()?,
             required_available_bytes,
@@ -1261,7 +1261,7 @@ fn eval_calibrated_cow_at(
 }
 
 /// Input parameters and constructor for calibrated CoW context planning.
-impl SwiftContextPlan {
+impl BonsaiContextPlan {
     /// Select the largest page-aligned context admitted under Prism's calibrated
     /// representation- and CoW-aware physical policy while crediting OS-evictable
     /// read-only mapped weight pages out of the private Windows Job commit ceiling.
@@ -1276,13 +1276,13 @@ impl SwiftContextPlan {
     /// undersized explicit checkpoint reserves, insufficient RAM, or overflow.
     pub fn for_calibrated_execution(
         available_bytes: u64,
-        profile: SwiftContextProfile,
-        options: SwiftCalibratedOptions,
-    ) -> Result<SwiftCalibratedPlan, String> {
-        if profile == SwiftContextProfile::PublisherF16 {
+        profile: BonsaiContextProfile,
+        options: BonsaiCalibratedOptions,
+    ) -> Result<BonsaiCalibratedPlan, String> {
+        if profile == BonsaiContextProfile::PublisherF16 {
             return Err(insufficient());
         }
-        let kv_format = SwiftKvCacheFormat::from_profile(profile);
+        let kv_format = BonsaiKvCacheFormat::from_profile(profile);
         if let Some(tokens) = options.prefill_tokens
             && !valid_prefill_tile_tokens(tokens)
         {
@@ -1319,7 +1319,7 @@ impl SwiftContextPlan {
             return Err(insufficient());
         }
 
-        let search = |include_mmproj: bool| -> Option<SwiftCalibratedPlan> {
+        let search = |include_mmproj: bool| -> Option<BonsaiCalibratedPlan> {
             let eval_pages = |pages: usize| {
                 eval_calibrated_cow_at(
                     available_bytes,
@@ -1362,10 +1362,10 @@ impl SwiftContextPlan {
     /// minimum calibrated execution profile, or on arithmetic overflow.
     pub fn for_calibrated_execution_with_adapter_reserve(
         available_bytes: u64,
-        profile: SwiftContextProfile,
-        options: SwiftCalibratedOptions,
+        profile: BonsaiContextProfile,
+        options: BonsaiCalibratedOptions,
         extra_adapter_bytes: u64,
-    ) -> Result<SwiftCalibratedPlan, String> {
+    ) -> Result<BonsaiCalibratedPlan, String> {
         if extra_adapter_bytes == 0 {
             return Self::for_calibrated_execution(available_bytes, profile, options);
         }
@@ -1394,7 +1394,7 @@ impl SwiftContextPlan {
 
 fn admit_context_tokens(
     available_bytes: u64,
-    profile: SwiftContextProfile,
+    profile: BonsaiContextProfile,
     fixed_bytes: u64,
     per_token: u64,
     max_tokens: usize,
@@ -1426,9 +1426,9 @@ fn admit_context_tokens(
 fn with_optional_vision<T>(
     available_bytes: u64,
     request_vision: bool,
-    mut plan_for: impl FnMut(u64) -> Result<(SwiftContextPlan, T), String>,
+    mut plan_for: impl FnMut(u64) -> Result<(BonsaiContextPlan, T), String>,
     add_mmproj_to_extra: impl FnOnce(&mut T) -> Result<(), String>,
-) -> Result<(SwiftContextPlan, bool, T), String> {
+) -> Result<(BonsaiContextPlan, bool, T), String> {
     if request_vision
         && let Some(remaining) = available_bytes.checked_sub(crate::MMPROJ_RESERVE_BYTES)
         && let Ok((mut plan, mut extra)) = plan_for(remaining)
@@ -1441,7 +1441,7 @@ fn with_optional_vision<T>(
     Ok((plan, false, extra))
 }
 
-fn apply_mmproj_reserve_to_plan(plan: &mut SwiftContextPlan) -> Result<(), String> {
+fn apply_mmproj_reserve_to_plan(plan: &mut BonsaiContextPlan) -> Result<(), String> {
     let reserve_usize = usize::try_from(crate::MMPROJ_RESERVE_BYTES).map_err(|_| insufficient())?;
     plan.memory_limit_bytes = plan
         .memory_limit_bytes
@@ -1455,7 +1455,7 @@ fn apply_mmproj_reserve_to_plan(plan: &mut SwiftContextPlan) -> Result<(), Strin
 }
 
 fn insufficient() -> String {
-    "Available memory cannot admit Swift's context and reserved runtime resources.".into()
+    "Available memory cannot admit Bonsai's context and reserved runtime resources.".into()
 }
 
 #[cfg(test)]
@@ -1470,8 +1470,8 @@ mod tests {
             + STARTUP_RESERVE_BYTES
             + FIXED_RUNTIME_BYTES
             + u64::try_from(MIN_CONTEXT_TOKENS)? * CONTEXT_BYTES_PER_TOKEN;
-        assert!(SwiftContextPlan::for_available_memory(minimum - 1).is_err());
-        let plan = SwiftContextPlan::for_available_memory(minimum)?;
+        assert!(BonsaiContextPlan::for_available_memory(minimum - 1).is_err());
+        let plan = BonsaiContextPlan::for_available_memory(minimum)?;
         assert_eq!(plan.context_tokens, MIN_CONTEXT_TOKENS);
         assert_eq!(
             plan.required_available_bytes + STARTUP_RESERVE_BYTES,
@@ -1482,7 +1482,7 @@ mod tests {
             HOST_RESERVE_BYTES
         );
         for unavailable in [0, HOST_RESERVE_BYTES, FIXED_RUNTIME_BYTES] {
-            assert!(SwiftContextPlan::for_available_memory(unavailable).is_err());
+            assert!(BonsaiContextPlan::for_available_memory(unavailable).is_err());
         }
         Ok(())
     }
@@ -1491,9 +1491,9 @@ mod tests {
     fn more_memory_selects_more_context_until_model_or_runtime_state_cap()
     -> Result<(), Box<dyn Error>> {
         let gib = 1024 * 1024 * 1024;
-        let small = SwiftContextPlan::for_available_memory(16 * gib)?;
-        let large = SwiftContextPlan::for_available_memory(18 * gib)?;
-        let unlimited = SwiftContextPlan::for_available_memory(u64::MAX)?;
+        let small = BonsaiContextPlan::for_available_memory(16 * gib)?;
+        let large = BonsaiContextPlan::for_available_memory(18 * gib)?;
+        let unlimited = BonsaiContextPlan::for_available_memory(u64::MAX)?;
         assert!(small.context_tokens < 8_192);
         assert!(large.context_tokens > small.context_tokens);
         assert_eq!(unlimited.context_tokens, 62_720);
@@ -1515,18 +1515,18 @@ mod tests {
     #[test]
     fn native_cache_profiles_select_capacity_without_spending_host_or_startup_reserves()
     -> Result<(), Box<dyn Error>> {
-        use SwiftContextProfile::{NativeF16, NativeRsq4, PublisherF16};
+        use BonsaiContextProfile::{NativeF16, NativeRsq4, PublisherF16};
         let gib = 1024 * 1024 * 1024;
         assert_eq!(PublisherF16.context_bytes_per_token(), 137_344);
         assert_eq!(NativeF16.context_bytes_per_token(), 131_296);
         assert_eq!(NativeRsq4.context_bytes_per_token(), 34_016);
         assert_eq!(NativeRsq4.state_bytes_per_token(), 17_120);
-        let publisher = SwiftContextPlan::for_profile(20 * gib, PublisherF16)?;
+        let publisher = BonsaiContextPlan::for_profile(20 * gib, PublisherF16)?;
         assert_eq!(publisher.context_tokens, 37_120);
-        assert_eq!(publisher, SwiftContextPlan::for_available_memory(20 * gib)?);
+        assert_eq!(publisher, BonsaiContextPlan::for_available_memory(20 * gib)?);
         for (available, expected) in [(18 * gib, 86_784), (20 * gib, 149_760), (24 * gib, 241_664)]
         {
-            let plan = SwiftContextPlan::for_profile(available, NativeRsq4)?;
+            let plan = BonsaiContextPlan::for_profile(available, NativeRsq4)?;
             assert_eq!(plan.context_tokens, expected);
             assert!(plan.required_available_bytes + STARTUP_RESERVE_BYTES <= available);
             assert_eq!(
@@ -1539,7 +1539,7 @@ mod tests {
             );
         }
         for (profile, ceiling) in [(NativeF16, 62_720), (NativeRsq4, 241_664)] {
-            let plan = SwiftContextPlan::for_profile(u64::MAX, profile)?;
+            let plan = BonsaiContextPlan::for_profile(u64::MAX, profile)?;
             assert_eq!(plan.context_tokens, ceiling);
             let next_page = u64::try_from(plan.context_tokens + CONTEXT_PAGE_TOKENS)?;
             assert!(
@@ -1552,14 +1552,14 @@ mod tests {
     #[test]
     fn explicit_k4v3_capacity_preserves_two_caches_reserves_and_the_model_ceiling()
     -> Result<(), Box<dyn Error>> {
-        let profile = SwiftContextProfile::NativeRsq4K3v;
+        let profile = BonsaiContextProfile::NativeRsq4K3v;
         assert_eq!(profile.kv_bytes_per_token(), 14_848);
         assert_eq!(profile.context_bytes_per_token(), 29_920);
         assert_eq!(profile.state_bytes_per_token(), 15_072);
         let gib = 1024 * 1024 * 1024;
         for (available, expected) in [(18 * gib, 98_560), (20 * gib, 170_240), (24 * gib, 262_144)]
         {
-            let plan = SwiftContextPlan::for_profile(available, profile)?;
+            let plan = BonsaiContextPlan::for_profile(available, profile)?;
             assert_eq!(plan.context_tokens, expected);
             assert!(plan.required_available_bytes + STARTUP_RESERVE_BYTES <= available);
             assert_eq!(
@@ -1583,7 +1583,7 @@ mod tests {
             }
         }
         assert_eq!(
-            SwiftContextPlan::for_profile(u64::MAX, profile)?.context_tokens,
+            BonsaiContextPlan::for_profile(u64::MAX, profile)?.context_tokens,
             MODEL_CONTEXT_TOKENS
         );
         Ok(())
@@ -1592,7 +1592,7 @@ mod tests {
     #[test]
     fn full_k4v4_candidate_reaches_model_limit_without_reducing_process_or_host_charges()
     -> Result<(), Box<dyn Error>> {
-        use SwiftContextProfile::{NativeRsq4, NativeRsq4Full};
+        use BonsaiContextProfile::{NativeRsq4, NativeRsq4Full};
         assert_eq!(RSQ4_FULL_STATE_LIMIT_BYTES, 4_644_798_464);
         assert_eq!(NativeRsq4.state_limit_bytes(), STATE_LIMIT_BYTES);
         assert_eq!(
@@ -1611,20 +1611,20 @@ mod tests {
             + STARTUP_RESERVE_BYTES
             + FIXED_RUNTIME_BYTES
             + u64::try_from(MODEL_CONTEXT_TOKENS)? * NativeRsq4Full.context_bytes_per_token();
-        let below = SwiftContextPlan::for_profile(full_budget - 1, NativeRsq4Full)?;
+        let below = BonsaiContextPlan::for_profile(full_budget - 1, NativeRsq4Full)?;
         assert_eq!(
             below.context_tokens,
             MODEL_CONTEXT_TOKENS - CONTEXT_PAGE_TOKENS
         );
         for available in [full_budget, 24 * 1024 * 1024 * 1024, u64::MAX] {
-            let full = SwiftContextPlan::for_profile(available, NativeRsq4Full)?;
+            let full = BonsaiContextPlan::for_profile(available, NativeRsq4Full)?;
             assert_eq!(full.context_tokens, MODEL_CONTEXT_TOKENS);
             assert_eq!(
                 full.required_available_bytes + STARTUP_RESERVE_BYTES,
                 full_budget
             );
             assert_eq!(
-                SwiftContextPlan::for_profile(available, NativeRsq4)?.context_tokens,
+                BonsaiContextPlan::for_profile(available, NativeRsq4)?.context_tokens,
                 241_664
             );
         }
@@ -1639,19 +1639,19 @@ mod tests {
     #[test]
     fn vision_context_planning_reserves_mmproj_or_falls_back_cleanly() -> Result<(), Box<dyn Error>>
     {
-        let profile = SwiftContextProfile::NativeRsq4;
+        let profile = BonsaiContextProfile::NativeRsq4;
         let minimum = HOST_RESERVE_BYTES
             + STARTUP_RESERVE_BYTES
             + FIXED_RUNTIME_BYTES
             + u64::try_from(MIN_CONTEXT_TOKENS)? * profile.context_bytes_per_token();
         let (fallback, vision_on_tight_ram) =
-            SwiftContextPlan::for_profile_with_vision(minimum, profile, true)?;
+            BonsaiContextPlan::for_profile_with_vision(minimum, profile, true)?;
         assert!(!vision_on_tight_ram);
-        assert_eq!(fallback, SwiftContextPlan::for_profile(minimum, profile)?);
+        assert_eq!(fallback, BonsaiContextPlan::for_profile(minimum, profile)?);
 
         let with_vision_budget = minimum + crate::MMPROJ_RESERVE_BYTES;
         let (vision_plan, vision_admitted) =
-            SwiftContextPlan::for_profile_with_vision(with_vision_budget, profile, true)?;
+            BonsaiContextPlan::for_profile_with_vision(with_vision_budget, profile, true)?;
         assert!(vision_admitted);
         assert_eq!(vision_plan.context_tokens, MIN_CONTEXT_TOKENS);
         assert_eq!(
@@ -1663,7 +1663,7 @@ mod tests {
             crate::MMPROJ_RESERVE_BYTES
         );
 
-        let shape = SwiftExecutionShape::for_profile(profile);
+        let shape = BonsaiExecutionShape::for_profile(profile);
         let shape_min_footprint = shape
             .breakdown(MIN_CONTEXT_TOKENS)
             .and_then(|breakdown| breakdown.total_footprint_bytes())
@@ -1671,9 +1671,9 @@ mod tests {
         let shape_base_budget =
             minimum.max(HOST_RESERVE_BYTES + STARTUP_RESERVE_BYTES + shape_min_footprint);
         let (shape_fallback, _) =
-            SwiftContextPlan::for_execution_shape(shape_base_budget, profile, &shape)?;
+            BonsaiContextPlan::for_execution_shape(shape_base_budget, profile, &shape)?;
         let (shape_plan, breakdown, shape_vision) =
-            SwiftContextPlan::for_execution_shape_with_vision(
+            BonsaiContextPlan::for_execution_shape_with_vision(
                 shape_base_budget + crate::MMPROJ_RESERVE_BYTES,
                 profile,
                 &shape,
@@ -1701,24 +1701,24 @@ mod tests {
     fn every_cache_profile_rejects_one_byte_below_its_minimum_launch_budget()
     -> Result<(), Box<dyn Error>> {
         for profile in [
-            SwiftContextProfile::PublisherF16,
-            SwiftContextProfile::NativeF16,
-            SwiftContextProfile::NativeRsq4,
-            SwiftContextProfile::NativeRsq4Full,
-            SwiftContextProfile::NativeRsq4K3v,
+            BonsaiContextProfile::PublisherF16,
+            BonsaiContextProfile::NativeF16,
+            BonsaiContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4Full,
+            BonsaiContextProfile::NativeRsq4K3v,
         ] {
             let minimum = HOST_RESERVE_BYTES
                 + STARTUP_RESERVE_BYTES
                 + FIXED_RUNTIME_BYTES
                 + u64::try_from(MIN_CONTEXT_TOKENS)? * profile.context_bytes_per_token();
-            assert!(SwiftContextPlan::for_profile(minimum - 1, profile).is_err());
-            let plan = SwiftContextPlan::for_profile(minimum, profile)?;
+            assert!(BonsaiContextPlan::for_profile(minimum - 1, profile).is_err());
+            let plan = BonsaiContextPlan::for_profile(minimum, profile)?;
             assert_eq!(plan.context_tokens, MIN_CONTEXT_TOKENS);
             assert_eq!(
                 plan.required_available_bytes + STARTUP_RESERVE_BYTES,
                 minimum
             );
-            assert!(SwiftContextPlan::for_profile(0, profile).is_err());
+            assert!(BonsaiContextPlan::for_profile(0, profile).is_err());
         }
         Ok(())
     }
@@ -1727,17 +1727,17 @@ mod tests {
     fn itemized_execution_shape_accounts_all_categories_and_preserves_conservative_curve()
     -> Result<(), Box<dyn Error>> {
         assert_eq!(
-            SwiftKvCacheFormat::Rotated4FittedValues.kv_bytes_per_token(),
+            BonsaiKvCacheFormat::Rotated4FittedValues.kv_bytes_per_token(),
             16_896
         );
         assert_eq!(
-            SwiftKvCacheFormat::Rotated4FittedKv.kv_bytes_per_token(),
+            BonsaiKvCacheFormat::Rotated4FittedKv.kv_bytes_per_token(),
             16_896
         );
         let gib = 1024 * 1024 * 1024;
-        let baseline = SwiftContextPlan::for_profile(20 * gib, SwiftContextProfile::NativeRsq4)?;
-        let mut shape = SwiftExecutionShape::for_profile(SwiftContextProfile::NativeRsq4);
-        shape.kv_format = SwiftKvCacheFormat::Rotated4FittedValues;
+        let baseline = BonsaiContextPlan::for_profile(20 * gib, BonsaiContextProfile::NativeRsq4)?;
+        let mut shape = BonsaiExecutionShape::for_profile(BonsaiContextProfile::NativeRsq4);
+        shape.kv_format = BonsaiKvCacheFormat::Rotated4FittedValues;
         shape.decode_scratch_bytes = 8 * 1024 * 1024;
         shape.tile_prefill_scratch_bytes = 32 * 1024 * 1024;
         shape.speculative_verify_scratch_bytes = 24 * 1024 * 1024;
@@ -1747,9 +1747,9 @@ mod tests {
         shape.accelerator_staging_bytes = 64 * 1024 * 1024;
         shape.allocator_fragmentation_margin_bytes = 48 * 1024 * 1024;
 
-        let (plan, breakdown) = SwiftContextPlan::for_execution_shape(
+        let (plan, breakdown) = BonsaiContextPlan::for_execution_shape(
             20 * gib,
-            SwiftContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4,
             &shape,
         )?;
         assert!(plan.context_tokens <= baseline.context_tokens);
@@ -1793,9 +1793,9 @@ mod tests {
         // Larger scratch or accelerator reservation never increases admitted context.
         let mut larger = shape;
         larger.accelerator_resident_arena_bytes += gib;
-        let (tighter, _) = SwiftContextPlan::for_execution_shape(
+        let (tighter, _) = BonsaiContextPlan::for_execution_shape(
             20 * gib,
-            SwiftContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4,
             &larger,
         )?;
         assert!(tighter.context_tokens <= plan.context_tokens);
@@ -1807,44 +1807,44 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let gib = 1024 * 1024 * 1024_u64;
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(8, 8_192, SwiftKvCacheFormat::Rsq4),
+            bonsai_tiled_prefill_scratch_bytes(8, 8_192, BonsaiKvCacheFormat::Rsq4),
             Some(11_517_952)
         );
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(8, 262_144, SwiftKvCacheFormat::Rsq4),
+            bonsai_tiled_prefill_scratch_bytes(8, 262_144, BonsaiKvCacheFormat::Rsq4),
             Some(19_644_416)
         );
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(16, 262_144, SwiftKvCacheFormat::Rsq4),
+            bonsai_tiled_prefill_scratch_bytes(16, 262_144, BonsaiKvCacheFormat::Rsq4),
             Some(39_190_528)
         );
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(64, 262_144, SwiftKvCacheFormat::Rsq4),
+            bonsai_tiled_prefill_scratch_bytes(64, 262_144, BonsaiKvCacheFormat::Rsq4),
             Some(156_467_200)
         );
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(16, 62_720, SwiftKvCacheFormat::F16),
+            bonsai_tiled_prefill_scratch_bytes(16, 62_720, BonsaiKvCacheFormat::F16),
             Some(46_497_792)
         );
         for invalid in [0, 1, 4, 7, 15, 128] {
             assert_eq!(
-                swift_tiled_prefill_scratch_bytes(invalid, 8_192, SwiftKvCacheFormat::F16),
+                bonsai_tiled_prefill_scratch_bytes(invalid, 8_192, BonsaiKvCacheFormat::F16),
                 None
             );
         }
         assert_eq!(
-            swift_tiled_prefill_scratch_bytes(8, 0, SwiftKvCacheFormat::F16),
+            bonsai_tiled_prefill_scratch_bytes(8, 0, BonsaiKvCacheFormat::F16),
             None
         );
 
         for profile in [
-            SwiftContextProfile::NativeF16,
-            SwiftContextProfile::NativeRsq4,
-            SwiftContextProfile::NativeRsq4Full,
-            SwiftContextProfile::NativeRsq4K3v,
+            BonsaiContextProfile::NativeF16,
+            BonsaiContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4Full,
+            BonsaiContextProfile::NativeRsq4K3v,
         ] {
             for tile in [8_usize, 16, 32] {
-                let (plan, vision, Some(scratch)) = SwiftContextPlan::for_profile_with_options(
+                let (plan, vision, Some(scratch)) = BonsaiContextPlan::for_profile_with_options(
                     24 * gib,
                     profile,
                     true,
@@ -1863,15 +1863,15 @@ mod tests {
             }
         }
         assert!(
-            SwiftContextPlan::for_profile_with_prefill(
+            BonsaiContextPlan::for_profile_with_prefill(
                 24 * gib,
-                SwiftContextProfile::PublisherF16,
+                BonsaiContextProfile::PublisherF16,
                 Some(8)
             )
             .is_err()
         );
 
-        let shape = SwiftExecutionShape::for_profile(SwiftContextProfile::NativeRsq4Full)
+        let shape = BonsaiExecutionShape::for_profile(BonsaiContextProfile::NativeRsq4Full)
             .with_tiled_prefill_tokens(8, 262_144)
             .ok_or("missing tiled prefill shape")?;
         assert_eq!(shape.tile_prefill_scratch_bytes, 19_644_416);
@@ -1898,7 +1898,7 @@ mod tests {
         assert!(MultiRankAdapterBudget::for_npu_friendly_f16(65).is_none());
         assert!(MultiRankAdapterBudget::from_verified_bytes(0).is_none());
 
-        let base_shape = SwiftExecutionShape::for_profile(SwiftContextProfile::NativeRsq4);
+        let base_shape = BonsaiExecutionShape::for_profile(BonsaiContextProfile::NativeRsq4);
         let stacked_shape = base_shape
             .with_multi_rank_adapter(budget)
             .ok_or("stacked shape")?;
@@ -1909,25 +1909,25 @@ mod tests {
         );
 
         let gib = 1024 * 1024 * 1024_u64;
-        let opts = SwiftCalibratedOptions {
-            weight_packing: SwiftWeightPacking::Pq2_0,
+        let opts = BonsaiCalibratedOptions {
+            weight_packing: BonsaiWeightPacking::Pq2_0,
             request_vision: false,
             prefill_tokens: Some(8),
             chunkwise_gdn_wy_f32: false,
             speculation_tokens: None,
-            prompt_reuse: SwiftCalibratedReuse::Disabled,
+            prompt_reuse: BonsaiCalibratedReuse::Disabled,
         };
         let extra = MultiRankAdapterBudget::from_verified_bytes(40 * 1024 * 1024)
             .and_then(MultiRankAdapterBudget::total_bytes)
             .ok_or("extra total")?;
-        let base_plan = SwiftContextPlan::for_calibrated_execution(
+        let base_plan = BonsaiContextPlan::for_calibrated_execution(
             24 * gib,
-            SwiftContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4,
             opts,
         )?;
-        let stacked_plan = SwiftContextPlan::for_calibrated_execution_with_adapter_reserve(
+        let stacked_plan = BonsaiContextPlan::for_calibrated_execution_with_adapter_reserve(
             24 * gib,
-            SwiftContextProfile::NativeRsq4,
+            BonsaiContextProfile::NativeRsq4,
             opts,
             extra,
         )?;
@@ -1981,18 +1981,18 @@ mod tests {
     fn nariq_weight_packing_calibration_accounts_for_artifact_sizes_and_headroom()
     -> Result<(), Box<dyn Error>> {
         for (variant, expected_packing) in [
-            (crate::NariqVariant::Bpw2_5, SwiftWeightPacking::NariQ2_5Bpw),
-            (crate::NariqVariant::Bpw3_0, SwiftWeightPacking::NariQ3_0Bpw),
-            (crate::NariqVariant::Bpw2_0, SwiftWeightPacking::NariQ2_0Bpw),
+            (crate::NariqVariant::Bpw2_5, BonsaiWeightPacking::NariQ2_5Bpw),
+            (crate::NariqVariant::Bpw3_0, BonsaiWeightPacking::NariQ3_0Bpw),
+            (crate::NariqVariant::Bpw2_0, BonsaiWeightPacking::NariQ2_0Bpw),
         ] {
-            let packing = SwiftWeightPacking::from_nariq(variant);
+            let packing = BonsaiWeightPacking::from_nariq(variant);
             assert_eq!(packing, expected_packing);
             assert_eq!(packing.weight_bytes(), variant.weight_bytes());
             let expected_fixed = (FIXED_RUNTIME_BYTES - crate::SWIFT_WEIGHT_BYTES)
                 + variant.weight_bytes()
                 + crate::NARIQ_TRELLIS_SCRATCH_HEADROOM_BYTES;
             assert_eq!(packing.calibrated_fixed_runtime_bytes(), expected_fixed);
-            let shape = SwiftExecutionShape::for_profile(SwiftContextProfile::NativeRsq4Full)
+            let shape = BonsaiExecutionShape::for_profile(BonsaiContextProfile::NativeRsq4Full)
                 .with_weight_packing_calibrated(packing);
             assert_eq!(shape.weights_and_fixed_runtime_bytes, expected_fixed);
         }
@@ -2003,19 +2003,19 @@ mod tests {
     fn bonsai25_weight_packing_calibration_tracks_exact_artifact_sizes_without_trellis_headroom()
     -> Result<(), Box<dyn Error>> {
         for (variant, expected_packing) in [
-            (crate::Bonsai25Variant::Pq2, SwiftWeightPacking::Bonsai25Pq2),
+            (crate::Bonsai25Variant::Pq2, BonsaiWeightPacking::Bonsai25Pq2),
             (
                 crate::Bonsai25Variant::Ptq1,
-                SwiftWeightPacking::Bonsai25Ptq1,
+                BonsaiWeightPacking::Bonsai25Ptq1,
             ),
         ] {
-            let packing = SwiftWeightPacking::from_bonsai25(variant);
+            let packing = BonsaiWeightPacking::from_bonsai25(variant);
             assert_eq!(packing, expected_packing);
             assert_eq!(packing.weight_bytes(), variant.weight_bytes());
             let expected_fixed =
                 (FIXED_RUNTIME_BYTES - crate::SWIFT_WEIGHT_BYTES) + variant.weight_bytes();
             assert_eq!(packing.calibrated_fixed_runtime_bytes(), expected_fixed);
-            let shape = SwiftExecutionShape::for_profile(SwiftContextProfile::NativeRsq4Full)
+            let shape = BonsaiExecutionShape::for_profile(BonsaiContextProfile::NativeRsq4Full)
                 .with_weight_packing_calibrated(packing);
             assert_eq!(shape.weights_and_fixed_runtime_bytes, expected_fixed);
         }

@@ -307,26 +307,26 @@ impl Request {
     fn calibrated_pq2_profile_and_options(
         &self,
     ) -> (
-        bonsai_cpu_policy::context::SwiftContextProfile,
-        bonsai_cpu_policy::context::SwiftCalibratedOptions,
+        bonsai_cpu_policy::context::BonsaiContextProfile,
+        bonsai_cpu_policy::context::BonsaiCalibratedOptions,
     ) {
         use bonsai_cpu_policy::context::{
-            SwiftCalibratedOptions, SwiftCalibratedReuse, SwiftContextProfile, SwiftWeightPacking,
+            BonsaiCalibratedOptions, BonsaiCalibratedReuse, BonsaiContextProfile, BonsaiWeightPacking,
         };
 
         let profile = match self.kv_cache {
-            None | Some(KvCache::Rsq4 | KvCache::Rsq4Kvf) => SwiftContextProfile::NativeRsq4Full,
-            Some(KvCache::Rsq4K3v) => SwiftContextProfile::NativeRsq4K3v,
-            Some(KvCache::F16) => SwiftContextProfile::NativeF16,
+            None | Some(KvCache::Rsq4 | KvCache::Rsq4Kvf) => BonsaiContextProfile::NativeRsq4Full,
+            Some(KvCache::Rsq4K3v) => BonsaiContextProfile::NativeRsq4K3v,
+            Some(KvCache::F16) => BonsaiContextProfile::NativeF16,
         };
         let checkpoints = self.prompt_reuse_checkpoints.unwrap_or(1);
         let prompt_reuse = match self.prompt_reuse {
-            None | Some(PromptReuse::Disabled) => SwiftCalibratedReuse::Disabled,
-            Some(PromptReuse::Latest) => SwiftCalibratedReuse::Latest {
+            None | Some(PromptReuse::Disabled) => BonsaiCalibratedReuse::Disabled,
+            Some(PromptReuse::Latest) => BonsaiCalibratedReuse::Latest {
                 checkpoints,
                 checkpoint_bytes: self.prompt_reuse_checkpoint_bytes,
             },
-            Some(PromptReuse::PromptEndAndLatest) => SwiftCalibratedReuse::PromptEndAndLatest {
+            Some(PromptReuse::PromptEndAndLatest) => BonsaiCalibratedReuse::PromptEndAndLatest {
                 checkpoints,
                 checkpoint_bytes: self.prompt_reuse_checkpoint_bytes,
             },
@@ -335,8 +335,8 @@ impl Request {
             .then_some(self.draft_max.unwrap_or(4));
         (
             profile,
-            SwiftCalibratedOptions {
-                weight_packing: SwiftWeightPacking::Bonsai25Pq2,
+            BonsaiCalibratedOptions {
+                weight_packing: BonsaiWeightPacking::Bonsai25Pq2,
                 request_vision: self.requests_vision(),
                 prefill_tokens: self.cpu_prefill_tokens.map(usize::from),
                 chunkwise_gdn_wy_f32: self.cpu_prefill_gdn == Some(CpuPrefillGdn::WyF32),

@@ -236,7 +236,7 @@ struct VerifiedLaunchGuards {
     daisyrose: Option<VerifiedDaisyRose>,
     residual_projection: Option<VerifiedResidualProjection>,
     mmproj: Option<(
-        bonsai_cpu_policy::SwiftMmprojArtifact,
+        bonsai_cpu_policy::MmprojArtifact,
         bonsai_artifacts::VerifiedFile,
     )>,
 }
@@ -783,14 +783,14 @@ impl LaunchConfig {
             && self.effective_speculation_tokens().is_none()
     }
 
-    const fn native_context_profile(&self) -> bonsai_cpu_policy::context::SwiftContextProfile {
-        use bonsai_cpu_policy::context::SwiftContextProfile;
+    const fn native_context_profile(&self) -> bonsai_cpu_policy::context::BonsaiContextProfile {
+        use bonsai_cpu_policy::context::BonsaiContextProfile;
         match self.kv_cache {
             Some(crate::inference::KvCache::Rsq4 | crate::inference::KvCache::Rsq4Kvf) => {
-                SwiftContextProfile::NativeRsq4Full
+                BonsaiContextProfile::NativeRsq4Full
             }
-            Some(crate::inference::KvCache::Rsq4K3v) => SwiftContextProfile::NativeRsq4K3v,
-            Some(crate::inference::KvCache::F16) | None => SwiftContextProfile::NativeF16,
+            Some(crate::inference::KvCache::Rsq4K3v) => BonsaiContextProfile::NativeRsq4K3v,
+            Some(crate::inference::KvCache::F16) | None => BonsaiContextProfile::NativeF16,
         }
     }
 
@@ -799,33 +799,33 @@ impl LaunchConfig {
         &self,
         available_bytes: u64,
         request_vision: bool,
-    ) -> Result<bonsai_cpu_policy::context::SwiftCalibratedPlan, LaunchError> {
+    ) -> Result<bonsai_cpu_policy::context::BonsaiCalibratedPlan, LaunchError> {
         self.calibrated_context_plan_with_daisyrose(available_bytes, request_vision, 0)
     }
 
     fn calibrated_context_options(
         &self,
-        weight_packing: bonsai_cpu_policy::context::SwiftWeightPacking,
+        weight_packing: bonsai_cpu_policy::context::BonsaiWeightPacking,
         request_vision: bool,
-    ) -> bonsai_cpu_policy::context::SwiftCalibratedOptions {
-        use bonsai_cpu_policy::context::{SwiftCalibratedOptions, SwiftCalibratedReuse};
+    ) -> bonsai_cpu_policy::context::BonsaiCalibratedOptions {
+        use bonsai_cpu_policy::context::{BonsaiCalibratedOptions, BonsaiCalibratedReuse};
 
         let checkpoints = self.prompt_reuse_checkpoints.unwrap_or(1);
         let checkpoint_bytes = self.prompt_reuse_checkpoint_bytes;
         let prompt_reuse = match self.prompt_reuse {
-            crate::inference::PromptReuseMode::Disabled => SwiftCalibratedReuse::Disabled,
-            crate::inference::PromptReuseMode::Latest => SwiftCalibratedReuse::Latest {
+            crate::inference::PromptReuseMode::Disabled => BonsaiCalibratedReuse::Disabled,
+            crate::inference::PromptReuseMode::Latest => BonsaiCalibratedReuse::Latest {
                 checkpoints,
                 checkpoint_bytes,
             },
             crate::inference::PromptReuseMode::PromptEndAndLatest => {
-                SwiftCalibratedReuse::PromptEndAndLatest {
+                BonsaiCalibratedReuse::PromptEndAndLatest {
                     checkpoints,
                     checkpoint_bytes,
                 }
             }
         };
-        SwiftCalibratedOptions {
+        BonsaiCalibratedOptions {
             weight_packing,
             request_vision,
             prefill_tokens: self.cpu_prefill_tokens.map(usize::from),
@@ -844,7 +844,7 @@ impl LaunchConfig {
         let cached = cached_bonsai25_variants(&self.data);
         let profile = self.native_context_profile();
         let options = self.calibrated_context_options(
-            bonsai_cpu_policy::context::SwiftWeightPacking::Bonsai25Pq2,
+            bonsai_cpu_policy::context::BonsaiWeightPacking::Bonsai25Pq2,
             !self.no_mmproj && self.placement != crate::inference::Placement::Vulkan,
         );
         bonsai_cpu_policy::select_default_bonsai25_variant(memory, cached, profile, options)
@@ -855,14 +855,14 @@ impl LaunchConfig {
         available_bytes: u64,
         request_vision: bool,
         daisyrose_reserve_bytes: u64,
-    ) -> Result<bonsai_cpu_policy::context::SwiftCalibratedPlan, LaunchError> {
-        use bonsai_cpu_policy::context::{SwiftContextPlan, SwiftWeightPacking};
+    ) -> Result<bonsai_cpu_policy::context::BonsaiCalibratedPlan, LaunchError> {
+        use bonsai_cpu_policy::context::{BonsaiContextPlan, BonsaiWeightPacking};
         let weight_packing = match self.weight_representation {
             WeightRepresentation::Source => return Err(LaunchError::Policy),
-            WeightRepresentation::NariQ(variant) => SwiftWeightPacking::from_nariq(variant),
-            WeightRepresentation::Bonsai25(variant) => SwiftWeightPacking::from_bonsai25(variant),
+            WeightRepresentation::NariQ(variant) => BonsaiWeightPacking::from_nariq(variant),
+            WeightRepresentation::Bonsai25(variant) => BonsaiWeightPacking::from_bonsai25(variant),
         };
-        SwiftContextPlan::for_calibrated_execution_with_adapter_reserve(
+        BonsaiContextPlan::for_calibrated_execution_with_adapter_reserve(
             available_bytes,
             self.native_context_profile(),
             self.calibrated_context_options(weight_packing, request_vision),
@@ -891,7 +891,7 @@ impl LaunchConfig {
         request_vision: bool,
         daisyrose_reserve_bytes: u64,
         daisyrose_sheddable: bool,
-    ) -> Result<(bonsai_cpu_policy::context::SwiftCalibratedPlan, bool), LaunchError> {
+    ) -> Result<(bonsai_cpu_policy::context::BonsaiCalibratedPlan, bool), LaunchError> {
         Self::with_sheddable_reserve(daisyrose_reserve_bytes, daisyrose_sheddable, |reserve| {
             self.calibrated_context_plan_with_daisyrose(available_bytes, request_vision, reserve)
         })
@@ -903,7 +903,7 @@ impl LaunchConfig {
     fn native_context_plan(
         &self,
         available_bytes: u64,
-    ) -> Result<bonsai_cpu_policy::context::SwiftContextPlan, LaunchError> {
+    ) -> Result<bonsai_cpu_policy::context::BonsaiContextPlan, LaunchError> {
         self.native_context_plan_with_daisyrose(available_bytes, 0)
     }
 
@@ -911,7 +911,7 @@ impl LaunchConfig {
         &self,
         available_bytes: u64,
         daisyrose_reserve_bytes: u64,
-    ) -> Result<bonsai_cpu_policy::context::SwiftContextPlan, LaunchError> {
+    ) -> Result<bonsai_cpu_policy::context::BonsaiContextPlan, LaunchError> {
         self.calibrated_context_plan_with_daisyrose(available_bytes, false, daisyrose_reserve_bytes)
             .map(|calibrated| calibrated.context_plan)
     }
@@ -1375,7 +1375,7 @@ impl LaunchConfig {
         workers: usize,
     ) -> Result<
         Option<(
-            bonsai_cpu_policy::SwiftMmprojArtifact,
+            bonsai_cpu_policy::MmprojArtifact,
             bonsai_artifacts::VerifiedFile,
         )>,
         LaunchError,
@@ -3351,8 +3351,8 @@ async fn healthy(port: u16, key: &str, process_id: u32) -> bool {
 }
 
 async fn health_exchange(port: u16, key: &str, process_id: u32) -> io::Result<()> {
-    // The native Swift worker requires the bearer credential on every route,
-    // including /health; the publisher engine ignores it on public /health.
+    // The native Bonsai worker requires the bearer credential on every route,
+    // including /health; the retired publisher engine ignored it on public /health.
     validate_health(&exchange(port, "/health", Some(key), process_id).await?)
 }
 
@@ -3865,7 +3865,7 @@ mod tests {
         let daisy_sha = "e".repeat(64);
         let daisy_flag = daisy_path.to_string_lossy().into_owned();
 
-        // Promoted v0.1.34 release pin admits --daisyrose-lora for native Swift launches.
+        // Promoted v0.1.34 release pin admits --daisyrose-lora for native Bonsai launches.
         let admitted_daisy = LaunchConfig::parse(args_with(&[
             "--profile",
             "native-chat",
@@ -4381,23 +4381,26 @@ mod tests {
     fn snapdragon_x1_host_defaults_native_row_workers_to_eight() -> Result<(), LaunchError> {
         use bonsai_cpu_policy::hardware::SnapdragonFamily;
 
-        let mut swift = arguments();
-        swift.extend(["--profile", "native-chat"].map(OsString::from));
+        let mut native_args = arguments();
+        native_args.extend(["--profile", "native-chat"].map(OsString::from));
         assert_eq!(
-            LaunchConfig::parse_for_family(swift.clone(), Some(SnapdragonFamily::XElite))?
+            LaunchConfig::parse_for_family(native_args.clone(), Some(SnapdragonFamily::XElite))?
                 .native_row_workers,
             8
         );
         assert_eq!(
-            LaunchConfig::parse_for_family(swift.clone(), Some(SnapdragonFamily::X2EliteExtreme))?
-                .native_row_workers,
+            LaunchConfig::parse_for_family(
+                native_args.clone(),
+                Some(SnapdragonFamily::X2EliteExtreme)
+            )?
+            .native_row_workers,
             8
         );
         assert_eq!(
-            LaunchConfig::parse_for_family(swift.clone(), None)?.native_row_workers,
+            LaunchConfig::parse_for_family(native_args.clone(), None)?.native_row_workers,
             4
         );
-        let mut explicit = swift.clone();
+        let mut explicit = native_args.clone();
         explicit.extend(["--native-row-workers", "12"].map(OsString::from));
         assert_eq!(
             LaunchConfig::parse_for_family(explicit, Some(SnapdragonFamily::XElite))?
@@ -5080,12 +5083,12 @@ mod tests {
     #[test]
     fn no_mmproj_and_mmproj_guard_enforce_native_fallback_and_integrity() -> Result<(), LaunchError>
     {
-        let mut swift = arguments();
-        swift.extend(["--profile", "native-chat"].map(OsString::from));
-        let native = LaunchConfig::parse(swift.clone())?;
+        let mut native_args = arguments();
+        native_args.extend(["--profile", "native-chat"].map(OsString::from));
+        let native = LaunchConfig::parse(native_args.clone())?;
         assert!(native.runtime_supports_vision());
 
-        let mut opt_out = swift;
+        let mut opt_out = native_args;
         opt_out.push("--no-mmproj".into());
         let parsed_opt_out = LaunchConfig::parse(opt_out.clone())?;
         assert!(parsed_opt_out.no_mmproj);
@@ -5207,7 +5210,7 @@ mod tests {
         use crate::inference::KvCache;
         use bonsai_cpu_policy::{
             MMPROJ_RESERVE_BYTES,
-            context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES, SwiftContextPlan},
+            context::{HOST_RESERVE_BYTES, STARTUP_RESERVE_BYTES, BonsaiContextPlan},
         };
 
         let mut args = arguments();
@@ -5229,11 +5232,11 @@ mod tests {
             let profile = config.native_context_profile();
             for available in [17 * gib, 18 * gib, 20 * gib, 22 * gib, 24 * gib, 48 * gib] {
                 let (vision_context, vision_admitted) =
-                    SwiftContextPlan::for_profile_with_vision(available, profile, true)
+                    BonsaiContextPlan::for_profile_with_vision(available, profile, true)
                         .map_err(|_| LaunchError::Memory)?;
                 assert!(vision_admitted, "expected vision admission at {available}");
                 let base_context =
-                    SwiftContextPlan::for_profile(available - MMPROJ_RESERVE_BYTES, profile)
+                    BonsaiContextPlan::for_profile(available - MMPROJ_RESERVE_BYTES, profile)
                         .map_err(|_| LaunchError::Memory)?;
                 assert_eq!(vision_context.context_tokens, base_context.context_tokens);
 
@@ -5484,8 +5487,8 @@ mod tests {
     fn cpu_prefill_tokens_require_native_chat_and_emit_paired_scratch_bytes()
     -> Result<(), LaunchError> {
         use bonsai_cpu_policy::context::{
-            FIXED_RUNTIME_BYTES, SwiftContextPlan, SwiftContextProfile,
-            swift_tiled_prefill_scratch_bytes,
+            FIXED_RUNTIME_BYTES, BonsaiContextPlan, BonsaiContextProfile,
+            bonsai_tiled_prefill_scratch_bytes,
         };
 
         let gib = 1024 * 1024 * 1024_u64;
@@ -5496,19 +5499,19 @@ mod tests {
             );
             let config = LaunchConfig::parse(args.clone())?;
             assert_eq!(config.cpu_prefill_tokens, Some(tokens));
-            let (plan, scratch) = SwiftContextPlan::for_profile_with_prefill(
+            let (plan, scratch) = BonsaiContextPlan::for_profile_with_prefill(
                 24 * gib,
-                SwiftContextProfile::NativeRsq4Full,
+                BonsaiContextProfile::NativeRsq4Full,
                 Some(usize::from(tokens)),
             )
             .map_err(|_| LaunchError::Memory)?;
             let scratch = scratch.ok_or(LaunchError::Memory)?;
             assert_eq!(
                 u64::try_from(scratch).ok(),
-                swift_tiled_prefill_scratch_bytes(
+                bonsai_tiled_prefill_scratch_bytes(
                     usize::from(tokens),
                     plan.context_tokens,
-                    bonsai_cpu_policy::context::SwiftKvCacheFormat::Rsq4,
+                    bonsai_cpu_policy::context::BonsaiKvCacheFormat::Rsq4,
                 )
             );
             assert!(
@@ -6230,7 +6233,7 @@ mod tests {
         let calibrated = cfg
             .calibrated_context_plan(32 * 1024 * 1024 * 1024, false)
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-        let fixed_runtime = bonsai_cpu_policy::context::SwiftWeightPacking::from_nariq(
+        let fixed_runtime = bonsai_cpu_policy::context::BonsaiWeightPacking::from_nariq(
             bonsai_cpu_policy::NariqVariant::Bpw2_5,
         )
         .calibrated_fixed_runtime_bytes();

@@ -1529,7 +1529,7 @@ fn automatic_setup_failure_never_hands_off_to_broker_or_speech() -> crate::Resul
 }
 
 #[test]
-fn speech_preparation_and_early_window_never_repeat_swift_setup() -> crate::Result<()> {
+fn speech_preparation_and_early_window_never_repeat_model_setup() -> crate::Result<()> {
     let mut fixture = fixture("automatic-setup-boundaries")?;
     let mut recorder = Recorder::new(fixture.root.clone());
     launch_pending(

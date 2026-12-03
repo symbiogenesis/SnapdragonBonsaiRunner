@@ -1037,7 +1037,7 @@ fn bonsai25_supports_daisyrose_with_exact_cow_bytes() -> Result<(), LaunchError>
             .map_err(|_| LaunchError::Policy)?;
         let base_ws = plan.working_set_limit_bytes;
         let expected_fixed = usize::try_from(
-            bonsai_cpu_policy::context::SwiftWeightPacking::from_bonsai25(variant)
+            bonsai_cpu_policy::context::BonsaiWeightPacking::from_bonsai25(variant)
                 .calibrated_fixed_runtime_bytes(),
         )
         .map_err(|_| LaunchError::Memory)?;

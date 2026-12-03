@@ -340,7 +340,7 @@ fn prepare_weights_with(
     selected: &ModelArtifact,
     model_exists: bool,
     kind: &str,
-    mmproj: Option<&bonsai_cpu_policy::SwiftMmprojArtifact>,
+    mmproj: Option<&bonsai_cpu_policy::MmprojArtifact>,
     daisyrose: Option<&DaisyRoseLoraArtifact>,
     residual_direction: Option<&bonsai_cpu_policy::ResidualProjectionArtifact>,
     mut receive: impl FnMut(&str, &Path, u64, &str, &Path) -> crate::Result<()>,

@@ -355,7 +355,7 @@ fn native_sandbox_limits_files_and_preserves_loopback_process_identity() -> io::
         readonly_paths: vec![spec.executable.clone(), model.clone(), backend_key],
         writable_directory: scratch.clone(),
     };
-    // The pinned Swift bundle needs 66 exact grants after adding its model, key
+    // The pinned Prism bundle needs 66 exact grants after adding its model, key
     // and adapter. Exercise native admission at that real launch size as well as
     // enforcing file/network/process authority on the resulting worker.
     for index in 0..63 {
