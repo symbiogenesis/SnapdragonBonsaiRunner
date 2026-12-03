@@ -194,6 +194,7 @@ fn configuration_for_family(
     let mut draft_max = None;
     let mut cpu_family = None;
     let mut placement = None;
+    let mut hexagon_poll_ms = None;
     while let Some(option) = args.next() {
         match option.to_str() {
             Some("--require-broker-pipe") if !require_broker_pipe => require_broker_pipe = true,
@@ -324,6 +325,20 @@ fn configuration_for_family(
                     "Placement must be auto, cpu, vulkan or composite.",
                 )?);
             }
+            Some("--hexagon-poll-ms") if hexagon_poll_ms.is_none() => {
+                hexagon_poll_ms = Some(next_str(
+                    &mut args,
+                    |text| {
+                        (!text.is_empty()
+                            && !(text.len() > 1 && text.starts_with('0'))
+                            && text.bytes().all(|byte| byte.is_ascii_digit()))
+                        .then(|| text.parse::<u32>().ok())
+                        .flatten()
+                        .filter(|&ms| bonsai_cpu_policy::chat_startup::valid_hexagon_poll_ms(ms))
+                    },
+                    "Hexagon poll interval must be between 0 and 500.",
+                )?);
+            }
             Some("--broker-path") if broker.is_none() => {
                 broker = args.next().map(std::path::PathBuf::from);
             }
@@ -413,7 +428,7 @@ fn configuration_for_family(
             }
             _ => {
                 return Err(
-                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
+                    "Usage: bonsai-chat --broker-path ABSOLUTE_EXE --data-directory ABSOLUTE_DIRECTORY --evidence-directory ABSOLUTE_DIRECTORY [--frontend-port 5173] [--backend-port 8081] [--daisyrose-lora ABSOLUTE_GGUF] [--no-daisyrose-lora] [--residual-direction ABSOLUTE_FILE] [--no-residual-direction] [--no-mmproj] [--bonsai-2-5 pq2|ptq1 | --nariq 2.0bpw|2.5bpw|3.0bpw] [--native-engine] [--native-row-workers 1|4|8|12] [--prompt-reuse disabled|latest] [--kv-cache f16|rsq4|rsq4kvf|rsq4k3v] [--cpu-prefill-tokens 8|16|32|64] [--placement auto|cpu|vulkan|composite] [--hexagon-poll-ms 0..=500] [--canary-key-file ABSOLUTE_FILE --canary-port 8766 [--canary-executable ABSOLUTE_EXE --canary-model ABSOLUTE_GGUF]] [--tts-key-file ABSOLUTE_FILE --tts-port 8767 [--tts-executable ABSOLUTE_EXE --tts-model ABSOLUTE_GGUF --tts-codec ABSOLUTE_GGUF --tts-voice-model ABSOLUTE_GGUF [--tts-quantization Q8_0|Q4_K_M] [--tts-threads 10]]]",
                 );
             }
         }
@@ -488,6 +503,7 @@ fn configuration_for_family(
         draft_max,
         cpu_family,
         placement,
+        hexagon_poll_ms,
         canary: canary_key_file.map(|key_file| canary::Config {
             port: canary_port.unwrap_or(8766),
             key_file,
@@ -532,6 +548,20 @@ fn finalize_configuration(
     {
         return Err("Draft max must be between 1 and 8.");
     }
+    if config
+        .hexagon_poll_ms
+        .is_some_and(|ms| !bonsai_cpu_policy::chat_startup::valid_hexagon_poll_ms(ms))
+    {
+        return Err("Hexagon poll interval must be between 0 and 500.");
+    }
+    if config.hexagon_poll_ms.is_some()
+        && matches!(
+            config.placement,
+            Some(client::Placement::Cpu | client::Placement::Vulkan)
+        )
+    {
+        return Err("--hexagon-poll-ms requires auto or composite placement.");
+    }
     if !config.prompt_reuse.permits_checkpoints(
         config.prompt_reuse_checkpoints,
         config.prompt_reuse_checkpoint_bytes,
@@ -567,6 +597,9 @@ fn finalize_configuration(
     if config.nariq_variant.is_some() {
         if config.bonsai25_variant.is_some() {
             return Err("--nariq cannot be combined with --bonsai-2-5.");
+        }
+        if config.hexagon_poll_ms.is_some() {
+            return Err("--nariq cannot be combined with --hexagon-poll-ms.");
         }
         if matches!(
             config.placement,
@@ -965,6 +998,37 @@ mod tests {
         assert!(default.draft_max.is_none());
         assert!(default.cpu_family.is_none());
         assert!(default.placement.is_none());
+        assert!(default.hexagon_poll_ms.is_none());
+        for (value, expected) in [("0", 0_u32), ("250", 250), ("500", 500)] {
+            for placement in ["auto", "composite"] {
+                let mut selected = args.to_vec();
+                selected.extend(
+                    ["--placement", placement, "--hexagon-poll-ms", value].map(OsString::from),
+                );
+                assert_eq!(
+                    configuration(selected.clone())
+                        .map_err(io::Error::other)?
+                        .hexagon_poll_ms,
+                    Some(expected)
+                );
+                selected.extend(["--hexagon-poll-ms", value].map(OsString::from));
+                assert!(configuration(selected).is_err());
+            }
+        }
+        for bad in [
+            vec!["--hexagon-poll-ms"],
+            vec!["--hexagon-poll-ms", "501"],
+            vec!["--hexagon-poll-ms", "-1"],
+            vec!["--hexagon-poll-ms", "01"],
+            vec!["--hexagon-poll-ms", "abc"],
+            vec!["--placement", "cpu", "--hexagon-poll-ms", "10"],
+            vec!["--placement", "vulkan", "--hexagon-poll-ms", "10"],
+            vec!["--nariq", "2.5bpw", "--hexagon-poll-ms", "10"],
+        ] {
+            let mut rejected = args.to_vec();
+            rejected.extend(bad.into_iter().map(OsString::from));
+            assert!(configuration(rejected).is_err());
+        }
         for (name, placement) in [
             ("auto", crate::client::Placement::Auto),
             ("cpu", crate::client::Placement::Cpu),

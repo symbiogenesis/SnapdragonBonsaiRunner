@@ -387,6 +387,7 @@ pub(crate) struct Config {
     pub(crate) draft_max: Option<u8>,
     pub(crate) cpu_family: Option<CpuFamily>,
     pub(crate) placement: Option<Placement>,
+    pub(crate) hexagon_poll_ms: Option<u32>,
     pub(crate) canary: Option<crate::canary::Config>,
     pub(crate) qwen_tts: Option<crate::tts::Config>,
 }
@@ -1088,6 +1089,9 @@ fn runtime_arguments(config: &Config) -> Vec<String> {
     }
     if let Some(placement) = config.placement {
         arguments.extend(["--placement".into(), placement.as_str().into()]);
+    }
+    if let Some(ms) = config.hexagon_poll_ms {
+        arguments.extend(["--hexagon-poll-ms".into(), ms.to_string()]);
     }
     arguments
 }
@@ -2807,6 +2811,7 @@ mod tests {
             draft_max: None,
             cpu_family: None,
             placement: None,
+            hexagon_poll_ms: None,
             canary: None,
             qwen_tts: None,
         }
@@ -2919,6 +2924,15 @@ mod tests {
         config.kv_cache = Some(super::KvCache::Rsq4Kvf);
         config.cpu_prefill_gdn = Some(super::CpuPrefillGdn::WyF32);
         config.cpu_family = Some(super::CpuFamily::X2);
+        config.placement = Some(super::Placement::Composite);
+        config.hexagon_poll_ms = Some(250);
+        let poll_selected = runtime_arguments(&config);
+        assert!(
+            poll_selected
+                .array_windows()
+                .any(|args| *args == ["--hexagon-poll-ms", "250"])
+        );
+        config.hexagon_poll_ms = None;
         config.placement = Some(super::Placement::Vulkan);
         let selected = runtime_arguments(&config);
         for pair in [
@@ -2985,6 +2999,7 @@ mod tests {
             draft_max: None,
             cpu_family: None,
             placement: None,
+            hexagon_poll_ms: None,
             canary: None,
             qwen_tts: None,
         };

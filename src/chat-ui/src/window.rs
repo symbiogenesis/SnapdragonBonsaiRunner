@@ -4250,6 +4250,7 @@ mod startup_tests {
             draft_max: None,
             cpu_family: None,
             placement: None,
+            hexagon_poll_ms: None,
             canary: None,
             qwen_tts: None,
         };
@@ -4382,6 +4383,7 @@ mod startup_tests {
                 draft_max: None,
                 cpu_family: None,
                 placement: None,
+                hexagon_poll_ms: None,
                 canary: None,
                 qwen_tts: None,
             };

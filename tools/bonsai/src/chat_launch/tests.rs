@@ -2039,6 +2039,29 @@ fn nariq_chat_request_validates_conflicts_and_wires_arguments_with_daisyrose() -
         assert!(plan(vulkan_payload).is_err());
     }
 
+    let mut nariq_poll: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    nariq_poll.nariq_variant = Some(bonsai_cpu_policy::NariqVariant::Bpw2_5);
+    nariq_poll.hexagon_poll_ms = Some(10);
+    assert_eq!(
+        nariq_poll.validate_native_runtime(None),
+        Err("HexagonPollMs cannot be combined with NariqVariant.".into())
+    );
+
+    let mut poll_req: Request =
+        serde_json::from_value(fixture.request.clone()).map_err(|e| e.to_string())?;
+    poll_req.placement = Some(Placement::Composite);
+    poll_req.hexagon_poll_ms = Some(250);
+    poll_req.validate_native_runtime(None)?;
+    let poll_prepared = prepared_configuration(&poll_req, None, false, false, &fixture.working)?;
+    assert_eq!(poll_prepared.configuration_v1.hexagon_poll_ms, Some(250));
+    let poll_rendered = legacy_arguments(&poll_prepared.configuration_v1)?;
+    assert!(
+        poll_rendered
+            .windows(2)
+            .any(|w| w == ["--hexagon-poll-ms", "250"])
+    );
+
     let mut req: Request = serde_json::from_value(fixture.request).map_err(|e| e.to_string())?;
     req.nariq_variant = Some(bonsai_cpu_policy::NariqVariant::Bpw2_5);
     let daisy = fixture.root.join("daisyrose.gguf");

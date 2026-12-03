@@ -280,6 +280,7 @@ fn prepared_configuration(output: &str) -> io::Result<crate::client::Config> {
         draft_max: prepared.draft_max,
         cpu_family: prepared_choice(prepared.cpu_family, client::CpuFamily::from_cli)?,
         placement: prepared_choice(prepared.placement, client::Placement::from_cli)?,
+        hexagon_poll_ms: prepared.hexagon_poll_ms,
         canary,
         qwen_tts,
     };
@@ -755,6 +756,7 @@ mod tests {
             draft_max: None,
             cpu_family: None,
             placement: None,
+            hexagon_poll_ms: None,
             canary: None,
             qwen_tts: None,
         }
@@ -952,7 +954,8 @@ mod tests {
                 "CpuPrefillTokens": 16,
                 "CpuPrefillGdn": "wy-f32",
                 "CpuFamily": "x2",
-                "Placement": "cpu",
+                "Placement": "composite",
+                "HexagonPollMs": 250,
                 "Canary": {"Port": 8766, "KeyFile": key}
             }
         });
@@ -969,6 +972,7 @@ mod tests {
             Some(crate::client::CpuPrefillGdn::WyF32)
         );
         assert_eq!(typed.cpu_family, Some(crate::client::CpuFamily::X2));
+        assert_eq!(typed.hexagon_poll_ms, Some(250));
         assert!(typed.canary.is_some_and(|service| service.launch.is_none()));
         assert!(configuration(&value.to_string()).is_err());
         let mut candidate = value.clone();
@@ -981,6 +985,7 @@ mod tests {
             ("NativeRowWorkers", serde_json::json!(3)),
             ("PromptReuse", serde_json::json!("disabled")),
             ("CpuPrefillTokens", serde_json::json!(7)),
+            ("HexagonPollMs", serde_json::json!(501)),
             ("BackendPort", serde_json::json!(5173)),
             ("Extra", serde_json::json!(true)),
         ] {

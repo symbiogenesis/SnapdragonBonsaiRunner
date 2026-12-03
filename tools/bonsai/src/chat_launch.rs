@@ -429,6 +429,9 @@ impl Request {
             if self.bonsai25_variant.is_some() {
                 return Err("NariqVariant cannot be combined with Bonsai25Variant.".into());
             }
+            if self.hexagon_poll_ms.is_some() {
+                return Err("HexagonPollMs cannot be combined with NariqVariant.".into());
+            }
             if matches!(
                 self.placement,
                 Some(Placement::Vulkan | Placement::Composite)

@@ -3523,6 +3523,14 @@ fn hexagon_poll_ms_gates_placement_bounds_and_child_arguments() -> Result<(), La
             "--hexagon-poll-ms",
             "10",
         ],
+        vec![
+            "--profile",
+            "native-chat",
+            "--nariq",
+            "2.5bpw",
+            "--hexagon-poll-ms",
+            "10",
+        ],
         vec!["--hexagon-poll-ms", "10"],
     ] {
         assert_eq!(
