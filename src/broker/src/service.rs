@@ -177,6 +177,7 @@ pub struct LocalChatService {
     capacity: usize,
     burst: BurstBudget,
     reset_on_cancel: bool,
+    residual_projection_is_v2: bool,
 }
 
 impl LocalChatService {
@@ -315,6 +316,7 @@ impl LocalChatService {
             capacity: max_waiting + 1,
             burst: BurstBudget::new(Instant::now()),
             reset_on_cancel: false,
+            residual_projection_is_v2: false,
         })
     }
 
@@ -381,6 +383,12 @@ impl LocalChatService {
             Some(policy) => policy.default_norm_preserving,
             None => false,
         }
+    }
+
+    /// Whether the loaded residual steering artifact is an `SB2STR02` v2 bundle.
+    #[must_use]
+    pub const fn residual_projection_is_v2(&self) -> bool {
+        self.residual_projection_is_v2
     }
 
     /// Whether the active runtime supports v2 residual steering `threshold` (`>= v0.1.49`).
@@ -467,10 +475,12 @@ impl LocalChatService {
         default_enabled: bool,
         default_scale_tenths: u8,
         default_norm_preserving: bool,
+        is_v2: bool,
     ) -> Result<(), ServiceError> {
         if default_scale_tenths > 20 {
             return Err(ServiceError::Configuration);
         }
+        self.residual_projection_is_v2 = is_v2;
         self.policy.residual_projection = Some(crate::ResidualProjectionPolicy {
             default_enabled,
             default_scale_tenths,

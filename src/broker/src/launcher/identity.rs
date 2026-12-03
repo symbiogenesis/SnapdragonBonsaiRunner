@@ -57,6 +57,7 @@ pub(super) struct WorkerReadiness<'a> {
     pub(super) placement: crate::inference::Placement,
     pub(super) daisyrose: Option<(&'a str, u16)>,
     pub(super) residual_projection: Option<&'a str>,
+    pub(super) residual_projection_is_v2: bool,
 }
 
 impl<'a> WorkerReadiness<'a> {
@@ -75,6 +76,7 @@ impl<'a> WorkerReadiness<'a> {
             placement: crate::inference::Placement::Auto,
             daisyrose: None,
             residual_projection: None,
+            residual_projection_is_v2: false,
         }
     }
 
@@ -394,7 +396,12 @@ fn cache_identity_matches(
         remaining = after_scale;
     }
     if workers.residual_projection.is_some() {
-        let Some(after_tag) = remaining.strip_prefix(":residual-proj-v1:") else {
+        let expected_tag = if workers.residual_projection_is_v2 {
+            ":residual-proj-v2:"
+        } else {
+            ":residual-proj-v1:"
+        };
+        let Some(after_tag) = remaining.strip_prefix(expected_tag) else {
             return false;
         };
         let Some((hex_part, after_hex)) = after_tag.split_at_checked(64) else {
@@ -487,13 +494,18 @@ pub(super) fn validate_native_identity_for_representation(
                 && model.residual_projection_sha256.as_deref() == Some(expected_sha)
         }
         None => {
-            model.supports_residual_projection.is_none()
+            !workers.residual_projection_is_v2
+                && model.supports_residual_projection.is_none()
                 && model.residual_projection_scale_range.is_none()
                 && model.residual_projection_sha256.is_none()
         }
     };
     if !residual_matches {
         return Err(NativeIdentityError::Adapter);
+    }
+    if workers.placement == crate::inference::Placement::Vulkan && workers.residual_projection_is_v2
+    {
+        return Err(NativeIdentityError::Placement);
     }
     if !cache_identity_matches(model, workers, is_nariq) {
         return Err(NativeIdentityError::KvCacheGraph);
@@ -2333,6 +2345,50 @@ mod context_tests {
                 },
             ),
             Err(NativeIdentityError::Adapter)
+        );
+
+        // v2 steering bundles require `:residual-proj-v2:` in startup_graph_identity and reject v1 tags or Vulkan.
+        let v2_identity = stacked_identity.replace(":residual-proj-v1:", ":residual-proj-v2:");
+        let mut v2_payload = payload.clone();
+        v2_payload["startup_graph_identity"] = json!(v2_identity);
+        let v2_policy = WorkerReadiness {
+            residual_projection_is_v2: true,
+            ..policy
+        };
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v2_payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                v2_policy,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                v2_policy,
+            ),
+            Err(NativeIdentityError::KvCacheGraph)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v2_payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Err(NativeIdentityError::KvCacheGraph)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v2_payload)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                WorkerReadiness {
+                    placement: crate::inference::Placement::Vulkan,
+                    ..v2_policy
+                },
+            ),
+            Err(NativeIdentityError::Placement)
         );
         Ok(())
     }

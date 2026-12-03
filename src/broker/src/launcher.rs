@@ -224,6 +224,7 @@ struct VerifiedResidualProjection {
     guard: bonsai_artifacts::VerifiedFile,
     bytes: u64,
     sha256: String,
+    is_v2: bool,
     default_enabled: bool,
     default_scale_tenths: u8,
     default_norm_preserving: bool,
@@ -1191,11 +1192,60 @@ impl LaunchConfig {
         })
     }
 
+    #[cfg(test)]
     fn verify_residual_projection_selection(
         selection: &ResidualProjectionSelection,
     ) -> Result<Option<VerifiedResidualProjection>, LaunchError> {
-        fn verify_raw_direction_bytes(path: &std::path::Path) -> Result<String, LaunchError> {
-            let bytes = std::fs::read(path).map_err(|_| LaunchError::Adapter)?;
+        Self::verify_residual_projection_selection_with(
+            selection,
+            crate::inference::Placement::Auto,
+            crate::inference::supports_residual_steering_v2(),
+        )
+    }
+
+    fn verify_residual_projection_selection_with(
+        selection: &ResidualProjectionSelection,
+        placement: crate::inference::Placement,
+        supports_v2: bool,
+    ) -> Result<Option<VerifiedResidualProjection>, LaunchError> {
+        fn sha256_hex_bytes(bytes: &[u8]) -> Result<String, LaunchError> {
+            let digest = bonsai_windows_credentials::Sha256::digest_bytes(bytes)
+                .map_err(|_| LaunchError::Adapter)?;
+            let mut sha256 = String::with_capacity(64);
+            for byte in digest {
+                use std::fmt::Write as _;
+                let _ = write!(sha256, "{byte:02x}");
+            }
+            Ok(sha256)
+        }
+
+        fn read_bounded_residual_bytes(path: &std::path::Path) -> Result<Vec<u8>, LaunchError> {
+            use std::io::Read as _;
+            let max_bytes = bonsai_cpu_policy::residual_projection::MAX_SB2STR02_BYTES;
+            let metadata = std::fs::symlink_metadata(path).map_err(|_| LaunchError::Adapter)?;
+            if metadata.file_type().is_symlink()
+                || bonsai_artifacts::is_redirect(&metadata)
+                || !metadata.is_file()
+                || metadata.len() > max_bytes
+            {
+                return Err(LaunchError::Adapter);
+            }
+            let file = std::fs::File::open(path).map_err(|_| LaunchError::Adapter)?;
+            let mut bytes = Vec::new();
+            let mut limited = file.take(max_bytes.saturating_add(1));
+            limited
+                .read_to_end(&mut bytes)
+                .map_err(|_| LaunchError::Adapter)?;
+            if u64::try_from(bytes.len())
+                .ok()
+                .is_none_or(|len| len > max_bytes)
+            {
+                return Err(LaunchError::Adapter);
+            }
+            Ok(bytes)
+        }
+
+        fn verify_raw_direction_bytes(bytes: &[u8]) -> Result<String, LaunchError> {
             if u64::try_from(bytes.len()).ok() != Some(bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES)
             {
                 return Err(LaunchError::Adapter);
@@ -1216,14 +1266,7 @@ impl LaunchConfig {
             if !norm_sq.is_finite() || (norm_sq.sqrt() - 1.0).abs() > 1e-3 {
                 return Err(LaunchError::Adapter);
             }
-            let digest = bonsai_windows_credentials::Sha256::digest_bytes(&bytes)
-                .map_err(|_| LaunchError::Adapter)?;
-            let mut sha256 = String::with_capacity(64);
-            for byte in digest {
-                use std::fmt::Write as _;
-                let _ = write!(sha256, "{byte:02x}");
-            }
-            Ok(sha256)
+            sha256_hex_bytes(bytes)
         }
 
         match selection {
@@ -1234,25 +1277,58 @@ impl LaunchConfig {
                 default_norm_preserving,
             } => {
                 validate_external_path(path).map_err(|_| LaunchError::Path)?;
-                match std::fs::symlink_metadata(path) {
-                    Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_file() => {}
-                    _ => return Err(LaunchError::Adapter),
+                let bytes = read_bounded_residual_bytes(path)?;
+                let kind =
+                    bonsai_cpu_policy::residual_projection::detect_residual_artifact_kind(&bytes)
+                        .map_err(|_| LaunchError::Adapter)?;
+                match kind {
+                    bonsai_cpu_policy::residual_projection::ResidualArtifactKind::V1SingleVector => {
+                        let sha256 = verify_raw_direction_bytes(&bytes)?;
+                        let guard = bonsai_artifacts::VerifiedFile::verify(
+                            path,
+                            bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
+                            &sha256,
+                        )
+                        .map_err(|_| LaunchError::Adapter)?;
+                        Ok(Some(VerifiedResidualProjection {
+                            guard,
+                            bytes: bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
+                            sha256,
+                            is_v2: false,
+                            default_enabled: *default_enabled,
+                            default_scale_tenths: *default_scale_tenths,
+                            default_norm_preserving: *default_norm_preserving,
+                        }))
+                    }
+                    bonsai_cpu_policy::residual_projection::ResidualArtifactKind::V2Bundle => {
+                        if !supports_v2 {
+                            return Err(LaunchError::NativeRuntime);
+                        }
+                        if placement == crate::inference::Placement::Vulkan {
+                            return Err(LaunchError::Adapter);
+                        }
+                        let summary =
+                            bonsai_cpu_policy::residual_projection::validate_sb2str02_bytes(&bytes)
+                                .map_err(|_| LaunchError::Adapter)?;
+                        let sha256 = sha256_hex_bytes(&bytes)?;
+                        let actual_len = summary.total_bytes;
+                        let guard = bonsai_artifacts::VerifiedFile::verify(
+                            path,
+                            actual_len,
+                            &sha256,
+                        )
+                        .map_err(|_| LaunchError::Adapter)?;
+                        Ok(Some(VerifiedResidualProjection {
+                            guard,
+                            bytes: actual_len,
+                            sha256,
+                            is_v2: true,
+                            default_enabled: *default_enabled,
+                            default_scale_tenths: *default_scale_tenths,
+                            default_norm_preserving: summary.default_norm_preserving,
+                        }))
+                    }
                 }
-                let sha256 = verify_raw_direction_bytes(path)?;
-                let guard = bonsai_artifacts::VerifiedFile::verify(
-                    path,
-                    bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
-                    &sha256,
-                )
-                .map_err(|_| LaunchError::Adapter)?;
-                Ok(Some(VerifiedResidualProjection {
-                    guard,
-                    bytes: bonsai_cpu_policy::RESIDUAL_DIRECTION_BYTES,
-                    sha256,
-                    default_enabled: *default_enabled,
-                    default_scale_tenths: *default_scale_tenths,
-                    default_norm_preserving: *default_norm_preserving,
-                }))
             }
             ResidualProjectionSelection::Pinned {
                 artifact,
@@ -1285,6 +1361,7 @@ impl LaunchConfig {
                     guard,
                     bytes: artifact.bytes,
                     sha256: artifact.sha256.clone(),
+                    is_v2: false,
                     default_enabled: *default_enabled,
                     default_scale_tenths: artifact.default_scale_tenths,
                     default_norm_preserving: artifact.default_norm_preserving,
@@ -1402,7 +1479,13 @@ impl LaunchConfig {
         let model_workers = remaining.saturating_sub(mmproj_workers).max(1);
         let residual_projection = residual_selection
             .as_ref()
-            .map(Self::verify_residual_projection_selection)
+            .map(|selection| {
+                Self::verify_residual_projection_selection_with(
+                    selection,
+                    self.placement,
+                    crate::inference::supports_residual_steering_v2(),
+                )
+            })
             .transpose()?
             .flatten();
         let cancel_model = AtomicBool::new(false);
@@ -2110,6 +2193,7 @@ impl LaunchConfig {
                     vision_enabled,
                     active_daisyrose.map(|d| (d.guard.sha256(), d.guard.max_rank())),
                     residual_projection.as_ref().map(|rp| rp.sha256.as_str()),
+                    residual_projection.as_ref().is_some_and(|rp| rp.is_v2),
                     cpu_prefill,
                     cpu_speculation,
                 )?;
@@ -2123,6 +2207,7 @@ impl LaunchConfig {
                     rp.default_enabled,
                     rp.default_scale_tenths,
                     rp.default_norm_preserving,
+                    rp.is_v2,
                 )
             });
             let (residual_guard, residual_sha256) = match residual_projection {
@@ -2186,7 +2271,7 @@ impl LaunchConfig {
         reserved_socket: Option<tokio::net::TcpSocket>,
         pipe_backend: Option<crate::pipe_transport::PipeBackend>,
         daisyrose_default_scale_tenths: Option<u8>,
-        residual_defaults: Option<(bool, u8, bool)>,
+        residual_defaults: Option<(bool, u8, bool, bool)>,
         context_tokens: usize,
         vision_enabled: bool,
         cognitive_controls: bool,
@@ -2224,13 +2309,14 @@ impl LaunchConfig {
             {
                 return Err(LaunchError::Service);
             }
-            if let Some((default_enabled, default_scale_tenths, default_norm_preserving)) =
+            if let Some((default_enabled, default_scale_tenths, default_norm_preserving, is_v2)) =
                 residual_defaults
                 && service
                     .enable_residual_projection(
                         default_enabled,
                         default_scale_tenths,
                         default_norm_preserving,
+                        is_v2,
                     )
                     .is_err()
             {
@@ -2262,6 +2348,7 @@ impl LaunchConfig {
         vision_enabled: bool,
         daisyrose: Option<(&str, u16)>,
         residual_projection: Option<&str>,
+        residual_projection_is_v2: bool,
         cpu_prefill: Option<(u8, usize)>,
         cpu_speculation: Option<(u8, usize, usize)>,
     ) -> Result<(), LaunchError> {
@@ -2276,6 +2363,7 @@ impl LaunchConfig {
                 vision: vision_enabled,
                 daisyrose,
                 residual_projection,
+                residual_projection_is_v2,
                 kv_cache: self.kv_cache,
                 cpu_prefill,
                 cpu_prefill_gdn_wy_f32: self
@@ -2738,6 +2826,11 @@ impl LaunchedService {
     /// Whether Orca residual projection defaults to exact L2 norm preservation.
     pub const fn residual_projection_default_norm_preserving(&self) -> bool {
         self.service.residual_projection_default_norm_preserving()
+    }
+
+    /// Whether the loaded residual steering artifact is an `SB2STR02` v2 bundle.
+    pub const fn residual_projection_is_v2(&self) -> bool {
+        self.service.residual_projection_is_v2()
     }
 
     /// Whether the active runtime supports v2 residual steering `threshold` (`>= v0.1.49`).
@@ -6907,6 +7000,118 @@ mod tests {
             "--residual-direction-sha256",
             std::ffi::OsStr::new(dir_sha)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn residual_projection_v1_and_v2_bundle_verification_and_fail_closed_gates()
+    -> std::io::Result<()> {
+        use crate::inference::Placement;
+        use crate::test_util::TempDir;
+
+        let dir = TempDir::new("Bonsai-ResidualV2Verify")?;
+        let v1_path = dir.path().join("v1.bin");
+        let mut v1_bytes = Vec::with_capacity(20_480);
+        v1_bytes.extend_from_slice(&1.0_f32.to_le_bytes());
+        v1_bytes.resize(20_480, 0);
+        std::fs::write(&v1_path, &v1_bytes)?;
+
+        let v1_selection = super::ResidualProjectionSelection::Explicit {
+            path: v1_path,
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+        };
+        let verified_v1 = LaunchConfig::verify_residual_projection_selection_with(
+            &v1_selection,
+            Placement::Vulkan,
+            false,
+        )
+        .map_err(|err| std::io::Error::other(format!("v1 verify failed: {err:?}")))?
+        .ok_or_else(|| std::io::Error::other("missing v1 guard"))?;
+        assert!(!verified_v1.is_v2);
+        assert_eq!(verified_v1.bytes, 20_480);
+        assert!(verified_v1.default_norm_preserving);
+
+        // Minimal valid SB2STR02 v2 bundle (dim=5120, num_layers=64, entry_count=1, rank=1, default_norm_preserving=false).
+        let mut v2_bytes = Vec::new();
+        v2_bytes.extend_from_slice(bonsai_cpu_policy::residual_projection::SB2STR02_MAGIC);
+        v2_bytes.extend_from_slice(&2_u32.to_le_bytes());
+        v2_bytes.extend_from_slice(&5_120_u32.to_le_bytes());
+        v2_bytes.extend_from_slice(&64_u32.to_le_bytes());
+        v2_bytes.extend_from_slice(&1_u32.to_le_bytes());
+        v2_bytes.extend_from_slice(&0_u32.to_le_bytes()); // flags = 0 (default_norm_preserving = false)
+        v2_bytes.extend_from_slice(&0_u32.to_le_bytes()); // withdrawal_tokens = 0
+        v2_bytes.extend_from_slice(&24_u32.to_le_bytes()); // layer_idx = 24
+        v2_bytes.push(14); // site_mask
+        v2_bytes.push(1); // rank
+        v2_bytes.push(0); // has_cast_gate
+        v2_bytes.push(1); // rectified_half_space
+        v2_bytes.extend_from_slice(&0.0_f32.to_le_bytes()); // cast_threshold
+        v2_bytes.extend_from_slice(&1.0_f32.to_le_bytes()); // alpha[0]
+        v2_bytes.extend_from_slice(&0.25_f32.to_le_bytes()); // threshold[0]
+        v2_bytes.extend_from_slice(&1.0_f32.to_le_bytes()); // basis[0][0] = 1.0
+        v2_bytes.resize(v2_bytes.len() + 5_119 * 4, 0);
+
+        let v2_path = dir.path().join("v2.bin");
+        std::fs::write(&v2_path, &v2_bytes)?;
+        let v2_selection = super::ResidualProjectionSelection::Explicit {
+            path: v2_path.clone(),
+            default_enabled: false,
+            default_scale_tenths: 10,
+            default_norm_preserving: true,
+        };
+
+        // Fail-closed when pinned Prism < 0.1.49 (supports_v2 == false).
+        assert_eq!(
+            LaunchConfig::verify_residual_projection_selection_with(
+                &v2_selection,
+                Placement::Auto,
+                false
+            )
+            .err(),
+            Some(LaunchError::NativeRuntime)
+        );
+        // Fail-closed when placement is Vulkan even if supports_v2 == true.
+        assert_eq!(
+            LaunchConfig::verify_residual_projection_selection_with(
+                &v2_selection,
+                Placement::Vulkan,
+                true
+            )
+            .err(),
+            Some(LaunchError::Adapter)
+        );
+        // Admitted on non-Vulkan placements when supports_v2 == true.
+        let expected_v2_len =
+            u64::try_from(v2_bytes.len()).map_err(|_| std::io::Error::other("len overflow"))?;
+        for placement in [Placement::Auto, Placement::Cpu, Placement::Composite] {
+            let verified_v2 = LaunchConfig::verify_residual_projection_selection_with(
+                &v2_selection,
+                placement,
+                true,
+            )
+            .map_err(|err| std::io::Error::other(format!("v2 verify failed: {err:?}")))?
+            .ok_or_else(|| std::io::Error::other("missing v2 guard"))?;
+            assert!(verified_v2.is_v2);
+            assert_eq!(verified_v2.bytes, expected_v2_len);
+            assert!(!verified_v2.default_norm_preserving);
+            assert_eq!(verified_v2.guard.path(), v2_path.as_path());
+        }
+
+        // Malformed SB2STR02 is rejected even when supports_v2 == true.
+        let mut bad_v2 = v2_bytes;
+        bad_v2.push(0);
+        std::fs::write(&v2_path, &bad_v2)?;
+        assert_eq!(
+            LaunchConfig::verify_residual_projection_selection_with(
+                &v2_selection,
+                Placement::Cpu,
+                true
+            )
+            .err(),
+            Some(LaunchError::Adapter)
+        );
         Ok(())
     }
 
