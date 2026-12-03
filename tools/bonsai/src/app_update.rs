@@ -730,20 +730,9 @@ fn queue(root: &Path, version: &str, handoff: &Path) -> crate::Result<Value> {
     let candidate = selected_release(version, &directory)?;
     let fresh = verified_release(&candidate, &directory)?;
     let _guard = verify_stage(&directory, version, &fresh)?;
-    external(handoff)?;
-    let name = handoff
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Missing update handoff name.")?;
-    if !name.starts_with("chat-startup-") || !name.ends_with(".update.json") || name.len() > 160 {
-        return Err("Updates require the current native launcher's startup handoff.".into());
-    }
-    let startup = handoff.with_extension("").with_extension("json");
     // The exact path is also retained independently by the launcher. A stale
     // handoff or a request for a different package cannot change that selection.
-    let startup_request: Value =
-        serde_json::from_slice(&transfer::read_bounded(&startup, MAX_METADATA)?)
-            .map_err(|error| error.to_string())?;
+    let startup_request = startup_handoff(handoff)?;
     let chat = PathBuf::from(
         startup_request["ChatPath"]
             .as_str()

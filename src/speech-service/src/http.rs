@@ -214,9 +214,12 @@ fn stream(
         .ok_or_else(|| Error::new(502, "invalid_audio_output"))?;
     let watchdog = Watchdog::start(peer, Duration::from_mins(3))
         .map_err(|_| Error::new(503, "supervision_unavailable"))?;
-    peer.set_write_timeout(Some(WRITE))
-        .and_then(|()| peer.write_all(b"HTTP/1.1 200 Response\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"))
-        .map_err(|_| Error::new(0, "response_failed"))?;
+    write_before(
+        peer,
+        b"HTTP/1.1 200 Response\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+        Instant::now() + WRITE,
+    )
+    .map_err(|_| Error::new(0, "response_failed"))?;
     let mut frame = PcmFrame::new();
     let mut total = 0_usize;
     let mut failed = false;
@@ -232,7 +235,7 @@ fn stream(
         for chunk in samples.chunks(wave::PCM_SAMPLES) {
             if frame
                 .encode(chunk)
-                .and_then(|bytes| peer.write_all(bytes))
+                .and_then(|bytes| write_before(peer, bytes, Instant::now() + WRITE))
                 .is_err()
             {
                 failed = true;
@@ -249,9 +252,9 @@ fn stream(
     // Complete native output has been validated. Stop and join cancellation
     // before publishing success: the peer can close as soon as it sees this
     // terminal chunk, while an armed peek would interpret that EOF as cancel.
-    // Final framing retains the existing bounded write timeout.
+    // Final framing receives the same allowance as each streamed frame.
     drop(watchdog);
-    peer.write_all(b"0\r\n\r\n")
+    write_before(peer, b"0\r\n\r\n", Instant::now() + WRITE)
         .map_err(|_| Error::new(0, "response_failed"))
 }
 
@@ -561,11 +564,12 @@ fn write_before_with_deadline<W: Write>(
     mut remaining: &[u8],
     until: Instant,
 ) -> io::Result<()> {
+    let deadline_error = || io::Error::new(io::ErrorKind::TimedOut, "Speech response deadline");
     while !remaining.is_empty() {
         let timeout = until
             .checked_duration_since(Instant::now())
             .filter(|duration| !duration.is_zero())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Speech response deadline"))?;
+            .ok_or_else(deadline_error)?;
         set_timeout(writer, timeout)?;
         let count = match writer.write(remaining) {
             Ok(count) => count,
@@ -579,6 +583,9 @@ fn write_before_with_deadline<W: Write>(
             ));
         }
         remaining = &remaining[count..];
+        if remaining.is_empty() && Instant::now() >= until {
+            return Err(deadline_error());
+        }
     }
     Ok(())
 }
@@ -1079,6 +1086,25 @@ mod pcm_tests {
         .ok_or_else(|| io::Error::other("accepted bytes after the intake deadline"))?;
         assert!(late_io.read_result.is_none());
         assert_eq!((late_err.status, late_err.code), (408, "intake_timeout"));
+
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut late_io = ScriptedIo {
+            read_result: None,
+            write_result: Some(Ok(3)),
+        };
+        let late_err = super::write_before_with_deadline(
+            &mut late_io,
+            &mut |_, remaining| {
+                std::thread::sleep(remaining);
+                Ok(())
+            },
+            b"abc",
+            deadline,
+        )
+        .err()
+        .ok_or_else(|| io::Error::other("accepted a response write after its deadline"))?;
+        assert!(late_io.write_result.is_none());
+        assert_eq!(late_err.kind(), io::ErrorKind::TimedOut);
 
         for kind in [io::ErrorKind::TimedOut, io::ErrorKind::WouldBlock] {
             let mut to_io = ScriptedIo {

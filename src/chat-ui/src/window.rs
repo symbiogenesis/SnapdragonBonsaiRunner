@@ -129,6 +129,13 @@ pub(super) struct QueuedMessage {
     pub(super) attachments: Vec<crate::attachment_import::Attachment>,
 }
 
+#[derive(Clone, Copy)]
+enum TurnSubmission {
+    Draft,
+    Regenerate,
+    Retry(u64),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DialogCloseState {
     Idle,
@@ -946,11 +953,11 @@ impl State {
         if self.model == ModelLifecycle::Generating {
             self.queue_draft();
         } else {
-            self.submit_turn(None);
+            self.submit_turn(TurnSubmission::Draft);
         }
     }
 
-    fn submit_turn(&mut self, retry: Option<u64>) {
+    fn submit_turn(&mut self, submission: TurnSubmission) {
         if self.preview {
             self.set_status(
                 "Preview only. Launch the app normally to chat with your local model.",
@@ -971,19 +978,20 @@ impl State {
             return;
         }
         let text = self.input.clone();
-        let attachments = if retry.is_some() {
+        let is_retry = matches!(submission, TurnSubmission::Retry(_));
+        let attachments = if is_retry {
             self.draft_attachments.clone()
         } else {
             self.take_draft_attachments()
         };
-        match self.send_prepared_turn(text, attachments, retry) {
+        match self.send_prepared_turn(text, attachments, submission) {
             Ok(()) => {
                 self.input.clear();
                 self.input_revision = self.input_revision.wrapping_add(1);
                 self.place_composer_cursor(0);
             }
             Err(attachments) => {
-                if retry.is_none() {
+                if !is_retry {
                     self.set_draft_attachments(attachments);
                 }
             }
@@ -994,20 +1002,20 @@ impl State {
         &mut self,
         text: String,
         attachments: Vec<crate::attachment_import::Attachment>,
-        retry: Option<u64>,
+        submission: TurnSubmission,
     ) -> Result<(), Vec<crate::attachment_import::Attachment>> {
-        let text = if attachments.iter().any(|attachment| {
-            matches!(
-                attachment,
-                crate::attachment_import::Attachment::CommittedImages { .. }
-            )
-        }) {
-            // A history-backed prompt already contains its formatted wire text.
-            text
-        } else if retry.is_some() {
-            text.trim().to_owned()
-        } else {
+        // Retry and Regenerate reuse a prompt that was sent before. Ordinary
+        // drafts with recovered images can also contain preformatted wire text.
+        let text = if matches!(submission, TurnSubmission::Draft)
+            && !attachments.iter().any(|attachment| {
+                matches!(
+                    attachment,
+                    crate::attachment_import::Attachment::CommittedImages { .. }
+                )
+            }) {
             crate::prompt_compact::compact_prompt_text(text.trim())
+        } else {
+            text
         };
         if text.is_empty() && attachments.is_empty() {
             return Err(attachments);
@@ -1079,7 +1087,7 @@ impl State {
                 .take(48)
                 .collect();
         }
-        if let Some(id) = retry {
+        if let TurnSubmission::Retry(id) = submission {
             self.transcript.restart_turn(id, self.committed.len());
         } else {
             self.transcript
@@ -1189,7 +1197,7 @@ impl State {
                 let id = queued.id;
                 let conversation_id = queued.conversation_id;
                 let text_backup = queued.text.clone();
-                match state.send_prepared_turn(queued.text, queued.attachments, None) {
+                match state.send_prepared_turn(queued.text, queued.attachments, TurnSubmission::Draft) {
                     Ok(()) => {
                         state.restore_history = target_id != state.active_conversation;
                     }
@@ -1252,7 +1260,9 @@ impl State {
         let id = item.id;
         let conversation_id = item.conversation_id;
         let text_backup = item.text.clone();
-        if let Err(attachments) = self.send_prepared_turn(item.text, item.attachments, None) {
+        if let Err(attachments) =
+            self.send_prepared_turn(item.text, item.attachments, TurnSubmission::Draft)
+        {
             self.queued_messages.insert(
                 pos,
                 QueuedMessage {
@@ -1446,6 +1456,7 @@ impl State {
 
     const fn has_overlay(&self) -> bool {
         self.show_settings
+            || self.has_conversation_dialog()
             || self.show_audio_transcript
             || self.lightbox.is_some()
             || self.alerts.details.is_some()
@@ -1454,7 +1465,7 @@ impl State {
     }
 
     fn has_dialog_or_popup(&self, ctx: &egui::Context) -> bool {
-        self.has_overlay() || self.has_conversation_dialog() || egui::Popup::is_any_open(ctx)
+        self.has_overlay() || egui::Popup::is_any_open(ctx)
     }
 
     pub(super) fn has_blocking_overlay(&self, ctx: &egui::Context) -> bool {

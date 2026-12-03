@@ -1,6 +1,6 @@
 //! Explicit message iteration preserves the source conversation and exact history.
 use super::{
-    Command, Conversation, INPUT_LIMIT, ModelLifecycle, State, Transcript,
+    Command, Conversation, INPUT_LIMIT, ModelLifecycle, State, Transcript, TurnSubmission,
     branch_diff::{BranchDiffJob, BranchDiffOrigin, BranchDiffSource, DiffOp, UnicodeDiff},
     client, egui,
     transcript::Message,
@@ -247,7 +247,7 @@ impl State {
                 );
                 if self.branch_history(prompt_index, "Regenerated") {
                     self.set_iteration_draft(text, attachments);
-                    self.submit();
+                    self.submit_turn(TurnSubmission::Regenerate);
                 }
             }
             (MessageAction::Branch(_), _) if options.branch => {
@@ -341,7 +341,7 @@ impl State {
         let prompt_attachments = message.attachments.clone();
         self.with_temporary_draft(prompt, prompt_attachments, |state| {
             if state.model == ModelLifecycle::Ready && prefix == state.committed.len() {
-                state.submit_turn(Some(id));
+                state.submit_turn(TurnSubmission::Retry(id));
             }
         });
     }
@@ -1315,6 +1315,50 @@ mod tests {
                     && Arc::ptr_eq(&saved.committed[2].images, &images)
             }));
         }
+    }
+
+    #[test]
+    fn regeneration_and_retry_reuse_evicted_text_only_prompt_verbatim() {
+        let (mut state, commands) = fixture();
+        let wire_text = "  Previous draft 🌱\n\n\nKeep these line breaks.\n";
+        state.committed[2].content = wire_text.into();
+        let original_prompt = state.transcript.messages[2].id;
+        let original_answer = state.transcript.messages[3].id;
+        for _ in 1..super::super::transcript::MAX_MESSAGES {
+            state
+                .transcript
+                .push(super::super::Role::User, String::new());
+        }
+        assert_eq!(state.transcript.messages[0].id, original_answer);
+        assert!(
+            state
+                .transcript
+                .messages
+                .iter()
+                .all(|message| message.id != original_prompt)
+        );
+
+        state.message_action(MessageAction::Regenerate(original_answer));
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::RestoreChat(history)) if history.len() == 2)
+        );
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Send { text, images, .. }) if text == wire_text && images.is_empty())
+        );
+        let prompt = &state.transcript.messages[2];
+        let retry_id = prompt.id;
+        assert_eq!(prompt.body.as_str(), wire_text);
+
+        state.model_event(client::Event::Stopping(wire_text.into()));
+        state.model_event(client::Event::Stopped);
+        state.input = "A newer draft 🌱".into();
+        state.message_action(MessageAction::Retry(retry_id));
+
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Send { text, images, .. }) if text == wire_text && images.is_empty())
+        );
+        assert_eq!(state.transcript.messages[2].id, retry_id);
+        assert_eq!(state.input, "A newer draft 🌱");
     }
 
     #[test]

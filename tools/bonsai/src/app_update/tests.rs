@@ -40,12 +40,15 @@ fn update_handoffs_reject_positional_records_and_duplicate_fields() -> crate::Re
     let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Update-Handoff")?;
     let queued = scratch.join("chat-startup-fixture.update.json");
     let startup = scratch.join("chat-startup-fixture.json");
-    fs::write(
-        startup,
-        br#"{"PortableExecutable":"first","Portable\u0045xecutable":"second"}"#,
-    )
-    .map_err(|error| error.to_string())?;
-    assert!(startup_handoff(&queued).is_err_and(|error| error.contains("duplicate JSON key")));
+    fs::write(&startup, br#"{"ChatPath":"legacy.exe"}"#).map_err(|error| error.to_string())?;
+    assert_eq!(startup_handoff(&queued)?["ChatPath"], "legacy.exe");
+    for bytes in [
+        br#"{"PortableExecutable":"first","Portable\u0045xecutable":"second"}"#.as_slice(),
+        br#"{"ChatPath":"first","Chat\u0050ath":"second"}"#.as_slice(),
+    ] {
+        fs::write(&startup, bytes).map_err(|error| error.to_string())?;
+        assert!(startup_handoff(&queued).is_err_and(|error| error.contains("duplicate JSON key")));
+    }
 
     for (bytes, expected) in [
         (
