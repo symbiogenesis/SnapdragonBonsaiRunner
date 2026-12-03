@@ -17,15 +17,15 @@ owner-device trial.
 
 | Editing goal | Primary method | Rust command (`bonsai-tools`) | PowerShell wrapper |
 | --- | --- | --- | --- |
-| Runtime residual steering & surgical abliteration | `SB2STR02` multi-direction (`k = 1..4`) biprojection + AlphaSteer null-space + half-space `tau` + CAST | `steering-extract` (`plan`, `extract`, `inspect`) | `scripts/weight-editing/Invoke-SteeringPipeline.ps1` |
-| Rank-1 FFN behavioral patch + folding/refit | Preconditioned restarted PDLP + active-set polishing, optional AlphaEdit null-space ridge | `weight-patch` (`direction`, `fit`) + optional `lora-diff-audit` (`fold-patch`, `refit-a`) | [Invoke-LpWeightPatch.ps1](../scripts/weight-editing/Invoke-LpWeightPatch.ps1) |
+| Runtime residual steering & surgical abliteration | `SB2STR02` multi-direction (`k = 1..4`) biprojection + AlphaSteer null-space + half-space `tau` + CAST | `swift_model_check residual-capture` -> `steering-extract` (`plan`, `extract`, `inspect`) -> `teacher-forced-compare` | [Invoke-SteeringPipeline.ps1](../scripts/weight-editing/Invoke-SteeringPipeline.ps1) |
+| Rank-1 FFN behavioral patch + folding/refit | Optional `ffn_patch_probe`, preconditioned restarted PDLP + active-set polishing, AlphaEdit null-space ridge | `weight-patch` (`direction`, `fit`) + optional `lora-diff-audit` (`fold-patch`, `refit-a`) | [Invoke-LpWeightPatch.ps1](../scripts/weight-editing/Invoke-LpWeightPatch.ps1) |
 | In-band surgical Orca sweep *(historical/legacy)* | Band/family/layer-gain magnitude pruning (`linear-a-band-magnitude-edit-v1`) | `adapter-edit` (`inspect`, `create`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode OrcaBand`) |
 | Multi-rank DaisyRose algebraic sweep | Rank cap, depth curves, orthogonalization, AlphaEdit ridge, CANS/LS-LoRA | `lora-diff-audit` (`edit-adapter`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode MultiRankEdit`) |
-| Equal-byte variable-rank allocation | LookAtMyQuant KL-gap & Softmax-Fisher exact MCKP | `lora-diff-audit` (`reallocate-ranks`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode ReallocateRanks`) |
+| Equal-byte variable-rank allocation | `swift_model_check site-sensitivity` + LookAtMyQuant KL-gap & Softmax-Fisher exact MCKP | `swift_model_check site-sensitivity` -> `lora-diff-audit` (`reallocate-ranks`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode ReallocateRanks`) |
 | W4 direct `A`-factor refitting | EoRA/Wanda activation-weighted ridge, aligned LP, CANS, sparsity constraints | `lora-diff-audit` (`refit-a`, `realign-factors`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode RefitA`) |
-| Speech TTS/ASR LoRA inspection & pruning | Target-scoped LoRA inspection, build, and coefficient pruning | `speech-lora` (`inspect`, `build`, `prune`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode SpeechLora`) |
-| W8 structured FFN omission & recovery | 1,024-coord Hadamard group omission, U2 MCKP, schema-2 dual-screen ridge fit | `ffn-plan` (v1/v2) -> `calibration-manifest` -> `ffn-surrogate` (schema 2) | [Invoke-FfnOmissionPipeline.ps1](../scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1) |
-| W2 3-arm dense/sparse evaluation | Paired `original-dense`, `edited-dense`, `edited-sparse` execution & scoring | `weight-edit-eval` (`plan`, `score`) + `lora-diff-audit` (`verify-edit-replay`) | [Invoke-ThreeArmEval.ps1](../scripts/weight-editing/Invoke-ThreeArmEval.ps1) |
+| Speech TTS/ASR LoRA inspection & pruning | Target-scoped GGUF diff extraction, build, inspect, and coefficient pruning | `speech-lora` (`inspect`, `inspect-gguf`, `diff-extract`, `build`, `prune`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode SpeechLora`) |
+| W8 structured FFN omission & recovery | 1,024-coord Hadamard group omission, U2 MCKP, schema-2 dual-screen ridge fit, schema-3 replay | `ffn-timing` -> `ffn-plan` (v1/v2) -> `calibration-manifest` -> `ffn_patch_probe` -> `ffn-surrogate` (schema 2) | [Invoke-FfnOmissionPipeline.ps1](../scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1) |
+| W2/W8 3-arm dense/sparse evaluation | Paired `original-dense`/`edited-dense`/`edited-sparse` or `original`/`omitted`/`compensated` execution & scoring | `weight-edit-eval` (`execute` or `plan` + `swift_model_check` + `score`) + `lora-diff-audit` (`verify-edit-replay`) | [Invoke-ThreeArmEval.ps1](../scripts/weight-editing/Invoke-ThreeArmEval.ps1) |
 
 ## Optimal gradient-free and LP methods
 
@@ -116,35 +116,58 @@ All workflow scripts share [`WeightEditing.Common.psm1`](../scripts/weight-editi
 and support `-PrintRequestOnly` to inspect exact JSON request payloads without
 needing a compiled `bonsai-tools.exe` or activation captures.
 
-### Recipe A: Inspect LP + fold-patch + replay requests
+### Recipe A: Inspect LP + fold-patch / refit-a + probe + replay requests
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-LpWeightPatch.ps1 `
     -PrintRequestOnly -Layer 31 -SolverMode pdlp-preconditioned `
     -NullSpacePreserveRidge 1e-4 -PostFitAction fold-patch -IncludeVerifyEditReplay
+
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-LpWeightPatch.ps1 `
+    -PrintRequestOnly -Layer 31 -PostFitAction refit-a `
+    -RefitMethod activation-weighted-ridge -MaxNonzeroPerRank 64 `
+    -FfnProbePath C:\External\Tools\ffn_patch_probe.exe
 ```
 
-### Recipe B: Surgical in-band multi-rank sweep (`layers 20..47`, cosine taper)
+### Recipe B: Surgical multi-rank sweep, site-sensitivity reallocation, and speech LoRA extraction
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
     -Mode MultiRankEdit -LayerMin 20 -LayerMax 47 -TargetMaxRank 16 `
     -DepthGainStart 0.85 -DepthGainEnd 1.15 -DepthGainCurve cosine `
     -AlphaEditNullSpaceRidge 0.01 -PrintRequestOnly
+
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
+    -Mode ReallocateRanks -SwiftModelCheckPath C:\External\Tools\swift_model_check.exe `
+    -ModelPath C:\External\Models\Ternary-Bonsai-2.5-27B-PQ2_0.gguf `
+    -PreserveUnmeasured -RequireSmaller -MaxRank 16 -PrintRequestOnly
+
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-AdapterSweep.ps1 `
+    -Mode SpeechLora -Operation diff-extract -SpeechTarget tts -Rank 8 `
+    -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly
 ```
 
-### Recipe C: W8 FFN omission geometry, manifest, and schema-2 gate screen
+### Recipe C: W8 FFN omission timing, geometry, probe capture, and schema-2/3 replay
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-FfnOmissionPipeline.ps1 `
-    -PlanSchemaVersion 2 -Layer 15 -OmittedGroups 0,8,16 -RecoveryRank 16 -PrintRequestOnly
+    -PlanSchemaVersion 2 -FitPrompts @('fit-0', 'fit-1') -DevelopmentPrompts @('dev-0') `
+    -HeldoutPrompts @('heldout-0') -Layer 15 -OmittedGroups 0,8,16 -RecoveryRank 16 `
+    -SwiftModelCheckPath C:\External\Tools\swift_model_check.exe `
+    -FfnProbePath C:\External\Tools\ffn_patch_probe.exe -PrintRequestOnly
 ```
 
-### Recipe D: W2 three-arm evaluation harness
+### Recipe D: W2/W8 three-arm evaluation harness (`plan`+`score` or native `-UseNativeExecute`)
 
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-ThreeArmEval.ps1 `
     -ComparisonFamily w2-weight-edit -OrderingMode counterbalanced -BudgetSeconds 300 -PrintRequestOnly
+
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-ThreeArmEval.ps1 `
+    -UseNativeExecute -ComparisonFamily w8-omitted-ffn -OrderingMode counterbalanced `
+    -SwiftModelCheckPath C:\External\Tools\swift_model_check.exe `
+    -CompactedFfnPlanPath C:\External\Artifacts\compacted-ffn.json `
+    -FfnCompensationPath C:\External\Artifacts\ffn-comp.json -PrintRequestOnly
 ```
 
 ### Recipe E: Verify all PowerShell scripts and language boundaries
@@ -154,7 +177,7 @@ pwsh -NoLogo -NoProfile -File scripts/weight-editing/Test-WeightEditingScripts.p
 pwsh -NoLogo -NoProfile -File tools/ci/check_owned_languages.ps1
 ```
 
-### Recipe F: Runtime steering v2 pipeline (`SB2CAP01` -> `SB2STR02`)
+### Recipe F: Runtime steering v2 pipeline (`Capture` -> `Extract` -> `Inspect` -> `Compare`)
 
 See [Residual steering and abliteration](residual-steering.md) for the full
 `prism.residual_steering.v2` binary, mathematical, and UI contract. Compose
@@ -163,7 +186,10 @@ pure-Rust `bonsai-tools steering-extract`, and `teacher-forced-compare` with
 `scripts/weight-editing/Invoke-SteeringPipeline.ps1`:
 
 ```powershell
-pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -PrintRequestOnly
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 `
+    -Operation Capture -ModelProfile bonsai-2-5-pq2 -RowWorkers 8 -LayerMin 24 -LayerMax 47 -TokenIds @(1,2,3,4) -PrintRequestOnly
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Extract -PrintRequestOnly
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -Operation Compare -TokenIds @(1,2,3,4) -PrintRequestOnly
 ```
 
 ## Mandatory pre-trial checklists

@@ -187,8 +187,8 @@ Invoke-TestCase -Name 'Resolve-BonsaiToolsExe fails clearly on missing binary an
     Assert-True ($dry.command -ceq 'ffn-plan') 'DryRun command mismatch.'
 }
 
-# 7. -PrintRequestOnly end-to-end checks for all 4 workflow scripts
-Invoke-TestCase -Name 'Invoke-LpWeightPatch.ps1 -PrintRequestOnly (PDLP + fold-patch + refit-a)' -Body {
+# 7. -PrintRequestOnly end-to-end checks and schema/live-guard tests for all 5 workflow scripts
+Invoke-TestCase -Name 'Invoke-LpWeightPatch.ps1 -PrintRequestOnly (PDLP + fold-patch + all 3 refit-a methods + FfnProbePath)' -Body {
     $lpScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-LpWeightPatch.ps1'
     $outFold = (& $lpScript -PrintRequestOnly -SolverMode 'pdlp-preconditioned' -NullSpacePreserveRidge 1e-4 `
         -PostFitAction 'fold-patch' -IncludeVerifyEditReplay) | ConvertFrom-Json -Depth 32
@@ -199,12 +199,48 @@ Invoke-TestCase -Name 'Invoke-LpWeightPatch.ps1 -PrintRequestOnly (PDLP + fold-p
     Assert-True ($outFold.verifyAdapter.request.operation -ceq 'verify-adapter') 'Expected verify-adapter request.'
     Assert-True ($outFold.verifyEditReplay.request.operation -ceq 'verify-edit-replay') 'Expected verify-edit-replay request.'
 
-    $outRefit = (& $lpScript -PrintRequestOnly -SolverMode 'vanilla-pdhg' -PostFitAction 'refit-a') | ConvertFrom-Json -Depth 32
-    Assert-True ($outRefit.fit.request.controls.solverMode -ceq 'vanilla-pdhg') 'Expected vanilla-pdhg solverMode.'
-    Assert-True ($outRefit.postFit.request.operation -ceq 'refit-a') 'Expected refit-a request.'
+    # activation-weighted-ridge: omits direction, maps RefitRow schema (>= 3 rows with development), passes keepNumerator/keepDenominator
+    $outRidge = (& $lpScript -PrintRequestOnly -SolverMode 'vanilla-pdhg' -PostFitAction 'refit-a' `
+        -RefitMethod 'activation-weighted-ridge' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe') | ConvertFrom-Json -Depth 32
+    Assert-True ($outRidge.fit.request.controls.solverMode -ceq 'vanilla-pdhg') 'Expected vanilla-pdhg solverMode.'
+    Assert-True ($outRidge.ffnProbe.request.captureKind -ceq 'hidden-patch') 'Expected ffnProbe hidden-patch request.'
+    $ridgeCfg = $outRidge.postFit.request.refitAConfig
+    Assert-True ($ridgeCfg.mode -ceq 'activation-weighted-ridge') 'Expected activation-weighted-ridge mode.'
+    Assert-True ($ridgeCfg.keepNumerator -eq 1 -and $ridgeCfg.keepDenominator -eq 2) 'Expected default keep 1/2.'
+    Assert-True ($null -eq $ridgeCfg.sites[0].PSObject.Properties['direction']) 'activation-weighted-ridge must omit direction.'
+    Assert-True ($ridgeCfg.sites[0].rows.Count -ge 3) 'Expected >= 3 mapped RefitRows.'
+    Assert-True (@($ridgeCfg.sites[0].rows | Where-Object { $_.split -ceq 'development' }).Count -ge 1) 'Expected >= 1 development RefitRow.'
+    Assert-True ($null -eq $ridgeCfg.sites[0].rows[0].PSObject.Properties['activation']) 'RefitRow must use input, not activation.'
+
+    # aligned-lp-fold & cans-neuron-scale with temp direction & RefitRowsPath
+    $tmpDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_lp_" + [Guid]::NewGuid().ToString('N'))
+    [void](New-Item -Path $tmpDir -ItemType Directory -Force)
+    try {
+        $dirFile = Join-Path $tmpDir 'dir.json'
+        $refitRowsFile = Join-Path $tmpDir 'refit_rows.json'
+        @{ direction = @(1.0, 0.0, 0.0, 0.0); directionSourceSha256 = ('a' * 64) } | ConvertTo-Json | Set-Content -LiteralPath $dirFile -Encoding UTF8
+        @(@{ sampleId = 's1'; groupId = 'g1'; tokenIndex = 0; split = 'fit'; label = 'target'; input = @(1.0, 0.0) }) | ConvertTo-Json | Set-Content -LiteralPath $refitRowsFile -Encoding UTF8
+
+        $outAligned = (& $lpScript -PrintRequestOnly -PostFitAction 'refit-a' -RefitMethod 'aligned-lp-fold' `
+            -DirectionPath $dirFile -MaxNonzeroPerRank 32) | ConvertFrom-Json -Depth 32
+        $alCfg = $outAligned.postFit.request.refitAConfig
+        Assert-True ($alCfg.mode -ceq 'aligned-lp-fold') 'Expected aligned-lp-fold mode.'
+        Assert-True ($alCfg.maxNonzeroPerRank -eq 32) 'Expected maxNonzeroPerRank=32.'
+        Assert-True ($alCfg.sites[0].direction.Count -eq 4) 'aligned-lp-fold must include direction.'
+
+        $outCans = (& $lpScript -PrintRequestOnly -PostFitAction 'refit-a' -RefitMethod 'cans-neuron-scale' `
+            -DirectionPath $dirFile -RefitRowsPath $refitRowsFile -PreserveDistortionBudget 0.02) | ConvertFrom-Json -Depth 32
+        $cansCfg = $outCans.postFit.request.refitAConfig
+        Assert-True ($cansCfg.mode -ceq 'cans-neuron-scale') 'Expected cans-neuron-scale mode.'
+        Assert-True ([double]$cansCfg.preserveDistortionBudget -eq 0.02) 'Expected preserveDistortionBudget=0.02.'
+        Assert-True ($null -eq $cansCfg.sites[0].PSObject.Properties['direction']) 'cans-neuron-scale should omit direction in Invoke-LpWeightPatch.'
+        Assert-True ($cansCfg.sites[0].rowsPath -ceq [System.IO.Path]::GetFullPath($refitRowsFile)) 'Expected RefitRowsPath.'
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
-Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 modes' -Body {
+Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 modes, RefitA methods, SpeechLora ops, and ReallocateRanks site-sensitivity' -Body {
     $sweepScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-AdapterSweep.ps1'
 
     $orca = (& $sweepScript -Mode OrcaBand -Operation create -LayerMin 20 -LayerMax 47 -KeepNumerator 1 -KeepDenominator 2 `
@@ -219,20 +255,79 @@ Invoke-TestCase -Name 'Invoke-AdapterSweep.ps1 -PrintRequestOnly across all 5 mo
     Assert-True ($mr.edit.request.editConfig.depthGainCurve -ceq 'cosine') 'DepthGainCurve mismatch.'
     Assert-True ([double]$mr.edit.request.editConfig.layerGains.'31' -eq 1.1) 'MultiRankEdit layerGains mismatch.'
 
-    $realloc = (& $sweepScript -Mode ReallocateRanks -PreserveUnmeasured -RequireSmaller -MaxRank 16 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    # ReallocateRanks with SwiftModelCheckPath site-sensitivity hook
+    $realloc = (& $sweepScript -Mode ReallocateRanks -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+        -ModelPath 'C:\External\Models\bonsai25.gguf' -ExcludeSites @('blk.0.attn_q.weight') `
+        -PreserveUnmeasured -RequireSmaller -MaxRank 16 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($realloc.edit.request.operation -ceq 'reallocate-ranks') 'ReallocateRanks should target reallocate-ranks.'
+    Assert-True ($realloc.siteSensitivity.status -ceq 'dry-run') 'Expected siteSensitivity dry-run.'
+    Assert-True ($realloc.siteSensitivity.arguments -contains 'site-sensitivity') 'Expected site-sensitivity subcommand.'
+    Assert-True ($realloc.siteSensitivity.arguments -contains '--multi-rank-adapter-exclude-site') 'Expected exclude-site prefix.'
+    Assert-True ($realloc.edit.request.reallocateConfig.preserveUnmeasured -eq $true) 'Expected preserveUnmeasured=true.'
+    Assert-True ($realloc.edit.request.reallocateConfig.requireSmaller -eq $true) 'Expected requireSmaller=true.'
 
-    $refit = (& $sweepScript -Mode RefitA -RefitMethod aligned-lp-fold -KeepNumerator 1 -KeepDenominator 2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
-    Assert-True ($refit.edit.request.operation -ceq 'refit-a') 'RefitA should target refit-a.'
-    Assert-True ($refit.edit.request.refitAConfig.sites.Count -eq 1) 'RefitA should include sites array.'
+    # RefitA across all 3 methods
+    $refitRidge = (& $sweepScript -Mode RefitA -RefitMethod activation-weighted-ridge -MaxNonzeroPerRank 64 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($refitRidge.edit.request.refitAConfig.mode -ceq 'activation-weighted-ridge') 'Expected activation-weighted-ridge.'
+    Assert-True ($refitRidge.edit.request.refitAConfig.maxNonzeroPerRank -eq 64) 'Expected maxNonzeroPerRank=64.'
+    Assert-True ($null -eq $refitRidge.edit.request.refitAConfig.sites[0].PSObject.Properties['direction']) 'activation-weighted-ridge must omit direction.'
 
-    $speech = (& $sweepScript -Mode SpeechLora -Operation prune -SpeechTarget tts -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly) | ConvertFrom-Json -Depth 32
-    Assert-True ($speech.edit.command -ceq 'speech-lora') 'SpeechLora should target speech-lora.'
-    Assert-True ($speech.edit.request.operation -ceq 'prune') 'SpeechLora operation mismatch.'
-    Assert-True ($speech.edit.request.sparseA -eq $true) 'SpeechLora sparseA expected.'
+    $refitAligned = (& $sweepScript -Mode RefitA -RefitMethod aligned-lp-fold -DirectionVector @(0.6, 0.8) -KeepNumerator 1 -KeepDenominator 2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($refitAligned.edit.request.operation -ceq 'refit-a') 'RefitA should target refit-a.'
+    Assert-True ($refitAligned.edit.request.refitAConfig.sites[0].direction.Count -eq 2) 'aligned-lp-fold should include direction vector.'
+
+    $refitCans = (& $sweepScript -Mode RefitA -RefitMethod cans-neuron-scale -PreserveDistortionBudget 0.015 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($refitCans.edit.request.refitAConfig.mode -ceq 'cans-neuron-scale') 'Expected cans-neuron-scale.'
+    Assert-True ([double]$refitCans.edit.request.refitAConfig.preserveDistortionBudget -eq 0.015) 'Expected preserveDistortionBudget=0.015.'
+
+    Assert-Throws -Message 'RefitA ridge rejects direction' -ExpectedPattern 'not supported with RefitMethod activation-weighted-ridge' -Action {
+        [void](& $sweepScript -Mode RefitA -RefitMethod activation-weighted-ridge -DirectionVector @(1.0, 0.0) -PrintRequestOnly)
+    }
+
+    # SpeechLora: prune, build (-PatchesPath), inspect-gguf, diff-extract
+    $speechPrune = (& $sweepScript -Mode SpeechLora -Operation prune -SpeechTarget tts -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($speechPrune.edit.command -ceq 'speech-lora') 'SpeechLora should target speech-lora.'
+    Assert-True ($speechPrune.edit.request.operation -ceq 'prune') 'SpeechLora operation mismatch.'
+    Assert-True ($speechPrune.edit.request.sparseA -eq $true) 'SpeechLora sparseA expected.'
+
+    $tmpDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("wt_speech_" + [Guid]::NewGuid().ToString('N'))
+    [void](New-Item -Path $tmpDir -ItemType Directory -Force)
+    try {
+        $patchesFile = Join-Path $tmpDir 'patches.json'
+        @{
+            'talker.blk.0.attn_q.weight' = @{
+                inDim = 2; outDim = 2; rank = 1; alpha = 1.0; scale = 1.0
+                loraA = @{ format = 'dense'; values = @(0.5, 0.5) }
+                loraB = @(0.5, 0.5)
+            }
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $patchesFile -Encoding UTF8
+
+        $speechBuild = (& $sweepScript -Mode SpeechLora -Operation build -SpeechTarget tts -PatchesPath $patchesFile -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+        Assert-True ($speechBuild.edit.request.operation -ceq 'build') 'Expected speech-lora build.'
+        Assert-True ($null -ne $speechBuild.edit.request.patches.'talker.blk.0.attn_q.weight') 'Expected loaded patch in build.'
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $speechInspectGguf = (& $sweepScript -Mode SpeechLora -Operation inspect-gguf -SpeechTarget asr -AdapterPath 'C:\External\Artifacts\asr.gguf' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($speechInspectGguf.edit.request.operation -ceq 'inspect-gguf') 'Expected speech-lora inspect-gguf.'
+    Assert-True ($speechInspectGguf.edit.request.target -ceq 'asr') 'Expected asr target.'
+    Assert-True ($speechInspectGguf.edit.request.ggufPath -like '*asr.gguf') 'Expected ggufPath.'
+
+    $speechDiff = (& $sweepScript -Mode SpeechLora -Operation diff-extract -SpeechTarget tts -Rank 8 `
+        -SiteFilter @('talker.blk.0.attn_q.weight') -KeepNumerator 1 -KeepDenominator 2 -SparseA -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($speechDiff.edit.request.operation -ceq 'diff-extract') 'Expected speech-lora diff-extract.'
+    Assert-True ($speechDiff.edit.request.rank -eq 8) 'Expected diff-extract rank=8.'
+    Assert-True ($speechDiff.edit.request.keepNumerator -eq 1 -and $speechDiff.edit.request.keepDenominator -eq 2) 'Expected keep 1/2.'
+    Assert-True ($speechDiff.edit.request.sparseA -eq $true) 'Expected sparseA=true.'
+    Assert-True ($speechDiff.edit.request.siteFilter[0] -ceq 'talker.blk.0.attn_q.weight') 'Expected siteFilter.'
+
+    Assert-Throws -Message 'SpeechLora live build requires -PatchesPath' -ExpectedPattern '-PatchesPath is required' -Action {
+        [void](& $sweepScript -Mode SpeechLora -Operation build -SpeechTarget tts)
+    }
 }
 
-Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 -PrintRequestOnly (v1 and v2)' -Body {
+Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 explicit v2 splits, ffn-timing, and ffn-group-omission + schema-3 replay' -Body {
     $ffnScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-FfnOmissionPipeline.ps1'
 
     $v1 = (& $ffnScript -PlanSchemaVersion 1 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
@@ -240,13 +335,42 @@ Invoke-TestCase -Name 'Invoke-FfnOmissionPipeline.ps1 -PrintRequestOnly (v1 and 
     Assert-True ($v1.calibrationManifest.command -ceq 'calibration-manifest') 'Expected calibration-manifest.'
     Assert-True ($v1.ffnSurrogate.request.schemaVersion -eq 2) 'Expected ffn-surrogate schemaVersion 2.'
 
-    $v2 = (& $ffnScript -PlanSchemaVersion 2 -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $v2 = (& $ffnScript -PlanSchemaVersion 2 -FitPrompts @('ffn-fit-0', 'ffn-fit-1') -DevelopmentPrompts @('ffn-dev-0') -HeldoutPrompts @('ffn-hold-0') `
+        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' -FfnProbePath 'C:\External\Tools\ffn_patch_probe.exe' `
+        -ModelPath 'C:\External\Models\bonsai25.gguf' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($v2.ffnPlan.request.schemaVersion -eq 2) 'Expected ffn-plan v2.'
+    $expectedManifest = New-SplitManifest -Fit @('ffn-fit-0', 'ffn-fit-1') -Development @('ffn-dev-0') -Heldout @('ffn-hold-0') -RequireAllNonEmpty
+    Assert-True ($v2.ffnPlan.request.fitPromptSha256s[0] -ceq $expectedManifest.fit[0]) 'v2 plan must use explicit FitPrompts.'
+    Assert-True ($v2.ffnTiming.arguments -contains 'ffn-timing') 'Expected ffn-timing dry-run.'
+    Assert-True ($v2.ffnProbeCapture.request.captureKind -ceq 'ffn-group-omission') 'Expected ffn-group-omission capture dry-run.'
+    Assert-True ($v2.ffnCompensatedReplay.request.captureKind -ceq 'ffn-group-omission') 'Expected schema-3 replay dry-run.'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$v2.ffnCompensatedReplay.request.patchPath)) 'Schema-3 replay must specify patchPath.'
+
+    Assert-Throws -Message 'Live v2 requires explicit splits' -ExpectedPattern '-FitPrompts, -DevelopmentPrompts, and -HeldoutPrompts are required' -Action {
+        [void](& $ffnScript -PlanSchemaVersion 2)
+    }
 }
 
-Invoke-TestCase -Name 'Invoke-ThreeArmEval.ps1 -PrintRequestOnly' -Body {
+Invoke-TestCase -Name 'Merge-ArmObservations and Invoke-ThreeArmEval.ps1 (zero duplicate arms, no dummy metrics, -UseNativeExecute)' -Body {
+    # 1. Counterbalanced aggregation: 6 runs (A, B, C, C, B, A) -> exactly 3 unique arms
+    $acSnap = [pscustomobject]@{ acStatus = 'connected'; batterySaver = $false; chargePercent = 100 }
+    $sixRuns = @(
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 100.0; peakPrivateBytes = 2000; rollbackStateParity = $true; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'edited-dense'; warmRequestMs = 95.0; peakPrivateBytes = 2100; rollbackStateParity = $true; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'edited-sparse'; warmRequestMs = 80.0; peakPrivateBytes = 1900; rollbackStateParity = $true; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'edited-sparse'; warmRequestMs = 84.0; peakPrivateBytes = 1950; rollbackStateParity = $true; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'edited-dense'; warmRequestMs = 97.0; peakPrivateBytes = 2050; rollbackStateParity = $false; powerBefore = $acSnap; powerAfter = $acSnap },
+        [pscustomobject]@{ arm = 'original-dense'; warmRequestMs = 104.0; peakPrivateBytes = 2020; rollbackStateParity = $true; powerBefore = $acSnap; powerAfter = $acSnap }
+    )
+    $merged = @(Merge-ArmObservations -Observations $sixRuns -ArmOrder @('original-dense', 'edited-dense', 'edited-sparse'))
+    Assert-True ($merged.Count -eq 3) "Expected 3 unique aggregated arms, got $($merged.Count)."
+    Assert-True ($merged[0].arm -ceq 'original-dense' -and [double]$merged[0].warmRequestMs -eq 102.0) 'Expected averaged original-dense warmRequestMs=102.0.'
+    Assert-True ($merged[1].arm -ceq 'edited-dense' -and $merged[1].rollbackStateParity -eq $false) 'Expected ANDed rollbackStateParity=false when one run fails.'
+    Assert-True ($merged[2].arm -ceq 'edited-sparse' -and $merged[2].peakPrivateBytes -eq 1950) 'Expected max peakPrivateBytes=1950.'
+
+    # 2. Dry-run checks: counterbalanced unique arms, non-empty pairs, no dummy warmRequestMs=100.0
     $evalScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-ThreeArmEval.ps1'
-    $res = (& $evalScript -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    $res = (& $evalScript -OrderingMode counterbalanced -PrintRequestOnly) | ConvertFrom-Json -Depth 32
     Assert-True ($res.plan.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval plan.'
     Assert-True ($res.plan.request.operation -ceq 'plan') 'Expected plan operation.'
     Assert-True ($null -ne $res.plan.request.pins.baseSha256) 'Expected plan pins.baseSha256.'
@@ -254,10 +378,56 @@ Invoke-TestCase -Name 'Invoke-ThreeArmEval.ps1 -PrintRequestOnly' -Body {
     Assert-True ($res.score.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval score.'
     Assert-True ($res.score.request.operation -ceq 'score') 'Expected score operation.'
     Assert-True ($null -ne $res.score.request.aggregatePower) 'Expected score aggregatePower.'
+    Assert-True ($res.score.request.arms.Count -eq 3) "Expected 3 unique arms in score request, got $($res.score.request.arms.Count)."
+    $uniqueArmNames = @($res.score.request.arms | ForEach-Object { $_.arm } | Select-Object -Unique)
+    Assert-True ($uniqueArmNames.Count -eq 3) 'Expected zero duplicate arm names in score request.'
+    Assert-True ($res.score.request.pairs.Count -ge 1) 'Expected non-empty pairs in score request.'
+    Assert-True ($null -eq $res.score.request.arms[0].PSObject.Properties['warmRequestMs']) 'Template arm must not inject dummy warmRequestMs=100.0.'
+
+    # 3. Live-mode fail-closed checks (no silent placeholder hashes, no dummy metrics, no empty pairs)
+    $hexA = 'a' * 64
+    Assert-Throws -Message 'Live mode requires real baseSha256' -ExpectedPattern 'pins\.baseSha256 is required in live mode' -Action {
+        [void](& $evalScript -FitPrompts @('f0') -DevelopmentPrompts @('d0') -HeldoutPrompts @('h0'))
+    }
+    Assert-Throws -Message 'Live mode requires real arm observations / pairs' -ExpectedPattern 'requires real arm observations|requires non-empty paired observations' -Action {
+        [void](& $evalScript -FitPrompts @('f0') -DevelopmentPrompts @('d0') -HeldoutPrompts @('h0') `
+            -BaseSha256 $hexA -ParentSha256 ('b' * 64) -CandidateSha256 ('c' * 64))
+    }
+
+    # 4. -UseNativeExecute dry-run (W2 and W8)
+    $execW8 = (& $evalScript -UseNativeExecute -ComparisonFamily w8-omitted-ffn `
+        -SwiftModelCheckPath 'C:\External\Tools\swift_model_check.exe' `
+        -CompactedFfnPlanPath 'C:\External\Artifacts\compacted-ffn.json' `
+        -FfnCompensationPath 'C:\External\Artifacts\ffn-comp.json' -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($execW8.mode -ceq 'native-execute') 'Expected mode=native-execute.'
+    Assert-True ($execW8.execute.command -ceq 'weight-edit-eval') 'Expected weight-edit-eval execute.'
+    Assert-True ($execW8.execute.request.operation -ceq 'execute') 'Expected execute operation.'
+    Assert-True ($execW8.execute.request.swiftModelCheckPath -like '*swift_model_check.exe') 'Expected swiftModelCheckPath.'
+    Assert-True ($execW8.execute.request.compactedFfnPlanPath -like '*compacted-ffn.json') 'Expected compactedFfnPlanPath.'
+    Assert-True ($execW8.execute.request.ffnCompensationPath -like '*ffn-comp.json') 'Expected ffnCompensationPath.'
 }
 
-Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Extract, Inspect, Plan, and invalid inputs' -Body {
+Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Capture, Extract, Inspect, Plan, Compare, and invalid inputs' -Body {
     $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+
+    $cap = (& $steerScript -Operation Capture -ModelProfile bonsai-2-5-pq2 -RowWorkers 8 `
+        -LayerMin 24 -LayerMax 47 -TokenIds @(1, 2, 3, 4) -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($cap.operation -ceq 'capture') 'Expected operation=capture.'
+    Assert-True ($cap.capture.command -ceq 'residual-capture') 'Expected residual-capture command.'
+    Assert-True ($cap.capture.arguments -contains 'residual-capture') 'Expected residual-capture arg.'
+    Assert-True ($cap.capture.arguments -contains '24-47') 'Expected layer range 24-47.'
+    Assert-True ($cap.capture.arguments -contains '1,2,3,4') 'Expected token list 1,2,3,4.'
+
+    $cmp = (& $steerScript -Operation Compare -SampleId 'steer-cmp-1' -Category dialogue -TokenIds @(1, 2, 3, 4) -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($cmp.operation -ceq 'compare') 'Expected operation=compare.'
+    Assert-True ($cmp.teacherForcedCompare.command -ceq 'teacher-forced-compare') 'Expected teacher-forced-compare command.'
+    Assert-True ($cmp.teacherForcedCompare.request.sampleId -ceq 'steer-cmp-1') 'Expected sampleId.'
+    Assert-True ($cmp.teacherForcedCompare.request.tokenIds.Count -eq 4) 'Expected 4 tokenIds.'
+    Assert-True ($null -eq $cmp.teacherForcedCompare.request.PSObject.Properties['greedySteps']) 'Compare must omit greedySteps.'
+
+    Assert-Throws -Message 'Compare rejects < 2 tokens' -ExpectedPattern '2\.\.16 tokenIds' -Action {
+        [void](& $steerScript -Operation Compare -TokenIds @(1) -PrintRequestOnly)
+    }
 
     $ext = (& $steerScript -Operation Extract -Rank 3 -Biproject $true -NullSpaceRidge 0.05 `
         -LayerMin 24 -LayerMax 47 -SiteMask 14 -DepthCurve cosine -PeakLayer 35.5 -BaseAlpha 1.1 `
