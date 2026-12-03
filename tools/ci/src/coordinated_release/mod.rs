@@ -2,6 +2,7 @@
 
 mod github;
 pub(in crate::command) mod manifests;
+mod preflight;
 pub(super) mod promotion;
 mod registry_audit;
 mod runner_source;
@@ -25,7 +26,7 @@ const PRISM: &str = "symbiogenesis/prism-inference";
 const RUNNER: &str = "symbiogenesis/SnapdragonBonsaiRunner";
 const USAGE: &str = "Usage: bonsai-ci coordinated-release --runner PATH --prism PATH \
                     --operation NAME [--publish | --publish-prism-only | --refresh-runner-source | \
-                    --reuse-prism-from OLD_OPERATION | --abandon-reservation]";
+                    --reuse-prism-from OLD_OPERATION | --abandon-reservation] [--preflight]";
 
 #[derive(Deserialize, Serialize)]
 struct ReleasePlan {
@@ -593,6 +594,7 @@ fn deploy(
     runner: &ReleaseSource<'_>,
     plan: &ReleasePlan,
     prism_only: bool,
+    run_preflight: bool,
 ) -> Result<String> {
     thread::scope(|scope| {
         let prism_preflight = scope.spawn(|| {
@@ -616,6 +618,9 @@ fn deploy(
             .map_err(|_| "Runner release preflight failed unexpectedly.")??;
         auth
     })?;
+    if run_preflight {
+        preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+    }
     if plan.reuse_prism_from.is_none() {
         let commit = prism.prepare(
             |root| manifests::edit_prism(root, plan),
@@ -740,6 +745,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
     let name = cursor.expect_value("--operation")?.to_ascii_lowercase();
     let mut action: Option<&str> = None;
     let mut reuse: Option<String> = None;
+    let mut run_preflight = false;
     while let Some(flag) = cursor.next_flag()? {
         match flag {
             "--publish"
@@ -763,10 +769,24 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
                 }
                 reuse = Some(cursor.next_str()?.to_ascii_lowercase());
             }
+            "--preflight" => {
+                if run_preflight {
+                    return Err(USAGE.into());
+                }
+                run_preflight = true;
+            }
             _ => return Err(USAGE.into()),
         }
     }
     cursor.finish()?;
+    if run_preflight
+        && matches!(
+            action,
+            Some("--abandon-reservation" | "--refresh-runner-source")
+        )
+    {
+        return Err("Use -Preflight only on preview, -Publish, or -PublishPrismOnly.".into());
+    }
     if !is_valid_operation_name(&name)
         || reuse
             .as_ref()
@@ -909,6 +929,9 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
         write_state(&plan_file, summary.as_bytes())?;
     }
     if action.is_none() {
+        if run_preflight {
+            preflight::run(prism.root, runner.root, plan.reuse_prism_from.is_none())?;
+        }
         return Ok(summary);
     }
     log(&summary)?;
@@ -941,7 +964,7 @@ pub(super) fn execute(arguments: &[OsString]) -> Result<String> {
             runner.tag
         ));
     }
-    deploy(&prism, &runner, &plan, prism_only).map_err(|error| {
+    deploy(&prism, &runner, &plan, prism_only, run_preflight).map_err(|error| {
         let action = if prism_only { "-PublishPrismOnly" } else { "-Publish" };
         format!(
             "{error}\nResume with {action} and the same operation name ({name}) after resolving the failure."

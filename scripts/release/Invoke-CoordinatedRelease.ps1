@@ -8,7 +8,8 @@ param(
     [switch]$Publish,
     [switch]$PublishPrismOnly,
     [switch]$RefreshRunnerSource,
-    [switch]$AbandonReservation
+    [switch]$AbandonReservation,
+    [switch]$Preflight
 )
 
 Set-StrictMode -Version Latest
@@ -25,6 +26,7 @@ if ($Publish) { $releaseArguments.Add('--publish') }
 if ($PublishPrismOnly) { $releaseArguments.Add('--publish-prism-only') }
 if ($RefreshRunnerSource) { $releaseArguments.Add('--refresh-runner-source') }
 if ($AbandonReservation) { $releaseArguments.Add('--abandon-reservation') }
+if ($Preflight) { $releaseArguments.Add('--preflight') }
 
 Push-Location -LiteralPath $runnerRoot
 $previousPushPwshPath = $env:BONSAI_PUSH_PWSH_PATH
