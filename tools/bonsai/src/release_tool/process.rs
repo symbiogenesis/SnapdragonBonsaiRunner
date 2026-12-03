@@ -131,6 +131,31 @@ fn executable_name(name: &str) -> OsString {
     }
 }
 
+fn remove_with_sharing_retry(mut remove: impl FnMut() -> std::io::Result<()>) -> Result<()> {
+    let started = Instant::now();
+    let timeout = Duration::from_millis(1000);
+    loop {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(error.raw_os_error(), Some(32 | 33)) && started.elapsed() < timeout =>
+            {
+                let elapsed = started.elapsed();
+                let remaining = timeout.saturating_sub(elapsed);
+                let step = if elapsed < Duration::from_millis(25) {
+                    Duration::from_millis(1)
+                } else if elapsed < Duration::from_millis(250) {
+                    Duration::from_millis(10)
+                } else {
+                    Duration::from_millis(50)
+                };
+                std::thread::sleep(remaining.min(step));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
 pub(super) fn invoke(value: &Value) -> Result<Value> {
     let executable = executable_name(text(value, "filePath")?);
     let args = value["arguments"]
@@ -179,7 +204,7 @@ pub(super) fn invoke(value: &Value) -> Result<Value> {
                         .extension()
                         .is_some_and(|ext| ext == "stdout" || ext == "stderr")
                 {
-                    fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+                    remove_with_sharing_retry(|| fs::remove_file(entry.path()))?;
                 }
             }
             if fs::read_dir(&working)
@@ -187,7 +212,7 @@ pub(super) fn invoke(value: &Value) -> Result<Value> {
                 .next()
                 .is_none()
             {
-                fs::remove_dir(&working).map_err(|error| error.to_string())?;
+                remove_with_sharing_retry(|| fs::remove_dir(&working))?;
             }
             if output.code != 0 {
                 return Err(format!(
@@ -202,7 +227,7 @@ pub(super) fn invoke(value: &Value) -> Result<Value> {
         }
         Err(error) => {
             if fs::read_dir(&working).is_ok_and(|mut entries| entries.next().is_none()) {
-                fs::remove_dir(&working).map_err(|cleanup| {
+                remove_with_sharing_retry(|| fs::remove_dir(&working)).map_err(|cleanup| {
                     format!("{error}; empty scratch cleanup failed: {cleanup}")
                 })?;
             }
