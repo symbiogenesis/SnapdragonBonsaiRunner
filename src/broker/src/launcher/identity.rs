@@ -150,6 +150,8 @@ struct NativeModel<'a> {
     residual_projection_scale_range: Option<[u8; 2]>,
     #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
     residual_projection_sha256: Option<Text<'a>>,
+    #[serde(default, deserialize_with = "crate::deserialize_present")]
+    residual_projection_is_v2: Option<bool>,
     #[serde(default, borrow, deserialize_with = "crate::deserialize_present")]
     prompt_reuse: Option<Text<'a>>,
     #[serde(default, deserialize_with = "crate::deserialize_present")]
@@ -489,15 +491,22 @@ pub(super) fn validate_native_identity_for_representation(
     }
     let residual_matches = match workers.residual_projection {
         Some(expected_sha) => {
+            let format_matches = if workers.residual_projection_is_v2 {
+                model.residual_projection_is_v2 == Some(true)
+            } else {
+                matches!(model.residual_projection_is_v2, None | Some(false))
+            };
             model.supports_residual_projection == Some(true)
                 && model.residual_projection_scale_range == Some([0, 2])
                 && model.residual_projection_sha256.as_deref() == Some(expected_sha)
+                && format_matches
         }
         None => {
             !workers.residual_projection_is_v2
                 && model.supports_residual_projection.is_none()
                 && model.residual_projection_scale_range.is_none()
                 && model.residual_projection_sha256.is_none()
+                && model.residual_projection_is_v2.is_none()
         }
     };
     if !residual_matches {
@@ -1964,6 +1973,12 @@ mod context_tests {
             .is_ok()
         );
 
+        let mut cognitive_with_v2 = cognitive_on.clone();
+        cognitive_with_v2["residual_projection_is_v2"] = json!(true);
+        assert!(super::native_supports_cognitive_controls(&wire(
+            &cognitive_with_v2
+        )?));
+
         for prefill_workers in [12_u8, 16] {
             let mut split_model = cognitive_on.clone();
             split_model["row_workers"] = json!(8);
@@ -2347,10 +2362,55 @@ mod context_tests {
             Err(NativeIdentityError::Adapter)
         );
 
-        // v2 steering bundles require `:residual-proj-v2:` in startup_graph_identity and reject v1 tags or Vulkan.
+        let mut v1_explicit = payload.clone();
+        v1_explicit["residual_projection_is_v2"] = json!(false);
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v1_explicit)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Ok(())
+        );
+
+        let mut v1_with_true = payload.clone();
+        v1_with_true["residual_projection_is_v2"] = json!(true);
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v1_with_true)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
+
+        let mut disabled_with_format_flag = payload.clone();
+        if let Some(object) = disabled_with_format_flag.as_object_mut() {
+            object.remove("supports_residual_projection");
+            object.remove("residual_projection_scale_range");
+            object.remove("residual_projection_sha256");
+            object.insert("residual_projection_is_v2".to_string(), json!(false));
+        }
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&disabled_with_format_flag)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                WorkerReadiness {
+                    residual_projection: None,
+                    ..policy
+                },
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
+
+        // v2 steering bundles require `:residual-proj-v2:` in startup_graph_identity and `residual_projection_is_v2: true`.
         let v2_identity = stacked_identity.replace(":residual-proj-v1:", ":residual-proj-v2:");
         let mut v2_payload = payload.clone();
         v2_payload["startup_graph_identity"] = json!(v2_identity);
+        let mut v2_omitted_flag = v2_payload.clone();
+        let mut v2_false_flag = v2_payload.clone();
+        v2_false_flag["residual_projection_is_v2"] = json!(false);
+        v2_payload["residual_projection_is_v2"] = json!(true);
         let v2_policy = WorkerReadiness {
             residual_projection_is_v2: true,
             ..policy
@@ -2365,11 +2425,27 @@ mod context_tests {
         );
         assert_eq!(
             super::validate_native_identity_for_representation(
+                &wire(&v2_omitted_flag)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                v2_policy,
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v2_false_flag)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                v2_policy,
+            ),
+            Err(NativeIdentityError::Adapter)
+        );
+        assert_eq!(
+            super::validate_native_identity_for_representation(
                 &wire(&payload)?,
                 super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
                 v2_policy,
             ),
-            Err(NativeIdentityError::KvCacheGraph)
+            Err(NativeIdentityError::Adapter)
         );
         assert_eq!(
             super::validate_native_identity_for_representation(
@@ -2377,7 +2453,16 @@ mod context_tests {
                 super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
                 policy,
             ),
-            Err(NativeIdentityError::KvCacheGraph)
+            Err(NativeIdentityError::Adapter)
+        );
+        v2_omitted_flag["startup_graph_identity"] = json!(stacked_identity);
+        assert_eq!(
+            super::validate_native_identity_for_representation(
+                &wire(&v2_omitted_flag)?,
+                super::super::WeightRepresentation::Bonsai25(Bonsai25Variant::Pq2),
+                policy,
+            ),
+            Ok(())
         );
         assert_eq!(
             super::validate_native_identity_for_representation(

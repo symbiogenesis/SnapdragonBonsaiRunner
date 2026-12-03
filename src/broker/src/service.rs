@@ -500,6 +500,7 @@ impl LocalChatService {
                 is_v2,
                 is_vulkan,
             ),
+            is_v2,
         });
         Ok(())
     }

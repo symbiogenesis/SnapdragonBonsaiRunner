@@ -216,6 +216,7 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         default_scale_tenths: 10,
         default_norm_preserving: true,
         threshold_supported: false,
+        is_v2: false,
     });
     let defaulted_off = prepare_rp(CHAT, true, rp_off_default)?;
     assert_eq!(
@@ -243,6 +244,7 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         default_scale_tenths: 10,
         default_norm_preserving: true,
         threshold_supported: false,
+        is_v2: false,
     });
     assert_eq!(
         prepare_rp(CHAT, false, rp_on_default)?["residual_projection"],
@@ -309,6 +311,7 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
         default_scale_tenths: 10,
         default_norm_preserving: true,
         threshold_supported: true,
+        is_v2: false,
     });
     let omitted_threshold = prepare_rp(explicit_rp, false, rp_v2)?;
     assert!(
@@ -355,6 +358,33 @@ fn residual_projection_policy_validates_defaults_overrides_bands_and_coexists_wi
             "expected ChatSchema rejection for threshold {bad_threshold}"
         );
     }
+
+    // For v2 bundles (`is_v2: true`), omitted `norm_preserving` remains absent (`None`)
+    // instead of defaulting to `Some(false)`, while v1 (`is_v2: false`) still emits `Some(false)`.
+    let rp_bundle_v2 = Some(crate::ResidualProjectionPolicy {
+        default_enabled: true,
+        default_scale_tenths: 10,
+        default_norm_preserving: true,
+        threshold_supported: false,
+        is_v2: true,
+    });
+    let omitted_np_body =
+        br#"{"messages":[{"role":"user","content":"hi"}],"residual_projection":{"scale":1.0}}"#;
+    let v2_omitted_np = prepare_rp(omitted_np_body, false, rp_bundle_v2)?;
+    assert_eq!(
+        v2_omitted_np["residual_projection"],
+        json!({ "scale": 1.0 })
+    );
+    assert!(
+        v2_omitted_np["residual_projection"]
+            .get("norm_preserving")
+            .is_none()
+    );
+    let v1_omitted_np = prepare_rp(omitted_np_body, false, rp_on_default)?;
+    assert_eq!(
+        v1_omitted_np["residual_projection"],
+        json!({ "scale": 1.0, "norm_preserving": false })
+    );
     Ok(())
 }
 

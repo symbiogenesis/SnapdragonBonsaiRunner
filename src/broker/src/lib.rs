@@ -237,6 +237,7 @@ pub(crate) struct ResidualProjectionPolicy {
     pub(crate) default_scale_tenths: u8,
     pub(crate) default_norm_preserving: bool,
     pub(crate) threshold_supported: bool,
+    pub(crate) is_v2: bool,
 }
 
 /// No Debug/Serialize implementation: credentials must not enter diagnostics.
@@ -912,7 +913,11 @@ fn validate_client_residual_projection(
     }
     Ok(Some(PinnedResidualProjection {
         scale: if spec.scale == 0.0 { 0.0 } else { spec.scale },
-        norm_preserving: Some(spec.norm_preserving.unwrap_or(false)),
+        norm_preserving: if policy.is_v2 {
+            spec.norm_preserving
+        } else {
+            Some(spec.norm_preserving.unwrap_or(false))
+        },
         layer_min: spec.layer_min,
         layer_max: spec.layer_max,
         threshold: spec.threshold,
