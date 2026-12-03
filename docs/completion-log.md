@@ -5,6 +5,14 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Model-free runtime probes enforce final output bounds and recheck caller and deadline admission around capture after Job teardown.
+- Broker frontend failures retain pipe transport ownership through the worker stop attempt.
+- Fresh pinned HTTPS downloads reject unsolicited partial responses before writing payload bytes.
+- Native Find processes Enter against current results when a transcript append arrives in the same frame.
+- Sidebar query padding edits preserve native Find's local query, navigation and dismissal.
+- Runtime promotion scoring rejects completed-gate reports containing only a byte-order mark and whitespace.
+- Runtime promotion scoring requires named fields for released-service harness and package provenance.
+- Teacher-forced and greedy replay comparisons require named fields for each capture arm.
 - Foundation verifies that current DaisyRose candidates retain the same-run Runner helper with an unconditional upload.
 - Release publication rechecks the exact tag and reviewed remote `main` before draft creation, asset upload and publication.
 - Update discovery authenticates cached manifest and checksum bytes against the current asset digests before reuse or replacement.

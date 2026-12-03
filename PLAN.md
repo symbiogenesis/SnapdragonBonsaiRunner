@@ -150,8 +150,9 @@ commands and evidence required to close them.
   analyzer and regression lanes, then exercise Windows Schannel/system trust,
   proxies, CI baseline lookup with Windows system trust, patched-client address
   fallback, HTTPS-only credential-free redirects, interrupted and ignored-Range
-  transfers, strict length/range bounds, cancellation and aggregate deadlines
-  through actual provisioning and updates. Qualify prompt stalled-body
+  transfers, rejection of unsolicited partial responses on fresh downloads,
+  strict length/range bounds, cancellation and aggregate deadlines through
+  actual provisioning and updates. Qualify prompt stalled-body
   cancellation and worker joining with real Schannel and proxy connections;
   cached owner isolation coverage does not qualify these paths. Local checks
   establish no measured binary-size, latency or throughput improvement.
@@ -197,8 +198,9 @@ commands and evidence required to close them.
   fixtures, visible child readiness diagnostics, exact root exit/capture summaries
   and pre-cleanup status/teardown receipts. Preserve a single cleanup allowance
   through explicit preparation stop and contained-process destruction, including
-  failure and unattempted-drop controls,
-  and keep raw compiler captures out of presentation. Close the focused compiled
+  failure and unattempted-drop controls. Verify worker stop and pipe teardown
+  ordering after a real frontend bind or configuration failure. Keep raw
+  compiler captures out of presentation. Close the focused compiled
   controls and owning-lane checks; the [local workload](docs/evidence/daily-use-readiness.md)
   supplied no passing Rust-test verdict.
 - [ ] Qualify source-launch first frame/readiness, staged text/speech setup,
@@ -378,7 +380,8 @@ commands and evidence required to close them.
   matches, prefix-boundary matches, query changes and cached source coordinates.
   Cover Find/sidebar query synchronization, Unicode, long and title-only
   results, Clear/Close, focus and preserved local Find edits/navigation across
-  live changes. Verify the `#50` streaming Markdown prefix and paragraph dispatch
+  live changes, including sidebar padding edits and Enter during a streaming
+  append. Verify the `#50` streaming Markdown prefix and paragraph dispatch
   across the minimum and adaptive delays, including split CRLF and blank lines
   containing spaces or tabs, in owning checks and actual-model use.
 - [ ] Complete signed-distribution acceptance: binary provenance, dependency and
@@ -491,8 +494,9 @@ commands and evidence required to close them.
   and rejection of changed inputs. Qualify the scorers' exact parsed-byte digest
   binding and BOM-bearing admission with the original packet, including independent
   pins for Swift/Orca and PTQ1 evidence and human reviews and the runtime-promotion
-  manifest. Preserve the current-source X1/X2 comparison and its independent replay
-  controls.
+  manifest. Include rejection of positional promotion provenance and BOM-only
+  completed-gate reports. Preserve the current-source X1/X2 comparison and its
+  independent replay controls.
 - [ ] Deploy native `evidence-archive` selection/seal/restore to durable owner
   storage, finish CLI/analyzer/guard acceptance, capture selected required bytes
   before artifact expiry and rehearse digest-verified retrieval without the
@@ -1201,7 +1205,8 @@ schedule calibration after native daily-use acceptance.
   on exact common-prefix captures before using it for W2/Q1/K1. Qualify the
   [offline greedy replay](tools/bonsai/README.md#free-running-greedy-divergence)
   on exact longer-prompt and free-running captures, including the producer's
-  cumulative logits and exported state byte counts. Extend teacher-forced
+  cumulative logits and exported state byte counts. Verify both replay commands
+  reject positional capture-arm records. Extend teacher-forced
   coverage and capture complete sampled continuations. Bind prompts, rendered tokens,
   numerical profile, sampler/seed, reasoning-inclusive caps and termination.
   Keep per-domain/site failures and long-prefix accumulation visible; short
@@ -1287,7 +1292,8 @@ schedule calibration after native daily-use acceptance.
   SoC/SKU, accelerator runtime/firmware and signed backend readiness under
   [hardware policy](docs/hardware-capabilities.md). Qualify Doctor's scoped
   registry SKU label and compare it with independent hardware evidence.
-  Verify the final model-free probe output bound after Job teardown.
+  Verify final model-free probe output bounds and caller expiry through native
+  Job teardown and report admission.
 - [ ] Qualify scalar/NEON, detected DOTPROD/I8MM, thread topology, wait and power
   choices, with independent fallback and source-bound code generation.
 - [ ] Measure event waits versus polling and valid energy telemetry before
