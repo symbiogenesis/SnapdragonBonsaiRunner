@@ -1456,6 +1456,7 @@ impl State {
 
     const fn has_overlay(&self) -> bool {
         self.show_settings
+            || self.has_conversation_dialog()
             || self.show_audio_transcript
             || self.lightbox.is_some()
             || self.alerts.details.is_some()
@@ -1464,7 +1465,7 @@ impl State {
     }
 
     fn has_dialog_or_popup(&self, ctx: &egui::Context) -> bool {
-        self.has_overlay() || self.has_conversation_dialog() || egui::Popup::is_any_open(ctx)
+        self.has_overlay() || egui::Popup::is_any_open(ctx)
     }
 
     pub(super) fn has_blocking_overlay(&self, ctx: &egui::Context) -> bool {

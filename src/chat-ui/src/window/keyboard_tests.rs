@@ -172,7 +172,9 @@ fn conversation_dialogs_keep_background_find_and_composer_shortcuts_inert() {
     open_find(&mut chat);
     let id = chat.state().app.active_conversation;
     chat.state_mut().app.rename_conversation = Some((id, "A new name".to_owned()));
+    chat.key_press(egui::Key::F3);
     chat.run();
+    assert!(chat.get_by_label("1 of 2").rect().is_positive());
     chat.get_by_role_and_label(egui::Role::TextInput, "Conversation name")
         .focus();
     chat.run();
