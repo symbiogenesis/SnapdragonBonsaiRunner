@@ -44,6 +44,7 @@ pub const COMMANDS: &[&str] = &[
     "ffn-surrogate",
     "adapter-edit",
     "lora-diff-audit",
+    "steering-extract",
     "weight-edit-eval",
     "runtime-promotion",
     "kv-promotion",
@@ -151,6 +152,9 @@ pub mod adapter_edit;
 
 /// Read-only BF16 weight-diff and SVD spectrum audit for Gate 1 (`DR1`).
 pub mod lora_diff_audit;
+
+/// Pure-Rust `SB2CAP01`/`SB2STR02` surgical steering vector extraction, inspection, and AC X2 planning.
+pub mod steering_extract;
 
 /// Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan` and `score`).
 pub mod weight_edit_eval;

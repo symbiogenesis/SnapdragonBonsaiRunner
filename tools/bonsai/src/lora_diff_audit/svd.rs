@@ -428,7 +428,7 @@ fn basis_cols_to_row_major_f32(basis: &[Vec<f64>], rows: usize) -> crate::Result
 ///
 /// Returns `(eigenvalues_descending, eigenvectors_as_columns)` where each column
 /// vector has unit Euclidean norm.
-pub(super) fn jacobi_eigendecomp_f64(
+pub(crate) fn jacobi_eigendecomp_f64(
     matrix: &mut [f64],
     n: usize,
 ) -> crate::Result<(Vec<f64>, Vec<Vec<f64>>)> {
