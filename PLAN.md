@@ -892,11 +892,13 @@ held-out complete answers, composition, state and resources before serving.
   Verify the Prism collector handoff with the exact locked Bonsai 2.5 label,
   digest and representation-specific packed geometry.
 - [ ] **W8.2 — Qualify removed work and allocations for a viable FFN candidate.**
-  Qualify opt-in group compaction and add selective packed-payload loading with
-  a distinct loading identity as needed. Verify graph identity, surviving adapter
-  semantics, complete state/reset/rollback isolation and original Hadamard sign
-  slices and down-column strides. Compare original, omitted-without-recovery and
-  frozen-recovery profiles. Size the exact mixed omission/rank policy with native
+  Qualify opt-in group compaction and the source-level selective packed-payload
+  loading (`Model::load_verified_compacted_ffn`, `Qwen35::from_compacted_ffn`,
+  and `MultiRankAdapter::load_verified_for_compacted_ffn` in `prism-inference` `main`
+  with distinct `:w8-selective-compacted-ffn-v1:` identity). Verify graph identity,
+  surviving adapter semantics, complete state/reset/rollback isolation and original
+  Hadamard sign slices and down-column strides. Compare original, omitted-without-recovery
+  and frozen-recovery profiles. Size the exact mixed omission/rank policy with native
   `ffn-plan` accounting against net factor/payload cost; its 512 MiB envelope is
   geometry only. Two groups at all 64 sites cannot meet W8.4's RAM target even
   before adding compensation. Qualify selected sites independently and their
@@ -930,12 +932,15 @@ derivation and held-out evidence.
 - [ ] **W2 — Prepare a native evaluator that separates weight and kernel effects.**
   Use the [prepared offline edit replay](docs/weight-space-programming.md#comparison-and-retention)
   to bind the exact active PQ2 base, DaisyRose parent and frozen candidate bytes.
-  Reuse the pinned verified dense multi-rank loader. Add a research selection for
-  coefficient-sparse A execution on the same edited GGUF, then compare original-dense,
-  edited-dense and edited-sparse at identical scale/settings. Bind the exact
-  build, final factors and execution profile. Reuse native completion supervision;
-  enforce aggregate budgets, arm order/cache policy, power eligibility, scoring
-  and minimal replay evidence in Rust before selecting device work.
+  Reuse the pinned verified dense multi-rank loader. Source-level opt-in
+  coefficient-sparse `A` execution (`MultiRankExecutionMode::SparseA` in
+  `prism-inference` `main` + `--multi-rank-adapter-sparse-a` in `swift_model_check`),
+  native `bonsai-tools weight-edit-eval` (`plan`/`score`), and reusable wrappers in
+  `scripts/weight-editing/` are implemented locally; hosted CI, release repin, and
+  actual-model device evaluation remain open. Bind the exact build, final factors
+  and execution profile. Reuse native completion supervision; enforce aggregate
+  budgets, arm order/cache policy, power eligibility, scoring and minimal replay
+  evidence in Rust before selecting device work.
 - [ ] **W3 — Characterize a frozen candidate using W1/W2.** Establish
   per-site correction/logit tolerances under dense and sparse execution.
   Verify complete-state reset, rollback, cancellation, zero/nonzero scale
@@ -944,12 +949,16 @@ derivation and held-out evidence.
 - [ ] **W4 — If W3 identifies useful headroom, implement direct A-factor refitting.**
   Capture bounded original-basis FFN activations with source/profile provenance
   and disjoint fitting groups; do not transfer scalar/unfused probe verdicts to
-  production NEON. Optimize final A-factor support and activation-weighted
-  correction error under measured storage/work limits; fold aligned LP edits
-  into existing A with exact direction/alpha/scale handling. Constrain final
-  factor sparsity, not just delta sparsity, and certify exported F32 factors.
-  Gate SSM refitting on P1/native writer-basis evidence; keep B, embeddings,
-  target inventory and packed base fixed unless separately scoped.
+  production NEON. Offline `bonsai-tools lora-diff-audit refit-a`
+  (`activation-weighted-ridge`, `aligned-lp-fold`, `cans-neuron-scale`) and the
+  upgraded preconditioned restarted PDLP + AlphaEdit `weight-patch` solver are
+  implemented locally with synthetic unit tests; live 27B activation-capture
+  refitting and hosted CI remain open. Optimize final A-factor support and
+  activation-weighted correction error under measured storage/work limits; fold
+  aligned LP edits into existing A with exact direction/alpha/scale handling.
+  Constrain final factor sparsity, not just delta sparsity, and certify exported
+  F32 factors. Gate SSM refitting on P1/native writer-basis evidence; keep B,
+  embeddings, target inventory and packed base fixed unless separately scoped.
 - [ ] **W5 — Qualify frozen candidates on untouched held-out tasks.** Use the
   [frozen W1 contract](docs/weight-space-programming.md#w1-accuracy-latency-and-memory-gates).
   After W2 and applicable W3/W4 checks, use owner-operated CI for the full quality and
@@ -1003,11 +1012,16 @@ derivation and held-out evidence.
   Review held-out writing across genres and formats for prose quality and
   whole-story coherence, and check for regressions in existing capabilities.
 - [ ] **Hand-write a new TTS LoRA for a wider range of voice designs.**
-  Compare with the unmodified TTS model and verify that synthesized speech
-  follows held-out voice designs more closely across varied text.
+  Offline authoring/pruning tooling (`bonsai-tools speech-lora`) is implemented
+  locally alongside `TalkerLoraAdapter`. Compare with the unmodified TTS model
+  and verify that synthesized speech follows held-out voice designs more closely
+  across varied text.
 - [ ] **Hand-write a new ASR LoRA for faster transcription within a smaller memory budget.**
-  Compare end-to-end latency and peak process memory with the unmodified ASR
-  model while preserving transcription accuracy on held-out speech.
+  Opt-in `AsrLoraAdapter` (dense/sparse `A` in `bonsai-speech-asr`) and offline
+  `bonsai-tools speech-lora` pruning/inspection are implemented locally; hosted CI
+  and live speech benchmarking remain open. Compare end-to-end latency and peak
+  process memory with the unmodified ASR model while preserving transcription
+  accuracy on held-out speech.
 
 ### DaisyRose adapter composition
 
