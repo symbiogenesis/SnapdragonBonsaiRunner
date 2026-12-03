@@ -1,9 +1,12 @@
 //! Immutable file-level native retirement scope; no source or compiler executes.
 
-use std::{collections::BTreeSet, ffi::OsString, fs, path::Path};
-
-#[cfg(windows)]
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use bonsai_native_hash::hash_bytes;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,8 @@ use crate::impact::workspace::validate_repo_relative_path as ordinary_path;
 
 const USAGE: &str =
     "Usage: bonsai-ci native-boundary-verify --root PATH --manifest PATH --expected-sha256 SHA256";
+const REFRESH_USAGE: &str =
+    "Usage: bonsai-ci native-boundary-refresh [--root PATH] [--revision SHA] [--check]";
 pub(super) const RUNNER_MANIFEST: &str = "tools/ci/native-boundary.runner.json";
 const MAX_DOCUMENT: u64 = 2 * 1024 * 1024;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -368,6 +373,128 @@ fn manifest_patch(original: &str, update: &str) -> String {
         }
     }
     patch
+}
+
+fn git_head_revision(root: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    lower_hex(&commit, 40).then_some(commit)
+}
+
+pub(super) fn refresh_in_tree(root: &Path, revision: Option<&str>, check: bool) -> Result<String> {
+    if let Some(rev) = revision
+        && !lower_hex(rev, 40)
+    {
+        return Err("A native boundary refresh requires a full lowercase source revision.".into());
+    }
+    let (original, mut manifest) = read_runner_manifest(root)?;
+    if manifest.repository != "runner" {
+        return Err("A native boundary refresh requires the Runner manifest.".into());
+    }
+    let mut changes = BTreeMap::new();
+    inspect(root, &manifest, |entry, bytes, sha256| {
+        changes.insert(entry.path.clone(), (bytes, sha256));
+        Ok(())
+    })?;
+    let revision_changed = revision.is_some_and(|rev| rev != manifest.source_revision);
+    if changes.is_empty() && !revision_changed {
+        return Ok(format!(
+            "Native boundary manifest {RUNNER_MANIFEST} is already up to date."
+        ));
+    }
+    if check {
+        if !changes.is_empty() {
+            let stale: Vec<_> = changes.keys().map(String::as_str).collect();
+            return Err(format!(
+                "Native boundary manifest {RUNNER_MANIFEST} is stale for: {}",
+                stale.join(", ")
+            ));
+        }
+        if let Some(expected) = revision {
+            return Err(format!(
+                "Native boundary manifest {RUNNER_MANIFEST} sourceRevision {} differs from {expected}.",
+                manifest.source_revision
+            ));
+        }
+        return Err(format!(
+            "Native boundary manifest {RUNNER_MANIFEST} sourceRevision {} is stale.",
+            manifest.source_revision
+        ));
+    }
+    let next_revision = match revision {
+        Some(rev) => rev.to_owned(),
+        None => git_head_revision(root).unwrap_or_else(|| manifest.source_revision.clone()),
+    };
+    if !lower_hex(&next_revision, 40) {
+        return Err("A native boundary refresh requires a full lowercase source revision.".into());
+    }
+    manifest.source_revision = next_revision;
+    let updated_paths: Vec<_> = changes.keys().cloned().collect();
+    for entry in manifest.files.iter_mut().chain(&mut manifest.edges) {
+        if let Some(identity) = changes.remove(&entry.path) {
+            (entry.bytes, entry.sha256) = identity;
+        }
+    }
+    let formatted = format_manifest(&original, &manifest)?;
+    fs::write(root.join(RUNNER_MANIFEST), formatted).map_err(|error| error.to_string())?;
+    if updated_paths.is_empty() {
+        Ok(format!(
+            "Updated {RUNNER_MANIFEST} sourceRevision to {}.",
+            manifest.source_revision
+        ))
+    } else {
+        Ok(format!(
+            "Refreshed {} entry/entries in {RUNNER_MANIFEST} at {}: {}.",
+            updated_paths.len(),
+            manifest.source_revision,
+            updated_paths.join(", ")
+        ))
+    }
+}
+
+pub(super) fn refresh(arguments: &[OsString]) -> Result<String> {
+    let mut cursor = super::ArgCursor::new(arguments, REFRESH_USAGE);
+    cursor.skip_command()?;
+    let mut root: Option<PathBuf> = None;
+    let mut revision: Option<String> = None;
+    let mut check = false;
+    while let Some(flag) = cursor.next_flag()? {
+        match flag {
+            "--root" => {
+                if root.is_some() {
+                    return Err(REFRESH_USAGE.into());
+                }
+                root = Some(cursor.next_path()?);
+            }
+            "--revision" => {
+                if revision.is_some() {
+                    return Err(REFRESH_USAGE.into());
+                }
+                let value = cursor.next_str()?;
+                if !lower_hex(value, 40) {
+                    return Err(REFRESH_USAGE.into());
+                }
+                revision = Some(value.to_owned());
+            }
+            "--check" => {
+                if check {
+                    return Err(REFRESH_USAGE.into());
+                }
+                check = true;
+            }
+            _ => return Err(REFRESH_USAGE.into()),
+        }
+    }
+    cursor.finish()?;
+    let root = super::resolve_root(root)?;
+    refresh_in_tree(&root, revision.as_deref(), check)
 }
 
 pub(crate) fn verify_in_tree(root: &Path) -> Result<()> {
