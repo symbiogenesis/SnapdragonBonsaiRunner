@@ -17,8 +17,9 @@ owner-device trial.
 
 | Editing goal | Primary method | Rust command (`bonsai-tools`) | PowerShell wrapper |
 | --- | --- | --- | --- |
+| Runtime residual steering & surgical abliteration | `SB2STR02` multi-direction (`k = 1..4`) biprojection + AlphaSteer null-space + half-space `tau` + CAST | `steering-extract` (`plan`, `extract`, `inspect`) | `scripts/weight-editing/Invoke-SteeringPipeline.ps1` |
 | Rank-1 FFN behavioral patch + folding/refit | Preconditioned restarted PDLP + active-set polishing, optional AlphaEdit null-space ridge | `weight-patch` (`direction`, `fit`) + optional `lora-diff-audit` (`fold-patch`, `refit-a`) | [Invoke-LpWeightPatch.ps1](../scripts/weight-editing/Invoke-LpWeightPatch.ps1) |
-| In-band surgical Orca sweep | Band/family/layer-gain magnitude pruning (`linear-a-band-magnitude-edit-v1`) | `adapter-edit` (`inspect`, `create`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode OrcaBand`) |
+| In-band surgical Orca sweep *(historical/legacy)* | Band/family/layer-gain magnitude pruning (`linear-a-band-magnitude-edit-v1`) | `adapter-edit` (`inspect`, `create`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode OrcaBand`) |
 | Multi-rank DaisyRose algebraic sweep | Rank cap, depth curves, orthogonalization, AlphaEdit ridge, CANS/LS-LoRA | `lora-diff-audit` (`edit-adapter`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode MultiRankEdit`) |
 | Equal-byte variable-rank allocation | LookAtMyQuant KL-gap & Softmax-Fisher exact MCKP | `lora-diff-audit` (`reallocate-ranks`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode ReallocateRanks`) |
 | W4 direct `A`-factor refitting | EoRA/Wanda activation-weighted ridge, aligned LP, CANS, sparsity constraints | `lora-diff-audit` (`refit-a`, `realign-factors`, `verify-adapter`) | [Invoke-AdapterSweep.ps1](../scripts/weight-editing/Invoke-AdapterSweep.ps1) (`-Mode RefitA`) |
@@ -151,6 +152,18 @@ pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-ThreeArmEval.ps1 `
 ```powershell
 pwsh -NoLogo -NoProfile -File scripts/weight-editing/Test-WeightEditingScripts.ps1
 pwsh -NoLogo -NoProfile -File tools/ci/check_owned_languages.ps1
+```
+
+### Recipe F: Runtime steering v2 pipeline (`SB2CAP01` -> `SB2STR02`)
+
+See [Residual steering and abliteration](residual-steering.md) for the full
+`prism.residual_steering.v2` binary, mathematical, and UI contract. Compose
+Bonsai-2.5-native activation capture (`swift_model_check residual-capture`),
+pure-Rust `bonsai-tools steering-extract`, and `teacher-forced-compare` with
+`scripts/weight-editing/Invoke-SteeringPipeline.ps1`:
+
+```powershell
+pwsh -NoLogo -NoProfile -File scripts/weight-editing/Invoke-SteeringPipeline.ps1 -PrintRequestOnly
 ```
 
 ## Mandatory pre-trial checklists

@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Retired offline Bonsai-2 Orca rank-1 LoRA research from `PLAN.md` in favor of Bonsai-2.5-native runtime residual steering (`docs/swift-lora.md` kept as historical archive and replay contract).
+- Consolidated abliteration and steering documentation into [Residual steering and abliteration](residual-steering.md) alongside pure-Rust/PowerShell local extraction (`steering-extract`, `Invoke-SteeringPipeline.ps1`) and native UI surgical layer-band/threshold controls under `W9`.
 - Runner accepts a per-request suffix draft limit in verified suffix sessions, including an ordinary-decode override.
 - Prism can publish a standalone CPU suffix correction in the same layer pass as carried GDN and convolution replay.
 - Prism uses one NEON fused multiply-add per packed-key score lane and preserves the binary64 accumulation order.

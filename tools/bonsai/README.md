@@ -55,6 +55,18 @@ convergence grants no behavioral qualification or permission to install a patch.
 See the [research contract](../../docs/weight-space-programming.md#offline-fitting-and-an-explicit-native-research-path)
 for capture identities, basis, bounds and the separate experimental native path.
 
+`steering-extract` is pure-Rust offline tooling for Bonsai-2.5-native
+[residual steering](../../docs/residual-steering.md) (`prism.residual_steering.v2`,
+`SB2STR02`). Its operations are `plan` (validates split disjointness and layer/rank
+bounds without model loading), `extract` (reads `swift_model_check residual-capture`
+`SB2CAP01` activations across disjoint target, preserve, and development splits,
+computes biprojection, rank `1..=4` Jacobi SVD, AlphaSteer Tikhonov null-space
+projection, benign quantile thresholds `tau_{l,j}`, optional CAST detector gates,
+and optional Adaptive Withdrawal metadata, then atomically writes and self-verifies
+`SB2STR02`), and `inspect` (audits an existing `SB2STR02` artifact's header, layer
+mask, direction orthonormality, and SHA-256 without inference). All numerical
+steps run in native Rust with zero Python.
+
 `adapter-edit` edits the existing approved adapter's floating-point weights,
 retaining all 129 sites, the rank-one B directions, embedding and alpha. A request
 supplies `schemaVersion: 1`, `operation: "inspect"` or `"create"`, exact-source

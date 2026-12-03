@@ -25,7 +25,8 @@ updates and publication. [PLAN.md](../PLAN.md) is the single backlog. The
 | --- | --- |
 | [Swift memory and PTQ1](swift-memory.md) | Artifact formats, context selection, packing and allocation |
 | [Quantized KV](quantized-kv.md) | K4/V4, optional K4/V3 and qualification |
-| [Swift LoRA](swift-lora.md) | Adapter basis, cost, overlay and qualification |
+| [Residual steering and abliteration](residual-steering.md) | Runtime residual steering v2 (`SB2STR02`), v1 baseline, pure-Rust extraction and `W9` policy |
+| [Swift LoRA](swift-lora.md) | Historical Bonsai-2 rank-1 Orca archive, unresolved basis and replay contract |
 | [DaisyRose composition](daisyrose-composition.md) | Bonsai 2.5 PQ2 adapter composition, blinded review, factor edits and qualification gates |
 | [Adapter authoring intake](adapter-authoring-intake.md) | Authenticated inputs, bounds and provenance |
 | [Public adapter reference](adapter-public-reference.md) | Public-pack reconstruction and scalar comparison |
