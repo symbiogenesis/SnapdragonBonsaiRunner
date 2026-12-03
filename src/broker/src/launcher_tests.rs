@@ -163,6 +163,35 @@ fn startup_rejects_readiness_at_the_absolute_deadline() -> io::Result<()> {
 }
 
 #[test]
+fn startup_checks_the_same_stop_signal_again_after_admission() -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()?
+        .block_on(async {
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            let stop = Cell::new(false);
+            let mut shutdown = pin!(poll_fn(|_| {
+                if stop.get() {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            }));
+            let first =
+                run_startup_with_timeout(deadline, shutdown.as_mut(), std::future::ready(Ok(())))
+                    .await;
+            assert_eq!(first, Ok(()));
+            stop.set(true);
+            let next =
+                run_startup_with_timeout(deadline, shutdown.as_mut(), std::future::ready(Ok(())))
+                    .await;
+            assert_eq!(next, Err(LaunchError::Cancelled));
+        });
+    Ok(())
+}
+
+#[test]
 fn memory_retry_uses_only_remaining_startup_time() -> io::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
