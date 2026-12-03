@@ -36,6 +36,34 @@ fn portable_fixture() -> crate::Result<(PathBuf, String, policy::Installer)> {
 }
 
 #[test]
+fn update_handoffs_reject_positional_records_and_duplicate_fields() -> crate::Result<()> {
+    let scratch = crate::bounded_input::ScratchDir::new("Bonsai-Update-Handoff")?;
+    let queued = scratch.join("chat-startup-fixture.update.json");
+    let startup = scratch.join("chat-startup-fixture.json");
+    fs::write(
+        startup,
+        br#"{"PortableExecutable":"first","Portable\u0045xecutable":"second"}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(startup_handoff(&queued).is_err_and(|error| error.contains("duplicate JSON key")));
+
+    for (bytes, expected) in [
+        (
+            br#"[1,"C:\\installed","0.1.0"]"#.as_slice(),
+            "Update handoff must be a JSON object.",
+        ),
+        (
+            br#"{"schemaVersion":2,"distribution":"portable-executable","version":"0.1.0","releaseIdentity":"id","restart":false,"restart":true}"#.as_slice(),
+            "duplicate JSON key",
+        ),
+    ] {
+        fs::write(&queued, bytes).map_err(|error| error.to_string())?;
+        assert!(apply_after_exit(&queued).is_err_and(|error| error.contains(expected)));
+    }
+    Ok(())
+}
+
+#[test]
 fn portable_staging_accepts_snapdragon_and_legacy_executable_asset_names() -> crate::Result<()> {
     for prefix in ["SnapdragonBonsaiRunner", "SwiftBonsai2Runner"] {
         let (directory, version, published) = portable_fixture_named(prefix)?;
