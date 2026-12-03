@@ -20,13 +20,17 @@ impl Search {
         self.invalidate();
     }
 
-    pub(super) fn navigate_on_enter(&mut self, ctx: &egui::Context, field_id: egui::Id) {
+    pub(super) fn take_enter_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        field_id: egui::Id,
+    ) -> Option<bool> {
         if self.visibility == Visibility::Closed || !ctx.memory(|memory| memory.has_focus(field_id))
         {
             self.ime_composing = false;
-            return;
+            return None;
         }
-        let backwards = ctx.input_mut(|input| {
+        ctx.input_mut(|input| {
             if input.events.is_empty() {
                 return None;
             }
@@ -63,10 +67,7 @@ impl Search {
             })?;
             input.consume_key(modifiers, egui::Key::Enter);
             Some(modifiers.shift)
-        });
-        if let Some(backwards) = backwards {
-            self.navigate(backwards);
-        }
+        })
     }
 }
 
@@ -143,6 +144,28 @@ mod tests {
         chat.run();
         assert_eq!(chat.state().transcript.search.query, "needle!");
         assert!(!chat.state().transcript.search.query.contains('\n'));
+    }
+
+    #[test]
+    fn find_enter_visits_a_match_appended_before_the_same_frame() {
+        let mut chat = harness();
+        chat.state_mut()
+            .transcript
+            .push(Role::Assistant, String::new());
+        open_find(&mut chat);
+        chat.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        chat.run();
+        assert_eq!(chat.state().transcript.search.active, 2);
+
+        chat.state_mut().transcript.append(" then needle", false);
+        chat.key_press(egui::Key::Enter);
+        chat.run();
+
+        let search = &chat.state().transcript.search;
+        assert_eq!(search.matches.len(), 4);
+        assert_eq!(search.active, 3);
+        assert!(search.target.as_ref() == search.matches.last());
+        assert!(chat.get_by_label("4 of 4").rect().is_positive());
     }
 
     #[test]
