@@ -2,8 +2,6 @@
 #![cfg(all(windows, feature = "test-probe"))]
 #![forbid(unsafe_code)]
 
-use bonsai_tools::{Result, startup_cancel};
-
 #[path = "native/completion.rs"]
 mod completion;
 #[path = "native/release_process.rs"]
