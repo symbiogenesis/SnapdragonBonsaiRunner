@@ -4,6 +4,7 @@
 //! without raw local paths in emitted JSON receipts.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -31,8 +32,11 @@ const SWIFT_VOCAB_SIZE: u32 = 248_320;
 const MAX_PROMPTS: usize = 64;
 const MAX_FORWARD_TOKENS: usize = 16;
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 12 * 1024 * 1024 * 1024;
+#[cfg(windows)]
 const MAX_STDOUT_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(windows)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Deserialize)]
@@ -1688,8 +1692,29 @@ struct ArmInvocation<'a> {
     executable: &'a Path,
     arguments: &'a [String],
     working_directory: &'a Path,
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "Consumed by the Windows-only supervised process runner."
+        )
+    )]
     stdout_path: &'a Path,
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "Consumed by the Windows-only supervised process runner."
+        )
+    )]
     stderr_path: &'a Path,
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "Consumed by the Windows-only supervised process runner."
+        )
+    )]
     memory_limit_bytes: usize,
     arm: ArmKind,
     #[cfg_attr(
