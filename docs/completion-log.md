@@ -5,6 +5,8 @@ work and links to the acceptance contracts.
 
 ## 2026-12-02
 
+- Prism sampled suffix decoding commits fully accepted tiles from their computed KV, GDN and convolution state without recurrent replay.
+- Prism suffix generation uses the fused final prompt block when the decoder supports it.
 - CPU comparison requests reject duplicate fields and replay requires named preparation, build, owner and proof records.
 - The broker rechecks Stop and the original readiness deadline before creating a model process.
 - Speech responses enforce write deadlines through the final buffered or PCM frame.

@@ -281,6 +281,15 @@ Target evaluations count actual forward work, including corrections that run
 outside a tile. Complete-request speed and state parity remain qualification
 items in [PLAN.md](../PLAN.md#runtime-and-correctness).
 
+Prism source `ba60968` publishes the GDN and convolution buffers already
+computed by a fully accepted sampled tile, with its existing KV rows. The next
+tile or serial step can start from the committed state without replaying that
+tile. Partial acceptance still carries only the accepted prefix for deferred
+replay. Source `ef2b9f0` also reuses ordinary generation's fused final prompt
+block for suffix requests where the decoder supports it. It computes final
+prompt logits in the same tile and can save a separate model pass before the
+first output. Both changes are awaiting X1/X2 complete-request qualification.
+
 A weight-amortizing verifier needs layerwise token-tiled target projections,
 causal attention and convolution, and target logits at every candidate position.
 Partial acceptance must restore the accepted prefix's complete KV, GDN and

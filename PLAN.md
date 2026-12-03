@@ -588,6 +588,12 @@ commands and evidence required to close them.
   skips an unused tile when the target logits are ready, with exact RNG and
   committed state. Cover both carried recurrent state and pending correction
   anchors, and reconcile target evaluation counts with executed work.
+  Qualify the later source's direct GDN and convolution commit for fully
+  accepted tiles against deferred replay, including tiles after a carried
+  prefix, mixed acceptance, Stop and cancellation. Compare the fused final
+  prompt tile at short tails, exact tile boundaries and reused prompts.
+  Attribute replay savings to decode and the fused prompt pass to first-token
+  latency on matched-power X1/X2 complete requests.
   Include transactional grammar speculation (`#38`) in owning hosted CI and
   actual-model parity. Bind grammar cursor and rejection-sampling masks to
   atomic KV/GDN/convolution/sampler rollback on rejection, Stop and failure.
