@@ -278,6 +278,14 @@ mod native_startup;
 mod pe_format;
 #[cfg(windows)]
 mod runtime_probe;
+
+/// Runtime probe entry points for model-free native integration tests.
+#[cfg(all(windows, feature = "test-probe"))]
+#[doc(hidden)]
+pub mod test_runtime_probe {
+    pub use crate::runtime_probe::{Output, graphics_probe, inspect, run};
+}
+
 mod startup_cache;
 mod startup_download;
 mod startup_process;

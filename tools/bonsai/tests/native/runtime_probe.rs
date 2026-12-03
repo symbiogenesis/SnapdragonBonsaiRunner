@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bonsai_windows_process::ProcessSpec;
 
-use super::{Result, probe as runtime_probe};
+use bonsai_tools::{Result, test_runtime_probe as runtime_probe};
 
 fn make_spec(
     working_directory: &std::path::Path,

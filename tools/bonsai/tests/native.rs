@@ -4,10 +4,6 @@
 
 use bonsai_tools::{Result, startup_cancel};
 
-// Exercise the private implementation without exposing a production test API.
-#[path = "../src/runtime_probe.rs"]
-mod probe;
-
 #[path = "native/completion.rs"]
 mod completion;
 #[path = "native/release_process.rs"]

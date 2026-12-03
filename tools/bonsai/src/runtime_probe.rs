@@ -1,7 +1,10 @@
 //! Bounded model-free native probes with retained Job ownership through cleanup.
-#![expect(
-    clippy::redundant_pub_crate,
-    reason = "Private maintenance modules expose only a crate-local implementation API."
+#![cfg_attr(
+    not(feature = "test-probe"),
+    expect(
+        unreachable_pub,
+        reason = "The native integration fixture can use these entry points only with test-probe."
+    )
 )]
 
 use std::fs::{self, File};
@@ -12,9 +15,12 @@ use bonsai_windows_process::{OwnedProcess, ProcessSpec};
 
 use crate::Result;
 
-pub(super) struct Output {
-    pub(super) stdout: String,
-    pub(super) stderr: String,
+/// Final UTF-8 output collected after the probe Job stops.
+pub struct Output {
+    /// Captured standard output.
+    pub stdout: String,
+    /// Captured standard error.
+    pub stderr: String,
 }
 
 fn check_output(path: &Path, maximum: u64, label: &str) -> Result<()> {
@@ -50,7 +56,8 @@ fn read_final_output(
     Ok(output)
 }
 
-pub(super) fn run(
+/// Runs a probe with the standard headless process policy.
+pub fn run(
     spec: &ProcessSpec,
     maximum: u64,
     label: &str,
@@ -59,7 +66,8 @@ pub(super) fn run(
     run_with(spec, maximum, label, checkpoint, OwnedProcess::start)
 }
 
-pub(super) fn inspect(
+/// Runs a fixed runtime inspection command.
+pub fn inspect(
     spec: &ProcessSpec,
     maximum: u64,
     label: &str,
@@ -77,7 +85,8 @@ pub(super) fn inspect(
     )
 }
 
-pub(super) fn graphics_probe(
+/// Runs an allowlisted graphics probe.
+pub fn graphics_probe(
     spec: &ProcessSpec,
     maximum: u64,
     label: &str,
