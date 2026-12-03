@@ -975,33 +975,30 @@ derivation and held-out evidence.
   retain approved-adapter rollback and qualify selected CPU/backend, broker,
   packaging and application paths. Gate extra kernels, factor precision or disk
   formats on measured benefit; research success alone changes no default.
-- [ ] **Qualify opt-in runtime residual projection on the active base.**
-  Verify the locked direction, model compatibility, discovery and graph
-  identity, exact `0.0` bypass, norm behavior,
-  full-state rollback and DaisyRose composition. The
-  [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) records the
-  memory-blocked arm. Admit any new run under a new bounded workload and the
-  existing startup memory gate. Keep separate Bonsai 2.5 and NariQ results,
-  and require owning compiled gates and independent blind quality before promotion.
-- [ ] **W9 — Conditional base-native low-rank (`r = 1..4`) behavioral steering adapters (opt-in only).**
-  Trigger only when observed active usage on `Ternary-Bonsai-2.5-27B-PQ2_0` (or a future
-  base) exhibits concrete false-positive refusals, prose-slop/sycophancy habits, or
-  overthinking latency; do not pursue low-rank projections for raw coding/math/reasoning
-  intelligence gains. Derive directions strictly from the active base's own
-  weights/activations (never cross-checkpoint diffs), restrict targets to unambiguous
-  `npu-friendly` residual writers (`ffn_down` + `attn_output`, excluding `ssm_out` and
-  leaving all 64 Hexagon NPU fused FFN chains intact), preserve `< 10 MiB` orthogonal
-  stacking alongside `DaisyRose` with bit-exact `0.0` bypass, and require `DR-G2`-style
-  blind quality, calibration, and zero-scale identity checks before serving opt-in. See
-  [future native low-rank steering adapters](docs/swift-lora.md#future-native-low-rank-steering-adapters)
-  and [weight-space steering](docs/weight-space-programming.md#offline-fitting-and-an-explicit-native-research-path).
+- [ ] **W9 — Qualify opt-in runtime residual steering and surgical abliteration.**
+  Use [Residual steering and abliteration](docs/residual-steering.md) as the
+  authoritative contract for surgical refusal relief and `W9` behavioral sliders
+  (anti-slop, anti-sycophancy, base-native anti-overthinking) on active
+  `Ternary-Bonsai-2.5-27B-PQ2_0` (and separately `NariQ`), with Phase 3
+  `< 10 MiB` `npu-friendly` weight LoRAs (`weight-patch` / `lora-diff-audit`)
+  held strictly as fallback. Implemented locally: `prism.residual_steering.v2`
+  (`SB2STR02` multi-direction `k = 1..=4`, half-space rectification, optional
+  CAST gate and Adaptive Withdrawal, exact F64 norm preservation),
+  `swift_model_check residual-capture` (`SB2CAP01`), pure-Rust
+  `bonsai-tools steering-extract` (`plan`/`extract`/`inspect`),
+  `scripts/weight-editing/Invoke-SteeringPipeline.ps1`, and native `bonsai-chat`
+  Settings UI surgical layer-band (`All layers 0–63`, `Mid-late surgical 24–47`,
+  `Late peak 40–63`, `Custom`) and `v0.1.49+` threshold controls. Remaining open:
+  hosted CI, Prism `v0.1.49+` release repin (beyond current `v0.1.48` lock), and
+  a bounded AC X2 workload (`>= 16 GiB` free host RAM after the
+  [closed X2 vet](docs/evidence/orca-residual-projection-x2-vet.md) memory block)
+  verifying `0.0` bypass, full-state rollback, `DaisyRose`/`NariQ` composition,
+  and `DR-G2`-style blind quality before opt-in promotion (keeping
+  `defaultEnabled: false` until qualified; do not pursue low-rank projections
+  for raw coding/math/reasoning gains).
 
 #### Chat and speech adapter improvements
 
-- [ ] **Research a smaller Orca abliteration LoRA offline.** Refit on the
-  original compatible base, compare against the original adapter, and require
-  zero false rejections on held-out benign prompts. Use source-bound historical
-  tooling and retain the identities required for replay.
 - [ ] **Shrink the DaisyRose LoRA by pruning weight edits that add no value.**
   Measure site sensitivity on diagnostic prompts and use it to propose one
   reduction against the locked parent. Preserve unmeasured sites, require
