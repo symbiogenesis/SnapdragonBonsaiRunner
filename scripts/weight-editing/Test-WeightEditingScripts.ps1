@@ -256,6 +256,61 @@ Invoke-TestCase -Name 'Invoke-ThreeArmEval.ps1 -PrintRequestOnly' -Body {
     Assert-True ($null -ne $res.score.request.aggregatePower) 'Expected score aggregatePower.'
 }
 
+Invoke-TestCase -Name 'Invoke-SteeringPipeline.ps1 -PrintRequestOnly across Extract, Inspect, Plan, and invalid inputs' -Body {
+    $steerScript = Join-Path -Path $scriptsDir -ChildPath 'Invoke-SteeringPipeline.ps1'
+
+    $ext = (& $steerScript -Operation Extract -Rank 3 -Biproject $true -NullSpaceRidge 0.05 `
+        -LayerMin 24 -LayerMax 47 -SiteMask 14 -DepthCurve cosine -PeakLayer 35.5 -BaseAlpha 1.1 `
+        -Rectified $true -ThresholdQuantile 0.95 -CastGate -CastThresholdQuantile 0.90 `
+        -WithdrawalTokens 16 -DefaultNormPreserving $true `
+        -OutputPath 'C:\External\Artifacts\steer.sb2str02' -ExportV1Path 'C:\External\Artifacts\steer.v1.bin' `
+        -PositiveCapturePaths @('C:\External\Caps\pos.sb2cap01') `
+        -NegativeCapturePaths @('C:\External\Caps\neg.sb2cap01') `
+        -PreserveCapturePaths @('C:\External\Caps\pres.sb2cap01') `
+        -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($ext.printRequestOnly -eq $true) 'Expected printRequestOnly=true for Extract.'
+    Assert-True ($ext.steeringExtract.command -ceq 'steering-extract') 'Expected steering-extract command.'
+    Assert-True ($ext.steeringExtract.request.operation -ceq 'extract') 'Expected extract operation.'
+    Assert-True ($ext.steeringExtract.request.rank -eq 3) 'Expected rank=3.'
+    Assert-True ([double]$ext.steeringExtract.request.nullSpaceRidge -eq 0.05) 'Expected nullSpaceRidge=0.05.'
+    Assert-True ($ext.steeringExtract.request.depthCurve -ceq 'cosine') 'Expected cosine depthCurve.'
+    Assert-True ($ext.steeringExtract.request.castGate -eq $true) 'Expected castGate=true.'
+    Assert-True ($ext.steeringExtract.request.withdrawalTokens -eq 16) 'Expected withdrawalTokens=16.'
+    Assert-True ($ext.steeringExtract.request.preserveCapturePaths.Count -eq 1) 'Expected 1 preserveCapturePath.'
+
+    $digest = ('a' * 64)
+    $insp = (& $steerScript -Operation Inspect -InspectPath 'C:\External\Artifacts\steer.sb2str02' `
+        -ExpectedSha256 $digest -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($insp.steeringExtract.request.operation -ceq 'inspect') 'Expected inspect operation.'
+    Assert-True ($insp.steeringExtract.request.expectedSha256 -ceq $digest) 'Expected expectedSha256.'
+
+    $plan = (& $steerScript -Operation Plan -BudgetSeconds 240 -FreeMemoryGiB 24.0 -BaseAlpha 1.0 `
+        -PrintRequestOnly) | ConvertFrom-Json -Depth 32
+    Assert-True ($plan.steeringExtract.request.operation -ceq 'plan') 'Expected plan operation.'
+    Assert-True ($plan.steeringExtract.request.budgetSeconds -eq 240) 'Expected budgetSeconds=240.'
+    Assert-True ([double]$plan.steeringExtract.request.freeMemoryGiB -eq 24.0) 'Expected freeMemoryGiB=24.0.'
+    Assert-True ($plan.steeringExtract.request.powerBefore.acStatus -ceq 'connected') 'Expected connected AC.'
+
+    Assert-Throws -Message 'Plan budget > 300s' -ExpectedPattern 'cannot exceed 300' -Action {
+        [void](& $steerScript -Operation Plan -BudgetSeconds 301 -FreeMemoryGiB 24.0 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Plan RAM < 16 GiB' -ExpectedPattern 'must be >= 16\.0' -Action {
+        [void](& $steerScript -Operation Plan -BudgetSeconds 240 -FreeMemoryGiB 12.0 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Non-positive NullSpaceRidge' -ExpectedPattern 'must be > 0\.0' -Action {
+        [void](& $steerScript -Operation Extract -NullSpaceRidge 0.0 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'LayerMin > LayerMax' -ExpectedPattern 'cannot exceed LayerMax' -Action {
+        [void](& $steerScript -Operation Extract -LayerMin 40 -LayerMax 20 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'ThresholdQuantile out of range' -ExpectedPattern '0\.5\.\.1\.0' -Action {
+        [void](& $steerScript -Operation Extract -ThresholdQuantile 0.3 -PrintRequestOnly)
+    }
+    Assert-Throws -Message 'Rank out of range' -Action {
+        [void](& $steerScript -Operation Extract -Rank 5 -PrintRequestOnly)
+    }
+}
+
 # 8. Language boundary check
 Invoke-TestCase -Name 'tools/ci/check_owned_languages.ps1 passes' -Body {
     $langScript = Join-Path -Path $resolvedRoot -ChildPath 'tools/ci/check_owned_languages.ps1'
