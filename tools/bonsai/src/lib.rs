@@ -44,6 +44,7 @@ pub const COMMANDS: &[&str] = &[
     "ffn-surrogate",
     "adapter-edit",
     "lora-diff-audit",
+    "weight-edit-eval",
     "runtime-promotion",
     "kv-promotion",
     "evidence-archive",
@@ -52,6 +53,7 @@ pub const COMMANDS: &[&str] = &[
     "inference-capabilities",
     "speech-build",
     "speech-evaluation",
+    "speech-lora",
     "source-build",
     "chat-launch",
     "chat-prepare",
@@ -150,6 +152,9 @@ pub mod adapter_edit;
 /// Read-only BF16 weight-diff and SVD spectrum audit for Gate 1 (`DR1`).
 pub mod lora_diff_audit;
 
+/// Native W2/W3/W5/W8 three-arm weight-edit evaluator (`plan` and `score`).
+pub mod weight_edit_eval;
+
 /// Exact standard-profile promotion policy and offline evidence completeness review.
 pub mod runtime_promotion;
 
@@ -182,6 +187,9 @@ pub mod speech_build;
 
 /// CI-only paired speech plans and bounded native memory-capture sessions.
 pub mod speech_evaluation;
+
+/// Offline inspection, authoring, and magnitude pruning for TTS/ASR speech `LoRA` artifacts.
+pub mod speech_lora;
 
 /// Checked source builds for the maintenance tool and native chat executables.
 pub mod source_build;

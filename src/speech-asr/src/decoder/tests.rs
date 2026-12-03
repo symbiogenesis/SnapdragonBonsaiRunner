@@ -852,3 +852,77 @@ fn rust_asr_decoder_repacks_aligned_block_and_embedding_q4_k() -> io::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn rust_asr_decoder_opt_in_lora_zero_identity_sparse_parity_and_rollback() -> io::Result<()> {
+    use crate::lora::{AsrLoraAdapter, AsrLoraProjectionPatch};
+    use std::collections::HashMap;
+
+    let model = model()?;
+    let make_adapter = |scale: f32, sparse: bool, b_scale: f32| -> io::Result<AsrLoraAdapter> {
+        let patch = if sparse {
+            AsrLoraProjectionPatch::sparse_rank1(
+                2,
+                2,
+                1.0,
+                scale,
+                vec![0, 1],
+                vec![0.25, -0.5],
+                vec![0.5 * b_scale, -0.25 * b_scale],
+            )?
+        } else {
+            AsrLoraProjectionPatch::dense(
+                2,
+                2,
+                1,
+                1.0,
+                scale,
+                vec![0.25, -0.5],
+                vec![0.5 * b_scale, -0.25 * b_scale],
+            )?
+        };
+        let mut patches = HashMap::new();
+        patches.insert("dec.blocks.0.attn.o.weight".into(), patch.clone());
+        patches.insert("dec.blocks.0.ffn.down.weight".into(), patch);
+        AsrLoraAdapter::new("asr-test-lora", patches)
+    };
+
+    let zero = make_adapter(0.0, true, 1.0)?;
+    let dense_active = make_adapter(1.0, false, 1.0)?;
+    let sparse_active = make_adapter(1.0, true, 1.0)?;
+
+    let mut base_sess = model.session();
+    let mut zero_sess = model.session();
+    let mut dense_sess = model.session();
+    let mut sparse_sess = model.session();
+
+    let base_logits = base_sess.step(1, &mut || false)?;
+    let zero_logits = zero_sess.step_with_lora(1, Some(&zero), &mut || false)?;
+    assert_eq!(
+        base_logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        zero_logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+    );
+
+    let dense_logits = dense_sess.step_with_lora(1, Some(&dense_active), &mut || false)?;
+    let sparse_logits = sparse_sess.step_with_lora(1, Some(&sparse_active), &mut || false)?;
+    assert_eq!(dense_logits, sparse_logits);
+    assert_ne!(dense_logits, base_logits);
+
+    // Nonfinite overflow in LoRA leaves committed position & KV intact.
+    let overflow = make_adapter(1.0, false, f32::MAX)?;
+    let pos_before = sparse_sess.position();
+    let err = sparse_sess.step_with_lora(0, Some(&overflow), &mut || false);
+    assert!(err.is_err());
+    assert_eq!(sparse_sess.position(), pos_before);
+
+    // Batched token prefill with sparse LoRA matches sequential step_with_lora.
+    let mut pre_sess = model.session();
+    let pre_logits = pre_sess
+        .prefill_tokens_with_lora(&[0, 1], true, Some(&sparse_active), &mut || false)?
+        .ok_or_else(super::invalid)?;
+    let mut seq_sess = model.session();
+    let _ = seq_sess.step_with_lora(0, Some(&sparse_active), &mut || false)?;
+    let seq_logits = seq_sess.step_with_lora(1, Some(&sparse_active), &mut || false)?;
+    assert_eq!(pre_logits, seq_logits);
+    Ok(())
+}
