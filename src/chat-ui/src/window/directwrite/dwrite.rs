@@ -564,26 +564,30 @@ impl DirectWriteEngine {
     }
 
     fn register_face(&mut self, face5: IDWriteFontFace5) -> Option<u32> {
+        use std::collections::hash_map::Entry;
+
         let ptr_key = face5.as_raw().addr();
-        if let Some(&id) = self.faces_by_ptr.get(&ptr_key) {
-            return Some(id);
-        }
-        let face_base: IDWriteFontFace = face5.cast().ok()?;
-        let mut ascii_mask = 0_u128;
-        for code in 0x20_u32..=0x7E_u32 {
-            // SAFETY: `face5` is a valid `IDWriteFontFace5` (inherits `IDWriteFontFace3`).
-            if unsafe { face5.HasCharacter(code) }.as_bool() {
-                ascii_mask |= 1_u128 << code;
+        match self.faces_by_ptr.entry(ptr_key) {
+            Entry::Occupied(entry) => Some(*entry.get()),
+            Entry::Vacant(entry) => {
+                let face_base: IDWriteFontFace = face5.cast().ok()?;
+                let mut ascii_mask = 0_u128;
+                for code in 0x20_u32..=0x7E_u32 {
+                    // SAFETY: `face5` is a valid `IDWriteFontFace5` (inherits `IDWriteFontFace3`).
+                    if unsafe { face5.HasCharacter(code) }.as_bool() {
+                        ascii_mask |= 1_u128 << code;
+                    }
+                }
+                let id = u32::try_from(self.faces.len()).unwrap_or(u32::MAX);
+                self.faces.push(RegisteredFace {
+                    face5,
+                    face_base,
+                    ascii_mask,
+                });
+                entry.insert(id);
+                Some(id)
             }
         }
-        let id = u32::try_from(self.faces.len()).unwrap_or(u32::MAX);
-        self.faces.push(RegisteredFace {
-            face5,
-            face_base,
-            ascii_mask,
-        });
-        self.faces_by_ptr.insert(ptr_key, id);
-        Some(id)
     }
 
     fn load_face_from_path(

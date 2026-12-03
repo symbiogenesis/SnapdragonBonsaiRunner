@@ -629,8 +629,8 @@ fn consume_with_progress(
         if finished && buffered.ready.is_empty() && output.queued() == 0 {
             return Ok(());
         }
-        let audio = if pending.is_some() {
-            pending.take()
+        let audio = if let Some(audio) = pending.take() {
+            Some(audio)
         } else if finished {
             None
         } else {

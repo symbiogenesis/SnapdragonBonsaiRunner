@@ -229,9 +229,7 @@ impl Cancel {
     pub(crate) fn cancel(&self, cancelled: &AtomicBool) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         cancelled.store(true, Ordering::Release);
-        if state.closer.as_ref().is_some_and(JoinHandle::is_finished)
-            && let Some(closer) = state.closer.take()
-        {
+        if let Some(closer) = state.closer.take_if(|closer| closer.is_finished()) {
             let _joined = closer.join();
         }
         let Some((dialog, showing)) = state.active.take() else {
@@ -248,9 +246,7 @@ impl Cancel {
     /// Reaps a finished cross-thread closer handle without blocking.
     pub(crate) fn reap_finished(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.closer.as_ref().is_some_and(JoinHandle::is_finished)
-            && let Some(closer) = state.closer.take()
-        {
+        if let Some(closer) = state.closer.take_if(|closer| closer.is_finished()) {
             let _joined = closer.join();
         }
     }

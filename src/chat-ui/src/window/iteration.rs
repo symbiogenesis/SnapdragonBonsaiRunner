@@ -855,24 +855,23 @@ impl State {
     }
 
     fn branch_comparison_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut comparison) = self.branch_comparison.take() else {
+        let can_accept_branch_workspace = self.model.workspace_available();
+        let active_conversation = self.active_conversation;
+        let input_revision = self.input_revision;
+        let Some(comparison) = self.branch_comparison.as_mut() else {
             return;
         };
         let mut dismiss = false;
         let mut accepted: Option<AcceptComparisonReplacement> = None;
         let generation = comparison.generation();
-        let can_accept_branch_workspace = self.model.workspace_available();
-        let target_is_current = comparison.target_is_current(
-            self.active_conversation,
-            self.input_revision,
-            &self.committed,
-        );
+        let target_is_current =
+            comparison.target_is_current(active_conversation, input_revision, &self.committed);
         let BranchComparison {
             job,
             target,
             cached_preview,
             ..
-        } = &mut comparison;
+        } = comparison;
         let target = *target;
         let (left_title, right_title, result) = job.poll_view();
 
@@ -929,25 +928,27 @@ impl State {
                             .max_height(preview_height)
                             .show(ui, |ui| {
                                 let cache_key = DiffJobCacheKey::from_ui(generation, ui);
-                                if cached_preview
-                                    .as_ref()
-                                    .is_none_or(|(key, _, _)| *key != cache_key)
+                                // Polonius lends a matching layout job while letting stale
+                                // or empty previews rebuild and insert in place.
+                                let (_, job, truncated) = if let Some(entry) =
+                                    cached_preview.as_ref()
+                                    && entry.0 == cache_key
                                 {
+                                    entry
+                                } else {
                                     let (job, truncated) = build_diff_layout_job(diff, ui);
-                                    *cached_preview = Some((cache_key, job, truncated));
-                                }
-                                if let Some((_, job, truncated)) = cached_preview.as_ref() {
-                                    ui.add(egui::Label::new(job.clone()).wrap());
-                                    if *truncated {
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            super::RichText::new(
-                                                "Diff preview truncated for responsiveness; full text applies on acceptance.",
-                                            )
-                                            .small()
-                                            .weak(),
-                                        );
-                                    }
+                                    &*cached_preview.insert((cache_key, job, truncated))
+                                };
+                                ui.add(egui::Label::new(job.clone()).wrap());
+                                if *truncated {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        super::RichText::new(
+                                            "Diff preview truncated for responsiveness; full text applies on acceptance.",
+                                        )
+                                        .small()
+                                        .weak(),
+                                    );
                                 }
                             });
                         ui.add_space(12.0);
@@ -998,7 +999,7 @@ impl State {
             });
 
         if dismiss || modal.should_close() {
-            comparison.job.cancel();
+            self.cancel_branch_comparison();
             if let Some(edit) = &mut self.edit_message {
                 edit.focus = true;
             } else {
@@ -1006,13 +1007,10 @@ impl State {
             }
             ctx.request_repaint();
         } else if let Some(acceptance) = accepted {
-            self.branch_comparison = Some(comparison);
             if !self.accept_comparison_replacement(acceptance) {
                 self.focus_composer = true;
             }
             ctx.request_repaint();
-        } else {
-            self.branch_comparison = Some(comparison);
         }
     }
 }

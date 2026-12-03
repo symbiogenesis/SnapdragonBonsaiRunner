@@ -2782,7 +2782,7 @@ impl egui::epaint::text::FontProvider for CachedTestFontProvider {
             .cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entry(key).or_insert_with(|| resolved.clone()).clone()
+        guard.entry(key).or_insert(resolved).clone()
     }
 }
 

@@ -466,9 +466,7 @@ impl CaptureSession {
     }
 
     pub(crate) fn is_finished(&mut self) -> bool {
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
-            && let Some(worker) = self.worker.take()
-        {
+        if let Some(worker) = self.worker.take_if(|worker| worker.is_finished()) {
             let _joined = worker.join();
         }
         self.worker.is_none()

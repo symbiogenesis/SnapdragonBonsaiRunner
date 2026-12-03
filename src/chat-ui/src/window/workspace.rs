@@ -100,9 +100,11 @@ impl Conversation {
     }
 
     pub(super) fn invalidate_json_cache(&mut self) {
-        // An encoding job may still own the old slot. Its completion can
-        // populate only that slot, never a different revision of this chat.
-        if self.cached_json.get().is_some() || Arc::strong_count(&self.cached_json) != 1 {
+        // An encoding job may still own the old slot. Reuse the allocation in
+        // place when unique, or detach so in-flight work cannot populate stale chat state.
+        if let Some(slot) = Arc::get_mut(&mut self.cached_json) {
+            slot.take();
+        } else {
             self.cached_json = Arc::default();
         }
     }
@@ -389,14 +391,12 @@ impl State {
             action(self);
             return;
         }
-        let Some(index) = self
+        let Some(mut saved) = self
             .conversations
-            .iter()
-            .position(|value| value.id == target)
+            .iter_mut()
+            .find(|value| value.id == target)
+            .and_then(|value| value.saved.take())
         else {
-            return;
-        };
-        let Some(mut saved) = self.conversations[index].saved.take() else {
             return;
         };
         let cursor = (self.pending_cursor.take(), self.focus_composer);
@@ -454,14 +454,10 @@ impl State {
             action(self);
             return;
         };
-        if self
-            .conversations
-            .iter()
-            .any(|value| value.id == owner && value.saved.is_some())
-        {
-            self.with_conversation(owner, action);
-        } else if !self.conversations.iter().any(|value| value.id == owner) {
-            action(self);
+        match self.conversations.iter().find(|value| value.id == owner) {
+            Some(value) if value.saved.is_some() => self.with_conversation(owner, action),
+            Some(_) => {}
+            None => action(self),
         }
     }
 

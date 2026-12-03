@@ -153,7 +153,7 @@ impl Search {
             return;
         }
         let old_matches = std::mem::take(&mut self.matches);
-        let previous = old_matches.get(self.active).cloned();
+        let previous = old_matches.get(self.active);
         self.limited = false;
         if self.query.is_empty() {
             if !self.cached_query.is_empty() {
@@ -240,7 +240,7 @@ impl Search {
             self.cached_messages
                 .retain(|_, cached| cached.epoch == epoch);
         }
-        self.reconcile_selection(previous.as_ref());
+        self.reconcile_selection(previous);
         if old_matches != self.matches {
             self.revision = self.revision.wrapping_add(1);
         }

@@ -316,9 +316,7 @@ impl BranchDiffJob {
         if let Some(outcome) = self.completed.as_ref() {
             return Some(outcome);
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
-            && let Some(handle) = self.worker.take()
-        {
+        if let Some(handle) = self.worker.take_if(|handle| handle.is_finished()) {
             let _joined = handle.join();
         }
         match self.receiver.try_recv() {

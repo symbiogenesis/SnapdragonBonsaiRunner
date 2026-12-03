@@ -1263,22 +1263,19 @@ impl Message {
         }
         // Move reusable owners on a partial update. A complete cache hit above
         // does not reconstruct the cache or adjust any galley's Arc count.
-        let had_selection = self
-            .cache
-            .as_ref()
-            .is_some_and(|cache| cache.selected.is_some());
         let (
+            had_selection,
             previous_segments,
             mut segment_ends,
             previous_reasoning,
             prev_reasoning_settled_bytes,
             previous_anchor,
             prev_streaming_chunks,
-        ) = self
-            .cache
-            .take()
-            .map_or((None, Vec::new(), Vec::new(), 0, None, false), |cache| {
+        ) = self.cache.take().map_or(
+            (false, None, Vec::new(), Vec::new(), 0, None, false),
+            |cache| {
                 (
+                    cache.selected.is_some(),
                     Some(cache.segments),
                     cache.segment_ends,
                     cache.reasoning,
@@ -1286,7 +1283,8 @@ impl Message {
                     cache.prefix_anchor,
                     cache.streaming_chunks,
                 )
-            });
+            },
+        );
         let streaming_chunks = self.pending && self.body_revision > 0;
         let underline_was_same = previous_anchor.is_some() && underline_unchanged;
         let (mut segments, prefix_anchor, prefix_reused) =

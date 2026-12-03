@@ -409,14 +409,18 @@ fn render(
         };
         output.prepared = true;
     }
-    if output.pipeline.is_none() && output.segments.is_empty() {
-        return Ok(!finished);
-    }
-    if output.pipeline.is_none() {
+    // Polonius lets an existing pipeline borrow directly while the empty path can
+    // still inspect `output.segments` and lazily start a new pipeline.
+    let pipeline = if let Some(pipeline) = &mut output.pipeline {
+        pipeline
+    } else {
+        if output.segments.is_empty() {
+            return Ok(!finished);
+        }
         let client = client.ok_or(
             "Read aloud is unavailable. Open Settings > Voice to review speech setup and try again.",
         )?;
-        output.pipeline = Some(
+        output.pipeline.insert(
             pipeline::Pipeline::start(
                 Arc::clone(client),
                 output.voice.clone(),
@@ -424,22 +428,16 @@ fn render(
                 Arc::clone(current),
             )
             .map_err(|_| "Could not start native speech playback.")?,
-        );
+        )
+    };
+    pipeline.feed(&mut output.segments, finished);
+    if let Some(playing) = pipeline.playback_changed() {
+        let _sent = events.send(Event::OutputBuffering {
+            generation: output.generation,
+            buffering: !playing,
+        });
     }
-    if let Some(pipeline) = &mut output.pipeline {
-        pipeline.feed(&mut output.segments, finished);
-        if let Some(playing) = pipeline.playback_changed() {
-            let _sent = events.send(Event::OutputBuffering {
-                generation: output.generation,
-                buffering: !playing,
-            });
-        }
-    }
-    match output
-        .pipeline
-        .as_ref()
-        .and_then(pipeline::Pipeline::result)
-    {
+    match pipeline.result() {
         None => Ok(true),
         Some(Ok(())) => Ok(false),
         Some(Err(failure)) => Err(output_failure(failure)),

@@ -166,18 +166,37 @@ struct GalleyRowIndexCache {
     tick: u64,
 }
 
+fn compute_row_byte_starts(galley: &epaint::Galley) -> Box<[usize]> {
+    let mut starts = Vec::with_capacity(galley.rows.len());
+    let mut byte_offset = 0_usize;
+    for placed_row in &galley.rows {
+        starts.push(byte_offset);
+        for glyph in &placed_row.glyphs {
+            byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
+        }
+        if placed_row.ends_with_newline {
+            byte_offset = byte_offset.saturating_add(1);
+        }
+    }
+    starts.into_boxed_slice()
+}
+
 impl GalleyRowIndexCache {
     fn row_byte_starts(&mut self, galley: &Arc<epaint::Galley>) -> &[usize] {
         let key = Arc::as_ptr(galley).addr();
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        // Polonius lends a matching row index while allowing pruning and insertion on a miss.
-        if let Some((used, weak, starts)) = self.entries.get_mut(&key)
-            && weak
+        // Polonius lends a matching or refreshed row index while allowing pruning
+        // and insertion on a cold miss.
+        if let Some((used, weak, starts)) = self.entries.get_mut(&key) {
+            *used = tick;
+            if !weak
                 .upgrade()
                 .is_some_and(|strong| Arc::ptr_eq(&strong, galley))
-        {
-            *used = tick;
+            {
+                *weak = Arc::downgrade(galley);
+                *starts = compute_row_byte_starts(galley);
+            }
             return starts;
         }
 
@@ -188,21 +207,14 @@ impl GalleyRowIndexCache {
             |(_, weak, _)| weak.strong_count() > 0,
             |(used, _, _)| *used,
         );
-        let mut starts = Vec::with_capacity(galley.rows.len());
-        let mut byte_offset = 0_usize;
-        for placed_row in &galley.rows {
-            starts.push(byte_offset);
-            for glyph in &placed_row.glyphs {
-                byte_offset = byte_offset.saturating_add(glyph.chr.len_utf8());
-            }
-            if placed_row.ends_with_newline {
-                byte_offset = byte_offset.saturating_add(1);
-            }
-        }
         let (_, _, starts) = self
             .entries
             .entry(key)
-            .insert_entry((tick, Arc::downgrade(galley), starts.into_boxed_slice()))
+            .insert_entry((
+                tick,
+                Arc::downgrade(galley),
+                compute_row_byte_starts(galley),
+            ))
             .into_mut();
         starts
     }
@@ -258,18 +270,24 @@ impl GalleyLayoutCache {
     ) -> &mut CachedGalleyLayout {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        // Polonius confines the layout loan to a live hit so stale entries can be replaced.
-        if let Some(entry) = self.entries.get_mut(&key)
-            && entry
+        // Polonius lends a matching or refreshed entry while allowing pruning and insertion on a cold miss.
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used_tick = tick;
+            if !entry
                 .galley
                 .upgrade()
                 .is_some_and(|strong| Arc::ptr_eq(&strong, galley))
-        {
-            entry.last_used_tick = tick;
+            {
+                let rows: Vec<Option<CachedRowLayout>> =
+                    (0..galley.rows.len()).map(|_| None).collect();
+                entry.galley = Arc::downgrade(galley);
+                entry.layout = CachedGalleyLayout {
+                    rows: rows.into_boxed_slice(),
+                };
+            }
             return &mut entry.layout;
         }
 
-        self.entries.remove(&key);
         prune_weak_cache(
             &mut self.entries,
             MAX_GALLEY_LAYOUT_ENTRIES,

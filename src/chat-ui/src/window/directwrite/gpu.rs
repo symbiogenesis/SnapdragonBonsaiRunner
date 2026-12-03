@@ -715,14 +715,15 @@ impl egui_wgpu::CallbackTrait for DirectWritePaintCallback {
             let entry = if let Some(cached) = res.atlas.get_cached(key) {
                 cached
             } else {
-                if engine_guard.is_none() {
+                // Polonius lends the locked engine on subsequent misses while
+                // allowing the first miss to acquire and store the guard.
+                let engine = if let Some(engine) = engine_guard.as_deref_mut() {
+                    engine
+                } else {
                     let Ok(guard) = res.engine.lock() else {
                         break;
                     };
-                    engine_guard = Some(guard);
-                }
-                let Some(engine) = engine_guard.as_deref_mut() else {
-                    break;
+                    &mut **engine_guard.insert(guard)
                 };
                 res.atlas.rasterize_and_insert(engine, key)
             };

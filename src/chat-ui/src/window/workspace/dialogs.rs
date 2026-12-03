@@ -15,10 +15,11 @@ impl State {
     }
 
     fn rename_dialog(&mut self, ctx: &egui::Context) {
-        let Some((id, mut title)) = self.rename_conversation.take() else {
+        let Some((id, title)) = self.rename_conversation.as_mut() else {
             return;
         };
-        match rename_prompt(ctx, &mut title) {
+        let id = *id;
+        match rename_prompt(ctx, title) {
             Decision::Confirm => {
                 if let Some(conversation) =
                     self.conversations.iter_mut().find(|value| value.id == id)
@@ -29,14 +30,16 @@ impl State {
                     self.touch_conversation(id);
                     self.recovery_flush_now = true;
                 }
+                self.rename_conversation = None;
                 self.focus_composer = true;
                 ctx.request_repaint();
             }
             Decision::Cancel => {
+                self.rename_conversation = None;
                 self.focus_composer = true;
                 ctx.request_repaint();
             }
-            Decision::Pending => self.rename_conversation = Some((id, title)),
+            Decision::Pending => {}
         }
     }
 

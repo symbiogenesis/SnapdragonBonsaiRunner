@@ -240,33 +240,27 @@ impl Microphone {
     }
 
     fn advance(&mut self) -> Result<Option<Event>, &'static str> {
-        let permission_pending = matches!(self.pending, Some(Pending::Permission(_)));
-        if !permission_pending
-            && !self.lifecycle.waiting
-            && self.checked_access.elapsed() >= Duration::from_secs(1)
-        {
-            self.check_access().map_err(
-                |_| "Microphone permission was revoked. Check Windows privacy settings.",
-            )?;
-            self.checked_access = Instant::now();
-        }
-        if let Some(Pending::Permission(operation)) = self.pending.take() {
+        if let Some(Pending::Permission(operation)) = &self.pending {
             if self.pending_since.elapsed() >= PERMISSION_LIMIT {
                 let _cancelled = operation.Cancel();
+                self.pending = None;
                 return Err(
                     "Windows microphone access timed out. Enable the microphone again to retry.",
                 );
             }
-            if operation
-                .Status()
-                .map_err(|_| "Windows microphone operation failed.")?
-                == AsyncStatus::Started
-            {
-                self.pending = Some(Pending::Permission(operation));
+            let status = match operation.Status() {
+                Ok(status) => status,
+                Err(_) => {
+                    self.pending = None;
+                    return Err("Windows microphone operation failed.");
+                }
+            };
+            if status == AsyncStatus::Started {
                 return Ok(None);
             }
-            let status = operation
-                .GetResults()
+            let result = operation.GetResults();
+            self.pending = None;
+            let status = result
                 .map_err(|_| "Windows microphone permission was cancelled or unavailable.")?;
             if !microphone_access_allowed(status) {
                 return Err(
@@ -275,6 +269,12 @@ impl Microphone {
             }
             self.begin_capture()?;
             return Ok(Some(Event::Status("Starting microphone recording...")));
+        }
+        if !self.lifecycle.waiting && self.checked_access.elapsed() >= Duration::from_secs(1) {
+            self.check_access().map_err(
+                |_| "Microphone permission was revoked. Check Windows privacy settings.",
+            )?;
+            self.checked_access = Instant::now();
         }
         if !self.recording
             && !self.lifecycle.waiting
