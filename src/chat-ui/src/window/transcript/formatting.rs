@@ -6,7 +6,7 @@ use std::{ops::Range, sync::Arc};
 
 mod pending;
 mod presentation;
-pub(super) mod wire;
+pub(crate) mod wire;
 pub(super) use pending::Pending;
 #[cfg(test)]
 mod tests;

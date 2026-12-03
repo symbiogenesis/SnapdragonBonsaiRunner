@@ -140,7 +140,7 @@ fn detach_if_owned(
     }
 }
 
-fn win32_hwnd<T: HasWindowHandle>(source: &T) -> Option<HWND> {
+fn win32_hwnd<T: HasWindowHandle + ?Sized>(source: &T) -> Option<HWND> {
     let handle = source.window_handle().ok()?;
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return None;

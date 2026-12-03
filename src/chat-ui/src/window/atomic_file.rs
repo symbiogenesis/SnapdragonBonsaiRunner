@@ -74,7 +74,7 @@ fn retry_transient_io_with(
 
 fn open_exclusive_temp(
     path: &Path,
-    validate_temp: fn(&Path) -> io::Result<()>,
+    mut validate_temp: impl FnMut(&Path) -> io::Result<()>,
     mut make_path: impl FnMut(&Path) -> io::Result<PathBuf>,
 ) -> Result<(PathBuf, File), StagedError> {
     for attempt in 0..MAX_CREATE_ATTEMPTS {
@@ -82,7 +82,7 @@ fn open_exclusive_temp(
             stage: Stage::ValidateTemporary,
             error,
         })?;
-        validate_stage(Stage::ValidateTemporary, validate_temp, &temporary)?;
+        validate_stage(Stage::ValidateTemporary, &mut validate_temp, &temporary)?;
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -227,7 +227,7 @@ pub(crate) fn validate_user_export_path(path: &Path) -> io::Result<()> {
 
 fn validate_stage(
     stage: Stage,
-    validator: fn(&Path) -> io::Result<()>,
+    validator: impl FnOnce(&Path) -> io::Result<()>,
     path: &Path,
 ) -> Result<(), StagedError> {
     validator(path).map_err(|error| StagedError { stage, error })
@@ -236,9 +236,9 @@ fn validate_stage(
 fn replace_with(
     path: &Path,
     bytes: &[u8],
-    validate_target: fn(&Path) -> io::Result<()>,
-    validate_temp: fn(&Path) -> io::Result<()>,
-    revalidate_target: fn(&Path) -> io::Result<()>,
+    validate_target: impl FnOnce(&Path) -> io::Result<()>,
+    validate_temp: impl FnMut(&Path) -> io::Result<()>,
+    revalidate_target: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), StagedError> {
     replace_with_sleep(
         path,
@@ -253,9 +253,9 @@ fn replace_with(
 fn replace_with_sleep(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
-    validate_target: fn(&Path) -> io::Result<()>,
-    validate_temp: fn(&Path) -> io::Result<()>,
-    revalidate_target: fn(&Path) -> io::Result<()>,
+    validate_target: impl FnOnce(&Path) -> io::Result<()>,
+    validate_temp: impl FnMut(&Path) -> io::Result<()>,
+    revalidate_target: impl FnOnce(&Path) -> io::Result<()>,
     mut sleep: impl FnMut(Duration),
 ) -> Result<(), StagedError> {
     validate_stage(Stage::ValidatePath, validate_target, path)?;

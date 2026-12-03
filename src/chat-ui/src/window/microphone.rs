@@ -90,7 +90,7 @@ struct CaptureResources<C> {
     capture: Option<(u64, C)>,
 }
 
-impl<C: AudioResource> CaptureResources<C> {
+impl<C> CaptureResources<C> {
     const fn new() -> Self {
         Self { capture: None }
     }
@@ -106,7 +106,9 @@ impl<C: AudioResource> CaptureResources<C> {
             .as_mut()
             .and_then(|(owner, capture)| (*owner == generation).then_some(capture))
     }
+}
 
+impl<C: AudioResource> CaptureResources<C> {
     fn close(&mut self) {
         if let Some((_, capture)) = self.capture.take() {
             capture.close();

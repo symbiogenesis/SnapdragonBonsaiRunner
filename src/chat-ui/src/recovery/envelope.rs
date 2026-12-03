@@ -21,7 +21,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid encrypted workspace.")
 }
 
-fn write_len(writer: &mut impl Write, bytes: usize) -> io::Result<()> {
+fn write_len(writer: &mut (impl Write + ?Sized), bytes: usize) -> io::Result<()> {
     writer.write_all(
         &u32::try_from(bytes)
             .map_err(io::Error::other)?
@@ -29,7 +29,7 @@ fn write_len(writer: &mut impl Write, bytes: usize) -> io::Result<()> {
     )
 }
 
-fn read_len(reader: &mut impl Read) -> io::Result<usize> {
+fn read_len(reader: &mut (impl Read + ?Sized)) -> io::Result<usize> {
     let mut bytes = [0; 4];
     reader.read_exact(&mut bytes)?;
     usize::try_from(u32::from_le_bytes(bytes)).map_err(io::Error::other)
@@ -44,7 +44,7 @@ fn zeroed(bytes: usize) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn write_chunk(writer: &mut impl Write, message: &[u8]) -> io::Result<()> {
+fn write_chunk(writer: &mut (impl Write + ?Sized), message: &[u8]) -> io::Result<()> {
     let sealed = protect_private_data(message)?;
     if sealed.len() > message.len() + MAX_DPAPI_OVERHEAD {
         return Err(invalid());
@@ -53,7 +53,7 @@ fn write_chunk(writer: &mut impl Write, message: &[u8]) -> io::Result<()> {
     writer.write_all(&sealed)
 }
 
-fn read_chunk(reader: &mut impl Read, message: &mut [u8]) -> io::Result<()> {
+fn read_chunk(reader: &mut (impl Read + ?Sized), message: &mut [u8]) -> io::Result<()> {
     let sealed_len = read_len(reader)?;
     if !(1..=message.len() + MAX_DPAPI_OVERHEAD).contains(&sealed_len) {
         return Err(invalid());

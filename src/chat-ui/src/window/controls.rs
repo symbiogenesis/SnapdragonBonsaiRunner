@@ -468,7 +468,7 @@ pub(super) fn primary_button(ui: &egui::Ui, text: &str) -> PrimaryButton<'static
 pub(super) fn primary_icon_button(
     ui: &egui::Ui,
     text: &str,
-    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+    paint_icon: impl Fn(&egui::Ui, egui::Rect, egui::Color32) + Send + Sync + 'static,
 ) -> PrimaryButton<'static> {
     let color = ui.visuals().selection.stroke.color;
     let icon = egui::Atom::paint(egui::Vec2::splat(14.0), move |ui, args| {
@@ -487,7 +487,7 @@ pub(super) fn primary_circle_icon_button(
     enabled: bool,
     size: f32,
     radius: u8,
-    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+    paint_icon: impl FnOnce(&egui::Ui, egui::Rect, egui::Color32),
 ) -> egui::Response {
     let high_contrast = appearance::is_high_contrast(ui.visuals());
     let response = ui
@@ -590,7 +590,7 @@ pub(super) fn toolbar_button(ui: &mut egui::Ui, text: &str, active: bool) -> egu
 /// Compact icon-only popup opener with the same active highlight and non-toggle semantics.
 pub(super) fn toolbar_icon_button(
     ui: &mut egui::Ui,
-    paint_icon: fn(&egui::Ui, egui::Rect, egui::Color32),
+    paint_icon: impl FnOnce(&egui::Ui, egui::Rect, egui::Color32),
     active: bool,
 ) -> egui::Response {
     let response = ui

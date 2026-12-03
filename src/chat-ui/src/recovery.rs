@@ -156,7 +156,10 @@ impl Recovery {
         Self::open_with_sleep(data, |_| {})
     }
 
-    fn open_with_sleep(data: &Path, retry_sleep: fn(std::time::Duration)) -> io::Result<Opened> {
+    fn open_with_sleep(
+        data: &Path,
+        mut retry_sleep: impl FnMut(std::time::Duration) + Send + 'static,
+    ) -> io::Result<Opened> {
         let path = data.join("chat-recovery.dpapi");
         let backup_path = data.join("chat-recovery.backup.dpapi");
         let preserved_path = data.join("chat-recovery.preserved.dpapi");
@@ -205,7 +208,7 @@ impl Recovery {
                                 &preserved_path,
                                 quarantine_existing,
                                 &bytes,
-                                retry_sleep,
+                                &mut retry_sleep,
                                 &mut lock,
                                 &mut save_state,
                             );
@@ -226,7 +229,7 @@ impl Recovery {
                                         &preserved_path,
                                         quarantine_existing,
                                         &bytes,
-                                        retry_sleep,
+                                        &mut retry_sleep,
                                         &mut lock,
                                         &mut save_state,
                                     );
@@ -543,7 +546,7 @@ fn finish_save_bytes(
     preserved_path: &Path,
     quarantine_existing: bool,
     bytes: &[u8],
-    retry_sleep: fn(std::time::Duration),
+    retry_sleep: impl FnMut(std::time::Duration),
     lock: &mut File,
     state: &mut SaveState,
 ) -> Result<(), Failure> {
@@ -574,7 +577,7 @@ fn save_with_rotation_with_sleep(
     preserved_path: &Path,
     quarantine_existing: bool,
     bytes: &[u8],
-    retry_sleep: fn(std::time::Duration),
+    retry_sleep: impl FnMut(std::time::Duration),
 ) -> Result<(), Failure> {
     save_with_rotation_limits(
         path,
@@ -596,7 +599,7 @@ fn save_with_rotation_limits(
     quarantine_existing: bool,
     bytes: &[u8],
     max_sealed: u64,
-    retry_sleep: fn(std::time::Duration),
+    mut retry_sleep: impl FnMut(std::time::Duration),
 ) -> Result<(), Failure> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Failure::at(
@@ -627,7 +630,7 @@ fn save_with_rotation_limits(
                 }
                 if metadata.len() > 0 {
                     if metadata.len() <= max_sealed {
-                        copy_snapshot(path, preserved_path, max_sealed, retry_sleep).map_err(
+                        copy_snapshot(path, preserved_path, max_sealed, &mut retry_sleep).map_err(
                             |error| {
                                 Failure::at("preserving the previous encrypted snapshot", &error)
                             },
@@ -664,7 +667,7 @@ fn save_with_rotation_limits(
             }
         }
     } else {
-        let _rotated = copy_snapshot(path, backup_path, max_sealed, retry_sleep);
+        let _rotated = copy_snapshot(path, backup_path, max_sealed, &mut retry_sleep);
     }
     // A unique create-new sibling receives ciphertext only; atomic replacement
     // preserves the prior snapshot on any write/sync/revalidation failure.
@@ -690,7 +693,7 @@ fn copy_snapshot(
     source: &Path,
     target: &Path,
     limit: u64,
-    retry_sleep: fn(std::time::Duration),
+    retry_sleep: impl FnMut(std::time::Duration),
 ) -> io::Result<()> {
     let input =
         crate::bounded_file::open_regular_optional(source)?.ok_or(io::ErrorKind::NotFound)?;

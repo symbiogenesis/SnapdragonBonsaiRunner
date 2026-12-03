@@ -418,7 +418,7 @@ pub(crate) fn recv_until<T, E>(
     cancelled: &AtomicBool,
     deadline: Instant,
     poll: Duration,
-    on_cancel: impl Fn() -> E,
+    on_cancel: impl FnOnce() -> E,
     on_timeout: impl FnOnce() -> E,
     on_disconnect: impl FnOnce() -> E,
 ) -> Result<T, E> {

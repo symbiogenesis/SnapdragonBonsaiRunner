@@ -22,7 +22,7 @@ enum RequestKind<'a> {
 }
 
 fn write_frame(
-    output: &mut impl Write,
+    output: &mut (impl Write + ?Sized),
     ticket: u64,
     bytes: &[u8],
     scratch: &mut Vec<u8>,
@@ -51,7 +51,7 @@ fn write_frame(
 }
 
 fn read_frame<'a>(
-    input: &mut impl Read,
+    input: &mut (impl Read + ?Sized),
     scratch: &'a mut Vec<u8>,
 ) -> io::Result<(u64, RequestKind<'a>)> {
     let mut header = [0; HEADER_BYTES];
@@ -122,7 +122,10 @@ fn read_frame<'a>(
 /// # Errors
 /// Rejects invalid identity, zero request tickets, oversized or truncated frames,
 /// invalid UTF-8, oversized results and failed pipe reads, writes or flushes.
-pub fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+pub fn serve(
+    input: &mut (impl Read + ?Sized),
+    output: &mut (impl Write + ?Sized),
+) -> io::Result<()> {
     let mut read_scratch = Vec::new();
     let mut write_scratch = Vec::with_capacity(HEADER_BYTES);
     write_frame(output, 0, &[], &mut write_scratch)?;

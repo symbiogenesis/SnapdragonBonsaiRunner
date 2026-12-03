@@ -6,7 +6,7 @@ use std::{ops::Range, sync::Arc};
 
 #[cfg(test)]
 mod cache_tests;
-mod formatting;
+pub(crate) mod formatting;
 mod iteration;
 mod layout;
 mod message_controls;

@@ -30,7 +30,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), DiffError> {
 fn verified_suffix<'a>(
     source: &'a str,
     span: &str,
-    check: &mut impl FnMut() -> Result<(), DiffError>,
+    check: &mut (impl FnMut() -> Result<(), DiffError> + ?Sized),
 ) -> Result<&'a str, DiffError> {
     const VERIFY_CHUNK_BYTES: usize = 16 * 1024;
 
@@ -241,7 +241,7 @@ impl BranchDiffJob {
         generation: u64,
         left_source: BranchDiffSource,
         right_source: BranchDiffSource,
-        repaint: Option<Arc<dyn Fn() + Send + Sync>>,
+        repaint: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -260,9 +260,7 @@ impl BranchDiffJob {
                     right_source: worker_right,
                     result,
                 });
-                if let Some(notify) = repaint {
-                    notify();
-                }
+                repaint();
             })?;
 
         Ok(Self {
@@ -1050,14 +1048,9 @@ mod tests {
         };
         let notified = Arc::new(AtomicBool::new(false));
         let notify_flag = Arc::clone(&notified);
-        let mut job = BranchDiffJob::start(
-            7,
-            left.clone(),
-            right.clone(),
-            Some(Arc::new(move || {
-                notify_flag.store(true, Ordering::Release);
-            })),
-        )?;
+        let mut job = BranchDiffJob::start(7, left.clone(), right.clone(), move || {
+            notify_flag.store(true, Ordering::Release);
+        })?;
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while job.poll().is_none() {
@@ -1094,7 +1087,7 @@ mod tests {
             title: "Right".to_owned(),
             text: (0..2_200).map(|i| format!("b{i} ")).collect(),
         };
-        let mut cancel_job = BranchDiffJob::start(8, large_left, large_right, None)?;
+        let mut cancel_job = BranchDiffJob::start(8, large_left, large_right, || {})?;
         cancel_job.cancel();
         assert!(cancel_job.is_cancelled());
         assert!(!cancel_job.is_running());

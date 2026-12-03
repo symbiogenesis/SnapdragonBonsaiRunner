@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn check_cancelled(cancelled: &AtomicBool, error: fn() -> io::Error) -> io::Result<()> {
+fn check_cancelled(cancelled: &AtomicBool, error: impl FnOnce() -> io::Error) -> io::Result<()> {
     if cancelled.load(Ordering::Acquire) {
         return Err(error());
     }
@@ -18,7 +18,7 @@ pub(super) fn start(
     spec: &ToolProcessSpec,
     background: bool,
     cancelled: &AtomicBool,
-    cancellation: fn() -> io::Error,
+    cancellation: impl FnOnce() -> io::Error,
 ) -> io::Result<OwnedProcess> {
     check_cancelled(cancelled, cancellation)?;
     if background {
@@ -42,7 +42,7 @@ pub(super) fn check_output(
 pub(super) fn remaining(
     started: Instant,
     allowance: Duration,
-    timed_out: fn() -> io::Error,
+    timed_out: impl FnOnce() -> io::Error,
 ) -> io::Result<Duration> {
     allowance
         .checked_sub(started.elapsed())
@@ -55,12 +55,12 @@ pub(super) fn remaining(
 pub(super) fn poll(
     child: &OwnedProcess,
     cancelled: &AtomicBool,
-    cancellation: fn() -> io::Error,
+    mut cancellation: impl FnMut() -> io::Error,
     mut before_wait: impl FnMut() -> io::Result<Duration>,
     mut after_idle: impl FnMut() -> io::Result<()>,
 ) -> io::Result<u32> {
     loop {
-        check_cancelled(cancelled, cancellation)?;
+        check_cancelled(cancelled, &mut cancellation)?;
         if let Some(code) = child.wait_for_exit(before_wait()?)? {
             return Ok(code);
         }

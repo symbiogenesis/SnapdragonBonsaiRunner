@@ -208,8 +208,8 @@ impl Launch {
     }
 }
 
-/// A worker-owned sink for value-free service lifecycle diagnostics.
-pub(crate) type DiagnosticSink = Box<dyn Fn(String) + Send + Sync>;
+/// A worker-owned channel for value-free service lifecycle diagnostics.
+pub(crate) type DiagnosticSink = std::sync::mpsc::Sender<crate::speech::Event>;
 
 fn service_diagnostic(directory: &Path, exit: Option<u32>) -> String {
     let status = exit.map_or_else(
@@ -273,7 +273,10 @@ impl Service {
         let (specification, policy, directory) = launch.specification(key_file, port)?;
         let evidence_directory = directory.path().to_owned();
         if let Some(record) = &diagnostic_sink {
-            record(service_diagnostic(&evidence_directory, None));
+            let _sent = record.send(crate::speech::Event::Diagnostic(service_diagnostic(
+                &evidence_directory,
+                None,
+            )));
         }
         let process =
             OwnedProcess::start_sandboxed_minimal(&specification, &policy).map_err(|error| {
@@ -408,7 +411,10 @@ impl Service {
                 && let (Some(record), Some(directory)) =
                     (&self.diagnostic_sink, &self.evidence_directory)
             {
-                record(service_diagnostic(directory, Some(exit_code)));
+                let _sent = record.send(crate::speech::Event::Diagnostic(service_diagnostic(
+                    directory,
+                    Some(exit_code),
+                )));
             }
             if self
                 .process

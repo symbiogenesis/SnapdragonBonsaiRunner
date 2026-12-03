@@ -60,7 +60,7 @@ pub(super) fn decode(
     read: impl FnMut(&mut [u8]) -> Result<usize>,
     check: impl FnMut() -> Result<()>,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
-    map_error: fn(TransportError) -> Failure,
+    map_error: impl Fn(TransportError) -> Failure,
 ) -> Result<()> {
     let stream_error = |transport| {
         if matches!(transport, TransportError::Status(_)) {

@@ -397,7 +397,7 @@ impl SegmentFrames {
     fn retain_tail(
         &mut self,
         pcm: &[u8],
-        sink: &mut impl FnMut(Vec<u8>) -> Result<(), tts::Failure>,
+        sink: &mut (impl FnMut(Vec<u8>) -> Result<(), tts::Failure> + ?Sized),
     ) -> Result<(), tts::Failure> {
         let release = (self.tail_len + pcm.len()).saturating_sub(self.edge_bytes());
         let old = release.min(self.tail_len);
@@ -415,7 +415,7 @@ impl SegmentFrames {
     fn push_samples(
         &mut self,
         pcm: &[u8],
-        sink: &mut impl FnMut(Vec<u8>) -> Result<(), tts::Failure>,
+        sink: &mut (impl FnMut(Vec<u8>) -> Result<(), tts::Failure> + ?Sized),
     ) -> Result<(), tts::Failure> {
         let edge_samples = self.edge_bytes() / 2;
         let onset_bytes = pcm.len().min((edge_samples - self.onset_samples) * 2);
@@ -553,7 +553,7 @@ fn consume_with(
     generation: u64,
     current: &AtomicU64,
     stop: &AtomicBool,
-    output: &mut impl Output,
+    output: &mut (impl Output + ?Sized),
 ) -> Result<(), tts::Failure> {
     consume_with_progress(
         incoming,
@@ -570,7 +570,7 @@ fn consume_with_progress(
     generation: u64,
     current: &AtomicU64,
     stop: &AtomicBool,
-    output: &mut impl Output,
+    output: &mut (impl Output + ?Sized),
     playing: &AtomicBool,
 ) -> Result<(), tts::Failure> {
     output.pause()?;

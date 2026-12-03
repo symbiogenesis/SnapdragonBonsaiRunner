@@ -142,8 +142,8 @@ fn prune_weak_cache<K, V>(
     entries: &mut HashMap<K, V>,
     max_entries: usize,
     tick: u64,
-    is_alive: impl Fn(&V) -> bool,
-    last_used: impl Fn(&V) -> u64,
+    mut is_alive: impl FnMut(&V) -> bool,
+    mut last_used: impl FnMut(&V) -> u64,
 ) {
     if entries.len() < max_entries {
         return;
@@ -419,7 +419,7 @@ impl PendingTextBatch {
         self,
         frame_id: u64,
         is_high_contrast: bool,
-        on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
+        on_emit: &mut (impl FnMut(u32, Rect, &[GlyphDrawRequest]) + ?Sized),
     ) -> Shape {
         build_callback_shape(
             frame_id,
@@ -440,7 +440,7 @@ fn build_callback_shape(
     callback_rect: Rect,
     glyphs: Vec<GlyphDrawRequest>,
     bg_mesh: Option<epaint::Mesh>,
-    on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
+    on_emit: &mut (impl FnMut(u32, Rect, &[GlyphDrawRequest]) + ?Sized),
 ) -> Shape {
     on_emit(batch_id, callback_rect, &glyphs);
     let cb = Shape::Callback(egui_wgpu::Callback::new_paint_callback(
@@ -486,7 +486,7 @@ fn flush_pending(
     pending: &mut Option<PendingTextBatch>,
     frame_id: u64,
     is_high_contrast: bool,
-    on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
+    on_emit: &mut (impl FnMut(u32, Rect, &[GlyphDrawRequest]) + ?Sized),
 ) -> Option<(usize, Shape)> {
     pending.take().map(|b| {
         (
@@ -512,8 +512,8 @@ fn process_shape_for_batch(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shaper: &mut impl RunShaper,
-    on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
+    shaper: &mut (impl RunShaper + ?Sized),
+    on_emit: &mut (impl FnMut(u32, Rect, &[GlyphDrawRequest]) + ?Sized),
 ) -> Option<(usize, Shape)> {
     match shape {
         Shape::Noop => None,
@@ -629,8 +629,8 @@ fn coalesce_shape_vec(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shaper: &mut impl RunShaper,
-    on_emit: &mut impl FnMut(u32, Rect, &[GlyphDrawRequest]),
+    shaper: &mut (impl RunShaper + ?Sized),
+    on_emit: &mut (impl FnMut(u32, Rect, &[GlyphDrawRequest]) + ?Sized),
 ) {
     let mut pending: Option<PendingTextBatch> = None;
     for idx in 0..shapes.len() {
@@ -672,7 +672,7 @@ fn rewrite_and_coalesce_paint_list(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shaper: &mut impl RunShaper,
+    shaper: &mut (impl RunShaper + ?Sized),
 ) {
     rewrite_and_coalesce_paint_list_observed(
         paint_list,
@@ -701,7 +701,7 @@ fn rewrite_and_coalesce_paint_list_observed(
     frame_id: u64,
     next_batch_id: &mut u32,
     scratch: &mut RewriteScratch,
-    shaper: &mut impl RunShaper,
+    shaper: &mut (impl RunShaper + ?Sized),
     mut on_emit: impl FnMut(u32, Rect, &[GlyphDrawRequest]),
 ) {
     let count = paint_list.next_idx().0;
@@ -881,7 +881,7 @@ fn build_rewritten_text_into(
     font_tex_size: [usize; 2],
     is_high_contrast: bool,
     scratch: &mut RewriteScratch,
-    shaper: &mut impl RunShaper,
+    shaper: &mut (impl RunShaper + ?Sized),
 ) -> Option<RewrittenTextParts> {
     let galley = &text_shape.galley;
     if text_shape.angle != 0.0
@@ -1040,7 +1040,7 @@ fn compute_cached_row_layout(
     font_set: &appearance::LoadedFontSet,
     ppp: f32,
     buffers: &mut RewriteScratchBuffers,
-    shaper: &mut impl RunShaper,
+    shaper: &mut (impl RunShaper + ?Sized),
 ) -> CachedRowLayout {
     buffers.row_section_indices.clear();
     if single_section {
@@ -1157,7 +1157,7 @@ fn process_homogeneous_run(
     run_text: &mut String,
     byte_to_glyph: &mut Vec<(usize, usize)>,
     cached_glyphs: &mut Vec<CachedGlyphPos>,
-    shaper: &mut impl RunShaper,
+    shaper: &mut (impl RunShaper + ?Sized),
 ) -> bool {
     let run_count = run_range.len();
     run_text.clear();

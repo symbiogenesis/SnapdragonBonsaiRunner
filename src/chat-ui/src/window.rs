@@ -80,7 +80,7 @@ mod sidebar_status;
 mod svg_fence;
 #[cfg(test)]
 mod tests;
-mod transcript;
+pub(crate) mod transcript;
 #[allow(
     unsafe_code,
     reason = "Audited UI-thread native Windows taskbar and window icon installation using borrowed eframe window handles."

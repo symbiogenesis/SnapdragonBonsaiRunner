@@ -132,7 +132,7 @@ pub(super) enum ActivateError {
 pub(super) fn activate_audio_client(
     device_path: PCWSTR,
     timeout: Duration,
-    is_cancelled: impl Fn() -> bool,
+    mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<IAudioClient, ActivateError> {
     if is_cancelled() {
         return Err(ActivateError::Cancelled);

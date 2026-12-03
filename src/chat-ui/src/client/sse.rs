@@ -119,7 +119,7 @@ trait LendingFrames {
     fn next_frame(&mut self, bytes: &mut &[u8]) -> Result<Option<Self::Frame<'_>>>;
 }
 
-fn drain_frames<S: LendingFrames>(
+fn drain_frames<S: LendingFrames + ?Sized>(
     source: &mut S,
     mut bytes: &[u8],
     mut visit: impl for<'a> FnMut(S::Frame<'a>) -> Result<()>,
@@ -278,7 +278,7 @@ impl Sse {
     pub(super) fn push(
         &mut self,
         bytes: &[u8],
-        delta: &mut impl FnMut(Cow<'_, str>, Cow<'_, str>) -> Result<()>,
+        delta: &mut (impl FnMut(Cow<'_, str>, Cow<'_, str>) -> Result<()> + ?Sized),
     ) -> Result<()> {
         drain_frames(&mut self.framer, bytes, |frame| {
             self.reply.dispatch(frame, delta)
@@ -474,7 +474,7 @@ impl Reply {
     fn dispatch(
         &mut self,
         frame: Frame<'_>,
-        delta: &mut impl FnMut(Cow<'_, str>, Cow<'_, str>) -> Result<()>,
+        delta: &mut (impl FnMut(Cow<'_, str>, Cow<'_, str>) -> Result<()> + ?Sized),
     ) -> Result<()> {
         if frame.event == b"error" {
             return Err(Failure::Message("The model reported a streaming error."));

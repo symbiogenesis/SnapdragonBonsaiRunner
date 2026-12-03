@@ -493,12 +493,12 @@ impl State {
         self.cancel_branch_comparison();
         self.branch_diff_generation = self.branch_diff_generation.wrapping_add(1);
         let generation = self.branch_diff_generation;
-        let repaint = ctx.cloned().or_else(|| self.repaint_ctx.clone()).map(
-            |repaint_ctx| -> std::sync::Arc<dyn Fn() + Send + Sync> {
-                std::sync::Arc::new(move || repaint_ctx.request_repaint())
-            },
-        );
-        match BranchDiffJob::start(generation, left, right, repaint) {
+        let repaint_ctx = ctx.cloned().or_else(|| self.repaint_ctx.clone());
+        match BranchDiffJob::start(generation, left, right, move || {
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
+        }) {
             Ok(job) => {
                 self.branch_comparison = Some(BranchComparison {
                     job,

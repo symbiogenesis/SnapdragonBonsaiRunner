@@ -26,7 +26,34 @@ pub(super) struct CoalescingStore<T> {
     worker: Option<JoinHandle<()>>,
 }
 
-impl<T: Clone + Send + 'static> CoalescingStore<T> {
+impl<T> CoalescingStore<T> {
+    /// Replaces the baseline without enqueueing a disk write.
+    pub(super) fn set_latest(&mut self, latest: Option<T>) {
+        self.latest = latest;
+    }
+
+    /// Returns whether the previous background save failed and still needs a retry.
+    pub(super) fn has_pending_retry(&self) -> bool {
+        self.retry.load(Ordering::Acquire)
+    }
+
+    /// Returns whether the background writer failed since the previous check, clearing the flag.
+    pub(super) fn take_error(&self) -> bool {
+        self.failed.swap(false, Ordering::Acquire)
+    }
+
+    fn retry_due(&self, force_retry: bool) -> bool {
+        if force_retry {
+            self.retry.load(Ordering::Acquire)
+        } else {
+            self.retry_cooldown.is_some_and(|cooldown| {
+                self.retry.load(Ordering::Acquire) && self.last_attempt.elapsed() >= cooldown
+            })
+        }
+    }
+}
+
+impl<T: Send + 'static> CoalescingStore<T> {
     /// Starts the dedicated worker thread with optional initial baseline and retry cooldown.
     pub(super) fn spawn(
         thread_name: &str,
@@ -67,27 +94,15 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
             worker: Some(worker),
         })
     }
+}
 
-    /// Replaces the baseline without enqueueing a disk write.
-    pub(super) fn set_latest(&mut self, latest: Option<T>) {
-        self.latest = latest;
-    }
-
-    /// Returns whether the previous background save failed and still needs a retry.
-    pub(super) fn has_pending_retry(&self) -> bool {
-        self.retry.load(Ordering::Acquire)
-    }
-
+impl<T: Clone> CoalescingStore<T> {
     /// Queues `value` only when it differs from the latest state or the retry cooldown elapsed.
     pub(super) fn queue(&mut self, value: T) -> io::Result<bool>
     where
         T: PartialEq,
     {
-        self.queue_by(
-            &value,
-            |latest, candidate| latest == candidate,
-            Clone::clone,
-        )
+        self.queue_owned(value, false)
     }
 
     /// Immediately flushes `value` if changed or awaiting retry, bypassing any retry cooldown.
@@ -95,11 +110,19 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
     where
         T: PartialEq,
     {
-        self.flush_by(
-            &value,
-            |latest, candidate| latest == candidate,
-            Clone::clone,
-        )
+        self.queue_owned(value, true)
+    }
+
+    fn queue_owned(&mut self, value: T, force_retry: bool) -> io::Result<bool>
+    where
+        T: PartialEq,
+    {
+        if self.latest.as_ref().is_some_and(|latest| *latest == value)
+            && !self.retry_due(force_retry)
+        {
+            return Ok(false);
+        }
+        self.enqueue(value)
     }
 
     /// Coalesced enqueue using a borrowed query so unchanged frames avoid cloning/allocating.
@@ -129,22 +152,18 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
         to_owned: impl FnOnce(&Q) -> T,
         force_retry: bool,
     ) -> io::Result<bool> {
-        let retry_due = if force_retry {
-            self.retry.load(Ordering::Acquire)
-        } else {
-            self.retry_cooldown.is_some_and(|cooldown| {
-                self.retry.load(Ordering::Acquire) && self.last_attempt.elapsed() >= cooldown
-            })
-        };
         if self
             .latest
             .as_ref()
             .is_some_and(|latest| same(latest, query))
-            && !retry_due
+            && !self.retry_due(force_retry)
         {
             return Ok(false);
         }
-        let owned = to_owned(query);
+        self.enqueue(to_owned(query))
+    }
+
+    fn enqueue(&mut self, owned: T) -> io::Result<bool> {
         let latest = owned.clone();
         self.retry.store(false, Ordering::Release);
         *self
@@ -162,11 +181,6 @@ impl<T: Clone + Send + 'static> CoalescingStore<T> {
         self.latest = Some(latest);
         self.last_attempt = Instant::now();
         Ok(true)
-    }
-
-    /// Returns whether the background writer failed since the previous check, clearing the flag.
-    pub(super) fn take_error(&self) -> bool {
-        self.failed.swap(false, Ordering::Acquire)
     }
 }
 

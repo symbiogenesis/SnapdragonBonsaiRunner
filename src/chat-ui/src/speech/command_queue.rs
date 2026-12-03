@@ -127,7 +127,7 @@ impl Queue {
         }
     }
 
-    fn retain(&mut self, keep: impl Fn(&Command) -> bool) {
+    fn retain(&mut self, mut keep: impl FnMut(&Command) -> bool) {
         self.commands.retain(|envelope| keep(&envelope.command));
         self.bytes = self
             .commands

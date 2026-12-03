@@ -89,7 +89,7 @@ fn run(
     source: &mut AudioSource,
     current: &AtomicU64,
     events: &Sender<Event>,
-    driver: &mut impl Driver,
+    driver: &mut (impl Driver + ?Sized),
     transcribed_chunks: &mut usize,
 ) -> Result<(), canary::Failure> {
     if source.kind() == InputKind::Microphone {

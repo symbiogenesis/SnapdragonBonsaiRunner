@@ -83,7 +83,7 @@ pub(super) enum Segment {
     Image(ImageBlock),
 }
 
-pub(in crate::window::transcript) struct Document {
+pub(crate) struct Document {
     pub(super) segments: Vec<Segment>,
 }
 
@@ -267,7 +267,7 @@ fn decode_image_segment(
 /// paths/URLs or arbitrary style parameters. All strings remain display text.
 /// Source maps establish safe offsets, not truth of an untrusted parser's
 /// Markdown interpretation or normalized content.
-pub(super) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
+pub(crate) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
     if source.len() > MAX_MARKDOWN_BYTES || bytes.len() > MAX_FRAME_BYTES {
         return None;
     }
@@ -330,6 +330,9 @@ pub(super) fn decode(source: &str, bytes: &[u8]) -> Option<Document> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::test_packet;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -380,6 +383,11 @@ mod tests {
             }
             bytes.push(*verbatim);
         }
+    }
+
+    pub(crate) fn test_packet(text: &str) -> Vec<u8> {
+        let len = u32::try_from(text.len()).unwrap_or_default();
+        packet(text, &[(0, len, 0, 16)], &[(0, len, 0, len, 1)])
     }
 
     fn packet(text: &str, sections: &[Section], mappings: &[Map]) -> Vec<u8> {

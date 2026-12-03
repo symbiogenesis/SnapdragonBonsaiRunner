@@ -181,7 +181,7 @@ impl PcmSegmenter {
     fn emit_pending(
         &mut self,
         last: bool,
-        emit: &mut impl FnMut(AudioChunk) -> Result<(), &'static str>,
+        emit: &mut (impl FnMut(AudioChunk) -> Result<(), &'static str> + ?Sized),
     ) -> Result<(), &'static str> {
         let (wav, boundary) = cut_pending_wav(&mut self.pending, last, LIVE_MEMORY_FAILURE)?;
         let samples = u64::try_from(boundary).map_err(|_| CHUNK_TOO_LONG)?;

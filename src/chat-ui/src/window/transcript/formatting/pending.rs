@@ -1,16 +1,9 @@
 //! Per-message asynchronous parser state. Production never parses in the UI.
 use super::{MAX_MARKDOWN_BYTES, egui, wire};
 use std::{
-    any::Any,
     sync::Arc,
     time::{Duration, Instant},
 };
-
-fn decode_wire(source: &str, bytes: &[u8]) -> Option<Arc<dyn Any + Send + Sync>> {
-    let doc = wire::decode(source, bytes)?;
-    let erased: Arc<dyn Any + Send + Sync> = Arc::new(doc);
-    Some(erased)
-}
 
 const STREAM_COALESCE_MIN_WINDOW: Duration = Duration::from_millis(80);
 const STREAM_COALESCE_MEDIUM_WINDOW: Duration = Duration::from_millis(160);
@@ -411,7 +404,7 @@ impl Pending {
         if let Some(service) = &self.service
             && let Some(ticket) = self.ticket
         {
-            match service.poll_decoded::<wire::Document>(ticket) {
+            match service.poll_decoded(ticket) {
                 DecodedStatus::Pending => {}
                 DecodedStatus::Ready(layout) => {
                     let ticket_meta = self.ticket_meta.take();
@@ -547,7 +540,7 @@ impl Pending {
                 return changed;
             };
             let request_source: Arc<str> = Arc::from(&source[settled_len..]);
-            match service.request_decoded(Arc::clone(&request_source), decode_wire) {
+            match service.request_decoded(Arc::clone(&request_source)) {
                 Admission::Admitted(ticket) => {
                     self.ticket = Some(ticket);
                     self.ticket_meta = Some(TicketMeta {

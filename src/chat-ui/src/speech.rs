@@ -394,19 +394,12 @@ fn render(
     if !output.prepared {
         let client = client.ok_or("Read aloud is unavailable. Open Settings > Voice to review speech setup and try again.")?;
         let config = config.ok_or("Qwen3-TTS VoiceDesign has no local configuration.")?;
-        let diagnostics = events.clone();
-        output.service = match client.start_service(
-            config,
-            output.generation,
-            current,
-            Some(Box::new(move |message| {
-                let _sent = diagnostics.send(Event::Diagnostic(message));
-            })),
-        ) {
-            Ok(service) => service,
-            Err(tts::Failure::Cancelled) => return Ok(false),
-            Err(tts::Failure::Message(message)) => return Err(message),
-        };
+        output.service =
+            match client.start_service(config, output.generation, current, Some(events.clone())) {
+                Ok(service) => service,
+                Err(tts::Failure::Cancelled) => return Ok(false),
+                Err(tts::Failure::Message(message)) => return Err(message),
+            };
         output.prepared = true;
     }
     // Borrow an existing pipeline directly, or check `output.segments` and lazily

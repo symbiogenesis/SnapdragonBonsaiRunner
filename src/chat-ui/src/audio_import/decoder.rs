@@ -365,7 +365,7 @@ impl PcmBuffer {
         capacity: usize,
         shared: &Shared,
         deadline: Instant,
-        next: &mut impl FnMut() -> Result<Frame, &'static str>,
+        next: &mut (impl FnMut() -> Result<Frame, &'static str> + ?Sized),
     ) -> Result<(Vec<u8>, bool), &'static str> {
         let mut pcm = Vec::new();
         pcm.try_reserve_exact(capacity)

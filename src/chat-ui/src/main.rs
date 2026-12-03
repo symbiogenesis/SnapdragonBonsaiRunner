@@ -110,7 +110,7 @@ fn configuration(
 
 #[cfg(windows)]
 fn next_str<T>(
-    args: &mut impl Iterator<Item = std::ffi::OsString>,
+    args: &mut (impl Iterator<Item = std::ffi::OsString> + ?Sized),
     parse: impl FnOnce(&str) -> Option<T>,
     err: &'static str,
 ) -> Result<T, &'static str> {
@@ -123,7 +123,7 @@ fn next_str<T>(
 
 #[cfg(windows)]
 fn next_path(
-    args: &mut impl Iterator<Item = std::ffi::OsString>,
+    args: &mut (impl Iterator<Item = std::ffi::OsString> + ?Sized),
     err: &'static str,
 ) -> Result<std::path::PathBuf, &'static str> {
     args.next().map(std::path::PathBuf::from).ok_or(err)
@@ -131,7 +131,7 @@ fn next_path(
 
 #[cfg(windows)]
 fn next_port(
-    args: &mut impl Iterator<Item = std::ffi::OsString>,
+    args: &mut (impl Iterator<Item = std::ffi::OsString> + ?Sized),
     err: &'static str,
 ) -> Result<u16, &'static str> {
     next_str(args, |text| text.parse::<u16>().ok(), err)
@@ -139,7 +139,7 @@ fn next_port(
 
 #[cfg(windows)]
 fn next_strict_decimal(
-    args: &mut impl Iterator<Item = std::ffi::OsString>,
+    args: &mut (impl Iterator<Item = std::ffi::OsString> + ?Sized),
     min: usize,
     max: usize,
     err: &'static str,

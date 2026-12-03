@@ -968,16 +968,12 @@ mod tests {
     use crate::window::directwrite::dwrite::{ClusterShape, FontSlot, quantize_q8};
     use eframe::egui::epaint::PaintCallbackInfo;
     use egui_wgpu::CallbackTrait as _;
-    use std::{
-        pin::Pin,
-        task::{Context, Poll, Waker},
-    };
+    use std::task::{Context, Poll, Waker};
 
     fn block_on_ready<F: Future>(fut: F) -> Option<F::Output> {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
-        // SAFETY-FREE: `Pin::new_unchecked` is unsafe, so box-pin safely via `Box::pin`.
-        let mut pinned: Pin<Box<F>> = Box::pin(fut);
+        let mut pinned = std::pin::pin!(fut);
         for _ in 0..10_000 {
             if let Poll::Ready(out) = pinned.as_mut().poll(&mut cx) {
                 return Some(out);

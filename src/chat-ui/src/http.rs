@@ -108,10 +108,10 @@ fn retry_transient_connect(error: &io::Error) -> bool {
 fn wait_interruptible_with<E>(
     delay: Duration,
     deadline: Instant,
-    poll_step: &mut impl FnMut() -> Duration,
-    check: &mut impl FnMut() -> Result<(), E>,
-    now_fn: &mut impl FnMut() -> Instant,
-    sleep: &mut impl FnMut(Duration),
+    poll_step: &mut (impl FnMut() -> Duration + ?Sized),
+    check: &mut (impl FnMut() -> Result<(), E> + ?Sized),
+    now_fn: &mut (impl FnMut() -> Instant + ?Sized),
+    sleep: &mut (impl FnMut(Duration) + ?Sized),
 ) -> Result<bool, Error<E>> {
     let wait_until = (now_fn() + delay).min(deadline);
     loop {
@@ -164,11 +164,11 @@ pub(crate) fn connect_socket<E>(
 fn connect_socket_with<E>(
     address: SocketAddr,
     connect_timeout: Duration,
-    poll_step: &mut impl FnMut() -> Duration,
-    check: &mut impl FnMut() -> Result<(), E>,
-    connect: &mut impl FnMut(&SocketAddr, Duration) -> io::Result<TcpStream>,
-    now_fn: &mut impl FnMut() -> Instant,
-    sleep: &mut impl FnMut(Duration),
+    poll_step: &mut (impl FnMut() -> Duration + ?Sized),
+    check: &mut (impl FnMut() -> Result<(), E> + ?Sized),
+    connect: &mut (impl FnMut(&SocketAddr, Duration) -> io::Result<TcpStream> + ?Sized),
+    now_fn: &mut (impl FnMut() -> Instant + ?Sized),
+    sleep: &mut (impl FnMut(Duration) + ?Sized),
 ) -> Result<TcpStream, Error<E>> {
     check().map_err(Error::Interrupted)?;
     let deadline = now_fn() + connect_timeout;
@@ -357,7 +357,7 @@ pub(crate) fn bearer_request_head(
 
 /// Sends gathered slices completely while polling `check` and `wait` on partial/retry writes.
 pub(crate) fn write_all_vectored<E>(
-    stream: &mut impl Write,
+    stream: &mut (impl Write + ?Sized),
     mut buffers: &mut [IoSlice<'_>],
     mut wait: impl FnMut() -> Result<(), E>,
     mut check: impl FnMut() -> Result<(), E>,
@@ -709,7 +709,9 @@ impl<R: Read> BodyReader<R> {
     pub(crate) fn buffer_ptr(&self) -> *const u8 {
         self.reader.buffer().as_ptr()
     }
+}
 
+impl<R: Read> BodyReader<R> {
     fn prepare_chunk(&mut self) -> Result<(), TransportError> {
         if self.remaining == 0 {
             if self.chunk_ending {
@@ -749,7 +751,7 @@ impl<R: Read> BodyReader<R> {
     }
 }
 
-fn read_head<R: Read>(
+fn read_head<R: Read + ?Sized>(
     reader: &mut BufReader<R>,
     policy: HeadPolicy,
     status_limit: impl FnMut(u16) -> Result<usize, TransportError>,
@@ -835,7 +837,10 @@ pub(crate) fn read_exact_body<E>(
     Ok(received)
 }
 
-fn read_exact_unbuffered(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(), TransportError> {
+fn read_exact_unbuffered(
+    reader: &mut (impl Read + ?Sized),
+    bytes: &mut [u8],
+) -> Result<(), TransportError> {
     // Do not call `Read::read_exact`: it loops on `Interrupted` and could hide
     // caller Stop/Shutdown cancellation until another socket read arrives.
     let mut filled = 0;
@@ -851,13 +856,16 @@ fn read_exact_unbuffered(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(),
     Ok(())
 }
 
-fn read_byte(reader: &mut impl Read) -> Result<u8, TransportError> {
+fn read_byte(reader: &mut (impl Read + ?Sized)) -> Result<u8, TransportError> {
     let mut byte = [0];
     read_exact_unbuffered(reader, &mut byte)?;
     Ok(byte[0])
 }
 
-fn read_line<'a>(reader: &mut impl Read, bytes: &'a mut [u8]) -> Result<&'a [u8], TransportError> {
+fn read_line<'a>(
+    reader: &mut (impl Read + ?Sized),
+    bytes: &'a mut [u8],
+) -> Result<&'a [u8], TransportError> {
     let mut length = 0;
     loop {
         if length == bytes.len() {

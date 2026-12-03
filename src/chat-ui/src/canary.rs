@@ -269,7 +269,7 @@ impl Client {
         body: &[u8],
         expected: Media,
         call: &Call<'_>,
-        map_error: fn(crate::http::TransportError) -> Failure,
+        map_error: impl Fn(crate::http::TransportError) -> Failure + Copy,
     ) -> Result<Vec<u8>> {
         let mut stream =
             self.connection_parts(method, route, content_type, &[body], call, map_error)?;
@@ -280,7 +280,7 @@ impl Client {
         &self,
         body: &[u8],
         call: &Call<'_>,
-        map_error: fn(crate::http::TransportError) -> Failure,
+        map_error: impl Fn(crate::http::TransportError) -> Failure + Copy,
         sink: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let mut stream = self.connection_parts(
@@ -306,7 +306,7 @@ impl Client {
         content_type: Option<&str>,
         body: &[&[u8]],
         call: &Call<'_>,
-        map_error: fn(crate::http::TransportError) -> Failure,
+        map_error: impl Fn(crate::http::TransportError) -> Failure + Copy,
     ) -> Result<TcpStream> {
         call.check()?;
         let length = request_length(body)
@@ -653,7 +653,7 @@ fn request_length(parts: &[&[u8]]) -> Option<usize> {
 
 fn map_http(
     error: crate::http::Error<Failure>,
-    map_error: fn(crate::http::TransportError) -> Failure,
+    map_error: impl FnOnce(crate::http::TransportError) -> Failure,
 ) -> Failure {
     match error {
         crate::http::Error::Interrupted(failure) => failure,
@@ -698,7 +698,7 @@ pub(super) const fn map_asr_transport(error: crate::http::TransportError) -> Fai
 
 #[cfg(test)]
 fn write_all_vectored(
-    stream: &mut impl std::io::Write,
+    stream: &mut (impl std::io::Write + ?Sized),
     buffers: &mut [IoSlice<'_>],
     call: &Call<'_>,
 ) -> Result<()> {
@@ -710,7 +710,7 @@ fn read(
     stream: &mut TcpStream,
     bytes: &mut [u8],
     call: &Call<'_>,
-    map_error: fn(crate::http::TransportError) -> Failure,
+    map_error: impl Fn(crate::http::TransportError) -> Failure,
     allow_eof: bool,
 ) -> Result<usize> {
     loop {
@@ -737,7 +737,7 @@ fn read_response(
     stream: &mut TcpStream,
     call: &Call<'_>,
     expected: Media,
-    map_error: fn(crate::http::TransportError) -> Failure,
+    map_error: impl Fn(crate::http::TransportError) -> Failure + Copy,
 ) -> Result<Vec<u8>> {
     let (received, end) = crate::http::read_head_bytes(|bytes| {
         read(stream, bytes, call, map_error, false).map_err(crate::http::Error::Interrupted)
@@ -773,7 +773,7 @@ fn response_length(head: &[u8], expected: Media) -> Result<usize> {
 fn response_length_with(
     head: &[u8],
     expected: Media,
-    map_error: fn(crate::http::TransportError) -> Failure,
+    map_error: impl Fn(crate::http::TransportError) -> Failure,
 ) -> Result<usize> {
     let policy = crate::http::HeadPolicy {
         framing: crate::http::AllowedFraming::LengthOnly,
@@ -792,7 +792,7 @@ fn response_length_with(
         },
         |_, value| expected.accepts(value),
     )
-    .map_err(map_error)?;
+    .map_err(&map_error)?;
     match parsed.framing {
         crate::http::Framing::Length(length) => Ok(length),
         crate::http::Framing::Chunked => {

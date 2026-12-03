@@ -2475,7 +2475,7 @@ fn generate_with_stream_hooks(
 
 #[cfg(test)]
 fn exchange(
-    connection: &mut (impl Read + Write),
+    connection: &mut (impl Read + Write + ?Sized),
     port: u16,
     key: &str,
     request: impl AsRef<[u8]>,
@@ -2496,7 +2496,7 @@ fn exchange(
 }
 
 fn exchange_with_hooks(
-    connection: &mut (impl Read + Write),
+    connection: &mut (impl Read + Write + ?Sized),
     port: u16,
     key: &str,
     request: impl AsRef<[u8]>,

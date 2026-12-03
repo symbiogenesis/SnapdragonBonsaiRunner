@@ -184,7 +184,10 @@ fn receive_frame(
     )
 }
 
-fn read_frame(read: &mut impl Read, expected_start: Duration) -> Result<Chunk, &'static str> {
+fn read_frame(
+    read: &mut (impl Read + ?Sized),
+    expected_start: Duration,
+) -> Result<Chunk, &'static str> {
     let mut header = [0; HEADER_BYTES];
     read.read_exact(&mut header).map_err(|_| PROTOCOL_FAILURE)?;
     if &header[..8] != MAGIC || header[44..] != [0; 4] {
@@ -263,7 +266,7 @@ fn samples(duration: Duration) -> Result<u64, &'static str> {
         .ok_or(CHUNK_TOO_LONG)
 }
 
-fn write_frame(write: &mut impl Write, chunk: &Chunk) -> Result<(), &'static str> {
+fn write_frame(write: &mut (impl Write + ?Sized), chunk: &Chunk) -> Result<(), &'static str> {
     let mut header = [0; HEADER_BYTES];
     header[..8].copy_from_slice(MAGIC);
     header[8..12].copy_from_slice(

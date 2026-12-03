@@ -125,7 +125,7 @@ pub(super) fn import_media(
 }
 
 fn read_packet_and_eof(
-    read: &mut impl Read,
+    read: &mut (impl Read + ?Sized),
     name: &str,
     expected_kind: MediaKind,
 ) -> Result<Attachment, String> {
@@ -142,7 +142,7 @@ fn read_packet_and_eof(
 }
 
 fn read_packet(
-    read: &mut impl Read,
+    read: &mut (impl Read + ?Sized),
     name: &str,
     expected_kind: MediaKind,
 ) -> Result<Attachment, String> {
@@ -243,7 +243,7 @@ fn read_packet(
 }
 
 fn read_length_prefixed_png(
-    read: &mut impl Read,
+    read: &mut (impl Read + ?Sized),
     max_edge: u32,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
@@ -264,7 +264,7 @@ fn read_length_prefixed_png(
 }
 
 fn read_frame_png(
-    read: &mut impl Read,
+    read: &mut (impl Read + ?Sized),
     expected_w: u32,
     expected_h: u32,
     max_edge: u32,
@@ -288,7 +288,7 @@ fn read_frame_png(
     Ok((timestamp_ms, png))
 }
 
-pub(super) fn write_error_packet(write: &mut impl Write, code: u64) -> io::Result<()> {
+pub(super) fn write_error_packet(write: &mut (impl Write + ?Sized), code: u64) -> io::Result<()> {
     let mut header = [0_u8; HEADER_BYTES];
     header[..8].copy_from_slice(MAGIC);
     header[8..12].copy_from_slice(&KIND_ERROR.to_le_bytes());
@@ -303,7 +303,7 @@ pub(super) struct EncodedFrame {
 }
 
 pub(super) fn write_media_packet(
-    write: &mut impl Write,
+    write: &mut (impl Write + ?Sized),
     kind: MediaKind,
     width: u32,
     height: u32,

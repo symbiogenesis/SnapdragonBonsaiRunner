@@ -360,7 +360,7 @@ pub(crate) fn run_worker(arguments: &[OsString]) -> std::process::ExitCode {
 fn convert_with(
     path: &Path,
     shared: &Shared,
-    deliver: &mut impl FnMut(Chunk) -> Result<bool, &'static str>,
+    deliver: &mut (impl FnMut(Chunk) -> Result<bool, &'static str> + ?Sized),
 ) -> Result<(), &'static str> {
     let _apartment = crate::com_dialog::Apartment::mta().map_err(|_| CODEC_FAILURE)?;
     check_memory(CHUNK_WORKING_BYTES)?;
@@ -376,7 +376,7 @@ fn convert_with(
 
 #[cfg(test)]
 fn decode_chunks(
-    read: &mut impl FnMut(usize) -> Result<(Vec<u8>, bool), &'static str>,
+    read: &mut (impl FnMut(usize) -> Result<(Vec<u8>, bool), &'static str> + ?Sized),
     shared: &Shared,
     sender: &SyncSender<ImportResult>,
     next: &Receiver<()>,
@@ -398,9 +398,9 @@ fn decode_chunks(
 }
 
 fn decode_with(
-    read: &mut impl FnMut(usize) -> Result<(Vec<u8>, bool), &'static str>,
+    read: &mut (impl FnMut(usize) -> Result<(Vec<u8>, bool), &'static str> + ?Sized),
     shared: &Shared,
-    deliver: &mut impl FnMut(Chunk) -> Result<bool, &'static str>,
+    deliver: &mut (impl FnMut(Chunk) -> Result<bool, &'static str> + ?Sized),
     total: Duration,
 ) -> Result<(), &'static str> {
     let mut pending = Vec::new();

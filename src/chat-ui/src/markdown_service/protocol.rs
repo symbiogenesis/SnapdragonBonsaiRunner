@@ -17,7 +17,7 @@ pub(super) enum Event {
 }
 
 fn write_frame(
-    output: &mut impl Write,
+    output: &mut (impl Write + ?Sized),
     magic: &[u8; 8],
     ticket: Ticket,
     bytes: &[u8],
@@ -47,7 +47,7 @@ fn write_frame(
 }
 
 fn write_raster_frame(
-    output: &mut impl Write,
+    output: &mut (impl Write + ?Sized),
     ticket: Ticket,
     max_width: u32,
     max_height: u32,
@@ -86,7 +86,7 @@ fn write_raster_frame(
 }
 
 fn read_frame(
-    input: &mut impl Read,
+    input: &mut (impl Read + ?Sized),
     magic: &[u8; 8],
     limit: usize,
 ) -> io::Result<(Ticket, Vec<u8>)> {
@@ -128,7 +128,7 @@ pub(super) fn exchange(
     let mut write_scratch = Vec::with_capacity(HEADER_BYTES);
     while let Ok(request) = commands.recv() {
         let (wrote, max_output) = match &request.kind {
-            RequestKind::Markdown(source) => (
+            RequestKind::Markdown { source, .. } => (
                 write_frame(
                     &mut input,
                     MARKDOWN_REQUEST_MAGIC,
@@ -208,7 +208,10 @@ mod tests {
         commands
             .send(Request {
                 ticket: Ticket(1),
-                kind: RequestKind::Markdown(Arc::from("界")),
+                kind: RequestKind::Markdown {
+                    source: Arc::from("界"),
+                    decode: false,
+                },
             })
             .map_err(io::Error::other)?;
         drop(commands);
