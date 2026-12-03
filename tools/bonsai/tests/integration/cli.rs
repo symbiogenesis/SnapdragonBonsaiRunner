@@ -504,6 +504,7 @@ fn version_advertises_policy_commands_and_compiled_inference_without_request_fil
         "inference-lock",
         "inference-capabilities",
         "speech-build",
+        "speech-lora",
         "source-build",
         "chat-launch",
         "chat-prepare",

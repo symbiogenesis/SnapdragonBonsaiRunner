@@ -53,6 +53,7 @@ pub const COMMANDS: &[&str] = &[
     "inference-capabilities",
     "speech-build",
     "speech-evaluation",
+    "speech-lora",
     "source-build",
     "chat-launch",
     "chat-prepare",
@@ -186,6 +187,9 @@ pub mod speech_build;
 
 /// CI-only paired speech plans and bounded native memory-capture sessions.
 pub mod speech_evaluation;
+
+/// Offline inspection, authoring, and magnitude pruning for TTS/ASR speech `LoRA` artifacts.
+pub mod speech_lora;
 
 /// Checked source builds for the maintenance tool and native chat executables.
 pub mod source_build;

@@ -8,6 +8,7 @@ pub mod decoder;
 pub mod encoder;
 pub mod frontend;
 mod intake;
+pub mod lora;
 mod packed;
 pub mod protocol;
 mod recognizer;
@@ -17,6 +18,7 @@ pub mod rust_engine;
 mod threads;
 pub mod tokenizer;
 
+pub use lora::{AsrLoraAdapter, AsrLoraDownStorage, AsrLoraProjectionPatch, SparseLoraRow};
 pub use recognizer::{Cancellation, Recognizer};
 
 /// Required sample rate for normalized mono input.

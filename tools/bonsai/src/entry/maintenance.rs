@@ -86,6 +86,7 @@ fn dispatch(command: &str, request: Value) -> bonsai_tools::Result<Value> {
         "inference-capabilities" => bonsai_tools::inference_capabilities::run(request),
         "speech-build" => bonsai_tools::speech_build::run(request),
         "speech-evaluation" => bonsai_tools::speech_evaluation::run(request),
+        "speech-lora" => bonsai_tools::speech_lora::run(request),
         "source-build" => bonsai_tools::source_build::run(request),
         "gguf" => bonsai_tools::gguf::run(request),
         "ptq1-capture" => bonsai_tools::ptq1_capture::run(request),
