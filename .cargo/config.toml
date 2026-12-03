@@ -1,3 +1,18 @@
+# Keep target-only flags (+crt-static, rust-lld) off host proc-macro and
+# build-script compilations when `--target` is omitted so plain `cargo check`
+# and `cargo doc` share host artifacts with explicit ARM64 builds.
+target-applies-to-host = false
+
+[unstable]
+target-applies-to-host = true
+
+[build]
+# Parallel rustdoc frontend (-Z threads=8) and --html-no-source speed up
+# `cargo doc` without writing 40+ MiB of syntax-highlighted HTML source pages,
+# while keeping full rustdoc lints, browsable HTML API docs, incremental
+# freshness, and `--output-format json` compatibility.
+rustdocflags = ["-Z", "threads=8", "-Z", "unstable-options", "--html-no-source"]
+
 # Portable application binaries carry their CRT; users install no VC++ runtime.
 # Parallel rustc frontend (-Z threads=8) and bundled rust-lld speed up large
 # single-crate builds and Windows ARM64 links on pinned 1.102-nightly;

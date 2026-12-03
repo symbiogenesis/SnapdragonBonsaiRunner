@@ -23,7 +23,9 @@ bonsai-cpu-policy.workspace = true
 png.workspace = true
 eframe = { version = "=0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu_no_default_features"] }
 # Select all supported Windows backends explicitly for eframe's shared renderer.
-wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "gles", "wgsl"] }
+# Include `metal` (a no-op outside Apple targets) to match `egui_kittest`'s `wgpu`
+# feature set so `cargo check` and `--all-targets`/`test` share compiled `wgpu`/`eframe`.
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "gles", "metal", "wgsl"] }
 bonsai-windows-credentials.workspace = true
 bonsai-windows-process = { workspace = true, features = ["containment"] }
 raw-window-handle = "=0.6.2"
