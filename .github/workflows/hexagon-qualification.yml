@@ -77,9 +77,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ${{ runner.temp }}/Bonsai-Public-ABI-Tools
-          key: hexagon-public-abi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'tools/bonsai/**', 'tools/native-reference/**', 'tools/hexagon/**', 'tools/qwen-tts/**', 'src/audio/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/chat-ui/assets/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model.lock.json', 'src/windows-*/**', 'LICENSE', 'NOTICE') }}
+          key: hexagon-public-abi-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/**', 'tools/bonsai/**', 'tools/native-reference/**', 'tools/hexagon/**', 'tools/qwen-tts/**', 'src/audio/**', 'src/artifacts/**', 'src/cpu-policy/**', 'src/chat-ui/assets/**', 'src/speech-asr/model.lock.json', 'src/speech-tts/model.lock.json', 'src/windows-*/**', 'LICENSE', 'NOTICE') }}
           restore-keys: |
-            hexagon-public-abi-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
+            hexagon-public-abi-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
       - name: Compare native public queue ABI and replay independent wire observations
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -227,9 +227,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ${{ runner.temp }}/Bonsai-Hexagon-Control-Target
-          key: hexagon-ranking-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'src/cpu-policy/**', 'config/**', '.cargo/**', 'rust-toolchain.toml') }}
+          key: hexagon-ranking-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', 'src/cpu-policy/**', 'config/**', '.cargo/**', 'rust-toolchain.toml') }}
           restore-keys: |
-            hexagon-ranking-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
+            hexagon-ranking-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-
       - name: Validate comparative CPU GPU NPU ranking without opening a device
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -345,9 +345,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ${{ runner.temp }}/Bonsai-Hexagon-Artifact-Target
-          key: hexagon-binder-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-${{ hashFiles('.hexagon-gguf-source/Cargo.lock', 'tools/hexagon/packed_artifact.rs', 'tools/hexagon/diagnostic.manifest', 'tools/bonsai/src/hexagon_tools.rs', '.github/workflows/hexagon-qualification.yml') }}
+          key: hexagon-binder-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-${{ hashFiles('.hexagon-gguf-source/Cargo.lock', 'tools/hexagon/packed_artifact.rs', 'tools/hexagon/diagnostic.manifest', 'tools/bonsai/src/hexagon_tools.rs', '.github/workflows/hexagon-qualification.yml') }}
           restore-keys: |
-            hexagon-binder-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-
+            hexagon-binder-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.image-identity }}-${{ steps.rust.outputs.compiler-identity }}-7aca2251f09acb345d4afb53d5ce411f81017745-
       - name: Prepare the verified projection and sign-array binder without a model
         shell: pwsh
         working-directory: ${{ runner.temp }}

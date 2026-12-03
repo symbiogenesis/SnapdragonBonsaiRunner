@@ -10,6 +10,9 @@ inputs:
   expected-host:
     description: Expected compiler host; defaults to the toolchain suffix.
     default: ''
+  targets:
+    description: Comma or whitespace separated additional rustup targets; empty installs none.
+    default: ''
 outputs:
   toolchain-path:
     description: Absolute directory of this toolchain only.
@@ -33,6 +36,7 @@ runs:
       env:
         PINNED_TOOLCHAIN: ${{ inputs.toolchain }}
         REQUIRED_COMPONENTS: ${{ inputs.components }}
+        REQUIRED_TARGETS: ${{ inputs.targets }}
         EXPECTED_HOST: ${{ inputs.expected-host }}
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
@@ -48,6 +52,10 @@ runs:
         foreach ($component in $components) {
           if ($component -cnotmatch '^[a-z0-9][a-z0-9-]*$') { throw 'Invalid Rust component name.' }
         }
+        $targets = @($env:REQUIRED_TARGETS -split '[,\s]+' | Where-Object { $_ } | Sort-Object -Unique)
+        foreach ($target in $targets) {
+          if ($target -cnotmatch '^[a-z0-9][a-z0-9_-]*$') { throw 'Invalid Rust target triple.' }
+        }
         $hostedWindows = $IsWindows -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
         if ($hostedWindows) {
           # Use a job-local installation populated directly by rustup.
@@ -62,19 +70,22 @@ runs:
         if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and (-not $env:ImageOS -or -not $env:ImageVersion)) { throw 'Runner image identity is required for hosted build cache isolation.' }
         $imageIdentity = "$env:ImageOS-$env:ImageVersion-$([Environment]::OSVersion.Version)"
         $componentKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($components -join ',')))).ToLowerInvariant()
+        $targetKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($targets -join ',')))).ToLowerInvariant()
         $imageKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($imageIdentity))).ToLowerInvariant()
         # Nested build actions request this same installation repeatedly. Avoid
         # downloading/extracting it again only after this exact request passed
         # verification in this job; compiler and component checks still run below.
-        $reuseIdentity = @($env:PINNED_TOOLCHAIN, $toolchainPath, $imageKey, $componentKey) -join "`n"
+        $reuseIdentity = @($env:PINNED_TOOLCHAIN, $toolchainPath, $imageKey, $componentKey, $targetKey) -join "`n"
         $reuseKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($reuseIdentity))).ToLowerInvariant()
         "reuse-key=$reuseKey" >> $env:GITHUB_OUTPUT
         "reuse-verified=$($env:BONSAI_RUST_TOOLCHAIN_VERIFIED_KEY -ceq $reuseKey)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
         "toolchain-path=$toolchainPath" >> $env:GITHUB_OUTPUT
         "image-identity=$imageIdentity" >> $env:GITHUB_OUTPUT
         "component-key=$componentKey" >> $env:GITHUB_OUTPUT
+        "target-key=$targetKey" >> $env:GITHUB_OUTPUT
         "image-key=$imageKey" >> $env:GITHUB_OUTPUT
         "components=$($components -join ',')" >> $env:GITHUB_OUTPUT
+        "targets=$($targets -join ',')" >> $env:GITHUB_OUTPUT
         "host=$hostTriple" >> $env:GITHUB_OUTPUT
     - name: Restore the exact toolchain on hosted non-Windows runners
       id: cache
@@ -83,7 +94,7 @@ runs:
       with:
         # Never retain rustup settings, Cargo home, credentials or proxy binaries.
         path: ${{ steps.paths.outputs.toolchain-path }}
-        key: rust-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image-key }}-${{ inputs.toolchain }}-${{ steps.paths.outputs.component-key }}
+        key: rust-toolchain-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image-key }}-${{ inputs.toolchain }}-${{ steps.paths.outputs.component-key }}-${{ steps.paths.outputs.target-key }}
     - name: Install the pinned compiler when required
       id: install
       if: steps.paths.outputs.reuse-verified != 'true'
@@ -92,6 +103,7 @@ runs:
       env:
         PINNED_TOOLCHAIN: ${{ inputs.toolchain }}
         REQUIRED_COMPONENTS: ${{ steps.paths.outputs.components }}
+        REQUIRED_TARGETS: ${{ steps.paths.outputs.targets }}
         RESTORED_CACHE: ${{ steps.cache.outputs.cache-hit }}
         TOOLCHAIN_PATH: ${{ steps.paths.outputs.toolchain-path }}
       run: |
@@ -108,6 +120,10 @@ runs:
         $arguments = @('toolchain', 'install', $env:PINNED_TOOLCHAIN, '--profile', 'minimal', '--no-self-update')
         if ($env:REQUIRED_COMPONENTS) { $arguments += @('--component', $env:REQUIRED_COMPONENTS) }
         rustup @arguments
+        $targetList = @($env:REQUIRED_TARGETS -split ',' | Where-Object { $_ })
+        if ($targetList.Count -gt 0) {
+          rustup target add --toolchain $env:PINNED_TOOLCHAIN @targetList
+        }
         'cache-hit=false' >> $env:GITHUB_OUTPUT
     - name: Verify the compiler and all required components
       id: verify
@@ -116,6 +132,7 @@ runs:
       env:
         PINNED_TOOLCHAIN: ${{ inputs.toolchain }}
         REQUIRED_COMPONENTS: ${{ steps.paths.outputs.components }}
+        REQUIRED_TARGETS: ${{ steps.paths.outputs.targets }}
         EXPECTED_HOST: ${{ steps.paths.outputs.host }}
         TOOLCHAIN_PATH: ${{ steps.paths.outputs.toolchain-path }}
         TOOLCHAIN_REUSE_KEY: ${{ steps.paths.outputs.reuse-key }}
@@ -131,6 +148,13 @@ runs:
         $installed = @(rustup component list --toolchain $env:PINNED_TOOLCHAIN --installed --quiet)
         foreach ($component in @($env:REQUIRED_COMPONENTS -split ',' | Where-Object { $_ })) {
           if ($installed -cnotcontains $component -and $installed -cnotcontains "$component-$env:EXPECTED_HOST") { throw "Required Rust component is missing: $component" }
+        }
+        $targetList = @($env:REQUIRED_TARGETS -split ',' | Where-Object { $_ })
+        if ($targetList.Count -gt 0) {
+          $installedTargets = @(rustup target list --toolchain $env:PINNED_TOOLCHAIN --installed --quiet)
+          foreach ($target in $targetList) {
+            if ($installedTargets -cnotcontains $target) { throw "Required Rust target is missing: $target" }
+          }
         }
         $identity | Write-Output
         $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($identity -join "`n")))).ToLowerInvariant()

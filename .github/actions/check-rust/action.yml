@@ -79,13 +79,14 @@ runs:
           ${{ env.CARGO_TARGET_DIR }}
         # A dependency edit must create a new snapshot: an immutable exact hit
         # cannot save the downstream objects Cargo rebuilt after that edit.
-        # Build and full-check snapshots differ so the latter can add test and
-        # analyzer outputs after consuming this source's production build.
-        key: broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
+        # Build and full-check snapshots differ so the latter can add Release
+        # clippy/doc analyzers and [profile.test] test outputs after consuming
+        # this source's Release build (or Release test outputs with --release-tests).
+        key: broker-v7-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-${{ inputs.build-only == 'true' && 'build' || 'checks' }}
         restore-keys: |
-          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-
-          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-
-          broker-v6-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-
+          broker-v7-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-${{ steps.packages.outputs.lane-input-id }}-${{ inputs.profile }}-
+          broker-v7-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-${{ steps.packages.outputs.cargo-input-id }}-
+          broker-v7-${{ inputs.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ env.BROKER_CACHE_HOST }}-nightly-2026-11-29-
 
     - name: Format, analyze, document, test and build the selected crates
       id: rust-check

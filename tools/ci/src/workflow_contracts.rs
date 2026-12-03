@@ -1480,7 +1480,7 @@ pub(in crate::command) fn verify_foundation_handoff(
         )?;
         for fragment in [
             "runs-on: ubuntu-24.04-arm",
-            "foundation-planner-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
+            "foundation-planner-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
             "impact --workflow foundation.yml",
             "name: bonsai-ci-linux-arm64-${{ github.sha }}",
         ] {
@@ -1499,7 +1499,7 @@ pub(in crate::command) fn verify_foundation_handoff(
     for fragment in [
         "id: compiler",
         "restore-keys:",
-        "ci-tool-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
+        "ci-tool-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}",
         "~/.cargo/registry/cache",
         "'rust-toolchain.toml', '.cargo/**'",
         "'tools/bonsai/**'",

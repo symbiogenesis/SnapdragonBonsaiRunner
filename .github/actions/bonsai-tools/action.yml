@@ -47,9 +47,9 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ${{ env.BONSAI_TOOLS_TARGET }}
-        key: bonsai-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_TOOLS_SOURCE_ID }}-content-v1
+        key: bonsai-tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-11-29-${{ env.BONSAI_TOOLS_SOURCE_ID }}-content-v1
         restore-keys: |
-          bonsai-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-11-29-
+          bonsai-tools-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.BONSAI_TOOLS_CACHE_HOST }}-nightly-2026-11-29-
     - uses: $/.github/actions/ci-tool
       if: steps.executable-cache.outputs.cache-hit != 'true'
     - name: Build the packaged CLI after build inputs change

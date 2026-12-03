@@ -47,10 +47,12 @@ The production build and the Rust checks have separate immutable Cargo cache
 suffixes. Each job can start from its own prior compiler outputs. All selected
 checks execute even on exact hits, and cache saves remain optional.
 
-Foundation and Release share Cargo's standard non-incremental `[profile.release]`
-codegen (`opt-level = 3`, `codegen-units = 16`, `incremental = false`, overflow
-checks enabled, static CRT). Incremental Release compilation is explicitly disabled
-in `check-rust` because `rustc` incremental + `opt-level = 3` on
+Foundation `clippy`, `doc`, and `build` share Cargo's standard non-incremental
+`[profile.release]` codegen (`opt-level = 3`, `codegen-units = 16`,
+`incremental = false`, overflow checks enabled, static CRT) with Release, while
+Foundation `test` defaults to `[profile.test]` (`--release-tests` opts into
+Release tests). Incremental Release compilation is explicitly disabled in
+`check-rust` because `rustc` incremental + `opt-level = 3` on
 `aarch64-pc-windows-msvc` miscompiles cross-CGU SEH `.xdata` unwind tables
 (`0xc0000409`) and diverges from published binaries. Dependency artifacts remain
 cached per lane in `CARGO_TARGET_DIR`. For local inner-loop `check`, `build`,

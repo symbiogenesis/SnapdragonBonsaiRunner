@@ -162,6 +162,7 @@ jobs:
         with:
           toolchain: nightly-2026-11-29-aarch64-unknown-linux-gnu
           components: rustfmt
+          targets: x86_64-pc-windows-msvc
       - name: Reuse portable Cargo downloads and compiler outputs
         id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -171,10 +172,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ runner.temp }}/Bonsai-Premerge
-          key: portable-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-${{ github.sha }}-content-v1
+          key: portable-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-${{ github.sha }}-content-v1
           restore-keys: |
-            portable-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-
-            portable-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
+            portable-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**') }}-
+            portable-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.image-identity }}-${{ steps.compiler.outputs.compiler-identity }}-
       - name: Check workspace Rust formatting
         working-directory: ${{ runner.temp }}
         env:
@@ -187,15 +188,14 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/Bonsai-Premerge
         run: |
           set -euo pipefail
-          cargo +nightly-2026-11-29 check --locked \
+          cargo +nightly-2026-11-29 check --locked --release \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --package bonsai-artifacts --package bonsai-audio --package bonsai-cpu-policy \
             --package bonsai-broker --package bonsai-markdown --package bonsai-speech-service \
             --package bonsai-ci --all-targets
-          cargo +nightly-2026-11-29 check --locked \
+          cargo +nightly-2026-11-29 check --locked --release \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --package bonsai-tools --lib
-          rustup target add --toolchain nightly-2026-11-29-aarch64-unknown-linux-gnu x86_64-pc-windows-msvc
           cargo +nightly-2026-11-29 check --locked \
             --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" \
             --target x86_64-pc-windows-msvc \

@@ -542,7 +542,9 @@ target/working
 directories. Local inner-loop checks omit `--release` so `[profile.dev]` and
 `[profile.test]` share tuned incremental dependencies (`opt-level = 1`,
 `debug = "line-tables-only"`, `opt-level = 2` / `debug = 0` deps), reserving
-`--release` for CI and production builds. `--full-tests` is reserved for
+`--release` for production builds and CI `clippy`/`doc`/`build` phases (while
+Foundation `test` defaults to `[profile.test]`, with `--release-tests` opting into
+Release tests). `--full-tests` is reserved for
 main-branch GitHub Actions; benchmarks
 are always CI-only.
 
