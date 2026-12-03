@@ -419,6 +419,7 @@ fn edit_dependency_group(
     group: &dyn TableLike,
     versions: &BTreeMap<&str, &str>,
     include_paths: bool,
+    preserve_caret: bool,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     for (name, item) in group.iter() {
@@ -446,7 +447,12 @@ fn edit_dependency_group(
         if let Some((item, current)) =
             version.and_then(|item| item.as_str().map(|value| (item, value)))
         {
-            edit_value(item, current, &format!("={new}"), edits)?;
+            let replacement = if preserve_caret && !current.starts_with('=') {
+                (*new).to_owned()
+            } else {
+                format!("={new}")
+            };
+            edit_value(item, current, &replacement, edits)?;
         }
     }
     Ok(())
@@ -456,6 +462,7 @@ fn edit_dependencies(
     document: &Document<String>,
     versions: &BTreeMap<&str, &str>,
     include_paths: bool,
+    preserve_caret: bool,
     edits: &mut Vec<Edit>,
 ) -> Result<(), String> {
     let root: &dyn TableLike = document.as_table();
@@ -466,13 +473,13 @@ fn edit_dependencies(
     for scope in std::iter::once(root).chain(targets) {
         for group in DEPENDENCY_GROUPS {
             if let Some(group) = table(scope, group) {
-                edit_dependency_group(group, versions, include_paths, edits)?;
+                edit_dependency_group(group, versions, include_paths, preserve_caret, edits)?;
             }
         }
     }
     for (section, name) in [("workspace", "dependencies"), ("patch", "crates-io")] {
         if let Some(group) = table(root, section).and_then(|section| table(section, name)) {
-            edit_dependency_group(group, versions, include_paths, edits)?;
+            edit_dependency_group(group, versions, include_paths, preserve_caret, edits)?;
         }
     }
     Ok(())
@@ -565,7 +572,7 @@ fn prism_updates(
         {
             edit_package(&document, true, old, new, &mut edits)?;
         }
-        edit_dependencies(&document, &versions, true, &mut edits)?;
+        edit_dependencies(&document, &versions, true, false, &mut edits)?;
         if !edits.is_empty() {
             updates.insert(manifest, rewrite(document, edits)?);
         }
@@ -594,7 +601,13 @@ fn runner_updates(
                 edit_runner_sha2(&document, sha2, &mut edits)?;
             }
         }
-        edit_dependencies(&document, &versions, false, &mut edits)?;
+        edit_dependencies(
+            &document,
+            &versions,
+            false,
+            manifest != ROOT_MANIFEST,
+            &mut edits,
+        )?;
         if !edits.is_empty() {
             updates.insert(manifest, rewrite(document, edits)?);
         }
@@ -678,6 +691,7 @@ mod tests {
             &document,
             &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
             true,
+            false,
             &mut edits,
         )?;
         assert_eq!(edits.len(), 3);
@@ -704,12 +718,42 @@ mod tests {
             &document,
             &BTreeMap::from([("bonsai-ternary", "0.1.10")]),
             false,
+            false,
             &mut edits,
         )?;
         assert_eq!(edits.len(), 1);
         assert_eq!(
             rewrite(document, edits)?,
             original.replace("bonsai-ternary = '=0.1.9'", "bonsai-ternary = '=0.1.10'")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runner_preserves_caret_requirement_in_member_manifest() -> Result<(), String> {
+        let original = concat!(
+            "[dependencies]\n",
+            "bonsai-native-hash = \"0.1.17\"\n",
+            "bonsai-ternary = \"=0.1.9\"\n",
+        );
+        let document = Document::parse(original.to_owned()).map_err(|error| error.to_string())?;
+        let mut edits = Vec::new();
+        edit_dependencies(
+            &document,
+            &BTreeMap::from([
+                ("bonsai-native-hash", "0.1.18"),
+                ("bonsai-ternary", "0.1.10"),
+            ]),
+            false,
+            true,
+            &mut edits,
+        )?;
+        assert_eq!(edits.len(), 2);
+        assert_eq!(
+            rewrite(document, edits)?,
+            original
+                .replace("\"0.1.17\"", "\"0.1.18\"")
+                .replace("\"=0.1.9\"", "\"=0.1.10\"")
         );
         Ok(())
     }
