@@ -231,8 +231,10 @@ fn preflight(request: &CaptureRequest, deadline: Instant) -> Result<Vec<(String,
     checkpoint(Some(deadline))?;
     let compiler = &request.compiler.path;
     path_key(compiler)?;
-    if digest_until(Path::new(compiler), MAX_FILE, Some(deadline))?
-        != (request.compiler.bytes, request.compiler.sha256.clone())
+    let (observed_bytes, observed_sha256) =
+        digest_until(Path::new(compiler), MAX_FILE, Some(deadline))?;
+    if observed_bytes != request.compiler.bytes
+        || observed_sha256 != request.compiler.sha256
         || !lower_hex(&request.compiler.sha256, 64)
         || !Path::new(compiler)
             .file_name()

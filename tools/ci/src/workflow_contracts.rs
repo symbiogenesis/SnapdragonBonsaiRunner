@@ -135,17 +135,17 @@ fn job_blocks(workflow: &str) -> Result<BTreeMap<String, String>> {
             if let Some(name) = trimmed.strip_suffix(':')
                 && is_job_name(name)
             {
-                headers.push((name.to_owned(), offset + line.len()));
+                headers.push((name, offset + line.len()));
             }
         }
         offset += line.len();
     }
     let mut blocks = BTreeMap::new();
-    for (idx, (name, start)) in headers.iter().enumerate() {
+    for (idx, &(name, start)) in headers.iter().enumerate() {
         let end = headers
             .get(idx + 1)
             .map_or(body.len(), |(_, next)| *next - line_header_len(body, *next));
-        blocks.insert(name.clone(), body[*start..end].to_owned());
+        blocks.insert(name.to_owned(), body[start..end].to_owned());
     }
     Ok(blocks)
 }
@@ -620,16 +620,16 @@ fn action_steps(text: &str) -> Result<BTreeMap<String, String>> {
     for line in text.split_inclusive('\n') {
         let stripped = line.strip_suffix('\n').unwrap_or(line);
         if let Some(name) = stripped.strip_prefix("    - name: ") {
-            starts.push((name.to_owned(), offset + line.len(), offset));
+            starts.push((name, offset + line.len(), offset));
         }
         offset += line.len();
     }
     let mut map = BTreeMap::new();
-    for (idx, (name, start, _)) in starts.iter().enumerate() {
+    for (idx, &(name, start, _)) in starts.iter().enumerate() {
         let end = starts
             .get(idx + 1)
             .map_or(text.len(), |(_, _, line_start)| *line_start);
-        map.insert(name.clone(), text[*start..end].to_owned());
+        map.insert(name.to_owned(), text[start..end].to_owned());
     }
     Ok(map)
 }

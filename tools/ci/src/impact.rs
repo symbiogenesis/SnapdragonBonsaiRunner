@@ -252,8 +252,10 @@ fn select_groups(
     selected: &mut BTreeMap<String, bool>,
 ) {
     for (name, group) in &config.groups {
-        if affected.iter().any(|package| group.owns(package)) {
-            selected.insert(name.clone(), true);
+        if affected.iter().any(|package| group.owns(package))
+            && let Some(flag) = selected.get_mut(name)
+        {
+            *flag = true;
         }
     }
     loop {
@@ -264,8 +266,9 @@ fn select_groups(
                     .groups
                     .iter()
                     .any(|dependency| selected.get(dependency) == Some(&true))
+                && let Some(flag) = selected.get_mut(name)
             {
-                selected.insert(name.clone(), true);
+                *flag = true;
                 changed = true;
             }
         }
@@ -355,10 +358,14 @@ pub(crate) fn select_with_workspace(
         }
         for (name, group) in &config.groups {
             if any_match(path, &group.paths) {
-                selected.insert(name.clone(), true);
+                if let Some(flag) = selected.get_mut(name) {
+                    *flag = true;
+                }
                 known = true;
-            } else if any_match(path, &group.observes) {
-                selected.insert(name.clone(), true);
+            } else if any_match(path, &group.observes)
+                && let Some(flag) = selected.get_mut(name)
+            {
+                *flag = true;
             }
         }
         if !known && !any_match(path, &config.ignored) {

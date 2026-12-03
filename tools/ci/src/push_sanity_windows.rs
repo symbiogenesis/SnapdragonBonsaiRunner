@@ -306,23 +306,28 @@ impl PushCheckSession {
             }
         }
 
-        let mut bases_by_commit = BTreeMap::<String, BTreeSet<Option<String>>>::new();
         for update in updates {
-            let commit = peeled
-                .get(&update.local_oid)
-                .and_then(Option::as_ref)
-                .ok_or("Missing peeled local push tip.")?
-                .clone();
-            let base = peeled.entry(&update.remote_oid).or_insert_with(|| {
-                if update.remote_oid.bytes().all(|byte| byte == b'0') {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                peeled.entry(&update.remote_oid)
+            {
+                entry.insert(if update.remote_oid.bytes().all(|byte| byte == b'0') {
                     None
                 } else {
                     self.peel_commit(root, &update.remote_oid).ok()
-                }
-            });
-            let bases = bases_by_commit.entry(commit.clone()).or_default();
-            if base.as_ref() != Some(&commit) {
-                bases.insert(base.clone());
+                });
+            }
+        }
+
+        let mut bases_by_commit = BTreeMap::<&str, BTreeSet<Option<&str>>>::new();
+        for update in updates {
+            let commit = peeled
+                .get(&update.local_oid)
+                .and_then(Option::as_deref)
+                .ok_or("Missing peeled local push tip.")?;
+            let base = peeled.get(&update.remote_oid).and_then(Option::as_deref);
+            let bases = bases_by_commit.entry(commit).or_default();
+            if base != Some(commit) {
+                bases.insert(base);
             }
         }
 
@@ -340,23 +345,23 @@ impl PushCheckSession {
                             "--no-renames",
                             "--name-only",
                             "-z",
-                            &base,
-                            &commit,
+                            base,
+                            commit,
                             "--",
                         ],
                     )?;
                     changed.extend(paths(&diff)?);
                 } else if reuse_tree {
-                    let tree = self.commit_tree_blobs(root, &commit)?;
+                    let tree = self.commit_tree_blobs(root, commit)?;
                     changed.extend(tree.keys().cloned());
                     blobs = Some(tree);
                 } else {
-                    let tree = self.git(root, &["ls-tree", "-r", "--name-only", "-z", &commit])?;
+                    let tree = self.git(root, &["ls-tree", "-r", "--name-only", "-z", commit])?;
                     changed.extend(paths(&tree)?);
                 }
             }
             tips.insert(
-                commit,
+                commit.to_owned(),
                 OutgoingTip {
                     paths: changed.into_iter().collect(),
                     blobs,
@@ -1008,7 +1013,8 @@ impl PushCheckSession {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .filter(|state: &CachedSource| state.attributes == attributes)
             .unwrap_or_default();
-        let cached = cached_source.files;
+        let mut cached = cached_source.files;
+        let cached_len = cached.len();
         let mut expected_dirs = BTreeMap::<&str, BTreeMap<&str, bool>>::new();
         for path in commit_blobs.keys() {
             let mut relative = path.as_str();
@@ -1039,7 +1045,7 @@ impl PushCheckSession {
             Err(error) => return Err(error.to_string()),
         };
 
-        if stable_exists && !cached.is_empty() {
+        if stable_exists && cached_len != 0 {
             let mut pending = vec![(String::new(), stable_source.to_path_buf())];
             while let Some((rel_dir, dst_dir)) = pending.pop() {
                 let Some(expected_children) = expected_dirs.get(rel_dir.as_str()) else {
@@ -1071,15 +1077,16 @@ impl PushCheckSession {
                     };
                     if dst_type.is_dir() {
                         pending.push((rel_path, dst_path));
-                    } else if let (Some(expected_blob), Some(prev), Some(modified_ns)) = (
-                        commit_blobs.get(&rel_path),
-                        cached.get(&rel_path),
-                        Self::modified_ns(&dst_meta),
-                    ) && prev.blob == *expected_blob
-                        && prev.len == dst_meta.len()
-                        && prev.modified_ns == modified_ns
+                    } else if let std::collections::btree_map::Entry::Occupied(entry) =
+                        cached.entry(rel_path)
+                        && let (Some(expected_blob), Some(modified_ns)) =
+                            (commit_blobs.get(entry.key()), Self::modified_ns(&dst_meta))
+                        && entry.get().blob == *expected_blob
+                        && entry.get().len == dst_meta.len()
+                        && entry.get().modified_ns == modified_ns
                     {
-                        verified.insert(rel_path, prev.clone());
+                        let (rel_path, prev) = entry.remove_entry();
+                        verified.insert(rel_path, prev);
                     }
                 }
             }
@@ -1094,7 +1101,7 @@ impl PushCheckSession {
         if !stable_exists {
             self.checkout(root, commit, number, stable_source, &[])?;
             verified = Self::record_stable_blobs(stable_source, commit_blobs);
-        } else if dirty.len() > 64 || cached.is_empty() {
+        } else if dirty.len() > 64 || cached_len == 0 {
             let staged = self.snapshot(root, commit, number)?;
             Self::sync_tree(&staged, stable_source)?;
             Self::remove_entry(&staged)?;
@@ -1154,7 +1161,7 @@ impl PushCheckSession {
         }
 
         // A verified hit already has the same blob IDs and file metadata on disk.
-        if (!dirty.is_empty() || cached.is_empty() || cached.len() != verified.len())
+        if (!dirty.is_empty() || cached_len == 0 || cached_len != verified.len())
             && let Ok(encoded) = serde_json::to_vec(&CachedSource {
                 attributes,
                 files: verified,
@@ -2414,10 +2421,16 @@ mod tests {
                     .join()
                     .map_err(|_| String::from("Push preparation shard thread panicked."))??;
                 for (name, result) in shard {
-                    if merged.insert(name.clone(), result).is_some() {
-                        return Err(format!(
-                            "Duplicate push preparation fixture result for {name}."
-                        ));
+                    match merged.entry(name) {
+                        std::collections::btree_map::Entry::Occupied(entry) => {
+                            return Err(format!(
+                                "Duplicate push preparation fixture result for {}.",
+                                entry.key()
+                            ));
+                        }
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(result);
+                        }
                     }
                 }
             }

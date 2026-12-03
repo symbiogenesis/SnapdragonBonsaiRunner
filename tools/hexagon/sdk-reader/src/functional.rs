@@ -24,7 +24,7 @@ pub(crate) fn ascii_json(value: &Value) -> Result<Vec<u8>> {
     Ok(ascii.into_bytes())
 }
 
-fn token_hash(tokens: &[String]) -> String {
+fn token_hash(tokens: &[impl serde::Serialize]) -> String {
     // Token strings have already been checked; serialization of strings cannot fail.
     let bytes = ascii_json(&json!(tokens)).unwrap_or_default();
     hex(&Sha256::digest(bytes))
@@ -166,9 +166,8 @@ impl Lexer {
         Ok(())
     }
     fn end_directive(&mut self) -> Result<()> {
-        if self.directive.is_some() {
+        if let Some((line, tokens)) = self.directive.take() {
             self.emit("<PP-END>")?;
-            let (line, tokens) = self.directive.take().ok_or("missing directive")?;
             self.lex
                 .directives
                 .push(json!({"line":line,"tokens":tokens}));
@@ -330,15 +329,15 @@ fn declarations(lex: &Lex, limits: &Value) -> Result<Value> {
         } else if token == "<PP-END>" {
             pp = false;
         } else if !pp {
-            code.push((token.clone(), *line));
+            code.push((token.as_str(), *line));
         }
     }
     let (mut cursor, mut braces, mut parens, mut brackets) = (0, 0_i32, 0_i32, 0_i32);
-    let mut current: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
     let mut start = 0;
     let mut found = Vec::new();
     while cursor < code.len() {
-        let (token, line) = &code[cursor];
+        let &(token, line) = &code[cursor];
         if current.is_empty()
             && token == "extern"
             && code.get(cursor + 1).is_some_and(|v| v.0 == "\"C\"")
@@ -352,10 +351,10 @@ fn declarations(lex: &Lex, limits: &Value) -> Result<Value> {
             continue;
         }
         if current.is_empty() {
-            start = *line;
+            start = line;
         }
-        current.push(token.clone());
-        match token.as_str() {
+        current.push(token);
+        match token {
             "(" => parens += 1,
             ")" => parens -= 1,
             "[" => brackets += 1,
@@ -369,33 +368,33 @@ fn declarations(lex: &Lex, limits: &Value) -> Result<Value> {
             return Ok(pending("unbalanced-declaration-delimiter", &found));
         }
         if token == ";" && braces == 0 && parens == 0 && brackets == 0 {
-            let names: BTreeSet<_> = current
+            let names: BTreeSet<&str> = current
                 .iter()
+                .copied()
                 .filter(|token| {
                     identifier(token)
                         && ["dspqueue", "fastrpc", "remote", "callback", "rpcmem"]
                             .iter()
                             .any(|part| token.to_lowercase().contains(part))
                 })
-                .cloned()
                 .collect();
-            let typedef = current.iter().any(|token| token == "typedef");
-            let enumeration = current.iter().any(|token| token == "enum");
+            let typedef = current.contains(&"typedef");
+            let enumeration = current.contains(&"enum");
             if !names.is_empty() || typedef || enumeration {
                 if current.len() > usize::try_from(limit(limits, "declarationTokens")?)?
                     || found.len() >= usize::try_from(limit(limits, "functionalDeclarations")?)?
                 {
                     return Ok(pending("functional-declaration-output-bound", &found));
                 }
-                let callbacks: Vec<_> = current
+                let callbacks: Vec<&str> = current
                     .windows(4)
                     .filter(|w| w[0] == "(" && w[1] == "*" && w[3] == ")")
-                    .map(|w| w[2].clone())
+                    .map(|w| w[2])
                     .collect();
-                let methods: BTreeSet<_> = current
+                let methods: BTreeSet<&str> = current
                     .windows(2)
                     .filter(|w| {
-                        identifier(&w[0])
+                        identifier(w[0])
                             && w[1] == "("
                             && ![
                                 "if",
@@ -408,18 +407,18 @@ fn declarations(lex: &Lex, limits: &Value) -> Result<Value> {
                                 "__attribute__",
                                 "__declspec",
                             ]
-                            .contains(&w[0].as_str())
+                            .contains(&w[0])
                     })
-                    .map(|w| w[0].clone())
+                    .map(|w| w[0])
                     .collect();
                 let alias = if typedef {
-                    callbacks.last().cloned().or_else(|| {
+                    callbacks.last().copied().or_else(|| {
                         current
                             .iter()
+                            .copied()
                             .rev()
                             .skip(1)
                             .find(|token| identifier(token))
-                            .cloned()
                     })
                 } else {
                     None
@@ -479,7 +478,7 @@ pub(crate) fn compare(sdk: &[u8], public: &[u8], limits: &Value) -> Result<Value
     let right = metadata(public, limits)?;
     let complete =
         left.get("normalizedTokenSha256").is_some() && right.get("normalizedTokenSha256").is_some();
-    let mut indexes: [BTreeMap<String, BTreeSet<String>>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut indexes: [BTreeMap<&str, BTreeSet<&str>>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for (index, meta) in [&left, &right].into_iter().enumerate() {
         if let Some(declarations) = meta["declarationCandidates"]["declarations"].as_array() {
             for declaration in declarations {
@@ -497,23 +496,39 @@ pub(crate) fn compare(sdk: &[u8], public: &[u8], limits: &Value) -> Result<Value
                     names.push(alias);
                 }
                 for name in names {
-                    indexes[index].entry(name.to_owned()).or_default().insert(
+                    indexes[index].entry(name).or_default().insert(
                         declaration["normalizedTokenSha256"]
                             .as_str()
-                            .ok_or("declaration digest missing")?
-                            .to_owned(),
+                            .ok_or("declaration digest missing")?,
                     );
                 }
             }
         }
     }
     let shared: Vec<_> = indexes[0]
-        .keys()
-        .filter(|name| indexes[1].contains_key(*name))
+        .iter()
+        .filter_map(|(&name, sdk_hashes)| {
+            indexes[1]
+                .get(name)
+                .map(|public_hashes| (name, sdk_hashes, public_hashes))
+        })
         .collect();
-    let named: Vec<_> = shared.iter().take(usize::try_from(limit(limits, "functionalDeclarations")?)?).map(|name| json!({"identifier":name,"sdkCandidateTokenHashes":indexes[0][*name],"publicCandidateTokenHashes":indexes[1][*name],"fullLexicalCandidateSetsEqual":indexes[0][*name] == indexes[1][*name]})).collect();
+    let shared_len = shared.len();
+    let named: Vec<_> = shared
+        .into_iter()
+        .take(usize::try_from(limit(limits, "functionalDeclarations")?)?)
+        .map(|(name, sdk_hashes, public_hashes)| {
+            json!({
+                "identifier": name,
+                "sdkCandidateTokenHashes": sdk_hashes,
+                "publicCandidateTokenHashes": public_hashes,
+                "fullLexicalCandidateSetsEqual": sdk_hashes == public_hashes,
+            })
+        })
+        .collect();
+    let truncated = named.len() != shared_len;
     Ok(
-        json!({"status":if complete {"lexical-comparison-only"} else {"pending-functional-token-review"},"sdk":left,"public":right,"rawBytesEqual":sdk == public,"normalizedTokenStreamsEqual":if complete {json!(left["normalizedTokenSha256"] == right["normalizedTokenSha256"])} else {Value::Null},"sameIdentifierCandidateComparisons":named,"sameIdentifierCandidateComparisonsTruncated":named.len() != shared.len(),"matchingNamesOrTokensProveABIEquivalence":false,"WindowsRuntimeCompatibilityQualified":false,"callbackLifetimeQualified":false,"cacheAndBufferOwnershipQualified":false,"installedDriverAbiQualified":false,"deviceInvocationAuthorized":false}),
+        json!({"status":if complete {"lexical-comparison-only"} else {"pending-functional-token-review"},"sdk":left,"public":right,"rawBytesEqual":sdk == public,"normalizedTokenStreamsEqual":if complete {json!(left["normalizedTokenSha256"] == right["normalizedTokenSha256"])} else {Value::Null},"sameIdentifierCandidateComparisons":named,"sameIdentifierCandidateComparisonsTruncated":truncated,"matchingNamesOrTokensProveABIEquivalence":false,"WindowsRuntimeCompatibilityQualified":false,"callbackLifetimeQualified":false,"cacheAndBufferOwnershipQualified":false,"installedDriverAbiQualified":false,"deviceInvocationAuthorized":false}),
     )
 }
 

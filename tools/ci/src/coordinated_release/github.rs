@@ -578,20 +578,20 @@ impl Release<'_> {
 }
 
 fn require_release_tag(root: &Path, repository: &str, tag: &str, revision: &str) -> Result<()> {
-    let reference: Value = api(root, repository, &format!("git/ref/tags/{tag}"))?;
+    let mut reference: Value = api(root, repository, &format!("git/ref/tags/{tag}"))?;
     if reference["ref"] != format!("refs/tags/{tag}") {
         return Err(format!("GitHub returned a different {repository} tag."));
     }
-    let mut object = reference["object"].clone();
+    let mut object = reference["object"].take();
     for _ in 0..8 {
         match (object["type"].as_str(), object["sha"].as_str()) {
             (Some("commit"), Some(sha)) if sha == revision => return Ok(()),
             (Some("tag"), Some(sha)) if is_lower_hex(sha, 40) => {
-                let annotated: Value = api(root, repository, &format!("git/tags/{sha}"))?;
+                let mut annotated: Value = api(root, repository, &format!("git/tags/{sha}"))?;
                 if annotated["sha"] != sha {
                     break;
                 }
-                object = annotated["object"].clone();
+                object = annotated["object"].take();
             }
             _ => break,
         }

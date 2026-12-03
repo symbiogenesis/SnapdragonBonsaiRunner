@@ -1600,7 +1600,7 @@ mod native {
             assert_eq!(logits.len(), VOCABULARY * 4);
             assert_eq!(&logits[7 * 4..8 * 4], 1.0_f32.to_le_bytes());
             assert_eq!(&logits[..4], (-1.0_f32).to_le_bytes());
-            let record = token_record(0, INPUT_TOKEN, 16, &ROW.with(|row| row.borrow().clone()))?;
+            let record = ROW.with(|row| token_record(0, INPUT_TOKEN, 16, &row.borrow()))?;
             assert_eq!(
                 std::fs::read_to_string(directory.0.join("native-capture.json"))?,
                 report(&record, Some(1.3))
@@ -1653,8 +1653,7 @@ mod native {
                         }
                     );
                 });
-                let record =
-                    token_record(0, INPUT_TOKEN, 16, &ROW.with(|row| row.borrow().clone()))?;
+                let record = ROW.with(|row| token_record(0, INPUT_TOKEN, 16, &row.borrow()))?;
                 assert_eq!(
                     std::fs::read_to_string(directory.0.join("native-capture.json"))?,
                     report(&record, selected)

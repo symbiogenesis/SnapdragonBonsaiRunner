@@ -130,7 +130,7 @@ pub(crate) fn statements(text: &str) -> Result<Vec<Value>> {
 }
 
 pub(crate) fn metadata(recipes: &BTreeMap<String, Vec<u8>>, pin: &Value) -> Result<Value> {
-    let mut definitions: BTreeMap<String, Vec<(String, Vec<Value>)>> = BTreeMap::new();
+    let mut definitions: BTreeMap<String, Vec<(&String, Vec<Value>)>> = BTreeMap::new();
     let (mut outside, mut failures) = (Vec::new(), Vec::new());
     for (path, raw) in recipes {
         let parsed = std::str::from_utf8(raw)
@@ -166,24 +166,26 @@ pub(crate) fn metadata(recipes: &BTreeMap<String, Vec<u8>>, pin: &Value) -> Resu
                 failures.push(path);
                 break;
             };
-            definitions
-                .entry(name.to_lowercase())
-                .or_default()
-                .push((path.clone(), parsed[cursor..end].to_vec()));
+            // Borrow already-lowercase definitions directly before allocating a folded key.
+            let entries = if let Some(entries) = definitions.get_mut(name) {
+                entries
+            } else {
+                definitions.entry(name.to_lowercase()).or_default()
+            };
+            entries.push((path, parsed[cursor..end].to_vec()));
             cursor = end;
         }
     }
-    let mut pending = VecDeque::from(["build_idl".to_owned()]);
+    let mut pending = VecDeque::from(["build_idl"]);
     let mut seen = BTreeSet::new();
     let mut chosen = Vec::new();
-    let mut variables: BTreeSet<String> = ["proj-qaic_src", "HEXAGON_SDK_ROOT", "cmdLineOptions"]
-        .map(str::to_owned)
-        .into();
+    let mut variables: BTreeSet<&str> =
+        ["proj-qaic_src", "HEXAGON_SDK_ROOT", "cmdLineOptions"].into();
     while let Some(name) = pending.pop_front() {
-        if !seen.insert(name.clone()) {
+        if !seen.insert(name) {
             continue;
         }
-        let Some(matches) = definitions.get(&name).filter(|values| {
+        let Some(matches) = definitions.get(name).filter(|values| {
             values.len() == 1
                 && chosen.len()
                     < usize::try_from(limit(pin, "recipeFunctions").unwrap_or(0)).unwrap_or(0)
@@ -211,7 +213,7 @@ pub(crate) fn metadata(recipes: &BTreeMap<String, Vec<u8>>, pin: &Value) -> Resu
         for statement in statements {
             let command = statement["command"].as_str().ok_or("missing command")?;
             if definitions.contains_key(command) && !seen.contains(command) {
-                pending.push_back(command.to_owned());
+                pending.push_back(command);
             }
             for token in statement["tokens"]
                 .as_array()
@@ -225,7 +227,7 @@ pub(crate) fn metadata(recipes: &BTreeMap<String, Vec<u8>>, pin: &Value) -> Resu
                     let candidate = rest.strip_prefix("ENV").unwrap_or(rest);
                     if let Some(candidate) = candidate.strip_prefix('{') {
                         if let Some(end) = candidate.find('}') {
-                            variables.insert(candidate[..end].to_owned());
+                            variables.insert(&candidate[..end]);
                         }
                     }
                 }

@@ -124,7 +124,7 @@ fn summarize_test_failure(stdout: &str, code: u32) -> (Vec<String>, Option<Strin
     let mut failed_tests = Vec::new();
     let mut suite_expected: Option<usize> = None;
     let mut suite_completed = 0_usize;
-    let mut suite_last_test: Option<String> = None;
+    let mut suite_last_test: Option<&str> = None;
     for line in stdout.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("running ")
@@ -150,14 +150,14 @@ fn summarize_test_failure(stdout: &str, code: u32) -> (Vec<String>, Option<Strin
                     failed_tests.push(name.to_owned());
                 }
                 suite_completed += 1;
-                suite_last_test = Some(name.to_owned());
+                suite_last_test = Some(name);
             } else if outcome == "ok"
                 || outcome.starts_with("ok ")
                 || outcome == "ignored"
                 || outcome.starts_with("ignored ")
             {
                 suite_completed += 1;
-                suite_last_test = Some(name.to_owned());
+                suite_last_test = Some(name);
             }
         }
     }
@@ -394,8 +394,12 @@ fn validate_separate_output_paths(target: &Path, evidence: &Path) -> Result<()> 
     let target = normalized(target);
     let evidence = normalized(evidence);
     if target == evidence
-        || target.starts_with(&(evidence.clone() + "\\"))
-        || evidence.starts_with(&(target + "\\"))
+        || target
+            .strip_prefix(&evidence)
+            .is_some_and(|rest| rest.starts_with('\\'))
+        || evidence
+            .strip_prefix(&target)
+            .is_some_and(|rest| rest.starts_with('\\'))
     {
         return Err("Cargo targets must be separate from uploaded evidence.".into());
     }

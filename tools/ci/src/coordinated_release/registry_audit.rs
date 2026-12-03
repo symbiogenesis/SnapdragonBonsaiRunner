@@ -119,35 +119,44 @@ fn collect_crates<'a>(locks: &[(&'a str, &str)]) -> Result<BTreeMap<String, Crat
                     "{label}: invalid crates.io package name or version."
                 ));
             }
-            let request = crates
-                .entry(name.to_ascii_lowercase())
-                .or_insert_with(|| CrateRequest {
-                    name: name.clone(),
-                    versions: BTreeMap::new(),
-                });
+            // Borrow existing lowercase entries directly and allocate a folded
+            // key only when the first crate entry arrives.
+            let request = if let Some(request) = crates.get_mut(&name) {
+                request
+            } else {
+                crates
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| CrateRequest {
+                        name: name.clone(),
+                        versions: BTreeMap::new(),
+                    })
+            };
             if name != request.name {
                 return Err(format!(
                     "{label}: {name} conflicts with the crates.io name {}.",
                     request.name
                 ));
             }
-            let entry = request
-                .versions
-                .entry(version.clone())
-                .or_insert_with(|| LockedVersion {
-                    checksum: checksum.clone(),
-                    locks: BTreeSet::new(),
-                });
-            if entry.checksum != checksum {
-                return Err(format!(
-                    "{label}: {name} {version} has a different checksum in {}.",
-                    labels(entry.locks.iter().copied())
-                ));
-            }
-            if !entry.locks.insert(label) {
-                return Err(format!(
-                    "{label}: duplicate registry lock entry for {name} {version}."
-                ));
+            if let Some(entry) = request.versions.get_mut(&version) {
+                if entry.checksum != checksum {
+                    return Err(format!(
+                        "{label}: {name} {version} has a different checksum in {}.",
+                        labels(entry.locks.iter().copied())
+                    ));
+                }
+                if !entry.locks.insert(label) {
+                    return Err(format!(
+                        "{label}: duplicate registry lock entry for {name} {version}."
+                    ));
+                }
+            } else {
+                request.versions.insert(
+                    version,
+                    LockedVersion {
+                        checksum,
+                        locks: BTreeSet::from([label]),
+                    },
+                );
             }
         }
         if crates.len() > MAX_CRATES {

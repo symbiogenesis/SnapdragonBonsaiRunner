@@ -23,17 +23,16 @@ impl Workspace {
     ) -> crate::Result<BTreeSet<&'a str>> {
         let mut pending = Vec::new();
         for root in roots {
-            let name = self
+            let entry = self
                 .packages
                 .get_key_value(root)
-                .ok_or_else(|| format!("Unknown compiler cache input package: {root}"))?
-                .0;
-            pending.push(name.as_str());
+                .ok_or_else(|| format!("Unknown compiler cache input package: {root}"))?;
+            pending.push((entry.0.as_str(), entry.1));
         }
         let mut seen = BTreeSet::new();
-        while let Some(name) = pending.pop() {
+        while let Some((name, package)) = pending.pop() {
             if seen.insert(name) {
-                for path in &self.packages[name].dependencies {
+                for path in &package.dependencies {
                     let dependency = self
                         .packages
                         .iter()
@@ -44,7 +43,7 @@ impl Workspace {
                                 path.display()
                             )
                         })?;
-                    pending.push(dependency.0.as_str());
+                    pending.push((dependency.0.as_str(), dependency.1));
                 }
             }
         }
@@ -320,9 +319,12 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{} has no package.name", path.display()))?
             .to_owned();
-        if packages.contains_key(&name) {
-            return Err(format!("Duplicate workspace package: {name}"));
-        }
+        let slot = match packages.entry(name) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                return Err(format!("Duplicate workspace package: {}", entry.key()));
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => slot,
+        };
         let base = path
             .parent()
             .ok_or_else(|| "Manifest has no parent directory".to_owned())?;
@@ -341,16 +343,13 @@ pub(crate) fn read(root: &Path) -> crate::Result<Workspace> {
                     .entry(directory.clone())
                     .or_default(),
             };
-            dependents.insert(name.clone());
+            dependents.insert(slot.key().clone());
         }
-        packages.insert(
-            name,
-            Package {
-                path: base.to_path_buf(),
-                directory: relative(root, base)?,
-                dependencies,
-            },
-        );
+        slot.insert(Package {
+            path: base.to_path_buf(),
+            directory: relative(root, base)?,
+            dependencies,
+        });
         index += 1;
     }
     let reverse = packages
@@ -509,7 +508,11 @@ pub(crate) fn paths_overlap(a: &Path, b: &Path) -> bool {
     };
     let a = normalized(a);
     let b = normalized(b);
-    a == b || a.starts_with(&(b.clone() + "\\")) || b.starts_with(&(a + "\\"))
+    a == b
+        || a.strip_prefix(&b)
+            .is_some_and(|rest| rest.starts_with('\\'))
+        || b.strip_prefix(&a)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }
 
 pub(crate) struct ScratchDir(pub(crate) PathBuf);

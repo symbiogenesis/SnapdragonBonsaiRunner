@@ -54,10 +54,10 @@ impl<'de> Visitor<'de> for Seed {
         }
         let mut values = Map::new();
         while let Some(name) = object.next_key::<String>()? {
-            if values.contains_key(&name) {
+            let serde_json::map::Entry::Vacant(slot) = values.entry(name) else {
                 return Err(de::Error::custom("duplicate SDK JSON field"));
-            }
-            values.insert(name, object.next_value_seed(Self(self.0 + 1))?);
+            };
+            slot.insert(object.next_value_seed(Self(self.0 + 1))?);
         }
         Ok(Value::Object(values))
     }
