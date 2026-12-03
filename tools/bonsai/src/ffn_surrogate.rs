@@ -33,6 +33,8 @@ struct Source {
     runtime_source_commit: String,
     adapter_sha256: Option<String>,
     adapter_scale_bits: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) adapter_target_count: Option<usize>,
     weight_representation: String,
     execution_profile: String,
     graph_identity: String,

@@ -379,3 +379,28 @@ fn accepts_raw_ffn_probe_shape_and_representations_while_denying_unknown_fields(
     assert!(run(bad_repr).is_err());
     Ok(())
 }
+
+#[test]
+fn source_adapter_target_count_round_trips_omitted_null_and_some() -> crate::Result<()> {
+    let base_source = fixture()["source"].clone();
+
+    let omitted: Source = serde_json::from_value(base_source.clone()).map_err(|e| e.to_string())?;
+    assert_eq!(omitted.adapter_target_count, None);
+    let omitted_json = serde_json::to_value(&omitted).map_err(|e| e.to_string())?;
+    assert!(omitted_json.get("adapterTargetCount").is_none());
+
+    let mut null_source = base_source.clone();
+    null_source["adapterTargetCount"] = Value::Null;
+    let from_null: Source = serde_json::from_value(null_source).map_err(|e| e.to_string())?;
+    assert_eq!(from_null.adapter_target_count, None);
+    let from_null_json = serde_json::to_value(&from_null).map_err(|e| e.to_string())?;
+    assert!(from_null_json.get("adapterTargetCount").is_none());
+
+    let mut some_source = base_source;
+    some_source["adapterTargetCount"] = json!(128);
+    let from_some: Source = serde_json::from_value(some_source).map_err(|e| e.to_string())?;
+    assert_eq!(from_some.adapter_target_count, Some(128));
+    let from_some_json = serde_json::to_value(&from_some).map_err(|e| e.to_string())?;
+    assert_eq!(from_some_json["adapterTargetCount"], json!(128));
+    Ok(())
+}
