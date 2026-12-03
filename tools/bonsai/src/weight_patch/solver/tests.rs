@@ -12,6 +12,8 @@ fn controls() -> Controls {
         max_iterations: 5_000,
         relative_gap_tolerance: 1e-6,
         budget: Duration::from_secs(2),
+        solver_mode: SolverMode::PdlpPreconditioned,
+        null_space_preserve_ridge: None,
     }
 }
 
@@ -104,5 +106,218 @@ fn exhaustion_and_bad_inputs_never_become_certified_fits() -> Result<(), String>
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn pdlp_preconditioned_beats_vanilla_on_multiscale_outliers() -> Result<(), String> {
+    let width = 64;
+    let mut t0 = vec![0.0_f32; width];
+    t0[0] = 1000.0;
+    t0[1] = 1.0;
+    t0[2] = 0.5;
+    let mut t1 = vec![0.0_f32; width];
+    t1[0] = 1000.0;
+    t1[3] = 1.0;
+    t1[4] = -0.5;
+    let mut p0 = vec![0.0_f32; width];
+    p0[0] = 1000.0;
+    let mut p1 = vec![0.0_f32; width];
+    p1[2] = 1.0;
+    p1[5] = 0.5;
+    let mut p2 = vec![0.0_f32; width];
+    p2[4] = 1.0;
+
+    let rows = [
+        Row {
+            target: true,
+            activation: &t0,
+        },
+        Row {
+            target: true,
+            activation: &t1,
+        },
+        Row {
+            target: false,
+            activation: &p0,
+        },
+        Row {
+            target: false,
+            activation: &p1,
+        },
+        Row {
+            target: false,
+            activation: &p2,
+        },
+    ];
+
+    let mut pdlp_controls = controls();
+    pdlp_controls.lambda = 0.5;
+    pdlp_controls.target_penalty = 10.0;
+    pdlp_controls.preserve_penalty = 10.0;
+    pdlp_controls.epsilon = 0.01;
+    pdlp_controls.max_iterations = 400;
+    pdlp_controls.relative_gap_tolerance = 1e-4;
+    pdlp_controls.solver_mode = SolverMode::PdlpPreconditioned;
+
+    let mut vanilla_controls = pdlp_controls;
+    vanilla_controls.solver_mode = SolverMode::VanillaPdhg;
+
+    let pdlp_sol = solve(&rows, pdlp_controls)?;
+    let vanilla_sol = solve(&rows, vanilla_controls)?;
+
+    assert_eq!(pdlp_sol.status, "converged");
+    assert!(pdlp_sol.certificate.relative_gap <= pdlp_controls.relative_gap_tolerance);
+    assert!(pdlp_sol.certificate.dual_gradient_max <= pdlp_controls.lambda);
+    assert!(
+        pdlp_sol.iterations < vanilla_sol.iterations
+            || (pdlp_sol.iterations <= vanilla_sol.iterations
+                && pdlp_sol.certificate.relative_gap < vanilla_sol.certificate.relative_gap),
+        "pdlp=({}, {}) vanilla=({}, {})",
+        pdlp_sol.iterations,
+        pdlp_sol.certificate.relative_gap,
+        vanilla_sol.iterations,
+        vanilla_sol.certificate.relative_gap,
+    );
+    assert!(
+        pdlp_sol.certificate.relative_gap * 10.0 < vanilla_sol.certificate.relative_gap
+            || vanilla_sol.status != "converged",
+        "Expected vanilla to lag dramatically on 1000x multiscale matrix: pdlp=({}, {}), vanilla=({}, {}, {})",
+        pdlp_sol.iterations,
+        pdlp_sol.certificate.relative_gap,
+        vanilla_sol.status,
+        vanilla_sol.iterations,
+        vanilla_sol.certificate.relative_gap,
+    );
+    Ok(())
+}
+
+#[test]
+fn pdlp_recovers_ultra_wide_sparse_basic_solution() -> Result<(), String> {
+    let m = 12_usize;
+    let n = 1024_usize;
+    let mut buffers = vec![vec![0.0_f32; n]; m];
+    for (i, row) in buffers.iter_mut().enumerate() {
+        for (j, val) in row.iter_mut().enumerate() {
+            let phase = (i * 37 + j * 13) % 29;
+            if phase < 5 {
+                let sign = if (i + j) % 2 == 0 { 1.0_f32 } else { -1.0_f32 };
+                *val = sign * (0.25 + 0.1 * f32::from(u8::try_from(phase).map_err(|e| e.to_string())?));
+            }
+        }
+        // Give each target row a clean dominant sparse signal coordinate and preserve rows orthogonal protection.
+        if i < 4 {
+            row[i * 17 + 3] = 2.5;
+        } else {
+            row[(i - 4) * 17 + 3] = 0.0;
+            row[500 + i] = 1.5;
+        }
+    }
+    let rows: Vec<Row<'_>> = buffers
+        .iter()
+        .enumerate()
+        .map(|(i, buf)| Row {
+            target: i < 4,
+            activation: buf.as_slice(),
+        })
+        .collect();
+
+    let mut cfg = controls();
+    cfg.lambda = 1.0;
+    cfg.target_penalty = 10.0;
+    cfg.preserve_penalty = 10.0;
+    cfg.epsilon = 0.01;
+    cfg.max_iterations = 4_000;
+    cfg.relative_gap_tolerance = 1e-4;
+    cfg.solver_mode = SolverMode::PdlpPreconditioned;
+
+    let sol = solve(&rows, cfg)?;
+    assert_eq!(sol.status, "converged");
+    assert!(sol.certificate.relative_gap <= cfg.relative_gap_tolerance);
+    assert!(sol.certificate.dual_gradient_max <= cfg.lambda);
+    let nnz = sol.factors.iter().filter(|&&v| v != 0.0).count();
+    assert_eq!(nnz, sol.active_support_count);
+    assert!(
+        nnz <= m + 2,
+        "Expected basic sparse recovery nnz <= {}, got {nnz}",
+        m + 2
+    );
+    Ok(())
+}
+
+#[test]
+fn alpha_edit_null_space_projection_zeros_preserve_rows() -> Result<(), String> {
+    let rows = [
+        Row {
+            target: true,
+            activation: &[1.0, 1.0, 0.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 1.0, 0.0, 0.0],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 0.0, 1.0, 0.0],
+        },
+    ];
+    let mut cfg = controls();
+    cfg.lambda = 0.5;
+    cfg.target_penalty = 10.0;
+    cfg.preserve_penalty = 10.0;
+    cfg.epsilon = 0.05;
+    cfg.relative_gap_tolerance = 1e-4;
+    cfg.null_space_preserve_ridge = Some(1e-9);
+
+    let sol = solve(&rows, cfg)?;
+    assert!(sol.null_space_projected);
+    let diag = sol
+        .null_space_diagnostics
+        .ok_or("Missing null-space diagnostics.")?;
+    assert!(diag.projected);
+    assert_eq!(diag.preserve_rows, 2);
+    assert!(
+        diag.max_preserve_dot_after < 1e-6,
+        "Preserve dot {} should be << epsilon {}",
+        diag.max_preserve_dot_after,
+        cfg.epsilon
+    );
+    let target_push = dot(
+        rows[0].activation,
+        &sol.factors.iter().copied().map(f64::from).collect::<Vec<_>>(),
+    );
+    assert!(
+        target_push < -0.5,
+        "Target push {target_push} should remain strongly negative"
+    );
+    for preserve_row in &rows[1..] {
+        let p_dot = dot(
+            preserve_row.activation,
+            &sol.factors.iter().copied().map(f64::from).collect::<Vec<_>>(),
+        );
+        assert!(p_dot.abs() < 1e-6, "Exported F32 preserve dot {p_dot}");
+    }
+    assert!(sol.certificate.dual_gradient_max <= cfg.lambda);
+    Ok(())
+}
+
+#[test]
+fn active_set_polishing_respects_max_iterations_one() -> Result<(), String> {
+    let rows = [
+        Row {
+            target: true,
+            activation: &[1.0, 0.5],
+        },
+        Row {
+            target: false,
+            activation: &[0.0, 1.0],
+        },
+    ];
+    let mut cfg = controls();
+    cfg.max_iterations = 1;
+    let sol = solve(&rows, cfg)?;
+    assert_ne!(sol.status, "converged");
+    assert!(!sol.polished);
+    assert_eq!(sol.iterations, 1);
     Ok(())
 }

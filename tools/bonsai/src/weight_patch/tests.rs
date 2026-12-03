@@ -285,3 +285,45 @@ fn fit_input_hash_omits_output_path_receipt_omits_path_and_rows_cap_to_top_viola
     }
     Ok(())
 }
+
+#[test]
+fn solver_telemetry_and_null_space_controls_preserve_schema_compatibility() -> crate::Result<()> {
+    let default_report = run(fixture())?;
+    assert_eq!(default_report["status"], "converged");
+    assert_eq!(default_report["solverMode"], "pdlp-preconditioned");
+    assert_eq!(default_report["nullSpaceProjected"], false);
+    assert!(default_report["restarts"].is_u64());
+    assert!(default_report["activeSupportCount"].is_u64());
+    assert!(default_report["polished"].is_boolean());
+
+    let mut legacy = fixture();
+    legacy["controls"]["solverMode"] = json!("vanilla-pdhg");
+    let legacy_report = run(legacy)?;
+    assert_eq!(legacy_report["status"], "converged");
+    assert_eq!(legacy_report["solverMode"], "vanilla-pdhg");
+    assert_eq!(legacy_report["polished"], false);
+    assert_eq!(legacy_report["restarts"], 0);
+
+    let mut null_req = fixture();
+    let mut preserve_vec = vec![0.0_f32; INPUT_WIDTH];
+    preserve_vec[1] = 1.0;
+    let mut target_vec = vec![0.0_f32; INPUT_WIDTH];
+    target_vec[0] = 1.0;
+    target_vec[1] = 1.0;
+    null_req["rows"][0]["activation"] = json!(target_vec);
+    null_req["rows"][1]["activation"] = json!(preserve_vec);
+    null_req["controls"]["epsilon"] = json!(0.05);
+    null_req["controls"]["nullSpacePreserveRidge"] = json!(1e-8);
+    let null_report = run(null_req)?;
+    assert_eq!(null_report["nullSpaceProjected"], true);
+    assert!(
+        null_report["nullSpaceDiagnostics"]["maxPreserveDotAfter"]
+            .as_f64()
+            .is_some_and(|v| v < 1e-6)
+    );
+
+    let mut bad_ridge = fixture();
+    bad_ridge["controls"]["nullSpacePreserveRidge"] = json!(-1.0);
+    assert!(run(bad_ridge).is_err());
+    Ok(())
+}

@@ -3,7 +3,7 @@
 //! Source hashes bind declared capture identities. They do not authenticate the
 //! supplied activations or establish held-out independence or behavioral benefit.
 
-mod solver;
+pub(crate) mod solver;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +84,8 @@ struct Controls {
     max_iterations: u32,
     relative_gap_tolerance: f64,
     time_budget_milliseconds: u64,
+    solver_mode: solver::SolverMode,
+    null_space_preserve_ridge: Option<f64>,
 }
 
 impl Default for Controls {
@@ -97,6 +99,8 @@ impl Default for Controls {
             max_iterations: 10_000,
             relative_gap_tolerance: 0.0001,
             time_budget_milliseconds: 5_000,
+            solver_mode: solver::SolverMode::PdlpPreconditioned,
+            null_space_preserve_ridge: None,
         }
     }
 }
@@ -213,6 +217,9 @@ impl Controls {
             || !self.relative_gap_tolerance.is_finite()
             || !(1e-8..=0.01).contains(&self.relative_gap_tolerance)
             || !(1..=30_000).contains(&self.time_budget_milliseconds)
+            || self
+                .null_space_preserve_ridge
+                .is_some_and(|ridge| !ridge.is_finite() || !(0.0..=1e6).contains(&ridge))
         {
             return Err("LP controls exceed finite numerical, iteration or time bounds.".into());
         }
@@ -225,6 +232,8 @@ impl Controls {
             max_iterations: self.max_iterations,
             relative_gap_tolerance: self.relative_gap_tolerance,
             budget: Duration::from_millis(self.time_budget_milliseconds),
+            solver_mode: self.solver_mode,
+            null_space_preserve_ridge: self.null_space_preserve_ridge,
         })
     }
 }
@@ -525,8 +534,23 @@ fn fit(request: &Request) -> crate::Result<Value> {
         .collect();
     let solution = solver::solve(&rows, request.controls.validated()?)?;
     let (reported_rows, row_summary) = diagnostics(request, &solution.factors)?;
+    let null_space_diag = solution.null_space_diagnostics.map(|diag| {
+        json!({
+            "projected": diag.projected,
+            "preserveRows": diag.preserve_rows,
+            "maxPreserveDotBefore": diag.max_preserve_dot_before,
+            "maxPreserveDotAfter": diag.max_preserve_dot_after,
+        })
+    });
     let mut report = json!({"schemaVersion":1,"status":solution.status,
-        "iterations":solution.iterations,"optimizationCertificate":{
+        "iterations":solution.iterations,
+        "solverMode":solution.solver_mode,
+        "restarts":solution.restarts,
+        "activeSupportCount":solution.active_support_count,
+        "polished":solution.polished,
+        "nullSpaceProjected":solution.null_space_projected,
+        "nullSpaceDiagnostics":null_space_diag,
+        "optimizationCertificate":{
             "kind":"conservative-floating-point-primal-dual-gap",
             "certified":solution.status == "converged",
             "primalObjective":solution.certificate.primal,"dualLowerBound":solution.certificate.dual,
