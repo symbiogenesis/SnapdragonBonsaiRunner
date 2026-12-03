@@ -21,12 +21,14 @@ rust-qualification = ["dep:bonsai-artifacts", "dep:bonsai-cpu-policy", "dep:serd
 name = "bonsai-speech-tts"
 path = "src/main.rs"
 test = false
+doc = false
 
 [[bin]]
 name = "bonsai-tts-replay"
 path = "src/replay_main.rs"
 required-features = ["rust-qualification"]
 test = false
+doc = false
 
 [dependencies]
 bonsai-artifacts = { workspace = true, optional = true }

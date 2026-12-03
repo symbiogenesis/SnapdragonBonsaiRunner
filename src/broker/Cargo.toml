@@ -16,6 +16,7 @@ name = "bonsai-broker"
 path = "src/main.rs"
 # CLI behavior is covered by integration tests; this root has no unit tests.
 test = false
+doc = false
 
 [dependencies]
 bonsai-artifacts.workspace = true

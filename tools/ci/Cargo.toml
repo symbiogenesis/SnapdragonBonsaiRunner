@@ -17,6 +17,7 @@ doctest = false
 name = "bonsai-ci"
 path = "src/main.rs"
 test = false
+doc = false
 
 [dependencies]
 bonsai-native-hash.workspace = true

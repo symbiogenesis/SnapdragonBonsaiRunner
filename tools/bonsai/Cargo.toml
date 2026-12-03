@@ -19,21 +19,25 @@ name = "bonsai-tools"
 path = "src/main.rs"
 # Exercise the CLI through integration tests without linking an empty harness.
 test = false
+doc = false
 
 [[bin]]
 name = "bonsai-launcher"
 path = "src/launcher.rs"
 test = false
+doc = false
 
 [[bin]]
 name = "bonsai-reference-numerics"
 path = "../native-reference/reference_numerics.rs"
 test = false
+doc = false
 
 [[bin]]
 name = "bonsai-assets"
 path = "src/application_icon.rs"
 test = false
+doc = false
 
 [features]
 test-probe = []

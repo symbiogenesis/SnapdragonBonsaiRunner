@@ -23,17 +23,20 @@ name = "bonsai-speech-asr"
 path = "src/main.rs"
 required-features = ["rust-service"]
 test = false
+doc = false
 
 [[bin]]
 name = "bonsai-asr-rust-qualification"
 path = "src/rust_main.rs"
 required-features = ["rust-qualification"]
+doc = false
 
 [[bin]]
 name = "bonsai-asr-replay"
 path = "src/replay_main.rs"
 required-features = ["rust-qualification"]
 test = false
+doc = false
 
 [dependencies]
 bonsai-artifacts = { workspace = true, optional = true }
